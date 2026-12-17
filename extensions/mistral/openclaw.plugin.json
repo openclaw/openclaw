@@ -65,6 +65,98 @@
             }
           },
           {
+            "id": "mistral-5-flash",
+            "name": "Mistral 5 Flash",
+            "input": ["text", "image"],
+            "reasoning": true,
+            "contextWindow": 1048576,
+            "maxTokens": 16384,
+            "thinkingLevelMap": {
+              "off": "low",
+              "minimal": "low",
+              "low": "low",
+              "medium": "high",
+              "high": "high",
+              "xhigh": "max",
+              "max": "max"
+            },
+            "compat": {
+              "defaultThinkingLevel": "high",
+              "thinkingRequired": true,
+              "thinkingLevels": ["low", "high", "max"],
+              "supportsTemperature": false
+            }
+          },
+          {
+            "id": "mistral-5-0-flash",
+            "name": "Mistral 5.0 Flash",
+            "input": ["text", "image"],
+            "reasoning": true,
+            "contextWindow": 1048576,
+            "maxTokens": 16384,
+            "thinkingLevelMap": {
+              "off": "low",
+              "minimal": "low",
+              "low": "low",
+              "medium": "high",
+              "high": "high",
+              "xhigh": "max",
+              "max": "max"
+            },
+            "compat": {
+              "defaultThinkingLevel": "high",
+              "thinkingRequired": true,
+              "thinkingLevels": ["low", "high", "max"],
+              "supportsTemperature": false
+            }
+          },
+          {
+            "id": "mistral-5-nano",
+            "name": "Mistral 5 Nano",
+            "input": ["text", "image"],
+            "reasoning": true,
+            "contextWindow": 1048576,
+            "maxTokens": 16384,
+            "thinkingLevelMap": {
+              "off": "low",
+              "minimal": "low",
+              "low": "low",
+              "medium": "high",
+              "high": "high",
+              "xhigh": "max",
+              "max": "max"
+            },
+            "compat": {
+              "defaultThinkingLevel": "high",
+              "thinkingRequired": true,
+              "thinkingLevels": ["low", "high", "max"],
+              "supportsTemperature": false
+            }
+          },
+          {
+            "id": "mistral-5-0-nano",
+            "name": "Mistral 5.0 Nano",
+            "input": ["text", "image"],
+            "reasoning": true,
+            "contextWindow": 1048576,
+            "maxTokens": 16384,
+            "thinkingLevelMap": {
+              "off": "low",
+              "minimal": "low",
+              "low": "low",
+              "medium": "high",
+              "high": "high",
+              "xhigh": "max",
+              "max": "max"
+            },
+            "compat": {
+              "defaultThinkingLevel": "high",
+              "thinkingRequired": true,
+              "thinkingLevels": ["low", "high", "max"],
+              "supportsTemperature": false
+            }
+          },
+          {
             "id": "mistral-large-latest",
             "name": "Mistral Large 4 (latest)",
             "input": ["text", "image"],

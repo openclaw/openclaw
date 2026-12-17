@@ -19,7 +19,7 @@ import { isIncognitoComposerScope } from "./composer-persistence-state.ts";
 
 let lastChatComposerMemoryFallbackSequence = 0;
 
-export type ChatComposerMemoryFallbackOwnership = {
+type ChatComposerMemoryFallbackOwnership = {
   sequence: number;
 };
 

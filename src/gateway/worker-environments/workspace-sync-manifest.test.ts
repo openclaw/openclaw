@@ -429,6 +429,25 @@ process.kill = function(pid, signal) {
     await expectNoTransactions(root);
   });
 
+  it("rejects a nested Git checkout before publishing a workspace manifest", async () => {
+    const { workspace, runManifest, manifestRoot, capture } = await fixture("openclaw-nested-git-");
+    await writeFiles(workspace, { "notes.txt": "base" });
+    const baseCommit = await initializeScriptGitWorkspace(workspace, "notes.txt");
+    await writeFiles(workspace, { "tools/repo/file.txt": "nested" });
+    const nested = path.join(workspace, "tools", "repo");
+    await initializeScriptGitWorkspace(nested, "file.txt");
+
+    const result = await runManifest([baseCommit]);
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain("tools/repo");
+    expect(result.stderr).toContain("outside the synchronized workspace");
+    expect(await fs.readdir(manifestRoot)).toEqual([]);
+
+    await fs.rename(nested, path.join(workspace, "..", "moved-repo"));
+    const { manifest } = await capture(baseCommit);
+    expect(manifest.entries.map((entry) => entry.path)).toEqual(["notes.txt"]);
+  });
+
   it("keeps the gateway's canonical manifest available across a second turn", async () => {
     const { manifestRoot, workspace, runManifest, capture } = await fixture(
       "openclaw-manifest-lifecycle-test-",

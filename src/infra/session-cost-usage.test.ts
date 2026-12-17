@@ -7,14 +7,12 @@ import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import { markInboundContextLabel } from "../auto-reply/reply/inbound-context-marker.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
-import { promptCacheHitRate } from "../shared/prompt-cache-hit-rate.js";
+import { latestRunCacheHitRate, promptCacheHitRate } from "../shared/prompt-cache-hit-rate.js";
+import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { refreshCostUsageCacheForAgent } from "./session-cost-usage-aggregation.js";
 import { prepareSessionCostUsageRefreshLock } from "./session-cost-usage-cache.sqlite.js";
-import {
-  readSessionCostUsageRollupRows,
-  writeLegacyUsageCostRollupForTest,
-} from "./session-cost-usage-cache.test-support.js";
+import { readSessionCostUsageRollupRows } from "./session-cost-usage-cache.test-support.js";
 import { listUsageCountedTranscriptStats } from "./session-cost-usage-collection.test-support.js";
 import {
   loadCostUsageSummary,
@@ -188,6 +186,35 @@ it("counts only measured turns; a turn with unknown usage still counts as a mess
   expect(summary).not.toHaveProperty("usageReport");
 });
 
+it.each([
+  [undefined, 0.9],
+  [0, 0.45],
+] as const)("keeps fallback cache coverage for cacheRead=%s", async (cacheRead, expected) => {
+  const sessionFile = path.join(sessionsDir, "fallback.jsonl");
+  const turn = [
+    user("2026-02-06T12:00:00Z", "hello"),
+    assistant(
+      "2026-02-06T12:00:01Z",
+      { input: 100, cacheRead: 900, cost: { total: 0.01 } },
+      { provider: "fixture", model: "primary" },
+    ),
+    transcriptEntry("2026-02-06T12:00:02Z", {
+      role: "assistant",
+      openclawDeliveryMirror: { kind: "model-fallback" },
+    }),
+    assistant(
+      "2026-02-06T12:00:03Z",
+      { input: 900, cacheWrite: 100, cacheRead, cost: { total: 0.02 } },
+      { provider: "fixture", model: "backup" },
+    ),
+  ];
+  await writeEntries(sessionFile, [{ type: "session", version: 1, id: "fallback" }, ...turn]);
+  expect(latestRunCacheHitRate(turn.map((row) => row.message))).toBe(expected);
+  const summary = expectDefined(await readSummary({ sessionFile }), "summary");
+  expect(summary.totalTokens).toBe(2_000);
+  expect(promptCacheHitRate(summary)).toBe(expected);
+});
+
 it("tracks input whose cache use the provider did not report", async () => {
   const call = (timestamp: string, cacheTelemetry?: { state: string }) =>
     assistant(
@@ -214,6 +241,33 @@ it("tracks input whose cache use the provider did not report", async () => {
   expect(await readSummary({ sessionFile })).toMatchObject(expected);
   const range = { startMs: Date.UTC(2026, 1, 5), endMs: Date.UTC(2026, 1, 6) - 1 };
   expect((await readCachedAggregate(range)).totals).toMatchObject(expected);
+});
+
+it("excludes just the unmeasured share of a combined CLI prompt from cache rates", async () => {
+  const range = { startMs: Date.UTC(2026, 1, 6), endMs: Date.UTC(2026, 1, 7) - 1 };
+  const sessionFile = path.join(sessionsDir, "mixed-cli-cache.jsonl");
+  await writeEntries(sessionFile, [
+    { type: "session", version: 1, id: "mixed-cli-cache" },
+    assistant(
+      "2026-02-06T12:00:00.000Z",
+      {
+        input: 50,
+        output: 4,
+        cacheRead: 90,
+        cacheWrite: 60,
+        totalTokens: 204,
+        cacheTelemetry: { state: "unavailable" },
+        cacheUnmeasuredInput: 100,
+        cost: { total: 0.02 },
+      },
+      { provider: "openai", model: "gpt-mock" },
+    ),
+  ]);
+  const summary = expectDefined(await readSummary({ sessionFile }), "session summary");
+  for (const totals of [summary, (await readCachedAggregate(range)).totals]) {
+    expect(totals).toMatchObject({ cacheUnmeasuredInput: 100, totalTokens: 204, totalCost: 0.02 });
+    expect(promptCacheHitRate(totals)).toBe(0.9);
+  }
 });
 
 it("leaves every prompt bucket of an unmeasured call out of the cache hit rate", async () => {
@@ -415,7 +469,11 @@ it("rebuilds obsolete rollups and preserves tool occurrences and untimestamped u
   const session = { sessionId: "sess-v8-upgrade", sessionFile };
   await refreshSessionCostUsageForTest(sessionFile);
 
-  const writeLegacyRollup = () => writeLegacyUsageCostRollupForTest(sessionFile);
+  const writeLegacyRollup = () => {
+    openOpenClawAgentDatabase({ agentId: "main" }).db.exec(
+      "UPDATE session_usage_sources SET rollup_facts = NULL",
+    );
+  };
   const appendUsage = (timestamp: string) =>
     fs.appendFile(sessionFile, `${JSON.stringify(assistantEntry(timestamp, 5))}\n`, "utf-8");
   const rangeEndMs = Date.UTC(2026, 1, 5) + 24 * 60 * 60 * 1000 - 1;
@@ -432,7 +490,7 @@ it("rebuilds obsolete rollups and preserves tool occurrences and untimestamped u
     [
       "obsolete with append",
       async () => {
-        await writeLegacyRollup();
+        writeLegacyRollup();
         await appendUsage("2026-02-05T13:00:00.000Z");
       },
       25,

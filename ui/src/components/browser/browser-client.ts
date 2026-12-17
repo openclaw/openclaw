@@ -244,7 +244,7 @@ export async function listBrowserTabs(client: BrowserRequestClient, prepared?: P
   };
 }
 
-export type BrowserOperatorControl = { available: boolean; controlled: boolean; byYou: boolean };
+type BrowserOperatorControl = { available: boolean; controlled: boolean; byYou: boolean };
 
 export async function requestBrowserOperatorControl(
   client: BrowserRequestClient,
@@ -494,6 +494,7 @@ export async function sendBrowserOperatorInput(
   params: { targetId: string; inputs: (BrowserOperatorInput | { kind: "dismissPasskey" })[] },
 ): Promise<{
   sent: number;
+  openedTargetId?: string;
   navigated: boolean;
   blockedByDialog: boolean;
   selectMenu?: BrowserSelectMenu;
@@ -516,6 +517,7 @@ export async function sendBrowserOperatorInput(
     }),
   );
   return {
+    openedTargetId: stringOrEmpty(asRecord(result?.openedTab)?.targetId).trim() || undefined,
     sent: typeof result?.sent === "number" ? result.sent : 0,
     navigated: result?.navigated === true,
     blockedByDialog: result?.blockedByDialog === true,

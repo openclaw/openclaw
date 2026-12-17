@@ -19,20 +19,24 @@ import {
   isJsonObject,
   type CodexAppServerRequestMethod,
   type CodexAppServerRequestParams,
+  type CodexAppServerRequestResult,
   type JsonValue,
 } from "./app-server/protocol.js";
+import type { CodexAppServerScopedRequest } from "./app-server/request.js";
 import {
   assertCodexBindingMayBeReplaced,
   sessionBindingIdentity,
 } from "./app-server/session-binding-record.js";
 import type { CodexAppServerBindingStore } from "./app-server/session-binding.js";
 import { assertCodexArchiveDescendantsUnowned } from "./app-server/thread-archive-guard.js";
+import { readCodexThreadForTool } from "./app-server/thread-history.js";
 import type { codexControlRequest, CodexControlRequestOptions } from "./command-rpc.js";
 
 const loadSessionBindingRuntime = createLazyRuntimeModule(
   () => import("openclaw/plugin-sdk/session-binding-runtime"),
 );
 const loadCommandRpc = createLazyRuntimeModule(() => import("./command-rpc.js"));
+const loadAppServerRequest = createLazyRuntimeModule(() => import("./app-server/request.js"));
 const loadModelSessionRuntime = createLazyRuntimeModule(
   () => import("openclaw/plugin-sdk/model-session-runtime"),
 );
@@ -357,10 +361,44 @@ export function createCodexThreadsTool(options: CodexThreadsToolOptions): AnyAge
               "Codex raw transcript reads are disabled for this codex plugin supervision config.",
             );
           }
-          const response = await scopedRequest(CODEX_CONTROL_METHODS.readThread, {
-            threadId,
-            includeTurns,
-          });
+          if (!includeTurns) {
+            return threadResult(
+              await scopedRequest(CODEX_CONTROL_METHODS.readThread, { threadId, includeTurns }),
+            );
+          }
+          const pinned = await requestOptions();
+          const read = (scope?: CodexAppServerScopedRequest) => {
+            const send = <M extends CodexControlMethod & CodexAppServerRequestMethod>(
+              method: M,
+              requestParams: CodexAppServerRequestParams<M>,
+            ) =>
+              scope
+                ? scope<CodexAppServerRequestResult<M>>({ method, requestParams })
+                : request(admissionPlugin, method, requestParams, pinned);
+            return readCodexThreadForTool(threadId, true, {
+              readThread: (withTurns) =>
+                send(CODEX_CONTROL_METHODS.readThread, { threadId, includeTurns: withTurns }),
+              listTurnPage: (input) => send(CODEX_CONTROL_METHODS.listThreadTurns, input),
+              listItemPage: (input) => send(CODEX_CONTROL_METHODS.listThreadItems, input),
+            });
+          };
+          const response = options.request
+            ? await read()
+            : await (
+                await loadAppServerRequest()
+              ).withCodexAppServerJsonRequest(
+                {
+                  ...pinned,
+                  pluginConfig: admissionPlugin,
+                  timeoutMs: resolveCodexSupervisionAppServerRuntimeOptions({
+                    pluginConfig: admissionPlugin,
+                  }).requestTimeoutMs,
+                  method: CODEX_CONTROL_METHODS.readThread,
+                  requestParams: { threadId, includeTurns: false },
+                },
+                read,
+              );
+          pinned.assertCurrent?.();
           return threadResult(response);
         }
         if (action === "rename") {

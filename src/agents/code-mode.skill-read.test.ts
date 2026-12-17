@@ -18,12 +18,14 @@ import {
   createCanonicalFixtureSkill,
   createFixtureSkillEntry,
 } from "../skills/test-support/test-helpers.js";
+import { markAgentToolExecutionUnavailable } from "./agent-tool-availability.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import { resolveCodeModeSkills } from "./code-mode-skills.js";
 import {
   applyCodeModeCatalog,
   buildCodeModeCatalogPrompt,
   createCodeModeTools,
+  hasCallableCodeModeShell,
 } from "./code-mode.js";
 import { createCatalogCodeModeHarness, resetCodeModeTestState } from "./code-mode.test-support.js";
 import { bindHostSkillCatalog } from "./harness/host-skills.js";
@@ -393,6 +395,45 @@ it("keeps tool schemas stable across run catalogs", () => {
     );
   };
   expect(serializeRun("second", "lookup")).toBe(serializeRun("first", "exec"));
+});
+
+it("keeps shell guidance off when a client owns the exec binding", () => {
+  const { ctx, catalogRef } = createCatalogCodeModeHarness([createStubTool("exec")]);
+  onTestFinished(() => clearToolSearchCatalog(ctx));
+  const entries = catalogRef.current!.entries;
+  const shell = entries.find((entry) => entry.name === "exec")!;
+  expect(hasCallableCodeModeShell(entries)).toBe(true);
+  const shadowed = [...entries, { ...shell, id: "client:exec", source: "client" as const }];
+  expect(hasCallableCodeModeShell(shadowed)).toBe(false);
+  expect(buildCodeModeCatalogPrompt(ctx, shadowed)).not.toContain("Use the shell tool");
+});
+
+it("only recommends skill helpers for callable OpenClaw bindings", () => {
+  const { ctx, catalogRef } = createCatalogCodeModeHarness([
+    createStubTool("skills_search"),
+    createStubTool("skills_read"),
+  ]);
+  onTestFinished(() => clearToolSearchCatalog(ctx));
+  const entries = catalogRef.current!.entries;
+  const search = entries.find((entry) => entry.name === "skills_search")!;
+  const render = () => buildCodeModeCatalogPrompt(ctx, entries);
+  const first = render();
+  expect(first).toContain("await skills.list()");
+  expect(first).toContain("await skills.read(name)");
+  markAgentToolExecutionUnavailable(search.tool);
+  expect(render()).not.toContain("await skills.search(");
+  expect(render()).not.toContain("await skills.list()");
+  expect(render()).toContain("await skills.read(name)");
+  const shadow = buildCodeModeCatalogPrompt(ctx, [
+    ...entries,
+    {
+      ...entries.find((entry) => entry.name === "skills_read")!,
+      id: "client:skills_read",
+      source: "client",
+    },
+  ]);
+  expect(shadow).not.toContain("await skills.read(name)");
+  expect(shadow).toContain("- skills_read ");
 });
 
 it("keeps core signatures visible when the catalog overflows", () => {

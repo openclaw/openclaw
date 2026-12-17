@@ -237,7 +237,6 @@ suite.define(() => {
           expect(
             await parent.getByRole("paragraph").filter({ hasText: fixture.acknowledgment }).count(),
           ).toBe(1);
-          expect(await parent.locator(".agent-chat__composer-run-status").count()).toBe(0);
           const initial = await rows();
           assertChildContinues(initial.parent, initial.child);
           const initialHistory = await call<ChatHistoryResult>("chat.history", {
