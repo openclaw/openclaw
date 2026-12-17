@@ -48,11 +48,18 @@ describe("registerMessageThreadCommands", () => {
           plugin: createChannelTestPluginBase({ id: "plain-chat", label: "Plain chat" }),
         },
         {
-          pluginId:"root-chat",
-          source:"test",
-          plugin:{
-            ...createChannelTestPluginBase({id:"root-chat",label:"Root chat"}),
-            threading:{operations:{reply:{action:"send",resolveTarget:({target,threadId})=>({target,threadId})}}},
+          pluginId: "root-chat",
+          source: "test",
+          plugin: {
+            ...createChannelTestPluginBase({ id: "root-chat", label: "Root chat" }),
+            threading: {
+              operations: {
+                reply: {
+                  action: "send",
+                  resolveTarget: ({ target, threadId }) => ({ target, threadId }),
+                },
+              },
+            },
           },
         },
       ]),
@@ -60,13 +67,38 @@ describe("registerMessageThreadCommands", () => {
     messageCliMocks.command.mockClear();
   });
 
-  it("hands the selected adapter an opaque thread ID and keeps reply-to separate",async()=>{
+  it("hands the selected adapter an opaque thread ID and keeps reply-to separate", async () => {
     await createMessageCliProgram("root-chat").parseAsync(
-      ["message","thread","reply","--channel","root-chat","--account","work","--target","room","--thread-id","001.002","--reply-to","005","--message","Hello","--media","file.txt","--dry-run"],
-      {from:"user"},
+      [
+        "message",
+        "thread",
+        "reply",
+        "--channel",
+        "root-chat",
+        "--account",
+        "work",
+        "--target",
+        "room",
+        "--thread-id",
+        "001.002",
+        "--reply-to",
+        "005",
+        "--message",
+        "Hello",
+        "--media",
+        "file.txt",
+        "--dry-run",
+      ],
+      { from: "user" },
     );
     expect(messageCliMocks.command.mock.calls.at(-1)?.[0]).toMatchObject({
-      action:"send",accountId:"work",target:"room",threadId:"001.002",replyTo:"005",message:"Hello",mediaUrls:["file.txt"],
+      action: "send",
+      accountId: "work",
+      target: "room",
+      threadId: "001.002",
+      replyTo: "005",
+      message: "Hello",
+      mediaUrls: ["file.txt"],
     });
   });
 
