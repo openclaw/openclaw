@@ -67,11 +67,17 @@ export function withDaemonRuntimePinMigration<T>(
   env: NodeJS.ProcessEnv,
   read: () => T,
   stateEngine?: DatabaseEngineId,
+  options?: { refreshInstalledGateway: boolean },
 ): Promise<T> {
   return withGatewayServiceOperationLock(env, async () => {
     if (readDaemonRuntimePinMigrationPending(env, stateEngine)) {
-      const { migrateDaemonRuntimePins } =
+      const { initializeFreshDaemonRuntimePinMigration, migrateDaemonRuntimePins } =
         await import("../infra/state-migrations.daemon-runtime-pins.js");
+      // The Linux installer refreshes before Doctor can back up and upgrade shared state.
+      // Prove absence read-only; real pins and incomplete receipts still require custody.
+      if (process.platform === "linux" && options?.refreshInstalledGateway) {
+        initializeFreshDaemonRuntimePinMigration(env);
+      }
       const result = await migrateDaemonRuntimePins(env);
       if (result.warnings.length) {
         throw new Error(result.warnings.join("\n"));

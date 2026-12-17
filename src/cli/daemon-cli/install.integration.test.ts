@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readDaemonRuntimePinMigrationReceipt } from "../../daemon/runtime-pin-store.js";
 import { buildServiceEnvironment } from "../../daemon/service-env.js";
 import type {
   GatewayService,
@@ -19,6 +21,7 @@ import { systemdManagerVersionProbe } from "../../daemon/systemd-user-bus.test-s
 import { writeConfigMachineState } from "../../state/config-machine-state-write.js";
 import { readConfigMachineState } from "../../state/config-machine-state.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { makeTempWorkspace } from "../../test-helpers/workspace.js";
 import { captureFullEnv, withEnvAsync } from "../../test-utils/env.js";
 import { expectText } from "../../test-utils/text-assertions.js";
@@ -51,6 +54,7 @@ vi.mock("../../daemon/systemd-system.js", async (importOriginal) => ({
 
 const serviceMock = vi.hoisted(() => ({
   label: "Gateway",
+  stage: vi.fn(async () => {}),
   loadedText: "loaded",
   notLoadedText: "not loaded",
   install: vi.fn(async (_opts?: GatewayServiceInstallArgs) => {}),
@@ -203,6 +207,65 @@ describe("runDaemonInstall integration", () => {
     serviceMock.readCommand.mockReset().mockResolvedValue(null);
     await writeConfig({}, 2);
   });
+
+  it.each([
+    { stageOnly: true, pinned: false },
+    { stageOnly: false, pinned: false },
+    { stageOnly: true, pinned: true },
+  ])(
+    "refreshes Linux before Doctor only without legacy pins (stage=$stageOnly, pin=$pinned)",
+    async ({ stageOnly, pinned }) => {
+      vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+      await writeConfig({
+        gateway: { mode: "local", bind: "loopback", port: 28789, auth: { mode: "none" } },
+      });
+      const entry = path.join(tempHome, "dist", "index.js");
+      await writePrivateFile(entry, "");
+      process.argv = [process.execPath, entry];
+      serviceMock.isLoaded.mockResolvedValue(true);
+      serviceMock.readCommand.mockResolvedValue({
+        programArguments: [process.execPath, entry, "gateway", "--port", "28789"],
+      });
+      const source = resolveOpenClawStateSqlitePath(process.env);
+      await fs.mkdir(path.dirname(source), { recursive: true });
+      {
+        using db = new DatabaseSync(source);
+        db.exec(await fs.readFile("test/fixtures/sqlite/openclaw-state-schema-v24.sql", "utf8"));
+        db.exec(`PRAGMA journal_mode = WAL;
+          PRAGMA user_version = 24;
+          INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at)
+            VALUES ('primary', 'global', 24, 1, 1)`);
+        if (pinned) {
+          db.prepare("INSERT INTO config_machine_state VALUES (?, ?, ?)").run(
+            "daemon-runtime-pin:other",
+            "{}",
+            1,
+          );
+        }
+      }
+      const before = await fs.readFile(source);
+      const refresh = runDaemonInstall({ json: true, force: true, stageOnly, port: "28789" });
+      if (pinned) {
+        await expect(refresh).rejects.toThrow("__exit__:1");
+        expect(runtimeLogs.join("\n")).toContain(
+          "Client credentials require backed-up migration custody",
+        );
+        expect(readDaemonRuntimePinMigrationReceipt(process.env)).toBeUndefined();
+        expectNoCalls(serviceMock.stage, serviceMock.install);
+      } else {
+        await refresh.catch((error) => {
+          throw new Error(runtimeLogs.join("\n"), { cause: error });
+        });
+        expect(readDaemonRuntimePinMigrationReceipt(process.env)).toEqual({
+          source_state: source,
+          phase: "complete",
+        });
+        expect(serviceMock.stage).toHaveBeenCalledTimes(stageOnly ? 1 : 0);
+        expect(serviceMock.install).toHaveBeenCalledTimes(stageOnly ? 0 : 1);
+      }
+      expect((await fs.readFile(source)).equals(before)).toBe(true);
+    },
+  );
 
   it("migrates legacy runtime intent before planning and preserves a malformed pin", async () => {
     await writeConfig({ gateway: { mode: "local" } });

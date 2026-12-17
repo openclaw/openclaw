@@ -195,12 +195,16 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
   });
   let pinSnapshot;
   try {
-    pinSnapshot = await withDaemonRuntimePinMigration(installEnv, () =>
-      readDaemonRuntimePinForInstall(
-        { kind: "gateway", env: installEnv },
-        existingServiceCommand,
-        opts.runtime !== undefined || opts.runtimePath !== undefined,
-      ),
+    pinSnapshot = await withDaemonRuntimePinMigration(
+      installEnv,
+      () =>
+        readDaemonRuntimePinForInstall(
+          { kind: "gateway", env: installEnv },
+          existingServiceCommand,
+          opts.runtime !== undefined || opts.runtimePath !== undefined,
+        ),
+      undefined,
+      { refreshInstalledGateway: Boolean(loaded && opts.force && existingManagedCommand) },
     );
   } catch (error) {
     fail(`Runtime pin inspection failed: ${String(error)}`);
