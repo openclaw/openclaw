@@ -37,6 +37,7 @@ import {
 import { observeEmbeddedAttemptPrompt } from "./attempt-prompt-support.js";
 import type { PreparedStreamRuntime } from "./attempt-stream-runtime.types.js";
 import { removeTrailingRequestBoundaryCompactedMessage } from "./attempt-transcript-helpers.js";
+import { captureOverflowSystemPrompt } from "./context-recovery-state.js";
 import { boundForkWorkingContext } from "./fork-working-context.js";
 import { buildAttemptMemoryCheckpoint } from "./memory-checkpoint.js";
 import { sessionMessagesContainIdempotencyKey } from "./pre-persisted-user-turn.js";
@@ -390,7 +391,16 @@ export async function runEmbeddedAttemptPromptPhase(
           : [promptBuildPrependContext, promptBuildAppendContext].filter(Boolean).join("\n\n"),
         pendingUserIdempotencyKey,
       });
-      attempt.onCompactionRequestBudget?.(compactionRequestBudget);
+      attempt.onCompactionRequestBudget?.(
+        compactionRequestBudget,
+        promptAssembly.hasSystemPromptHook
+          ? captureOverflowSystemPrompt(
+              attempt.model,
+              attempt.authProfileId,
+              promptContext.systemPromptForHook,
+            )
+          : undefined,
+      );
       if (preparedStreamRuntime.history.explicitChatFork) {
         const history = boundForkWorkingContext(
           activeSession.messages,
@@ -520,15 +530,24 @@ export async function runEmbeddedAttemptPromptPhase(
               }),
             }
           : {}),
-        prepareRequestTokenPressure: (context) => {
+        prepareRequestTokenPressure: (context, foregroundModel) => {
           const pressure = estimateFixedRequest(context);
-          if (!activeSession.isCompacting) {
+          // A nested checkpoint also needs pressure, but must not replace the
+          // foreground request used for overflow recovery.
+          if (foregroundModel && !activeSession.isCompacting) {
             attempt.onCompactionRequestBudget?.(
               createCompactionRequestBudget({
                 contextWindow: promptContext.contextTokenBudget,
                 reserveTokens,
                 fixedTokenPressure: pressure,
               }),
+              promptAssembly.hasSystemPromptHook
+                ? captureOverflowSystemPrompt(
+                    foregroundModel,
+                    attempt.authProfileId,
+                    context.systemPrompt,
+                  )
+                : undefined,
             );
           }
           return pressure;

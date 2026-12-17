@@ -561,11 +561,14 @@ fingerprints remain null; account startup retains responsibility for token
 rotation and any required ingress purge. Updates run this repair before account
 startup. After a manual package replacement, run `openclaw doctor --fix` first.
 
-Old `openclaw.extension.json` npm declaration stubs are ignored by discovery and
-Doctor. They are not plugin manifests, and their files remain unchanged. Reinstall
-the package with `openclaw plugins install npm:<package>` and update any explicit
-`plugins.load.paths` entry to the installed plugin root. To use the old automatic
-stub repair, run `openclaw doctor --fix` on `2026.9.7` before upgrading. Current
+If Doctor recognizes an entry as an alias for an available bundled plugin,
+`openclaw doctor --fix` removes it from `plugins.load.paths`. Keep independent
+`--link` paths.
+
+Discovery and Doctor ignore `openclaw.extension.json` stubs. Run
+`openclaw plugins install npm:<package>` and repoint explicit paths to the
+installed root. For automatic stub repair, run `openclaw doctor --fix` on
+`2026.9.7` before upgrading. Current
 `openclaw.plugin.json` manifests and npm package installation remain supported.
 
 Discord `voice.tts.<provider>` blocks and guild-channel `allow` and `agentId`

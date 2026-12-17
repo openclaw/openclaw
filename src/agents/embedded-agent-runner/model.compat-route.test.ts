@@ -26,6 +26,7 @@ import { createDiscoveredAgentModelNormalizer } from "../model-discovery-normali
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { mergeProviderModels } from "../models-config.merge.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.types.js";
+import { buildAgentRuntimePlan } from "../runtime-plan/build.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import { resolveAgentToolSurfacePlan } from "../tool-surface-model-plan.js";
 import { applyConfiguredProviderOverrides } from "./model.configured-overrides.js";
@@ -127,6 +128,148 @@ function createResolutionOptions(
 }
 
 describe("model route compatibility", () => {
+  it("keeps a withdrawn size out of the next plan without losing the admitted fallback", async () => {
+    const providerId = "local-refresh";
+    const id = "renamed-70b";
+    const route = { api: "openai-completions" as const, baseUrl: "http://localhost:8080/v1" };
+    const limits = { contextWindow: 24_000, contextTokens: 16_000, maxTokens: 2_048 };
+    // No inline API or registry hit. Preparation supplies the transport and fresh metadata.
+    const config = providerConfig(
+      { baseUrl: route.baseUrl },
+      [{ ...configuredModel, id, api: undefined, ...limits }],
+      providerId,
+    );
+    const admitted = { provider: providerId, id, name: id, ...route, parameterCount: 500_000_000 };
+    const catalog = { entries: [admitted], routeVariants: [admitted] };
+    const stores = createEmptyAgentDiscoveryStores();
+    const preparedModelRuntime = {
+      ...createEmptyPreparedModelRuntimeFixture({
+        config,
+        agentDir,
+        metadataSnapshot: createPluginMetadataSnapshotFixture(),
+        createStores: () => stores,
+      }),
+      inlineProviderModels: buildInlineProviderModels(config.models?.providers ?? {}),
+      capturedModelCatalog: { admitted: catalog, published: catalog },
+    };
+    const identity = { provider: providerId, modelId: id };
+    const preparedModelProfile = prepareCandidateModelProfile({
+      ...identity,
+      config,
+      runtime: "openclaw",
+      wireModelId: id,
+      selectedModel: admitted,
+    });
+    const current = makeProviderModelFixture({ provider: providerId, id, ...route });
+    let calls = 0;
+    for (const [row, count, size] of [
+      [{ ...current, parameterCount: 70_000_000_000 }, 70_000_000_000, "large"],
+      [current, undefined, undefined],
+      [undefined, admitted.parameterCount, "tiny"],
+      [current, undefined, undefined],
+    ] as const) {
+      const resolved = await resolveModelAsync(providerId, id, agentDir, config, {
+        ...stores,
+        preparedModelRuntime,
+        skipAgentDiscovery: true,
+        authProfileMode: "api_key",
+        runtimeHooks: {
+          ...resolveRuntimeHooks({ skipProviderRuntimeHooks: true }),
+          prepareProviderDynamicModel: async () => {
+            calls++;
+            return row;
+          },
+        },
+      });
+      assert(resolved.model);
+      expect(resolved.model).toMatchObject(limits);
+      expect(resolved.model.parameterCount).toBe(count);
+      const plan = buildAgentRuntimePlan({
+        ...identity,
+        config,
+        model: resolved.model,
+        preparedModelProfile,
+        harnessRuntime: "openclaw",
+        providerRuntimeHandle: { ...identity, prepared: true },
+      });
+      expect(plan.modelProfile?.resolved.context.modelSizeClass).toBe(size);
+    }
+    expect(calls).toBe(4);
+    expect(preparedModelProfile.modelProfile.resolved.context.modelSizeClass).toBe("tiny");
+  });
+
+  it.each(["same", "port", "api", "missing", "native"] as const)(
+    "binds an augmented Ollama total to the attempted compatible route (%s)",
+    async (variant) => {
+      const providerId = "ollama";
+      const id = "alias-70b";
+      const route = {
+        api: "openai-completions" as const,
+        baseUrl: "http://localhost:11434/v1",
+      };
+      const config = providerConfig(
+        route,
+        [{ ...configuredModel, id, params: { parameterCount: 70_000_000_000 } }],
+        providerId,
+      );
+      const catalogModel = {
+        ...makeProviderModelFixture({ provider: providerId, id, ...route }),
+        contextWindow: 32_768,
+      };
+      const { preparedModelRuntime } = createResolutionOptions(
+        config,
+        {
+          route,
+          catalogModel,
+          metadataSnapshot: createPluginMetadataSnapshotFixture(),
+        },
+        providerId,
+      );
+      const row = {
+        provider: providerId,
+        id,
+        name: id,
+        ...route,
+        ...(variant === "port" ? { baseUrl: "http://localhost:12434/v1" } : {}),
+        ...(variant === "api" ? { api: "ollama" as const } : {}),
+        ...(variant === "native" ? { nativeRuntime: "native" } : {}),
+        ...(variant === "missing" ? {} : { parameterCount: 500_000_000 }),
+      };
+      const captured = { entries: [row], routeVariants: [row] };
+      const resolved = await resolveModelAsync(providerId, id, agentDir, config, {
+        preparedModelRuntime: {
+          ...preparedModelRuntime,
+          capturedModelCatalog: { admitted: captured, published: captured },
+        },
+        selectedModelStores: true,
+        skipAgentDiscovery: true,
+        skipProviderRuntimeHooks: true,
+      });
+      assert(resolved.model);
+      expect(resolved.model).toMatchObject({ provider: providerId, id, ...route });
+      const identity = { provider: providerId, modelId: id };
+      const preparedModelProfile = prepareCandidateModelProfile({
+        ...identity,
+        config,
+        runtime: "openclaw",
+        wireModelId: id,
+        selectedModel: row,
+      });
+      const plan = buildAgentRuntimePlan({
+        ...identity,
+        config,
+        model: resolved.model,
+        preparedModelProfile,
+        harnessRuntime: "openclaw",
+        providerRuntimeHandle: { ...identity, prepared: true },
+      });
+      expect(resolved.model.parameterCount).toBe(variant === "same" ? 500_000_000 : undefined);
+      expect(plan.modelProfile?.resolved.context.modelSizeClass).toBe(
+        variant === "same" ? "tiny" : undefined,
+      );
+    },
+  );
+
   it("marks provider normalization only after merging the selected model's overrides", () => {
     const { catalogModel, metadataSnapshot } = createCatalogFixture();
     const config = providerConfig({ baseUrl: catalogRoute.baseUrl }, [
