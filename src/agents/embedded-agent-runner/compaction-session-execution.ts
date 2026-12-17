@@ -130,7 +130,12 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
       workspaceDir: effectiveWorkspace,
       apiRegistry: getModelRegistryRuntime(modelRegistry).apiRegistry,
     });
-    const initialSystemPromptText = await buildSystemPromptText();
+    // Rebuilding a replaced prompt would reintroduce excluded workspace files.
+    const initialSystemPromptText =
+      accountingRecorder?.readOverflowSystemPrompt?.(
+        effectiveModel,
+        runtime.apiKeyInfo.profileId,
+      ) ?? (await buildSystemPromptText());
     const sessionManager = guardSessionManager(
       memoryTranscript?.sessionManager ??
         (await SessionManager.openAsync(
