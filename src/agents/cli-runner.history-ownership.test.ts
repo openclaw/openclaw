@@ -163,9 +163,35 @@ it.each([
     mixed: false,
     unkeyedNote: true,
   },
+  {
+    label: "terminal whole row after unknown matching pre-tool group",
+    stopReason: "tool_use",
+    mixed: false,
+    unkeyedPriorSuffix: true,
+  },
+  {
+    label: "terminal pre-tool group after unknown matching pre-tool group",
+    stopReason: "tool_use",
+    mixed: true,
+    unkeyedPriorSuffix: true,
+  },
+  {
+    label: "unkeyed whole row after known matching pre-tool group",
+    stopReason: "tool_use",
+    mixed: false,
+    knownPriorSuffix: true,
+    unkeyedCurrent: true,
+  },
 ])(
   "keeps stale notes hidden when a native-only tool snapshot is accepted ($label)",
-  async ({ stopReason, mixed, unkeyedNote = false }) => {
+  async ({
+    stopReason,
+    mixed,
+    unkeyedNote = false,
+    unkeyedPriorSuffix = false,
+    knownPriorSuffix = false,
+    unkeyedCurrent = false,
+  }) => {
     const { target, context } = await prepareHistoryRun("current-native", "current-native-run");
     const replies: CliNativeReply[] = [];
     const tools: string[] = [];
@@ -176,9 +202,14 @@ it.each([
       onToolUseStart: ({ toolCallId }) => tools.push(toolCallId),
     });
     const note = { type: "text", text: "Checking." };
-    const answer = { type: "text", text: "The answer is 42." };
+    const matchingPriorSuffix = unkeyedPriorSuffix || knownPriorSuffix;
+    const answer = {
+      type: "text",
+      text: matchingPriorSuffix ? "Tests pass." : "The answer is 42.",
+    };
     const currentNote = { type: "text", text: "Looking." };
-    const noteText = note.text + (mixed ? answer.text : "");
+    const mixedNote = mixed || matchingPriorSuffix;
+    const noteText = note.text + (mixedNote ? answer.text : "");
     const currentText = (mixed ? currentNote.text : "") + answer.text;
     const snapshot = (
       uuid: string,
@@ -201,9 +232,9 @@ it.each([
     parser.push(
       joinJsonlFrames(
         { type: "system", subtype: "init", session_id: "native-current" },
-        ...(mixed
+        ...(mixedNote
           ? [
-              snapshot("note-A", "message-A", [
+              snapshot("note-A", unkeyedPriorSuffix ? undefined : "message-A", [
                 note,
                 { type: "tool_use", id: "read-first", name: "Read", input: {} },
                 answer,
@@ -225,8 +256,8 @@ it.each([
               ),
             ]),
         toolResult("read-first"),
-        ...(mixed ? [toolResult("after-first")] : []),
-        snapshot("answer-B", "message-B", [
+        ...(mixedNote ? [toolResult("after-first")] : []),
+        snapshot("answer-B", unkeyedCurrent ? undefined : "message-B", [
           ...(mixed
             ? [currentNote, { type: "tool_use", id: "before-next", name: "Read", input: {} }]
             : []),
@@ -248,7 +279,8 @@ it.each([
     expect(output?.errorText).toBeUndefined();
     expect(tools).toEqual([
       "read-first",
-      ...(mixed ? ["after-first", "before-next"] : []),
+      ...(mixedNote ? ["after-first"] : []),
+      ...(mixed ? ["before-next"] : []),
       "read-next",
     ]);
     expect(rejected).toEqual([]);

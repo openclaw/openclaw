@@ -151,16 +151,26 @@ export function createClaudeNativeReplies(
         matches ||= lengths.has(accepted.length);
       }
       if (!matches) {
-        const candidate = candidates.find(
-          ({ reply, preToolAnswerStart }) =>
-            preToolAnswerStart !== undefined &&
-            reply.text.slice(preToolAnswerStart).trim() === accepted,
+        const wholeAnswer = ({ reply }: (typeof candidates)[number]) =>
+          reply.text.trim() === accepted;
+        const preToolAnswer = ({ reply, preToolAnswerStart }: (typeof candidates)[number]) =>
+          preToolAnswerStart !== undefined &&
+          reply.text.slice(preToolAnswerStart).trim() === accepted;
+        const current = candidates.filter(
+          (candidate) => messageId !== undefined && candidate.messageId === messageId,
         );
+        const candidate =
+          current.find(wholeAnswer) ??
+          current.find(preToolAnswer) ??
+          candidates.find(wholeAnswer) ??
+          candidates.find(preToolAnswer);
         if (candidate) {
           candidate.reply = {
             ...candidate.reply,
             commentary: false,
-            answerStart: candidate.preToolAnswerStart || undefined,
+            answerStart: wholeAnswer(candidate)
+              ? undefined
+              : candidate.preToolAnswerStart || undefined,
           };
           callbacks.onNativeReply?.(candidate.reply);
         }
