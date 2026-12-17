@@ -169,6 +169,9 @@ function readTransactionControl(
     if (!remaining) {
       break;
     }
+    if (mode === "statement" && !transactionControlPrefix.test(remaining)) {
+      return undefined;
+    }
     statements += 1;
     const end = remaining.includes(";") ? findSqlCharacter(remaining, ";") : -1;
     const statement = end < 0 ? remaining : remaining.slice(0, end);

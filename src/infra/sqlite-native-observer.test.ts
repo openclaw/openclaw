@@ -3,6 +3,7 @@ import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { openNodeSqliteDatabase, requireNodeSqlite } from "./node-sqlite.js";
 import { hasPendingSqliteNativeExecution } from "./sqlite-native-observer.js";
+import { classifySqliteMutation } from "./sqlite-schema-mutation.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const open = (location = ":memory:") => openNodeSqliteDatabase(location);
@@ -285,3 +286,64 @@ it("preserves a recoverable native row-conversion failure without losing the nex
     return results;
   });
 });
+
+it.each(["statement", "batch"] as const)(
+  "keeps independent CTE data and DDL schema classification in %s mode",
+  (mode) => {
+    expect(
+      classifySqliteMutation(
+        "WITH item AS (SELECT 1) INSERT INTO records SELECT * FROM item",
+        mode,
+      ),
+    ).toMatchObject({ dataChange: true, schemaChange: false, control: undefined });
+    expect(
+      classifySqliteMutation(
+        'WITH "UPDATE" AS (SELECT 1 AS "DELETE") SELECT * FROM "UPDATE"',
+        mode,
+      ),
+    ).toMatchObject({ dataChange: false, schemaChange: false, control: undefined });
+    expect(classifySqliteMutation("/* SELECT */ CREATE TABLE records(value)", mode)).toMatchObject({
+      dataChange: false,
+      schemaChange: true,
+      control: undefined,
+    });
+    expect(
+      classifySqliteMutation(
+        " ; /* BEGIN */ -- RELEASE\n ROLLBACK TRANSACTION TO SAVEPOINT item",
+        mode,
+      ).control,
+    ).toEqual({ kind: "ROLLBACK", single: true, outerRollback: false });
+    expect(classifySqliteMutation(" ; -- prefix\n ROLLBACK TRANSACTION;", mode).control).toEqual({
+      kind: "ROLLBACK",
+      single: true,
+      outerRollback: true,
+    });
+  },
+);
+
+it("keeps trailing transaction controls batch-only", () => {
+  const sql = "WITH item AS (SELECT '; BEGIN' AS value) SELECT * FROM item; /* next */ ROLLBACK";
+  expect(classifySqliteMutation(sql, "statement").control).toBeUndefined();
+  expect(classifySqliteMutation(sql, "batch").control).toEqual({
+    kind: "ROLLBACK",
+    single: false,
+    outerRollback: true,
+  });
+});
+
+it("preserves native CTE writes and transaction rollback outcomes", () =>
+  expectNativeBehavior((db) => {
+    db.exec("CREATE TABLE records(value INTEGER); INSERT INTO records VALUES (1)");
+    db.prepare("WITH item AS (SELECT 2) INSERT INTO records SELECT * FROM item").run();
+    db.prepare("/* comment */ BEGIN").run();
+    db.prepare("SAVEPOINT step").run();
+    db.prepare("WITH item AS (SELECT 3) UPDATE records SET value=(SELECT * FROM item)").run();
+    db.prepare("-- control\nROLLBACK TO step").run();
+    db.prepare("RELEASE step").run();
+    db.prepare("COMMIT").run();
+    return db
+      .prepare(
+        'WITH "UPDATE" AS (SELECT value FROM records) SELECT value FROM "UPDATE" ORDER BY value',
+      )
+      .all();
+  }));
