@@ -254,7 +254,7 @@ function promoteQueuedSteer(
 export function captureInterruptibleSteerTarget(input: SessionControllerInput) {
   const active = input.mailbox.owner.active;
   const injection = active && getAttachedBackend(active)?.messageInjectionV2;
-  const inTurn = input.custody.enqueued && injection?.queuedSteer === "in-turn";
+  const inTurn = injection?.queuedSteer === "in-turn";
   const control = inTurn ? undefined : injection?.steerNow;
   if (!inTurn && control?.read(input.instance.id, true)?.status !== "available") {
     return undefined;
@@ -314,13 +314,8 @@ export async function sendSessionControllerSteer(
         getAttachedBackend(active)?.messageInjectionV2?.steerNow === control
       ) {
         assertCurrent();
-        const result = await control.send(input.instance.id);
-        if (
-          result.status !== "interrupted" &&
-          result.status !== "settled" &&
-          input.mailbox.owner.active === active &&
-          getAttachedBackend(active)?.messageInjectionV2?.steerNow === control
-        ) {
+        const result = control.send(input.instance.id);
+        if (result.status !== "interrupted" && result.status !== "settled") {
           interruptForSteer(input, active, assertCurrent);
         }
       }
@@ -423,9 +418,7 @@ export async function sendSessionControllerSteerNow(
   if (pending.result) {
     return pending.result;
   }
-  const interrupt = (
-    queuedTools?: string[],
-  ): ReplySteerNowResult | Promise<ReplySteerNowResult> => {
+  const interrupt = (queuedTools?: string[]): ReplySteerNowResult => {
     assertCurrent();
     input.sourceAdapter?.authority?.assertCurrent?.();
     const current = resolvePendingSteerControl(input);
@@ -434,12 +427,6 @@ export async function sendSessionControllerSteerNow(
       return { status: "settled", tools: [] };
     }
     const result = queuedTools ? undefined : current.control?.send(pending.queueIdentity);
-    if (result instanceof Promise) {
-      pending.result = result.then((outcome) =>
-        outcome.status === "blocked" ? interrupt(outcome.tools) : outcome,
-      );
-      return pending.result;
-    }
     if (result?.status === "settled") {
       return result;
     }

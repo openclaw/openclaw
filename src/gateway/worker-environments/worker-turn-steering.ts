@@ -3,10 +3,11 @@ import type { WorkerLiveEventParams } from "../../../packages/gateway-protocol/s
 import { WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES } from "../../../packages/gateway-protocol/src/schema/worker-inference.js";
 import {
   WORKER_TURN_STEER_EVENT,
+  WORKER_TURN_STEER_NOW_EVENT,
   WORKER_TURN_STEER_WITHDRAW_EVENT,
   type WorkerTurnSteerFrame,
   type WorkerTurnSteerReceiptParams,
-  type WorkerTurnSteerWithdrawFrame,
+  type WorkerTurnSteerControlFrame,
   validateWorkerTurnSteerFrame,
 } from "../../../packages/gateway-protocol/src/schema/worker-turn-steer.js";
 import {
@@ -51,13 +52,14 @@ type PendingSteer = {
   /** The worker reports this input's queue state and answers withdrawal. */
   receipts?: true;
   acceptance?: boolean;
-  withdrawRequested?: "source_cancelled" | "transcript_commit_timeout" | "steer_now";
+  waitingForTool: boolean;
+  withdrawRequested?: "source_cancelled" | "transcript_commit_timeout";
   releaseAbort?: () => void;
   /** Its row entered a commit whose outcome this owner may not observe. */
   committing?: true;
 };
 
-type SteerSinkFrame = WorkerTurnSteerFrame | WorkerTurnSteerWithdrawFrame;
+type SteerSinkFrame = WorkerTurnSteerFrame | WorkerTurnSteerControlFrame;
 
 /** The admitted pending input a committed steer row consumes in the same transcript write. */
 export type WorkerSteerCustody = NonNullable<
@@ -160,6 +162,7 @@ export function createWorkerTurnSteering(params: {
     const deadlineAt = deadlineMs === undefined ? undefined : Date.now() + Math.max(1, deadlineMs);
     const entry: PendingSteer = {
       options,
+      waitingForTool: options?.steeringTiming === "after-tool",
       prepared: undefined,
       result: createDeferredCore(),
       admitted: createDeferredCore(),
@@ -282,7 +285,8 @@ export function createWorkerTurnSteering(params: {
     const entry = pending.get(identity);
     return entry?.receipts &&
       entry.acceptance &&
-      entry.options?.steeringTiming === "after-tool" &&
+      sendTiming &&
+      entry.waitingForTool &&
       !entry.committing &&
       !entry.withdrawRequested &&
       canSteer()
@@ -302,19 +306,20 @@ export function createWorkerTurnSteering(params: {
             : pendingQueue(identity)
               ? { status: "available", tools: [] }
               : undefined,
-        async send(identity): Promise<ReplySteerNowResult> {
+        send(identity): ReplySteerNowResult {
           const entry = pendingQueue(identity);
-          if (entry) {
-            withdraw(identity, entry, "steer_now");
-            try {
-              await entry.result.promise;
-            } catch (error) {
-              if (error instanceof MessageInjectionWithdrawnError) {
-                return { status: "blocked", tools: [] };
-              }
-            }
+          if (runEpoch === undefined || !entry) {
+            return { status: "settled", tools: [] };
           }
-          return { status: "settled", tools: [] };
+          const sent = send?.({
+            type: "event",
+            event: WORKER_TURN_STEER_NOW_EVENT,
+            payload: { runEpoch, runId: params.runId, steerIdentity: identity },
+          });
+          if (sent) {
+            entry.waitingForTool = false;
+          }
+          return { status: sent ? "interrupted" : "settled", tools: [] };
         },
       },
       queueMessage: (text, options, assertCurrent) => steer(text, options, assertCurrent),
@@ -501,12 +506,6 @@ export function createWorkerTurnSteering(params: {
 }
 
 function withdrawnError(requested: PendingSteer["withdrawRequested"]) {
-  if (requested === "steer_now") {
-    return new MessageInjectionWithdrawnError(
-      "Worker returned the pending input",
-      "steering_closed",
-    );
-  }
   if (requested === "source_cancelled") {
     return new MessageInjectionWithdrawnError(
       "queued steering message was cancelled before delivery",

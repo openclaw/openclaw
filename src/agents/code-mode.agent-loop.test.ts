@@ -440,7 +440,7 @@ describe("Code Mode agent-loop error recovery", () => {
     expect(await readFile(join(state.workspaceDir, "executions.txt"), "utf8")).toBe("run\n");
   });
 
-  it.for(["exec", "process poll", "queued exec"])(
+  it.for(["exec", "process poll", "queued exec", "promoted exec"])(
     "delivers input during %s and keeps the exact result",
     async (waitKind, { onTestFinished }) => {
       const { state, shell, scopeKey } = await nativeExecFixture(
@@ -459,6 +459,7 @@ describe("Code Mode agent-loop error recovery", () => {
       const timer = setTimeout(() => fs.unwatchFile(release), 10000);
       fs.appendFileSync(${JSON.stringify(started)}, "started");`);
       const queued = waitKind === "queued exec";
+      const promote = waitKind === "promoted exec";
       const correction = "Check this result.";
       let session!: AgentSession;
       const observed: Context[] = [];
@@ -509,11 +510,17 @@ describe("Code Mode agent-loop error recovery", () => {
       const accepted = createDeferred<boolean>();
       const receipt = steerActiveSessionWithOptionalDeliveryWait(session, correction, {
         waitForTranscriptCommit: true,
-        ...(queued ? { steeringTiming: "after-tool", onQueueAccepted: accepted.resolve } : {}),
+        ...(queued || promote
+          ? { steeringTiming: "after-tool", onQueueAccepted: accepted.resolve }
+          : {}),
       });
-      if (queued) {
+      if (queued || promote) {
         expect(await accepted.promise).toBe(true);
-        await writeFile(release, "finish");
+        if (promote) {
+          session.agent.promoteSteeringMessage((message) => message.role === "user");
+        } else {
+          await writeFile(release, "finish");
+        }
       }
       const { agent } = await run;
       await receipt;

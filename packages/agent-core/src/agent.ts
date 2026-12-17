@@ -238,8 +238,15 @@ export class Agent {
     return this.steeringQueue.admit(message);
   }
 
+  promoteSteeringMessage(predicate: (message: AgentMessage) => boolean): void {
+    const message = this.steeringQueue.findPending(predicate);
+    if (message && this.afterTool.delete(message)) {
+      this.steeringQueue.notify();
+    }
+  }
+
   private hasInterruptingInput(): boolean {
-    return this.steeringQueue.hasPending(
+    return this.hasPendingSteeringMessage(
       (message) => !this.afterTool.has(message) && !isOpenClawSystemUpdateMessage(message),
     );
   }
@@ -270,7 +277,7 @@ export class Agent {
   }
 
   hasPendingSteeringMessage(predicate: (message: AgentMessage) => boolean): boolean {
-    return this.steeringQueue.hasPending(predicate);
+    return this.steeringQueue.findPending(predicate) !== undefined;
   }
 
   get signal(): AbortSignal | undefined {

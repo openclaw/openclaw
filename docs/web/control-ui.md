@@ -509,10 +509,10 @@ finish its current response. A different queue policy set for the session or
 server can keep follow-ups separate. If a worker cannot wait for the current
 tool, the message stays queued until the reply ends.
 
-Choose **Steer** on a queued message to send it into the current reply
-when a worker can accept it. Otherwise, **Steer** and **Send now** interrupt
-the current step. If the step cannot stop on its own, OpenClaw ends the
-reply and waits for cleanup before starting your message.
+Choose **Steer** or **Send now** to change course. A worker takes the
+message in the current reply, ending its wait when possible. Otherwise it
+waits for the tool. If the reply refuses the message, OpenClaw can start
+a new turn after cleanup.
 A command already running in the background can continue. If the current reply
 uses different permissions, OpenClaw runs your message under your own permissions.
 
