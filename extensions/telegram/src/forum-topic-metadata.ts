@@ -53,10 +53,14 @@ export async function resolveTelegramForumTopicMetadata(params: {
     await recordCreation(created, msg.from?.id);
   }
   const reply = msg.reply_to_message;
+  // In a bot DM, Telegram can assign the creation service message its own ID.
+  // Its thread ID takes precedence even if the message ID matches another topic.
+  const replyTopicId =
+    msg.chat.type === "private"
+      ? (reply?.message_thread_id ?? reply?.message_id)
+      : reply?.message_id;
   const replyCreated =
-    reply?.message_id === threadId && reply.chat.id === chatId
-      ? reply.forum_topic_created
-      : undefined;
+    reply?.chat.id === chatId && replyTopicId === threadId ? reply.forum_topic_created : undefined;
   const historicalImplicit = msg.chat.type === "private" && replyCreated?.is_name_implicit === true;
   const current = replyCreated
     ? await getTopicMetadata(chatId, threadId, scope, params.observation)

@@ -115,11 +115,11 @@ function hasExplicitAttachmentPayload(
   );
 }
 
-function hasExplicitSendMediaSource(
+export function applySendMediaPrecedence(
   args: Record<string, unknown>,
   extraParamKeys?: readonly string[],
-): boolean {
-  return (
+): void {
+  const explicit =
     buildActionMediaSourceParamKeys(extraParamKeys).some((key) => {
       const entry = resolveMediaParamEntry(args, key);
       const value = entry?.target === args ? normalizeOptionalString(entry.value) : undefined;
@@ -128,8 +128,14 @@ function hasExplicitSendMediaSource(
     readStringArrayParam(args, "mediaUrls")?.some(
       (value) => value !== SEND_BUFFER_DRY_RUN_MEDIA_URL,
     ) === true ||
-    collectAttachmentSources(args).length > 0
-  );
+    collectAttachmentSources(args).length > 0;
+  if (explicit) {
+    const contentType = readAttachmentContentType(args);
+    if (contentType) {
+      args.contentType = contentType;
+    }
+    delete args.buffer;
+  }
 }
 
 export function collectAttachmentSources(
@@ -433,14 +439,7 @@ export async function hydrateAttachmentParamsForAction(params: {
   }
   if (params.action === "send" || params.action === "thread-reply") {
     const { args, sendBufferHandoff } = params;
-    if (hasExplicitSendMediaSource(args, params.extraParamKeys)) {
-      const contentType = readAttachmentContentType(args);
-      if (contentType) {
-        args.contentType = contentType;
-      }
-      delete args.buffer;
-      return;
-    }
+    applySendMediaPrecedence(args, params.extraParamKeys);
     const rawBuffer = readToolStringParam(args, "buffer", { trim: false });
     if (!rawBuffer) {
       return;
