@@ -214,17 +214,10 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
           ? (input.job.state?.restartResume?.sessionId ??
             (retry !== true ? retry?.sessionId : undefined))
           : undefined,
+      requireResume: input.job.state?.restartResume !== undefined,
       exactRunSession: usesExactRunSession,
       hookExternalContentSource,
     });
-    if (
-      input.job.state?.restartResume &&
-      cronSession.sessionEntry.sessionId !== input.job.state.restartResume.sessionId
-    ) {
-      throw new Error(
-        "The interrupted automation session is unavailable; it was not restarted from scratch.",
-      );
-    }
     const sourceEntry = sourceSessionKey ? cronSession.store[sourceSessionKey] : undefined;
     const sourceSessionGeneration = input.job.sourceConversation
       ? { sessionId: input.job.sourceConversation.sessionId, lifecycleRevision: undefined }

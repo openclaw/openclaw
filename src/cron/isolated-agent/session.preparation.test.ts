@@ -348,14 +348,19 @@ it("reclaims eligible ready cron run rows with tightened policy, rejects invalid
         row as never,
       );
     }
-    const fresh = await prepareCronSession({
-      cfg: { session: { reset: { mode: "none" } } },
+    const input = {
+      cfg: { session: { reset: { mode: "none" as const } } },
       agentId: "main",
       sessionKey: key,
       nowMs: now,
       forceNew: true,
       resumeSessionId: resumeId,
-    });
+    };
+    await expect(
+      prepareCronSession({ ...input, requireResume: true }),
+      label,
+    ).rejects.toThrow("The interrupted automation session is unavailable");
+    const fresh = await prepareCronSession(input);
     expect(fresh.isNewSession, label).toBe(true);
     expect(fresh.sessionEntry.sessionId, label).not.toBe(resumeId);
   }

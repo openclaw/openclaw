@@ -139,6 +139,7 @@ type CronSessionParams = {
   agentId: string;
   forceNew?: boolean;
   resumeSessionId?: string;
+  requireResume?: boolean;
   exactRunSession?: boolean;
   hookExternalContentSource?: SessionEntry["hookExternalContentSource"];
 };
@@ -208,6 +209,11 @@ export function resolveCronSession(
   const entry = store[sourceSessionKey || params.sessionKey];
   const id = params.forceNew ? params.resumeSessionId : undefined;
   const resume = id ? resumableCronRun(store[`${params.sessionKey}:run:${id}`], id) : undefined;
+  if (params.requireResume && !resume) {
+    throw new Error(
+      "The interrupted automation session is unavailable; it was not restarted from scratch.",
+    );
+  }
   const sessionWorkStartError = resolveSessionWorkStartError(params.sessionKey, targetEntry);
   if (sessionWorkStartError) {
     throw new Error(sessionWorkStartError);

@@ -440,7 +440,7 @@ function drainCronQueueInDatabase(
           (job.state.restartResume.receiptId !== receipt.receiptId ||
             receipt.configRevision !== resolveCronJobConfigRevision(job) ||
             job.state.restartResume.phase !== "pending")
-        ? "cron: interrupted job changed before it could resume"
+        ? "cron: interrupted job is no longer eligible to resume"
         : (!isJobEnabled(job) &&
               ((context.mode !== "force" && context.mode !== "on-exit") ||
                 isPluginCommandCronJob(job))) ||
