@@ -352,18 +352,18 @@ export async function prepareMessageRoute(params: {
   const defersExternalTargetResolution =
     gatewayBindsRecipient ||
     (delegatesActionToGateway &&
-    !dryRun &&
-    shouldDeferExternalMessageActionTargetResolution({
-      channel,
-      action,
-      cfg,
-      params: actionParams,
-      accountId: accountId ?? undefined,
-      conversationReadOrigin: normalizeConversationReadInvocationOrigin(
-        input.conversationReadOrigin,
-      ),
-      messageActionAuthorization: input.messageActionAuthorization,
-    }));
+      !dryRun &&
+      shouldDeferExternalMessageActionTargetResolution({
+        channel,
+        action,
+        cfg,
+        params: actionParams,
+        accountId: accountId ?? undefined,
+        conversationReadOrigin: normalizeConversationReadInvocationOrigin(
+          input.conversationReadOrigin,
+        ),
+        messageActionAuthorization: input.messageActionAuthorization,
+      }));
   let assertReadAuthorityCurrent: (() => void) | undefined;
   let assertTargetAuthorityCurrent: (() => void) | undefined;
   if (!delegatesActionToGateway || dryRun) {
