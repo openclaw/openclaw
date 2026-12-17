@@ -53,6 +53,7 @@ function createSealedRecoveryBuildConfig(entry: typeof managedHandoffRuntimeEntr
     deps: { alwaysBundle: () => true, onlyBundle: false },
     outExtensions: () => ({ js: ".mjs" }),
     outputOptions: { codeSplitting: false },
+    minify: { codegen: true, compress: true, mangle: { keepNames: true } },
     shims: true,
     sourcemap: false,
   } satisfies UserConfig;

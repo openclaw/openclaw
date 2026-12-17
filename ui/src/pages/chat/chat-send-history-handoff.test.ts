@@ -7,9 +7,12 @@ import * as dialogs from "../../components/confirm-dialog.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { createDictationAudio } from "./chat-dictation.test-support.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
+import { retireChatHistoryRead } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { findChatSendPayload, makeChatHost, requestCalls } from "./chat-host.test-support.ts";
+import { flushStoredChatOutbox } from "./chat-outbox-drain.ts";
 import { moveQueuedChatMessage, resumeStoredChatOutboxes as drain } from "./chat-send-actions.ts";
+import { chatOutboxDrainDependencies } from "./chat-send-delivery.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { beginQueuedMessageEdit, cancelQueuedMessageEdit } from "./queued-message-edit.ts";
@@ -206,6 +209,36 @@ it.each(["before support", "during support"])(
     }
   },
 );
+
+it("keeps a readiness wake that arrives while a foreground send leaves retired history", async () => {
+  const { history, result, host, loading } = pendingHistory(false, { chatMessage: "Send once" });
+  const delivery = vi.spyOn(chatOutboxDrainDependencies, "sendQueuedChatMessage");
+  const submitting = handleSendChat(host, undefined, undefined, new Event("submit"));
+  try {
+    await vi.waitFor(() => expect(delivery).toHaveBeenCalledOnce());
+    const runId = host.chatQueue[0]?.sendRunId;
+    expect(runId).toBeTypeOf("string");
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+    retireChatHistoryRead(host);
+    const wakes = [
+      flushStoredChatOutbox(host, chatOutboxDrainDependencies),
+      flushStoredChatOutbox(host, chatOutboxDrainDependencies),
+    ];
+    history.resolve(result);
+    await Promise.all([loading, submitting, ...wakes]);
+    await vi.waitFor(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(1));
+    expect(findChatSendPayload(host)).toMatchObject({
+      message: "Send once",
+      idempotencyKey: runId,
+    });
+    expect(requestCalls(host.request, "chat.history")).toHaveLength(2);
+    expect(host.chatQueue).toHaveLength(0);
+  } finally {
+    history.resolve(result);
+    await Promise.all([loading, submitting]);
+    host.sessions.dispose();
+  }
+});
 
 it("holds attachments across history settlement", async () => {
   const dataUrl = "data:text/plain;base64,aGVsbG8=";

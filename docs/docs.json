@@ -52,7 +52,7 @@
     },
     {
       "source": "/providers/qwen-oauth",
-      "destination": "/providers/qwen#retired-qwen-portal-authentication"
+      "destination": "/providers/qwen#getting-started"
     },
     {
       "source": "/refactor/canvas",
@@ -2051,10 +2051,12 @@
                       "plugins/beam",
                       "plugins/cloudflare",
                       "plugins/geolocation",
+                      "plugins/github",
                       "plugins/logbook",
                       "plugins/mcp-relay",
                       "plugins/oc-path",
                       "plugins/session-share",
+                      "plugins/team-reports",
                       "plugins/workboard",
                       "plugins/zalouser"
                     ]
@@ -2372,7 +2374,8 @@
                 "group": "Overview",
                 "pages": [
                   "providers/index",
-                  "providers/models"
+                  "providers/models",
+                  "providers/openai-compatible"
                 ]
               },
               {
@@ -3426,6 +3429,7 @@
                 "group": "Release notes",
                 "pages": [
                   "releases/index",
+                  "releases/2026.12.14",
                   "releases/2026.12.13",
                   "releases/2026.12.12",
                   "releases/2026.12.11",

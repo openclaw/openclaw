@@ -179,6 +179,11 @@ export function createUsageCostCollectionAccess(params: {
   };
   const access: UsageCostCollectionAccess = {
     env,
+    archiveScope: {
+      agentId: location.agentId,
+      storePath: location.storePath,
+      includePrimaryAliases: operation.kind === "refresh",
+    },
     listSqliteMetadataStores: () => input.archiveStorePaths,
     resolveSqliteStorePath: (agentId, storePath) => target(agentId, storePath).path,
     readSqliteArchives: (agentId, storePath, archiveNames) => {
