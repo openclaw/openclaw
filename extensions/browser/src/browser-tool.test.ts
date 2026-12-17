@@ -2256,7 +2256,7 @@ it("hides the reserved tab, drops a late read and wakes only the requesting conv
   const tool = registeredTool({ agentId: "main", sessionKey });
   const { captureSessionEventTarget: capture, enqueueSessionEvent: enqueue } = loginEvents;
   const account = { targetId: "raw", tabId: "t1", url: "https://example.test/" };
-  const tabs = [account, { targetId: "other" }];
+  const tabs = [account, { targetId: "other", url: "https://other.test/" }];
   const call = (action: string, targetId?: string) =>
     tool.execute(action, { action, target: "host", targetId });
   const request = async () => {
@@ -2285,6 +2285,26 @@ it("hides the reserved tab, drops a late read and wakes only the requesting conv
   expect(JSON.stringify(listed)).not.toContain(account.url);
   await expect(call("stop")).resolves.toMatchObject({ details: { status: "login_pending" } });
   expect(client.browserStop).not.toHaveBeenCalled();
+  login.form = {
+    origin: "https://example.test",
+    publicKey: "fixture",
+    inputs: ["text", "password"],
+  };
+  const fields = [
+    { label: "Team", type: "text", secret: false },
+    { label: "Access phrase", type: "password", secret: false },
+  ];
+  client.browserTabs.mockResolvedValueOnce({ running: true, tabs });
+  await expect(
+    tool.execute("wrong", { action: "requestLogin", target: "host", targetId: "other", fields }),
+  ).rejects.toThrow("already");
+  await expect(
+    tool.execute("continue", { action: "requestLogin", target: "host", fields }),
+  ).resolves.toMatchObject({ details: { status: "login_requested", targetId: "raw" } });
+  expect(login.form.fields).toMatchObject([
+    { label: "Team", secret: false },
+    { label: "Access phrase", secret: true },
+  ]);
   await expect(finishBrowserLogin("agent:main:other", login.id, false)).rejects.toThrow("ended");
   expect(enqueue).not.toHaveBeenCalled();
   const accepted = createDeferred<{ ok: true }>();

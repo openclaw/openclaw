@@ -1,7 +1,7 @@
 import type { QuestionDraft, QuestionPrompt } from "../../../app/question-prompt.ts";
 
 export type QuestionPanelQuestion = QuestionPrompt["questions"][number] & {
-  visibilityLabels?: { show: string; hide: string };
+  inputType?: string;
 };
 
 export type QuestionPanelViewModel = {

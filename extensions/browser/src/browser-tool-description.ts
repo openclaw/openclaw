@@ -53,7 +53,7 @@ export function createBrowserToolDefinition(
   const lines = [
     "Control the browser.",
     actions.has("requestLogin")
-      ? 'Use {"action":"tabs"} first for an existing page. Read the matching tab in place. When sign-in blocks the task, use requestLogin on that tab. It returns immediately. Do other work or end your turn. Do not use that tab until OpenClaw wakes you with the handback event. Never ask for passwords or codes in chat.'
+      ? 'Use {"action":"tabs"} first for an existing page. Read the matching tab in place. For private form entry call requestLogin on that tab. Include fields in page order, each with label (string), type (HTML input type) and secret (boolean for masking). Users send values directly to the page. Never request or repeat them in a message. If another step is needed, call requestLogin again as directed. Otherwise do other work or end your turn. Leave the tab alone until the completion event wakes you.'
       : undefined,
     capabilities.tabBound
       ? "This run uses the assigned tab. Omit targetId."

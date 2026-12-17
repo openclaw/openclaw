@@ -20,7 +20,11 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { BrowserDashboardResponse } from "./browser-dashboard.types.js";
-import { createBrowserToolTabGuard, resolveBrowserPanelSessionKey } from "./browser-login.js";
+import {
+  createBrowserToolTabGuard,
+  privateFormInstruction,
+  resolveBrowserPanelSessionKey,
+} from "./browser-login.js";
 import {
   createBrowserNodeProxyRequest,
   createBrowserNodeSessionTabRoute,
@@ -103,6 +107,7 @@ function withBrowserTabDetails(
   identity: BrowserTabIdentity | undefined,
   canRequestLogin: boolean,
   signInForm: boolean,
+  inputTypes?: string[],
 ): AgentToolResult<unknown> {
   const details = asNullableRecord(result.details);
   if (
@@ -139,7 +144,7 @@ function withBrowserTabDetails(
         {
           type: "text" as const,
           text: signInForm
-            ? `This tab shows a sign-in form. If it blocks the task, ask the user to sign in privately by calling browser with ${nextCall}.`
+            ? `If the form blocks this task, ask the user privately. ${privateFormInstruction(nextCall, inputTypes)}`
             : `Read the page text on this tab. Call browser with ${nextCall}.`,
         },
       ],
@@ -789,6 +794,7 @@ export function createBrowserTool(
             tabIdentity,
             canRequestLogin && ["open", "text", "snapshot", "navigate"].includes(action),
             observed.signInForm === true,
+            observed.inputTypes,
           )
         : result;
       if (

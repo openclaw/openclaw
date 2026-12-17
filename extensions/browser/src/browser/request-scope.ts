@@ -7,6 +7,7 @@ export type BrowserPageObservation = {
   read: boolean;
   startedOrOpened: boolean;
   signInForm?: "check" | "probe" | boolean;
+  inputTypes?: string[];
 };
 
 type BrowserRequestScope = {

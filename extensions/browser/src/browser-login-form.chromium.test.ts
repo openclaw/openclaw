@@ -69,7 +69,7 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
               ["encrypt"],
             );
             const answer = await crypto.subtle.encrypt(
-              { name: "RSA-OAEP", label: Buffer.from("password") },
+              { name: "RSA-OAEP", label: Buffer.from("0") },
               key,
               Buffer.from("synthetic"),
             );

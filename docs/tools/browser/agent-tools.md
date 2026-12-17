@@ -22,6 +22,12 @@ How it maps:
   To [request sign-in](/tools/browser/profiles#when-your-agent-asks-you-to-sign-in),
   use `requestLogin` with `target: "host"` and either the tab's `targetId` or its
   exact `targetUrl`. If multiple tabs share that URL, use `targetId`.
+  For a private form, set `fields` to an array of `{ label, type, secret }`
+  in page order. Never supply values. The agent can request another set of
+  fields when the page changes. Omit the tab ID and URL for that follow-up.
+  Only the input types are sent back for that step.
+  The site receives the answers even when `secret` is false. This flag only
+  controls masking. Passwords and one-time codes always stay masked by default.
 - On Playwright-backed profiles, `browser open` honors `timeoutMs` for opening
   navigation, capped at 120 seconds, with a 30-second default. If the load event times
   out after a page commits, `open` returns the usable tab after navigation safety

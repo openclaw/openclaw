@@ -568,6 +568,7 @@ export async function executeBrowserTabAction(context: {
         throw new Error("Request sign-in on a host browser tab in this conversation.");
       }
       const result = await requestBrowserLogin({
+        fields: params.fields,
         agentId: opts.agentId,
         sessionKey: opts.agentSessionKey,
         profile: selectedProfile,

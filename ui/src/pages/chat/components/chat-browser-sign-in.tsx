@@ -11,22 +11,11 @@ import type { QuestionPanelProps } from "./chat-question-types.ts";
 
 registerEnglishCatalog(registerBrowserEnglish);
 
-const labels = {
-  email: ["browser.signInEmail", "browser.showEmail", "browser.hideEmail"],
-  phone: ["browser.signInPhone", "browser.showPhone", "browser.hidePhone"],
-  organization: [
-    "browser.signInOrganization",
-    "browser.showOrganization",
-    "browser.hideOrganization",
-  ],
-  username: ["browser.signInUsername", "browser.showAccount", "browser.hideAccount"],
-  password: ["browser.signInPassword", "browser.showPassword", "browser.hidePassword"],
-  code: ["browser.signInCode", "browser.showCode", "browser.hideCode"],
-} as const;
 type Form = {
   id: string;
   origin?: string;
-  fields?: (keyof typeof labels)[];
+  fields?: { label: string; type: string; secret: boolean }[];
+  waiting?: boolean;
   publicKey?: string;
   recording?: boolean;
 };
@@ -41,13 +30,13 @@ async function seal(form: Form, answers: Record<string, string[]>) {
   );
   const encoder = new TextEncoder();
   return Promise.all(
-    (form.fields ?? []).map(async (field) => {
-      const value = answers[field]?.[0];
+    (form.fields ?? []).map(async (_, index) => {
+      const value = answers[String(index)]?.[0];
       if (!value) {
         throw new Error("Missing answer");
       }
       const bytes = await crypto.subtle.encrypt(
-        { name: "RSA-OAEP", label: encoder.encode(field) },
+        { name: "RSA-OAEP", label: encoder.encode(String(index)) },
         key,
         encoder.encode(value),
       );
@@ -75,7 +64,7 @@ export function BrowserSignIn(props: {
         tabScope: { sessionKey },
         ...(body ? { body } : {}),
       });
-    function display(form: Form | null, problem?: "submit" | "notify" | "retry") {
+    function display(form: Form | null, problem?: "submit" | "notify") {
       drafts.clear();
       activeId = form?.id;
       const version = ++revision;
@@ -133,13 +122,15 @@ export function BrowserSignIn(props: {
       const title =
         fields && origin
           ? t("browser.signInTo", { site: origin })
-          : form.recording
-            ? t("browser.signInRecording")
-            : problem === "submit"
-              ? t("browser.signInUnconfirmed")
-              : problem === "notify"
-                ? t("browser.signInNotifyFailed")
-                : t("browser.signInInTab");
+          : form.waiting
+            ? t("browser.signInWaiting")
+            : form.recording
+              ? t("browser.signInRecording")
+              : problem === "submit"
+                ? t("browser.signInUnconfirmed")
+                : problem === "notify"
+                  ? t("browser.signInNotifyFailed")
+                  : t("browser.signInInTab");
       setPanel({
         model: {
           requestKey: id + "-" + version,
@@ -148,15 +139,15 @@ export function BrowserSignIn(props: {
           disabled: false,
           collapsed: false,
           autoFocus: false,
-          notice: problem === "retry" ? t("browser.signInRetry") : undefined,
           questions: fields
-            ? fields.map((field) => ({
-                questionId: field,
-                header: t(labels[field][0]),
-                visibilityLabels: { show: t(labels[field][1]), hide: t(labels[field][2]) },
+            ? fields.map((field, index) => ({
+                questionId: String(index),
+                header: field.label,
+                inputType: field.type,
+                presentation: "form" as const,
                 question: "",
                 options: [],
-                isSecret: true,
+                isSecret: field.secret,
               }))
             : [{ questionId: "continue", header: "", question: "", options: [], allowEmpty: true }],
         },
@@ -187,11 +178,7 @@ export function BrowserSignIn(props: {
             }
             const response = await request("POST", "/login/form", { id, answers: sealed });
             if (current()) {
-              const next = response.form?.fields;
-              const repeated =
-                next?.length === fields.length &&
-                next.every((field, index) => field === fields[index]);
-              display(response.form, repeated ? "retry" : undefined);
+              display(response.form);
             }
           } catch {
             if (current()) {

@@ -20,7 +20,11 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { z } from "zod";
 import { createBrowserControlContext } from "../browser-control-state.js";
-import { finishBrowserLogin, resolveBrowserPanelSessionKey } from "../browser-login.js";
+import {
+  finishBrowserLogin,
+  nextBrowserLoginForm,
+  resolveBrowserPanelSessionKey,
+} from "../browser-login.js";
 import {
   BROWSER_PROXY_COMMAND,
   BROWSER_PROXY_UPLOAD_COMMAND,
@@ -350,6 +354,11 @@ export async function handleBrowserGatewayRequest({
     try {
       assertRequesterCurrent();
       const { browserLoginForm } = await import("../browser-login-form.js");
+      const login = browserLoginForSession(panelSessionKey);
+      if (methodRaw === "POST" && !login?.form?.fields) {
+        reject(ErrorCodes.INVALID_REQUEST, "This form is no longer available.");
+        return;
+      }
       const form = await browserLoginForm(
         panelSessionKey,
         methodRaw === "POST" ? body : undefined,
@@ -365,6 +374,27 @@ export async function handleBrowserGatewayRequest({
           assertRequesterCurrent,
         );
         respond(true, { form: finished ? null : { id: form.id } });
+        return;
+      }
+      if (form && "inputs" in form && form.inputs && form.publicKey && form.origin) {
+        if (!login || login.id !== form.id || login.form?.origin !== form.origin) {
+          respond(true, { form: { id: form.id } });
+          return;
+        }
+        if (methodRaw === "POST") {
+          await nextBrowserLoginForm(login, {
+            inputs: form.inputs,
+            origin: form.origin,
+            publicKey: form.publicKey,
+          });
+          assertRequesterCurrent();
+        }
+        const fields = login.form?.publicKey === form.publicKey ? login.form.fields : undefined;
+        respond(true, {
+          form: fields
+            ? { id: form.id, origin: form.origin, publicKey: form.publicKey, fields }
+            : { id: form.id, waiting: login.form?.publicKey === form.publicKey },
+        });
         return;
       }
       respond(true, { form });

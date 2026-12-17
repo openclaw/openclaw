@@ -367,7 +367,7 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
               aria-label={model().title}
               tabindex={0}
               data-chat-autotype-shortcuts="active"
-              data-chat-autotype-exempt={item().isSecret ? "" : undefined}
+              data-chat-autotype-exempt={together() || item().isSecret ? "" : undefined}
               onKeyDown={(event) => handleKeyDown(event, item())}
             >
               <div class="chat-question-panel__header">

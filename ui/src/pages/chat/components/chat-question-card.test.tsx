@@ -430,17 +430,21 @@ describe("shared question panel", () => {
 
   it("sends the fields on one page together only when all required values are present", async () => {
     const onSubmit = vi.fn();
-    const questions = ["email", "password"].map((questionId) =>
-      freeTextQuestion({ questionId, header: questionId, isSecret: true }),
-    );
+    const questions = [
+      { ...freeTextQuestion({ questionId: "email", header: "Work email" }), inputType: "email" },
+      {
+        ...freeTextQuestion({ questionId: "password", header: "Pickup phrase", isSecret: true }),
+        inputType: "text",
+      },
+    ];
     drawPanel({
       ...createGatewayQuestionPanelProps(gatewayPrompt({ questions }), { onSubmit }),
       layout: "fields",
       submitLabel: "Send",
     });
     const panel = await panelIn(container);
-    const inputs = panel.querySelectorAll<HTMLInputElement>('input[type="password"]');
-    expect(inputs).toHaveLength(2);
+    const inputs = panel.querySelectorAll<HTMLInputElement>("input");
+    expect(Array.from(inputs, (input) => input.type)).toEqual(["email", "password"]);
     const send = panel.querySelector<HTMLButtonElement>(".chat-question-panel__advance")!;
     for (const [i, value] of ["member@example.test", "sample"].entries()) {
       expect(send.disabled).toBe(true);

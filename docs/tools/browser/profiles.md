@@ -76,14 +76,17 @@ Use a regular Chromium tab on the browser host. Dashboard tabs and connections
 that can change a tab's identity on reconnect, such as Chrome MCP, don't
 support sign-in requests.
 
-Check the site on the **Sign in** card in chat. Fill in the fields and choose
-**Send**. If the site asks for another step, such as a one-time code, fill in
-the next card and choose **Send** again. After the last step, the agent resumes
-on that tab. Never send passwords or codes as chat messages.
+Check the site on the card in chat. Your agent names the fields for the
+current step. Fill them in and choose **Send**. The site receives your answers
+directly. Both visible and masked answers stay out of the conversation.
+Never put passwords or codes in a chat message.
+
+If the page needs more information, the agent can ask again. After the last
+step, the agent resumes on the same tab. It can then see what the site displays.
 
 For single sign-on, passkeys, a captcha or an unsupported form, choose
-**Open in browser**. Sign in on the website, then choose **Share tab**. If you
-took control, choose **Release control** first.
+**Open in browser**. Complete the step on the site, then choose **Share tab**.
+If you took control, choose **Release control** first.
 
 Choose **Cancel** to stop without sharing the tab. Closing the tab also
 cancels sign-in. If you close it outside OpenClaw, the panel detects that

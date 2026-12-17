@@ -2,6 +2,7 @@ import { parseFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { Frame, Page } from "playwright-core";
+import { PRIVATE_INPUT_TYPES } from "../browser-tool-action-facts.js";
 import { assertBrowserFramesAllowed } from "./navigation-guard.js";
 import { getPageForTargetId, assertPageNavigationCompletedSafely } from "./pw-session.js";
 import { getBrowserRequestScope } from "./request-scope.js";
@@ -107,15 +108,39 @@ export async function withSnapshotFrameGuard<T>(opts: {
       (!opts.frame || opts.frame === opts.page.mainFrame())
     ) {
       assertCurrent();
-      observation.signInForm = await opts.page
+      const area =
+        ':is(main, [role="main"], article, dialog, [role="dialog"], body:not(:has(main, [role="main"]))):not(:has(article:visible))';
+      const form = 'form:not(:has(input[autocomplete~="new-password"]))';
+      const login = opts.page
         .locator(
-          ':is(main, [role="main"], article, dialog, [role="dialog"], body:not(:has(main, [role="main"]))):not(:has(article:visible)) ' +
-            'form:not(:has(input[autocomplete~="new-password"])) ' +
-            'input:is([type="password"], [autocomplete~="current-password"], [autocomplete~="one-time-code"]):visible',
+          `${area} ${form}:has(input:is([type="password"], [autocomplete~="current-password"], [autocomplete~="one-time-code"], [autocomplete~="username"]):visible), ` +
+            `${area}:has(:is(h1,h2,[role="heading"]):visible) ${form}[method="post" i]:only-of-type:has(input:is([type="email"],[type="tel"]):visible)`,
         )
-        .first()
-        .isVisible()
-        .catch(() => false);
+        .first();
+      observation.signInForm = await login.isVisible().catch(() => false);
+      if (observation.signInForm) {
+        const types = await login
+          .locator('input:visible:not(:disabled,[type="hidden"],[type="submit"],[type="checkbox"])')
+          .evaluateAll((elements) =>
+            elements.map((element) =>
+              element instanceof HTMLInputElement
+                ? element.autocomplete === "one-time-code"
+                  ? "one-time-code"
+                  : element.type
+                : "",
+            ),
+          )
+          .catch(() => []);
+        if (
+          types.length &&
+          types.every(
+            (type) =>
+              type === "one-time-code" || PRIVATE_INPUT_TYPES.some((allowed) => allowed === type),
+          )
+        ) {
+          observation.inputTypes = types;
+        }
+      }
       assertCurrent();
     }
     return result;

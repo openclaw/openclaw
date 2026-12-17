@@ -1,5 +1,16 @@
 import type { BrowserProfileCapabilities } from "./browser/profile-capabilities.js";
 
+export const PRIVATE_INPUT_TYPES = [
+  "text",
+  "email",
+  "tel",
+  "number",
+  "password",
+  "url",
+  "date",
+  "time",
+] as const;
+
 type BrowserToolActionMetadata = {
   tabBoundOrder?: number;
   capability?: keyof BrowserProfileCapabilities;

@@ -194,34 +194,45 @@ function FreeTextControl(props: FreeTextControlProps) {
   });
   return (
     <>
-      {props.question.isSecret ? (
+      {props.question.isSecret || props.question.inputType ? (
         <span class="chat-question-panel__secret">
           <input
             ref={(element) => props.inputRef?.(element)}
             id={props.id}
             class={props.class}
-            type={revealed() ? "text" : "password"}
+            type={
+              props.question.isSecret
+                ? revealed()
+                  ? "text"
+                  : "password"
+                : props.question.inputType
+            }
             autocomplete="off"
             spellcheck="false"
-            placeholder={props.question.visibilityLabels ? undefined : props.placeholder}
+            placeholder={props.question.inputType ? undefined : props.placeholder}
             aria-label={props.label}
             value={props.value}
             disabled={props.disabled}
             onInput={(event) => props.onInput(event.currentTarget.value)}
           />
-          <button
-            class="chat-question-panel__secret-toggle"
-            type="button"
-            aria-label={
-              props.question.visibilityLabels?.[revealed() ? "hide" : "show"] ??
-              t(revealed() ? "chat.questions.hideSecret" : "chat.questions.showSecret")
-            }
-            aria-pressed={revealed() ? "true" : "false"}
-            disabled={props.disabled}
-            onClick={() => setRevealed((value) => !value)}
-          >
-            <Icon name={revealed() ? "eyeOff" : "eye"} />
-          </button>
+          {props.question.isSecret && (
+            <button
+              class="chat-question-panel__secret-toggle"
+              type="button"
+              aria-label={
+                props.question.inputType
+                  ? t(revealed() ? "chat.questions.hideField" : "chat.questions.showField", {
+                      field: props.question.header,
+                    })
+                  : t(revealed() ? "chat.questions.hideSecret" : "chat.questions.showSecret")
+              }
+              aria-pressed={revealed() ? "true" : "false"}
+              disabled={props.disabled}
+              onClick={() => setRevealed((value) => !value)}
+            >
+              <Icon name={revealed() ? "eyeOff" : "eye"} />
+            </button>
+          )}
         </span>
       ) : (
         <FreeTextTextarea {...props} />

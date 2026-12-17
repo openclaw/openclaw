@@ -2,6 +2,7 @@ import { z } from "zod";
 import { getBrowserControlState } from "./browser-control-state.js";
 import { closeBrowserLogin } from "./browser-login.js";
 import { browserLoginForSession } from "./browser-runtime-state.js";
+import { PRIVATE_INPUT_TYPES } from "./browser-tool-action-facts.js";
 import { isBrowserInputPaused } from "./browser-tool.operator-control.js";
 import { resolveCdpControlPolicy } from "./browser/cdp-reachability-policy.js";
 import { isLocalManagedProfile, resolveProfile } from "./browser/config.js";
@@ -15,15 +16,12 @@ import {
 import { withPageScopedCdpClient } from "./browser/pw-session.page-cdp.js";
 
 const formSchema = z.object({
-  fields: z
-    .array(z.enum(["email", "username", "phone", "organization", "password", "code"]))
-    .min(1)
-    .max(6),
+  inputs: z.array(z.enum([...PRIVATE_INPUT_TYPES, "one-time-code"])).min(1),
   publicKey: z.string().min(1),
 });
 const submission = z.strictObject({
   id: z.string(),
-  answers: z.array(z.string().max(1024)).min(1).max(6),
+  answers: z.array(z.string().max(1024)).min(1),
 });
 
 async function siteForm(id: string, answers?: string[]) {
@@ -40,9 +38,8 @@ async function siteForm(id: string, answers?: string[]) {
   const forms = Array.from(document.forms).filter(
     (form) =>
       form.checkVisibility() &&
-      form.querySelector(
-        'input[type=password],input[type=email],input[type=tel],input[autocomplete~="email"],input[autocomplete~="one-time-code"],input[autocomplete~="username"]',
-      ),
+      form.method === "post" &&
+      form.querySelector("input:not([type=hidden],[type=submit],[type=button],[disabled])"),
   );
   const form = forms[0];
   if (
@@ -78,27 +75,9 @@ async function siteForm(id: string, answers?: string[]) {
     ) {
       return null;
     }
-    if (input.autocomplete === "one-time-code") {
-      return "code";
-    }
-    if (input.type === "password") {
-      return "password";
-    }
-    if (input.type === "email" || input.autocomplete === "email") {
-      return "email";
-    }
-    if (input.type === "tel" || input.autocomplete === "tel") {
-      return "phone";
-    }
-    if (input.autocomplete === "organization") {
-      return "organization";
-    }
-    if (input.type === "text") {
-      return "username";
-    }
-    return null;
+    return input.autocomplete === "one-time-code" ? "one-time-code" : input.type;
   });
-  if (!fields.length || fields.includes(null) || new Set(fields).size !== fields.length) {
+  if (!fields.length || fields.includes(null)) {
     return null;
   }
   const action = form.action;
@@ -123,7 +102,7 @@ async function siteForm(id: string, answers?: string[]) {
           ["encrypt", "decrypt"],
         );
     world.promptKey = { id, form, action, layout, inputs, key };
-    return { fields, publicKey: (await crypto.subtle.exportKey("jwk", key.publicKey)).n };
+    return { inputs: fields, publicKey: (await crypto.subtle.exportKey("jwk", key.publicKey)).n };
   }
   if (!same || answers.length !== inputs.length) {
     return null;
@@ -133,7 +112,7 @@ async function siteForm(id: string, answers?: string[]) {
     answers.map(async (text, i) =>
       new TextDecoder().decode(
         await crypto.subtle.decrypt(
-          { name: algorithm.name, label: new TextEncoder().encode(String(fields[i])) },
+          { name: algorithm.name, label: new TextEncoder().encode(String(i)) },
           saved.key.privateKey,
           Uint8Array.from(atob(text), (c) => c.charCodeAt(0)),
         ),
