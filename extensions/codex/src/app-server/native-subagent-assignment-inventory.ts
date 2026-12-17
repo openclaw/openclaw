@@ -23,6 +23,7 @@ type Restoration = {
   custody: AgentHarnessCompletionCustody;
   attempt: number;
   refresh: boolean;
+  writeRevision: number;
   scan?: Promise<void>;
   failed?: Map<string, CodexNativeSubagentPendingAssignment[]>;
   timer?: NodeJS.Timeout;
@@ -234,7 +235,7 @@ export class CodexNativeSubagentAssignmentInventory {
       order: (
         state: ParentState,
         pending?: readonly Pending[],
-        verifiedRunIds?: readonly string[],
+        verified?: readonly Pending[],
       ) => ReadonlyMap<string, ChildState>;
       restore: (
         state: ParentState,
@@ -452,6 +453,7 @@ export class CodexNativeSubagentAssignmentInventory {
         attempt: 0,
         refresh: true,
         turnOrder: this.verifiedTurns.get(state) ?? new Map(),
+        writeRevision: 0,
       };
       this.verifiedTurns.set(state, batch.turnOrder);
       this.restorations.set(state, batch);
@@ -600,14 +602,19 @@ export class CodexNativeSubagentAssignmentInventory {
               continue;
             }
           }
+          const revision = batch.writeRevision;
           const pending = await store.read();
           if (!active()) {
             return;
           }
+          if (this.hasWrites(state) || revision !== batch.writeRevision) {
+            batch.refresh = true;
+            break;
+          }
           const registered = this.dependencies.order(
             state,
             ordered(pending),
-            batch.turnOrder.get(childThreadId)?.map((row) => row.runId),
+            batch.turnOrder.get(childThreadId),
           );
           if (retries && !this.canObserve(state, childThreadId)) {
             continue;
@@ -735,6 +742,10 @@ export class CodexNativeSubagentAssignmentInventory {
     void pending.then(() => {
       if (this.writes.get(state) === pending) {
         this.writes.delete(state);
+        const batch = this.restorations.get(state);
+        if (batch) {
+          batch.writeRevision++;
+        }
       }
       this.dependencies.onSettled(state);
     });

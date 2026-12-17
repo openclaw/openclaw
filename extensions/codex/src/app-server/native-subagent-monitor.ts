@@ -101,7 +101,10 @@ import {
   registerNativeSubagentParent,
   type NativeParentRegistration,
 } from "./native-subagent-parent-owner.js";
-import { matchesNativeAssignmentLifecycle } from "./native-subagent-pending-assignments.js";
+import {
+  matchesNativeAssignmentLifecycle,
+  type CodexNativeSubagentPendingAssignment,
+} from "./native-subagent-pending-assignments.js";
 import {
   CodexNativeSubagentRecoveryCoordinator,
   logRecoveryFailure,
@@ -194,6 +197,7 @@ class Monitor {
       parents: this.parentStates,
       retiredParents: this.retiredParentStates,
       isParentThreadRetained: (parentThreadId) => this.parentThreadRetentions.has(parentThreadId),
+      hasRestoration: (state) => this.assignments.hasRestoration(state),
       unregisterChild: (child) => this.unregisterChild(child),
       abandon: (state, child, assertCurrent) =>
         this.assignments.abandon(state, child, assertCurrent),
@@ -326,7 +330,7 @@ class Monitor {
         ),
       pendingReceiptPeers: (state, childThreadId, runId) =>
         this.resolveChildReceiptOwner(state, childThreadId).pendingPeers(runId),
-      order: (state, pending, verifiedRunIds) => {
+      order: (state, pending, verified) => {
         const trackers = new Map<CodexNativeSubagentDeliveryReceipts, SavedReceiptAssignment[]>([
           [state.deliveryReceipts, []],
         ]);
@@ -378,6 +382,11 @@ class Monitor {
             });
           }
         }
+        const verifiedRunIds = verified?.map((row) => row.runId);
+        const latest = verified?.at(-1);
+        if (latest && verifiedRunIds) {
+          this.reconcileRestoredAssignment(state, registered, verifiedRunIds, latest);
+        }
         for (const [tracker, positions] of trackers) {
           this.completionDelivery.applyReceipts(state, tracker.reserve(positions, verifiedRunIds));
         }
@@ -395,13 +404,13 @@ class Monitor {
           ) {
             original.assignmentStore = state.assignmentStore;
           }
-          if (
-            original !== state ||
-            existing.nativeTurnId ||
-            existing.terminal ||
-            existing.subscriptionClosed ||
-            !recovery.nativeTurnId
-          ) {
+          if (original !== state || existing.subscriptionClosed) {
+            return;
+          }
+          if (recovery.agentPath) {
+            this.registerAgentPath(state, existing.childThreadId, recovery.agentPath);
+          }
+          if (existing.nativeTurnId || existing.terminal || !recovery.nativeTurnId) {
             return;
           }
         }
@@ -1689,6 +1698,52 @@ class Monitor {
     return false;
   }
 
+  private reconcileRestoredAssignment(
+    state: ParentState,
+    registered: ReadonlyMap<string, ChildState>,
+    verified: readonly string[],
+    latest: CodexNativeSubagentPendingAssignment,
+  ): void {
+    const { childThreadId, runId, nativeTurnId } = latest;
+    const known = this.knownChildren.get(childThreadId);
+    const child = registered.get(runId);
+    if (
+      known?.parent !== state ||
+      known.nativeParentThreadId !== latest.nativeParentThreadId ||
+      known.assignment.runId === (child?.runId ?? runId) ||
+      !known.assignment.terminal ||
+      !verified.some((id) => (registered.get(id)?.runId ?? id) === known.assignment.runId)
+    ) {
+      return;
+    }
+    if (
+      child
+        ? child.terminal &&
+          !child.subscriptionClosed &&
+          child.parentThreadId === state.parentThreadId
+        : known.deliveryReceipts.received(runId)
+    ) {
+      this.admitChildAssignment(known, child ?? { runId, nativeTurnId, childThreadId }, true);
+    }
+  }
+
+  private admitChildAssignment(
+    known: KnownChild,
+    { runId, nativeTurnId, childThreadId }: NativeSubagentAssignment,
+    terminal: boolean,
+  ): void {
+    const previous = known.assignment;
+    known.assignment = {
+      runId,
+      childThreadId,
+      nativeTurnId,
+      terminal: terminal || (previous.runId === runId && previous.terminal),
+    };
+    if (previous.runId !== runId) {
+      this.refreshWaitDependency(known.parent, childThreadId);
+    }
+  }
+
   private registerChildThread(
     state: ParentState,
     childInput: string | NativeSubagentAssignment,
@@ -1783,15 +1838,7 @@ class Monitor {
       }
     }
     if (known && options.admitAssignment) {
-      const previousRunId = known.assignment.runId;
-      known.assignment = {
-        ...assignment,
-        terminal:
-          childState.terminal || (known.assignment.runId === runId && known.assignment.terminal),
-      };
-      if (previousRunId !== runId) {
-        this.refreshWaitDependency(state, childThreadId);
-      }
+      this.admitChildAssignment(known, assignment, childState.terminal);
     }
     if (
       claimDirectChild &&

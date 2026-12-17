@@ -91,6 +91,32 @@ export class CodexNativeSubagentDeliveryReceipts {
     return false;
   }
 
+  awaitingReceipt(runId: string, childThreadId: string): boolean {
+    const position = this.positions.get(runId);
+    const result = position?.outcome?.result;
+    if (!position?.canonicalRunId || result === undefined) {
+      return false;
+    }
+    return this.pending.some(
+      ({ agentPath, awaitingAlias, candidates, result: expected }) =>
+        expected === result &&
+        candidates?.includes(position) &&
+        (position.paths.has(agentPath) ||
+          (awaitingAlias && ![...position.paths].some((path) => path.startsWith("/")))) &&
+        candidates.some(
+          (peer) =>
+            peer !== position &&
+            peer.canonicalRunId &&
+            (position.recorded || peer.recorded) &&
+            peer.paths.has(childThreadId),
+        ),
+    );
+  }
+
+  received(runId: string): boolean {
+    return this.positions.get(runId)?.outcome?.received === true;
+  }
+
   pendingPeers(runId: string): ReadonlySet<string> {
     const position = this.positions.get(runId);
     const peers = new Set<string>();

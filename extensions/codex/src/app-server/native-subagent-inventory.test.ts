@@ -230,6 +230,36 @@ async function startNestedAssignment() {
   return { f, client, parent };
 }
 
+async function recordedPair({ path = false, distinct = false, unresolved = false } = {}) {
+  const f = await fixture();
+  const { recorded } = initialAndRecorded(f);
+  const message = path ? "The build passed." : recorded.recordedCompletion.result;
+  const result = distinct ? "Other" : message;
+  const later = {
+    ...recorded,
+    recordedCompletion: { ...recorded.recordedCompletion, result: message },
+  };
+  const earlier = {
+    ...recorded,
+    nativeTurnId: "first-turn",
+    runId: "codex-thread:child-thread:turn:first-turn",
+    recordedCompletion: unresolved ? undefined : { ...recorded.recordedCompletion, result },
+  };
+  await f.record(later);
+  await f.record(earlier);
+  const client = createClient();
+  client.setThreadRead("child-thread", emptyHistory());
+  const parent = await f.register(client);
+  const full = prependHistory(
+    finalHistory(later.nativeTurnId, message, path ? { agentPath: "/root/worker" } : undefined),
+    finalHistory(earlier.nativeTurnId, result),
+  );
+  onTestFinished(() => closeAssignment(parent, client));
+  await parent.ready;
+  parent.bindTurn("parent-turn");
+  return { f, client, parent, earlier, later, message, full };
+}
+
 describe("native pending assignment inventory through registered monitor admission", () => {
   it("acknowledges a grandchild's native completion without root delivery or restart replay", async () => {
     const { f, client, parent } = await startNestedAssignment();
@@ -1930,6 +1960,139 @@ describe("native pending assignment inventory through registered monitor admissi
       }
     },
   );
+
+  it.each([
+    "wait",
+    "path",
+    "detach with wait",
+    "detach with path",
+    "detach without wait",
+    "detach distinct",
+    "detach with unresolved peer",
+  ])("reconciles recorded turns after metadata only (%s)", async (scenario) => {
+    const path = scenario.endsWith("path");
+    const distinct = scenario === "detach distinct";
+    const none = scenario === "detach without wait";
+    const { f, client, parent, earlier, later, message, full } = await recordedPair({
+      path,
+      distinct,
+      unresolved: scenario === "detach with unresolved peer",
+    });
+    if (path) {
+      await client.notify(deliveredNativeCompletion());
+    } else if (!none) {
+      await observeWait(client, "receipt", { status: "completed", message });
+    }
+    if (scenario.startsWith("detach")) {
+      assert(await retainCodexAppServerLiveThread(client.client, "parent-thread", async () => {}));
+      await parent.unregister();
+      if (!none && !distinct) {
+        expect(f.deliver).not.toHaveBeenCalled();
+        expect(await f.assignments()).toMatchObject([
+          { runId: later.runId },
+          { runId: earlier.runId },
+        ]);
+      }
+    }
+    client.setThreadRead("child-thread", full);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await parent.unregister();
+    const expected = none ? [earlier, later] : distinct ? [earlier] : [later];
+    expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey).toSorted()).toEqual(
+      expected.map((entry) => entry.runId).toSorted(),
+    );
+    expect(await f.assignments()).toEqual([]);
+    const restart = createClient();
+    try {
+      restart.setThreadRead("child-thread", full);
+      await f.settle(restart);
+      expect(f.deliver).toHaveBeenCalledTimes(expected.length);
+    } finally {
+      restart.close();
+    }
+  });
+
+  it("discards an inventory read that raced a detached delivery", async () => {
+    const { f, client, parent, full } = await recordedPair();
+    assert(await retainCodexAppServerLiveThread(client.client, "parent-thread", async () => {}));
+    let observe = false;
+    client.setThreadReadFactory("child-thread", () => {
+      observe = true;
+      return full;
+    });
+    const read = f.store.readNativeSubagentAssignments!.bind(f.store);
+    const release = createDeferred<void>();
+    let suspended = false;
+    vi.spyOn(f.store, "readNativeSubagentAssignments").mockImplementation(async (...args) => {
+      const rows = await read(...args);
+      if (observe && !suspended) {
+        suspended = true;
+        await release.promise;
+      }
+      return rows;
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(suspended).toBe(true);
+      await parent.unregister();
+      expect(await f.assignments()).toEqual([]);
+      expect(f.deliver).toHaveBeenCalledTimes(2);
+    } finally {
+      release.resolve();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.deliver).toHaveBeenCalledTimes(2);
+    expect(await f.assignments()).toEqual([]);
+  });
+
+  it.each(["both pending", "later consumed", "newer active", "newer complete"])(
+    "checks the next predecessor after metadata only (%s)",
+    async (scenario) => {
+      const consumed = scenario === "later consumed";
+      const { f, client, later, full, message } = await recordedPair({
+        distinct: consumed,
+      });
+      if (consumed) {
+        await observeWait(client, "receipt", { status: "completed", message });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(await f.assignments()).toHaveLength(1);
+      }
+      const live = scenario.startsWith("newer");
+      if (live) {
+        await client.item(collabItem("sendInput", ["child-thread"], { id: "third" }));
+        await client.sendInputOutput({ callId: "third", submissionId: "third-turn" });
+        await client.startTurn("third-turn");
+        if (scenario === "newer complete") {
+          await completeChild(client, "Third result", "third-turn");
+        }
+      }
+      client.setThreadRead("child-thread", full);
+      await vi.advanceTimersByTimeAsync(2_000);
+      if (scenario === "newer active") {
+        await completeChild(client, "Third result", "third-turn");
+      }
+      await submitFollowup(client);
+      const receipt = (await f.submissions())?.find((row) => row.submissionId === "followup-turn");
+      expect(receipt).toMatchObject({
+        predecessorRunId: live ? "codex-thread:child-thread:turn:third-turn" : later.runId,
+        predecessorNativeTurnId: live ? "third-turn" : later.nativeTurnId,
+      });
+    },
+  );
+
+  it("delivers a live result despite a matching message from an unknown worker path", async () => {
+    const { f, client, parent } = await startAssignment();
+    try {
+      await notifyChildStarted(client, "parent-thread", "child-thread", "/root/other");
+      await completeChild(client, "The build passed.");
+      await client.notify(deliveredNativeCompletion());
+      await parent.unregister();
+      expect(f.deliver).toHaveBeenCalledOnce();
+      expect(await f.assignments()).toEqual([]);
+    } finally {
+      await closeAssignment(parent, client);
+    }
+  });
 
   it.each(["absent", "different", "matching"])(
     "keeps a recorded reply independently deliverable with %s evidence for a named peer",
