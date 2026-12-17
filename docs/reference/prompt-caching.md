@@ -97,7 +97,9 @@ the tool from the list:
 - The deferred MCP tool directory is part of the system prompt's deferred-tool
   section, not the `tool_search` definition. An MCP server that connects,
   disconnects, or changes its tools later reaches the model in the next turn's
-  system prompt.
+  system prompt. With `agents.defaults.experimental.usageRankedToolIndex`, a server that
+  drops out and reconnects keeps its tools' learned rank, so the directory returns
+  to the same text.
 
 An invited participant's turn lists the same tools as the session owner's turn,
 so switching between the owner and a participant keeps the prompt cache. The
@@ -955,7 +957,7 @@ prefixes and real agent turns across instruction refresh, prompt hooks, and
 persisted-session reopen. Offline coverage includes authenticated Gateway chat
 around a spawned child's private completion and an in-process server stop/start, without
 restarting the OS process. See
-[Prompt-cache regression coverage](/help/testing/suites#prompt-cache-regression-coverage)
+[Prompt-cache regression coverage](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/suites.md#prompt-cache-regression-coverage)
 for the exact boundaries, commands, and estimated cost.
 
 - `src/agents/live-cache-regression.live.test.ts`
