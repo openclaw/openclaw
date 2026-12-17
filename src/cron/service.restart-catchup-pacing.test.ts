@@ -278,7 +278,7 @@ describe("CronService restart catch-up after a schedule change", () => {
     try {
       await service.start();
       expect(runCommandJob).toHaveBeenCalledTimes(1);
-      expect(service.getJob(id)?.state.lastRunAtMs).toBe(now);
+      await vi.waitFor(() => expect(service.getJob(id)?.state.lastRunAtMs).toBe(now));
     } finally {
       service.stop();
       await store.cleanup();

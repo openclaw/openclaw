@@ -102,8 +102,13 @@ export type BackoffPolicy = {
 
 export function computeBackoff(policy: BackoffPolicy, attempt: number): number {
   const base = Math.min(policy.maxMs, policy.initialMs * policy.factor ** Math.max(attempt - 1, 0));
-  const jitter = base * policy.jitter * Math.random();
-  return Math.min(policy.maxMs, Math.round(base + jitter));
+  const multiplier = 1 + policy.jitter;
+  const upper = Math.min(policy.maxMs, base * multiplier);
+  const lower =
+    policy.jitter > 0
+      ? Math.min(base, Math.max(policy.initialMs, policy.maxMs / multiplier))
+      : base;
+  return Math.min(policy.maxMs, Math.round(lower + (upper - lower) * Math.random()));
 }
 
 export function computeBackoffSchedule(scheduleMs: readonly number[], attempt: number): number {
@@ -295,29 +300,6 @@ export function resolveRetryConfig(
   };
 }
 
-type JitterMode = "symmetric" | "positive";
-
-function applyJitter(
-  delayMs: number,
-  jitter: number | "full",
-  mode: JitterMode,
-  random: () => number,
-): number {
-  if (jitter === "full") {
-    if (mode === "symmetric") {
-      return Math.max(0, Math.round(delayMs * (0.5 + random() * 0.5)));
-    }
-    return Math.max(0, Math.ceil(delayMs * (1 + random())));
-  }
-  if (jitter <= 0) {
-    return mode === "positive" ? Math.ceil(delayMs) : delayMs;
-  }
-  const fraction = random();
-  const offset = mode === "positive" ? fraction * jitter : (fraction * 2 - 1) * jitter;
-  const jitteredMs = delayMs * (1 + offset);
-  return Math.max(0, mode === "positive" ? Math.ceil(jitteredMs) : Math.round(jitteredMs));
-}
-
 export function toRetryError(value: unknown, fallbackMessage = "Non-Error thrown"): Error {
   if (value instanceof Error) {
     return value;
@@ -400,16 +382,26 @@ export function createRetryRunner(runtime: RetryRuntime = {}) {
             ? minDelayMs * 2 ** (attempt - 1)
             : Math.max(resolvedConfiguredDelay, minDelayMs);
         const delayCap = hasRetryAfter ? retryAfterMaxDelayMs : maxDelayMs;
-        let delay = Math.min(baseDelay, delayCap);
-
-        const wantsPositiveDraw = resolved.jitter === "full" || hasRetryAfter;
-        delay = applyJitter(
-          delay,
-          resolved.jitter,
-          wantsPositiveDraw ? "positive" : "symmetric",
-          random,
-        );
-        delay = Math.min(Math.max(delay, minDelayMs), delayCap);
+        const cappedBase = Math.min(baseDelay, delayCap);
+        let delay: number;
+        if (resolved.jitter === "full") {
+          const fraction = clampNumber(random(), 0, 0, 1);
+          if (hasRetryAfter || resolvedConfiguredDelay !== undefined) {
+            const upper = Math.min(2 * cappedBase, delayCap, Number.MAX_VALUE);
+            delay = Math.ceil(cappedBase + (upper - cappedBase) * fraction);
+          } else {
+            delay =
+              minDelayMs === 0 ? 0 : Math.round(minDelayMs + (cappedBase - minDelayMs) * fraction);
+          }
+        } else if (resolved.jitter === 0) {
+          delay = Math.ceil(cappedBase);
+        } else {
+          const spread = cappedBase * resolved.jitter;
+          const lower = hasRetryAfter ? cappedBase : Math.max(minDelayMs, cappedBase - spread);
+          const upper = Math.min(delayCap, cappedBase + spread, Number.MAX_VALUE);
+          const sampled = lower + (upper - lower) * clampNumber(random(), 0, 0, 1);
+          delay = hasRetryAfter ? Math.ceil(sampled) : Math.round(sampled);
+        }
 
         await options.onRetry?.({ ...context, delayMs: delay });
         if (delay > 0) {

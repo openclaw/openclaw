@@ -175,11 +175,11 @@ The producer must have completed and published before the current run began.
 Restore has a shared ten-second deadline and does not retry requests. Missing
 history or unavailable APIs produce an empty bundle and preserve full execution.
 
-Within each eligible run, restore prefers larger archives, breaking ties by
-publication time and artifact ID. Compressed size is a coverage heuristic, not a
-guarantee of file count, complete results or compatible inputs. Invalid sizes and
-archives above the download limit are ineligible. Larger transfers can consume
-more of the same restore deadline; this preference does not change test execution.
+Within an eligible run, restore prefers larger archives, breaking ties by
+publication time and artifact ID. Compressed size estimates coverage; it does not
+guarantee file count, complete results or compatible inputs. Invalid or oversized
+archives are ineligible. Larger transfers consume more of the restore deadline.
+This preference leaves test execution unchanged.
 
 The bundle is shared through a same-run artifact. Test jobs download it without
 additional token permissions. Each bundle binds the current workflow run,
@@ -192,7 +192,9 @@ Identical top-level subtrees need no download. Only changed prior subtrees are
 expanded recursively, at most two requests at a time, avoiding the full-repository
 tree truncation limit. Every
 response must be complete, and the tree responses share a 32 MiB budget;
-comparisons with 600 or more changed paths remain ineligible. This uses the same
+comparisons with 600 or more changed paths remain ineligible. Confirmed oversized
+comparisons skip sibling archives, preserving the allowance for older runs.
+Other failures retain sibling attempts. This uses the
 ten-second restore deadline and includes removed paths, rename endpoints, and file-mode changes.
 The native inventory callback consumes this
 bound comparison; it does not substitute the launch record's comparison base.
@@ -252,6 +254,18 @@ each supported config's eligible file inventory using the original PR flags and
 changed paths, before projecting selected files. It records counts and SHA-256
 digests only. The runner emits `[shard:volume]` records for the scheduled config,
 runtime, engine and timing profile; these describe planned files, not outcomes.
+
+Baseline planning resolves each requested profile on demand through the same
+scheduling and eligibility rules. Compound groups retain their required sibling
+configs during scheduling. A valid profile can retain its baseline when an
+unrelated all-config plan would exceed its global job cap; actual CI job
+admission is unchanged. A failure to resolve the requested profile still leaves
+its baseline unknown.
+
+Canonical config lookups also scope discovery to the requested config. They
+retain the complete inventory fallback for unknown ownership or cross-owner
+remapping. Metadata qualification uses the same config scope while retaining
+environment and exclusivity requirements from compound groups.
 
 Count a shared `full.id` once across split shards. Node and Bun copies have
 different identities. Named worker, memory and watchdog settings do not change

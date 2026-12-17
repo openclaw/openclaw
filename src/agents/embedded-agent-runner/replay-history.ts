@@ -82,6 +82,56 @@ function createProviderReplayPluginParams(params: ProviderReplayHookParams & { p
   return { provider, config, workspaceDir, env, context };
 }
 
+/**
+ * The replay projection every route applies before provider hooks, without side effects:
+ * background results as user turns, then the generic sanitizer for the route's policy. The
+ * latest model switch is read only for a Responses request, which drops reasoning before it.
+ * Returns whether the route is one, which the after-hook pass also needs.
+ */
+export async function projectGenericReplayHistory(params: {
+  messages: AgentMessage[];
+  provider?: string;
+  modelApi?: string | null;
+  policy: TranscriptPolicy;
+  config?: OpenClawConfig;
+  allowedToolNames?: Iterable<string>;
+  preserveLatestAssistantThinking?: boolean;
+  latestModelSwitchTimestamp: (
+    messages: AgentMessage[],
+  ) => Promise<number | null | undefined> | number | null | undefined;
+}): Promise<{ messages: AgentMessage[]; responsesApi: boolean }> {
+  const { policy } = params;
+  const messages = annotateCrossSessionMessages(params.messages);
+  const responsesApi = isOpenAIResponsesApi(params.modelApi);
+  const projected = await sanitizeGenericReplayHistory(
+    {
+      messages,
+      allowedToolNames: params.allowedToolNames,
+      policy,
+      imageLimits: resolveImageSanitizationLimits(params.config),
+      signedThinkingProvider: providerRequiresSignedThinking(params.provider),
+      allowProviderOwnedThinkingReplay: shouldAllowProviderOwnedThinkingReplay({
+        modelApi: params.modelApi,
+        provider: params.provider,
+        policy,
+      }),
+      isOpenAIResponsesApi: responsesApi,
+      latestModelSwitchTimestamp: responsesApi
+        ? await params.latestModelSwitchTimestamp(messages)
+        : undefined,
+      preserveLatestAssistantThinking: params.preserveLatestAssistantThinking,
+    },
+    {
+      sanitizeSessionMessagesImages,
+      shouldPreserveLatestAssistantThinking,
+      stripInvalidThinkingSignatures,
+      dropReasoningFromHistory,
+      dropThinkingBlocks,
+    },
+  );
+  return { messages: projected, responsesApi };
+}
+
 export async function sanitizeSessionHistory(
   params: ProviderReplayHookParams & {
     messages: AgentMessage[];
@@ -93,14 +143,6 @@ export async function sanitizeSessionHistory(
   },
 ): Promise<AgentMessage[]> {
   const policy = resolveReplayPolicy(params);
-  const withCrossSessionMarkers = annotateCrossSessionMessages(params.messages);
-  const signedThinkingProvider = providerRequiresSignedThinking(params.provider);
-  const allowProviderOwnedThinkingReplay = shouldAllowProviderOwnedThinkingReplay({
-    modelApi: params.modelApi,
-    provider: params.provider,
-    policy,
-  });
-  const responsesApi = isOpenAIResponsesApi(params.modelApi);
   const hasSnapshot = Boolean(params.provider || params.modelApi || params.modelId);
   const snapshotState = hasSnapshot
     ? readModelSnapshotState(params.sessionManager)
@@ -119,26 +161,18 @@ export async function sanitizeSessionHistory(
   const latestModelSwitchTimestamp = modelChanged
     ? currentSnapshot?.timestamp
     : snapshotState.latestSwitchTimestamp;
-  let messages = await sanitizeGenericReplayHistory(
-    {
-      messages: withCrossSessionMarkers,
-      allowedToolNames: params.allowedToolNames,
-      policy,
-      imageLimits: resolveImageSanitizationLimits(params.config),
-      signedThinkingProvider,
-      allowProviderOwnedThinkingReplay,
-      isOpenAIResponsesApi: responsesApi,
-      latestModelSwitchTimestamp,
-      preserveLatestAssistantThinking: params.preserveLatestAssistantThinking,
-    },
-    {
-      sanitizeSessionMessagesImages,
-      shouldPreserveLatestAssistantThinking,
-      stripInvalidThinkingSignatures,
-      dropReasoningFromHistory,
-      dropThinkingBlocks,
-    },
-  );
+  const projected = await projectGenericReplayHistory({
+    messages: params.messages,
+    provider: params.provider,
+    modelApi: params.modelApi,
+    policy,
+    config: params.config,
+    allowedToolNames: params.allowedToolNames,
+    preserveLatestAssistantThinking: params.preserveLatestAssistantThinking,
+    latestModelSwitchTimestamp: () => latestModelSwitchTimestamp,
+  });
+  const { responsesApi } = projected;
+  let { messages } = projected;
   const provider = params.provider?.trim();
   if (provider) {
     const pluginParams = createProviderReplayPluginParams({ ...params, provider });

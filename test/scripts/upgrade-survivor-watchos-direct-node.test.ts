@@ -111,11 +111,7 @@ function assertArtifact(
   });
 }
 
-async function gateway(
-  tls: ReturnType<typeof createTlsFixture>,
-  deviceTokens: string[],
-  prefix = "session",
-) {
+async function gateway(tls: ReturnType<typeof createTlsFixture>, deviceTokens: string[]) {
   const requests: Array<Record<string, any>> = [];
   const pollTokens: string[] = [];
   let challengeCount = 0;
@@ -137,7 +133,7 @@ async function gateway(
         response.end(
           JSON.stringify({
             ok: true,
-            sessionToken: `${prefix}-${requests.length}`,
+            sessionToken: `session-${requests.length}`,
             deviceToken: deviceTokens[Math.min(requests.length - 1, deviceTokens.length - 1)],
             nodeId: body.device.id,
             protocol: 4,

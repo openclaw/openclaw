@@ -234,7 +234,13 @@ suite.define(() => {
           name === "Details-closed desktop" ||
           name === "retained mobile page"
         ) {
+          if (mobile) {
+            await gateway.deferNext("cron.list");
+          }
           const progress = await openChatTaskProgress(page);
+          if (mobile) {
+            await gateway.resolveDeferred("cron.list");
+          }
           const plan = progress.locator(".task-progress-details__plan");
           await plan.waitFor({ state: "attached" });
           await refreshProgress(null);

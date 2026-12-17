@@ -113,7 +113,6 @@ async function inspectRequest(request: InspectionRequest): Promise<void> {
               return {
                 version,
                 ...(minReader !== version ? { minReader } : {}),
-                integrityGateOutcome: "healthy" as const,
                 agentSchemaMeta: metadata,
               };
             },
@@ -134,15 +133,12 @@ async function inspectRequest(request: InspectionRequest): Promise<void> {
       !snapshot && input.requireStartupMigrationReadiness
         ? readSqliteDatabaseIntegrityVerification(input.pathname)
         : undefined;
-    const inspect = (database: DatabaseSync, verification = readVerification()) => {
+    const inspect = (database: DatabaseSync) => {
       setSqliteBusyTimeout(database, OPENCLAW_SQLITE_BUSY_TIMEOUT_MS);
       if (input.requireStartupMigrationReadiness) {
         configureSqliteMaintenanceCache(database);
       }
-      return inspectAgentDatabaseSchema(database, {
-        ...input,
-        startupIntegrityVerification: verification,
-      });
+      return inspectAgentDatabaseSchema(database, input);
     };
     let inspection;
     if (snapshot) {

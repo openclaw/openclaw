@@ -237,7 +237,10 @@ export function listStaticExtensionAssetSources(params: StaticExtensionAssetPara
     .toSorted((left, right) => left.localeCompare(right));
 }
 
-export function listGeneratedExtensionAssetSources(params: StaticExtensionAssetParams = {}) {
+function listExtensionAssetBuildPaths(
+  params: StaticExtensionAssetParams,
+  includeStaticInputs: boolean,
+) {
   const rootDir = params.rootDir ?? process.cwd();
   const fsImpl = params.fs ?? fs;
   const sources = new Set<string>();
@@ -254,7 +257,9 @@ export function listGeneratedExtensionAssetSources(params: StaticExtensionAssetP
     }
 
     const packageSources = [
-      ...readPackageStaticAssetEntries(packageJson).map((entry) => entry.source),
+      ...(includeStaticInputs
+        ? readPackageStaticAssetEntries(packageJson).map((entry) => entry.source)
+        : []),
       ...readPackageGeneratedAssetOutputEntries(packageJson),
     ];
     for (const entry of packageSources) {
@@ -265,6 +270,15 @@ export function listGeneratedExtensionAssetSources(params: StaticExtensionAssetP
     }
   }
   return [...sources].toSorted((left, right) => left.localeCompare(right));
+}
+
+export function listGeneratedExtensionAssetSources(params: StaticExtensionAssetParams = {}) {
+  return listExtensionAssetBuildPaths(params, true);
+}
+
+// Static inputs stay checkout-owned when transferring an asset hook's generated outputs.
+export function listGeneratedExtensionAssetOutputs(params: StaticExtensionAssetParams = {}) {
+  return listExtensionAssetBuildPaths(params, false);
 }
 
 export function resolveStaticExtensionAssetSource(

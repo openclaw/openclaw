@@ -120,7 +120,7 @@ export function reconcileHistoryTail(options: {
   previousMessages: unknown[];
   previousPagination: ChatHistoryPagination;
   previousSessionId: string | null;
-}): { messages: unknown[]; pagination: ChatHistoryPagination } | null {
+}): { messages: unknown[]; pagination: ChatHistoryPagination; retainedBoundary?: true } | null {
   if (!options.previousSessionId || options.previousSessionId !== options.nextSessionId) {
     return null;
   }
@@ -186,6 +186,7 @@ export function reconcileHistoryTail(options: {
       ? nextTotal - previousStart + 1
       : undefined;
   return {
+    retainedBoundary: true,
     messages: [...prefix, ...messages],
     pagination: {
       ...options.previousPagination,

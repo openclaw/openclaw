@@ -32,7 +32,6 @@ function scenarioEnvironment() {
   const scenario = fs.readFileSync("scripts/e2e/lib/doctor-install-switch/scenario.sh", "utf8");
   const body = scenario.match(/use_default_service_identity\(\) \{[\s\S]*?\n\}/)?.[0];
   expect(body).toBeDefined();
-  // Replace only account-home lookup; run the real setup inside a temporary home.
   const script = `
 set -euo pipefail
 node() { [ "$1" = -p ]; printf '%s\\n' "$HOME"; }
@@ -63,7 +62,6 @@ it.runIf(process.platform === "linux").each([true, false])(
       if (!hasAddress && command === "systemctl") {
         return { code: 0, termination: "exit", stdout: "running\n", stderr: "" };
       }
-      // Invoke only the repository shim; never resolve busctl from the host PATH.
       const { status, stdout, stderr } = runShim(args, env);
       return { code: status ?? 1, termination: "exit", stdout, stderr };
     });

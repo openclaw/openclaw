@@ -195,6 +195,13 @@ Backend adapters retain protocol validation and special-mode handling.
     });
     ```
 
+    In a write-authorized session action, pass the action's selected `agentId`
+    to use that session agent without enabling general agent overrides. Start
+    the completion before the session-action handler returns, even when no
+    `agentId` is specified. An admitted completion may finish afterward, but a
+    new call from a completed action is refused. Independently admitted tool
+    and recovery work keep their own targets and lifetimes.
+
     Set `useUtilityModel: true` to follow the target agent's utility-model
     routing in either execution mode. This uses the configured utility model
     or, when unset, the provider's automatic utility model if available. If
@@ -245,6 +252,15 @@ Backend adapters retain protocol validation and special-mode handling.
     and never falls back to direct provider transport. Unsupported runtimes fail
     before inference. `result.execution.owner` reports the selected owner;
     token usage remains absent when a CLI cannot report it.
+
+    When the default model hits a rate limit, an isolated completion can use
+    the agent's [configured fallbacks](/concepts/model-failover) within the
+    original timeout. Each backup must pass the same completion policy and
+    support the requested reasoning level. A backup provider can receive the
+    prompt and charge a different price. Explicit model selections, pinned
+    auth profiles, and utility routing stay on the selected model. A plugin
+    policy refusal, unsupported reasoning level, or rejected output stops the
+    chain rather than triggering another model call.
 
     Agents API has a documented exception to the literal zero-tool guarantee:
     its restricted sessions may retain service-owned helpers despite having no

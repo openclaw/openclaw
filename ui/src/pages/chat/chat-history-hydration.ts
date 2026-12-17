@@ -447,6 +447,9 @@ export async function hydrateChatHistory(
     if (hasActiveLeafEntryId) {
       state.chatDisplayedLeafEntryId = nextDisplayedLeafEntryId;
     }
+    if (!reconciledHistory?.retainedBoundary) {
+      requests.retireOlderPages?.();
+    }
     state.chatHistoryPagination = reconciledHistory?.pagination ?? nextPagination;
     delete requests.windowReset;
     state.currentSessionId = nextSessionId;

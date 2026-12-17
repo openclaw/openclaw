@@ -688,8 +688,6 @@ it("requires parent-native process exit when IPC disconnect suppresses aggregate
   if (process.platform !== "linux") {
     return;
   }
-  // The real child was reaped above. Model its creator losing the callback,
-  // then capture a later kernel fact without pretending the old exit survived.
   const withoutExit = parentRows.filter((row) => row.event !== "spawn-exit");
   const writeParent = (events: Record<string, unknown>[]) =>
     fs.writeFileSync(
@@ -830,7 +828,6 @@ it.skipIf(process.platform === "win32")(
       rewrite(childLog, invalid);
       expect(() => readInstalledTerminalEvents(f.spec.directory)).toThrow();
     }
-    // Candidate ancestry does not waive a missing SQLite operation result.
     const scope = { time: started.time, child: created.child, databases: [] };
     writeJson(path.join(f.spec.directory, "handoff.json"), scope);
     const parentExit = parentRows.at(-1);
@@ -910,8 +907,6 @@ it.skipIf(process.platform !== "linux")(
       expect(result.stdout).toBe("creator-terminated\n");
       const { pid } = JSON.parse(fs.readFileSync(identity, "utf8"));
       assert(typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0);
-      // Fixture preparation waits for the actual orphan to be reaped; the proof
-      // capture itself remains one shot and never waits or signals a live child.
       let absent = false;
       const deadline = Date.now() + 1000;
       while (!absent && Date.now() < deadline) {
@@ -1187,7 +1182,6 @@ it.each(["budget", "sink", "truncate"])(
   },
 );
 
-// Report the first package qualification failure before dependent creation assertions.
 function packageRecords(f: ReturnType<typeof fixture>) {
   const failure = path.join(f.spec.directory, "observer-failed.json");
   if (fs.existsSync(failure)) {
@@ -1431,7 +1425,6 @@ it.skipIf(process.platform !== "linux").each(["normal", "killed"])(
           ? Object.assign({}, row, { code: null, signal: "SIGTERM" })
           : row,
       ),
-      // A known helper cannot hide a recorded escaping child.
       [
         ...original.slice(0, -1),
         { ...native, event: "spawn", spawnId: 99, child: 999998, nodeChild: false },
@@ -1494,7 +1487,6 @@ it.skipIf(process.platform !== "linux")(
         );
       }
       if (mode === "data-proxy") {
-        // Node itself refuses cloning a Proxy. Observation must preserve that throw.
         expect(observed.status).not.toBe(0);
         continue;
       }
@@ -1511,8 +1503,6 @@ it.skipIf(process.platform !== "linux")(
       assert(target);
       expect(target.packageEntry).toBeUndefined();
       if (mode === "progress-non-enumerable-env") {
-        // Node ignores the hidden env and inherits preload. The explicit-env
-        // contract stays unqualified; ordinary startup evidence remains available.
         expect(f.records()).toContainEqual(
           expect.objectContaining({ event: "startup", pid: target.child }),
         );
@@ -1551,7 +1541,6 @@ it.skipIf(process.platform !== "linux")(
       assert(cache && probe, location);
       expect(cache.packageEntry, `${location}: cache Worker`).toBeUndefined();
       if (location === "escape-return") {
-        // This link affects the maintenance target, not the probe's physical base.
         expect(probe.packageEntry, `${location}: memory probe`).toMatchObject({
           role: "published-sqlite-probe",
         });
@@ -1642,7 +1631,6 @@ it("retains a visible failed export receipt when the aggregate byte bound is exc
   expect(fs.readFileSync(path.join(root, "healthy-update.out")).equals(bytes)).toBe(true);
 });
 
-// Exact emitted Node script from the SRI-bound 2026.10.9 fixture.
 const publishedNodeProbe = String.raw`
 const selectSqliteLibrary = () => {};
 let sqliteVersion = null;
@@ -2359,7 +2347,6 @@ it("admits package-bound heartbeat lifetimes only outside predecessor observatio
   const activated = runProcess(node, [f.spec.bin], f.env, 10_000);
   expect(activated.status, activated.stderr).toBe(0);
   const activatedRows = f.records();
-  // Directory order is not chronology; bind the exact native parent in both orders.
   for (const rows of [activatedRows, activatedRows.toReversed()]) {
     expect(
       rows
@@ -2372,7 +2359,6 @@ it("admits package-bound heartbeat lifetimes only outside predecessor observatio
       .readdirSync(f.spec.directory)
       .filter((name) => name.startsWith("heartbeat-") && name.endsWith(".json")),
   ).toHaveLength(1);
-  // Restore the original package solely for the deterministic reader fixtures.
   fs.renameSync(packageRoot, staged);
   fs.renameSync(oldRoot, packageRoot);
   for (const name of fs.readdirSync(f.spec.directory)) {
@@ -2556,8 +2542,6 @@ it("bounds full traces by the handoff while retaining every native lifetime and 
       nodeChild: true,
       time: "2",
     });
-    // An interrupted operation is outside this proof only with a complete,
-    // source-bound native lifetime strictly before the handoff.
     writeRows(pid, [
       startup(1, "3"),
       { event: "sqlite-intent", operation: 0, time: "4" },
@@ -2738,7 +2722,6 @@ it("bounds full traces by the handoff while retaining every native lifetime and 
     ).toEqual(Buffer.concat([originalParent, fs.readFileSync(childLog)]));
     fs.writeFileSync(childLog, originalChild);
   }
-  // Every coverage refusal must leave the launch facts that explain it.
   const entry = "file:///installed/retained-runtime/worker.js";
   for (const failure of ["missing-worker", "duplicate-exit", "truncated", "projection-cap"]) {
     fs.rmSync(path.join(root, "export"), { recursive: true });

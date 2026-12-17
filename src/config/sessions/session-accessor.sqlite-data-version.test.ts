@@ -117,9 +117,12 @@ function expectCached<T>(read: () => T, previous: T) {
   expect(parseSessionEntryCalls).not.toHaveBeenCalled();
 }
 
-function listingEntries(scope: SessionScope, clone = false) {
+function listingEntries(scope: SessionScope) {
   return new Map(
-    listSessionEntriesCore({ ...scope, clone }).map(({ sessionKey, entry }) => [sessionKey, entry]),
+    listSessionEntriesCore({ ...scope, clone: false }).map(({ sessionKey, entry }) => [
+      sessionKey,
+      entry,
+    ]),
   );
 }
 
