@@ -268,13 +268,16 @@ count means unknown. Zero does not rule out an active run or other unfinished
 work. Pending metadata neither authorizes replay nor blocks unrelated work.
 Execution still requires current admission and exact input custody.
 
-The returned view is intentionally bounded:
+History limits:
 
-- text, including tool results and credentials, is returned without secret masking
-- thinking signatures, reasoning replay payloads, and inline image data are omitted
-- visible text defaults to 4000 characters per field; `maxChars: 1..64000` changes this limit, not tool/reasoning previews. Clipped text has a truncation marker; stripping `usage`, `cost`, and `details` metadata does not set `truncated` or `contentTruncated`
-- `bytes` measures the whole JSON result (80 KiB max). Oversized minimum windows retain references marked `[sessions_history omitted: message too large]`
-- the tool reports summary flags such as `truncated`, `droppedMessages`, `contentTruncated`, `contentRedacted`, `bytes`, and pagination metadata
+- Text includes unmasked credentials and tool results. Thinking signatures, reasoning replay payloads and inline images are omitted.
+- `maxChars` sets visible characters per field (1–64000, default 4000), excluding tool/reasoning previews. Clipping adds a marker. Removing `usage`, `cost` and `details` alone leaves `truncated` and `contentTruncated` false.
+- `bytes` counts the full JSON response (80 KiB maximum). Unpageable messages retain references marked `[sessions_history omitted: message too large]`. Check pagination, `droppedMessages` and `contentRedacted`.
+
+Retry oversized messages at the same `offset` with `conversationOnly: true`, `limit: 1`, `maxChars: 64000`.
+Repeat with `__openclaw.part.nextCursor` as `partCursor`, joining corresponding fields in order.
+Discard failed reads, gaps or changes in message ID or `part.sha256`.
+Resume pagination only when `nextCursor` is absent and `contentTruncated` is false.
 
 Unlike [`/subagents log`](/tools/subagents#slash-command), recall preserves readable reasoning and embedded text: reasoning tags, `<relevant-memories>` / `<relevant_memories>` markup, tool-call XML (including malformed MiniMax XML), downgraded tool markers, and model control tokens. Tool filtering applies to structured history, not markup in prose.
 
