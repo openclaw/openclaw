@@ -3,13 +3,13 @@ import type { Message } from "grammy/types";
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import {
   createTestRegistry,
   getActivePluginRegistry,
   resetPluginRuntimeStateForTest,
   setActivePluginRegistry,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { captureEnv } from "openclaw/plugin-sdk/test-env";
 import { awaitGateBeforeSettlement, withinTest } from "openclaw/plugin-sdk/test-fixtures";
@@ -717,14 +717,27 @@ describe("Telegram registered action authority and input contracts", () => {
         resolveStorePath(cfg.session?.store, { agentId }),
         accountId,
       );
-      await updateTopicMetadata(parent, 7, { name: systemOwner ? "Old name" : "Invoices" }, scope, "edit", "observe");
+      await updateTopicMetadata(
+        parent,
+        7,
+        { name: systemOwner ? "Old name" : "Invoices" },
+        scope,
+        "edit",
+        "observe",
+      );
       if (systemOwner) {
         cfg.channels!.telegram!.actions = { editForumTopic: true };
-        await invoke("topic-edit", { chatId: parent, threadId: 7, name: "Invoices" }, { accountId });
-        expect(requests).toEqual([{
-          method: "editForumTopic",
-          fields: { chat_id: parent, message_thread_id: 7, name: "Invoices" },
-        }]);
+        await invoke(
+          "topic-edit",
+          { chatId: parent, threadId: 7, name: "Invoices" },
+          { accountId },
+        );
+        expect(requests).toEqual([
+          {
+            method: "editForumTopic",
+            fields: { chat_id: parent, message_thread_id: 7, name: "Invoices" },
+          },
+        ]);
         resetTelegramTopicNameCacheForTest();
         resetPluginStateStoreForTests();
         expect((await getTopicMetadata(parent, 7, scope))?.name).toBe("Old name");
