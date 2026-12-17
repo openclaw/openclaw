@@ -64,7 +64,7 @@ docs/cli/triage.md	33
 docs/cli/update.md	122
 docs/cli/update/how-updates-run.md	227
 docs/cli/update/repair-and-recovery.md	156
-docs/cli/update/status-and-history.md	59
+docs/cli/update/status-and-history.md	60
 docs/concepts/agent-loop.md	60
 docs/concepts/context-engine.md	49
 docs/concepts/decision-models.md	40
@@ -253,7 +253,7 @@ docs/tools/chrome-extension.md	55
 docs/tools/code-mode/internals.md	33
 docs/tools/code-mode/output.md	31
 docs/tools/exec-approvals-advanced.md	41
-docs/tools/exec-approvals.md	69
+docs/tools/exec-approvals.md	70
 docs/tools/exec.md	104
 docs/tools/image-generation.md	43
 docs/tools/progress-card.md	36
@@ -269,7 +269,7 @@ docs/tools/tool-search.md	33
 docs/tools/video-generation.md	34
 docs/tools/web.md	34
 docs/web/control-ui.md	138
-docs/web/control-ui/chat.md	308
+docs/web/control-ui/chat.md	68
 docs/web/control-ui/connect-and-pair.md	38
 docs/web/control-ui/development.md	32
 docs/web/control-ui/feature-reference.md	76
