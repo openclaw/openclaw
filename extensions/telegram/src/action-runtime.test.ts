@@ -1105,7 +1105,13 @@ describe("Telegram registered action authority and input contracts", () => {
   });
 
   it("requires independent topic evidence for a saved private reply ID", async () => {
-    const input = { cfg, accountId: "default", agentId: "main", parent: "456", assertCurrent: () => {} };
+    const input = {
+      cfg,
+      accountId: "default",
+      agentId: "main",
+      parent: "456",
+      assertCurrent: () => {},
+    };
     const bare = { target: "telegram:456", threadId: "77" };
     const page = await prepareTelegramThreadListing(input);
     expect(page.resolve(bare)).toBeUndefined();
@@ -1115,7 +1121,8 @@ describe("Telegram registered action authority and input contracts", () => {
 
     cfg.channels!.telegram!.direct = { "456": { topics: { "77": {} } } };
     expect((await prepareTelegramThreadListing(input)).resolve(bare)).toMatchObject({
-      target: "456:topic:77", source: "configured",
+      target: "456:topic:77",
+      source: "configured",
     });
     delete cfg.channels!.telegram!.direct;
     const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
@@ -1143,7 +1150,9 @@ describe("Telegram registered action authority and input contracts", () => {
     const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
     await recordTopicCreation("456", 77, { name: "Unrelated" }, scope, "inbound");
     expect(await list()).toMatchObject({ parent: "456", threads: [] });
-    await expect(invoke("thread-list", { target: "456:topic:77" }, context)).rejects.toThrow(/exact topic/);
+    await expect(invoke("thread-list", { target: "456:topic:77" }, context)).rejects.toThrow(
+      /exact topic/,
+    );
     expect(requests).toEqual([]);
   });
 

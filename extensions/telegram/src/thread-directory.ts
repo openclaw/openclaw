@@ -82,7 +82,8 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
     const separateId = parseStrictPositiveInteger(threadId);
     // Private replies have delivery IDs too. A bare DM needs independent topic
     // evidence, including legacy titles already registered on a previous page.
-    const useSeparateId = !direct ||
+    const useSeparateId =
+      !direct ||
       (separateId !== undefined && (sources.has(separateId) || snapshot?.has(separateId)));
     const parsed = conversationId
       ? resolveTelegramConversationRef({

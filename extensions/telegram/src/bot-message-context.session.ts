@@ -572,9 +572,10 @@ export async function buildTelegramInboundContextPayload(
       to: telegramTo,
       // Keep the delivery chat stable. Only native topics qualify the
       // origin consumed by delegated tools and the saved conversation.
-      originatingTo: params.dmTopicId != null
-        ? `telegram:${buildTelegramConversationId({ chatId, thread: threadSpec })}`
-        : undefined,
+      originatingTo:
+        params.dmTopicId != null
+          ? `telegram:${buildTelegramConversationId({ chatId, thread: threadSpec })}`
+          : undefined,
       replyToId: replyHead?.messageId ?? visibleReplyTarget?.id,
       messageThreadId: threadSpec.id,
     },

@@ -477,7 +477,9 @@ it.each([
           : { reply_to_message: { ...messageBase, message_id: 77, text: "earlier" } }),
       });
     }
-    expect(harness.replySpy.mock.calls.map(([ctx]) => [ctx.OriginatingTo, String(ctx.MessageThreadId)])).toEqual([
+    expect(
+      harness.replySpy.mock.calls.map(([ctx]) => [ctx.OriginatingTo, String(ctx.MessageThreadId)]),
+    ).toEqual([
       [`telegram:${chat.id}`, "77"],
       [`telegram:${chat.id}:topic:77`, "77"],
     ]);
