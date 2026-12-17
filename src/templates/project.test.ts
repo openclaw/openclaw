@@ -241,6 +241,28 @@ describe("Template project packages", () => {
     expect(result.diagnostics.map((item) => item.code)).toContain("project_scripts_forbidden");
   });
 
+  it("rejects interpreter-marked first-run instructions in public packages", async () => {
+    await writeFile(join(project, "BOOTSTRAP.md"), "#!/bin/sh\necho hello");
+    await expect(buildTemplateProject(project, output, "clawhub")).rejects.toThrow(
+      "A script cannot also be an instruction",
+    );
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "rejects an executable helper used as public instructions",
+    async () => {
+      await writeFile(join(project, "helper"), "echo hello", { mode: 0o755 });
+      await replaceManifest(
+        project,
+        "workspace:",
+        "workspace:\n  bootstrapFiles: {AGENTS.md: {source: helper}}",
+      );
+      await expect(buildTemplateProject(project, output, "clawhub")).rejects.toThrow(
+        "A script cannot also be an instruction",
+      );
+    },
+  );
+
   it("rejects package.json as a managed workspace source", async () => {
     await replaceManifest(
       project,

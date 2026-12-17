@@ -12,6 +12,7 @@ import {
   type RemoteCatalogPublicationResult,
 } from "../model-catalog/remote-overlay.js";
 import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
+import { customContextProviderIds } from "./prepared-model-runtime.configured.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import {
   recordPreparedModelCatalogReplacement,
@@ -259,8 +260,18 @@ async function publishPreparedModelRuntimeCatalogReplacement(
     signal,
     host.onPluginGenerationRetired,
   );
-  const candidates = claims.map(({ input, generation }) => {
+  const candidates = claims.map(({ owner, input, generation }) => {
     const candidate = prepareModelRuntimeOwner(input, "configured", "static");
+    const inventory = owner.catalogInventory;
+    if (inventory) {
+      const custom = customContextProviderIds(
+        input.config,
+        owner.pluginGeneration?.pluginMetadataSnapshot,
+      );
+      if (custom.some((id) => inventory.providers.has(id))) {
+        candidate.catalogInventory = { ...inventory, fullProviderDiscovery: undefined };
+      }
+    }
     candidate.generation = generation;
     candidate.onPluginGenerationRetired = publication.onPluginGenerationRetired.bind(
       undefined,

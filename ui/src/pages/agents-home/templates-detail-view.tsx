@@ -234,6 +234,21 @@ function TemplateContents(props: { view: TemplatesCatalogViewProps }) {
           <Icon name="sparkles" />
         ),
       )}
+      <Show when={contents().scripts?.length}>
+        <section class="plugin-catalog-detail__readme-section">
+          <h2 class="settings-section__heading oc-settings-section-title">
+            {t("templatesCatalog.scriptsSection")}
+          </h2>
+          <p class="muted">{t("templatesCatalog.scriptsHint")}</p>
+          <For each={contents().scripts}>
+            {(path) => (
+              <div>
+                <code>{path}</code>
+              </div>
+            )}
+          </For>
+        </section>
+      </Show>
       {renderPluginCapabilitySection(
         t("templatesCatalog.integrations"),
         contents().integrations.map((item) => ({

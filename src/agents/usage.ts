@@ -11,6 +11,8 @@ export type ContextUsage = NonNullable<Usage["contextUsage"]>;
 
 export const USAGE_COST_COMPONENTS = ["input", "output", "cacheRead", "cacheWrite"] as const;
 
+export const COMPACTION_ATTEMPT_CUSTOM_TYPE = "openclaw.compaction-attempt";
+
 type PromptTokenDetails = {
   cached_tokens?: number;
   cache_write_tokens?: number;
@@ -360,6 +362,15 @@ export function derivePromptTokens(
 }
 
 function derivePromptTokensFromTotal(usage?: NormalizedUsage): number | undefined {
+  if (
+    usage?.usageReport?.state === "available" &&
+    usage.input === 0 &&
+    usage.output === 0 &&
+    usage.total === 0 &&
+    !hasNonzeroUsage(usage)
+  ) {
+    return 0;
+  }
   const total = asPositiveFiniteNumber(usage?.total);
   const output = asNonNegativeFiniteNumber(usage?.output);
   if (total === undefined || output === undefined) {

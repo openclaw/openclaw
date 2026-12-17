@@ -1,4 +1,5 @@
 import { createAcpTurnApprovals } from "../../acp/turn-approvals.js";
+import { createAcpTurnToolLoopback } from "../../acp/turn-tool-loopback.js";
 import { createLazyAcpElicitationHandler } from "../../auto-reply/reply/acp-elicitation-handler-lazy.js";
 import { resolveInlineAgentImageAttachments } from "../../auto-reply/reply/agent-turn-attachments.js";
 import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
@@ -179,6 +180,33 @@ export async function runAcpAgentCommand(params: {
       },
       isActive: isTurnActive,
     });
+    const runContext = params.opts.runContext;
+    const toolLoopback = createAcpTurnToolLoopback({
+      admittedRunContext,
+      runId: params.runId,
+      config: params.cfg,
+      agentId: params.sessionAgentId,
+      sessionKey: params.sessionKey,
+      sessionId: params.sessionId,
+      sessionEntry: params.sessionEntry,
+      storePath: params.storePath,
+      workspaceDir: params.workspaceDir,
+      toolsAllow: params.opts.toolsAllow,
+      inputProvenance: params.opts.inputProvenance,
+      spawnedBy: params.opts.spawnedBy ?? undefined,
+      requester: {
+        channel: runContext?.messageChannel ?? params.opts.messageChannel,
+        accountId: runContext?.accountId ?? params.opts.accountId,
+        to: runContext?.currentChannelId ?? params.opts.to,
+        threadId: runContext?.currentThreadTs ?? params.opts.threadId,
+        senderId: runContext?.senderId ?? undefined,
+        senderName: runContext?.senderName ?? undefined,
+        senderUsername: runContext?.senderUsername ?? undefined,
+        senderE164: runContext?.senderE164 ?? undefined,
+        groupId: runContext?.groupId ?? undefined,
+      },
+      isActive: isTurnActive,
+    });
     await params.acpManager.runTurn({
       admittedRunContext,
       cfg: params.cfg,
@@ -192,6 +220,7 @@ export async function runAcpAgentCommand(params: {
       signal: params.opts.abortSignal,
       onElicitation,
       approvals,
+      toolLoopback,
       onBeforePrompt: async () => {
         const recorder = params.opts.userTurnTranscriptRecorder;
         if (recorder && !recorder.hasPersisted() && !(await recorder.persistApproved())) {

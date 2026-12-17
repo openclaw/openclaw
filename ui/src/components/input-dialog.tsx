@@ -16,7 +16,7 @@ import { withPromiseModalHost } from "./promise-modal-host.ts";
 import { DialogHeader } from "./solid/dialog-header.tsx";
 import { InlineAlert } from "./solid/inline-alert.tsx";
 
-export type InputDialogOptions = {
+type InputDialogOptions = {
   title: string;
   label?: string;
   defaultValue?: string;

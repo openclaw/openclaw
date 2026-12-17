@@ -24,9 +24,10 @@ const workspacePreviewText = {
   restored: "Restored project notes.",
   updated: "Updated project notes.",
 };
-const sessionMutationMode = process.argv.includes("--session-mutations");
+const sessionDashboardMode = process.argv.includes("--session-dashboard");
+const sessionMutationMode = sessionDashboardMode || process.argv.includes("--session-mutations");
 const searchOrderMode = process.argv.includes("--search-order");
-const settingsAccountMode = process.argv.includes("--settings-account");
+const settingsAccountMode = sessionDashboardMode || process.argv.includes("--settings-account");
 const settingsProfile = {
   id: "avery",
   displayName: "Avery Quinn",
@@ -43,7 +44,7 @@ let avatarReads = 0;
 const pendingSelf = [];
 let sessionListRejected = false;
 let pinRejected = true;
-let railShortcuts = [];
+let railShortcuts = sessionDashboardMode ? ["session:agent:main:navigation-2"] : [];
 const port = Number(process.argv.find((arg) => arg.startsWith("--port="))?.slice(7) ?? 19876);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) {
   throw new Error("Fixture port must be an unprivileged TCP port");
@@ -157,6 +158,7 @@ const attachmentMessage = attachmentMode
 const documentBytes = Buffer.from("name,value\nproof,1\n");
 const document = attachmentMessage?.content.at(-1).attachment;
 let documentDenied = false;
+let documentFailOnce = false;
 let documentDownloads = 0;
 const requests = [];
 const guestModelPolicy = process.argv.includes("--guest-model-policy");
@@ -202,6 +204,23 @@ const sessions = Array.from(
     outputTokens: 20,
   }),
 );
+if (sessionDashboardMode) {
+  Object.assign(sessions[1], {
+    label: "Amber A",
+    displayName: "Amber A",
+    sessionId: "amber",
+    hasBoard: false,
+  });
+  Object.assign(sessions[2], {
+    label: "Cobalt B",
+    displayName: "Cobalt B",
+    sessionId: "cobalt",
+    agentId: "main",
+    hasBoard: true,
+    boardPresentation: "expanded",
+    boardFace: "dashboard",
+  });
+}
 const searchTitles = [
   "Release checklist",
   "Release notes",
@@ -370,6 +389,16 @@ function handlePolicyControl(req, res) {
 }
 
 const server = createServer((req, res) => {
+  if (
+    sessionDashboardMode &&
+    req.url?.split("?")[0] === "/focus/dashboard/main/~key/navigation-2"
+  ) {
+    res.setHeader("content-type", "text/html; charset=utf-8");
+    res.end(
+      '<meta name="viewport" content="width=device-width, initial-scale=1"><h1>Cobalt B panel</h1><p>Synthetic session dashboard</p>',
+    );
+    return;
+  }
   res.setHeader("content-type", "application/json");
   if (handleConnectionControl(req, res) || handlePolicyControl(req, res)) {
     return;
@@ -478,7 +507,16 @@ const server = createServer((req, res) => {
   }
   if (sessionMutationMode && url.pathname === "/session-mutations") {
     if (req.method === "POST") {
+      if (url.searchParams.get("reset") === "1") {
+        railShortcuts = [];
+        pinRejected = true;
+        sessions[1].label = "Synthetic session 1";
+        sessions[1].displayName = "Synthetic session 1";
+      }
       sessionListRejected = url.searchParams.get("rejectList") === "1";
+      if (url.searchParams.get("rejectPin") === "1") {
+        pinRejected = true;
+      }
     }
     res.end(JSON.stringify({ sessions, requests, sessionListRejected, pinRejected }));
     return;
@@ -489,6 +527,12 @@ const server = createServer((req, res) => {
     notifyAttachmentReadyWaiters();
     return;
   } else if (attachmentMode && url.pathname === document.url) {
+    if (documentFailOnce) {
+      documentFailOnce = false;
+      res.writeHead(503);
+      res.end();
+      return;
+    }
     if (documentDenied || url.searchParams.get("mediaTicket") !== "synthetic-document-ticket") {
       res.writeHead(410);
       res.end(JSON.stringify({ error: "Synthetic document expired" }));
@@ -501,6 +545,11 @@ const server = createServer((req, res) => {
       "content-disposition": 'attachment; filename="report.csv"',
     });
     res.end(documentBytes);
+    return;
+  }
+  if (attachmentMode && url.pathname === "/attachment-fail-once") {
+    documentFailOnce = true;
+    res.end();
     return;
   }
   if (attachmentMode && url.pathname === "/attachment-denied") {
@@ -922,12 +971,27 @@ wss.on("connection", (ws) => {
         }
         reply({
           sessionKey: params.sessionKey ?? "agent:main:main",
-          sessionId: guestModelPolicy ? "synthetic-policy-session" : "synthetic-session",
+          sessionId: sessionDashboardMode
+            ? (sessions.find((row) => row.key === params.sessionKey)?.sessionId ?? "proof-main")
+            : guestModelPolicy
+              ? "synthetic-policy-session"
+              : "synthetic-session",
           messages: sessionMutationMode
             ? [
                 {
                   role: "assistant",
-                  content: [{ type: "text", text: `Opened ${params.sessionKey}` }],
+                  content: [
+                    {
+                      type: "text",
+                      text: sessionDashboardMode
+                        ? params.sessionKey === sessions[1].key
+                          ? "Amber keeps the orchard notes."
+                          : params.sessionKey === sessions[2].key
+                            ? "Cobalt keeps the harbor notes."
+                            : "Navigation home is ready."
+                        : `Opened ${params.sessionKey}`,
+                    },
+                  ],
                   timestamp: created,
                 },
               ]
@@ -1102,6 +1166,10 @@ wss.on("connection", (ws) => {
           pinRejected = false;
           fail("Synthetic pin refused");
         } else {
+          if (railShortcuts.length > 0 && entries.length === 0) {
+            sessions[1].label = "Synthetic refreshed session";
+            sessions[1].displayName = "Synthetic refreshed session";
+          }
           railShortcuts = entries;
           reply({ status: "ok" });
         }

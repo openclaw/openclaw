@@ -38,10 +38,6 @@ import {
 } from "./agent-database-admission.js";
 import { withAgentDatabasePreparationContext } from "./agent-database-preparation-context.js";
 import {
-  prepareAgentDatabaseStartupVerification,
-  createAgentDatabaseRuntimeIntegrityObserver,
-} from "./agent-database-startup-integrity.js";
-import {
   createAgentDatabaseStartupObservation,
   startAgentDatabasePreparationProgress,
   recoveryTiming,
@@ -79,24 +75,17 @@ export class AgentDatabaseStartupSupersededError extends Error {
 }
 
 class AgentDatabaseStartupAdmission {
-  constructor(private readonly deferInspections = true) {}
+  constructor(
+    private readonly deferInspections = true,
+    private readonly requiredAgentId?: string,
+  ) {}
 
   private readonly controller = new AbortController();
   readonly signal = this.controller.signal;
   private readonly activation = createDeferredCore<Activation | undefined>();
   private readonly work = new Set<Promise<unknown>>();
   private readonly pending = new Map<string, PendingRecovery>();
-  private readonly verifying = createPermitPool(2);
-  readonly observation = createAgentDatabaseStartupObservation(
-    this.pending,
-    this.signal,
-    createAgentDatabaseRuntimeIntegrityObserver(
-      this.signal,
-      this.activation.promise,
-      this.verifying,
-      (work) => this.track(work),
-    ),
-  );
+  readonly observation = createAgentDatabaseStartupObservation(this.pending, this.signal);
   private adopted = false;
   private activated = false;
   private stopped = false;
@@ -106,6 +95,8 @@ class AgentDatabaseStartupAdmission {
   private progressTimer?: ReturnType<typeof setInterval>;
   private readonly opening = createPermitPool(AGENT_DATABASE_PREFLIGHT_CONCURRENCY);
   private readonly migrating = createPermitPool(AGENT_DATABASE_PREPARATION_CONCURRENCY);
+  private readonly preparing = createPermitPool(16);
+  private readonly maintaining = createPermitPool(AGENT_DATABASE_PREPARATION_CONCURRENCY);
   private readonly journalReads = createPermitPool(8);
   private preparedSchemaHeaders?: PreparedSchemaHeaders;
 
@@ -189,6 +180,12 @@ class AgentDatabaseStartupAdmission {
     return assertionSucceeds(assertCurrent) ? assertCurrent : undefined;
   }
 
+  get pendingAdmissions(): Promise<unknown> | undefined {
+    return this.pending.size > 0
+      ? Promise.all(Array.from(this.pending.values(), (agent) => agent.completion))
+      : undefined;
+  }
+
   get pendingPreparation(): Promise<unknown> | undefined {
     return this.work.size > 0 ? Promise.allSettled(this.work) : undefined;
   }
@@ -212,6 +209,7 @@ class AgentDatabaseStartupAdmission {
       canDefer: (target: PendingInspection["target"]) =>
         this.deferInspections &&
         target.agentId !== undefined &&
+        target.agentId !== this.requiredAgentId &&
         runtimeAgentIds.has(target.agentId) &&
         includesOpenClawAgentDatabasePath(runtimePaths, target.path, samePath),
       cleanClose: (target: PendingInspection["target"]) => {
@@ -352,8 +350,7 @@ class AgentDatabaseStartupAdmission {
           }
           publicationComplete.resolve();
         };
-        let integrity: ReturnType<typeof prepareAgentDatabaseStartupVerification>;
-        let preparedSuccessfully = false;
+        let releasePreparation: (() => void) | null = null;
         try {
           const results = await checked;
           phase("activation");
@@ -430,13 +427,8 @@ class AgentDatabaseStartupAdmission {
           phase("readiness");
           await racePromiseWithAbortSignal(activation.preparationReady, this.signal);
           assertCurrent();
-          if (canReadBeforeOpen) {
-            integrity = prepareAgentDatabaseStartupVerification(
-              { agentId, paths, env, signal: this.signal },
-              activation,
-              this.verifying,
-            );
-          }
+          releasePreparation = await this.preparing.acquire({ signal: this.signal });
+          this.signal.throwIfAborted();
           const preparationOptions = { env, assertCurrent, signal: this.signal };
           await withSqliteReadOnlyWorkerScope(
             async () => {
@@ -569,7 +561,9 @@ class AgentDatabaseStartupAdmission {
                   try {
                     assertCurrent();
                     phase("migration");
-                    const migrated = await activation.migrateAgent(input);
+                    const migrated = await startupAdmission.run(this, () =>
+                      activation.migrateAgent(input),
+                    );
                     preparation.maintenance = migrated ? migrated.maintain : undefined;
                     preparation.recoverInputs = migrated ? migrated.recoverInputs : undefined;
                     if (preparation.recoverInputs) {
@@ -599,7 +593,6 @@ class AgentDatabaseStartupAdmission {
             paths,
             ...recoveryTiming(recovery),
           });
-          preparedSuccessfully = true;
         } catch (error) {
           if (!this.stopped) {
             const reason = formatErrorMessage(error);
@@ -616,9 +609,7 @@ class AgentDatabaseStartupAdmission {
             });
           }
         } finally {
-          if (!preparedSuccessfully) {
-            integrity?.revoke();
-          }
+          releasePreparation?.();
           revokeReadAdmission?.();
           releasePublication();
           readReady.resolve();
@@ -630,9 +621,6 @@ class AgentDatabaseStartupAdmission {
           ) {
             finishInputs();
           }
-        }
-        if (preparedSuccessfully && integrity) {
-          this.track(runInDetachedAsyncContext(integrity.verify));
         }
         try {
           if (!readAgentDatabaseAdmissionRefusal(agentId, { env }) && !this.stopped) {
@@ -652,9 +640,16 @@ class AgentDatabaseStartupAdmission {
           preparation.recoverInputs = undefined;
           finishInputs();
         }
-        if (!readAgentDatabaseAdmissionRefusal(agentId, { env }) && !this.stopped) {
+        if (
+          preparation.maintenance &&
+          !readAgentDatabaseAdmissionRefusal(agentId, { env }) &&
+          !this.stopped
+        ) {
+          const release = await this.maintaining.acquire({ signal: this.signal });
+          const releaseSlot = await this.preparing.acquire({ signal: this.signal });
           try {
-            await preparation.maintenance?.();
+            this.signal.throwIfAborted();
+            await preparation.maintenance();
           } catch (error) {
             if (!this.stopped) {
               log.warn("agent database background maintenance failed", {
@@ -662,6 +657,9 @@ class AgentDatabaseStartupAdmission {
                 reason: formatErrorMessage(error),
               });
             }
+          } finally {
+            releaseSlot?.();
+            release?.();
           }
         }
       });
@@ -714,11 +712,11 @@ export function getAgentDatabaseStartupAdmission(): AgentDatabaseStartupAdmissio
 
 export async function withAgentDatabaseStartupAdmission<T>(
   run: (admission: AgentDatabaseStartupAdmission) => Promise<T>,
-  options: { deferInspections?: boolean } = {},
+  options: { deferInspections?: boolean; requiredAgentId?: string } = {},
 ): Promise<T> {
   const admission =
     getAgentDatabaseStartupAdmission() ??
-    new AgentDatabaseStartupAdmission(options.deferInspections);
+    new AgentDatabaseStartupAdmission(options.deferInspections, options.requiredAgentId);
   try {
     return await startupAdmission.run(admission, () =>
       withAgentDatabasePreparationContext(

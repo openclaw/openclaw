@@ -138,7 +138,7 @@ it("preserves a replacement during late release and stale readiness cleanup", as
   );
   try {
     await first.release();
-    await retireDeadUpdateLock(stale, dir);
+    await retireDeadUpdateLock({ ...stale, dead: true }, dir);
     expect(await readUpdateLock(dir)).toMatchObject({ runId: "replacement", dead: false });
   } finally {
     await first.release();
@@ -166,7 +166,7 @@ it.each(["runId", "pid", "startedAt", "deadlineMs", "starttime"] as const)(
     await fs.writeFile(file, bytes);
     expect(await readUpdateLock(dir)).toMatchObject({ dead: true });
 
-    await retireDeadUpdateLock(stale, dir);
+    await retireDeadUpdateLock({ ...stale, dead: true }, dir);
 
     expect(await fs.readFile(file, "utf8")).toBe(bytes);
   },
@@ -212,7 +212,7 @@ it("publishes the prepared tree by rename and replaces only an unstarted trial",
   const dir = await prefix();
   const stage = await allocateStaging({ id: "candidate" }, dir);
   await fs.mkdir(stage.releaseRoot, { recursive: true });
-  expect(stage.releaseRoot).toBe(path.join(dir, "releases", ".staging-candidate", "openclaw"));
+  expect(path.basename(stage.path)).toMatch(/^\.staging-[0-9a-f-]{36}$/);
   await fs.writeFile(path.join(stage.releaseRoot, "package.json"), '{"version":"2.0.0"}');
   const releaseRoot = await publishStaging(stage);
   expect(releaseRoot).toBe(path.join(dir, "releases", "candidate", "openclaw"));

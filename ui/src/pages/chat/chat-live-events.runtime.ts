@@ -45,6 +45,7 @@ import { handleSessionOperationEvent } from "./tool-stream-status.ts";
 import { handleAgentEvent } from "./tool-stream.ts";
 
 type ChatPanePresentation = () => boolean;
+type ChatFailureFeedback = Pick<ChatEventPayload, "errorKind" | "errorDetail" | "stopReason">;
 const MAX_REMEMBERED_TERMINAL_RECOVERY_CLAIMS = 64;
 function refreshChatEventHistory(
   state: ChatPageHost,
@@ -208,18 +209,18 @@ function applyPageGatewayEvent(
           }
           let shouldRecoverMissingTerminal = false;
           if (recoveryRunId && recoveryScope) {
+            const run = getChatSessionProjection(state, recoveryScope).runs[recoveryRunId];
             if (payload?.state === "error") {
-              shouldRecoverMissingTerminal = state.chatRunError?.runId === recoveryRunId;
-            } else {
-              const run = getChatSessionProjection(state, recoveryScope).runs[recoveryRunId];
-              if (run?.status === "completed") {
-                const message = asNullableRecord(payload?.message);
-                const display = message && projectAssistantDisplayContent(message);
-                const accepted =
-                  display === run.message && run.acceptedFinalMessageIdentities?.length;
-                shouldRecoverMissingTerminal =
-                  !display || (!accepted && !readSessionProjectionFinalMessageIdentity(display));
-              }
+              shouldRecoverMissingTerminal =
+                !payload.suppressErrorNotice &&
+                (run?.status === "error" || run?.status === "timeout");
+            } else if (run?.status === "completed") {
+              const message = asNullableRecord(payload?.message);
+              const display = message && projectAssistantDisplayContent(message);
+              const accepted =
+                display === run.message && run.acceptedFinalMessageIdentities?.length;
+              shouldRecoverMissingTerminal =
+                !display || (!accepted && !readSessionProjectionFinalMessageIdentity(display));
             }
           }
           if (
@@ -307,6 +308,27 @@ function applyPageGatewayEvent(
   if (event.event === "agent" || event.event === "session.tool") {
     // SAFETY: AgentEvent streams; the reducer checks session, sequence, and stream-specific data.
     const payload = event.payload as AgentEventPayload | undefined;
+    if (
+      payload?.stream === "notice" &&
+      payload.data.phase === "chat_error" &&
+      typeof payload.data.message === "string" &&
+      typeof payload.sessionKey === "string"
+    ) {
+      handleChatGatewayEvent(
+        state,
+        {
+          // SAFETY: server-chat.ts builds this notice from typed canonical public error fields.
+          ...(payload.data.error as ChatFailureFeedback),
+          ...payload,
+          sessionKey: payload.sessionKey,
+          state: "error",
+          errorMessage: payload.data.message,
+        },
+        event.seq,
+      );
+      chatRunPresentation(state).publish();
+      return;
+    }
     const knownToolActivity =
       (payload?.stream === "tool" || payload?.stream === "item") &&
       state.knownAgentRunIds?.has(payload.runId);

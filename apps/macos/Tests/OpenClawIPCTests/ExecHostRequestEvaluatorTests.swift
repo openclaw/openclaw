@@ -4,6 +4,29 @@ import Testing
 @testable import OpenClaw
 
 struct ExecHostRequestEvaluatorTests {
+    @Test func `host policy rejects permanent approvals but permits one-time execution`() {
+        let context = Self.makeContext(
+            security: .allowlist,
+            ask: .onMiss,
+            allowAlways: false,
+            allowlistSatisfied: false,
+            boundCommand: ["/usr/bin/echo", "hi"],
+            allowAlwaysPatterns: [ExecAllowAlwaysPattern(pattern: "/usr/bin/echo")])
+        #expect(!context.canPersistAllowAlways)
+        switch ExecHostRequestEvaluator.evaluate(context: context, approvalDecision: .allowAlways) {
+        case let .deny(error):
+            #expect(error.reason == "allow-always-disabled")
+        default:
+            Issue.record("expected disabled permanent approval to be rejected")
+        }
+        switch ExecHostRequestEvaluator.evaluate(context: context, approvalDecision: .allowOnce) {
+        case .allow:
+            break
+        default:
+            Issue.record("expected one-time approval to remain available")
+        }
+    }
+
     @Test func `validate request rejects empty command`() {
         let request = ExecHostRequest(
             command: [],
@@ -527,6 +550,7 @@ struct ExecHostRequestEvaluatorTests {
         security: ExecSecurity,
         ask: ExecAsk,
         askFallback: ExecSecurity = .deny,
+        allowAlways: Bool = true,
         allowlistSatisfied: Bool,
         boundCommand: [String]? = nil,
         allowAlwaysPatterns: [ExecAllowAlwaysPattern] = []) -> ExecApprovalEvaluation
@@ -551,6 +575,7 @@ struct ExecHostRequestEvaluatorTests {
                 ask: ask,
                 askFallback: askFallback,
                 autoAllowSkills: false,
+                allowAlways: allowAlways,
                 allowlist: []))
     }
 

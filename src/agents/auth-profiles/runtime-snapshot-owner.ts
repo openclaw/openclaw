@@ -369,8 +369,10 @@ export function runtimeAuthMetadataState(
               cooldownUntil: stats.cooldownUntil,
               cooldownReason: stats.cooldownReason,
               cooldownModel: stats.cooldownModel,
+              otherModelCooldowns: stats.otherModelCooldowns,
               disabledUntil: stats.disabledUntil,
               disabledReason: stats.disabledReason,
+              signInRejected: stats.signInRejected,
             };
             return Object.values(availability).some((value) => value !== undefined)
               ? [[profileId, availability] as const]

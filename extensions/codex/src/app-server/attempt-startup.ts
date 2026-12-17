@@ -115,6 +115,7 @@ export async function startCodexAttemptThread(params: {
   configuredMcpDynamicSurface?: boolean;
   configuredMcpOwnershipVersion?: 1;
   nativeToolSurfaceEnabled: boolean;
+  hostedWebSearchSurfaceEnabled?: boolean;
   directToolEndpoint?: boolean;
   nativeProviderWebSearchSupport: CodexNativeWebSearchSupport;
   sandboxExecServerEnabled: boolean;
@@ -471,6 +472,7 @@ export async function startCodexAttemptThread(params: {
                 nativeHookRelayRequired: params.nativeHookRelayRequired,
                 nativeModelAdmission: params.nativeModelAdmission,
                 nativeCodeModeEnabled: params.nativeToolSurfaceEnabled,
+                hostedWebSearchSurfaceEnabled: params.hostedWebSearchSurfaceEnabled,
                 nativeExecutionPolicy: params.nativeExecutionPolicy,
                 nativeProviderWebSearchSupport: params.nativeProviderWebSearchSupport,
                 nativeCodeModeOnlyEnabled: params.appServer.codeModeOnly,
@@ -601,9 +603,12 @@ export async function startCodexAttemptThread(params: {
             enterStartupStage("client-retirement");
             const closed = await startupClient.closeAndWait();
             if (!closed.exited) {
-              throw new AgentHarnessPreflightError(
-                "The previous conversation process did not confirm shutdown; the conversation was preserved.",
-              );
+              const message =
+                "The previous conversation process did not confirm shutdown; the conversation was preserved. Wait a moment, then try again in this conversation.";
+              throw new AgentHarnessPreflightError(message, {
+                userMessage: message,
+                summaryAsTitle: true,
+              });
             }
           }
           throw startupAttemptError;

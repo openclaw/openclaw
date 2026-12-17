@@ -23,6 +23,7 @@ import { ExtensionIcon } from "./extension-icons.tsx";
 import type { PluginMcpPreview } from "./mcp-preview.tsx";
 import { renderPluginAuthor, renderPluginOfficialBadge } from "./plugin-card.tsx";
 import { renderPluginRowMessage } from "./plugin-row-message.tsx";
+import { PluginPreviewIcon } from "./preview-identity.tsx";
 
 registerEnglishCatalog(registerPluginManagementEnglish);
 
@@ -545,17 +546,18 @@ export function renderPluginCapabilitySection(
 function renderPluginMcpServers(
   names: readonly string[],
   details: PluginDiscoveryDetailResult["detail"]["mcpServerDetails"],
-  description: string | undefined,
+  plugin: PluginMcpPreview["app"],
   onOpen: (server: PluginMcpPreview) => void,
 ): JSX.Element {
+  const app = names.length === 1 ? plugin : undefined;
   return renderPluginCapabilitySection(
-    t(names.length === 1 ? "pluginsPage.detailMcpServer" : "pluginsPage.detailMcpServers"),
+    t("pluginsPage.detailApps"),
     names.map((name) => ({
-      name,
-      onOpen: () =>
-        onOpen({ ...(details?.find((entry) => entry.name === name) ?? { name }), description }),
+      name: app?.name.trim() || name,
+      description: app?.description?.trim(),
+      onOpen: () => onOpen({ ...details?.find((entry) => entry.name === name), name, app }),
     })),
-    () => <Icon name="server" />,
+    () => <PluginPreviewIcon icon="server" iconUrl={app?.iconUrl} />,
   );
 }
 
@@ -617,7 +619,7 @@ export function renderPluginContentCapabilities(params: {
   toolsDescription?: string;
   mcpServers: readonly string[];
   mcpServerDetails?: PluginDiscoveryDetailResult["detail"]["mcpServerDetails"];
-  mcpDescription?: string;
+  plugin?: PluginMcpPreview["app"];
   onOpenMcpServer: (server: PluginMcpPreview) => void;
 }): JSX.Element {
   return (
@@ -648,7 +650,7 @@ export function renderPluginContentCapabilities(params: {
       {renderPluginMcpServers(
         params.mcpServers,
         params.mcpServerDetails,
-        params.mcpDescription,
+        params.plugin,
         params.onOpenMcpServer,
       )}
     </>

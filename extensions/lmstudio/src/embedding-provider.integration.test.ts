@@ -329,3 +329,60 @@ it.each([undefined, 256, 512])(
     });
   },
 );
+
+it.each([true, false])(
+  "resolves embedding variants without borrowing a chat instance (preload: %s)",
+  async (preload) => {
+    const alias = "shared@q4_k_m";
+    const sent: unknown[] = [];
+    const handler: RequestListener = (request, response) => {
+      if (request.url === "/api/v1/models") {
+        json(response, {
+          models: [
+            {
+              key: "chat",
+              type: "llm",
+              variants: [alias],
+              max_context_length: 16384,
+              loaded_instances: [instance("chat-instance", 16384)],
+            },
+            {
+              ...serverModel,
+              selected_variant: alias,
+              loaded_instances: [instance("embedding-instance", 2048)],
+            },
+          ],
+        });
+        return;
+      }
+      let text = "";
+      request.setEncoding("utf8").on("data", (chunk: string) => {
+        text += chunk;
+      });
+      request.once("end", () => {
+        sent.push([request.url, requireRecord(JSON.parse(text), "embedding request").model]);
+        json(response, { data: [{ index: 0, embedding: [1, 0] }] });
+      });
+    };
+    await withServer(handler, async (origin) => {
+      const adapter = capturePluginRegistration(plugin).embeddingProviders[0];
+      if (!adapter) {
+        throw new Error("Missing LM Studio embedding adapter");
+      }
+      const { provider, runtime } = await adapter.create({
+        config: createModelProviderConfig({
+          lmstudio: { baseUrl: `${origin}/v1`, models: [], params: { preload } },
+        }),
+        provider: "lmstudio",
+        model: alias,
+      });
+      if (!provider) {
+        throw new Error("Missing LM Studio embedding provider");
+      }
+      expect(provider.model).toBe(MODEL);
+      expect(runtime?.cacheKeyData).toMatchObject({ model: MODEL });
+      await expect(provider.embed("query")).resolves.toEqual([1, 0]);
+      expect(sent).toEqual([["/v1/embeddings", preload ? "embedding-instance" : MODEL]]);
+    });
+  },
+);

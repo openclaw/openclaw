@@ -7,7 +7,6 @@ import {
 import { describe, expect, it } from "vitest";
 
 type TestPayload = {
-  context_management?: unknown;
   messages: Array<{ role: string; content: unknown }>;
   service_tier?: string;
   system?: unknown;

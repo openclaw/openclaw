@@ -155,7 +155,9 @@ export function assertStableProviderPrefix(
   options: {
     label: string;
     historyLength?: number;
-    boundary?: { kind: "history-pruning"; startIndex: number; deleteCount: number };
+    boundary?:
+      | { kind: "history-pruning"; startIndex: number; deleteCount: number }
+      | { kind: "authority-rebuild" };
   },
 ): void {
   const same = (segment: string, before: string | undefined, after: string | undefined) => {
@@ -166,6 +168,10 @@ export function assertStableProviderPrefix(
     }
   };
   for (const segment of ["system", "tools", "cacheKey"] as const) {
+    if (segment === "system" && options.boundary?.kind === "authority-rebuild") {
+      assert(previous.system !== next.system, `${options.label}: authority rebuild kept system`);
+      continue;
+    }
     same(segment, previous[segment], next[segment]);
   }
   const length = options.historyLength ?? previous.history.length;

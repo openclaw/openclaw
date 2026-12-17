@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { normalizeToolParameterSchema } from "@openclaw/ai/internal/tool-schema";
 import { expectDefined } from "@openclaw/normalization-core";
+import { Check } from "typebox/value";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { loadCodexDynamicToolBuildTestFixture } from "../extensions/codex/test-api.js";
 import { createToolResultsFixture } from "../extensions/knowledge/test-api.js";
@@ -28,6 +30,7 @@ import { prepareCliRunContext } from "../src/agents/cli-runner/prepare.js";
 import { applyEmbeddedAttemptToolsAllow } from "../src/agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { gateEmbeddedAttemptToolsAllow } from "../src/agents/embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import { listSessionForkTools } from "../src/agents/embedded-agent-runner/session-fork-request.js";
+import { resolveSessionToolPolicyDigest } from "../src/agents/embedded-agent-runner/session-tool-checkpoint.js";
 import { createAgentHarnessHostCapabilities } from "../src/agents/harness/host-capability.js";
 import { admissionFixture } from "../src/agents/harness/host-capability.shard.test-support.js";
 import { createAgentHarnessPromptToolPolicy } from "../src/agents/harness/prompt-tool-policy.js";
@@ -35,6 +38,8 @@ import { createPreparedAgentHarnessToolSurfaceRuntime } from "../src/agents/harn
 import { MemoryScribeWork, wrapReadSourceCapture } from "../src/agents/knowledge-memory-scribe.js";
 import * as pluginTools from "../src/agents/openclaw-plugin-tools.js";
 import * as toolFactory from "../src/agents/openclaw-tools.js";
+import { holdParticipationTool } from "../src/agents/participation-access-hold.js";
+import { requestParticipationToolAccess } from "../src/agents/participation-access-request.js";
 import { createLocalRemoteShellScriptRunner } from "../src/agents/sandbox/remote-fs-bridge.test-helpers.js";
 import { createSandboxTestContext } from "../src/agents/sandbox/test-fixtures.js";
 import { resolveSandboxToolPolicyForAgent } from "../src/agents/sandbox/tool-policy.js";
@@ -51,6 +56,7 @@ import {
   resolveToolSearchConfig,
 } from "../src/agents/tool-search.js";
 import { prepareAgentToolSurfacePresentation } from "../src/agents/tool-surface-model-plan.js";
+import { selectAlwaysLoadedPluginToolNames } from "../src/agents/tool-surface-plan.js";
 import * as inProcessGateway from "../src/agents/tools/in-process-gateway.js";
 import type { OpenClawConfig } from "../src/config/config.js";
 import {
@@ -69,9 +75,48 @@ import { loadOpenClawPlugins } from "../src/plugins/loader.js";
 import { resolveMemoryAudienceFromEntry } from "../src/plugins/memory-audience.js";
 import { resetPluginRuntimeStateForTest } from "../src/plugins/runtime.js";
 import { shareVitestModuleGraphWithBundledPlugin } from "../src/plugins/test-helpers/vitest-plugin-host-graph.js";
+import { acquireStandalonePluginToolRegistry } from "../src/plugins/tools.js";
+
+vi.mock("../src/agents/participation-access-request.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../src/agents/participation-access-request.js")>();
+  return {
+    ...actual,
+    requestParticipationToolAccess: vi.fn(actual.requestParticipationToolAccess),
+  };
+});
 
 const register = createToolResultsFixture();
 const progress = "knowledge_memory_import_progress";
+
+it("prioritizes correction alongside new saves and their supporting reads", async () => {
+  const { f } = await register();
+  vi.stubEnv("OPENCLAW_STATE_DIR", f.stateDir);
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  const restore = await shareVitestModuleGraphWithBundledPlugin("knowledge");
+  onTestFinished(restore);
+  const registry = await acquireStandalonePluginToolRegistry({
+    context: {
+      agentId: "main",
+      workspaceDir: f.root,
+      config: { plugins: { allow: ["knowledge"], slots: { memory: "knowledge" } } },
+    },
+  });
+  onTestFinished(registry.release);
+  const direct = selectAlwaysLoadedPluginToolNames(registry.resolveTools());
+  expect(direct).toEqual(
+    expect.arrayContaining([
+      "knowledge_grep",
+      "knowledge_record",
+      "knowledge_lookup",
+      "knowledge_status",
+      "knowledge_remember",
+      "knowledge_correct",
+    ]),
+  );
+});
 
 async function openImport(text: string, name: "MEMORY.md" | "DREAMS.md" = "MEMORY.md") {
   const f = await register();
@@ -93,8 +138,328 @@ async function openImport(text: string, name: "MEMORY.md" | "DREAMS.md" = "MEMOR
   });
   const file = { path: name, sha256: createHash("sha256").update(text).digest("hex") };
   await writeFile(path.join(workspace, file.path), text);
-  return { f, workspace, work, file, stores };
+  const checkpoints = stores.openKeyedStoreV2<string>(
+    { namespace: "memory-import-progress", retention: "retained" },
+    { assertCurrent() {} },
+  );
+  const key = JSON.stringify([f.f.manifest.vaultId, "main", "private", file.path]);
+  function selectSavedMemories(read: () => unknown) {
+    const selected = ["memory-md", "lancedb"] as const;
+    Object.assign(f.context.toolBindings, {
+      knowledge_scribe: { kind: "memory", sources: selected },
+      knowledge_memory_import_progress: new MemoryScribeWork(selected).observe,
+      knowledge_memory_import_expects_lancedb: true,
+      knowledge_memory_import_lancedb: { read },
+    });
+  }
+  return { f, workspace, work, file, checkpoints, key, selectSavedMemories };
 }
+
+it("copies whole saved rows on the first import and leaves published rows alone on repeat", async () => {
+  const first = {
+    id: "overlong",
+    text: "Orchard ".padEnd(12000, "a") + " ",
+    category: "decision",
+    createdAt: 1700000000000,
+  };
+  const long = {
+    ...first,
+    id: "L".repeat(1024),
+    text: "Northfield\r\n" + "界\t\r".repeat(27000) + "\nFinal seal Solarrow.",
+  };
+  const { f, file, checkpoints, key, selectSavedMemories } = await openImport("Already reviewed.");
+  await checkpoints.register(key, file.sha256);
+  const hits = async (query: string) => (await f.ui("grep", { query, kind: "claim" })).hits;
+  const read = vi.fn((cursor?: string) =>
+    cursor ? { entries: [long] } : { entries: [first], nextCursor: first.id },
+  );
+  const run = (args: Record<string, unknown>) => f.tool(progress, args);
+  const declaration = () =>
+    expectDefined(
+      f.registeredTools().find((t) => t.name === progress),
+      "Memory import tool",
+    );
+  const copy = { operation: "import_lancedb" };
+  const workspace = declaration();
+  expect(Check(workspace.parameters, copy)).toBe(false);
+  await expect(run(copy)).rejects.toThrow(/Saved memories weren’t selected/);
+  selectSavedMemories(read);
+  const selected = declaration();
+  expect(Check(selected.parameters, copy)).toBe(true);
+  expect(Check(selected.parameters, { operation: "check" })).toBe(true);
+  for (const modelProvider of ["openai", "anthropic", "google", "openai-compatible"]) {
+    const schema = normalizeToolParameterSchema(selected.parameters, { modelProvider });
+    expect(Check(schema, copy), modelProvider).toBe(true);
+    expect(Check(schema, { operation: "complete", file, readReceipt: "receipt" })).toBe(true);
+  }
+  const policy = (sources: string[]) =>
+    resolveSessionToolPolicyDigest({}, "main", {
+      knowledge_scribe: { kind: "memory", sources },
+    });
+  expect(policy(["memory-md", "lancedb"])).not.toBe(policy(["memory-md"]));
+  const text = "A different workspace fact.";
+  const result = { excerpt: text, items: [{ kind: "fact", text }] };
+  await expect(run({ ...copy, file, result })).rejects.toThrow();
+  await expect(
+    run({ operation: "complete", file: { ...file, path: "lancedb" }, result }),
+  ).rejects.toThrow();
+  const inventory = await run({ operation: "check" });
+  expect(inventory.completed).toEqual([file.path]);
+  expect(inventory.nextAction).toContain(JSON.stringify(copy));
+  expect(read).not.toHaveBeenCalled();
+  const saved = await run(copy);
+  expect(JSON.stringify(saved)).not.toContain(first.text);
+  expect(JSON.stringify(saved)).not.toContain(long.id);
+  expect(saved).toMatchObject({
+    completed: ["lancedb"],
+    saved: 2,
+    alreadyKnown: 0,
+    nextAction: expect.stringContaining("Scribe status: done"),
+  });
+  expect(await checkpoints.lookup(key)).toBe(file.sha256);
+  expect(await hits("Solarrow")).toHaveLength(1);
+  const before = await f.ui("history", {});
+  const commits = new Set<string>();
+  for (const { git } of before.mutations) {
+    commits.add(expectDefined(git?.commit, "claim commit"));
+  }
+  expect(before.mutations.length).toBeGreaterThan(saved.saved);
+  expect(commits.size).toBeLessThanOrEqual(saved.saved);
+  const restart = new MemoryScribeWork(["memory-md", "lancedb"]);
+  Object.assign(f.context.toolBindings, { knowledge_memory_import_progress: restart.observe });
+  expect((await run({ operation: "check" })).completed).toEqual([file.path]);
+  await expect(run(copy)).resolves.toMatchObject({
+    completed: ["lancedb"],
+    saved: 0,
+    alreadyKnown: 2,
+  });
+  expect(await f.ui("history", {})).toEqual(before);
+  for (const [row, marker] of [
+    [first, "Orchard"],
+    [long, "Northfield"],
+  ] as const) {
+    const records = await hits(marker);
+    expect(records).toHaveLength(1);
+    const id = records[0].record.id;
+    const detail = await f.ui("record_detail", { id, metadataView: "full", includeEvidence: true });
+    expect(detail.record.metadata.claim_kind).toBe("decision");
+    const ref =
+      row === long
+        ? "lancedb-sha256:" + createHash("sha256").update(row.id).digest("hex")
+        : "lancedb:" + row.id;
+    expect(detail.record.metadata.attribution).toBe(
+      `${ref} (decision, saved ${new Date(row.createdAt).toISOString()})`,
+    );
+    expect(detail.record.metadata.occurred_at).toBeUndefined();
+    const [source] = detail.evidence;
+    expect(source.verified).toBe(true);
+    expect(source.sha256).toBe(createHash("sha256").update(row.text).digest("hex"));
+    const parts: Buffer[] = [];
+    let offset: number | null = 0;
+    do {
+      const chunk = await f.ui("attachment", {
+        id,
+        path: source.path,
+        sha256: source.sha256,
+        offset,
+      });
+      parts.push(Buffer.from(chunk.data, "base64"));
+      offset = chunk.nextOffset;
+    } while (offset !== null);
+    expect(Buffer.concat(parts).equals(Buffer.from(row.text))).toBe(true);
+  }
+});
+
+it("resumes a partial transfer without duplicating rows or touching workspace progress", async () => {
+  const { f, checkpoints, key, selectSavedMemories } = await openImport("Still pending.");
+  const row = { id: "one", text: "The ticket is Blueiris.", category: "fact", createdAt: 1234 };
+  const read = vi
+    .fn()
+    .mockReturnValueOnce({ entries: [row], nextCursor: row.id })
+    .mockRejectedValueOnce(new Error("Reader stopped"))
+    .mockReturnValue({ entries: [row, { ...row, id: "two", text: "The label is Clearpine." }] });
+  selectSavedMemories(read);
+  const copy = { operation: "import_lancedb" };
+  await expect(f.tool(progress, copy)).resolves.toMatchObject({
+    completed: [],
+    saved: 1,
+    lanceDbStatus: "failed",
+  });
+  await expect(f.tool(progress, copy)).resolves.toMatchObject({
+    completed: ["lancedb"],
+    saved: 1,
+    alreadyKnown: 1,
+  });
+  expect(await checkpoints.lookup(key)).toBeUndefined();
+  expect((await f.tool(progress, { operation: "check" })).nextAction).toContain("read");
+});
+
+async function openDailyImport(excerpt: string) {
+  const { f, workspace } = await openImport("");
+  const sources = ["daily-notes"] as const;
+  const note = "memory/2026-11-09-handover.md";
+  await mkdir(path.join(workspace, "memory"), { recursive: true });
+  await writeFile(path.join(workspace, note), excerpt);
+  const check = { operation: "check", files: [{ path: note }] };
+  const start = () => {
+    const work = new MemoryScribeWork(sources);
+    Object.assign(f.context.toolBindings, {
+      knowledge_scribe: { kind: "memory", sources },
+      knowledge_memory_import_progress: work.observe,
+    });
+    return wrapReadSourceCapture(createReadTool(workspace), workspace, (page) =>
+      work.observe({ completed: [], readPage: page }),
+    );
+  };
+  const submit = async (
+    batch: { kind: string; text: string; occurred_at: string; subject?: string }[],
+    passage = excerpt,
+  ) => {
+    const read = start();
+    const inventory = await f.tool(progress, check);
+    expect(inventory.completed).toEqual([]);
+    const page = await read.execute("read-note", { path: note });
+    const readReceipt = expectDefined(
+      page.content.find((c) => c.type === "text")?.text.match(/"readReceipt":"([^"]+)"/)?.[1],
+      "daily note receipt",
+    );
+    return f.tool(progress, {
+      operation: "complete",
+      file: inventory.files[0],
+      readReceipt,
+      result: { excerpt: passage, items: batch },
+    });
+  };
+  return { f, start, check, submit, note };
+}
+
+const datedDelivery = "The courier arrived on 2026-11-08.";
+const statedVisit = "On 2026-11-09, the courier arrived.";
+const labelledVisit = "Nov 9, 2026: The courier arrived on Nov 8, 2026.";
+
+it.each([
+  [`2026-11-09: ${datedDelivery}`, datedDelivery, datedDelivery, "2026-11-08"],
+  [labelledVisit, labelledVisit, labelledVisit, "2026-11-08"],
+  [statedVisit, "The courier arrived.", statedVisit, "2026-11-09"],
+  [`${statedVisit} Other notes.`, "The courier arrived.", statedVisit, "2026-11-09"],
+])("uses the event date after rereading %s", async (excerpt, text, correction, date) => {
+  const { f, submit, note } = await openDailyImport(excerpt);
+  const event = { kind: "event", text, occurred_at: "2026-11-09" };
+  expect(await submit([event])).toMatchObject({ completed: [], unresolvedDate: true });
+  const corrected = { ...event, text: correction, occurred_at: date };
+  expect(await submit([corrected])).toMatchObject({ completed: [note], saved: 1 });
+  const { records } = await f.tool("knowledge_records", { kind: "claim" });
+  expect(records).toHaveLength(1);
+  expect((await f.detail(records[0].id)).occurredAt).toBe(date);
+});
+
+it("requires each signer's correction before completing the same passage", async () => {
+  const { f, submit, note } = await openDailyImport(
+    "Alice signed the contract on 2026-11-08. Bob signed the contract on 2026-11-07.",
+  );
+  const person = (title: string) =>
+    f.write("knowledge_save_page", { title, type: "person", body: title });
+  const alice = await person("Alice");
+  const bob = await person("Bob");
+  const signed = (subject: string, day: string) => ({
+    kind: "event",
+    subject,
+    text: "Signed the contract.",
+    occurred_at: "2026-11-" + day,
+  });
+  expect(await submit([signed("Alice", "09"), signed("Bob", "09")])).toMatchObject({
+    completed: [],
+    unresolvedDate: true,
+  });
+  expect(await submit([signed(alice.id, "08")])).toMatchObject({
+    completed: [],
+    unresolvedDate: true,
+    saved: 1,
+  });
+  expect(await submit([signed("Bob", "07")])).toMatchObject({ completed: [note], saved: 1 });
+  const { records } = await f.tool("knowledge_records", { kind: "claim" });
+  const claims = await Promise.all(records.map(({ id }: { id: string }) => f.detail(id)));
+  expect(claims).toHaveLength(2);
+  expect(claims).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        occurredAt: "2026-11-08",
+        metadata: expect.objectContaining({ entities: [alice.id] }),
+      }),
+      expect.objectContaining({
+        occurredAt: "2026-11-07",
+        metadata: expect.objectContaining({ entities: [bob.id] }),
+      }),
+    ]),
+  );
+});
+
+it("keeps submitted dates but leaves a filename-only date pending on re-import", async () => {
+  const items = [
+    { kind: "event", text: "The courier came on 27/04/2025.", occurred_at: "2025-04-27" },
+    { kind: "event", text: "The studio opened in Sept 2025.", occurred_at: "2025-09" },
+    { kind: "event", text: "The handover took place.", occurred_at: "2026-11-09" },
+    { kind: "event", text: "The courier arrived.", occurred_at: "2026-11-09" },
+  ];
+  const excerpt =
+    items
+      .map((item, i) =>
+        i === 2
+          ? "2026-11-09: " + item.text
+          : i === 3
+            ? "The courier arrived on 2026-11-08."
+            : item.text,
+      )
+      .join("\n") + "\nThe courier arrived on 2026-11-07.\nThe courier arrived on 2026-11-06.";
+  const { f, start, check, submit, note } = await openDailyImport(excerpt);
+  const other = { ...items[3]!, occurred_at: "2026-11-07" };
+  start();
+  const earlier = {
+    operation: "save",
+    file: (await f.tool(progress, check)).files[0],
+    result: {
+      excerpt: "The courier arrived on 2026-11-06.",
+      items: [{ ...other, occurred_at: "2026-11-06" }],
+    },
+  };
+  expect(await f.tool(progress, earlier)).toMatchObject({ saved: 1 });
+  expect(await submit([...items, other])).toMatchObject({
+    saved: 4,
+    completed: [],
+    unresolvedDate: true,
+  });
+  expect(await submit([other])).toMatchObject({ completed: [], unresolvedDate: true });
+  expect(await submit([other], "The courier arrived on 2026-11-07.")).toMatchObject({
+    completed: [],
+    unresolvedDate: true,
+  });
+  expect(await f.tool(progress, earlier)).toMatchObject({
+    completed: [],
+    unresolvedDate: true,
+    saved: 0,
+    alreadyKnown: 1,
+  });
+  const correction = { ...other, occurred_at: "2026-11-08" };
+  expect(await submit([correction], "The courier arrived on 2026-11-08.")).toMatchObject({
+    saved: 1,
+    completed: [note],
+  });
+  start();
+  expect((await f.tool(progress, check)).completed).toEqual([note]);
+  const hits = (await f.tool("knowledge_records", { kind: "claim" })).records;
+  expect(hits).toHaveLength(6);
+  const details = await Promise.all(hits.map(({ id }: { id: string }) => f.detail(id)));
+  expect(details.map((detail) => detail.occurredAt)).toEqual(
+    expect.arrayContaining([
+      "2025-04-27",
+      "2025-09",
+      "2026-11-09",
+      "2026-11-08",
+      "2026-11-07",
+      "2026-11-06",
+    ]),
+  );
+});
 
 it("keeps a completion authored alongside the last page pending until a later response uses its receipt", async () => {
   const { f, workspace, work, file } = await openImport(
@@ -159,7 +524,7 @@ it("keeps a completion authored alongside the last page pending until a later re
 it("keeps a withdrawn claim withdrawn when an unchanged checkpointed note is retried", async () => {
   const fact = "The reference kit is called Copper Wren.";
   const source = `Bench decision: ${fact}`;
-  const { f, file, stores } = await openImport(source);
+  const { f, file, checkpoints, key } = await openImport(source);
   const save = (excerpt: string) =>
     f.tool(progress, {
       operation: "save",
@@ -169,13 +534,7 @@ it("keeps a withdrawn claim withdrawn when an unchanged checkpointed note is ret
   const claims = async () => (await f.tool("knowledge_records", { kind: "claim" })).records;
   await save(source);
   const [original] = await claims();
-  const key = JSON.stringify([f.f.manifest.vaultId, "main", "private", file.path]);
-  await stores
-    .openKeyedStoreV2<string>(
-      { namespace: "memory-import-progress", retention: "retained" },
-      { assertCurrent() {} },
-    )
-    .register(key, file.sha256);
+  await checkpoints.register(key, file.sha256);
   await f.write("knowledge_withdraw", {
     id: original.id,
     expectedRevision: original.revision,
@@ -651,6 +1010,50 @@ it("a later plugin grant cannot restore a denied snapshot through a direct pin o
   expect(
     applyEmbeddedAttemptToolsAllow(gated, [revision], { toolAliases: () => [revision] }),
   ).toEqual([]);
+});
+
+it("asks the session creator only for history operations the participant's sender policy admits", async () => {
+  const { tools, id, sequence } = await fixture();
+  const original = expectDefined(
+    tools.find((t) => t.name === history),
+    "history",
+  );
+  const [senderLimited] = applyToolPolicyPipeline({
+    tools: [original],
+    toolMeta: () => ({ pluginId: "knowledge" }),
+    warn: () => {},
+    steps: [{ label: "sender", policy: { allow: ["group:plugins"], deny: ["*_revision"] } }],
+  });
+  const ceiling = {
+    kind: "send" as const,
+    profileId: "participant",
+    sessionKey: "agent:main:held",
+    tools: ["read"],
+  };
+  const held = expectDefined(
+    resolveTurnToolSurface({
+      sessionTools: [original],
+      turnTools: [],
+      ownerOnlyDenied: new Set(),
+      outsideTurnReason: (name) => `${name} is outside the tools this run allows.`,
+      participation: {
+        toolsBeforeParticipation: [expectDefined(senderLimited, "sender-limited history")],
+        gate: (tool, admitted) => holdParticipationTool(tool, ceiling, admitted),
+      },
+    }).tools.find((tool) => tool.name === history),
+    "held history",
+  );
+  const request = vi.mocked(requestParticipationToolAccess);
+  request.mockResolvedValue({ status: "allowed", forSession: false });
+  onTestFinished(() => {
+    request.mockReset();
+  });
+  expect(JSON.stringify((await held.execute("snapshot", { sequence })).content)).toContain(
+    "No permitted knowledge_history operation accepts these fields",
+  );
+  expect(request).not.toHaveBeenCalled();
+  expect((await held.execute("list", { id })).details).toHaveProperty("entries");
+  expect(request.mock.calls.map(([call]) => call.args)).toEqual([{ id }]);
 });
 
 it("selects only granted operations, including the overlapping oldest-first since query", async () => {

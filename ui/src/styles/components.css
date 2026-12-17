@@ -635,6 +635,7 @@ openclaw-session-owner-chip .viewer-avatar__initials {
 .btn--sm {
   padding: 6px 10px;
   font-size: 12px;
+  word-spacing: 1px;
 }
 
 .btn--xs {
@@ -3381,7 +3382,6 @@ openclaw-tooltip:last-child > .refresh-button,
   }
 
   .settings-status__dot,
-  .activity-pulse__running,
   .activity-feed__presence-dot {
     forced-color-adjust: none;
     background: CanvasText !important;

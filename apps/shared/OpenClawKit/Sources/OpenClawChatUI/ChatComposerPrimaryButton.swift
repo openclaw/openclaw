@@ -55,7 +55,7 @@ extension OpenClawChatComposer {
 
     var sendButtonFill: Color {
         #if os(iOS)
-        OpenClawChatTheme.accent
+        CleanChatComposerMetrics.sendFill
         #else
         self.userAccent ?? OpenClawChatTheme.userBubble
         #endif
@@ -63,7 +63,7 @@ extension OpenClawChatComposer {
 
     var disabledSendButtonFill: Color {
         #if os(iOS)
-        let cleanFill = self.sendButtonFill.opacity(0.4)
+        let cleanFill = CleanChatComposerMetrics.disabledSendFill
         #else
         let cleanFill = Color.clear
         #endif
@@ -72,7 +72,7 @@ extension OpenClawChatComposer {
 
     var sendButtonForeground: Color {
         #if os(iOS)
-        return self.canSendMessage || self.composerChrome == .full ? .white : .white.opacity(0.7)
+        return CleanChatComposerMetrics.sendInk(enabled: self.canSendMessage || self.composerChrome == .full)
         #else
         let disabledInk: Color = self.composerChrome == .full ? .white : .secondary.opacity(0.55)
         return self.canSendMessage ? OpenClawChatTheme.userText(on: self.userAccent) : disabledInk
@@ -80,8 +80,8 @@ extension OpenClawChatComposer {
     }
 
     var sendButtonBorderOpacity: Double {
-        if self.composerChrome == .clean, !self.canSendMessage {
-            return 0
+        if self.composerChrome == .clean {
+            return CleanChatComposerMetrics.sendBorderOpacity(enabled: self.canSendMessage)
         }
         return self.canSendMessage ? 0.18 : 0.08
     }
@@ -297,10 +297,10 @@ struct ChatComposerPrimaryButton: View {
                 } label: {
                     switch mode {
                     case .steer:
-                        Label("Steer now", systemImage: "arrow.turn.up.right")
+                        Label("Steer Now", systemImage: "arrow.turn.up.right")
                             .font(OpenClawChatTypography.body)
                     case .followup:
-                        Label("Queue next", systemImage: "clock")
+                        Label("Queue Next", systemImage: "clock")
                             .font(OpenClawChatTypography.body)
                     }
                 }

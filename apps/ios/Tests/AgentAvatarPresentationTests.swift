@@ -110,11 +110,14 @@ struct AgentAvatarPresentationTests {
                 Self.agent(id: "ops", name: "Operations", identity: nil),
             ]
             #expect(model.chatAgentName == "main")
+            #expect(model.chatAgentKnownName(for: "unlisted") == nil)
+            #expect(model.chatAgentKnownName(for: "ops") == "Operations")
             await model.refreshAgentAvatars(model.agentAvatarRequest)
 
             let live = try #require(model.agentAvatarImage(for: "main"))
             #expect(model.cachedAgentIdentities.images["main"] === live)
             #expect(model.chatAgentName == "Molty")
+            #expect(model.chatAgentKnownName(for: "main") == "Molty")
             #expect(model.chatPresentation.presentationAgentName == "Molty")
             // The Gateway's "Assistant" placeholder is not an identity; the roster name stays.
             #expect(model.chatAgentDisplayName(for: "ops") == "Operations")

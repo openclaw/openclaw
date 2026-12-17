@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, vi } from "vitest";
@@ -16,6 +18,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { addSessionMember, removeSessionMember } from "../config/sessions/session-sharing-store.js";
+import { getSessionRowSelectionMetrics } from "../infra/gateway-work-metrics.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
@@ -137,6 +140,185 @@ test("list search keeps resident assistant names without reading an all-archive 
   });
 });
 
+test("profile reads reuse roster facets and select only associated rows after metadata churn", async () => {
+  await withStateDirEnv("openclaw-list-profile-work-", async () => {
+    const cfg = initialize();
+    const reader = viewer("reader");
+    const selected = viewer("selected").authenticatedUserProfile!.profileId;
+    const other = viewer("unrelated");
+    const unrelated = other.authenticatedUserProfile!.profileId;
+    const now = 1_800_000_000_000;
+    using _ = vi.spyOn(Date, "now").mockReturnValue(now);
+    let random = 3034;
+    const next = (size: number) => {
+      random = (Math.imul(random, 1664525) + 1013904223) >>> 0;
+      return (random >>> 8) % size;
+    };
+    const store: Record<string, SessionEntry> = Object.fromEntries(
+      Array.from(Array(1024).keys(), (index) => {
+        const sessionId = `activity-${index}`;
+        const updatedAt = now - next(20) * 60_000;
+        return [
+          `agent:main:${sessionId}`,
+          {
+            sessionId,
+            updatedAt,
+            lastActivityAt: updatedAt,
+            label: next(3) === 0 ? "match" : "elsewhere",
+            archivedAt: next(5) < 3 ? updatedAt : undefined,
+            visibility: next(5) === 0 ? "draft" : "shared",
+            createdActor: profileActor(next(12) === 0 ? selected : unrelated),
+          },
+        ];
+      }),
+    );
+    writeResidentEntries(store);
+    const release = retainSessionListForegroundWork();
+    const create = rowSelection.createSessionRowSelection;
+    let indexed = false;
+    let rosterRows = 0;
+    let candidateRows = 0;
+    let referenceRows = 0;
+    using selectionSpy = vi
+      .spyOn(rowSelection, "createSessionRowSelection")
+      .mockImplementation((...args) => {
+        const scope = create(...args);
+        const read = scope.read.bind(scope);
+        scope.read = (...readArgs) => {
+          const selection = read(...readArgs);
+          const entries = selection.entries;
+          const index = selection.profileIndex;
+          return {
+            ...selection,
+            entries(archived) {
+              const pairs = entries(archived);
+              rosterRows += pairs.length;
+              return pairs;
+            },
+            profileIndex:
+              indexed && index
+                ? {
+                    activityFacetRevision: index.activityFacetRevision,
+                    *references(...referenceArgs) {
+                      for (const pair of index.references(...referenceArgs)) {
+                        referenceRows++;
+                        yield pair;
+                      }
+                    },
+                    *entries(profileId) {
+                      for (const pair of index.entries(profileId)) {
+                        candidateRows++;
+                        yield pair;
+                      }
+                    },
+                  }
+                : undefined,
+          };
+        };
+        return scope;
+      });
+    const before = await createSessionRowProjection({ cfg, modelCatalog: [] });
+    const after = await createSessionRowProjection({ cfg, modelCatalog: [] });
+    const opts = {
+      source: "activity",
+      archived: "all",
+      rowMode: "compact",
+      involvingProfileId: selected,
+      includePeople: true,
+      activeMinutes: 15,
+      limit: 12,
+      sortBy: "activity",
+    } as const;
+    const common = { client: reader, opts };
+    const digest = ({ sessions, ...result }: Awaited<ReturnType<typeof listProjectedSessions>>) =>
+      createHash("sha256")
+        .update(JSON.stringify({ ...result, sessions: sessions.map(({ sessionId }) => sessionId) }))
+        .digest("hex");
+    try {
+      for (const query of [
+        opts,
+        { ...opts, archived: true, limit: 8, offset: 3 } as const,
+        { ...opts, archived: false, activeMinutes: 7, search: "match" } as const,
+        { ...opts, involvingProfileId: selected.replaceAll("-", "").slice(0, 12) },
+      ]) {
+        indexed = false;
+        const baseline = await listProjectedSessions({
+          projection: before,
+          client: reader,
+          opts: query,
+        });
+        const baselineVisits = rosterRows;
+        expect(baseline.totalCount).toBeGreaterThan(0);
+        expect(baseline.sessions.every((row) => row.visibility !== "draft")).toBe(true);
+        indexed = true;
+        candidateRows = 0;
+        referenceRows = 0;
+        const current = await listProjectedSessions({
+          projection: after,
+          client: reader,
+          opts: query,
+        });
+        expect(digest(current)).toBe(digest(baseline));
+        if (!("search" in query)) {
+          expect(rosterRows - baselineVisits).toBe(0);
+        }
+        expect(candidateRows).toBeLessThan(256);
+        expect(referenceRows).toBeLessThanOrEqual(1);
+      }
+      const partitionMisses = () =>
+        getSessionRowSelectionMetrics().partitions.reduce((sum, part) => sum + part.misses, 0);
+      const anotherProfile = { ...opts, involvingProfileId: unrelated };
+      const beforeSwitch = partitionMisses();
+      const readOther = (client: GatewayClient) =>
+        listProjectedSessions({ projection: after, client, opts: anotherProfile });
+      const switched = await readOther(reader);
+      expect(switched.involvingProfileId).toBe(unrelated);
+      expect(partitionMisses()).toBe(beforeSwitch);
+      assert(switched.totalCount !== undefined);
+      expect((await readOther(other)).totalCount).toBeGreaterThan(switched.totalCount);
+      expect(digest(await readOther(reader))).toBe(digest(switched));
+      const misses = partitionMisses();
+      const selectionBuilds = selectionSpy.mock.calls.length;
+      patchEntry(store, "agent:main:activity-20", { label: "Renamed" });
+      candidateRows = 0;
+      await listProjectedSessions({ projection: after, ...common });
+      expect(partitionMisses()).toBe(misses);
+      expect(selectionSpy).toHaveBeenCalledTimes(selectionBuilds);
+      expect(candidateRows).toBe(0);
+
+      const changed = "agent:main:activity-new";
+      const newEntry = {
+        sessionId: "activity-new",
+        createdActor: profileActor(selected),
+        visibility: "shared",
+        updatedAt: now + 1,
+        lastActivityAt: now + 1,
+      } satisfies SessionEntry;
+      writeListEntry(changed, newEntry);
+      indexed = false;
+      const expected = await listProjectedSessions({ projection: before, ...common });
+      expect(expected.sessions[0]?.key).toBe(changed);
+      indexed = true;
+      rosterRows = 0;
+      candidateRows = 0;
+      const current = await listProjectedSessions({ projection: after, ...common });
+      expect(digest(current)).toBe(digest(expected));
+      expect(rosterRows).toBe(0);
+      expect(candidateRows).toBeLessThan(256);
+
+      writeListEntry(changed, { ...newEntry, visibility: "draft" });
+      const revoked = await listProjectedSessions({ projection: after, ...common });
+      expect(revoked.sessions.some(({ key }) => key === changed)).toBe(false);
+      assert(current.totalCount !== undefined);
+      expect(revoked.totalCount).toBe(current.totalCount - 1);
+    } finally {
+      before.dispose();
+      after.dispose();
+      release();
+    }
+  });
+});
+
 test("reuses invited pages until committed membership changes their visible roster", async () => {
   await withStateDirEnv("openclaw-list-invited-", async () => {
     const scopes = ["operator.read", "operator.write"] as const;
@@ -161,11 +343,17 @@ test("reuses invited pages until committed membership changes their visible rost
       ...Object.fromEntries(
         Array.from({ length: 256 }, (_, i) => [
           `agent:main:uninvited-${i}`,
-          { sessionId: `uninvited-${i}`, updatedAt: 100 + i, createdActor: profileActor(otherId) },
+          {
+            sessionId: `uninvited-${i}`,
+            label: "fixture",
+            updatedAt: 100 + i,
+            createdActor: profileActor(otherId),
+          },
         ]),
       ),
       [granted.sessionKey]: {
         sessionId: granted.sessionId,
+        label: "fixture",
         updatedAt: 5,
         createdActor: profileActor(otherId),
       },
@@ -174,17 +362,27 @@ test("reuses invited pages until committed membership changes their visible rost
         updatedAt: 4,
         createdActor: profileActor("another-owner"),
       },
-      "agent:main:own": { sessionId: "own", updatedAt: 3, createdActor: profileActor(guestId) },
+      "agent:main:own": {
+        sessionId: "own",
+        label: "fixture",
+        updatedAt: 3,
+        createdActor: profileActor(guestId),
+      },
     });
     await addSessionMember(granted, { identityId: guestId, addedBy: otherId });
     const release = retainSessionListForegroundWork();
     const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
     using checkMembership = vi.spyOn(projection, "hasMembership");
-    const read = (offset = 0) =>
+    const read = (offset = 0, limit = 1, client = guest, search?: string) =>
       listProjectedSessions({
         projection,
-        client: guest,
-        opts: { limit: 1, ownerFirst: true, offset },
+        client,
+        opts: {
+          limit,
+          ownerFirst: true,
+          offset,
+          ...(search ? { search, searchTitlesOnly: true } : {}),
+        },
       });
     try {
       await projection.ensureMaterialized();
@@ -192,10 +390,21 @@ test("reuses invited pages until committed membership changes their visible rost
       expectPage(warm, ["own", "granted"], 2);
       expect(warm).toMatchObject({ hasMore: true, nextOffset: 1 });
       const owners = warm.owners;
+      checkMembership.mockClear();
+      expectPage(
+        await read(0, 2, { ...guest, connId: "guest-second-connection" }),
+        ["own", "granted"],
+        2,
+      );
       expectPage(await read(1), ["own"], 2);
+      expect(checkMembership).not.toHaveBeenCalled();
       checkMembership.mockClear();
       expectPage(await read(), ["own", "granted"], 2);
       expect(checkMembership).not.toHaveBeenCalled();
+      expectPage(await read(0, 1, guest, "fixture"), ["own", "granted"], 2);
+      checkMembership.mockClear();
+      expectPage(await read(0, 2, guest, "fixture"), ["own", "granted"], 2);
+      expect(checkMembership).toHaveBeenCalled();
 
       await addSessionMember(later, { identityId: guestId, addedBy: otherId });
       checkMembership.mockClear();
@@ -513,6 +722,11 @@ test.each([true, false])("shares unchanged list selection (wire=%s)", async (wir
       expect(
         renamed.owners?.find((actor) => actor.id === alice.authenticatedUserProfile!.profileId)
           ?.label,
+      ).toBe("Renamed Alice");
+      expect(
+        (await people()).people?.find(
+          (person) => person.identity.id === alice.authenticatedUserProfile!.profileId,
+        )?.label,
       ).toBe("Renamed Alice");
     } finally {
       projection.dispose();
