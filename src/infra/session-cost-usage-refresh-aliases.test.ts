@@ -1,5 +1,5 @@
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import { resolveSqliteTranscriptScope } from "../config/sessions/session-accessor.sqlite-scope.js";
@@ -54,13 +54,14 @@ it("scans each SQLite history once when a usage refresh includes store aliases",
       const right = seed("right", 7);
       const refresh = async (sessionFiles: string[]) => {
         await probe.clear();
-        const missing: string[] = [];
-        await refreshCostUsageCacheForAgent({
+        const onMissingTranscripts = vi.fn();
+        const result = await refreshCostUsageCacheForAgent({
           agentId,
           sessionFiles,
-          onMissingTranscripts: (files) => missing.push(...files),
+          onMissingTranscripts,
         });
-        expect(missing).toEqual([]);
+        expect(result).toBe("refreshed");
+        expect(onMissingTranscripts).not.toHaveBeenCalled();
         return (await probe.read()).filter(
           (read) => read.kind === "transcript-stats" && read.bounded,
         ).length;
