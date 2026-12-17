@@ -1054,10 +1054,9 @@ describe("processGatewayAllowlist", () => {
     });
   });
 
-  it.skipIf(process.platform === "win32")(
-    "withholds Gateway exact approval after a directory change",
-    async () => {
-      const command = "cd /tmp && /bin/pwd";
+  it.skipIf(process.platform === "win32").each(["cd /tmp && /bin/pwd", "sh -c '/bin/pwd'"])(
+    "withholds Gateway exact approval for uncertain scope: %s",
+    async (command) => {
       const actual = await vi.importActual<typeof import("../infra/exec-approvals.js")>(
         "../infra/exec-approvals.js",
       );

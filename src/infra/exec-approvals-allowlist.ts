@@ -674,8 +674,6 @@ async function evaluateSegments(
   return result;
 }
 
-// Segment resolution and mutable script bindings still use the request directory.
-// Reuse them only for commands whose executable lookup does not depend on it.
 function hasIndependentLookup(segment: ExecCommandSegment, context: ExecAllowlistContext): boolean {
   const execution = resolveExecutionTargetResolution(segment.resolution);
   const independent = (token: string | undefined, resolved = execution) => {
@@ -689,7 +687,6 @@ function hasIndependentLookup(segment: ExecCommandSegment, context: ExecAllowlis
     if (token.includes("/") || search === undefined) {
       return false;
     }
-    // PATH entries after the selected executable cannot influence its lookup.
     for (const dir of search.split(":")) {
       if (!path.isAbsolute(dir)) {
         return false;
@@ -722,7 +719,6 @@ function changesShellDirectory(segment: ExecCommandSegment): boolean {
   return command === "cd" || command === "pushd" || command === "popd";
 }
 
-// The directory-changing step itself still starts in the request directory.
 export function trustedCwdSegmentCount(segments: readonly ExecCommandSegment[]): number {
   const firstChange = segments.findIndex(changesShellDirectory);
   return firstChange === -1 ? segments.length : firstChange + 1;
@@ -742,12 +738,17 @@ async function evaluateAuthorizationPlan(params: {
   const skillBins = params.context.skillBins ?? [];
   const allowSkills = params.context.autoAllowSkills === true && skillBins.length > 0;
   const skillBinTrust = buildSkillBinTrustIndex(skillBins);
-  // Never infer shell control flow or consult the local filesystem for a
-  // remote destination. Once cwd may change, the request cwd is no proof.
   const candidates = params.plan.groups.flatMap((group) => group.candidates);
   result.segments = candidates.map((candidate) => candidate.sourceSegment);
   const trustedCount = trustedCwdSegmentCount(result.segments);
-  if (trustedCount < candidates.length) {
+  if (
+    trustedCount < candidates.length ||
+    candidates.some(
+      (candidate) =>
+        candidate.trustMode === "exact-command" ||
+        extractBindableShellWrapperInlineCommand(candidate.sourceSegment.argv) !== null,
+    )
+  ) {
     result.uncertainCwd = true;
   }
   const unbound = { ...params.context, cwd: undefined };
@@ -778,7 +779,6 @@ async function evaluateAuthorizationPlan(params: {
       context.allowShellBuiltins &&
       isSafeBuiltinSegment({ segment, platform: context.platform })
     ) {
-      // Do not silently substitute a builtin for an explicit executable.
       const explicit = await resolveSegmentAllowlistMatch({ segment, context });
       if (!explicit.match) {
         satisfiedBy = "safeBuiltins";
@@ -1237,6 +1237,7 @@ export async function evaluateShellAllowlistWithAuthorization(
   if (!authorizationPlan.ok) {
     return {
       analysisOk: false,
+      uncertainCwd: true,
       ...emptyExecAllowlistEvaluation(),
       segments: await explainShellPolicySegments({ ...params }),
       authorizationPlan,

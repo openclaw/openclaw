@@ -206,6 +206,7 @@ export async function processGatewayAllowlist(
     commandText: params.command,
     strictInlineEval: params.strictInlineEval === true,
     authorizationPlan: allowlistEval.authorizationPlan,
+    uncertainCwd: allowlistEval.uncertainCwd,
     runtimePayload: inlineEvalHit !== null,
   });
   const exactCommandDurableApprovalSatisfied = hasExactCommandDurableExecApproval({
