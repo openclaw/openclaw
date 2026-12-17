@@ -15,7 +15,7 @@ import { bindAgentToolAvailability } from "./agent-tool-availability.js";
 import { describeExecTool } from "./bash-tools.descriptions.js";
 import { shellExecRepeatIdentity } from "./bash-tools.exec-repeat.js";
 import { canInterruptExec } from "./bash-tools.exec-target.js";
-import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
+import type { RunnerExecToolDefaults } from "./bash-tools.exec-types.js";
 import {
   createExecCompletionSchema,
   createExecSchema,
@@ -38,7 +38,7 @@ type LazyExecToolPresentation = Partial<
 >;
 
 export function createLazyExecTool(
-  defaults?: ExecToolDefaults,
+  defaults?: RunnerExecToolDefaults,
   presentation?: LazyExecToolPresentation,
 ): AnyAgentTool {
   const installationTarget = getInstallationTarget();

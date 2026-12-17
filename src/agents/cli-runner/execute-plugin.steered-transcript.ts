@@ -2,6 +2,7 @@ import {
   MessageInjectionAcceptedUnconfirmedError,
   withMessageInjectionAdmission,
 } from "../../auto-reply/reply/message-injection-authority.js";
+import type { QueuedSteeringContext } from "../../auto-reply/reply/queue/types.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
 import { labelRuntimeContextText } from "../../llm/types.js";
 import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
@@ -38,7 +39,7 @@ export function createSteeredCliMessageInjection(params: {
 }): ReplyBackendMessageInjectionV2 {
   const gate = params.context.beforeModelRequest;
   const queueMessage = async (
-    text: string,
+    originalText: string,
     options: Parameters<ReplyBackendMessageInjectionV2["queueMessage"]>[1],
     assertInjectionCurrent: () => void,
     prepareCurrent?: () => Promise<void>,
@@ -53,7 +54,12 @@ export function createSteeredCliMessageInjection(params: {
     let result: ReplyBackendQueueMessageResult | undefined;
     const recorder = options?.userTurnTranscriptRecorder;
     try {
-      const message = await recorder?.resolveMessage();
+      const inboundContext: QueuedSteeringContext | undefined = options?.currentInboundContext;
+      const edit = inboundContext?.refreshQueuedMessage
+        ? await inboundContext.refreshQueuedMessage(originalText)
+        : undefined;
+      const text = edit?.prompt ?? originalText;
+      const message = edit?.message ?? (await recorder?.resolveMessage());
       const images = hasPromptImageInput(options)
         ? await loadCliPromptImages({
             prompt: text,
@@ -66,7 +72,6 @@ export function createSteeredCliMessageInjection(params: {
             userTurnTranscriptRecorder: recorder,
           })
         : [];
-      const inboundContext = options?.currentInboundContext;
       const buildPromptContext = (): CliBackendPromptContext | undefined => {
         const context = inboundContext?.consumeForSubmission?.() ?? inboundContext;
         if (!context) {

@@ -46,8 +46,10 @@ export function preparedProviderCatalogSource(
   generation: PreparedModelRuntimePluginGeneration,
   provider: string,
   normalize: (provider: string) => string,
+  canRefreshInBackground: (id: string) => boolean,
 ): string {
   const { config } = facts.input;
+  const remote = canRefreshInBackground(provider) ? generation.remoteCatalog : undefined;
   const pluginIds = generation.pluginMetadataSnapshot.owners.providers.get(provider) ?? [];
   const providerEntries = <T>(entries: Record<string, T> | undefined) =>
     Object.fromEntries(Object.entries(entries ?? {}).filter(([id]) => normalize(id) === provider));
@@ -59,8 +61,8 @@ export function preparedProviderCatalogSource(
         packageVersion,
         installRecordHash,
       ]),
-    remoteCatalogSource: generation.remoteCatalog?.sourceUrl,
-    remoteCatalogRevision: generation.remoteCatalog?.revision,
+    remoteCatalogSource: remote?.sourceUrl,
+    remoteCatalogRevision: remote?.revision,
     models: { ...config.models, providers: providerEntries(config.models?.providers) },
     auth: {
       profiles: Object.fromEntries(
@@ -97,6 +99,7 @@ export function prepareRetainedProviderCatalog(
   params: Omit<PreparedModelRuntimeCatalogAccessParams, "seedInventory">,
   normalizeProvider: (provider: string) => string,
   eligibleProviders: readonly string[],
+  canRefreshInBackground: (id: string) => boolean,
   seed?: PreparedModelCatalogInventory,
 ) {
   const facts = params.agentFacts;
@@ -115,7 +118,13 @@ export function prepareRetainedProviderCatalog(
   const providerSources = new Map(
     [...new Set([...eligibleProviders, ...(inventory?.providers.keys() ?? [])])].map((provider) => [
       provider,
-      preparedProviderCatalogSource(facts, params.pluginGeneration, provider, normalizeProvider),
+      preparedProviderCatalogSource(
+        facts,
+        params.pluginGeneration,
+        provider,
+        normalizeProvider,
+        canRefreshInBackground,
+      ),
     ]),
   );
   const previousAuth = inventory && getPreparedModelFullCatalogAuth(inventory.catalog);

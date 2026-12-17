@@ -2,7 +2,7 @@ import { interruptedResult } from "../../../packages/agent-core/src/agent-loop-t
 import { ToolInterruptions } from "../../../packages/agent-core/src/tool-interruption.js";
 import type { AnyAgentTool } from "../tools/common.js";
 
-const waits = new Set<{ runId: string; interruptions: ToolInterruptions }>();
+const waits = new Map<string, Set<ToolInterruptions>>();
 
 export async function runLoopbackTool(
   tool: AnyAgentTool,
@@ -13,14 +13,15 @@ export async function runLoopbackTool(
   if (!runId || !(typeof interruptible === "function" ? interruptible(args) : interruptible)) {
     return { result: await tool.execute(toolCallId, args, signal), interrupted: false };
   }
-  const wait = { runId, interruptions: new ToolInterruptions() };
-  const interruption = wait.interruptions.register(
-    { id: toolCallId, name: tool.name },
-    true,
-    signal,
-  );
+  let running = waits.get(runId);
+  if (!running) {
+    running = new Set();
+    waits.set(runId, running);
+  }
+  const wait = new ToolInterruptions();
+  const interruption = wait.register({ id: toolCallId, name: tool.name }, true, signal);
   interruption.ready(true);
-  waits.add(wait);
+  running.add(wait);
   try {
     const result = await interruption.run(() =>
       tool.execute(toolCallId, args, interruption.signal),
@@ -34,16 +35,20 @@ export async function runLoopbackTool(
     }
     throw error;
   } finally {
-    waits.delete(wait);
+    running.delete(wait);
+    if (running.size === 0) {
+      waits.delete(runId);
+    }
   }
 }
 
 export function captureLoopbackToolWaits(runId: string): () => void {
-  const running = [...waits].filter((wait) => wait.runId === runId);
+  const waitsAtSubmission = waits.get(runId);
+  const running = [...(waitsAtSubmission ?? [])];
   return () => {
     for (const wait of running) {
-      if (waits.has(wait)) {
-        wait.interruptions.interrupt();
+      if (waitsAtSubmission?.has(wait)) {
+        wait.interrupt();
       }
     }
   };

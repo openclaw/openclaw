@@ -331,10 +331,15 @@ export async function compileStandaloneValidators(
         "Shared standalone checks require one schema scope without per-entry contexts",
       );
     }
-    const shared = Intern({
-      type: "object",
-      properties: Object.fromEntries(entries.map(({ name, schema }) => [name, schema])),
-    });
+    const shared = {
+      ...Intern({
+        type: "object",
+        properties: Object.fromEntries(entries.map(({ name, schema }) => [name, schema])),
+      }),
+      // Intern resolves source resources into local $defs references. The flattened
+      // graph needs no legacy base-URI search for every compiled reference.
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+    };
     const root = shared.$defs[shared.$ref.slice("#/$defs/".length)];
     if (!root || !IsProperties(root)) {
       throw new Error("Shared standalone checks require an object schema");

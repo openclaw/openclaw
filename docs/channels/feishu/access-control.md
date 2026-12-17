@@ -29,6 +29,14 @@ openclaw pairing list feishu
 openclaw pairing approve feishu <CODE>
 ```
 
+### Owner requests after a restart
+
+A Feishu sender whose Open ID is listed in `commands.ownerAllowFrom` can resume interrupted work
+after a Gateway restart without linking a personal profile. OpenClaw saves the
+original sender and checks that the same account is still configured as an owner
+before continuing. Missing requester information still requires a new message.
+See [Restart recovery](/gateway/restart-recovery).
+
 ### Group chats
 
 **Group policy** (`channels.feishu.groupPolicy`, default: `allowlist`):

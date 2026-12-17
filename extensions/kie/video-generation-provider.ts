@@ -157,7 +157,12 @@ function modeCapabilities(input?: ModelInput): VideoGenerationModeCapabilities {
 function kieVideoCapabilities(family: ModelFamily): VideoGenerationProviderCapabilities {
   return {
     generate: modeCapabilities(family.text),
-    imageToVideo: { ...modeCapabilities(family.image), enabled: true, maxInputImages: 1 },
+    imageToVideo: {
+      ...modeCapabilities(family.image),
+      enabled: true,
+      maxInputImages: 1,
+      supportedImageRoles: ["first_frame"],
+    },
     videoToVideo: { enabled: false },
   };
 }

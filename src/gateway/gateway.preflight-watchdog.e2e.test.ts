@@ -161,5 +161,4 @@ async function seedLongSession(totalTokens: number, fixtureName: string) {
       },
     });
   }
-  return scope;
 }

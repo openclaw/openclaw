@@ -293,7 +293,7 @@ function copyRecoverySource(input: RecoveryInput): PluginRecoverySource {
       step = steps.next();
     }
     if (metrics) {
-      metrics.copiedBytes += step.value;
+      metrics.copiedBytes += step.value.copiedBytes;
     }
     return retainRecoverySource(input, recovery);
   } catch (error) {
@@ -317,14 +317,22 @@ export async function receivePluginSourceCustody(
   try {
     const received = await settleWithCleanup(
       pluginSourceCaptureDirectory.exit(async () => {
-        source = await copyRecoverySourceAsync(transfer.source);
+        const copied = await copyRecoverySourceAsync(transfer.source, transfer.files);
+        source = copied.source;
         preparation.assertAvailable();
-        return source;
+        return copied;
       }),
       () => preparation.close(),
       "Plugin operation source handoff and preparation cleanup failed",
     );
-    return { ...transfer, source: received };
+    // Identities recorded for the preparation's copies do not describe this handoff copy.
+    const files = new Map(
+      Array.from(transfer.files, ([file, { capturedIdentity: _previous, ...fact }]) => {
+        const capturedIdentity = received.capturedIdentities.get(file);
+        return [file, capturedIdentity ? { ...fact, capturedIdentity } : fact] as const;
+      }),
+    );
+    return { ...transfer, files, source: received.source };
   } catch (error) {
     try {
       await source?.disposeAsync();
@@ -339,7 +347,10 @@ export async function receivePluginSourceCustody(
   }
 }
 
-async function copyRecoverySourceAsync(input: RecoveryInput): Promise<PluginRecoverySource> {
+async function copyRecoverySourceAsync(
+  input: RecoveryInput,
+  files?: ReadonlyMap<string, PluginCapturedSourceFact>,
+): Promise<{ source: PluginRecoverySource; capturedIdentities: ReadonlyMap<string, string> }> {
   let release: (() => Promise<void>) | undefined;
   let recovery: ReturnType<typeof createPluginSourceCapture> | undefined;
   try {
@@ -355,11 +366,19 @@ async function copyRecoverySourceAsync(input: RecoveryInput): Promise<PluginReco
       ));
     release = dispose;
     const metrics = getPluginGenerationMetrics();
-    const { root, copiedBytes } = await owner.copyRecovery(1, {
+    const { root, copiedBytes, hashReadBytes, capturedIdentities } = await owner.copyRecovery(1, {
       rootDir: input.rootDir,
       boundaryRoot: input.boundaryRoot,
       references: input.native?.references,
       namespaces: input.native?.namespaces,
+      files:
+        files &&
+        new Map(
+          Array.from(files, ([file, { contentHash, sizeBytes }]) => [
+            file,
+            { contentHash, sizeBytes },
+          ]),
+        ),
       measureBytes: metrics !== undefined,
       storage: resolvePluginSourceCaptureStorage(),
       directory: pluginSourceCaptureDirectory.getStore(),
@@ -374,8 +393,12 @@ async function copyRecoverySourceAsync(input: RecoveryInput): Promise<PluginReco
     });
     if (metrics) {
       metrics.copiedBytes += copiedBytes;
+      metrics.hashReadBytes += hashReadBytes;
     }
-    return joinBrokerRecoveryDisposal(retainRecoverySource(input, recovery));
+    return {
+      source: joinBrokerRecoveryDisposal(retainRecoverySource(input, recovery)),
+      capturedIdentities,
+    };
   } catch (error) {
     try {
       throwIfSettledRejected(
@@ -413,7 +436,7 @@ function joinBrokerRecoveryDisposal(source: PluginRecoverySource): PluginRecover
   };
 }
 
-function retainRecoverySource(
+export function retainRecoverySource(
   input: RecoveryInput,
   sourceCapture: ReturnType<typeof createPluginSourceCapture>,
 ): PluginRecoverySource {
@@ -540,7 +563,7 @@ export function createPluginGenerationSourceLookup({
       copyRecoverySource(recoveryInput()),
     ),
     captureRecoverySourceAsync: markPluginSourceCaptureOperation(() =>
-      copyRecoverySourceAsync(recoveryInput()),
+      copyRecoverySourceAsync(recoveryInput()).then((copied) => copied.source),
     ),
   };
 }
