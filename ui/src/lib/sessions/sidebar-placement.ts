@@ -39,8 +39,9 @@ export function canPromoteSidebarSession(
     sidebarParentHidden?: boolean;
     sidebarParentKey?: string;
     isChild?: boolean;
+    hasSidebarParent?: boolean;
   },
-  nested = row.isChild,
+  nested = row.isChild || row.hasSidebarParent,
 ) {
   return (
     !row.sidebarRoot &&

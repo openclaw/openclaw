@@ -107,6 +107,19 @@ it("files a worktree linked to custom Home without promoting it", async () => {
   expect(patches[0]).not.toHaveProperty("sidebarRoot");
 });
 
+it("offers promotion and child drops when the original parent is archived", async () => {
+  const { sidebar, family } = await mountFamily();
+  const row = sidebar.findSidebarMenuSessionByKey(family.child.key)!;
+  expect(row.isChild).toBe(false);
+  sidebar.sessionOrganizer.startSessionDrag(row);
+  expect(sidebar.sessionOrganizer.isDraggingChildSession).toBe(true);
+  sidebar.sessionOrganizer.finishSessionDrag();
+  sidebar.sidebarMenus.openSessionMenu(row, 0, 0);
+  await expect
+    .poll(() => sidebar.querySelector('[data-value="move-to-top-level"]')?.textContent)
+    .toContain("Move to top level");
+});
+
 it("moves only the held child before the receipt without enabling Pin, then restores it on refusal", async () => {
   const pending = Promise.withResolvers<void>();
   const refusal = "This session could not be moved.";
