@@ -368,7 +368,7 @@ export function projectChatTranscript(
     questionPrompts,
     ...messageDisclosures,
   } satisfies StreamGroupOptions;
-  const pendingSteerForMessage = createPendingSteerLookup(props.pendingInputs);
+  const pendingSteerForMessage = createPendingSteerLookup(props.pendingInputs, props.messages);
   const renderGroupOptions = (item: MessageGroup) => {
     const continuation = continuations.get(item.key);
     return {

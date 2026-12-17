@@ -113,6 +113,9 @@ async function dispatchReplyFromConfigInner(
   if (gathered.status === "complete") {
     return gathered.result;
   }
+  runtimeResources.defer(() => {
+    gathered.state.replyOperationRunState.continueStalledTurn = undefined;
+  });
 
   const execute = async () => {
     const delivery = await prepareDispatchDelivery(gathered.state);

@@ -223,10 +223,12 @@ scripts/crabbox-untrusted-bootstrap.sh
 scripts/generate-kysely-types.mts
 scripts/lib/arg-utils.mts
 scripts/lib/arg-utils.runtime.mjs
+scripts/lib/auto-reply-test-plan.mts
 scripts/lib/bundled-plugin-paths.mjs
 scripts/lib/changed-extensions.mts
 scripts/lib/changed-path-facts.mjs
 scripts/lib/ci-adaptive-markdown.mjs
+scripts/lib/ci-test-observation-paths.mts
 scripts/lib/ci-test-timings-schema.mts
 scripts/lib/ci-test-timings.mts
 scripts/lib/direct-run.mjs
@@ -265,6 +267,7 @@ scripts/lib/test-selector-source-facts.mts
 scripts/lib/test-selector-source-facts.worker.mts
 scripts/lib/test-source-term-matcher.mts
 scripts/lib/test-target-chunks.mts
+scripts/lib/tooling-test-inventory.mts
 scripts/lib/tsdown-declaration-boundary.mts
 scripts/lib/tsgo-core-test-shards.mts
 scripts/lib/tsx-cli-shim.mjs
@@ -352,6 +355,7 @@ src/agents/model-compat-catalog.ts
 src/agents/model-cost-normalization.ts
 src/agents/model-extra-params.ts
 src/agents/model-fallback-stop.ts
+src/agents/model-profile-size.ts
 src/agents/model-ref-profile.ts
 src/agents/model-ref-shared.ts
 src/agents/model-runtime-policy.ts
@@ -390,6 +394,7 @@ src/agents/core-tool-facts.ts
 src/agents/tool-catalog.ts
 src/agents/tool-description-presets.ts
 src/agents/tool-display-call.ts
+src/agents/tool-error-summary.ts
 src/agents/tool-input-error.ts
 src/agents/tool-operation-identity.ts
 src/agents/tool-policy-match.ts
@@ -401,6 +406,7 @@ src/agents/utility-model-setting.ts
 src/agents/utility-model-selection.ts
 src/agents/utils/git.ts
 src/agents/workspace-access.ts
+src/agents/workspace-memory-copy.ts
 src/agents/workspace-default-path.ts
 src/agents/workspace-default.ts
 src/agents/workspace-dirs.ts
@@ -451,6 +457,7 @@ src/agents/worktrees/registry-read.ts
 src/agents/worktrees/registry-run-end.ts
 src/agents/worktrees/registry-run-end.worker.ts
 src/agents/worktrees/registry.ts
+src/agents/worktrees/repository-errors.ts
 src/agents/worktrees/repository-paths.ts
 src/agents/worktrees/run-end-lifecycle.ts
 src/agents/sandbox/registry-lifecycle.ts
@@ -510,6 +517,8 @@ src/infra/postgres-sync/protocol.ts
 src/infra/postgres-sync/transaction.ts
 src/infra/sql-connection.ts
 src/infra/sql-query-compiler.ts
+src/memory/memory-artifact-identity.ts
+src/memory/memory-artifact-path.ts
 src/process/supervisor/cleanup-budget.ts
 src/sessions/communication-admission.ts
 src/sessions/communication-policy.ts
@@ -1191,6 +1200,7 @@ src/infra/git-path-quote.ts
 src/infra/git-release-paths.ts
 src/infra/git-repository-repair.ts
 src/infra/git-root.ts
+src/infra/git-transport-policy.ts
 src/infra/git-worker-context.ts
 src/infra/git-worker-contract.ts
 src/infra/git-worker.ts
@@ -1611,6 +1621,7 @@ src/infra/worker-postgres-bridge-census.ts
 src/infra/worker-request-delivery-report.runtime.ts
 src/infra/worker-request-diagnostics.ts
 src/infra/worker-request-kind.ts
+src/infra/worker-route-drain.ts
 src/infra/worker-task-capacity.ts
 src/infra/worker-task-host.ts
 src/infra/worker-task-pool-registry.ts
@@ -2119,6 +2130,7 @@ src/security/safe-regex.ts
 src/security/scan-paths.ts
 src/sessions/model-selection-error.ts
 src/sessions/session-chat-type-shared.ts
+src/sessions/session-conversation-scope.ts
 src/sessions/session-controller.cleanup-context.ts
 src/sessions/session-controller.owner-context.ts
 src/sessions/session-controller.target.ts
@@ -2202,7 +2214,6 @@ src/state/agent-creation-claim.ts
 src/state/agent-database-admission-error.ts
 src/state/agent-database-admission.ts
 src/state/agent-database-preparation-context.ts
-src/state/agent-database-startup-integrity.ts
 src/state/agent-database-startup-observation.ts
 src/state/agent-database-startup.ts
 src/state/agent-deletion-cleanup-admission.ts
@@ -2314,6 +2325,7 @@ src/state/openclaw-agent-session-participants-schema.ts
 src/state/openclaw-agent-session-sharing-schema.ts
 src/state/openclaw-agent-session-snapshots-migration.ts
 src/state/openclaw-agent-session-snapshots-schema.ts
+src/state/openclaw-agent-session-window-repair.ts
 src/state/openclaw-agent-session-transcript-archive-schema.ts
 src/state/openclaw-agent-session-usage-schema.ts
 src/state/openclaw-agent-standing-intents-schema.ts
@@ -2484,7 +2496,6 @@ src/state/openclaw-state-schema-preflight.ts
 src/state/openclaw-state-schema-publication.ts
 src/state/openclaw-state-schema.sql
 src/state/openclaw-state-schema.ts
-src/state/openclaw-state-startup-verification.ts
 src/state/openclaw-state-worker-context.capture.ts
 src/state/openclaw-state-worker-context.ts
 src/state/openclaw-state-worker-error-identity.ts
@@ -2503,15 +2514,14 @@ src/state/session-repository-workspaces.kernel.ts
 src/state/session-repository-workspaces.receipts.ts
 src/state/session-watch-cursor-provenance.ts
 src/state/sqlite-table-layout-migration.ts
-src/state/state-database-check-progress.ts
 src/state/worker-operation-registry.ts
 src/system-agent/agent-id.ts
 src/test-utils/bun-process.ts
 src/test-utils/env.ts
 src/trajectory/paths.ts
 src/trajectory/runtime-archive.sqlite.ts
+src/trajectory/runtime-log.ts
 src/trajectory/runtime-payload.ts
-src/trajectory/runtime-retention.sqlite.ts
 src/utils.ts
 src/utils/absolute-deadline.ts
 src/utils/boolean.ts
@@ -2772,6 +2782,8 @@ packages/ai/src/types.ts
 packages/ai/src/utils/compaction-threshold.ts
 packages/ai/src/utils/credential-redaction.ts
 packages/ai/src/utils/deferred-event-buffer.ts
+packages/ai/src/utils/diagnostic-source-pattern.ts
+packages/ai/src/utils/diagnostic-source.ts
 packages/ai/src/utils/diagnostics.ts
 packages/ai/src/utils/event-stream.ts
 packages/ai/src/utils/hash.ts
@@ -2862,6 +2874,7 @@ src/agents/failover/context-overflow-tables.ts
 src/agents/failover/error.ts
 src/agents/failover/local-preparation-error.ts
 src/agents/failover/message-patterns.ts
+src/agents/failover/provider-access-failure.ts
 src/agents/failover/request-error-facets.ts
 src/agents/failover/selected-auth-profile-copy.ts
 src/agents/failover/signal-details.ts
@@ -3126,6 +3139,7 @@ src/sessions/user-turn-media.ts
 src/shared/channel-read-authority.ts
 src/shared/plugin-inline-view.ts
 src/shared/tool-approval-reviews.ts
+src/shared/tool-grant.ts
 src/agents/agent-lifecycle-parent-state.ts
 src/agents/agent-run-terminal-error.ts
 src/agents/agent-run-terminal-outcome.ts

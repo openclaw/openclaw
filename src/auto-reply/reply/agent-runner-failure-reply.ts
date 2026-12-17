@@ -51,6 +51,8 @@ import { isAgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
 import {
   createMissingReplyNotice,
+  isRequiredReplyExpectation,
+  isSyntheticSourceReplyTurn,
   MISSING_REPLY_NOTICE_TEXT,
   resolveReplyExpectation,
   shouldDeliverMissingReplyNotice,
@@ -62,14 +64,20 @@ import {
   formatErrorMessage,
   readErrorCauses,
 } from "../../infra/errors.js";
+import { resolveSendableOutboundReplyParts } from "../../infra/outbound/reply-payload-parts.js";
+import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import { readProviderAuthFailure } from "../../plugins/provider-auth-failure.js";
-import { isProviderRefusalNoticeText } from "../../shared/assistant-error-format.js";
+import {
+  isProviderRefusalNoticeText,
+  resolveSettledProviderRefusalNotice,
+} from "../../shared/assistant-error-format.js";
 import { formatInlineCodeSpan } from "../../shared/markdown-code.js";
 import { SkillResourceDeliveryLimitError } from "../../skills/runtime/resource-delivery-error.js";
 import { buildProviderLoginRecovery } from "../provider-login-recovery.js";
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
+  hasReplyPayloadSpeechContent,
   isReplyPayloadTerminalContent,
   setReplyPayloadMetadata,
 } from "../reply-payload.js";
@@ -77,6 +85,7 @@ import type { TemplateContext } from "../templating.js";
 import type { VerboseLevel } from "../thinking.js";
 import type { ReplyPayload } from "../types.js";
 import {
+  appendAudienceFailureDetail,
   isNonDirectConversationContext,
   resolveSharedProviderFailureText,
   type ReplyFailureAudience,
@@ -522,6 +531,25 @@ export function buildTerminalAgentRunFailureReplyPayload(params: {
   });
 }
 
+export function shouldAppendRefusalToMediaOnlyReply(
+  failure: ReplyPayload | undefined,
+  payloads: readonly ReplyPayload[],
+): boolean {
+  if (!failure || !isProviderRefusalNoticeText(failure.text ?? "")) {
+    return false;
+  }
+  const terminalPayloads = payloads.filter(isReplyPayloadTerminalContent);
+  return (
+    terminalPayloads.length > 0 &&
+    terminalPayloads.every(
+      (payload) =>
+        resolveSendableOutboundReplyParts(payload).hasMedia &&
+        !hasReplyPayloadContent({ ...payload, mediaUrl: undefined, mediaUrls: undefined }) &&
+        !hasReplyPayloadSpeechContent(payload),
+    )
+  );
+}
+
 export async function resolveTerminalAgentRunFailurePayload(params: {
   result: EmbeddedAgentRunResult;
   run: Parameters<typeof shouldDeliverMissingReplyNotice>[0];
@@ -544,6 +572,11 @@ export async function resolveTerminalAgentRunFailurePayload(params: {
     params.result.payloads = params.result.payloads?.filter(
       (payload) => payload !== ownedFailureNotice,
     );
+    if (ownedFailureNotice.text) {
+      ownedFailureNotice.text =
+        resolveSettledProviderRefusalNotice(terminalError?.message, ownedFailureNotice.text) ??
+        ownedFailureNotice.text;
+    }
     return suppressMissingReplyNotice
       ? undefined
       : markAgentRunFailureReplyPayload(ownedFailureNotice);
@@ -555,6 +588,13 @@ export async function resolveTerminalAgentRunFailurePayload(params: {
     return markAgentRunFailureReplyPayload(createMissingReplyNotice(terminalError.message));
   }
   const replyExpectation = resolveReplyExpectation(params.run);
+  if (
+    terminalError?.kind === "incomplete_turn" &&
+    isProviderRefusalNoticeText(terminalError.message) &&
+    (isRequiredReplyExpectation(replyExpectation) || !isSyntheticSourceReplyTurn(params.run))
+  ) {
+    return markAgentRunFailureReplyPayload({ text: terminalError.message });
+  }
   return buildTerminalAgentRunFailureReplyPayload({
     replyExpectation,
     visibleReplyDelivered:
@@ -581,6 +621,8 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
   }
   const failoverFacts = resolveReplyFailoverFacts(params.err, message, params.config);
   const attempts = readFallbackAttempts(params.err);
+  const withDetail = (text: string) =>
+    appendAudienceFailureDetail(text, params.err, params.sessionCtx, params.config);
   const sharedText = resolveSharedProviderFailureText({
     ...params,
     attempts,
@@ -588,7 +630,9 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
     facts: failoverFacts,
   });
   if (sharedText) {
-    return markAgentRunFailureReplyPayload({ text: sharedText });
+    return markAgentRunFailureReplyPayload({
+      text: withDetail(sharedText),
+    });
   }
   const failureSummary = resolveReplyFailureSummary({
     error: params.err,
@@ -617,7 +661,9 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
     return undefined;
   }
   return markAgentRunFailureReplyPayload({
-    text: externalRunFailureReply.text,
+    text: externalRunFailureReply.summaryAsTitle
+      ? externalRunFailureReply.text
+      : withDetail(externalRunFailureReply.text),
     ...(externalRunFailureReply.presentation
       ? { presentation: externalRunFailureReply.presentation }
       : {}),

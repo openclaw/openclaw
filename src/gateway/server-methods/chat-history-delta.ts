@@ -1,7 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { composeTranscriptDisplay } from "../../chat/transcript-display-position.js";
 import type { SessionTranscriptReadScope } from "../../config/sessions/session-accessor.js";
-import type { SessionTranscriptDisplayDeltaResult } from "../../config/sessions/session-accessor.sqlite-history-query.js";
 import { captureSessionActorTranscriptRead } from "../../config/sessions/session-actor-transcript-read.js";
 import { projectAgentHistoryActivity } from "../../infra/agent-activity-events.js";
 import { jsonUtf8BytesOrInfinity } from "../../infra/json-utf8-bytes.js";
@@ -28,7 +27,10 @@ import {
   projectSessionMessagePayload,
   type SessionMessageProjectionState,
 } from "../session-transcript-message.js";
-import type { SubagentCoordinationDisplayResolver } from "../session-transcript-read.types.js";
+import type {
+  SessionTranscriptDisplayDeltaResult,
+  SubagentCoordinationDisplayResolver,
+} from "../session-transcript-read.types.js";
 import type { ChatHistoryMessageProjector } from "./chat-history-pages.js";
 
 const CHAT_HISTORY_DELTA_MAX_EVENTS = 200;

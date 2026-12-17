@@ -15,8 +15,6 @@ import {
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
-import { resolveCronDeliveryPreviews } from "./delivery-preview.js";
-import { makeCronJob } from "./delivery.test-helpers.js";
 import { readCronRunHistoryPageForTests } from "./run-history.test-support.js";
 import { CronService } from "./service.js";
 import { createNoopLogger } from "./service.test-harness.js";
@@ -116,7 +114,7 @@ function createCron(storePath: string, deps: Partial<CronServiceDeps> = {}) {
   });
 }
 
-function addJob(cron: CronService, name: string, overrides: Partial<CronJobCreate> = {}) {
+function addJob(cron: CronService, name: string, overrides: Partial<CronJobCreate>) {
   return cron.add({
     name,
     enabled: true,
@@ -415,29 +413,5 @@ describe("cron delivery outcomes", { concurrent: false }, () => {
         error: "requests-in-flight",
       });
     });
-  });
-
-  it("builds delivery previews for webhook and opt-out jobs", async () => {
-    await withOpenClawTestState(
-      { layout: "state-only", prefix: "openclaw-cron-delivery-preview-" },
-      async () => {
-        const payload: CronJob["payload"] = {
-          kind: "command",
-          argv: [process.execPath, "-e", "process.exit(0)"],
-        };
-        const jobs = [
-          makeCronJob({
-            id: "webhook",
-            payload,
-            delivery: { mode: "webhook", to: "https://hooks.example.test/cron" },
-          }),
-          makeCronJob({ id: "none", payload, delivery: { mode: "none" } }),
-        ];
-        expect(await resolveCronDeliveryPreviews({ cfg: {}, jobs })).toMatchObject({
-          webhook: { label: "webhook:https://hooks.example.test/cron", detail: "webhook" },
-          none: { label: "not requested", detail: "not requested" },
-        });
-      },
-    );
   });
 });

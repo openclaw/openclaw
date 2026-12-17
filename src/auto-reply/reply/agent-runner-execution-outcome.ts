@@ -8,10 +8,7 @@ import { chatRef } from "../../sessions/chat-ref.js";
 import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
 import type { VisibleWorkSession } from "../get-reply-options.types.js";
 import { prepareReplyTurnRunSource } from "./agent-runner-admission.js";
-import {
-  resolveAgentTurnExecutionStatus,
-  shouldCaptureCompletedLateExecResult,
-} from "./agent-runner-execution-status.js";
+import { resolveAgentTurnExecutionStatus } from "./agent-runner-execution-status.js";
 import type { AgentTurnExecutionResult, AgentTurnParams } from "./agent-runner-execution.types.js";
 import { handoffCompletedSourceReply } from "./queue/drain.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
@@ -124,6 +121,17 @@ async function recordSessionEventTerminalOutcome(
         : failureCause !== undefined
           ? { failureCause }
           : undefined,
+  );
+}
+
+function shouldCaptureCompletedLateExecResult(outcome: AgentTurnExecutionResult["outcome"]) {
+  return (
+    outcome.kind === "settled" &&
+    outcome.status === "ok" &&
+    !outcome.result.meta?.yielded &&
+    !outcome.result.meta?.continuationPending &&
+    !outcome.result.unfinishedPlanSaved &&
+    outcome.result.meta?.terminalReply?.disposition === "visible"
   );
 }
 

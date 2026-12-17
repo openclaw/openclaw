@@ -13,12 +13,12 @@ import {
 } from "../../test/vitest/vitest.pattern-file.ts";
 import { pluginSdkLightTestFiles } from "../../test/vitest/vitest.plugin-sdk-paths.mjs";
 import { tuiPtyTestFiles } from "../../test/vitest/vitest.test-shards.mjs";
-import { uiIsolatedTestFiles } from "../../test/vitest/vitest.ui-isolated-paths.mjs";
+import { getUiIsolatedTestFiles } from "../../test/vitest/vitest.ui-isolated-paths.mjs";
 import {
   controlUiE2eTestGlobs,
   isUiTestTarget,
-  uiE2eRealGatewayTestFiles,
-  uiTimingTestFiles,
+  getUiE2eRealGatewayTestFiles,
+  getUiTimingTestFiles,
 } from "../../test/vitest/vitest.ui-paths.mjs";
 import { getUnitFastTimerTestFiles } from "../../test/vitest/vitest.unit-fast-paths.mjs";
 import { bundledPluginDependentUnitTestFiles } from "../../test/vitest/vitest.unit-paths.mjs";
@@ -99,23 +99,25 @@ const SCHEDULED_COVERAGE_CONFIG_OWNERS = new Map<
     "test/vitest/vitest.unit-fast-fake-timers.config.ts",
     () => getUnitFastTimerTestFiles().filter((file) => !isSharedVitestExcludedPath(file)),
   ],
-  ["test/vitest/vitest.ui-isolated.config.ts", () => uiIsolatedTestFiles],
-  ["test/vitest/vitest.ui-timing.config.ts", () => uiTimingTestFiles],
+  ["test/vitest/vitest.ui-isolated.config.ts", () => getUiIsolatedTestFiles()],
+  ["test/vitest/vitest.ui-timing.config.ts", () => getUiTimingTestFiles()],
   ["ui/vitest.config.ts", () => scheduledTrackedTestFiles().filter(isUiTestTarget)],
   [
     "test/vitest/vitest.ui-e2e.config.ts",
-    () =>
-      scheduledTrackedTestFiles().filter(
+    () => {
+      const patterns = [...controlUiE2eTestGlobs, ...getUiE2eRealGatewayTestFiles()];
+      return scheduledTrackedTestFiles().filter(
         (file) =>
-          [...controlUiE2eTestGlobs, ...uiE2eRealGatewayTestFiles].some((pattern) =>
-            matchesGlob(file, pattern),
-          ) && !scheduledE2eExcludes().some((pattern) => matchesGlob(file, pattern)),
-      ),
+          patterns.some((pattern) => matchesGlob(file, pattern)) &&
+          !scheduledE2eExcludes().some((pattern) => matchesGlob(file, pattern)),
+      );
+    },
   ],
   [
     "test/vitest/vitest.e2e.config.ts",
-    () =>
-      scheduledTrackedTestFiles().filter(
+    () => {
+      const realGatewayFiles = getUiE2eRealGatewayTestFiles();
+      return scheduledTrackedTestFiles().filter(
         (file) =>
           [
             "test/**/*.e2e.test.ts",
@@ -128,9 +130,10 @@ const SCHEDULED_COVERAGE_CONFIG_OWNERS = new Map<
             ...scheduledE2eExcludes(),
             ...tuiPtyTestFiles,
             ...controlUiE2eTestGlobs,
-            ...uiE2eRealGatewayTestFiles,
+            ...realGatewayFiles,
           ].some((pattern) => matchesGlob(file, pattern)),
-      ),
+      );
+    },
   ],
 ]);
 const scheduledCoverageConfigCache = new Map<string, string[]>();

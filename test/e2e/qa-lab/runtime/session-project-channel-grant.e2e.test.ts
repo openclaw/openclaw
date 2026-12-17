@@ -197,7 +197,7 @@ it(
         expect(guest, "guest results").toHaveLength(1);
         expect(guest[0]).not.toContain(projectId);
         expect(guest[0]).toContain(
-          "I did not run session_project. It needs the Gateway owner's authority",
+          "OpenClaw did not run session_project. It needs the Gateway owner's authority",
         );
       },
       () => stopQaGatewayFixture(owner),

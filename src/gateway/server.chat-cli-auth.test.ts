@@ -256,8 +256,8 @@ async function executeHookAuthCase(fixture: CliAuthFixture, signal: AbortSignal)
       `http://127.0.0.1:${provider.claim.port}/inference`,
     );
     const launchLog = path.join(nativeRoot, "execution-launches.log");
-    const settleCatalogs = async () => {
-      for (const agentId of ["main", "missing", "native"]) {
+    const settleCatalogs = async (agentIds = ["main", "native"]) => {
+      for (const agentId of agentIds) {
         const input = { config: cfg, agentId, agentDir: state.agentDir(agentId) };
         const owner = await loadPreparedModelRuntimeSnapshot(input);
         await owner.loadFullModelCatalog?.({ refresh: true, wait: true });
@@ -265,7 +265,7 @@ async function executeHookAuthCase(fixture: CliAuthFixture, signal: AbortSignal)
     };
     const launches = async () =>
       (await fs.readFile(launchLog, "utf8")).split("\n").filter((line) => line === "saved").length;
-    await settleCatalogs();
+    await settleCatalogs(["main", "missing", "native"]);
     const key = (agentId: string) => `hook:account-proof:${agentId}`;
     const canonicalKey = (agentId: string) => `agent:${agentId}:${key(agentId)}`;
     const post = async (agentId: string, model?: string, sessionKey = key(agentId)) => {
