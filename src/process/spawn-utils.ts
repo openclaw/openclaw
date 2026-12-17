@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type {
   ChildProcess,
   ChildProcessWithoutNullStreams,
@@ -42,20 +43,42 @@ export async function trySpawnDetachedBrokerStdio(
   ) {
     return undefined;
   }
-  await assertCurrent?.();
   const pid = broker.pid;
   const parent = pid === undefined ? null : readLinuxProcessStat(pid);
   if (pid === undefined || parent?.parentPid !== process.pid) {
     throw new Error("Detached stdio launcher identity is unavailable");
   }
-  const child = broker.spawn(command, args, {
-    ...options,
-    cwd: options.cwd ?? process.cwd(),
-    detached: true,
-    sandboxTransport: true,
-    stdio: "pipe",
-  });
+  let launchRefusal: { error: unknown } | undefined;
+  const initiateSpawn = assertCurrent
+    ? AsyncLocalStorage.bind(async (launch: () => void) => {
+        try {
+          await assertCurrent();
+        } catch (error) {
+          launchRefusal = { error };
+          throw error;
+        }
+        launch();
+      })
+    : undefined;
+  const child = broker.spawn(
+    command,
+    args,
+    {
+      ...options,
+      cwd: options.cwd ?? process.cwd(),
+      detached: true,
+      sandboxTransport: true,
+      stdio: "pipe",
+    },
+    initiateSpawn,
+  );
   recordChildProcessSpawn(command, child, undefined, args, "broker");
+  const waitForCleanup = async () => {
+    await child.waitForClose();
+    if (!child.notStarted && !(await child.waitForNativeClose())) {
+      await broker.waitForCleanup();
+    }
+  };
   try {
     await child.ready();
     const { stdin, stdout, stderr } = child;
@@ -67,20 +90,15 @@ export async function trySpawnDetachedBrokerStdio(
       stdout,
       stderr,
       brokerGeneration: { pid, startTicks: parent.startedAt },
-      waitForCleanup: async () => {
-        await child.waitForClose();
-        if (child.exitCode === null && child.signalCode === null) {
-          await broker.waitForCleanup();
-        }
-      },
+      waitForCleanup,
     });
   } catch (error) {
     child.kill("SIGKILL");
     child.stdin?.destroy();
     child.stdout?.destroy();
     child.stderr?.destroy();
-    await child.waitForClose();
-    throw error;
+    await waitForCleanup();
+    throw launchRefusal ? launchRefusal.error : error;
   }
 }
 

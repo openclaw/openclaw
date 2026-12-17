@@ -463,6 +463,15 @@ async function launch(
       if (!child.pid) {
         throw new Error("Spawn broker command has no process identifier");
       }
+      if (
+        message.type !== "spawn-execa" &&
+        message.options.stdio.some(
+          (entry, fd) =>
+            entry === "pipe" && !(destination && fd === 1) && !(child.stdio[fd] instanceof Socket),
+        )
+      ) {
+        throw new Error("Spawn broker could not open requested stdio pipes");
+      }
       await publish({ type: "owned", id: message.id, pid: child.pid });
       return { type: "started", entry: current, pid: child.pid };
     });

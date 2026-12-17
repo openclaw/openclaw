@@ -45,13 +45,16 @@ if (values.measured) {
     await broker.ready();
     const launch = () =>
       runWithSpawnBroker(values.direct ? undefined : broker, async () => {
-        const child = await CodexAppServerClient.start({
-          transport: "stdio",
-          commandSource: "config",
-          command,
-          args: ["app-server", "--listen", "stdio://"],
-          cwd: stateDir,
-        });
+        const child = await CodexAppServerClient.start(
+          {
+            transport: "stdio",
+            commandSource: "config",
+            command,
+            args: ["app-server", "--listen", "stdio://"],
+            cwd: stateDir,
+          },
+          () => {},
+        );
         try {
           await child.initialize();
         } finally {
