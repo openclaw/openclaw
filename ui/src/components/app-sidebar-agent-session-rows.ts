@@ -188,18 +188,6 @@ export function projectSidebarAgentSessionRows({
       visibleRowsByKey.set(row.key, row);
     }
   }
-  if (grouped || host.sessionInvolvingMeFilterActive) {
-    for (const [key, row] of visibleRowsByKey) {
-      const childSessions = row.childSessions?.filter(
-        (childKey) =>
-          visibleRowsByKey.has(childKey) ||
-          (!host.sessionInvolvingMeFilterActive && !sessionRowsByKey.has(childKey)),
-      );
-      if (childSessions && childSessions.length !== row.childSessions?.length) {
-        visibleRowsByKey.set(key, { ...row, childSessions });
-      }
-    }
-  }
   const reachableKeys = grouped
     ? new Set(
         [
@@ -214,6 +202,18 @@ export function projectSidebarAgentSessionRows({
       )
     : null;
   const childKeysByParent = collectSidebarSessionChildKeys(visibleRowsByKey, mainSessionKeys);
+  if (grouped || host.sessionInvolvingMeFilterActive) {
+    for (const [key, children] of childKeysByParent) {
+      const visible = children.filter(
+        (child) =>
+          visibleRowsByKey.has(child) ||
+          (!host.sessionInvolvingMeFilterActive && !sessionRowsByKey.has(child)),
+      );
+      if (visible.length !== children.length) {
+        childKeysByParent.set(key, visible);
+      }
+    }
+  }
   if (reachableKeys) {
     for (const key of reachableKeys) {
       for (const child of childKeysByParent.get(key) ?? []) {
@@ -427,13 +427,15 @@ export function projectSidebarSessionReference({
   );
   const { visibility, rosterKeys, involvedKeys } = scope;
   const scopedRow = { ...row, agentId, sidebarRoot: true };
-  const own = navigationState.toSidebarSession(scopedRow);
-  const listedChildren = scope.rowsByKey.get(row.key)?.childSessions;
+  const own = navigationState.toSidebarSession({ ...row, agentId });
+  const listed = scope.rowsByKey.get(row.key);
+  const listedChildren = listed?.childSessions;
   const sharedLinks =
     row.archived === true ||
-    listedChildren === row.childSessions ||
-    ((listedChildren?.length ?? 0) === (row.childSessions?.length ?? 0) &&
-      (row.childSessions ?? []).every((key, index) => key === listedChildren?.[index]));
+    (listed?.sidebarMoves === row.sidebarMoves &&
+      (listedChildren === row.childSessions ||
+        ((listedChildren?.length ?? 0) === (row.childSessions?.length ?? 0) &&
+          (row.childSessions ?? []).every((key, index) => key === listedChildren?.[index]))));
   const rowsByKey = sharedLinks
     ? scope.rowsByKey
     : new Map(scope.rowsByKey).set(row.key, scopedRow);

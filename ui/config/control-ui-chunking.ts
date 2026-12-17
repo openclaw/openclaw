@@ -157,8 +157,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/chat/components/widget-preview-layout.ts":
     case "ui/src/lib/chat/youtube-video.ts":
     case "ui/src/lib/gateway-client-kind.ts":
-    case "ui/src/components/session-git-diff.tsx":
-    case "ui/src/lib/sessions/usage.ts":
     case "src/shared/weak-owner-map.ts":
     case "src/shared/agent-run-status.ts":
     case "ui/src/app/assistant-media.ts":
@@ -181,7 +179,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/components/menu-surface.ts":
     case "ui/src/components/session-menu-data.ts":
     case "ui/src/components/session-placement-action.ts":
-    case "ui/src/lib/sessions/session-menu-navigation.ts":
     case "src/config/required-worker-profile.ts":
     case "ui/src/app/native-gateways.runtime.ts":
     case "ui/src/pages/plugins/icon-loader.ts":
@@ -202,11 +199,15 @@ export function controlUiStableChunkName(id: string): string | undefined {
       return "plugin-tool-artwork";
     case "ui/src/styles/panel-loading-skeleton.css":
       return "deferred-ui-support";
+    case "ui/src/lib/mcp-app-confirm-text.ts":
+    case "ui/src/lib/mcp-app-message.ts":
+    case "ui/src/lib/mcp-app-new-conversation.ts":
+    case "ui/src/lib/mcp-app-message-content.ts":
+      return "mcp-app-preview";
     case "ui/src/components/mcp-app-catalog.tsx":
     case "ui/src/lib/mcp-app-catalog.ts":
       return "mcp-app-catalog";
     case "ui/src/components/mcp-app-pane-events.ts":
-    case "ui/src/lib/mcp-app-message-content.ts":
     case "ui/src/lib/protocol-validators.generated/board.js":
     case "ui/src/lib/board/provider.ts":
     case "ui/src/lib/board/gateway-provider.ts":
@@ -403,6 +404,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/skills/index.ts":
     case "ui/src/i18n/locales/en-session-skill-library.ts":
     case "ui/src/i18n/locales/en-skill-library.ts":
+    case "ui/src/i18n/locales/en-session-skill-library.ts":
     case "ui/src/i18n/locales/en-skills-browser.ts":
     case "ui/src/pages/skills/skill-status.tsx":
       return "skills-shared";
