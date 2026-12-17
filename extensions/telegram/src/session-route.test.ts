@@ -9,6 +9,8 @@ import {
   resetPluginRuntimeStateForTest,
   setActivePluginRegistry,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveTelegramMessageThreadSpec } from "./bot/helpers.js";
 import { telegramPlugin } from "./channel.js";
@@ -18,7 +20,10 @@ import {
   resolveTelegramConversationRoute,
   resolveTelegramTargetSession,
 } from "./conversation-route.js";
+import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
+import { clearTelegramRuntimeForTest } from "./runtime.test-support.js";
 import { useTelegramThreadBindingsFixture } from "./thread-bindings.test-support.js";
+import { openTelegramTopicProgress, telegramTopicDeletionKey } from "./topic-discovery-state.js";
 
 const tryReadSecretFileSyncMock = vi.hoisted(() =>
   vi.fn(() => {
@@ -257,7 +262,14 @@ const configured = (overrides: TelegramConfig = {}) =>
   config({ accounts: defaultAccounts, ...overrides });
 
 describe("inspectTelegramConversationRouteOwner", () => {
-  beforeEach(() => {
+  let state: OpenClawTestState;
+  beforeEach(async () => {
+    state = await createOpenClawTestState({
+      prefix: "telegram-route-owner-",
+      layout: "state-only",
+      applyEnv: true,
+    });
+    setTelegramPluginStateRuntimeForTests();
     vi.stubEnv("TELEGRAM_BOT_TOKEN", undefined);
     resetPluginRuntimeStateForTest();
     setActivePluginRegistry(
@@ -279,10 +291,13 @@ describe("inspectTelegramConversationRouteOwner", () => {
     testing.resetSessionBindingAdaptersForTests();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     resetPluginRuntimeStateForTest();
     testing.resetSessionBindingAdaptersForTests();
     vi.unstubAllEnvs();
+    clearTelegramRuntimeForTest();
+    resetPluginStateStoreForTests();
+    await state.cleanup();
   });
 
   it.each([
@@ -369,6 +384,32 @@ describe("inspectTelegramConversationRouteOwner", () => {
       .soft(await inspect("tg:staff:group:-100123:7"))
       .toEqual({ kind: "agent", agentId: "invoices" });
     expect(await inspect("telegram:other:-100123:topic:7")).toBeNull();
+  });
+
+  it("excludes deleted topics from saved routes while preserving inboxes and other bots", async () => {
+    const store = openTelegramTopicProgress();
+    const inspect = (target: string, accountId = "default", botToken = tokenConfig.botToken) =>
+      inspectTelegramConversationRouteOwner({
+        accountId,
+        cfg: config({ accounts: { [accountId]: { botToken, threadBindings: unbound } } }),
+        conversation: {
+          kind: target.startsWith("456") ? "direct" : "group",
+          peerId: target.startsWith("456") ? "456" : "-100123",
+          target,
+          threadId: "42",
+        },
+      });
+    const forum = "-100123:topic:42";
+    expect(await inspect(forum)).toEqual(mainOwner);
+    await store.register(telegramTopicDeletionKey("default", "-100123", 42), true);
+    await store.register(telegramTopicDeletionKey("default", "456", 42, 123456), true);
+    resetPluginStateStoreForTests();
+    expect.soft(await inspect(forum)).toBeNull();
+    expect.soft(await inspect("-100123")).toBeNull();
+    expect.soft(await inspect("-100123:direct-topic:42")).toEqual(mainOwner);
+    expect.soft(await inspect(forum, "other")).toEqual(mainOwner);
+    expect.soft(await inspect("456:topic:42", "default", "123456:rotated")).toBeNull();
+    expect.soft(await inspect("456:topic:42", "default", "654321:replacement")).toEqual(mainOwner);
   });
 
   const accountCases: [string, OpenClawConfig, Owner, string?, boolean?][] = [

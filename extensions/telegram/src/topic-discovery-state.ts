@@ -31,6 +31,32 @@ export function telegramTopicDeletionKey(
   return deletionPrefix(accountId, chatId, botUserId) + String(threadId);
 }
 
+export function telegramTopicBotId(cfg: OpenClawConfig, accountId: string) {
+  return resolveTelegramBotUserIdFromToken(resolveTelegramToken(cfg, { accountId }).token);
+}
+
+export async function readTelegramTopicDeletions(keys: readonly string[]) {
+  const deleted = new Set<string>();
+  if (keys.length === 0) {
+    return deleted;
+  }
+  const store = openTelegramTopicProgress();
+  const maxLookupKeys = 10_000;
+  for (let offset = 0; offset < keys.length; offset += maxLookupKeys) {
+    const batch = keys.slice(offset, offset + maxLookupKeys);
+    const rows = await store.lookupMany(batch);
+    for (const [index, row] of rows.entries()) {
+      if (!row.ok) {
+        throw row.error;
+      }
+      if (row.value === true) {
+        deleted.add(batch[index]!);
+      }
+    }
+  }
+  return deleted;
+}
+
 export async function readDeletedTelegramTopics(
   accountId: string,
   chatId: string,
@@ -38,9 +64,7 @@ export async function readDeletedTelegramTopics(
 ) {
   const ids = new Set<number>();
   const direct = !chatId.startsWith("-");
-  const botUserId = direct
-    ? resolveTelegramBotUserIdFromToken(resolveTelegramToken(cfg, { accountId }).token)
-    : undefined;
+  const botUserId = direct ? telegramTopicBotId(cfg, accountId) : undefined;
   if (direct && !botUserId) {
     return ids;
   }
