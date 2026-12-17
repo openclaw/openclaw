@@ -206,6 +206,20 @@ export async function createLiveAuthority(
       pending: null,
     };
   }
+  function resetInventory() {
+    const stored = trust();
+    return {
+      hostname: stored?.publicBinding?.hostname ?? null,
+      members: 0,
+      ownerDevices: stored?.subjects.reduce((n, s) => n + s.devices.length, 0) ?? null,
+      memberDevices: 0,
+      nodes: 0,
+      openInvites: 0,
+      pendingApprovals:
+        stored?.subjects.filter((s) => s.pending && s.pending.expiresAtMs > Date.now()).length ??
+        null,
+    };
+  }
   const source: ClientRecoveryTrustSource = {
     exclusiveRegistration: registration,
     binding: {
@@ -220,6 +234,7 @@ export async function createLiveAuthority(
         : null,
     approvedRegistration: () => null,
     approvedReset: () => null,
+    resetInventory,
     publishedReset: () => false,
     liveGrant(binding, id) {
       const subject = subjectFor(binding);
@@ -320,16 +335,7 @@ export async function createLiveAuthority(
         return lease.state === "held" ? lease.holder : null;
       },
       async impact() {
-        const stored = trust();
-        return {
-          hostname: stored?.publicBinding?.hostname ?? null,
-          members: 0,
-          ownerDevices: stored?.subjects.reduce((n, s) => n + s.devices.length, 0) ?? null,
-          memberDevices: 0,
-          nodes: 0,
-          openInvites: 0,
-          pendingApprovals: stored?.subjects.filter((s) => s.pending).length ?? null,
-        };
+        return resetInventory();
       },
       async stage() {
         staged = await stageV2GatewaySigner(stateDir);
