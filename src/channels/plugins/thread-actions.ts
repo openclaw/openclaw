@@ -54,8 +54,10 @@ export function resolveActionThreadTarget(
 
 type DeliveryChannel = Pick<ChannelPlugin, "id" | "capabilities" | "threading">;
 
-export function acceptsDeliveryThreadId(plugin: DeliveryChannel): boolean {
-  return plugin.capabilities.threads !== false && plugin.threading?.operations?.reply?.action !== "reply";
+export function acceptsDeliveryThreadId(plugin: Partial<DeliveryChannel>): boolean {
+  // Catalogs can include partial channel descriptors. Only a declared opt-out
+  // or a message-only reply changes the existing delivery contract.
+  return plugin.capabilities?.threads !== false && plugin.threading?.operations?.reply?.action !== "reply";
 }
 
 export function deliveryThreadIssue(plugin: DeliveryChannel, threadId: unknown): string | undefined {

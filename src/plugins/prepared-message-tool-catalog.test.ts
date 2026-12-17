@@ -35,6 +35,23 @@ function channel(id: string, reconcilesUnknownSend = false): ChannelPlugin {
 
 afterEach(() => resetPluginRuntimeStateForTest());
 
+it("prepares thread delivery for partial channel descriptors without changing registered channels", () => {
+  const flat = channel("flat");
+  flat.capabilities.threads = false;
+  const partial = { id: "bindings", meta: { aliases: [] }, conversationBindings: { supportsCurrentConversationBinding: true } };
+  setActivePluginRegistry(createTestRegistry([
+    { pluginId: "bindings", source: "test", plugin: partial },
+    { pluginId: "flat", source: "test", plugin: flat },
+    { pluginId: "regular", source: "test", plugin: channel("regular") },
+  ]));
+  const catalog = getPreparedMessageToolCatalog();
+  expect(catalog?.getChannel("bindings")).toMatchObject({ id: "bindings", acceptsThreadId: true });
+  expect(catalog?.getChannel("bindings")?.actions).toBeUndefined();
+  expect(catalog?.getChannel("flat")?.acceptsThreadId).toBe(false);
+  expect(catalog?.getChannel("regular")?.acceptsThreadId).toBe(true);
+  expect(partial).not.toHaveProperty("capabilities");
+});
+
 it("preserves canonical channel ordering and first-wins registration", () => {
   const first = channel("duplicate", true);
   first.meta.order = 5;
