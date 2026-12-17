@@ -43,6 +43,7 @@ import {
 } from "./service-update-authority.js";
 import { withSystemdDefinitionMutation } from "./systemd-definition-mutation.js";
 import {
+  expandSystemdSpecifier,
   readSystemdEnvironmentFile,
   serializeSystemdEnvironmentFile,
 } from "./systemd-environment-files.js";
@@ -78,6 +79,7 @@ import {
   preserveSystemdUnitPolicy,
   parseSystemdEnvAssignments,
   renderSystemdEnvAssignment,
+  replaceSystemdServiceExecStart,
   splitSystemdLogicalLines,
 } from "./systemd-unit.js";
 
@@ -347,7 +349,21 @@ async function writeSystemdUnit(
         await recovery?.restore();
         return restored;
       };
+      const publishUnit = async (unit: string) => {
+        await assertSystemdInstallAllowed(env);
+        await mutation.publish(unitPath, unit, restrictSystemdArtifactMode(existingUnit?.mode));
+        await assertSystemdInstallAllowed(env);
+      };
       const publish = async () => {
+        if (definitionTransaction?.execStartOnly) {
+          return await publishUnit(
+            replaceSystemdServiceExecStart(
+              existingUnit?.contents.toString("utf8") ?? "",
+              programArguments,
+              (word) => expandSystemdSpecifier(word, env),
+            ),
+          );
+        }
         const priorManagedKeys = readManagedServiceEnvKeysFromEnvironment(
           resolveManagedGatewayServiceCommand(await readSystemdServiceExecStart(env))?.environment,
         );
@@ -473,9 +489,7 @@ async function writeSystemdUnit(
               isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS),
           },
         );
-        await assertSystemdInstallAllowed(env);
-        await mutation.publish(unitPath, unit, restrictSystemdArtifactMode(existingUnit?.mode));
-        await assertSystemdInstallAllowed(env);
+        await publishUnit(unit);
       };
       if (definitionTransaction) {
         await publish();
@@ -658,23 +672,33 @@ export async function uninstallSystemdService({
 }: GatewayServiceManageArgs): Promise<GatewayServiceUninstallResult> {
   await assertSystemdAvailable(env);
   const installed = await findSystemdGatewayScope(env, "user");
-  const selectedName = installed?.unitName ?? `${resolveSystemdServiceName(env)}.service`;
-  const fragment = await execSystemctlUser(
-    env,
-    ["show", "--property=FragmentPath", "--value", selectedName],
-    5000,
-  );
-  if (
-    fragment.code !== 0 &&
-    !(fragment.termination === "exit" && isSystemdUnitMissingDetail(readSystemctlDetail(fragment)))
-  ) {
-    throw systemdInspectionError(
-      fragment,
-      "The systemd service file could not be inspected.",
-      "user",
+  let selectedName = `${resolveSystemdServiceName(env)}.service`;
+  let fragmentPath = "";
+  const candidates = new Set([selectedName, installed?.unitName ?? selectedName]);
+  for (const unitName of candidates) {
+    const fragment = await execSystemctlUser(
+      env,
+      ["show", "--property=FragmentPath", "--value", unitName],
+      5000,
     );
+    if (
+      fragment.code !== 0 &&
+      !(
+        fragment.termination === "exit" && isSystemdUnitMissingDetail(readSystemctlDetail(fragment))
+      )
+    ) {
+      throw systemdInspectionError(
+        fragment,
+        "The systemd service file could not be inspected.",
+        "user",
+      );
+    }
+    selectedName = unitName;
+    fragmentPath = fragment.code === 0 ? fragment.stdout.trim() : "";
+    if (fragmentPath) {
+      break;
+    }
   }
-  const fragmentPath = fragment.code === 0 ? fragment.stdout.trim() : "";
   const implicitGateway = !env.OPENCLAW_SYSTEMD_UNIT?.trim() && !isNodeSystemdEnvironment(env);
   const defaultProfile = !resolveGatewayProfileSuffix(env.OPENCLAW_PROFILE);
   const profileUnit =
@@ -693,7 +717,8 @@ export async function uninstallSystemdService({
   const unitPath =
     path.posix.basename(fragmentPath) === unitName
       ? fragmentPath
-      : (legacy?.unitPath ?? installed?.unitPath ?? resolveSystemdUnitPath(env));
+      : (legacy?.unitPath ??
+        (installed?.unitName === unitName ? installed.unitPath : resolveSystemdUnitPath(env)));
   await disableSystemdUserUnitForRemoval(env, unitName);
 
   let removed = false;

@@ -148,6 +148,7 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
         accountId: conversation.accountId,
         source: conversation,
         sourceMessageId: params.ctx.MessageSidFull ?? params.ctx.MessageSid,
+        channelContext: params.ctx.ChannelContext,
         isGroup: params.isGroup,
         senderId: params.command.senderId,
         title,

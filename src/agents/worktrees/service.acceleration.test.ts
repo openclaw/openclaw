@@ -197,7 +197,7 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
     ]);
   });
 
-  it("reuses the retained managed generation when the base alternates A to B to A", async () => {
+  it("reuses the one source template when the base alternates A to B to A", async () => {
     const base = await git(repo, "rev-parse", "HEAD");
     await service.create({ repoRoot: repo, name: "first-a", baseRef: base });
     const original = (await listTemplatesAsync(env))[0]!;

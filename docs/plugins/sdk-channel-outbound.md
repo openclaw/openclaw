@@ -510,6 +510,9 @@ start of the send before calling the platform. If this write fails, the
 delivery stays pending so recovery can retry without a false success receipt.
 These durable helpers do not accept `durability: "disabled"`.
 
+Pass `signal` to cancel a durable send. Both helpers still accept the deprecated
+`abortSignal` option. If you pass both, only `signal` controls cancellation.
+
 `sendDurableMessageBatch(...)` returns one explicit outcome:
 
 | Outcome          | Meaning                                                                                 |

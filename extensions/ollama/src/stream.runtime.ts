@@ -116,11 +116,15 @@ function resolveOllamaNativeNumCtx(model: ProviderRuntimeModel): number | undefi
   return effective !== undefined && effective > 0 ? Math.floor(effective) : undefined;
 }
 
-function resolveOllamaModelOptions(model: ProviderRuntimeModel): Record<string, unknown> {
+export function resolveOllamaModelOptions(
+  model: ProviderRuntimeModel,
+  maxTokens?: number,
+): Record<string, unknown> {
   const numCtx = resolveOllamaNativeNumCtx(model);
   return {
     num_predict: model.maxTokens,
     ...pickOllamaParams(model.params, OLLAMA_OPTION_PARAM_KEYS),
+    ...(typeof maxTokens === "number" ? { num_predict: maxTokens } : {}),
     ...(numCtx !== undefined ? { num_ctx: numCtx } : {}),
   };
 }
@@ -167,6 +171,22 @@ export function buildOllamaChatRequest(params: {
     ...(params.options ? { options: params.options } : {}),
     ...params.requestParams,
   };
+}
+
+export function resolveOllamaRequestFormat(
+  model: ProviderRuntimeModel,
+  hasTools: boolean,
+  responseFormat?: Record<string, unknown>,
+  baseUrl = model.baseUrl,
+) {
+  return hasTools
+    ? { omitsResponseFormat: true, format: undefined }
+    : {
+        omitsResponseFormat: false,
+        format:
+          resolveOllamaResponseFormat(responseFormat, { baseUrl, modelId: model.id }) ??
+          model.params?.format,
+      };
 }
 
 function resolveOllamaResponseFormat(
@@ -433,16 +453,18 @@ function createRawOllamaStreamFn(
           ? { availableToolNames }
           : {};
         const ollamaMessages = convertToOllamaMessages(
-          transformMessages(context.messages, model),
+          transformMessages(context.messages, model, { preserveUnsignedThinkingForApi: "ollama" }),
           context.systemPrompt,
           toolCallNameOptions,
         );
         const ollamaTools = extractOllamaTools(context.tools);
 
-        const ollamaOptions: Record<string, unknown> = resolveOllamaModelOptions(model);
+        const ollamaOptions: Record<string, unknown> = resolveOllamaModelOptions(
+          model,
+          options?.maxTokens,
+        );
         for (const [option, wireKey] of [
           ["temperature", "temperature"],
-          ["maxTokens", "num_predict"],
           ["topP", "top_p"],
           ["frequencyPenalty", "frequency_penalty"],
           ["presencePenalty", "presence_penalty"],
@@ -457,13 +479,12 @@ function createRawOllamaStreamFn(
         }
         normalizeOllamaGreedySamplingOptions(ollamaOptions);
 
-        const responseFormat =
-          ollamaTools.length > 0
-            ? undefined
-            : (resolveOllamaResponseFormat(options?.responseFormat, {
-                baseUrl,
-                modelId: model.id,
-              }) ?? model.params?.format);
+        const { format: responseFormat } = resolveOllamaRequestFormat(
+          model,
+          ollamaTools.length > 0,
+          options?.responseFormat,
+          baseUrl,
+        );
         const think = resolveOllamaThink(
           model,
           baseUrl,

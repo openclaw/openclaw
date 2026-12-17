@@ -157,7 +157,7 @@ export const modelAccountProfile: UserProfile = {
   githubIdentity: null,
   hasAvatar: false,
 };
-export type ProfilePageElement = HTMLElement & { unmount(): void };
+type ProfilePageElement = HTMLElement & { unmount(): void };
 
 export function mountProfilePage(
   context: ApplicationContext,

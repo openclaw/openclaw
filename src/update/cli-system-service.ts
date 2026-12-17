@@ -30,7 +30,6 @@ import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { runGlobalPackageUpdateSteps } from "../infra/package-update-steps.js";
 import { isSupportedBunVersion } from "../infra/runtime-guard.js";
 import { resolveEffectiveUpdateChannel } from "../infra/update-channels.js";
-import { fetchNpmPackageTargetStatus } from "../infra/update-check-package-target.js";
 import {
   createGlobalInstallEnv,
   detectGlobalInstallManagerForRoot,
@@ -169,7 +168,11 @@ export async function updateSystemServicePackage(
     }
     return timeoutMs;
   };
-  const channel = parseUpdateChannel(opts.channel);
+  const { channel } = resolveEffectiveUpdateChannel({
+    configChannel: parseUpdateChannel(opts.channel),
+    currentVersion: VERSION,
+    installKind: "package",
+  });
   if (
     opts.sha ||
     opts.reapplyLocalOverrides ||
@@ -195,11 +198,7 @@ export async function updateSystemServicePackage(
         target: {
           spec: requested,
           source: path.isAbsolute(requested) ? "artifact" : "registry",
-          channel: resolveEffectiveUpdateChannel({
-            configChannel: channel,
-            currentVersion: VERSION,
-            installKind: "package",
-          }).channel,
+          channel,
         },
       },
       unit,
@@ -222,21 +221,14 @@ export async function updateSystemServicePackage(
   await assertGlobalUpdateOwner({ root, installKind: "package", timeoutMs: remaining() });
   const target = await resolveTarget({
     kind: "package",
-    channel: resolveEffectiveUpdateChannel({
-      configChannel: channel,
-      currentVersion: VERSION,
-      installKind: "package",
-    }).channel,
+    channel,
     tag: normalizeTag(opts.tag) ?? undefined,
     timeoutMs: remaining(),
   });
   if (target.kind !== "package") {
     throw new Error("A system-service package update requires a package target.");
   }
-  const nodeEngine =
-    target.engines?.node ??
-    (await fetchNpmPackageTargetStatus({ target: target.version, timeoutMs: remaining() }))
-      .nodeEngine;
+  const nodeEngine = target.engines?.node;
   if (!nodeEngine) {
     throw new Error("Could not read the target's Node requirements. The package was not changed.");
   }
@@ -265,11 +257,12 @@ export async function updateSystemServicePackage(
       `The recorded executable ${JSON.stringify(executable)} is not an absolute Node/Bun runtime. Use a direct runtime command, for example ExecStart=/usr/bin/node /usr/lib/node_modules/openclaw/openclaw.mjs gateway run (or an absolute compatible Bun path), not ExecStart=/usr/bin/openclaw gateway run. Preserve the unit's existing arguments and selectors. ${nextStep}`,
     );
   }
-  const account = await resolveServiceAccountName(unit.serviceUser).catch((cause: unknown) => {
-    throw new Error(`Service account lookup failed: ${formatErrorMessage(cause)}. ${nextStep}`, {
-      cause,
-    });
-  });
+  const failed = (check: string) => (cause: unknown) => {
+    throw new Error(`${check} failed: ${formatErrorMessage(cause)}. ${nextStep}`, { cause });
+  };
+  const account = await resolveServiceAccountName(unit.serviceUser).catch(
+    failed("Service account lookup"),
+  );
   const probe = await runCommandWithTimeout(
     serviceAccountArgv({ runuser, account, argv: [executable, "--version"] }),
     {
@@ -279,11 +272,7 @@ export async function updateSystemServicePackage(
       timeoutMs: Math.min(remaining(), 10_000),
       killProcessTree: true,
     },
-  ).catch((cause: unknown) => {
-    throw new Error(`Service runtime check failed: ${formatErrorMessage(cause)}. ${nextStep}`, {
-      cause,
-    });
-  });
+  ).catch(failed("Service runtime check"));
   if (probe.code !== 0) {
     throw new Error(
       `Service runtime check failed: ${probe.stderr.trim() || probe.stdout.trim() || `exit ${probe.code}`}. ${nextStep}`,
@@ -320,8 +309,7 @@ export async function updateSystemServicePackage(
     runStep: (step) =>
       runUpdateStep({
         ...step,
-        timeoutMs:
-          step.timeoutMs === undefined ? remaining() : Math.min(step.timeoutMs, remaining()),
+        timeoutMs: Math.min(step.timeoutMs ?? Infinity, remaining()),
       }),
     timeoutMs: remaining(),
     workTimeoutMs: remaining(),
