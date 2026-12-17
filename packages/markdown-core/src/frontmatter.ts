@@ -1,6 +1,13 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import JSON5 from "json5";
 import { isAlias, isMap, isNode, isScalar, parseDocument } from "yaml";
+import {
+  extractFrontmatterBlockFromNormalized,
+  hasFrontmatterOpeningDelimiter,
+  normalizeFrontmatterContent,
+} from "./frontmatter-extract.js";
+
+export { extractFrontmatterBlock, type ExtractedFrontmatterBlock } from "./frontmatter-extract.js";
 
 type ParsedFrontmatter = Record<string, string>;
 
@@ -219,45 +226,6 @@ function parseYamlFrontmatter(block: string): ParsedFrontmatterBlockResult {
   return parsed.result;
 }
 
-export type ExtractedFrontmatterBlock = {
-  block: string;
-  body: string;
-};
-
-function normalizeFrontmatterContent(content: string): string {
-  return content
-    .replace(/^\uFEFF/, "")
-    .replace(/\r\n/g, "\n")
-    .replace(/\r/g, "\n");
-}
-
-const FRONTMATTER_CLOSING_DELIMITER = /(?:^|\n)---[^\S\n]*(?:\n|(?![\s\S]))/;
-const FRONTMATTER_OPENING_DELIMITER = /^---[^\S\n]*\n/;
-
-function extractFrontmatterBlockFromNormalized(
-  normalized: string,
-): ExtractedFrontmatterBlock | undefined {
-  const opening = FRONTMATTER_OPENING_DELIMITER.exec(normalized);
-  if (!opening) {
-    return undefined;
-  }
-  const blockStart = opening[0].length;
-  const tail = normalized.slice(blockStart);
-  const closing = FRONTMATTER_CLOSING_DELIMITER.exec(tail);
-  if (!closing) {
-    return undefined;
-  }
-  return {
-    block: tail.slice(0, closing.index),
-    body: tail.slice(closing.index + closing[0].length),
-  };
-}
-
-export function extractFrontmatterBlock(content: string): ExtractedFrontmatterBlock | undefined {
-  const normalized = normalizeFrontmatterContent(content);
-  return extractFrontmatterBlockFromNormalized(normalized);
-}
-
 export function extractMarkdownBody(content: string): string {
   const normalized = normalizeFrontmatterContent(content);
   return extractFrontmatterBlockFromNormalized(normalized)?.body ?? normalized;
@@ -277,7 +245,7 @@ export function parseFrontmatterBlockResult(content: string): ParsedFrontmatterB
   if (block !== undefined) {
     return block ? parseYamlFrontmatter(block) : { frontmatter: {}, issues: [] };
   }
-  return FRONTMATTER_OPENING_DELIMITER.test(normalized)
+  return hasFrontmatterOpeningDelimiter(normalized)
     ? {
         frontmatter: {},
         issues: [

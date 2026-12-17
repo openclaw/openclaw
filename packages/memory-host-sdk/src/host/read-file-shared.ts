@@ -94,7 +94,7 @@ export function buildMemoryReadResult(params: {
   maxChars?: number;
   suggestReadFallback?: boolean;
 }): MemoryReadResult {
-  const fileLines = params.content.split("\n");
+  const fileLines = params.content.split(/\r\n?|\n/u);
   if (fileLines.at(-1) === "") {
     fileLines.pop();
   }

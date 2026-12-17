@@ -237,6 +237,41 @@ describe("short-term promotion", () => {
     return notePath;
   }
 
+  it("rejects relocated note metadata while promoting bodies with every supported line ending", async (workspaceDir) => {
+    for (const [index, ending] of ["\n", "\r\n", "\r"].entries()) {
+      const memoryPath = `memory/2026-10-${20 + index}.md`;
+      const body = `Prefer aisle seats on flight ${index + 1}.`;
+      const note = path.join(workspaceDir, memoryPath);
+      await fs.writeFile(
+        note,
+        ["---", "a: b", "c: d", "e: f", "g: h", "status: active", "---", body].join(ending),
+      );
+      await recordMemoryRecalls(workspaceDir, "flight preference", [
+        memoryRecallResult(memoryPath, 6, 6, 0.99, "status: active"),
+        memoryRecallResult(memoryPath, 8, 8, 0.99, body),
+      ]);
+      await fs.writeFile(note, ["---", "status: active", "---", body].join(ending));
+    }
+    const result = await applyAllCandidates(workspaceDir, await rankAllCandidates(workspaceDir));
+    expect(result.appliedCandidates).toHaveLength(3);
+    expect(result.appliedCandidates).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          startLine: 4,
+          endLine: 4,
+          snippet: "Prefer aisle seats on flight 3.",
+        }),
+      ]),
+    );
+    expect(result.rejectedCandidates).toHaveLength(3);
+    expect(
+      result.rejectedCandidates.every((rejection) => rejection.category === "source rehydration"),
+    ).toBe(true);
+    const memory = await fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf8");
+    expect(memory).toContain("Prefer aisle seats on flight 3.");
+    expect(memory).not.toContain("status: active");
+  });
+
   async function seedGatewayPromotionCandidate(workspaceDir: string) {
     await writeDailyMemoryNote(workspaceDir, "2026-04-01", [
       "alpha",
@@ -1605,6 +1640,13 @@ describe("short-term promotion", () => {
 
   baseIt.each([
     {
+      name: "body snippet duplicated in frontmatter at its old position",
+      lines: ["---", "status: active", "---", "status: active"],
+      snippet: "status: active",
+      original: [2, 2] as const,
+      relocated: [4, 4],
+    },
+    {
       name: "moved snippet",
       lines: [
         "intro",
@@ -1657,6 +1699,24 @@ describe("short-term promotion", () => {
       const memoryText = await fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf-8");
       expect(memoryText).toContain(`memory/2026-04-01.md:${relocated[0]}-${relocated[1]}`);
     });
+  });
+
+  it("keeps YAML comments out of relocated list item headings", async (workspaceDir) => {
+    const body = "Keep weekly backups on Fridays.";
+    await writeDailyMemoryNote(workspaceDir, "2026-05-28", [
+      "---",
+      "# Internal planning",
+      "---",
+      `- ${body}`,
+    ]);
+    const result = await promoteDailyHeadingSnippet(workspaceDir, {
+      snippet: `Backups: ${body}`,
+      startLine: 2,
+    });
+    expect(result.appliedCandidates[0]).toMatchObject({ startLine: 4, endLine: 4, snippet: body });
+    const memory = await fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf8");
+    expect(memory).toContain(body);
+    expect(memory).not.toContain("Internal planning");
   });
 
   const longRoutingBody = `Keep Xiaomi Mimo as the low-cost default ${"route ".repeat(80)}`.trim();

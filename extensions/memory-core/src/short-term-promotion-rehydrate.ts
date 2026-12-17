@@ -1,9 +1,11 @@
+import { extractFrontmatterBlock } from "openclaw/plugin-sdk/memory-core-host-engine-indexing";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { readWorkspaceText } from "./memory-workspace-files.js";
 import { resolveShortTermSourcePathCandidates } from "./short-term-promotion-record.js";
 import type { PromotionCandidate } from "./short-term-promotion-types.js";
 import {
   isGenericDailyHeading,
+  isShortTermSessionCorpusPath,
   normalizeSnippet,
   SHORT_TERM_BASENAME_RE,
 } from "./short-term-promotion-utils.js";
@@ -112,13 +114,17 @@ function compareCandidateWindow(targetSnippet: string, windowSnippet: string): n
 function relocateCandidateRange(
   lines: string[],
   candidate: PromotionCandidate,
+  lineOffset: number,
 ): { startLine: number; endLine: number; snippet: string } | null {
   const targetSnippet = normalizeSnippet(candidate.snippet);
   const preferredSpan = Math.max(1, candidate.endLine - candidate.startLine + 1);
-  const exactSnippet = normalizeRangeSnippet(lines, candidate.startLine, candidate.endLine);
+  const preferredStart = candidate.startLine - lineOffset;
+  const preferredEnd = candidate.endLine - lineOffset;
+  const exactSnippet =
+    preferredStart > 0 ? normalizeRangeSnippet(lines, preferredStart, preferredEnd) : "";
   if (!targetSnippet || exactSnippet === targetSnippet) {
     return exactSnippet
-      ? { startLine: candidate.startLine, endLine: candidate.endLine, snippet: exactSnippet }
+      ? { startLine: preferredStart, endLine: preferredEnd, snippet: exactSnippet }
       : null;
   }
 
@@ -179,7 +185,7 @@ function relocateCandidateRange(
       if (bestComparison === 0) {
         continue;
       }
-      const distance = Math.abs(startLine - candidate.startLine);
+      const distance = Math.abs(startLine - preferredStart);
       if (
         !bestMatch ||
         bestComparison > bestMatch.quality ||
@@ -255,8 +261,12 @@ export async function rehydratePromotionCandidate(
       throw err;
     }
 
-    const lines = rawSource.split(/\r?\n/);
-    const relocated = relocateCandidateRange(lines, candidate);
+    const frontmatter = isShortTermSessionCorpusPath(candidate.path)
+      ? undefined
+      : extractFrontmatterBlock(rawSource);
+    const lineOffset = frontmatter?.lineRange.endLine ?? 0;
+    const lines = (frontmatter?.body ?? rawSource).split(/\r\n?|\n/);
+    const relocated = relocateCandidateRange(lines, candidate, lineOffset);
     if (!relocated) {
       continue;
     }
@@ -265,8 +275,8 @@ export async function rehydratePromotionCandidate(
     }
     return {
       ...candidate,
-      startLine: relocated.startLine,
-      endLine: relocated.endLine,
+      startLine: relocated.startLine + lineOffset,
+      endLine: relocated.endLine + lineOffset,
       snippet: relocated.snippet,
     };
   }
