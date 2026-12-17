@@ -17,13 +17,14 @@ describe("memory search provenance enrichment", () => {
   const fixture = createManagerIndexFixture(memory);
 
   it.each([
-    { purpose: "default", touched: false },
-    { purpose: "cli", touched: false },
-    { purpose: "default", touched: true },
-    { purpose: "cli", touched: true },
+    { purpose: "default", touched: false, historyUnavailable: false },
+    { purpose: "cli", touched: false, historyUnavailable: false },
+    { purpose: "default", touched: true, historyUnavailable: false },
+    { purpose: "cli", touched: true, historyUnavailable: false },
+    { purpose: "cli", touched: true, historyUnavailable: true },
   ] as const)(
-    "repairs unchanged file quarantine metadata on $purpose restart (timestamp changed: $touched) without embedding again",
-    async ({ purpose, touched }) => {
+    "repairs unchanged file quarantine metadata on $purpose restart (timestamp changed: $touched, history unavailable: $historyUnavailable) without embedding again",
+    async ({ purpose, touched, historyUnavailable }) => {
       const cfg = fixture.createConfig({ vectorEnabled: false });
       using archive = vi
         .spyOn(memoryRuntime, "listHistoricalMemoryArtifactWrites")
@@ -60,6 +61,11 @@ describe("memory search provenance enrichment", () => {
       const chunks = writer
         .prepare("SELECT id, hash, embedding FROM memory_index_chunks ORDER BY id")
         .all();
+      const originalSource = writer
+        .prepare(
+          "SELECT hash, mtime, size FROM memory_index_sources WHERE source = 'memory' AND path = 'MEMORY.md'",
+        )
+        .get();
       const embeds = fixture.provider.embedBatchCalls;
       await manager.close();
       if (touched) {
@@ -73,6 +79,27 @@ describe("memory search provenance enrichment", () => {
       if (purpose === "cli") {
         expect((await manager.statusAsync()).sourceCounts).toContainEqual(
           expect.objectContaining({ source: "memory", dirty: touched }),
+        );
+      }
+      if (historyUnavailable) {
+        archive.mockRejectedValueOnce(new Error("retained history unavailable"));
+        await manager.sync({ reason: "cli" });
+        writer = memoryIndexFixtureWriter(manager);
+        expect(
+          writer
+            .prepare(
+              "SELECT hash, mtime, size FROM memory_index_sources WHERE source = 'memory' AND path = 'MEMORY.md'",
+            )
+            .get(),
+        ).toEqual(originalSource);
+        expect(
+          writer.prepare("SELECT id, hash, embedding FROM memory_index_chunks ORDER BY id").all(),
+        ).toEqual(chunks);
+        expect(fixture.provider.embedBatchCalls).toBe(embeds);
+        await manager.close();
+        manager = await fixture.getFreshManager(cfg, "cli", true);
+        expect((await manager.statusAsync()).sourceCounts).toContainEqual(
+          expect.objectContaining({ source: "memory", dirty: true }),
         );
       }
       await manager.sync({ reason: purpose === "cli" ? "cli" : "test" });

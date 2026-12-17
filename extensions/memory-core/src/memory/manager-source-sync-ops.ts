@@ -139,20 +139,19 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     });
     const existingByPath = new Map(existingRows.map((row) => [row.path, row]));
     const activePaths = new Set(fileEntries.map((entry) => entry.path));
+    const retainedHistory = existingRows.some((row) => row.fileQuarantine)
+      ? await listHistoricalMemoryArtifactWrites({
+          workspaceDir: this.workspaceDir,
+          resourceId: this.memoryFiles ? undefined : null,
+        }).catch((error: unknown) => {
+          log.warn("memory sync: retained file provenance is unavailable: " + String(error));
+          return undefined;
+        })
+      : [];
     const historicalQuarantine = new Set(
-      existingRows.some((row) => row.fileQuarantine)
-        ? (
-            await listHistoricalMemoryArtifactWrites({
-              workspaceDir: this.workspaceDir,
-              resourceId: this.memoryFiles ? undefined : null,
-            }).catch((error: unknown) => {
-              log.warn("memory sync: retained file provenance is unavailable: " + String(error));
-              return [];
-            })
-          )
-            .filter((entry) => entry.provenance.originClass === "untrusted")
-            .map((entry) => JSON.stringify([entry.relativePath, entry.provenance.fileHash]))
-        : [],
+      retainedHistory
+        ?.filter((entry) => entry.provenance.originClass === "untrusted")
+        .map((entry) => JSON.stringify([entry.relativePath, entry.provenance.fileHash])),
     );
     if (params.progress) {
       params.progress.total += fileEntries.length;
@@ -169,7 +168,9 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     for (const entry of fileEntries) {
       const existing = existingByPath.get(entry.path);
       if (!params.needsFullReindex && existing?.hash === entry.hash) {
-        const refreshMetadata = existing.mtime !== entry.mtimeMs || existing.size !== entry.size;
+        const refreshMetadata =
+          !(existing.fileQuarantine && retainedHistory === undefined) &&
+          (existing.mtime !== entry.mtimeMs || existing.size !== entry.size);
         const indexedSource =
           existing.fileQuarantine &&
           typeof existing.mtime === "number" &&
@@ -188,17 +189,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
         if (restoreProvenance || refreshMetadata) {
           await withMemoryWorkspaceLock(this.workspaceDir, async () => {
             const database = this.database;
-            const assertCurrent = () => {
-              if (
-                this.closed ||
-                database.closed ||
-                database.readOnly ||
-                !database.isOpen ||
-                this.database !== database
-              ) {
-                throw new Error("Memory source owner changed before metadata restoration");
-              }
-            };
+            const assertCurrent = () => this.assertDatabaseMutationCurrent(database);
             assertCurrent();
             if (restoreProvenance && typeof existing.mtime === "number") {
               await database.restoreFileProvenance(
