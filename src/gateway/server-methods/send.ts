@@ -35,6 +35,7 @@ import {
 } from "../../infra/outbound/message-action-params.js";
 import { prepareMessageAgentBinding } from "../../infra/outbound/message-action-routing.js";
 import { actionHasTarget } from "../../infra/outbound/message-action-spec.js";
+import { enforceMessageActionAllowlist } from "../../infra/outbound/outbound-policy.js";
 import {
   ensureOutboundSessionEntry,
   resolveOutboundSessionRoute,
@@ -272,6 +273,10 @@ export const sendHandlers: GatewayRequestHandlers = {
         }
         if (!bindingAgent) {
           return accountIds;
+        }
+        // Binding can read a provider directory before the runner checks policy.
+        if (action === "send") {
+          enforceMessageActionAllowlist({ cfg, agentId: bindingAgent, action });
         }
         const route = await prepareMessageAgentBinding({
           cfg,

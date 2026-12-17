@@ -754,6 +754,50 @@ describe("gateway send conversation ownership", () => {
     },
   );
 
+  it("checks the agent allowlist before looking up a named send recipient", async () => {
+    const base = topicRoutingContext().getRuntimeConfig();
+    const allow = ["read"];
+    const context = makeContext(() => ({
+      ...base,
+      tools: { message: { actions: { allow: ["send"] } } },
+      agents: { entries: { qa: { tools: { message: { actions: { allow } } } } } },
+    }));
+    const listGroups = vi.fn(async () => [{ id: "-1001", name: "Work", kind: "group" as const }]);
+    const plugin = registerTopicSendPlugin();
+    plugin.directory = { listGroups };
+    plugin.messaging = {
+      ...plugin.messaging,
+      targetResolver: { looksLikeId: (raw) => raw.startsWith("-") },
+    };
+    const send = (accountId?: string) =>
+      runMessageActionRequest(
+        {
+          channel: "telegram",
+          agentId: "qa",
+          conversationReadOrigin: "direct-operator",
+          idempotencyKey: "directory-policy",
+          ...(accountId ? { accountId } : {}),
+          params: { target: "channel:Work", threadId: "77", message: "Update" },
+        },
+        directCliClient(),
+        context,
+      );
+    expectFailure((await send()).respond, {
+      code: ErrorCodes.UNAVAILABLE,
+      message: expect.stringContaining('Message action "send" is disabled for this agent.'),
+    });
+    expect(listGroups).not.toHaveBeenCalled();
+    expect(mocks.dispatchChannelMessageAction).not.toHaveBeenCalled();
+    expect(context.dedupe.size).toBe(0);
+
+    allow.push("send");
+    expect(firstRespondCall((await send()).respond)[0]).toBe(true);
+    expect(lastDispatchChannelMessageActionCall()).toMatchObject({ accountId: "builds" });
+    expect(firstRespondCall((await send("builds")).respond)[3]?.cached).toBe(true);
+    expect(listGroups).toHaveBeenCalledOnce();
+    expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledOnce();
+  });
+
   it("reserves the topic bot before confirming a normalized send and its retry", async () => {
     const context = topicRoutingContext();
     registerTopicSendPlugin();
