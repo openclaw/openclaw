@@ -92,6 +92,24 @@ through the account's available actions. They grant no permissions.
 
 Use `actions.describeOperatorThreadActions` to report enabled administrator operations separately. The Gateway requires `operator.admin` for `thread-delete`. The message tool never exposes that action to agents. A plugin must also verify the operator's confirmation, the complete destination, and the platform's deletion permissions before acting.
 
+### Selecting the thread account
+
+For each action that accepts a native thread parameter, register a parser
+in `threading.deliveryThreadIds`. Return the effective ID or `undefined`
+when absent. Follow transport precedence. A Telegram poll with
+`messageThreadId: 88` and `threadId: 77` goes to topic 88. Reject conflicting
+IDs for explicit controls like closing a forum topic.
+
+If `threading.resolveCurrentChannelId` projects topic addresses, OpenClaw
+calls `threading.resolveAutoThreadId` before choosing a delivery account.
+The account ID can be unset. The inherited thread determines binding,
+policy and delivery. Set `topLevel: true` or `threadId: null` to suppress
+inheritance.
+
+Creation uses the parent returned by
+`conversationBindings.resolveConversationRef`. An explicit account
+selection still takes precedence.
+
 ### Known threads
 
 Use `directory.prepareThreadListing` when the channel can identify threads from an address but the platform cannot return a complete directory. The adapter takes one account and parent. Return candidate directory entries and a synchronous `resolve` function that rejects addresses outside that parent and maps valid conversations to an explicit delivery target and thread ID. Keep native filters and identifiers in the plugin. Return the current thread name from `resolve`. The Gateway stores the address separately so a stale directory name cannot overwrite a session label.

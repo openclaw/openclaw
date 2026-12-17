@@ -70,8 +70,9 @@ The SDK includes `topicNameRoute` with a private title, or `null` when its
 owner is unknown. Saving that view preserves the stored private titles.
 For an intentional edit, send a patch with `topicName` and omit the read-only
 `topicNameRoute`. You can include `sessionId`, `updatedAt` and `delivery` in
-the same patch. Use `recordSessionMetaFromInbound` with the conversation
-owner for native title updates.
+the same patch. The same rule applies to `upsertSessionEntry`. To clear a
+title, include `topicName: undefined` and omit `topicNameRoute`. Use
+`recordSessionMetaFromInbound` with the conversation owner for native title updates.
 
 ## Conversation route ownership
 

@@ -46,7 +46,7 @@ import {
   type TelegramThreadBindingManager,
   type TelegramThreadBindingRecord,
 } from "./thread-bindings-store.js";
-import { resolveTelegramToken } from "./token.js";
+import { resolveTelegramAccountBotId, resolveTelegramToken } from "./token.js";
 import {
   buildTelegramConversationId,
   parseTelegramTopicConversation,
@@ -410,6 +410,11 @@ async function initializeThreadBindingManager(
             metadata,
           },
         });
+        const address = telegramTargetForAccount(conversationId, accountId);
+        if (address && parseTelegramTopicConversation({ conversationId: address })?.thread.scope === "dm") {
+          // Capture the bot at bind time. Account names survive bot replacement.
+          record.botUserId = resolveTelegramAccountBotId(params.cfg, accountId);
+        }
         if (!nativeTopicCreated) {
           assertCurrent?.();
         }
@@ -545,12 +550,13 @@ function matchesTopicBinding(accountId: string, conversationId: string, revision
   };
 }
 
-export function observeTelegramTopicBindings(accountId: string, conversationId: string) {
+export function observeTelegramTopicBindings(accountId: string, conversationId: string, botUserId?: number) {
   return queueBindingWork(accountId, async () => {
     const matches = matchesTopicBinding(accountId, conversationId);
     const rows = await selectStoredTelegramBindings(getTelegramRuntime(), accountId, matches);
     const active = getTelegramThreadBindingManager(accountId)?.listBindings().filter(matches) ?? [];
-    return [...new Set([...rows, ...active].map(telegramBindingRevision))];
+    const owned = [...rows, ...active].filter((binding) => botUserId && binding.botUserId === botUserId);
+    return [...new Set(owned.map(telegramBindingRevision))];
   });
 }
 
