@@ -6,7 +6,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { auditGatewayServiceConfig } from "./service-audit.js";
-import { captureGatewayServiceDefinitionBackup } from "./service-definition-backup.js";
+import {
+  captureGatewayServiceDefinitionBackup,
+  restoreGatewayServiceDefinitionBackup,
+  verifyGatewayServiceDefinitionBackup,
+} from "./service-definition-backup.js";
 import { withGatewayServiceOperationLock } from "./service-operation-lock.js";
 import {
   assertGatewayServiceUpdateCurrent,
@@ -156,7 +160,14 @@ it.skipIf(process.platform !== "linux").each(["legacy", "canonical"])(
     const fixture = await legacyProfile();
     const { installArgs, profile, programArguments, environment } = fixture;
     if (kind === "canonical") {
-      native.paths.unshift(path.join(profile.HOME, "unit-overrides"));
+      native.paths = [
+        ...new Set([
+          path.join(profile.HOME, "unit-overrides"),
+          path.dirname(fixture.unit),
+          path.join(profile.HOME, "runtime/systemd/transient"),
+          ...native.paths,
+        ]),
+      ];
     }
     const name = kind === "canonical" ? "openclaw-gateway-work.service" : fixture.name;
     const legacy = path.join(path.dirname(fixture.legacy), name);
@@ -227,24 +238,30 @@ it.skipIf(process.platform !== "linux").each(["legacy", "canonical"])(
       native.exec.mock.calls.some(([, args]) => args.includes("show") && args.includes(name)),
       "audit must query the selected unit",
     ).toBe(true);
-    const capture = await captureGatewayServiceDefinitionBackup({
-      env: writeEnv,
-      command: observed,
-      assertCurrent: () => {},
-    });
-    expect(capture.receipt.files.map((file) => file.sourcePath)).toEqual([legacy, environment]);
-    await stageSystemdService({
-      ...input,
-      env: writeEnv,
-      description: "transactional replacement",
-      environment: { ...input.environment, SERVICE_VALUE: "transaction" },
-      definitionTransaction: capture.hooks,
-    });
-    expect(await fs.readFile(legacy)).not.toEqual(staged);
-    expect(await fs.readFile(environment)).not.toEqual(stagedEnvironment);
-    await expect(capture.compensate()).resolves.toBe(true);
-    expect(await fs.readFile(legacy)).toEqual(staged);
-    expect(await fs.readFile(environment)).toEqual(stagedEnvironment);
+    const recoveries = kind === "canonical" ? ["compensate", "receipt"] : ["compensate"];
+    for (const recovery of recoveries) {
+      const context = { env: writeEnv, command: observed, assertCurrent: () => {} };
+      const capture = await captureGatewayServiceDefinitionBackup(context);
+      expect(capture.receipt.files.map((file) => file.sourcePath)).toEqual([legacy, environment]);
+      await stageSystemdService({
+        ...input,
+        env: writeEnv,
+        description: "transactional replacement",
+        environment: { ...input.environment, SERVICE_VALUE: "transaction" },
+        definitionTransaction: capture.hooks,
+      });
+      expect(await fs.readFile(legacy)).not.toEqual(staged);
+      expect(await fs.readFile(environment)).not.toEqual(stagedEnvironment);
+      if (recovery === "receipt") {
+        const retained = { ...context, receipt: capture.receipt };
+        await verifyGatewayServiceDefinitionBackup(retained);
+        await restoreGatewayServiceDefinitionBackup(retained);
+      } else {
+        await expect(capture.compensate()).resolves.toBe(true);
+      }
+      expect(await fs.readFile(legacy)).toEqual(staged);
+      expect(await fs.readFile(environment)).toEqual(stagedEnvironment);
+    }
   },
 );
 

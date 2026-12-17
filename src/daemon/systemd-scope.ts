@@ -781,21 +781,24 @@ async function inspectSystemdInstallUnit(
   }
   const selectedEnv = { ...env, OPENCLAW_SYSTEMD_UNIT: target.unitName };
   if (path.resolve(target.unitPath) !== path.resolve(resolveSystemdUnitPath(selectedEnv))) {
-    const configurations = directories?.filter((control, index) => {
-      const runtimeControl = directories?.[index + 1];
-      if (
-        !control.endsWith("/systemd/user.control") ||
-        !runtimeControl?.endsWith("/systemd/user.control")
-      ) {
-        return false;
-      }
-      const runtime = path.posix.dirname(runtimeControl);
-      return (
-        directories?.[index + 2] === path.posix.join(runtime, "transient") &&
-        directories?.[index + 3] === path.posix.join(runtime, "generator.early") &&
-        directories?.[index + 4] === control.slice(0, -8)
-      );
-    });
+    const runtimes = directories
+      ?.filter(
+        (dir) =>
+          dir.endsWith("/systemd/transient") &&
+          ["user.control", "generator.early"].every((name) =>
+            directories?.includes(path.posix.join(path.posix.dirname(dir), name)),
+          ),
+      )
+      .map((dir) => path.posix.dirname(dir));
+    const configurations =
+      runtimes?.length === 1
+        ? directories?.filter(
+            (control) =>
+              control.endsWith("/systemd/user.control") &&
+              path.posix.dirname(control) !== runtimes[0] &&
+              directories?.includes(control.slice(0, -8)),
+          )
+        : undefined;
     const config = configurations?.length === 1 ? configurations[0]?.slice(0, -8) : undefined;
     return {
       target,

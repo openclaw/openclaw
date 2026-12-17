@@ -415,15 +415,17 @@ async function prepareGatewayServiceDefinitionRestore(
 export async function verifyGatewayServiceDefinitionBackup(
   params: Context & { receipt: GatewayServiceDefinitionBackupReceipt },
 ): Promise<void> {
-  await prepareGatewayServiceDefinitionRestore(params);
+  const context = await selectDefinitionContext(params);
+  await prepareGatewayServiceDefinitionRestore({ ...context, receipt: params.receipt });
 }
 
 export async function restoreGatewayServiceDefinitionBackup(
   params: Context & { receipt: GatewayServiceDefinitionBackupReceipt },
 ): Promise<void> {
+  const context = await selectDefinitionContext(params);
   await restorePreparedGatewayServiceDefinitionBackup(
-    params,
-    await prepareGatewayServiceDefinitionRestore(params),
+    context,
+    await prepareGatewayServiceDefinitionRestore({ ...context, receipt: params.receipt }),
   );
 }
 
