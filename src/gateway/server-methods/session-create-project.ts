@@ -330,7 +330,7 @@ export function prepareSessionWorkspace(params: {
       }
       if (preview && !promote) {
         assertRunOwnership();
-        if (preview.inputs && entry.pendingWorktree?.workspace && !entry.pendingProjectGitUrl) {
+        if (preview.inputs) {
           previewInputs.set(previewKey, preview.inputs);
         }
         promptReady.resolve();
@@ -514,7 +514,8 @@ export async function prepareSessionWorkspaceForRun(params: {
         emitAgentRunStatusEvent({ runId: clientRunId, sessionKey, agentId, phase });
       };
       const onPreview =
-        pending &&
+        pending?.workspace &&
+        !gitUrl &&
         params.onPromptReady &&
         !pending.name &&
         !pending.source &&
@@ -540,7 +541,7 @@ export async function prepareSessionWorkspaceForRun(params: {
           : await prepareDefault();
         acceptedBase = base && { baseRef: base.recordRef, baseCommit: base.commit };
       }
-      if (pending.baseRef && !pending.baseCommit && !acceptedBase && (!params.promote || project)) {
+      if (pending.baseRef && !pending.baseCommit && !acceptedBase && !params.promote) {
         if (!project || (await namesRemoteDefault(directory, pending.baseRef, signal))) {
           status("preparing_worktree_base");
         }
