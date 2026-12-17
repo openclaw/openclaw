@@ -179,10 +179,14 @@ test("a Telegram topic keeps its address through operator actions and a General 
               import: { apply, entries: [{ id, name: "Archive" }, { id }, { id: "79" }] },
             },
           });
-        await expect(importBatch(true, "77")).rejects.toThrow(/deleted/);
-        await expect(importBatch(true, "https://t.me/c/12345678901/88")).rejects.toThrow(
-          /selected chat/,
-        );
+        for (const [id, reason] of [
+          ["77", /deleted/],
+          ["https://t.me/c/12345678901/88", /selected chat/],
+        ] as const) {
+          await expect(importBatch(true, id)).rejects.toMatchObject({
+            cause: { gatewayCode: "INVALID_REQUEST", message: expect.stringMatching(reason) },
+          });
+        }
         expect(await importBatch(false)).toMatchObject({
           threads: {
             import: {

@@ -164,7 +164,7 @@ export async function runGatewayConversationList(params: {
   const threads = params.threads;
   const batch = threads?.import;
   if (batch && (threads?.pageToken || threads?.notice)) {
-    throw new Error("Import threads separately from listing or acknowledging a page.");
+    throw new ConversationInputError("Import threads separately from listing or acknowledging a page.");
   }
   if (
     threads &&
@@ -267,9 +267,12 @@ export async function runGatewayConversationList(params: {
             return [];
           }
         };
+        if (batch && !listing?.resolveImport) {
+          throw new ConversationInputError("This conversation cannot import the selected threads.");
+        }
         const imported = batch && (await listing?.resolveImport?.(batch.entries));
         if (batch && (!imported?.length || imported.length !== batch.entries.length)) {
-          throw new Error("This conversation cannot import the selected threads.");
+          throw new Error("The directory did not resolve every thread. Preview the import again.");
         }
         const discovered =
           imported ??
@@ -288,7 +291,7 @@ export async function runGatewayConversationList(params: {
           const old = entries.get(key);
           if (batch && old?.name) {
             if (entry.name && old.name !== entry.name) {
-              throw new Error("Two names were supplied for the same thread. Choose one name.");
+              throw new ConversationInputError("Two names were supplied for the same thread. Choose one name.");
             }
             continue;
           }

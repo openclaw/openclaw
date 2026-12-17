@@ -158,12 +158,12 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
         inbox ||
         (direct && (await resolveTelegramThreadParent({ cfg, accountId }, chatId, ownerAgentId))?.scope !== "dm")
       ) {
-        throw new Error("Select a Telegram forum or a private bot chat before importing topics.");
+        throw inputError("Select a Telegram forum or a private bot chat before importing topics.");
       }
       return entries.map(({ id: value, name }) => {
         const id = parseTelegramTopicImport(value, chatId, group?.username);
         if (!id || !allowed(id)) {
-          throw new Error(
+          throw inputError(
             direct
               ? "Choose an enabled numeric topic ID from this private chat. Check for deleted topics."
               : "Choose an enabled topic ID or a Telegram topic link from the selected chat. Check for deleted topics.",

@@ -816,6 +816,45 @@ describe("runGatewayConversationList", () => {
     expect(conversationRegistry.registerConversationAddresses).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["a page token", "INVALID_REQUEST", "separately"],
+    ["an unsupported directory", "INVALID_REQUEST", "cannot import"],
+    ["conflicting names", "INVALID_REQUEST", "Two names"],
+    ["an interrupted lookup", "UNAVAILABLE", "interrupted"],
+    ["an incomplete lookup", "UNAVAILABLE", "resolve every thread"],
+  ] as const)("reports a thread import with %s through the Gateway", async (scenario, code, message) => {
+    directoryFixture(
+      "reef",
+      {prepareThreadListing: async ({ parent }) => ({
+        parent,
+        entries: [],
+        resolve: ({target}) => ({target, threadId: "12"}),
+        resolveImport: scenario === "an unsupported directory" ? undefined : async (entries) => {
+          if (scenario === "an interrupted lookup") {
+            throw new Error("Provider lookup interrupted");
+          }
+          if (scenario === "an incomplete lookup") {
+            return [];
+          }
+          return entries.map(({id, name}) => ({kind: "user" as const, id: parent + "/" + id, name}));
+        },
+      })},
+      async ({target}) => outboundRoute("reef",target),
+    );
+    const entries = [{id: "12", name: "Builds"}];
+    if (scenario === "conflicting names") {
+      entries.push({id: "12", name: "Design"});
+    }
+    await expect(listThreads({ threads: {
+      ...threadScope,
+      ...(scenario === "a page token" ? {pageToken: "old"} : {}),
+      import: { entries, apply: true },
+    }})).resolves.toMatchObject({
+      ok: false, error: {code, message: expect.stringContaining(message)},
+    });
+    expect(conversationRegistry.registerConversationAddresses).not.toHaveBeenCalled();
+  });
+
   it.each(["directory", "registry"])(
     "keeps a thread listing retryable after a %s failure",
     async (stage) => {
