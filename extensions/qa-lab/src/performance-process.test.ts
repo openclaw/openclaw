@@ -9,8 +9,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { runQaGatewayCliCommand } from "./gateway-child-command.js";
 import { QaGatewayChildLifecycle } from "./gateway-child-lifecycle.js";
 import { resolveQaNodeExecPath } from "./node-exec.js";
+import { assertQaPerformanceAnswer } from "./performance-answer.js";
 import { compressQaPerformanceTraces } from "./performance-artifacts.js";
-import { assertQaPerformanceAnswer } from "./performance-runner.js";
 import { createQaPerformanceSampler } from "./performance-sampling.js";
 import { readProcessTreeRssBytes } from "./process-tree-cpu.js";
 
