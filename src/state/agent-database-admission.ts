@@ -12,7 +12,6 @@ import { collectNestedErrorCandidates } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { runWithSqliteDatabaseAdmissionTurn } from "../infra/sqlite-database-admission-turn.js";
 import { isSqliteCorruptionError, isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
-import { isTerminalSqliteIntegrityError } from "../infra/sqlite-integrity.js";
 import {
   hasSqliteWorkerOutcomeUnknown,
   isSqliteWorkerError,
@@ -69,6 +68,7 @@ export function createAgentDatabaseAdmissionErrorShape(
 const log = createSubsystemLogger("state/agent-database");
 const refusalCauses = new WeakMap<AgentDatabaseAdmissionRefusal, unknown>();
 const corruptRefusalStates = new WeakMap<AgentDatabaseAdmissionRefusal, string>();
+const corruptByAgent = new Map<string, Set<AgentDatabaseAdmissionError>>();
 const readAdmissions = new Map<
   AgentDatabaseAdmissionRefusal,
   { key: string; paths: readonly string[]; assertCurrent: () => void }
@@ -179,14 +179,7 @@ export function classifyAgentDatabaseFailure(
   options: AdmissionOptions = {},
 ): unknown {
   const known = readAgentDatabaseCorruption(pathname);
-  if (
-    known ||
-    error instanceof AgentDatabaseAdmissionError ||
-    !(
-      isSqliteCorruptionError(error) ||
-      (error instanceof Error && isTerminalSqliteIntegrityError(error))
-    )
-  ) {
+  if (known || error instanceof AgentDatabaseAdmissionError || !isSqliteCorruptionError(error)) {
     return known ?? error;
   }
   const resolved = path.resolve(pathname);
@@ -197,7 +190,10 @@ export function classifyAgentDatabaseFailure(
     cause: error,
   });
   const refused = new AgentDatabaseAdmissionError(refusal);
-  corruptRefusalStates.set(refusal, stateKey(options));
+  const key = stateKey(options);
+  corruptRefusalStates.set(refusal, key);
+  const indexKey = `${key}\0${refusal.agentId}`;
+  corruptByAgent.set(indexKey, (corruptByAgent.get(indexKey) ?? new Set()).add(refused));
   agentDatabaseTerminalOpens.record(resolved, refused);
   log.error(`Agent ${refusal.agentId} ${refusal.reason}. ${refusal.repairHint}`);
   return refused;
@@ -208,13 +204,12 @@ function currentAdmissionRefusal(
   agentId: string,
 ): AgentDatabaseAdmissionRefusal | undefined {
   let refusal = refusalsByState.get(key)?.refusals.get(agentId);
-  for (const known of agentDatabaseTerminalOpens.values()) {
-    const corrupt = known instanceof AgentDatabaseAdmissionError ? known.refusal : undefined;
-    if (
-      corrupt?.agentId === agentId &&
-      corruptRefusalStates.get(corrupt) === key &&
-      !(refusal && admissionRefusalParts(refusal).includes(corrupt))
-    ) {
+  const indexed = corruptByAgent.get(`${key}\0${agentId}`);
+  for (const known of indexed ?? []) {
+    const corrupt = known.refusal;
+    if (agentDatabaseTerminalOpens.peek(corrupt.paths[0]!) !== known) {
+      indexed!.delete(known);
+    } else if (!(refusal && admissionRefusalParts(refusal).includes(corrupt))) {
       refusal = refusal
         ? mergeAdmissionRefusals([...admissionRefusalParts(refusal), corrupt])
         : corrupt;
@@ -712,9 +707,9 @@ export function listAgentDatabaseAdmissionRefusals(
 ): AgentDatabaseAdmissionRefusal[] {
   const key = stateKey(options);
   const agentIds = new Set(refusalsByState.get(key)?.refusals.keys());
-  for (const known of agentDatabaseTerminalOpens.values()) {
-    if (known instanceof AgentDatabaseAdmissionError) {
-      agentIds.add(known.refusal.agentId);
+  for (const indexKey of corruptByAgent.keys()) {
+    if (indexKey.startsWith(`${key}\0`)) {
+      agentIds.add(indexKey.slice(key.length + 1));
     }
   }
   return [...agentIds].flatMap((agentId) => currentAdmissionRefusal(key, agentId) ?? []);

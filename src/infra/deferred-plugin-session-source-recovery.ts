@@ -24,6 +24,7 @@ import {
 } from "./deferred-plugin-session-sources.js";
 import {
   preservesRecordedIndexValue,
+  deferredSessionDatabaseIntegrityOk,
   verifyDeferredSessionDatabase,
   verifyMissingDeferredSessionTranscript,
 } from "./deferred-plugin-session-verification.js";
@@ -50,7 +51,7 @@ export async function rebuildDeferredPluginSessionSourceIndex(
   },
 ): Promise<boolean> {
   const receipt = readDeferredPluginSessionImportReceipt(params);
-  let integrityCheck = params.integrityCheck;
+  let integrityOk: boolean | undefined;
   if (!receipt) {
     return false;
   }
@@ -181,9 +182,10 @@ export async function rebuildDeferredPluginSessionSourceIndex(
                 requireCompleteTranscript: true,
                 verifiedSourcePaths,
                 assertCurrent,
-                integrityCheck,
+                integrityOk: (integrityOk ??=
+                  !params.integrityCheck ||
+                  deferredSessionDatabaseIntegrityOk(target, params.integrityCheck)),
               });
-              integrityCheck = undefined;
             }
             if (
               !sameMigrationArtifact(readMigrationArtifactIdentity(candidate), identity) ||

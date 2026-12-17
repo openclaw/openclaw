@@ -3,7 +3,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   AgentDatabaseAdmissionError,
-  classifyAgentDatabaseFailure,
   createAgentDatabaseInspectionRefusal,
   listAgentDatabaseAdmissionRefusals,
 } from "../state/agent-database-admission.js";
@@ -16,7 +15,6 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { assertOpenClawDatabasesReady } from "../state/openclaw-database-preflight.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
-import { SqliteIntegrityError } from "./sqlite-integrity.js";
 import { migrateLegacyMediaPersistence } from "./state-migrations.media-persistence.js";
 import {
   createLegacyStateMigrationStepReceipt,
@@ -80,15 +78,6 @@ it("classifies a corrupt agent database once at the opener", async () => {
   expect(listAgentDatabaseAdmissionRefusals({ env })).toEqual([
     (refused as AgentDatabaseAdmissionError).refusal,
   ]);
-});
-
-it("classifies a cause-free terminal integrity failure as corruption", () => {
-  const refused = classifyAgentDatabaseFailure(
-    "worker",
-    "/synthetic/worker/openclaw-agent.sqlite",
-    new SqliteIntegrityError("freelist count exceeds page count"),
-  );
-  expect(refused).toBeInstanceOf(AgentDatabaseAdmissionError);
 });
 
 const nativeError = (fields: object) => Object.assign(new Error("native failure"), fields);

@@ -231,6 +231,7 @@ export async function runDoctorSessionSqlite(
                     mode: "import",
                     store: target.storePath,
                     agent: target.agentId,
+                    integrityCheck: options.integrityCheck,
                   },
                   authority,
                 )

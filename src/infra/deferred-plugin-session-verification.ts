@@ -67,6 +67,14 @@ export function captureDeferredPluginSessionSources(params: {
   return [...sources].map(([sourcePath, identity]) => ({ path: sourcePath, identity }));
 }
 
+export function deferredSessionDatabaseIntegrityOk(
+  target: Parameters<typeof readOnlySqliteDbStats>[0],
+  check: "quick" | "full",
+): boolean {
+  const stats = readOnlySqliteDbStats(target, check);
+  return stats.ok && stats.stats.integrityCheck === "ok";
+}
+
 export async function verifyDeferredSessionDatabase(params: {
   cfg: OpenClawConfig;
   target: LegacySessionStoreTarget;
@@ -78,11 +86,14 @@ export async function verifyDeferredSessionDatabase(params: {
   onEmptySource?: (sourcePath: string, reason: string) => void;
   assertCurrent: () => void;
   integrityCheck?: "quick" | "full";
+  integrityOk?: boolean;
 }): Promise<void> {
   const target = { ...params.target, sqlitePath: params.sqlitePath };
   const snapshot = readOnlySqliteValidationSnapshot(target);
-  const stats = params.integrityCheck && readOnlySqliteDbStats(target, params.integrityCheck);
-  if (!snapshot.ok || (stats && (!stats.ok || stats.stats.integrityCheck !== "ok"))) {
+  const integrityOk =
+    params.integrityOk ??
+    (!params.integrityCheck || deferredSessionDatabaseIntegrityOk(target, params.integrityCheck));
+  if (!snapshot.ok || !integrityOk) {
     throw new Error(
       `Cannot verify retained session history against ${params.sqlitePath}; inspect SQLite integrity with ${formatCliCommand("openclaw doctor --session-sqlite validate", params.env)}. Sources remain protected.`,
     );
