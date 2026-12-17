@@ -1726,16 +1726,6 @@
   text-decoration: underline;
 }
 
-.chat-attachment-recipients {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  min-width: 0;
-  font-size: 11px;
-  line-height: 16px;
-  white-space: normal;
-}
-
 .chat-attachment-file__preview img {
   border-radius: inherit;
   outline: 1px solid var(--border);

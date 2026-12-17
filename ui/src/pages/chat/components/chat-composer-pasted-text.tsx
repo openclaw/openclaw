@@ -1,6 +1,5 @@
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, Show } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
-import { PersonReferenceLabel } from "../../../components/solid/person-reference-label.tsx";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import type { ChatAttachment } from "../../../lib/chat/chat-types.ts";
 import { MAX_HUMAN_MENTIONS } from "../../../lib/chat/human-mentions.ts";
@@ -10,12 +9,15 @@ import {
   getChatAttachmentDataUrl,
   getChatAttachmentPreviewUrl,
 } from "../attachment-payload-store.ts";
-import { foldPastedTextAttachments, readPastedText } from "../pasted-text-card.ts";
+import {
+  foldPastedTextAttachments,
+  readPastedText,
+  readPastedTextMentions,
+} from "../pasted-text-card.ts";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
 import { currentAttachments, removeDraftAttachment } from "./chat-attachment-draft.ts";
 import { AttachmentRemove } from "./chat-attachment-file.tsx";
 import { ChatPastedText } from "./chat-pasted-text.tsx";
-import "../../../styles/chat/person-reference.css";
 
 registerEnglishCatalog(registerChatComposerEnglish);
 
@@ -46,11 +48,13 @@ export function ComposerPastedText(componentProps: {
   controls: ChatAttachmentControlsProps;
 }) {
   const recipients = createMemo(() => {
-    const draft = foldPastedTextAttachments("", [componentProps.attachment]);
-    return draft.mentions.map((mention) => ({
-      profileId: mention.profileId,
-      label: draft.text.slice(mention.start, mention.end),
-    }));
+    const attachment = componentProps.attachment;
+    const text = attachment.mentions?.length ? readPastedText(attachment) : null;
+    return text === null
+      ? ""
+      : readPastedTextMentions(attachment, text)
+          .map(({ start, end }) => text.slice(start, end))
+          .join(", ");
   });
   const current = () =>
     componentProps.controls.readSignal?.aborted
@@ -69,34 +73,30 @@ export function ComposerPastedText(componentProps: {
     removeDraftAttachment(componentProps.attachment, componentProps.controls);
   };
   const restoreAction = () => (
+    <button
+      class="chat-attachment-text-action"
+      type="button"
+      disabled={componentProps.controls.disabled}
+      onClick={() => {
+        const attachment = current();
+        if (attachment && !componentProps.controls.disabled) {
+          showPastedTextInComposer(attachment, componentProps.controls);
+        }
+      }}
+    >
+      {t("chat.attachments.showInTextField")}
+    </button>
+  );
+  const composerAction = (
     <>
-      <Show when={recipients().length > 0}>
-        <span class="chat-attachment-recipients">
-          <For each={recipients()}>
-            {(person) => (
-              <span class="markdown-person-reference">
-                <PersonReferenceLabel profileId={person.profileId} label={person.label} />
-              </span>
-            )}
-          </For>
+      <Show when={recipients()}>
+        <span class="chat-attachment-file__type chat-attachment-recipients" title={recipients()}>
+          {recipients()}
         </span>
       </Show>
-      <button
-        class="chat-attachment-text-action"
-        type="button"
-        disabled={componentProps.controls.disabled}
-        onClick={() => {
-          const attachment = current();
-          if (attachment && !componentProps.controls.disabled) {
-            showPastedTextInComposer(attachment, componentProps.controls);
-          }
-        }}
-      >
-        {t("chat.attachments.showInTextField")}
-      </button>
+      {restoreAction()}
     </>
   );
-  const composerAction = restoreAction();
   const composerRemoveAction = (
     <AttachmentRemove
       label={removeLabel()}

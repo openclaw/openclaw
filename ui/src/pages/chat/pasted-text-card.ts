@@ -42,11 +42,14 @@ function readCardMentions(attachment: ChatAttachment, text: string): readonly Hu
   }));
 }
 
-export function readPastedTextMentions(attachment: ChatAttachment): readonly HumanMention[] {
+export function readPastedTextMentions(
+  attachment: ChatAttachment,
+  decodedText?: string,
+): readonly HumanMention[] {
   if (!isPastedTextAttachment(attachment) || !attachment.mentions?.length) {
     return [];
   }
-  const text = readPastedText(attachment);
+  const text = decodedText ?? readPastedText(attachment);
   return text === null ? [] : readCardMentions(attachment, text);
 }
 

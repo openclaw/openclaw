@@ -157,6 +157,8 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
     active: boolean;
     gateway: Pick<ApplicationGateway, "subscribeEvents">;
   };
+  mentions?: readonly HumanMention[];
+  getMentions?: () => readonly HumanMention[];
   mentionDirectory?: HumanMentionDirectory;
   registerHumanMentionAccess?: (access: HumanMentionAccess) => () => void;
   mentionsUnsupported?: boolean;
