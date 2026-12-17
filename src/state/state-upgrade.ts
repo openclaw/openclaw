@@ -124,6 +124,7 @@ export async function upgradeStateDirectory(params: {
   log: { info: (message: string) => void; warn: (message: string) => void };
   deferRecoveryCleanup?: (cleanup: StateUpgradeRecoveryCleanup) => boolean;
   skipCorruptAgentStores?: boolean;
+  retainedRecoveryIntegrityCheck?: "quick";
 }): Promise<StateUpgradeResult> {
   const { env, log } = params;
   const stateDir = path.resolve(resolveStateDir(env));
@@ -677,6 +678,7 @@ export async function upgradeStateDirectory(params: {
                     env,
                     shouldRepair: true,
                     invocationPurpose: "startup",
+                    retainedRecoveryIntegrityCheck: params.retainedRecoveryIntegrityCheck,
                     postSessionPluginMigration,
                     postSessionPluginMigrationPlanBound: true,
                     onStepReceipt: (receipt) => throwIfDoctorStateMigrationRefused([receipt]),

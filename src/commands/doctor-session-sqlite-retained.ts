@@ -236,7 +236,7 @@ export async function prepareRetainedSessionImport(
         if (recoveryDeferred) {
           issues.push({
             code: "legacy_import_deferred",
-            message: `Retained session recovery for agent ${params.target.agentId} is deferred: it needs an integrity check of ${sqlitePath}, which automatic startup and update runs do not perform. The retained sources and import receipt are kept. Run ${formatCliCommand(`openclaw doctor --session-sqlite recover --session-sqlite-agent ${params.target.agentId}`, params.env)} to complete it.`,
+            message: `Retained session recovery for agent ${params.target.agentId} is deferred: it needs an integrity check of ${sqlitePath}, which automatic runs that may share it with a live Gateway do not perform. The retained sources and import receipt are kept. Run ${formatCliCommand(`openclaw doctor --session-sqlite recover --session-sqlite-agent ${params.target.agentId}`, params.env)} to complete it.`,
           });
           return undefined;
         }

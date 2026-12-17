@@ -121,7 +121,9 @@ export async function assertOpenClawDatabasesReady(
       ...(options.operation === "gateway-startup"
         ? { requireStartupMigrationReadiness: true }
         : {}),
-      ...(options.operation === "doctor" ? {} : { skipCorruptAgentStores: true }),
+      ...(options.operation === "gateway-startup" || options.operation === "gateway-restart"
+        ? { skipCorruptAgentStores: true }
+        : {}),
       ...(options.operation === "doctor"
         ? {
             configuredAgentDatabaseTargets: options.configuredAgentDatabaseTargets,

@@ -288,7 +288,7 @@ export async function runDoctorSessionSqlite(
         env,
         startup: options.invocationPurpose === "startup",
         mode: options.mode,
-        integrityCheck: options.integrityCheck,
+        integrityCheck: options.integrityCheck ?? options.retainedRecoveryIntegrityCheck,
         target,
         historicalArchives,
         recoveryInventory: historicalSources?.inventory,

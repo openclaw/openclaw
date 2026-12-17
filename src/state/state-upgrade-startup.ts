@@ -5,6 +5,7 @@ import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { withPluginGenerationSourceCustody } from "../plugins/plugin-generation-source-lookup.js";
 import { ExitError } from "../runtime.js";
+import { getAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
 import { replayInterruptedStateUpgrade } from "./state-upgrade-replay.js";
 import {
   explainMachineFailure,
@@ -54,7 +55,13 @@ export async function upgradeStateOnGatewayStart(
   try {
     const result = await lock?.run(() =>
       withPluginGenerationSourceCustody(() =>
-        upgradeStateDirectory({ env, log, deferRecoveryCleanup, skipCorruptAgentStores: true }),
+        upgradeStateDirectory({
+          env,
+          log,
+          deferRecoveryCleanup,
+          skipCorruptAgentStores: !getAgentDatabaseStartupAdmission()?.updateCanary,
+          retainedRecoveryIntegrityCheck: "quick",
+        }),
       ),
     );
     if (result?.status === "refused") {
