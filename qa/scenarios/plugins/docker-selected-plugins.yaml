@@ -5,9 +5,8 @@ scenario:
   surface: containers
   category: containers.agent-sandbox-and-tooling
   coverage:
-    primary:
-      - containers.container-image-dependency-baking
     secondary:
+      - containers.container-image-dependency-baking
       - plugins.packaged-bundled-plugins
   objective: Verify an image built with a selected plugin list contains those plugins and rejects unknown ones.
   successCriteria:

@@ -5,9 +5,8 @@ scenario:
   surface: media
   category: media.media-generation
   coverage:
-    primary:
-      - media.generated-image-persistence-and-delivery
     secondary:
+      - media.generated-image-persistence-and-delivery
       - media.image-summary-image-understanding
       - session-memory.memory-backend-storage
   objective: Verify a packaged install can describe and generate images and search indexed memory.

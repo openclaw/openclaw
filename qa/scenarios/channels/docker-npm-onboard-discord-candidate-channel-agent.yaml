@@ -5,9 +5,8 @@ scenario:
   surface: channels
   category: discord.channel-setup-and-operations
   coverage:
-    primary:
-      - discord.setup-wizard-and-account-inspection
     secondary:
+      - discord.setup-wizard-and-account-inspection
       - cli.channel-account-setup
       - cli.guided-onboarding
   objective: Verify a packaged install can onboard, configure Discord, and run an agent turn with the matching candidate channel plugin.

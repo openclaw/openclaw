@@ -5,7 +5,7 @@ scenario:
   surface: cli
   category: cli.updates-and-upgrades
   coverage:
-    primary:
+    secondary:
       - cli.update-status-and-rpc
   objective: Verify the published-driver harness reads public update status before it removes the runtime.
   successCriteria:

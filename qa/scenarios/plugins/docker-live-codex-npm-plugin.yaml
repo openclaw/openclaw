@@ -5,9 +5,8 @@ scenario:
   surface: plugins
   category: plugins.publishing-plugins
   coverage:
-    primary:
-      - plugins.install-sources
     secondary:
+      - plugins.install-sources
       - clawhub.npm-pack-local-release-candidate-installs
       - clawhub.codex
   objective: Verify the packed Codex plugin installs into the packaged candidate and completes real turns.

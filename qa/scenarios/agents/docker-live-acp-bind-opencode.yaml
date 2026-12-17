@@ -5,9 +5,8 @@ scenario:
   surface: app-sdk
   category: app-sdk.compatibility
   coverage:
-    primary:
-      - app-sdk.acp-acpx-harness-sessions
     secondary:
+      - app-sdk.acp-acpx-harness-sessions
       - channels.runtime-conversation-routing
   objective: Verify a conversation binds to a real OpenCode agent over ACP and receives its replies.
   successCriteria:

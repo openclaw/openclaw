@@ -5,9 +5,8 @@ scenario:
   surface: cli
   category: cli.cli-setup
   coverage:
-    primary:
-      - cli.installer-scripts
     secondary:
+      - cli.installer-scripts
       - cli.package-manager-installs
       - agent-runtime.hosted-provider-turns
   objective: Verify the public installer produces an install that completes real Anthropic agent turns.

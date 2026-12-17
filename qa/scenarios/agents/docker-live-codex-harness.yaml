@@ -5,9 +5,8 @@ scenario:
   surface: agent-runtime
   category: agent-runtime.external-runtimes-and-subagents
   coverage:
-    primary:
-      - agent-runtime.external-harness-selection-planning
     secondary:
+      - agent-runtime.external-harness-selection-planning
       - agent-runtime.tool-codex-native-workspace-read
   objective: Verify Gateway turns run through the real Codex app server.
   successCriteria:

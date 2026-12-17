@@ -5,9 +5,8 @@ scenario:
   surface: app-sdk
   category: app-sdk.compatibility
   coverage:
-    primary:
-      - app-sdk.mcp-server-exposure
     secondary:
+      - app-sdk.mcp-server-exposure
       - channels.runtime-conversation-routing
   objective: Verify the packaged stdio MCP bridge exposes Gateway conversations to a real client.
   successCriteria:

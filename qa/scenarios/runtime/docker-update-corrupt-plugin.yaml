@@ -5,9 +5,8 @@ scenario:
   surface: cli
   category: cli.updates-and-upgrades
   coverage:
-    primary:
-      - cli.plugin-convergence
     secondary:
+      - cli.plugin-convergence
       - plugins.dependency-repair
   objective: Verify a core update completes when a managed external plugin is corrupt and repairs the plugin without changing user choices.
   successCriteria:

@@ -5,9 +5,8 @@ scenario:
   surface: cli
   category: cli.updates-and-upgrades
   coverage:
-    primary:
-      - cli.update-status-and-rpc
     secondary:
+      - cli.update-status-and-rpc
       - cli.config-migration
   objective: Verify a failed database migration restores only the affected store.
   successCriteria:

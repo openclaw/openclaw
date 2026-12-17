@@ -5,9 +5,8 @@ scenario:
   surface: cli
   category: cli.updates-and-upgrades
   coverage:
-    primary:
-      - cli.install-kind-switching
     secondary:
+      - cli.install-kind-switching
       - cli.update-status-and-rpc
   objective: Verify an install updated by the published release can adopt and switch managed releases.
   successCriteria:

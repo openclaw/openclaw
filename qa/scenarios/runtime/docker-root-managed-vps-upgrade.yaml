@@ -5,9 +5,8 @@ scenario:
   surface: cli
   category: linux-host.deployment-targets
   coverage:
-    primary:
-      - linux-host.vps
     secondary:
+      - linux-host.vps
       - linux-host.update-path
       - cli.update-status-and-rpc
   objective: Verify a published install owned by root on a VPS-style host updates to the candidate and stays usable.

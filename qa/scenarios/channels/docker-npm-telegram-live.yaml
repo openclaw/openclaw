@@ -5,9 +5,8 @@ scenario:
   surface: channels
   category: telegram.conversation-routing-and-delivery
   coverage:
-    primary:
-      - telegram.conversation-routing-and-delivery
     secondary:
+      - telegram.conversation-routing-and-delivery
       - telegram.telegram-bot-token
   objective: Verify the installed package passes the Telegram QA suite against real Telegram.
   successCriteria:

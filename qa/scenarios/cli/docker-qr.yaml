@@ -5,9 +5,8 @@ scenario:
   surface: cli
   category: media.media-intake-and-access
   coverage:
-    primary:
-      - media.qr-and-media-helper-classification
     secondary:
+      - media.qr-and-media-helper-classification
       - gateway.setup-code-bootstrap
   objective: Verify the packaged QR helper renders a terminal QR code.
   successCriteria:

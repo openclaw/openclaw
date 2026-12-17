@@ -5,9 +5,8 @@ scenario:
   surface: cli
   category: cli.updates-and-upgrades
   coverage:
-    primary:
-      - cli.update-status-and-rpc
     secondary:
+      - cli.update-status-and-rpc
       - cli.config-migration
       - containers.release-path-install
   objective: Verify configured state from a published release survives its own updater installing the candidate.

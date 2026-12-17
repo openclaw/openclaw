@@ -5,9 +5,8 @@ scenario:
   surface: agent-runtime
   category: agent-runtime.external-runtimes-and-subagents
   coverage:
-    primary:
-      - agent-runtime.cli-runtime-aliases
     secondary:
+      - agent-runtime.cli-runtime-aliases
       - agent-runtime.runtime-override-session-continuity
   objective: Verify a Gateway turn runs through the real Gemini CLI backend.
   successCriteria:

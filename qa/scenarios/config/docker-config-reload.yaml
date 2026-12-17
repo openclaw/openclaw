@@ -5,9 +5,8 @@ scenario:
   surface: config
   category: gateway.gateway-lifecycle
   coverage:
-    primary:
-      - gateway.config-reload-lifecycle
     secondary:
+      - gateway.config-reload-lifecycle
       - gateway.config-reload-hot-reload
   objective: Verify a supervised Gateway stays available in the same process when hot-reloadable configuration metadata changes.
   successCriteria:

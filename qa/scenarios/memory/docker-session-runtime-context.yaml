@@ -5,9 +5,8 @@ scenario:
   surface: session-memory
   category: session-memory.context-engine
   coverage:
-    primary:
-      - session-memory.runtime-assembly-openclaw-harness
     secondary:
+      - session-memory.runtime-assembly-openclaw-harness
       - session-memory.context-visibility-no-meta-leak
   objective: Verify runtime context reaches the model without appearing in the visible transcript.
   successCriteria:

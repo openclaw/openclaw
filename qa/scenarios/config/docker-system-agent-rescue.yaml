@@ -5,9 +5,8 @@ scenario:
   surface: cli
   category: cli.doctor
   coverage:
-    primary:
-      - cli.interactive-repair
     secondary:
+      - cli.interactive-repair
       - security.approval-policy-approvals
   objective: Verify rescue commands repair configuration only after approval and outside a sandbox.
   successCriteria:

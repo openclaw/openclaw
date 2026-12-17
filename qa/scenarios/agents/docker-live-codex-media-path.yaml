@@ -5,9 +5,8 @@ scenario:
   surface: media
   category: media.media-understanding
   coverage:
-    primary:
-      - media.image-and-pdf-input-routing
     secondary:
+      - media.image-and-pdf-input-routing
       - media.image-summary-image-understanding
   objective: Verify the real Codex app server understands an image sent through Gateway chat.
   successCriteria:

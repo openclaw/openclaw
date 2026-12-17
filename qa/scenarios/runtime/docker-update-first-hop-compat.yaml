@@ -5,9 +5,8 @@ scenario:
   surface: cli
   category: cli.updates-and-upgrades
   coverage:
-    primary:
-      - cli.update-status-and-rpc
     secondary:
+      - cli.update-status-and-rpc
       - cli.package-manager-installs
   objective: Verify every recorded published updater can install the candidate and that the installed candidate can perform the next update.
   successCriteria:

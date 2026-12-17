@@ -5,9 +5,8 @@ scenario:
   surface: models
   category: agent-runtime.hosted-provider-execution
   coverage:
-    primary:
-      - agent-runtime.hosted-tool-use
     secondary:
+      - agent-runtime.hosted-tool-use
       - agent-runtime.hosted-provider-turns
       - gateway.model-apis
   objective: Verify a real Gateway runs meaningful prompts against real CLI-backed providers.

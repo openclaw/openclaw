@@ -5,9 +5,8 @@ scenario:
   surface: cli
   category: cli.doctor
   coverage:
-    primary:
-      - cli.supervisor-drift-repair
     secondary:
+      - cli.supervisor-drift-repair
       - cli.drift-and-reinstall-recovery
       - cli.install-kind-switching
   objective: Verify Doctor repairs the managed service definition when the installed OpenClaw entrypoint changes between npm and Git installs.

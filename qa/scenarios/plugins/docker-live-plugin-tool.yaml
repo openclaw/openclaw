@@ -5,9 +5,8 @@ scenario:
   surface: plugins
   category: plugins.provider-and-tool-plugins
   coverage:
-    primary:
-      - plugins.tool-plugin-live-openai
     secondary:
+      - plugins.tool-plugin-live-openai
       - plugins.install-sources
   objective: Verify a real OpenAI turn calls a tool from a plugin installed through npm pack.
   successCriteria:

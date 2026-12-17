@@ -5,9 +5,8 @@ scenario:
   surface: cli
   category: plugins.installing-and-running-plugins
   coverage:
-    primary:
-      - plugins.lifecycle-skills
     secondary:
+      - plugins.lifecycle-skills
       - plugins.install-sources
   objective: Verify a packaged install finds and installs a skill from live ClawHub with its recorded origin intact.
   successCriteria:

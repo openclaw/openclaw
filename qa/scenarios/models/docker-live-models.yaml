@@ -5,9 +5,8 @@ scenario:
   surface: models
   category: agent-runtime.hosted-provider-execution
   coverage:
-    primary:
-      - agent-runtime.hosted-provider-turns
     secondary:
+      - agent-runtime.hosted-provider-turns
       - agent-runtime.hosted-tool-use
   objective: Verify real provider credentials complete model turns from the containerized live test runner.
   successCriteria:

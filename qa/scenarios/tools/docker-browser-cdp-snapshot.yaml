@@ -5,9 +5,8 @@ scenario:
   surface: tools
   category: tools.browser-automation
   coverage:
-    primary:
-      - tools.browser-plugin-service
     secondary:
+      - tools.browser-plugin-service
       - tools.browser-actions
   objective: Verify the packaged browser service returns a usable page snapshot over CDP.
   successCriteria:

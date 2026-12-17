@@ -5,9 +5,8 @@ scenario:
   surface: containers
   category: containers.container-operations
   coverage:
-    primary:
-      - containers.docker-update-guidance
     secondary:
+      - containers.docker-update-guidance
       - containers.container-health-endpoints
   objective: Verify replacing the container image keeps existing volume state usable and never reports an unsafe start as ready.
   successCriteria:

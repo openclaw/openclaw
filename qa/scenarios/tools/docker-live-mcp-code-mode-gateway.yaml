@@ -5,9 +5,8 @@ scenario:
   surface: plugins
   category: plugins.provider-and-tool-plugins
   coverage:
-    primary:
-      - plugins.tool-plugin-mcp-tools
     secondary:
+      - plugins.tool-plugin-mcp-tools
       - agent-runtime.hosted-tool-use
   objective: Verify a real OpenAI turn in code mode calls an MCP server through generated API files.
   successCriteria:

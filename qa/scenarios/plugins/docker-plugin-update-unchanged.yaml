@@ -5,9 +5,8 @@ scenario:
   surface: plugin
   category: plugins.installing-and-running-plugins
   coverage:
-    primary:
-      - plugins.lifecycle-package-update
     secondary:
+      - plugins.lifecycle-package-update
       - plugins.update-and-rollback-expectations
   objective: Verify updating an unchanged plugin is a no-op and capability consent applies to packaged plugin updates.
   successCriteria:

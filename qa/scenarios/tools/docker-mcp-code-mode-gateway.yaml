@@ -5,9 +5,8 @@ scenario:
   surface: plugins
   category: plugins.provider-and-tool-plugins
   coverage:
-    primary:
-      - plugins.tool-plugin-mcp-tools
     secondary:
+      - plugins.tool-plugin-mcp-tools
       - app-sdk.mcp-client-registry-transport-oauth-apps
   objective: Verify a Gateway turn in code mode calls an MCP server through generated API files with a mock provider.
   successCriteria:

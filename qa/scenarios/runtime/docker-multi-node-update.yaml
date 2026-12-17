@@ -5,9 +5,8 @@ scenario:
   surface: cli
   category: cli.updates-and-upgrades
   coverage:
-    primary:
-      - cli.managed-gateway-restart
     secondary:
+      - cli.managed-gateway-restart
       - cli.supported-node-runtime
       - cli.package-manager-installs
   objective: Verify an update run under a second Node installation keeps the service and package on the same install.

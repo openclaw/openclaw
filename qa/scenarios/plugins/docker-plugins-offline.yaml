@@ -5,9 +5,8 @@ scenario:
   surface: plugin
   category: plugins.testing-plugins
   coverage:
-    primary:
-      - plugins.docker-lifecycle-suites
     secondary:
+      - plugins.docker-lifecycle-suites
       - plugins.install-sources
       - cli.plugin-install-sources
   objective: Verify a packaged install can install, run, and update plugins from each offline source.

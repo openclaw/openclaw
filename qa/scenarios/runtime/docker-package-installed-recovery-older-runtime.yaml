@@ -5,9 +5,8 @@ scenario:
   surface: cli
   category: cli.updates-and-upgrades
   coverage:
-    primary:
-      - cli.managed-gateway-restart
     secondary:
+      - cli.managed-gateway-restart
       - cli.drift-and-reinstall-recovery
   objective: Verify an install whose update stopped after package publication recovers when an older runtime is still serving.
   successCriteria:

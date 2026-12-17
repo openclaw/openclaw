@@ -5,9 +5,8 @@ scenario:
   surface: automation
   category: automation.cron-jobs
   coverage:
-    primary:
-      - automation.cron-rpcs
     secondary:
+      - automation.cron-rpcs
       - cli.config-migration
   objective: Verify an update migrates legacy dreaming schedules without changing other automations.
   successCriteria:

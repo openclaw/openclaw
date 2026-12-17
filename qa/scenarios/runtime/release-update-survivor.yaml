@@ -5,9 +5,8 @@ scenario:
   surface: cli
   category: cli.updates-and-upgrades
   coverage:
-    primary:
-      - cli.managed-gateway-restart
     secondary:
+      - cli.managed-gateway-restart
       - cli.update-status-and-rpc
       - cli.config-migration
   objective: Verify a release update keeps agent data readable by the previous build until it commits.

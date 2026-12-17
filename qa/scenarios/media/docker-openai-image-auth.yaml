@@ -5,9 +5,8 @@ scenario:
   surface: media
   category: media.media-generation
   coverage:
-    primary:
-      - media.image-routing
     secondary:
+      - media.image-routing
       - media.image-tool-image-generate
   objective: Verify image generation sends its configured OpenAI credential to the selected endpoint.
   successCriteria:

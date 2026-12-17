@@ -5,9 +5,8 @@ scenario:
   surface: cli
   category: cli.onboarding-and-auth-setup
   coverage:
-    primary:
-      - cli.guided-onboarding
     secondary:
+      - cli.guided-onboarding
       - cli.auth-choices
   objective: Verify a packaged install completes interactive typed onboarding and environment-reference OpenAI onboarding.
   successCriteria:

@@ -5,9 +5,8 @@ scenario:
   surface: channels
   category: channels.conversation-routing-and-delivery
   coverage:
-    primary:
-      - channels.runtime-conversation-routing
     secondary:
+      - channels.runtime-conversation-routing
       - agent-runtime.external-harness-selection-planning
   objective: Verify a Slack direct message can bind to a real Codex app-server conversation.
   successCriteria:

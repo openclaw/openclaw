@@ -5,9 +5,8 @@ scenario:
   surface: cli
   category: cli.updates-and-upgrades
   coverage:
-    primary:
-      - cli.update-status-and-rpc
     secondary:
+      - cli.update-status-and-rpc
       - cli.package-manager-installs
   objective: Verify the published updater installs the candidate when the OpenClaw root is a symbolic link.
   successCriteria:

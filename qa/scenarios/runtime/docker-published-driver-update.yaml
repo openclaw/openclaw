@@ -5,9 +5,8 @@ scenario:
   surface: cli
   category: cli.updates-and-upgrades
   coverage:
-    primary:
-      - cli.update-status-and-rpc
     secondary:
+      - cli.update-status-and-rpc
       - cli.managed-gateway-restart
   objective: Verify the published release's own updater installs the candidate and serves it.
   successCriteria:

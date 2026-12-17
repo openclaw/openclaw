@@ -5,9 +5,8 @@ scenario:
   surface: plugins
   category: plugins.testing-plugins
   coverage:
-    primary:
-      - plugins.docker-lifecycle-suites
     secondary:
+      - plugins.docker-lifecycle-suites
       - plugins.install-sources
       - clawhub.clawhub-skill-installs
   objective: Verify a packaged install can install, run, and update plugins from every source, including live ClawHub.

@@ -5,9 +5,8 @@ scenario:
   surface: cli
   category: cli.updates-and-upgrades
   coverage:
-    primary:
-      - cli.plugin-convergence
     secondary:
+      - cli.plugin-convergence
       - cli.update-status-and-rpc
   objective: Verify a refused plugin channel write fails its update without damaging a managed configuration link.
   successCriteria:

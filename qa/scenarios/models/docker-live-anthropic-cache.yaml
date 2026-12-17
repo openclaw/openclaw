@@ -5,9 +5,8 @@ scenario:
   surface: models
   category: agent-runtime.hosted-provider-execution
   coverage:
-    primary:
-      - agent-runtime.reasoning-and-cache-controls
     secondary:
+      - agent-runtime.reasoning-and-cache-controls
       - agent-runtime.hosted-provider-turns
   objective: Verify the packaged Anthropic transport reuses the prompt cache across a real tool conversation.
   successCriteria:

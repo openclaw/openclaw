@@ -5,9 +5,8 @@ scenario:
   surface: tools
   category: tools.sandbox-and-tool-policy
   coverage:
-    primary:
-      - tools.sandboxed-browser
     secondary:
+      - tools.sandboxed-browser
       - containers.docker-backed-agent-sandbox-support
       - tools.browser-security
   objective: Verify a containerized Gateway provisions one authenticated browser sidecar per sandbox.
