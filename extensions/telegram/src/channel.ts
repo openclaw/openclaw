@@ -130,7 +130,7 @@ import {
   resolveTelegramConversationRef,
   resolveTelegramDeliveryTarget,
   resolveTelegramDeliveryThread,
-  telegramGroupBindingPeer,
+  telegramBindingPeer,
 } from "./topic-conversation.js";
 
 const loadTelegramUpdateOffsetRuntime = createLazyRuntimeModule(
@@ -343,7 +343,7 @@ export const telegramPlugin = createChatChannelPlugin({
       defaultTopLevelPlacement: "current",
       resolveConversationRef: ({ accountId, conversationId, parentConversationId, threadId }) => {
         const target =
-          (accountId && telegramGroupBindingPeer(conversationId, accountId)) || conversationId;
+          (accountId && telegramBindingPeer(conversationId, accountId)) || conversationId;
         return resolveTelegramInboundConversation({
           to: target,
           conversationId: target,
@@ -474,6 +474,7 @@ export const telegramPlugin = createChatChannelPlugin({
           cfg: params.cfg,
           route: { agentId: params.agentId, accountId, sessionKey: baseRoute.sessionKey },
           chatId,
+          threadSpec: thread,
         });
         const directBaseRoute = {
           ...baseRoute,
