@@ -26,6 +26,11 @@ struct MacOpenClawIDDevice: Equatable {
     }
 }
 
+enum MacOpenClawIDSignInAgainError: Error, Equatable {
+    /// The person signed in with another account than the member device joined with.
+    case differentAccount(claw: String)
+}
+
 /// A member join waiting for an owner's approval. D and W are already in the Keychain under
 /// `deviceEnrollmentID`; the redemption is with the claw's Gateway.
 struct MacOpenClawIDPendingJoin: Equatable {
@@ -53,6 +58,8 @@ final class MacOpenClawIDDeviceStore {
         databaseURL: MacNodeOpenClawIDSelectionStore.shared.databaseURL)
 
     private var localRemoval: UUID?
+    private var signingIn: Task<Void, Error>?
+    private var rejectedAccount = false
     private let defaults: UserDefaults
     private let removalKey = "openclaw.mac.openClawID.lastRemoval"
     private let pendingKey = "openclaw.mac.openClawID.pendingJoin"
@@ -235,7 +242,7 @@ final class MacOpenClawIDDeviceStore {
                             admission: device.admission,
                             node: node,
                             session: {
-                                used = await self.renewedSession(for: device)
+                                used = try await self.renewedSession(for: device)
                                 return used
                             },
                             store: store)
@@ -306,9 +313,66 @@ final class MacOpenClawIDDeviceStore {
     }
 
     /// Like `session(for:)`, renewing the saved session first when it is missing or about to end.
-    func renewedSession(for device: MacOpenClawIDDevice) async -> OpenClawIDDiscoverySession? {
+    /// Throws `renewalUnavailable` while a saved refresh token can still renew it later.
+    func renewedSession(for device: MacOpenClawIDDevice) async throws -> OpenClawIDDiscoverySession? {
         guard let renewal = self.renewal else { return self.session(for: device) }
-        return await renewal.session().flatMap { Self.readable($0, by: device) }
+        let now = Int64(Date().timeIntervalSince1970)
+        if let session = await renewal.session().flatMap({ Self.readable($0, by: device) }),
+           session.expiresAt > now + OpenClawIDDeviceRoute.minimumSessionLifetime
+        {
+            return session
+        }
+        guard self.signInEnded(for: device) else { throw OpenClawIDDeviceRouteError.renewalUnavailable }
+        return nil
+    }
+
+    /// Whether only a new sign-in lets `device` re-read its claw. An owner device with a node key
+    /// reads the claw without a session.
+    func needsSignIn(_ device: MacOpenClawIDDevice) -> Bool {
+        device.nodeEnrollmentID == nil && self.signInEnded(for: device)
+    }
+
+    private func signInEnded(for device: MacOpenClawIDDevice) -> Bool {
+        Self.signInEnded(saved: self.sessionStorage.load(), device: device, now: Int64(Date().timeIntervalSince1970))
+    }
+
+    /// Renewal deletes the saved session once the issuer refuses its refresh token and keeps it
+    /// through an outage, so a saved refresh token means the sign-in has not ended.
+    nonisolated static func signInEnded(
+        saved: OpenClawIDDiscoverySession?,
+        device: MacOpenClawIDDevice,
+        now: Int64) -> Bool
+    {
+        guard let saved = saved.flatMap({ Self.readable($0, by: device) }) else { return true }
+        return saved.refreshToken == nil && saved.expiresAt <= now + OpenClawIDDeviceRoute.minimumSessionLifetime
+    }
+
+    /// Signs the person in again for this device's claw and reconnects. A sign-in already running
+    /// is joined rather than started twice.
+    func signInAgain() async throws {
+        if let signingIn = self.signingIn { return try await signingIn.value }
+        let task = Task { @MainActor in
+            defer { self.signingIn = nil }
+            guard let configuration = MacOpenClawIDConfiguration.current() else {
+                throw OpenClawIDDeviceRouteError.signInRequired
+            }
+            // After another account was rejected, ask the issuer for a fresh login rather than its
+            // browser session, which would return the same account.
+            let tokens = try await MacOpenClawIDSignIn(configuration: configuration)
+                .signIn(freshLogin: self.rejectedAccount)
+            let session = try await OpenClawIDDiscoveryAccount(origin: configuration.discoveryOrigin)
+                .createSession(idToken: tokens.idToken, refreshToken: tokens.refreshToken)
+            if let device = self.load(), Self.readable(session, by: device) == nil {
+                self.rejectedAccount = true
+                throw MacOpenClawIDSignInAgainError.differentAccount(claw: device.hostname)
+            }
+            self.rejectedAccount = false
+            self.saveSession(session)
+            MacOpenClawIDOperatorRoute.shared.stop()
+            await GatewayEndpointStore.shared.refresh()
+        }
+        self.signingIn = task
+        try await task.value
     }
 
     /// Discovery refused `session`, for example after a sign-out at the issuer ended it: renew it
@@ -317,7 +381,7 @@ final class MacOpenClawIDDeviceStore {
         _ = await self.renewal?.refused(session)
     }
 
-    private static func readable(
+    private nonisolated static func readable(
         _ session: OpenClawIDDiscoverySession,
         by device: MacOpenClawIDDevice) -> OpenClawIDDiscoverySession?
     {

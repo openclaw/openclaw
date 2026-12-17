@@ -28,6 +28,7 @@ export type PackageReleaseEntry = PackageReleaseIdentity & {
   leased: boolean;
 };
 
+const isInternalEntry = (id: string) => id.startsWith(".") && !id.startsWith(".staging-");
 const releasesDirOf = (prefix: string) => path.join(prefix, PACKAGE_RELEASES_DIR);
 
 function packageRootsIn(releasePrefix: string, selected: PackageReleaseSlot): string[] {
@@ -335,7 +336,7 @@ export async function collectPackageReleases(params: {
     const releasePrefix = path.join(releasesDir, leftover);
     const id = /^\.collecting-(.+)-[a-f0-9]+$/u.exec(leftover)?.[1];
     try {
-      if (!id || id.startsWith(".")) {
+      if (!id || isInternalEntry(id)) {
         throw new Error("Unrecognized interrupted release collection directory.");
       }
       warnings.push(
@@ -352,7 +353,7 @@ export async function collectPackageReleases(params: {
     }
   }
   for (const id of ids) {
-    if (id.startsWith(".") || id === selected.releaseId) {
+    if (isInternalEntry(id) || id === selected.releaseId) {
       continue;
     }
     const releasePrefix = path.join(releasesDir, id);

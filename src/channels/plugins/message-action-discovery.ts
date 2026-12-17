@@ -9,6 +9,7 @@ import {
 } from "../../plugins/prepared-message-tool-catalog.js";
 import { defaultRuntime } from "../../runtime.js";
 import { isAccountEnabled } from "../../shared/account-enabled.js";
+import { hasChannelMessageSender } from "../message/adapter.js";
 import { normalizeAnyChannelId } from "../registry.js";
 import { getChannelPlugin, getLoadedChannelPlugin, listChannelPlugins } from "./index.js";
 import type { ChannelMessageCapability } from "./message-capabilities.js";
@@ -268,7 +269,7 @@ export async function resolveMessageActionDiscoveryForPluginAsync(
 }
 
 export async function listAccountMessageActions(
-  plugin: Pick<AnyChannelPlugin, "id" | "actions">,
+  plugin: AnyChannelPlugin,
   params: ChannelMessageActionDiscoveryParams,
   directOperator: boolean,
 ): Promise<ChannelMessageActionName[]> {
@@ -279,6 +280,9 @@ export async function listAccountMessageActions(
     context,
     includeActions: true,
   });
+  if (!plugin.actions && hasChannelMessageSender(plugin)) {
+    actions.push("send");
+  }
   if (directOperator) {
     actions.push(...(plugin.actions?.describeOperatorThreadActions?.(context) ?? []));
   }

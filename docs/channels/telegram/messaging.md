@@ -64,6 +64,7 @@ Telegram batches rapid text messages from the same sender into one agent turn by
 - `messages.inbound.byChannel.telegram` overrides `messages.inbound.debounceMs`, which overrides the 300ms ordinary-text default. An explicit `0` disables ordinary burst batching but keeps automatic long-paste assembly.
 - Control commands bypass batching and dispatch immediately. Stop/abort commands cancel pending text for their target conversation.
 - Forwarded messages use a separate 1-second collection window, but share the sender's dispatch queue so they cannot overtake earlier text. Telegram delivers each message of a multi-message forward as its own update, often in a later poll, so the window waits long enough for the rest of the burst to arrive. A single forward therefore starts its turn about one second after it arrives. If another forward from the same sender is already queued on the conversation's ingress lane, collection waits for it, bounded by the existing 5-second batch deadline.
+- Forwarded text reaches the agent as ordinary content. It is not treated as a typed command: slash commands and directives in a forwarded message, or in a forward burst, are not run. Commands you type yourself work as usual.
 
 Inbound photo albums use a 500ms quiet window. When another member of the same album is already queued on the conversation's ingress lane, OpenClaw waits for it before flushing, with holds bounded to 20 seconds from the first buffered member. These windows cover Telegram delivery gaps; local processing delays do not split an album or forward burst while matching members remain queued within those bounds.
 
@@ -272,7 +273,7 @@ Ordinary text batches are bounded to 12 messages and 50,000 characters. Their co
 
     OpenClaw preserves explicit session labels and titles you or the bot chose. When Telegram marks a title as automatic, OpenClaw can replace it after your first message and retry if naming fails.
 
-    If all that remains in the cache or session is the DM title `New Thread`, OpenClaw treats it as the old placeholder. An explicit choice in the topic cache takes precedence. To keep that exact title even after the cache evicts it, set a session label.
+    If you choose `New Thread` yourself, the session remembers that choice even after the topic leaves the cache. Older records can lack that information. OpenClaw treats an unmarked `New Thread` as a placeholder. Set a session label to keep that title on an older session.
 
     - `false` disables automatic naming.
     - `true` uses the built-in naming prompt.

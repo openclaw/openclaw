@@ -2,6 +2,7 @@ import { Type, type Static } from "typebox";
 import { TemporalFilters } from "./chronicle-contract.js";
 import { Summary } from "./inspection-contract.js";
 import { text, Envelope } from "./model.js";
+import { ClaimInput } from "./mutation-contract.js";
 import { QueryFreshness } from "./query-freshness.js";
 
 const filters = {
@@ -86,6 +87,9 @@ const common = {
 export const SearchOutput = Type.Object(
   {
     ...common,
+    writeFences: Type.Optional(
+      Type.Required(Type.Pick(ClaimInput, ["expectedVaultId", "expectedOntologyFingerprint"])),
+    ),
     mode: Type.Literal("keyword"),
     queryMode: Type.Union([Type.Literal("all"), Type.Literal("any"), Type.Literal("phrase")]),
     total: Type.Union([Type.Integer(), Type.Null()]),

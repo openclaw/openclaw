@@ -235,6 +235,9 @@ recovery for unusable views in the view itself.
 | `registerWidget`                        | Native dashboard widget views.                                                                                                          |
 | `registerReplacement`                   | `workspace`, `session-list`, `composer`, `transcript`, `tool-result`, or `run-failure-feedback`.                                        |
 
+The `memory` action placement lets Memory settings start the Knowledge import
+for all agents after a switch. It adds no chat menu item.
+
 The `run-failure-feedback` replacement occupies only the feedback action beside
 an existing terminal run failure. Its props are `{ sessionKey, agentId, runId,
 repeatCount }`; `runId` identifies the displayed failed run, not the currently
@@ -277,13 +280,15 @@ own artwork, omit `icon` and declare a
 [manifest navigation SVG](/plugins/manifest/surfaces#controlui-reference); it
 replaces the `plug` fallback for every entry without a built-in name or emoji.
 
-Set a navigation item's `parent` to another navigation ID in the same plugin to
-show it nested while the parent or a child destination is active; children only
-appear as top-level entries when pinned. Set `defaultVisible: false` to offer an
-item in **Customize**, and call `host.ui.pinNavigation(id)` after registering it
-to append an ordinary saved sidebar pin. Pinning is a no-op for an unknown or
-already pinned ID; call it for a user action such as creation, not on every
-catalog refresh, so a later manual removal stays removed.
+Users can pin top-level destinations to the rail from **Pages**.
+Set `parent` to another navigation ID in the same plugin to group child destinations.
+Opening the parent or a child shows the group in the sidebar.
+To pin a child on desktop, hover over it in that section and choose **Pin**.
+`defaultVisible` doesn’t pin a destination.
+
+After registration, call `host.ui.pinNavigation(id)` in response to a user action.
+The call ignores unknown or already pinned IDs. Pinning on every catalog refresh
+would undo a user’s decision to unpin a shortcut.
 
 Navigation items can supply `actions` with an `id`, `label`, optional `icon` and
 `destructive` flag, and a `run` callback. The sidebar opens these actions on

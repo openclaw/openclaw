@@ -73,11 +73,18 @@ describe("telegram thread bindings", () => {
     const accountId = "default";
     await createManager({
       accountId,
-      cfg:{channels:{telegram:{botToken:"123456:fixture",actions:{createForumTopic:false}}}},
+      cfg: {
+        channels: {
+          telegram: { botToken: "123456:fixture", actions: { createForumTopic: false } },
+        },
+      },
     });
-    await expect(bind(accountId,"agent:main:subagent:disabled",{
-      conversation:conversationFor(accountId,"-100200300"),placement:"child",
-    })).rejects.toThrow(/createForumTopic/);
+    await expect(
+      bind(accountId, "agent:main:subagent:disabled", {
+        conversation: conversationFor(accountId, "-100200300"),
+        placement: "child",
+      }),
+    ).rejects.toThrow(/bot administrator.*actions\.createForumTopic/);
     expect(createForumTopicMock).not.toHaveBeenCalled();
   });
 
@@ -217,6 +224,24 @@ describe("telegram thread bindings", () => {
       other.getTelegramThreadBindingManager(params.accountId)?.getByConversationId("thread")
         ?.targetSessionKey,
     ).toBe("agent:main:subagent:child-shared");
+  });
+
+  it("records the private bot at bind time independently of caller metadata", async () => {
+    const accountId = "default";
+    const conversationId = "456:topic:77";
+    const cfg = { channels: { telegram: { botToken: "123456:fixture" } } };
+    const manager = await createManager({ accountId, cfg });
+    await bind(accountId, "agent:main:subagent:private", {
+      conversation: conversationFor(accountId, conversationId),
+      placement: "current",
+      metadata: { botUserId: 654321 },
+    });
+    expect(manager.getByConversationId(conversationId)).toMatchObject({ botUserId: 123456 });
+    expect(await storedBindings()).toMatchObject([{ botUserId: 123456 }]);
+    await manager.stop();
+    cfg.channels.telegram.botToken = "654321:replacement";
+    const restored = await createManager({ accountId, cfg });
+    expect(restored.getByConversationId(conversationId)).toMatchObject({ botUserId: 123456 });
   });
 
   it("drains accepted mutations in order before restart and rejects retired writes", async () => {

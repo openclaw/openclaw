@@ -327,10 +327,12 @@ automatic migration acceptance is a separate integration.
 ### Interrupted during an update
 
 A signal such as Ctrl-C or `SIGTERM` during `activating`, `restarting` or
-`verifying` stops the updater's forward work right away, including its readiness
-wait. The updater then recovers and reports the interruption before it exits. An
+`verifying` stops the updater's forward work, including its readiness wait. The
+updater then recovers and reports the interruption. An
 update that has not finished activating rolls back and restarts the previous
 Gateway; a Gateway that already came up on the new version stays running.
+
+If a running Gateway owns the update, a signal stops only the progress display.
 
 If the updater itself is killed, `openclaw update repair` restarts the Gateway the
 update stopped. It may first report that state is undergoing offline maintenance

@@ -43,7 +43,7 @@ import {
 
 registerEnglishCatalog(registerActivityEnglish);
 
-export type SessionActivityViewProps = {
+type SessionActivityViewProps = {
   filters: SessionActivityFilters;
   searchInputValue: string;
   presenceViewers: readonly PresenceViewer[];

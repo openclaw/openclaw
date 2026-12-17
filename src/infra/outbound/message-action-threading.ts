@@ -11,7 +11,7 @@ type ResolveAutoThreadId = NonNullable<ChannelThreadingAdapter["resolveAutoThrea
 type ResolveReplyTransport = NonNullable<ChannelThreadingAdapter["resolveReplyTransport"]>;
 type MatchesToolContextTarget = NonNullable<ChannelThreadingAdapter["matchesToolContextTarget"]>;
 
-function suppressesImplicitThreading(actionParams: Record<string, unknown>): boolean {
+export function suppressesImplicitThreading(actionParams: Record<string, unknown>): boolean {
   return actionParams.topLevel === true || actionParams.threadId === null;
 }
 
@@ -64,6 +64,7 @@ export function resolveAndApplyOutboundReplyToId(
   actionParams: Record<string, unknown>,
   context: {
     channel: ChannelId;
+    target?: string;
     toolContext?: ChannelThreadingToolContext;
     matchesToolContextTarget?: MatchesToolContextTarget;
   },
@@ -94,6 +95,7 @@ export function resolveAndApplyOutboundReplyToId(
     return undefined;
   }
   const explicitTarget =
+    context.target ??
     readToolStringParam(actionParams, "target") ??
     readToolStringParam(actionParams, "to") ??
     readToolStringParam(actionParams, "channelId");
