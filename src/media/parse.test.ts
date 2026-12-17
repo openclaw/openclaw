@@ -257,6 +257,13 @@ describe("splitMediaFromOutput", () => {
       ['MEDIA:"first.png" "second.png"', ["first.png", "second.png"]],
       ["MEDIA:'/tmp/first.png' 'second.png'", ["/tmp/first.png", "second.png"]],
       ['MEDIA:"/tmp/a.png" "b.png" "c.png"', ["/tmp/a.png", "b.png", "c.png"]],
+      ["MEDIA:`report.pdf` `chart.png`", ["report.pdf", "chart.png"]],
+      ["MEDIA:`/tmp/report.pdf`, `chart.png`", ["/tmp/report.pdf", "chart.png"]],
+      ["MEDIA:`first image.png`,`second image.png`", ["first image.png", "second image.png"]],
+      ['MEDIA:`report.pdf` "/tmp/chart.png"', ["report.pdf", "/tmp/chart.png"]],
+      ['MEDIA:`["/tmp/a.png","/tmp/b.png"]', ["/tmp/a.png", "/tmp/b.png"]],
+      ['MEDIA:"/tmp/a`b.png"\nMEDIA:"/tmp/c`d.png"', ["/tmp/a`b.png", "/tmp/c`d.png"]],
+      ["MEDIA:`a`, 1.png`, `b.png`\nMEDIA:`c.png`", ["a`, 1.png", "b.png", "c.png"]],
     ] as const) {
       expectParsedMediaOutputCase(input, { mediaUrls: [...mediaUrls] });
     }
@@ -266,6 +273,13 @@ describe("splitMediaFromOutput", () => {
     expectParsedMediaOutputCase('MEDIA:"/tmp/first.png" "second"', {
       mediaUrls: ["/tmp/first.png"],
       text: '"second"',
+    });
+    expectParsedMediaOutputCase("MEDIA:`a.png` `x`", { mediaUrls: ["a.png"], text: "`x`" });
+    expectUnrecognizedMediaTextCase("MEDIA:`first` `second`");
+    expectUnrecognizedMediaTextCase("``example\nMEDIA:`report.pdf` `example`\n``");
+    expectParsedMediaOutputCase('MEDIA:"/tmp/a`b.png"\n``x\nMEDIA:`a.png` `x`\n``', {
+      mediaUrls: ["/tmp/a`b.png"],
+      text: "``x\nMEDIA:`a.png` `x`\n``",
     });
   });
 

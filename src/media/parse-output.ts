@@ -11,11 +11,11 @@ import {
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import { expectDefined } from "@openclaw/normalization-core";
 import type { MarkdownImageSpan as MarkdownImageMatch } from "../../packages/markdown-core/src/image-spans.js";
-import { findCodeRegions } from "../shared/text/code-ranges.js";
+import { findCodeRegions, isInsideCode } from "../shared/text/code-ranges.js";
 import { parseInlineDirectives } from "../utils/directive-tags-batch.js";
 import { parseInboundMediaUri } from "./inbound-media-uri.js";
 
-const MEDIA_TOKEN_RE = /\bMEDIA:\s*`?([^\n]+)`?/i;
+const MEDIA_TOKEN_RE = /\bMEDIA:\s*([^\n]+)/i;
 
 const RENDERABLE_ASSISTANT_MEDIA_PREFIX_RE =
   /^(?:https?:\/\/|data:(?:image|audio|video)\/|file:|~|\/|[a-z]:[\\/])/iu;
@@ -403,7 +403,9 @@ export function splitMediaOutput(
     }
   };
 
-  const codeBlocks = findCodeRegions(trimmedRaw).filter((region) => region.block);
+  let codeRegions = findCodeRegions(trimmedRaw);
+  const codeBlocks = codeRegions.filter((region) => region.block);
+  let inlineCodeSource = trimmedRaw;
 
   const lines = trimmedRaw.split(/(\r\n|\r|\n)/);
   const keptLines: string[] = [];
@@ -474,7 +476,11 @@ export function splitMediaOutput(
       codeBlockIndex += 1;
       codeBlock = codeBlocks[codeBlockIndex];
     }
-    if ((codeBlock && lineEnd > codeBlock.start) || (!isMediaDirective && lineMedia.length === 0)) {
+    if (
+      (codeBlock && lineEnd > codeBlock.start) ||
+      (isMediaDirective && isInsideCode(lineOffset, codeRegions)) ||
+      (!isMediaDirective && lineMedia.length === 0)
+    ) {
       keepLine(line);
       pushTextSegment(line);
       lineOffset += line.length + lineSeparator.length;
@@ -564,8 +570,13 @@ export function splitMediaOutput(
       continue;
     }
 
-    const payload = expectDefined(match[1], "parse regex capture 1");
-    const quotedList = readQuotedMediaReferenceList(payload);
+    let payload = expectDefined(match[1], "parse regex capture 1");
+    let quotedList = readQuotedMediaReferenceList(payload);
+    // Strip a leading backtick only when the payload is not an individually quoted list.
+    if (quotedList === null && payload.startsWith("`")) {
+      payload = payload.slice(1);
+      quotedList = readQuotedMediaReferenceList(payload);
+    }
     const stripped = unwrapQuoted(payload);
     const unwrapped = quotedList ? undefined : stripped;
     const payloadValue = unwrapped ?? payload;
@@ -614,6 +625,7 @@ export function splitMediaOutput(
     }
 
     let cleanedLine: string;
+    let consumed = true;
     if (media.length > mediaStartIndex) {
       foundMediaToken = true;
       for (const url of media.slice(mediaStartIndex)) {
@@ -624,11 +636,21 @@ export function splitMediaOutput(
       foundMediaToken = true;
       cleanedLine = "";
     } else {
+      consumed = false;
       cleanedLine = cleanLineText(line);
     }
     if (cleanedLine) {
       keepLine(cleanedLine);
       pushTextSegment(cleanedLine);
+    }
+    if (
+      consumed &&
+      (cleanedLine.includes("`") ||
+        codeRegions.some((r) => !r.block && r.start < lineEnd && r.end > lineEnd))
+    ) {
+      // Mask consumed directive text so literal backticks do not shift later inline code spans.
+      inlineCodeSource = `${inlineCodeSource.slice(0, lineOffset)}${"x".repeat(Math.max(0, line.length - cleanedLine.length))}${cleanedLine}${inlineCodeSource.slice(lineEnd)}`;
+      codeRegions = findCodeRegions(inlineCodeSource);
     }
     lineOffset += line.length + lineSeparator.length;
   }
