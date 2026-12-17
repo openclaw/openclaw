@@ -201,6 +201,46 @@ describe("oMLX setup through the inference catalog", () => {
     await expect(prepareOmlx({ ...ctx, modelRef: "omlx/missing" })).resolves.toBeNull();
   });
 
+  it.each(["llm", "embedding"])(
+    "qualifies a duplicate ID only by its chat window with %s first",
+    async (first) => {
+      const chat = { ...rows[1], max_model_len: 8_192, max_output_tokens: 2_048 };
+      const embedding = { id: modelId, model_type: "embedding", max_model_len: 32_768 };
+      fixture(first === "llm" ? [chat, embedding] : [embedding, chat]);
+      const ctx = guidedContext();
+      const modelRef = `omlx/${modelId}`;
+      await expect(detectOmlx(ctx)).resolves.toBeNull();
+      await expect(prepareOmlx({ ...ctx, modelRef })).resolves.toBeNull();
+
+      const explicit = nonInteractiveContext({ models: { mode: "replace" } });
+      const configured = await configureOmlxNonInteractive(explicit);
+      expect(configured?.models?.providers?.omlx?.models).toMatchObject([
+        { id: modelId, contextWindow: 8_192, maxTokens: 2_048 },
+      ]);
+
+      chat.max_model_len = 16_384;
+      await expect(detectOmlx(ctx)).resolves.toEqual({ modelRef, detail: modelId });
+      const capped = configWithProvider({
+        models: [
+          {
+            id: modelId,
+            name: modelId,
+            reasoning: false,
+            input: ["text"],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            contextWindow: 32768,
+            maxTokens: 4096,
+            contextTokens: 8_192,
+          },
+        ],
+      });
+      await expect(detectOmlx({ ...ctx, config: capped })).resolves.toBeNull();
+      await expect(prepareOmlx({ ...ctx, modelRef })).resolves.toMatchObject({
+        defaultModel: modelRef,
+      });
+    },
+  );
+
   it.each([
     { data: [{ id: "unknown-context" }] },
     { data: [{ id: "text-embedding-mini", max_model_len: 32_768 }] },

@@ -472,7 +472,12 @@ it("admits a refreshed custom chat size without replacing a configured window", 
     res.end(
       JSON.stringify({
         data: [
-          { id: "local", max_model_len: 4096, parameterCount },
+          { id: "local", max_model_len: 4096, parameterCount, model_type: "llm" },
+          { id: "local", model_type: "embedding", parameterCount: 7_000_000_000 },
+          { id: "local", enabled: false, parameterCount: 7_000_000_000 },
+          { id: "local", archived: true, parameterCount: 7_000_000_000 },
+          { id: "negative", inference: { chat: false }, parameterCount: 500_000_000 },
+          { id: "negative", parameterCount: 500_000_000 },
           { id: "ambiguous", parameterCount: 500_000_000 },
           { id: "ambiguous", parameterCount: 70_000_000_000 },
           { id: "embedding", model_type: "embedding", parameterCount: 500_000_000 },
@@ -483,7 +488,7 @@ it("admits a refreshed custom chat size without replacing a configured window", 
   });
   await withEnvAsync(fixture.env, async () => {
     const model = modelDefinition("local", { contextWindow: 128_000 });
-    const unsupported = ["ambiguous", "embedding", "formatted"];
+    const unsupported = ["ambiguous", "embedding", "formatted", "negative"];
     const config: OpenClawConfig = {
       ...fixture.config,
       models: {

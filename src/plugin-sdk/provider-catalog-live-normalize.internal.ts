@@ -157,6 +157,9 @@ export function readLiveModelChatCapability(row: unknown): boolean | undefined {
   if (!record) {
     return undefined;
   }
+  if (asOptionalRecord(record.inference)?.chat === false) {
+    return false;
+  }
   const nestedRecords = [
     asOptionalRecord(record.capabilities),
     asOptionalRecord(record.architecture),
@@ -214,9 +217,14 @@ function findLiveModelTemplate(
   return bestScore >= 4 ? best : undefined;
 }
 
-function readLiveModelContextWindow(
-  records: readonly (Record<string, unknown> | undefined)[],
-): number | undefined {
+export function readLiveModelContextWindow(record: Record<string, unknown>): number | undefined {
+  const records = [
+    record,
+    asOptionalRecord(record.capabilities),
+    asOptionalRecord(record.architecture),
+    asOptionalRecord(record.top_provider),
+    asOptionalRecord(record.model_info),
+  ];
   return readLiveModelPositiveIntegerFromRecords(records, [
     "context_window",
     "contextWindow",
@@ -234,19 +242,11 @@ function readLiveModelContextWindow(
 
 const UNLIKELY_CHAT_INFERENCE = { chat: true, chatEvidence: "unlikely" } as const;
 
-function buildOpenAICompatibleLiveModel(
-  row: unknown,
-  fallback: ModelProviderConfig,
-  acceptUnknownModel:
-    | ((params: { id: string; record: Record<string, unknown> }) => boolean)
-    | undefined,
-  otherKindInChatListing: boolean,
-  unknownModelChatEvidence: "unlikely" | undefined,
-  metadataPolicy: "account" | "configured" | undefined,
-): ModelDefinitionConfig | undefined {
-  const record = asOptionalRecord(row);
+export function readEligibleOpenAICompatibleLiveModelId(
+  record: Record<string, unknown>,
+): string | undefined {
   const id = readOpenAICompatibleLiveModelId(record);
-  if (!record || !id || !isSafeLiveModelId(id)) {
+  if (!id || !isSafeLiveModelId(id)) {
     return undefined;
   }
   if (readLiveModelCatalogBooleanField(record, ["active", "enabled", "available"]) === false) {
@@ -259,11 +259,28 @@ function buildOpenAICompatibleLiveModel(
   if (shutdownDate && Date.parse(shutdownDate) <= Date.now()) {
     return undefined;
   }
+  return id;
+}
+
+function buildOpenAICompatibleLiveModel(
+  row: unknown,
+  fallback: ModelProviderConfig,
+  acceptUnknownModel:
+    | ((params: { id: string; record: Record<string, unknown> }) => boolean)
+    | undefined,
+  otherKindInChatListing: boolean,
+  unknownModelChatEvidence: "unlikely" | undefined,
+  metadataPolicy: "account" | "configured" | undefined,
+): ModelDefinitionConfig | undefined {
+  const record = asOptionalRecord(row);
+  const id = record && readEligibleOpenAICompatibleLiveModelId(record);
+  if (!record || !id) {
+    return undefined;
+  }
   const capabilities = asOptionalRecord(record.capabilities);
   const architecture = asOptionalRecord(record.architecture);
   const topProvider = asOptionalRecord(record.top_provider);
   const modelInfo = asOptionalRecord(record.model_info);
-  const nestedRecords = [capabilities, architecture, topProvider, modelInfo];
   const parameterCount = readLiveModelCatalogPositiveSafeIntegerField(record, "parameterCount");
   const advertisedChatCapability = readLiveModelChatCapability(record);
   const exact = fallback.models.find((model) => model.id === id);
@@ -280,8 +297,7 @@ function buildOpenAICompatibleLiveModel(
 
   let configured: ModelDefinitionConfig | undefined;
   if (exact && metadataPolicy !== "account") {
-    const contextWindow =
-      exact.contextWindow ?? readLiveModelContextWindow([record, ...nestedRecords]);
+    const contextWindow = exact.contextWindow ?? readLiveModelContextWindow(record);
     const resolvedParameterCount = exact.parameterCount ?? parameterCount;
     const classified =
       chat !== (exact.inference?.chat ?? true) ||
@@ -317,7 +333,7 @@ function buildOpenAICompatibleLiveModel(
   );
   const contextWindow =
     configured?.contextWindow ??
-    readLiveModelContextWindow([record, ...nestedRecords]) ??
+    readLiveModelContextWindow(record) ??
     template?.contextWindow ??
     128_000;
   const maxTokens =
