@@ -9,7 +9,7 @@ import {
   buildOllamaModelDefinition,
   capLocalOllamaModelContext,
   enrichOllamaModelsWithContext,
-  isOllamaEmbeddingOnlyModel,
+  isOllamaNonChatModel,
   isOllamaRemoteModel,
   mergeOllamaModelShowInfo,
   readOllamaModelShowInfo,
@@ -68,7 +68,7 @@ export function orderPreferredOllamaModelIds(modelIds: Iterable<string>): string
 }
 
 function isOllamaToolsCapableModel(model: OllamaModelWithContext): boolean {
-  return !isOllamaEmbeddingOnlyModel(model) && model.capabilities?.includes("tools") === true;
+  return !isOllamaNonChatModel(model) && model.capabilities?.includes("tools") === true;
 }
 
 export function selectAppGuidedOllamaModelFromDiscovery(
@@ -139,7 +139,7 @@ export function buildOllamaModelsConfig(
 ) {
   return modelNames.flatMap((name) => {
     const discovered = discoveredModelsByName?.get(name);
-    if (discovered && isOllamaEmbeddingOnlyModel(discovered)) {
+    if (discovered && isOllamaNonChatModel(discovered)) {
       return [];
     }
     const { parameterCount: _parameterCount, ...model } = buildOllamaModelDefinition(
