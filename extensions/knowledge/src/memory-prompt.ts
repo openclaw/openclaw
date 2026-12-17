@@ -63,12 +63,12 @@ export const buildKnowledgeMemoryPrompt: Prompt = (params) => {
     );
   } else if (tools.has("knowledge_remember")) {
     lines.push(
-      "If the user says a new statement replaces an earlier one, explain that you cannot update the saved claim here. Do not save a second claim.",
+      "If the user replaces a saved fact and the replacement still needs to be written, explain that direct correction is unavailable. Do not save a second claim.",
     );
   }
   if (tools.has("knowledge_supersede")) {
     lines.push(
-      "If the lift or other replacement is already saved, retire only the exact hold it ends with knowledge_supersede, using both claims' current revisions and hashes. A shared subject page is required but does not by itself identify the target.",
+      "If the replacement is already saved, use knowledge_supersede to retire the exact active claim it replaces, using both claims' current revisions and hashes. A shared subject page is required but does not by itself identify the target.",
     );
   }
   // A prior verified read can supply revision and vault details even if this turn cannot fetch them.

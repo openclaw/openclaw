@@ -66,8 +66,11 @@ it("routes repeated changes to the active claim and keeps new saves separate", (
     expect(text).toContain("Do not save a second claim");
     expect(text).toContain("For a genuinely new fact, use knowledge_remember");
   }
-  expect(available).not.toContain("cannot update the saved claim here");
-  expect(prompt(tools)).toContain("cannot update the saved claim here");
+  expect(available).not.toContain("direct correction is unavailable");
+  const withSupersede = prompt([...tools, "knowledge_supersede"]);
+  expect(withSupersede).toContain("If the replacement is already saved, use knowledge_supersede");
+  expect(withSupersede).not.toContain("knowledge_correct");
+  expect(prompt(tools)).toContain("direct correction is unavailable");
 });
 
 it("guides the available claim operation in a write-only session", () => {
