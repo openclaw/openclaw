@@ -1165,17 +1165,32 @@ describe("runMessageAction plugin dispatch", () => {
       expect(params.accountId).toBeUndefined();
       expect(params).toMatchObject({ target, to: target, buffer });
 
-      await runPluginAction("line", {
+      // LINE prepares the payload for core. The default test dispatcher only
+      // accepts sends handled by the plugin itself.
+      const service = await vi.importActual<typeof import("./outbound-send-service.js")>(
+        "./outbound-send-service.js",
+      );
+      mocks.executeSendAction.mockImplementationOnce(service.executeSendAction);
+      const result = await runPluginAction("line", {
         ...operator,
         params,
         gatewayOwnedDelivery: true,
         dryRun: true,
       });
+      expect(result).toMatchObject({
+        handledBy: "core",
+        accountId: "ops",
+        sendResult: { to: group, dryRun: true },
+      });
+      expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledOnce();
       expect(listGroups).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ accountId: "ops", query: target }),
       );
       expect(mocks.executeSendAction).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ to: group, ctx: expect.objectContaining({ accountId: "ops" }) }),
+        expect.objectContaining({
+          to: group,
+          ctx: expect.objectContaining({ accountId: "ops", dryRun: true }),
+        }),
       );
     });
 
