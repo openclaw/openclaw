@@ -8,11 +8,9 @@ import { shellEscapeBackslash as shellQuote } from "../src/shared/shell-quote.ts
 import { readDockerE2eJsonArtifact } from "./lib/docker-e2e-json-artifacts.mts";
 import { groupBy } from "./lib/group-by.mts";
 
-const DEFAULT_WORKFLOW = "openclaw-live-and-e2e-checks-reusable.yml";
+const DEFAULT_WORKFLOW = "openclaw-qa-docker-suites.yml";
 
 const REUSE_INPUT_KEYS = [
-  "bareImage",
-  "functionalImage",
   "publishedUpgradeSurvivorBaseline",
   "publishedUpgradeSurvivorBaselines",
   "publishedUpgradeSurvivorScenarios",
@@ -88,18 +86,12 @@ function laneNeedsReleasePath(lane: string): boolean {
   return /^bundled-channel(?:-|$)/u.test(lane);
 }
 
-function maybeGhcrImage(value: unknown): string {
-  return typeof value === "string" && value.startsWith("ghcr.io/") ? value : "";
-}
-
 const SURVIVOR_WORKFLOW_INPUTS = [
   ["published_upgrade_survivor_baseline", "publishedUpgradeSurvivorBaseline"],
   ["published_upgrade_survivor_baselines", "publishedUpgradeSurvivorBaselines"],
   ["published_upgrade_survivor_scenarios", "publishedUpgradeSurvivorScenarios"],
 ] as const;
 const TRUSTED_WORKFLOW_INPUTS = new Map<string, ReuseInputKey>([
-  ["docker_e2e_bare_image", "bareImage"],
-  ["docker_e2e_functional_image", "functionalImage"],
   ...SURVIVOR_WORKFLOW_INPUTS,
   ["allow_unreleased_changelog", "allowUnreleasedChangelog"],
 ]);
@@ -119,29 +111,15 @@ function trustedReuseInputsFromCommand(command: unknown): ReuseInputs {
     if (!target || !value) {
       continue;
     }
-    let normalized = value;
-    if (target === "bareImage" || target === "functionalImage") {
-      normalized = maybeGhcrImage(value);
-    } else if (target === "allowUnreleasedChangelog" && value !== "true") {
-      normalized = "";
-    }
-    if (normalized) {
-      inputs[target] = normalized;
+    if (target !== "allowUnreleasedChangelog" || value === "true") {
+      inputs[target] = value;
     }
   }
   return inputs;
 }
 
 function reuseInputsFromJson(parsed: Record<string, unknown>): ReuseInputs {
-  const images = isRecord(parsed.images) ? parsed.images : {};
-  const bareImage = maybeGhcrImage(images.bare);
-  const functionalImage = maybeGhcrImage(images.functional);
-  const allowUnreleasedChangelog = parsed.allowUnreleasedChangelog === true ? "true" : undefined;
-  return {
-    ...(allowUnreleasedChangelog ? { allowUnreleasedChangelog } : {}),
-    ...(bareImage ? { bareImage } : {}),
-    ...(functionalImage ? { functionalImage } : {}),
-  };
+  return parsed.allowUnreleasedChangelog === true ? { allowUnreleasedChangelog: "true" } : {};
 }
 
 function artifactTargetRef(
@@ -173,18 +151,6 @@ function artifactTargetRef(
   return refs[0] || "";
 }
 
-function discardMismatchedPreparedImages(entry: FailedEntry, explicitRef: string): FailedEntry {
-  if (!explicitRef || entry.artifactRef === explicitRef) {
-    return entry;
-  }
-  const reuseInputs = Object.fromEntries(
-    Object.entries(entry.reuseInputs ?? {}).filter(
-      ([key]) => key !== "bareImage" && key !== "functionalImage",
-    ),
-  );
-  return { ...entry, reuseInputs };
-}
-
 function ghWorkflowCommand(
   lanes: string[],
   ref: string,
@@ -200,27 +166,12 @@ function ghWorkflowCommand(
     "-f",
     `ref=${shellQuote(ref)}`,
     "-f",
-    "include_repo_e2e=false",
-    "-f",
     `include_release_path_suites=${releasePath ? "true" : "false"}`,
     "-f",
     "include_openwebui=false",
     "-f",
     `docker_lanes=${shellQuote(lanes.join(" "))}`,
-    "-f",
-    "include_live_suites=false",
-    "-f",
-    "live_models_only=false",
   ];
-  if (reuseInputs.bareImage) {
-    fields.push("-f", `docker_e2e_bare_image=${shellQuote(reuseInputs.bareImage)}`);
-  }
-  if (reuseInputs.functionalImage) {
-    fields.push("-f", `docker_e2e_functional_image=${shellQuote(reuseInputs.functionalImage)}`);
-  }
-  if (reuseInputs.bareImage || reuseInputs.functionalImage) {
-    fields.push("-f", "shared_image_policy=existing-only");
-  }
   if (reuseInputs.allowUnreleasedChangelog === "true") {
     fields.push("-f", "allow_unreleased_changelog=true");
   }
@@ -305,12 +256,7 @@ function failedLaneEntriesFromJson(file: string, explicitRef = ""): FailedEntry[
   }
   const needsTargetRef = !explicitRef && failures.some((failure) => failure.targetable !== false);
   const artifactRef = artifactTargetRef(parsed, file, needsTargetRef);
-  return failures.map((failure) =>
-    discardMismatchedPreparedImages(
-      failedEntryFromRecord(failure, artifactRef, reuseInputs),
-      explicitRef,
-    ),
-  );
+  return failures.map((failure) => failedEntryFromRecord(failure, artifactRef, reuseInputs));
 }
 
 function mergeArtifactRefs(left: string, right: string, lane: string): string {
@@ -444,7 +390,7 @@ function printEntries(
   }
   console.log(`Ref: ${ref}`);
   console.log(
-    "Targeted GitHub reruns repack the exact artifact target and reuse GHCR-backed prepared image refs when the downloaded artifacts expose them.",
+    "Targeted GitHub reruns repack the exact artifact target and rebuild its Docker images.",
   );
   if (entries.length === 0) {
     console.log("No failed Docker E2E lanes found.");

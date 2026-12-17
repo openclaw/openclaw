@@ -1,0 +1,39 @@
+title: Native live plugins O-Z other
+
+scenario:
+  id: native-live-extensions-o-z-other
+  surface: hosted-providers
+  category: hosted-providers.hosted-llm-providers
+  coverage:
+    secondary:
+      - hosted-providers.tool-call-and-streaming-compatibility
+      - hosted-providers.hosted-text-completion
+  objective: Verify the plugins O-Z other against the real services they integrate with.
+  successCriteria:
+    - Each live plugin file with credentials completes against the real service.
+  docsRefs:
+    - contributing/help/testing/live-workflows.md
+  codeRefs:
+    - scripts/test-live-shard.mts
+    - extensions/ollama/ollama.live.test.ts
+    - extensions/opencode-go/opencode-go.live.test.ts
+    - extensions/opencode/opencode.live.test.ts
+    - extensions/openrouter/openrouter.live.test.ts
+    - extensions/parallel/parallel.live.test.ts
+    - extensions/qa-lab/src/matrix-channel-driver.lifecycle.live.test.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    summary: Runs the native-live-extensions-o-z-other live shard against the selected candidate with real providers.
+    timeoutMs: 1800000
+    config:
+      liveRunner: native
+      releaseProfiles:
+        - full
+    args:
+      - --scenario
+      - native-live-extensions-o-z-other
+      - --shard
+      - native-live-extensions-o-z-other
+      - --artifact-base
+      - ${outputDir}

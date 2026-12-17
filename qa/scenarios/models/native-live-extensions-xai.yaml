@@ -1,0 +1,35 @@
+title: Native live xAI plugin
+
+scenario:
+  id: native-live-extensions-xai
+  surface: hosted-providers
+  category: hosted-providers.hosted-llm-providers
+  coverage:
+    secondary:
+      - hosted-providers.tool-call-and-streaming-compatibility
+      - hosted-providers.hosted-text-completion
+  objective: Verify the xAI plugin against its real service.
+  successCriteria:
+    - Each live plugin file with credentials completes against the real service.
+  docsRefs:
+    - contributing/help/testing/live-workflows.md
+  codeRefs:
+    - scripts/test-live-shard.mts
+    - extensions/xai/x-search.live.test.ts
+    - extensions/xai/xai.live.test.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    summary: Runs the native-live-extensions-xai live shard against the selected candidate with real providers.
+    timeoutMs: 1800000
+    config:
+      liveRunner: native
+      releaseProfiles:
+        - full
+    args:
+      - --scenario
+      - native-live-extensions-xai
+      - --shard
+      - native-live-extensions-xai
+      - --artifact-base
+      - ${outputDir}

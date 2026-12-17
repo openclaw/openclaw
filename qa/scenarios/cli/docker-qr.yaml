@@ -1,0 +1,24 @@
+title: Docker pairing QR code
+
+scenario:
+  id: docker-qr
+  surface: cli
+  category: media.media-intake-and-access
+  coverage:
+    secondary:
+      - media.qr-and-media-helper-classification
+      - gateway.setup-code-bootstrap
+  objective: Verify the packaged QR helper renders a terminal QR code.
+  successCriteria:
+    - The packaged module loads and returns a rendered terminal QR code.
+  docsRefs:
+    - docs/cli/qr.md
+  codeRefs:
+    - scripts/e2e/qr-import-docker.sh
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
+    summary: Runs the qr Docker lane against the selected candidate.
+    args:
+      - --lane
+      - qr

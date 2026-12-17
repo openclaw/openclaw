@@ -1,0 +1,42 @@
+title: Docker live models OpenCode
+
+scenario:
+  id: live-models-opencode-go-docker
+  surface: agent-runtime
+  category: agent-runtime.hosted-provider-execution
+  coverage:
+    secondary:
+      - agent-runtime.hosted-provider-turns
+  objective: Verify the provider's supported models answer real requests from the packaged image.
+  successCriteria:
+    - Each selected model returns a completion.
+  docsRefs:
+    - contributing/help/testing/live-workflows.md
+  codeRefs:
+    - scripts/test-live-models-docker.sh
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    summary: Runs test-live-models-docker.sh against the selected candidate with real providers.
+    timeoutMs: 2100000
+    config:
+      liveRunner: docker
+      releaseProfiles:
+        - full
+    args:
+      - --scenario
+      - live-models-opencode-go-docker
+      - --script
+      - scripts/test-live-models-docker.sh
+      - --env
+      - OPENCLAW_LIVE_PROVIDERS=opencode-go
+      - --env
+      - OPENCLAW_LIVE_MODELS=opencode-go/glm-5.3
+      - --env
+      - OPENCLAW_LIVE_MAX_MODELS=2
+      - --env
+      - OPENCLAW_LIVE_MODEL_TIMEOUT_MS=45000
+      - --require-any
+      - OPENCODE_API_KEY,OPENCODE_ZEN_API_KEY
+      - --artifact-base
+      - ${outputDir}

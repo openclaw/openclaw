@@ -128,7 +128,7 @@ An `all` run without soak for an actual beta package on its matching canonical r
   ```
 
 - Plans predating attempt-aware evidence cannot use same-parent continuation: settle the owned tree and preserve old receipts. Assess [receipt-backed aggregate recovery](#receipt-backed-aggregate-recovery) against its original-admission/receipt requirements before choosing fresh all-group FRV; never reconstruct old state. Attempt-aware plans retain the parent and targeted recovery rules above.
-- Controller retry handles: `ci`, `plugin-prerelease`, `install-smoke`, `cross-os`, `live-e2e`, `package`, `qa-parity`, `qa-live`, `npm-telegram`, `performance`. Removed: `release-checks`. `qa` is a direct-child manual aggregate, not a controller retry API.
+- Controller retry handles: `ci`, `plugin-prerelease`, `install-smoke`, `cross-os`, `qa-suites`, `qa-docker`, `package`, `qa-parity`, `qa-live`, `npm-telegram`, `performance`. Removed: `release-checks`. `qa` is a direct-child manual aggregate, not a controller retry API.
 - Filters fail closed unless they belong to the selected group. All-group also accepts `cross_os_suite_filter`; e.g. `-f cross_os_suite_filter=ubuntu,macos` excludes Windows. `npm-stable-v1`/`npm-beta-v1` still qualify with explicitly filtered OS omissions if all Linux suites remain selected and other policy requirements hold. Never turn an empty derived filter into an unfiltered broad run.
 - New all-group parents require changed shared orchestration, evidence invalid for the selected tuple, or explicit operator request. Record the invalidating event.
 - Narrow child/group evidence is not publish authorization; ledger it for the release owner's current-gate judgment.

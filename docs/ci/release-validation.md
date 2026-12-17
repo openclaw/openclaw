@@ -42,7 +42,8 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="install-smoke" />[Install smoke](/ci/release-validation/install-smoke-and-docker-e2e#install-smoke)
 - <a id="local-docker-e2e" />[Local Docker E2E](/ci/release-validation/install-smoke-and-docker-e2e#local-docker-e2e)
 - <a id="tunables" />[Tunables](/ci/release-validation/install-smoke-and-docker-e2e#tunables)
-- <a id="reusable-live/e2e-workflow" /><a id="reusable-live%2Fe2e-workflow" />[Reusable live/E2E workflow](/ci/release-validation/install-smoke-and-docker-e2e#reusable-live%2Fe2e-workflow)
+- <a id="reusable-live/e2e-workflow" /><a id="reusable-live%2Fe2e-workflow" />[Repository E2E jobs](/ci/release-validation/install-smoke-and-docker-e2e#repository-e2e-jobs)
+- <a id="docker-candidate-preparation" />[Docker candidate preparation](/ci/release-validation/install-smoke-and-docker-e2e#docker-candidate-preparation)
 - <a id="release-path-chunks" />[Release-path chunks](/ci/release-validation/install-smoke-and-docker-e2e#release-path-chunks)
 - <a id="plugin-prerelease" />[Plugin Prerelease](/ci/release-validation/plugin-prerelease#plugin-prerelease)
 

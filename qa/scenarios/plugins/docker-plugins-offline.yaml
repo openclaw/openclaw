@@ -1,0 +1,29 @@
+title: Docker plugin install sources without ClawHub
+
+scenario:
+  id: docker-plugins-offline
+  surface: plugin
+  category: plugins.testing-plugins
+  coverage:
+    secondary:
+      - plugins.docker-lifecycle-suites
+      - plugins.install-sources
+      - cli.plugin-install-sources
+  objective: Verify a packaged install can install, run, and update plugins from each offline source.
+  successCriteria:
+    - Archive, local folder, `file:`, npm registry, and Git sources install and expose their plugin surfaces.
+    - npm and moving Git references update, while malformed package metadata is rejected.
+    - A Claude bundle can be enabled and inspected, and an installed plugin is visible after an explicit restart.
+  docsRefs:
+    - docs/cli/plugins.md
+    - contributing/help/testing-updates-plugins.md
+  codeRefs:
+    - scripts/e2e/plugins-docker.sh
+    - scripts/e2e/lib/plugins/sweep.sh
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
+    summary: Runs the plugins-offline Docker lane against the selected candidate.
+    args:
+      - --lane
+      - plugins-offline

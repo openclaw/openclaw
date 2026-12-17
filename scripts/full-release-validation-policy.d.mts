@@ -126,6 +126,7 @@ export function releaseGhRateLimitRetryAt(
 export function isReleaseGhArtifactMissingError(error: unknown): boolean;
 export function releaseChildSpec(key: string): ReleaseChildSpec;
 export function releaseChildSpecs(): ReleaseChildSpec[];
+export function recordedRerunGroupSelectsChild(spec: ReleaseChildSpec, rerunGroup: string): boolean;
 export function planReleaseChildRerun(input: {
   childKey: string;
   jobs: ReleaseRecord[];

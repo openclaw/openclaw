@@ -1,0 +1,25 @@
+title: Published driver status lifecycle
+
+scenario:
+  id: docker-published-driver-lifecycle
+  surface: cli
+  category: cli.updates-and-upgrades
+  coverage:
+    secondary:
+      - cli.update-status-and-rpc
+  objective: Verify the published-driver harness reads public update status before it removes the runtime.
+  successCriteria:
+    - Public status runs exactly once while the runtime still exists and its child has settled.
+    - A failed run never publishes a success summary.
+  docsRefs:
+    - docs/ci/scope-and-routing/selection.md
+  codeRefs:
+    - scripts/e2e/published-driver-lifecycle-docker.mjs
+    - scripts/e2e/lib/upgrade-survivor/published-driver-process-fixture.mjs
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
+    summary: Runs the published-driver-lifecycle Docker lane against the selected candidate.
+    args:
+      - --lane
+      - published-driver-lifecycle

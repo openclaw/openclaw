@@ -84,16 +84,8 @@ on:
         required: false
         default: ""
         type: string
-      shared_image_policy:
-        description: Shared Docker image transport for package acceptance
-        required: true
-        default: no-push-artifact
-        type: choice
-        options:
-          - existing-only
-          - no-push-artifact
       shared_image_artifact_namespace:
-        description: Unique artifact namespace when shared_image_policy=no-push-artifact
+        description: Unique artifact namespace for the Docker images
         required: false
         default: package-acceptance
         type: string
@@ -231,13 +223,8 @@ on:
         required: false
         default: ""
         type: string
-      shared_image_policy:
-        description: "Shared Docker image transport: existing-only or no-push-artifact"
-        required: false
-        default: no-push-artifact
-        type: string
       shared_image_artifact_namespace:
-        description: Unique artifact namespace when shared_image_policy=no-push-artifact
+        description: Unique artifact namespace for the Docker images
         required: false
         default: package-acceptance
         type: string
@@ -335,14 +322,6 @@ on:
         required: false
       CEREBRAS_API_KEY:
         required: false
-      CELERIS_API_KEY:
-        required: false
-      FASTINO_API_KEY:
-        required: false
-      NACE_API_KEY:
-        required: false
-      PERPLEXITY_API_KEY:
-        required: false
       DEEPINFRA_API_KEY:
         required: false
       DEEPSEEK_API_KEY:
@@ -396,8 +375,6 @@ on:
       XAI_API_KEY:
         required: false
       ZAI_API_KEY:
-        required: false
-      ZAI_CODING_API_KEY:
         required: false
       Z_AI_API_KEY:
         required: false
@@ -456,7 +433,6 @@ jobs:
     outputs:
       tooling_sha: ${{ steps.tooling.outputs.sha }}
       docker_lanes: ${{ steps.profile.outputs.docker_lanes }}
-      include_live_suites: ${{ steps.profile.outputs.include_live_suites }}
       include_openwebui: ${{ steps.profile.outputs.include_openwebui }}
       include_release_path_suites: ${{ steps.profile.outputs.include_release_path_suites }}
       package_artifact_name: ${{ steps.profile.outputs.package_artifact_name }}
@@ -469,6 +445,7 @@ jobs:
       package_sha256: ${{ steps.resolve.outputs.sha256 }}
       package_version: ${{ steps.resolve.outputs.package_version }}
       prepublish_plugin_registry_json: ${{ steps.registry_identity.outputs.json }}
+      docker_candidate_json: ${{ steps.docker_candidate.outputs.json }}
       published_upgrade_survivor_baseline: ${{ steps.resolved_admission.outputs.baseline }}
       published_upgrade_survivor_baselines: ${{ steps.resolved_admission.outputs.baselines }}
       published_upgrade_survivor_baseline_scope: ${{ steps.resolved_admission.outputs.baseline_scope }}
@@ -1145,6 +1122,33 @@ jobs:
           fi
           printf 'json=%s\n' "$SUPPLIED_REGISTRY_JSON" >> "$GITHUB_OUTPUT"
 
+      - name: Resolve Docker candidate
+        id: docker_candidate
+        env:
+          CANDIDATE_ARTIFACT_JSON: ${{ inputs.candidate_artifact_json || '{}' }}
+          REGISTRY_JSON: ${{ steps.registry_identity.outputs.json || '{}' }}
+          packageArtifactName: ${{ steps.profile.outputs.package_artifact_name }}
+          packageArtifactId: ${{ steps.upload_package.outputs.artifact-id }}
+          packageArtifactDigest: ${{ steps.upload_package.outputs.artifact-digest }}
+          packageArtifactRunId: ${{ github.run_id }}
+          packageArtifactRunAttempt: ${{ github.run_attempt }}
+          packageFileName: ${{ steps.resolve.outputs.package_file_name }}
+          packageSourceSha: ${{ steps.resolve.outputs.package_source_sha }}
+          packageSha256: ${{ steps.resolve.outputs.sha256 }}
+          packageVersion: ${{ steps.resolve.outputs.package_version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          candidate="$(jq -cn \
+            --argjson candidate "$CANDIDATE_ARTIFACT_JSON" \
+            --argjson registry "$REGISTRY_JSON" \
+            '($candidate | with_entries(select(.key | startswith("image"))))
+            + (if ($registry.prepublishPluginRegistryArtifactName // "")
+                  | startswith("docker-e2e-prepublish-plugin-registry-")
+                then $registry else {} end)
+            + ($ENV | with_entries(select(.key | startswith("package"))))')"
+          printf 'json=%s\n' "$candidate" >> "$GITHUB_OUTPUT"
+
       - name: Summarize package candidate
         env:
           INPUT_ARTIFACT_DIGEST: ${{ steps.input_artifact.outputs.artifact_digest }}
@@ -1441,19 +1445,18 @@ jobs:
             "$RUNNER_TEMP/openclaw-npm12-prefix/bin/openclaw"
 
   docker_acceptance:
-    name: Docker product acceptance (artifact-only)
+    name: Docker product acceptance
     needs: [resolve_package, package_integrity]
-    if: inputs.suite_profile != 'telegram' && inputs.shared_image_policy == 'no-push-artifact'
+    if: inputs.suite_profile != 'telegram'
     permissions:
       actions: read
       contents: read
       packages: read
       pull-requests: read
-    uses: ./.github/workflows/openclaw-live-and-e2e-checks-reusable.yml
-    with: &docker_acceptance_inputs
+    uses: ./.github/workflows/openclaw-qa-docker-suites.yml
+    with:
       runner_group: ${{ inputs.runner_group }}
       ref: ${{ needs.resolve_package.outputs.package_source_sha }}
-      include_repo_e2e: false
       include_release_path_suites: ${{ needs.resolve_package.outputs.include_release_path_suites == 'true' }}
       include_openwebui: ${{ needs.resolve_package.outputs.include_openwebui == 'true' }}
       docker_lanes: ${{ needs.resolve_package.outputs.docker_lanes }}
@@ -1462,33 +1465,10 @@ jobs:
       published_upgrade_survivor_baseline_scope: ${{ needs.resolve_package.outputs.published_upgrade_survivor_baseline_scope }}
       published_upgrade_survivor_scenarios: ${{ needs.resolve_package.outputs.published_upgrade_survivor_scenarios }}
       allow_frozen_target_scenario_omissions: ${{ inputs.allow_frozen_target_scenario_omissions || false }}
-      package_artifact_name: ${{ needs.resolve_package.outputs.package_artifact_name }}
-      package_artifact_digest: ${{ needs.resolve_package.outputs.package_artifact_digest }}
-      package_artifact_id: ${{ needs.resolve_package.outputs.package_artifact_id }}
-      package_artifact_run_attempt: ${{ needs.resolve_package.outputs.package_artifact_run_attempt }}
-      package_artifact_run_id: ${{ needs.resolve_package.outputs.package_artifact_run_id }}
-      package_file_name: ${{ needs.resolve_package.outputs.package_file_name }}
-      package_sha256: ${{ needs.resolve_package.outputs.package_sha256 }}
-      package_source_sha: ${{ needs.resolve_package.outputs.package_source_sha }}
-      package_version: ${{ needs.resolve_package.outputs.package_version }}
       enable_prepublish_plugin_registry: ${{ contains(fromJSON('["artifact","ref"]'), inputs.source) && fromJSON(inputs.candidate_artifact_json || '{}').packagePublished != true }}
-      prepublish_plugin_registry_artifact_name: ${{ startsWith(fromJSON(needs.resolve_package.outputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactName || '', 'docker-e2e-prepublish-plugin-registry-') && fromJSON(needs.resolve_package.outputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactName || '' }}
-      prepublish_plugin_registry_artifact_id: ${{ startsWith(fromJSON(needs.resolve_package.outputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactName || '', 'docker-e2e-prepublish-plugin-registry-') && fromJSON(needs.resolve_package.outputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactId || '' }}
-      prepublish_plugin_registry_artifact_digest: ${{ startsWith(fromJSON(needs.resolve_package.outputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactName || '', 'docker-e2e-prepublish-plugin-registry-') && fromJSON(needs.resolve_package.outputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactDigest || '' }}
-      prepublish_plugin_registry_artifact_run_id: ${{ startsWith(fromJSON(needs.resolve_package.outputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactName || '', 'docker-e2e-prepublish-plugin-registry-') && fromJSON(needs.resolve_package.outputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactRunId || '' }}
-      prepublish_plugin_registry_artifact_run_attempt: ${{ startsWith(fromJSON(needs.resolve_package.outputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactName || '', 'docker-e2e-prepublish-plugin-registry-') && fromJSON(needs.resolve_package.outputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactRunAttempt || '' }}
-      prepublish_plugin_registry_manifest_sha256: ${{ startsWith(fromJSON(needs.resolve_package.outputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactName || '', 'docker-e2e-prepublish-plugin-registry-') && fromJSON(needs.resolve_package.outputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryManifestSha256 || '' }}
-      include_live_suites: ${{ needs.resolve_package.outputs.include_live_suites == 'true' }}
-      live_models_only: false
       shared_image_artifact_namespace: ${{ inputs.shared_image_artifact_namespace }}
-      shared_image_artifact_name: ${{ fromJSON(inputs.candidate_artifact_json || '{}').imageArtifactName || '' }}
-      shared_image_artifact_id: ${{ fromJSON(inputs.candidate_artifact_json || '{}').imageArtifactId || '' }}
-      shared_image_artifact_digest: ${{ fromJSON(inputs.candidate_artifact_json || '{}').imageArtifactDigest || '' }}
-      shared_image_artifact_run_id: ${{ fromJSON(inputs.candidate_artifact_json || '{}').imageArtifactRunId || '' }}
-      shared_image_artifact_run_attempt: ${{ fromJSON(inputs.candidate_artifact_json || '{}').imageArtifactRunAttempt || '' }}
-      shared_image_archive_sha256: ${{ fromJSON(inputs.candidate_artifact_json || '{}').imageArchiveSha256 || '' }}
-      shared_image_policy: ${{ inputs.shared_image_policy }}
-    secrets: &docker_acceptance_secrets
+      candidate_artifact_json: ${{ needs.resolve_package.outputs.docker_candidate_json }}
+    secrets:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -1497,10 +1477,6 @@ jobs:
       FACTORY_API_KEY: ${{ secrets.FACTORY_API_KEY }}
       BYTEPLUS_API_KEY: ${{ secrets.BYTEPLUS_API_KEY }}
       CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
-      CELERIS_API_KEY: ${{ secrets.CELERIS_API_KEY }}
-      FASTINO_API_KEY: ${{ secrets.FASTINO_API_KEY }}
-      NACE_API_KEY: ${{ secrets.NACE_API_KEY }}
-      PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY }}
       DEEPINFRA_API_KEY: ${{ secrets.DEEPINFRA_API_KEY }}
       DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
       DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
@@ -1528,7 +1504,6 @@ jobs:
       VYDRA_API_KEY: ${{ secrets.VYDRA_API_KEY }}
       XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
       ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
-      ZAI_CODING_API_KEY: ${{ secrets.ZAI_CODING_API_KEY }}
       Z_AI_API_KEY: ${{ secrets.Z_AI_API_KEY }}
       BYTEPLUS_ACCESS_KEY_ID: ${{ secrets.BYTEPLUS_ACCESS_KEY_ID }}
       BYTEPLUS_SECRET_ACCESS_KEY: ${{ secrets.BYTEPLUS_SECRET_ACCESS_KEY }}
@@ -1541,19 +1516,6 @@ jobs:
       OPENCLAW_CLAUDE_SETTINGS_LOCAL_JSON: ${{ secrets.OPENCLAW_CLAUDE_SETTINGS_LOCAL_JSON }}
       OPENCLAW_GEMINI_SETTINGS_JSON: ${{ secrets.OPENCLAW_GEMINI_SETTINGS_JSON }}
       FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
-
-  docker_acceptance_registry:
-    name: Docker product acceptance (existing registry images)
-    needs: [resolve_package, package_integrity]
-    if: inputs.suite_profile != 'telegram' && inputs.shared_image_policy == 'existing-only'
-    permissions:
-      actions: read
-      contents: read
-      packages: read
-      pull-requests: read
-    uses: ./.github/workflows/openclaw-live-and-e2e-checks-reusable.yml
-    with: *docker_acceptance_inputs
-    secrets: *docker_acceptance_secrets
 
   package_telegram:
     name: Telegram package acceptance
@@ -1591,22 +1553,14 @@ jobs:
   summary:
     name: Verify package acceptance
     needs:
-      [
-        resolve_package,
-        package_integrity,
-        npm_12_install_sh,
-        docker_acceptance,
-        docker_acceptance_registry,
-        package_telegram,
-      ]
+      [resolve_package, package_integrity, npm_12_install_sh, docker_acceptance, package_telegram]
     if: always()
     runs-on: *linux_runner_ubuntu
     timeout-minutes: 5
     steps:
       - name: Verify package acceptance results
         env:
-          DOCKER_ARTIFACT_RESULT: ${{ needs.docker_acceptance.result }}
-          DOCKER_REGISTRY_RESULT: ${{ needs.docker_acceptance_registry.result }}
+          DOCKER_RESULT: ${{ needs.docker_acceptance.result }}
           PACKAGE_INTEGRITY_RESULT: ${{ needs.package_integrity.result }}
           NPM_12_INSTALL_RESULT: ${{ needs.npm_12_install_sh.result }}
           PACKAGE_TELEGRAM_RESULT: ${{ needs.package_telegram.result }}
@@ -1616,36 +1570,25 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          docker_result="$DOCKER_ARTIFACT_RESULT"
-          if [[ "$docker_result" == "skipped" ]]; then
-            docker_result="$DOCKER_REGISTRY_RESULT"
-          fi
           if [[ "$SUITE_PROFILE" == "telegram" ]]; then
             if [[ "$NPM_12_INSTALL_RESULT" != "skipped" ]]; then
               echo "::error::npm_12_install_sh ran for suite_profile=telegram; expected skipped."
               exit 1
             fi
-            if [[ "$DOCKER_ARTIFACT_RESULT" != "skipped" ||
-                  "$DOCKER_REGISTRY_RESULT" != "skipped" ]]; then
-              echo "::error::Docker acceptance ran for suite_profile=telegram; expected both transports skipped."
+            if [[ "$DOCKER_RESULT" != "skipped" ]]; then
+              echo "::error::Docker acceptance ran for suite_profile=telegram; expected skipped."
               exit 1
             fi
-          else
-            if [[ "$DOCKER_ARTIFACT_RESULT" != "skipped" && "$DOCKER_REGISTRY_RESULT" != "skipped" ]]; then
-              echo "::error::Both Docker acceptance transports ran; expected exactly one."
-              exit 1
-            fi
-            if [[ "$DOCKER_ARTIFACT_RESULT" == "skipped" && "$DOCKER_REGISTRY_RESULT" == "skipped" ]]; then
-              echo "::error::No Docker acceptance transport ran; expected exactly one."
-              exit 1
-            fi
+          elif [[ "$DOCKER_RESULT" == "skipped" ]]; then
+            echo "::error::Docker acceptance did not run."
+            exit 1
           fi
           failed=0
           for item in \
             "resolve_package=${RESOLVE_RESULT}" \
             "package_integrity=${PACKAGE_INTEGRITY_RESULT}" \
             "npm_12_install_sh=${NPM_12_INSTALL_RESULT}" \
-            "docker_acceptance=${docker_result}" \
+            "docker_acceptance=${DOCKER_RESULT}" \
             "package_telegram=${PACKAGE_TELEGRAM_RESULT}"
           do
             name="${item%%=*}"

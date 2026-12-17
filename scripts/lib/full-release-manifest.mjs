@@ -209,7 +209,7 @@ export function manifestContextFromEnvironment(source, env = process.env) {
   for (const [key, variable, sourceKey] of [
     ["provider", "PROVIDER", "provider"],
     ["mode", "MODE", "mode"],
-    ["liveSuiteFilter", "LIVE_SUITE_FILTER", "live_suite_filter"],
+    ["liveSuiteFilter", "SCENARIO_FILTER", "live_suite_filter"],
     ["crossOsSuiteFilter", "CROSS_OS_SUITE_FILTER", "cross_os_suite_filter"],
     ["releasePackageSpec", "RELEASE_PACKAGE_SPEC", "release_package_spec"],
     [

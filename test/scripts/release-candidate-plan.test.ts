@@ -4,13 +4,13 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { resolveDockerE2ePlan } from "../../scripts/lib/docker-e2e-plan.mts";
-import { createPluginPrereleaseTestPlan } from "../../scripts/lib/plugin-prerelease-test-plan.mts";
+import { DOCKER_E2E_CAMPAIGNS } from "../../scripts/lib/docker-e2e-scenarios.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-const workflow = parse(
-  readFileSync(".github/workflows/openclaw-live-and-e2e-checks-reusable.yml", "utf8"),
-) as { jobs: Record<string, { steps: { name?: string; run?: string }[] }> };
+const workflow = parse(readFileSync(".github/workflows/prepare-docker-candidate.yml", "utf8")) as {
+  jobs: Record<string, { steps: { name?: string; run?: string }[] }>;
+};
 const step = workflow.jobs.prepare_docker_e2e_image?.steps.find(
   (entry) => entry.name === "Plan Docker E2E images",
 );
@@ -40,7 +40,7 @@ function runPlanningStep(
       INCLUDE_OPENWEBUI: "false",
       INCLUDE_RELEASE_PATH_SUITES: String(mode === "release"),
       LANES: mode === "targeted" ? "npm-onboard-channel-agent" : "",
-      PREPARE_ONLY: String(mode === "prepare" || mode === "build-only"),
+      RELEASE_CANDIDATE: String(mode === "prepare" || mode === "build-only"),
       PACKAGE_ONLY: String(mode === "build-only"),
       BIND_PREPARED_PACKAGE: String(mode === "build-only"),
       RELEASE_TEST_PROFILE: releaseProfile,
@@ -78,7 +78,7 @@ describe("shared release candidate preparation", () => {
         profile: "all",
         releaseChunk: "",
         releaseProfile,
-        selectedLaneNames: createPluginPrereleaseTestPlan().dockerLanes,
+        selectedLaneNames: DOCKER_E2E_CAMPAIGNS.plugin,
       }).plan;
       const missing = [
         ...child.requiredPrepublishPluginPackages,

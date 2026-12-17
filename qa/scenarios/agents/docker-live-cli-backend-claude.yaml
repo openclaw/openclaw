@@ -1,0 +1,27 @@
+title: Docker live Claude CLI backend
+
+scenario:
+  id: docker-live-cli-backend-claude
+  surface: agent-runtime
+  category: agent-runtime.external-runtimes-and-subagents
+  coverage:
+    secondary:
+      - agent-runtime.cli-runtime-aliases
+      - agent-runtime.runtime-override-session-continuity
+      - agent-runtime.model-selection-claude-cli
+  objective: Verify a Gateway turn runs through the real Claude CLI backend.
+  successCriteria:
+    - The Gateway completes a turn through the real Claude CLI with live credentials.
+    - The enabled continuity and MCP probes complete on the same backend.
+  docsRefs:
+    - docs/gateway/cli-backends.md
+  codeRefs:
+    - scripts/test-live-cli-backend-docker.sh
+    - src/gateway/gateway-cli-backend.live.test.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
+    summary: Runs the live-cli-backend-claude Docker lane against the selected candidate.
+    args:
+      - --lane
+      - live-cli-backend-claude

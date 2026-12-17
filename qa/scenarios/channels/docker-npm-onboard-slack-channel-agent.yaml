@@ -1,0 +1,28 @@
+title: Docker npm Slack onboarding
+
+scenario:
+  id: docker-npm-onboard-slack-channel-agent
+  surface: channels
+  category: slack.channel-setup-and-operations
+  coverage:
+    secondary:
+      - slack.slack-account-status
+      - cli.channel-account-setup
+      - cli.guided-onboarding
+  objective: Verify a packaged install can onboard, configure Slack, and run an agent turn with the published channel plugin.
+  successCriteria:
+    - Onboarding stores an OpenAI environment reference and never the raw key.
+    - Slack configuration persists and appears on the status surfaces.
+    - An agent turn completes against the mock OpenAI provider.
+  docsRefs:
+    - docs/channels/slack.md
+  codeRefs:
+    - scripts/e2e/npm-onboard-channel-agent-docker.sh
+    - scripts/e2e/lib/npm-onboard-channel-agent/assertions.mjs
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
+    summary: Runs the npm-onboard-slack-channel-agent Docker lane against the selected candidate.
+    args:
+      - --lane
+      - npm-onboard-slack-channel-agent

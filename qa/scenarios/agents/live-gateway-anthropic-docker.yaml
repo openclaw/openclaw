@@ -1,0 +1,44 @@
+title: Docker live gateway Anthropic
+
+scenario:
+  id: live-gateway-anthropic-docker
+  surface: agent-runtime
+  category: agent-runtime.hosted-provider-execution
+  coverage:
+    secondary:
+      - agent-runtime.hosted-tool-use
+  objective: Verify a containerized Gateway completes real turns with the selected providers.
+  successCriteria:
+    - The Gateway completes a turn and tool probes for the selected models.
+  docsRefs:
+    - contributing/help/testing/live-workflows.md
+  codeRefs:
+    - scripts/test-live-gateway-models-docker.sh
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    summary: Runs test-live-gateway-models-docker.sh against the selected candidate with real providers.
+    timeoutMs: 2100000
+    config:
+      liveRunner: docker
+      releaseProfiles:
+        - stable
+    args:
+      - --scenario
+      - live-gateway-anthropic-docker
+      - --script
+      - scripts/test-live-gateway-models-docker.sh
+      - --env
+      - OPENCLAW_LIVE_GATEWAY_THINKING=low
+      - --env
+      - OPENCLAW_LIVE_GATEWAY_PROVIDERS=anthropic
+      - --env
+      - OPENCLAW_LIVE_GATEWAY_MODELS=anthropic/claude-sonnet-4-6,anthropic/claude-haiku-4-5
+      - --env
+      - OPENCLAW_LIVE_GATEWAY_MAX_MODELS=2
+      - --env
+      - OPENCLAW_LIVE_GATEWAY_STEP_TIMEOUT_MS=90000
+      - --env
+      - OPENCLAW_LIVE_GATEWAY_MODEL_TIMEOUT_MS=600000
+      - --artifact-base
+      - ${outputDir}

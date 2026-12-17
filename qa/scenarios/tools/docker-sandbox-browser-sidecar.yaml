@@ -1,0 +1,28 @@
+title: Docker sandbox browser sidecar
+
+scenario:
+  id: docker-sandbox-browser-sidecar
+  surface: tools
+  category: tools.sandbox-and-tool-policy
+  coverage:
+    secondary:
+      - tools.sandboxed-browser
+      - containers.docker-backed-agent-sandbox-support
+      - tools.browser-security
+  objective: Verify a containerized Gateway provisions one authenticated browser sidecar per sandbox.
+  successCriteria:
+    - Concurrent calls share one browser runtime and bridge.
+    - The bridge rejects unauthenticated requests and returns a snapshot for an opened tab.
+    - Workspace mounts expose the same bytes with the Gateway user's ownership.
+  docsRefs:
+    - docs/gateway/sandboxing.md
+  codeRefs:
+    - scripts/e2e/sandbox-browser-sidecar-docker.sh
+    - scripts/e2e/lib/sandbox-browser-sidecar/scenario.mjs
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
+    summary: Runs the sandbox-browser-sidecar Docker lane against the selected candidate.
+    args:
+      - --lane
+      - sandbox-browser-sidecar

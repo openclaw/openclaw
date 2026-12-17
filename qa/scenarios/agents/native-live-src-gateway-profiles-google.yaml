@@ -1,0 +1,40 @@
+title: Native live gateway profiles Google
+
+scenario:
+  id: native-live-src-gateway-profiles-google
+  surface: agent-runtime
+  category: agent-runtime.hosted-provider-execution
+  coverage:
+    secondary:
+      - agent-runtime.hosted-provider-turns
+      - agent-runtime.hosted-tool-use
+  objective: Verify a real Gateway completes agent turns and tool probes with the selected provider models.
+  successCriteria:
+    - The Gateway completes a turn for every selected model that has credentials.
+    - Tool probes return the expected evidence through the Gateway.
+  docsRefs:
+    - contributing/help/testing/live-workflows.md
+  codeRefs:
+    - scripts/test-live-shard.mts
+    - src/gateway/gateway-models.profiles.live.test.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    summary: Runs the native-live-src-gateway-profiles live shard against the selected candidate with real providers.
+    timeoutMs: 3600000
+    config:
+      liveRunner: native
+      releaseProfiles:
+        - stable
+        - full
+    args:
+      - --scenario
+      - native-live-src-gateway-profiles-google
+      - --shard
+      - native-live-src-gateway-profiles
+      - --env
+      - OPENCLAW_LIVE_GATEWAY_PROVIDERS=google
+      - --env
+      - OPENCLAW_LIVE_GATEWAY_MODELS=google/gemini-3.1-pro-preview
+      - --artifact-base
+      - ${outputDir}

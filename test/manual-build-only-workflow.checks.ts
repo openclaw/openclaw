@@ -48,7 +48,7 @@ function context(rerunGroup: string, readiness: "success" | "skipped" | "failure
       plugin_candidate_required: "true",
       plugin_npm_preflight_required: "true",
       coverage_policy: "",
-      live_suite_filter: "",
+      scenario_filter: "",
       performance_exempt: "false",
       npm_dist_tag: "beta",
       publication_selection_json: JSON.stringify({ npmDistTag: "latest" }),
@@ -175,7 +175,6 @@ it("build-only always acquires the exact sealed candidate even when external val
           RERUN_GROUP: "build-only",
           RELEASE_PACKAGE_SPEC: packageSpec,
           PACKAGE_ACCEPTANCE_PACKAGE_SPEC: packageSpec,
-          LIVE_SUITE_FILTER: "",
         },
       },
     );

@@ -1,0 +1,28 @@
+title: Docker container image upgrade
+
+scenario:
+  id: docker-container-image-upgrade
+  surface: containers
+  category: containers.container-operations
+  coverage:
+    secondary:
+      - containers.docker-update-guidance
+      - containers.container-health-endpoints
+  objective: Verify replacing the container image keeps existing volume state usable and never reports an unsafe start as ready.
+  successCriteria:
+    - The image starts the Gateway as the non-root node user with its declared entrypoint.
+    - Database integrity, sessions, and workspace setup survive activation on the new image.
+    - A retained-schema backup matches the original rows, and refusal controls exit without becoming ready.
+  docsRefs:
+    - docs/install/docker.md
+  codeRefs:
+    - scripts/e2e/container-image-upgrade-docker.sh
+    - scripts/e2e/lib/container-image-upgrade/assert-launch.mjs
+    - scripts/e2e/lib/container-image-upgrade/fixture.mjs
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
+    summary: Runs the container-image-upgrade Docker lane against the selected candidate.
+    args:
+      - --lane
+      - container-image-upgrade

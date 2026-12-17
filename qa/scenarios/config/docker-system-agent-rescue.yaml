@@ -1,0 +1,27 @@
+title: Docker system agent rescue
+
+scenario:
+  id: docker-system-agent-rescue
+  surface: cli
+  category: cli.doctor
+  coverage:
+    secondary:
+      - cli.interactive-repair
+      - security.approval-policy-approvals
+  objective: Verify rescue commands repair configuration only after approval and outside a sandbox.
+  successCriteria:
+    - A sandboxed rescue request is denied.
+    - An approved change is applied and configuration validation reports a valid config.
+    - Rescue commands stop normal agent dispatch.
+  docsRefs:
+    - docs/cli/doctor.md
+  codeRefs:
+    - scripts/e2e/system-agent-rescue-docker.sh
+    - scripts/e2e/system-agent-rescue-docker-client.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
+    summary: Runs the system-agent-rescue Docker lane against the selected candidate.
+    args:
+      - --lane
+      - system-agent-rescue
