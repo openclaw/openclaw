@@ -14,7 +14,6 @@ import {
   setActivePluginRegistry,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { getSessionBindingService } from "openclaw/plugin-sdk/session-binding-runtime";
-import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   createOpenClawTestState,
@@ -37,7 +36,7 @@ import {
   resolveTelegramTestUpload,
   useTelegramHttpFixture,
 } from "./send.telegram-http.test-support.js";
-import { getTopicMetadata } from "./topic-name-cache.js";
+import { getTopicMetadata, resolveTelegramTopicNameCacheScope } from "./topic-name-cache.js";
 
 const buttonPresentation = (...buttons: MessagePresentationButton[]) => ({
   blocks: [{ type: "buttons" as const, buttons }],
@@ -897,7 +896,9 @@ describe("Telegram registered adapter conformance over HTTP", () => {
         details: { ok: true, chatId: "-1001", messageThreadId: 99, name: "Renamed" },
       });
       await topic("topic-edit", { threadId: 99, iconCustomEmojiId: "5231419410191111111" });
-      const opsStore = resolveStorePath(actionCfg.session?.store, { agentId: "ops" });
+      const scope = (ownerAgentId: string, accountId = "work") =>
+        resolveTelegramTopicNameCacheScope({cfg:actionCfg, accountId, ownerAgentId});
+      const opsStore = scope("ops");
       await expect(getTopicMetadata("-1001", 99, opsStore)).resolves.toMatchObject({
         name: "Renamed",
         iconCustomEmojiId: "5231419410191111111",
@@ -914,11 +915,12 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       expectFields({ message_thread_id: 99, icon_custom_emoji_id: "5231419410191111111" }, 3);
       expectFields({ message_thread_id: 99, icon_custom_emoji_id: "" }, 4);
       resetTelegramTopicNameCacheForTest();
-      const mainStore = resolveStorePath(actionCfg.session?.store, { agentId: "main" });
+      const mainStore = scope("main");
       const reopened = await getTopicMetadata("-1001", 99, opsStore);
       expect(reopened).toMatchObject({ name: "Renamed", iconColor: 7322096 });
       expect(reopened).not.toHaveProperty("iconCustomEmojiId");
       await expect(getTopicMetadata("-1001", 99, mainStore)).resolves.toBeUndefined();
+      expect((await getTopicMetadata("-1001", 99, scope("ops", "default")))?.name).toBeUndefined();
     });
   });
 });

@@ -3,6 +3,7 @@ import { normalizeAccountId } from "openclaw/plugin-sdk/account-core";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
+import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { resolveDefaultTelegramAccountId } from "./accounts.js";
@@ -209,7 +210,18 @@ export async function updateTopicMetadata(
     return undefined;
   }
   state.store.set(key, merged);
-  await state.persistentStore.register(key, merged);
+  try {
+    await state.persistentStore.register(key, merged);
+  } catch (error) {
+    if (state.store.get(key) === merged) {
+      if (existing) {
+        state.store.set(key, existing);
+      } else {
+        state.store.delete(key);
+      }
+    }
+    throw error;
+  }
   const evictedKey = evictOldest(state.store);
   if (evictedKey) {
     await state.persistentStore.delete(evictedKey);
@@ -261,13 +273,21 @@ export async function getTopicMetadata(
   if (creators) {
     await hydrateTopicStoreState(creators);
   }
+  const refresh = async (source: TopicNameStoreState, keyScope?: string, observed?: "observe") => {
+    try {
+      return await updateTopicMetadata(chatId, threadId, {}, keyScope, "edit", observed);
+    } catch (error) {
+      logVerbose(`telegram: could not refresh topic metadata: ${String(error)}`);
+      return source.store.get(key);
+    }
+  };
   const creator =
     creators?.store.get(key)?.creatorUserId !== undefined
-      ? await updateTopicMetadata(chatId, threadId, {}, owner)
+      ? await refresh(creators, owner)
       : undefined;
   const topic =
     observation || state.store.has(key)
-      ? await updateTopicMetadata(chatId, threadId, {}, scope, "edit", observation)
+      ? await refresh(state, scope, observation)
       : undefined;
   const entry =
     creator?.creatorUserId !== undefined

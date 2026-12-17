@@ -1,6 +1,7 @@
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getTelegramRuntime } from "./runtime.js";
 import { resolveTelegramForumTopicMetadata } from "./forum-topic-metadata.js";
 import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
 import {
@@ -9,6 +10,7 @@ import {
 } from "./runtime.test-support.js";
 import {
   getTopicMetadata,
+  readTelegramTopicSnapshot,
   resolveTelegramAccountTopicCacheScope,
   updateTopicMetadata,
 } from "./topic-name-cache.js";
@@ -31,6 +33,39 @@ describe("topic-name-cache", () => {
     clearTelegramRuntimeForTest();
     resetPluginStateStoreForTests();
     await state.cleanup();
+  });
+
+  it("keeps inbound messages routable when writing an observation fails", async () => {
+    const chat = { id: -100123, type: "supergroup" as const, title: "Chat", is_forum: true as const };
+    const scope = resolveTelegramAccountTopicCacheScope("ops", "work");
+    const inbound = () => resolveTelegramForumTopicMetadata({
+      msg: { message_id: 7, date: 2, chat, text: "Hello" },
+      scope,
+      threadId: 42,
+      observation: "observe",
+    });
+    const open = vi.spyOn(getTelegramRuntime().state, "openKeyedStoreV2");
+    try {
+      const snapshot = () => readTelegramTopicSnapshot(String(chat.id), scope);
+      await snapshot();
+      const opened = open.mock.results[0];
+      if (opened?.type !== "return") throw new Error("Missing topic store");
+      const write = vi.spyOn(opened.value, "register");
+      const failed = new Error("Write unavailable");
+      write.mockRejectedValueOnce(failed);
+      await expect(inbound()).resolves.toMatchObject({topicName: undefined});
+      expect((await snapshot()).has(42)).toBe(false);
+      await updateTopicMetadata(chat.id, 42, {name: "Builds"}, scope);
+      write.mockRejectedValueOnce(failed);
+      await expect(inbound()).resolves.toMatchObject({topicName: "Builds"});
+      expect((await snapshot()).get(42)?.observedAt).toBeUndefined();
+      await inbound();
+      expect((await snapshot()).get(42)?.observedAt).toBeGreaterThan(0);
+      write.mockRejectedValueOnce(failed);
+      await expect(updateTopicMetadata(chat.id, 42, {name:"Releases"}, scope)).rejects.toThrow("Write unavailable");
+    } finally {
+      open.mockRestore();
+    }
   });
 
   it("retains status while waiting for a topic name", async () => {
