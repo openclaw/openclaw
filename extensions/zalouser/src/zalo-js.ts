@@ -22,7 +22,6 @@ import {
   normalizeOptionalString,
   normalizeOptionalStringifiedId,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { sleep } from "openclaw/plugin-sdk/text-utility-runtime";
 import { snapshotApiCredentials, type ZaloCredentialPayload } from "./credential-persistence.js";
 import { buildZaloNameIndex } from "./directory-index.js";
 import { normalizeZaloReactionIcon } from "./reaction.js";
@@ -615,14 +614,13 @@ export async function listZaloFriends(
   );
 }
 
-export async function listZaloFriendsMatching(
-  profileInput: string | null | undefined,
+export function filterZaloFriendsMatching(
+  friends: readonly ZcaFriend[],
   query?: string | null,
-): Promise<ZcaFriend[]> {
-  const friends = await listZaloFriends(profileInput);
+): ZcaFriend[] {
   const q = normalizeOptionalLowercaseString(query);
   if (!q) {
-    return friends;
+    return [...friends];
   }
   const scored = friends
     .map((friend) => {
@@ -635,6 +633,13 @@ export async function listZaloFriendsMatching(
     .filter((entry) => entry.includes)
     .toSorted((a, b) => Number(b.exact) - Number(a.exact));
   return scored.map((entry) => entry.friend);
+}
+
+export async function listZaloFriendsMatching(
+  profileInput: string | null | undefined,
+  query?: string | null,
+): Promise<ZcaFriend[]> {
+  return filterZaloFriendsMatching(await listZaloFriends(profileInput), query);
 }
 
 export async function listZaloGroups(
@@ -659,20 +664,26 @@ export async function listZaloGroups(
   );
 }
 
-export async function listZaloGroupsMatching(
-  profileInput: string | null | undefined,
+export function filterZaloGroupsMatching(
+  groups: readonly ZaloGroup[],
   query?: string | null,
-): Promise<ZaloGroup[]> {
-  const groups = await listZaloGroups(profileInput);
+): ZaloGroup[] {
   const q = normalizeOptionalLowercaseString(query);
   if (!q) {
-    return groups;
+    return [...groups];
   }
   return groups.filter((group) => {
     const id = normalizeLowercaseStringOrEmpty(group.groupId);
     const name = normalizeLowercaseStringOrEmpty(group.name);
     return id.includes(q) || name.includes(q);
   });
+}
+
+export async function listZaloGroupsMatching(
+  profileInput: string | null | undefined,
+  query?: string | null,
+): Promise<ZaloGroup[]> {
+  return filterZaloGroupsMatching(await listZaloGroups(profileInput), query);
 }
 
 export async function listZaloGroupMembers(
@@ -885,6 +896,30 @@ export async function sendZaloLink(
   );
 }
 
+const qrLoginSignals = new WeakMap<
+  ActiveZaloQrLogin,
+  { qrReady: Promise<void>; settled: Promise<void> }
+>();
+
+async function raceWithTimeout(promise: Promise<unknown>, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  const remainingMs = deadline - Date.now();
+  if (remainingMs <= 0) {
+    return;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      promise,
+      new Promise<void>((r) => {
+        timer = setTimeout(r, remainingMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function startZaloQrLogin(params: {
   profile?: string | null;
   force?: boolean;
@@ -936,15 +971,27 @@ export async function startZaloQrLogin(params: {
     const login: ActiveZaloQrLogin = {
       id: randomUUID(),
       startedAt: Date.now(),
-      ...(params.beforeCredentialPersistence
-        ? { beforeCredentialPersistence: params.beforeCredentialPersistence }
-        : {}),
-      ...(params.assertCredentialPersistenceCurrent
-        ? { assertCredentialPersistenceCurrent: params.assertCredentialPersistenceCurrent }
-        : {}),
+      ...(params.beforeCredentialPersistence && {
+        beforeCredentialPersistence: params.beforeCredentialPersistence,
+      }),
+      ...(params.assertCredentialPersistenceCurrent && {
+        assertCredentialPersistenceCurrent: params.assertCredentialPersistenceCurrent,
+      }),
       connected: false,
       waitPromise: Promise.resolve(),
     };
+
+    const qrReadyDeferred = Promise.withResolvers<void>();
+    const settledDeferred = Promise.withResolvers<void>();
+    const failQrLogin = (current: ActiveZaloQrLogin, msg: string) => {
+      current.error = msg;
+      qrReadyDeferred.resolve();
+      settledDeferred.resolve();
+    };
+    qrLoginSignals.set(login, {
+      qrReady: qrReadyDeferred.promise,
+      settled: settledDeferred.promise,
+    });
 
     login.waitPromise = (async () => {
       let capturedCredentials: ZaloCredentialPayload | null = null;
@@ -961,9 +1008,7 @@ export async function startZaloQrLogin(params: {
           }
 
           if (event.actions?.abort) {
-            current.abort = () => {
-              event.actions?.abort?.();
-            };
+            current.abort = () => event.actions?.abort?.();
           }
 
           switch (event.type) {
@@ -972,18 +1017,19 @@ export async function startZaloQrLogin(params: {
               current.qrDataUrl = image.startsWith("data:image")
                 ? image
                 : `data:image/png;base64,${image}`;
+              qrReadyDeferred.resolve();
               break;
             }
             case LoginQRCallbackEventType.QRCodeExpired: {
               try {
                 event.actions.retry();
               } catch {
-                current.error = "QR expired before confirmation. Start login again.";
+                failQrLogin(current, "QR expired before confirmation. Start login again.");
               }
               break;
             }
             case LoginQRCallbackEventType.QRCodeDeclined: {
-              current.error = "QR login was declined on the phone.";
+              failQrLogin(current, "QR login was declined on the phone.");
               break;
             }
             case LoginQRCallbackEventType.GotLoginInfo: {
@@ -1030,6 +1076,9 @@ export async function startZaloQrLogin(params: {
         if (current && current.id === login.id) {
           current.error = formatErrorMessage(error);
         }
+      } finally {
+        qrReadyDeferred.resolve();
+        settledDeferred.resolve();
       }
     })();
 
@@ -1038,33 +1087,24 @@ export async function startZaloQrLogin(params: {
   }
 
   const timeoutMs = resolveTimerTimeoutMs(params.timeoutMs, DEFAULT_QR_START_TIMEOUT_MS, 3000);
-  const deadline = Date.now() + timeoutMs;
-
-  while (Date.now() < deadline) {
-    if (active.error) {
-      resetQrLogin(profile);
-      return {
-        message: `Failed to start QR login: ${active.error}`,
-      };
-    }
-    if (active.connected) {
-      resetQrLogin(profile);
-      return {
-        message: "Zalo already connected.",
-      };
-    }
-    if (active.qrDataUrl) {
-      return {
-        qrDataUrl: active.qrDataUrl,
-        message: "Scan this QR with the Zalo app.",
-      };
-    }
-    await sleep(150);
+  if (!active.error && !active.connected && !active.qrDataUrl) {
+    const ready = qrLoginSignals.get(active)?.qrReady;
+    await raceWithTimeout(
+      ready ? Promise.race([ready, active.waitPromise]) : active.waitPromise,
+      timeoutMs,
+    );
   }
-
-  return {
-    message: "Still preparing QR. Call wait to continue checking login status.",
-  };
+  if (active.error) {
+    resetQrLogin(profile);
+    return { message: `Failed to start QR login: ${active.error}` };
+  }
+  if (active.connected) {
+    resetQrLogin(profile);
+    return { message: "Zalo already connected." };
+  }
+  return active.qrDataUrl
+    ? { qrDataUrl: active.qrDataUrl, message: "Scan this QR with the Zalo app." }
+    : { message: "Still preparing QR. Call wait to continue checking login status." };
 }
 
 export async function waitForZaloQrLogin(params: {
@@ -1082,7 +1122,6 @@ export async function waitForZaloQrLogin(params: {
       message: connected ? "Zalo session is ready." : "No active Zalo QR login in progress.",
     };
   }
-
   if (!isQrLoginFresh(active)) {
     resetQrLogin(profile);
     return {
@@ -1092,31 +1131,23 @@ export async function waitForZaloQrLogin(params: {
   }
 
   const timeoutMs = resolveTimerTimeoutMs(params.timeoutMs, DEFAULT_QR_WAIT_TIMEOUT_MS, 1000);
-  const deadline = Date.now() + timeoutMs;
-
-  while (Date.now() < deadline) {
-    if (active.error) {
-      const message = `Zalo login failed: ${active.error}`;
-      resetQrLogin(profile);
-      return {
-        connected: false,
-        message,
-      };
-    }
-    if (active.connected) {
-      resetQrLogin(profile);
-      return {
-        connected: true,
-        message: "Login successful.",
-      };
-    }
-    await Promise.race([active.waitPromise, sleep(400)]);
+  if (!active.error && !active.connected) {
+    const settled = qrLoginSignals.get(active)?.settled;
+    await raceWithTimeout(
+      settled ? Promise.race([settled, active.waitPromise]) : active.waitPromise,
+      timeoutMs,
+    );
   }
-
-  return {
-    connected: false,
-    message: "Still waiting for QR scan confirmation.",
-  };
+  if (active.error) {
+    const message = `Zalo login failed: ${active.error}`;
+    resetQrLogin(profile);
+    return { connected: false, message };
+  }
+  if (active.connected) {
+    resetQrLogin(profile);
+    return { connected: true, message: "Login successful." };
+  }
+  return { connected: false, message: "Still waiting for QR scan confirmation." };
 }
 
 export async function logoutZaloProfile(

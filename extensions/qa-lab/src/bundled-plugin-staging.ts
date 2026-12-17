@@ -118,32 +118,45 @@ export async function createQaBundledPluginsDir(params: {
   >();
   const roots = resolveQaBundledPluginScanRoots(params.repoRoot);
   const sourceExtensionsRoot = path.join(params.repoRoot, "extensions");
-  for (const pluginId of [...params.allowedPluginIds, ...QA_ALWAYS_STAGE_RUNTIME_PLUGIN_IDS]) {
+  const requestedPluginIds = [...params.allowedPluginIds, ...QA_ALWAYS_STAGE_RUNTIME_PLUGIN_IDS];
+  for (const pluginId of requestedPluginIds) {
     if (!QA_BUNDLED_PLUGIN_ID_PATTERN.test(pluginId)) {
       throw new Error(`invalid QA bundled plugin id: ${pluginId}`);
     }
-    const manifestDirs: string[] = [];
-    for (const sourceRoot of resolveQaBundledPluginScanRoots(params.repoRoot)) {
-      for (const entry of readdirSync(sourceRoot, { withFileTypes: true }).toSorted((left, right) =>
-        left.name.localeCompare(right.name),
-      )) {
-        if (!entry.isDirectory()) {
-          continue;
-        }
-        const candidate = path.join(sourceRoot, entry.name);
-        const manifestPath = path.join(candidate, "openclaw.plugin.json");
-        let manifestId: string | null;
-        try {
-          const parsed = JSON.parse(readFileSync(manifestPath, "utf8")) as { id?: unknown };
-          manifestId = typeof parsed.id === "string" ? parsed.id.trim() || null : null;
-        } catch {
-          manifestId = null;
-        }
-        if (manifestId === pluginId) {
-          manifestDirs.push(candidate);
-        }
+  }
+  const manifestDirsByPluginId = new Map<string, string[]>();
+  for (const sourceRoot of roots) {
+    for (const entry of readdirSync(sourceRoot, { withFileTypes: true }).toSorted((left, right) =>
+      left.name.localeCompare(right.name),
+    )) {
+      if (!entry.isDirectory()) {
+        continue;
+      }
+      const candidate = path.join(sourceRoot, entry.name);
+      const manifestPath = path.join(candidate, "openclaw.plugin.json");
+      let manifestId: string | null;
+      try {
+        const parsed: unknown = JSON.parse(readFileSync(manifestPath, "utf8"));
+        manifestId =
+          parsed && typeof parsed === "object" && "id" in parsed && typeof parsed.id === "string"
+            ? parsed.id.trim() || null
+            : null;
+      } catch {
+        manifestId = null;
+      }
+      if (!manifestId) {
+        continue;
+      }
+      const dirs = manifestDirsByPluginId.get(manifestId);
+      if (dirs) {
+        dirs.push(candidate);
+      } else {
+        manifestDirsByPluginId.set(manifestId, [candidate]);
       }
     }
+  }
+  for (const pluginId of requestedPluginIds) {
+    const manifestDirs = manifestDirsByPluginId.get(pluginId) ?? [];
     const candidates = uniqueStrings([
       ...roots.map((root) => path.join(root, pluginId)).filter(existsSync),
       ...manifestDirs,

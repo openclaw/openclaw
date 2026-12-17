@@ -211,6 +211,10 @@ type RealtimeTelephonyBinding = {
 
 export class RealtimeCallHandler {
   private readonly toolHandlers = new Map<string, ToolHandlerFn>();
+  private readonly wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: MAX_REALTIME_MESSAGE_BYTES,
+  });
   private readonly pendingStreamTokens = new Map<string, PendingStreamToken>();
   private readonly activeSockets = new Set<WebSocket>();
   private readonly serverClosingSockets = new WeakSet<WebSocket>();
@@ -304,11 +308,7 @@ export class RealtimeCallHandler {
     const providerName = callerMeta.providerName;
     const adapter = new StreamFrameAdapter(providerName);
 
-    const wss = new WebSocketServer({
-      noServer: true,
-      maxPayload: MAX_REALTIME_MESSAGE_BYTES,
-    });
-    wss.handleUpgrade(request, socket, head, (ws) => {
+    this.wss.handleUpgrade(request, socket, head, (ws) => {
       this.activeSockets.add(ws);
       let telephonyBinding: RealtimeTelephonyBinding | null = null;
       let initialized = false;

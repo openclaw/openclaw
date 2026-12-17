@@ -2,6 +2,7 @@ import type { Model, ProviderCallStreamOptions } from "openclaw/plugin-sdk/llm";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { makeProviderModel } from "../../packages/ai/src/providers/provider-model.test-support.js";
 import { buildGoogleProvider } from "./provider-registration.js";
+import { finalizeGoogleContinuationRequest } from "./transport-continuation.js";
 import type { GoogleContinuationOptions } from "./transport-stream-types.js";
 
 const { guardedFetch } = vi.hoisted(() => ({ guardedFetch: vi.fn() }));
@@ -292,5 +293,49 @@ describe("actual routed Google continuation transport", () => {
     ).result();
     expect(result.stopReason).toBe("length");
     expect(result.providerReplay).toBeUndefined();
+  });
+
+  it("checks exact continuation wire size without double-serializing the payload", () => {
+    const payload = { contents: [{ parts: [{ text: "hello" }] }] };
+    const stringifySpy = vi.spyOn(JSON, "stringify");
+    try {
+      const finalized = finalizeGoogleContinuationRequest(payload, {
+        model,
+        url: "https://router.example/v1/native/google-gemini/v1beta",
+        headers: { Authorization: "Bearer synthetic-proxy-key" },
+      });
+      const payloadCalls = stringifySpy.mock.calls.filter(([arg]) => arg === payload);
+      const requestCalls = stringifySpy.mock.calls.filter(([arg]) => arg === finalized.request);
+      expect(payloadCalls).toHaveLength(1);
+      expect(requestCalls).toHaveLength(0);
+    } finally {
+      stringifySpy.mockRestore();
+    }
+
+    const emptyPayload = {};
+    const emptyBase = finalizeGoogleContinuationRequest(emptyPayload, {
+      model,
+      url: "https://router.example/v1/native/google-gemini/v1beta",
+      headers: { Authorization: "Bearer synthetic-proxy-key" },
+    });
+    expect(emptyBase.request).toEqual({});
+
+    const nearLimitPayload = { text: "a".repeat(20_000_000 - 15) };
+    expect(Buffer.byteLength(JSON.stringify(nearLimitPayload), "utf8")).toBeLessThan(20_000_000);
+    expect(() =>
+      finalizeGoogleContinuationRequest(nearLimitPayload, {
+        model,
+        url: "https://router.example/v1/native/google-gemini/v1beta",
+        headers: { Authorization: "Bearer synthetic-proxy-key" },
+      }),
+    ).not.toThrow();
+    const overLimitPayload = { text: "a".repeat(20_000_000 - 10) };
+    expect(() =>
+      finalizeGoogleContinuationRequest(overLimitPayload, {
+        model,
+        url: "https://router.example/v1/native/google-gemini/v1beta",
+        headers: { Authorization: "Bearer synthetic-proxy-key" },
+      }),
+    ).toThrow(/must be smaller than 20000000 bytes/);
   });
 });

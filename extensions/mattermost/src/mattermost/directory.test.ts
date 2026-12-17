@@ -165,7 +165,7 @@ describe("mattermost directory", () => {
     ]);
   });
 
-  it("paginates team members before resolving peer directory users in batches", async () => {
+  it("hydrates peer directory users page by page and stops early when limit is reached", async () => {
     const firstPageMembers = Array.from({ length: 200 }, (_, index) => ({
       user_id: `user-${index + 1}`,
     }));
@@ -175,8 +175,8 @@ describe("mattermost directory", () => {
         .fn()
         .mockResolvedValueOnce([{ id: "team-1" }])
         .mockResolvedValueOnce(firstPageMembers)
-        .mockResolvedValueOnce([{ user_id: "user-201" }, { user_id: "user-202" }])
         .mockResolvedValueOnce([{ id: "user-1", username: "alice" }])
+        .mockResolvedValueOnce([{ user_id: "user-201" }, { user_id: "user-202" }])
         .mockResolvedValueOnce([
           { id: "user-201", username: "zara" },
           { id: "user-202", username: "yuki" },
@@ -199,15 +199,37 @@ describe("mattermost directory", () => {
     ]);
 
     expect(client.request).toHaveBeenNthCalledWith(2, "/teams/team-1/members?page=0&per_page=200");
-    expect(client.request).toHaveBeenNthCalledWith(3, "/teams/team-1/members?page=1&per_page=200");
-    expect(client.request).toHaveBeenNthCalledWith(4, "/users/ids", {
+    expect(client.request).toHaveBeenNthCalledWith(3, "/users/ids", {
       method: "POST",
       body: JSON.stringify(firstPageMembers.map((member) => member.user_id)),
     });
+    expect(client.request).toHaveBeenNthCalledWith(4, "/teams/team-1/members?page=1&per_page=200");
     expect(client.request).toHaveBeenNthCalledWith(5, "/users/ids", {
       method: "POST",
       body: JSON.stringify(["user-201", "user-202"]),
     });
+
+    const limitedClient = {
+      token: "token-default",
+      request: vi
+        .fn()
+        .mockResolvedValueOnce([{ id: "team-1" }])
+        .mockResolvedValueOnce(firstPageMembers)
+        .mockResolvedValueOnce([
+          { id: "user-1", username: "alice" },
+          { id: "user-2", username: "bob" },
+        ]),
+    };
+    createMattermostClientMock.mockReturnValue(limitedClient);
+
+    await expect(
+      listMattermostDirectoryPeers({
+        cfg: {} as never,
+        runtime: {} as never,
+        limit: 1,
+      }),
+    ).resolves.toEqual([{ kind: "user", id: "user:user-1", name: "alice", handle: undefined }]);
+    expect(limitedClient.request).toHaveBeenCalledTimes(3);
   });
 
   it("uses user search when a query is present and applies limits", async () => {

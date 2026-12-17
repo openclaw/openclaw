@@ -110,15 +110,28 @@ export async function getCacheStats(): Promise<{
   newestAt?: string;
 }> {
   const stickers = await getAllCachedStickers();
-  if (stickers.length === 0) {
+  const first = stickers[0];
+  if (!first) {
     return { count: 0 };
   }
-  const sorted = stickers.toSorted(
-    (a, b) => new Date(a.cachedAt).getTime() - new Date(b.cachedAt).getTime(),
-  );
+  let oldestAt = first.cachedAt;
+  let newestAt = first.cachedAt;
+  let oldestTime = Date.parse(oldestAt);
+  let newestTime = oldestTime;
+  for (const sticker of stickers) {
+    const time = Date.parse(sticker.cachedAt);
+    if (time < oldestTime) {
+      oldestTime = time;
+      oldestAt = sticker.cachedAt;
+    }
+    if (time > newestTime) {
+      newestTime = time;
+      newestAt = sticker.cachedAt;
+    }
+  }
   return {
     count: stickers.length,
-    oldestAt: sorted[0]?.cachedAt,
-    newestAt: sorted[sorted.length - 1]?.cachedAt,
+    oldestAt,
+    newestAt,
   };
 }

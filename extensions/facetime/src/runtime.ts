@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { PluginRuntime, RuntimeLogger } from "openclaw/plugin-sdk/plugin-runtime";
-import { sleep } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeFaceTimeCallEvent } from "./call-events.js";
 import { resolveFaceTimeConfig, validateFaceTimeConfig, type FaceTimeConfig } from "./config.js";
 import { installFaceTimeDriver } from "./driver-setup.js";
@@ -39,7 +38,11 @@ import {
   readOutboundCallUUID,
   readOutboundProxyIdentifier,
 } from "./runtime-helper-results.js";
-import { FaceTimeCallRegistry, type FaceTimeRuntimeStatus } from "./runtime-state.js";
+import {
+  type ActiveFaceTimeCall,
+  FaceTimeCallRegistry,
+  type FaceTimeRuntimeStatus,
+} from "./runtime-state.js";
 import { buildFaceTimeRuntimeStatus } from "./runtime-status.js";
 import { runFaceTimeSetup, type FaceTimeSetupReport } from "./setup.js";
 
@@ -74,7 +77,22 @@ export async function createFaceTimeRuntime(params: {
     throw new Error(`Invalid facetime config: ${validation.errors.join("; ")}`);
   }
 
-  const calls = new FaceTimeCallRegistry();
+  const callRegistrationWaiters = new Set<() => void>();
+  const notifyCallRegistrationWaiters = () => {
+    for (const wake of callRegistrationWaiters) {
+      wake();
+    }
+  };
+  const calls = new (class extends FaceTimeCallRegistry {
+    override create(call: ActiveFaceTimeCall): void {
+      super.create(call);
+      notifyCallRegistrationWaiters();
+    }
+    override retainAlias(call: ActiveFaceTimeCall, identity: string): void {
+      super.retainAlias(call, identity);
+      notifyCallRegistrationWaiters();
+    }
+  })();
   const pendingDialStore = new PendingFaceTimeDialStore(
     params.runtime.state.openKeyedStoreV2({
       namespace: "pending-dial",
@@ -509,11 +527,28 @@ export async function createFaceTimeRuntime(params: {
             };
           }
         }
-        for (let attempt = 0; attempt < OUTBOUND_RECONCILE_ATTEMPTS && !call; attempt += 1) {
-          call = findCall();
-          if (!call && attempt + 1 < OUTBOUND_RECONCILE_ATTEMPTS) {
-            await sleep(OUTBOUND_RECONCILE_INTERVAL_MS);
-          }
+        call = findCall();
+        if (!call && !stopping) {
+          call = await new Promise<ActiveFaceTimeCall | undefined>((resolve) => {
+            const finish = (found: ActiveFaceTimeCall | undefined) => {
+              clearTimeout(timer);
+              callRegistrationWaiters.delete(onCallRegistered);
+              resolve(found);
+            };
+            const onCallRegistered = () => {
+              const found = findCall();
+              if (found || stopping) {
+                finish(found);
+              }
+            };
+            const timer = setTimeout(
+              () => finish(findCall()),
+              OUTBOUND_RECONCILE_ATTEMPTS * OUTBOUND_RECONCILE_INTERVAL_MS,
+            );
+            timer.unref();
+            callRegistrationWaiters.add(onCallRegistered);
+            onCallRegistered();
+          });
         }
       }
       if (!call) {
@@ -602,6 +637,7 @@ export async function createFaceTimeRuntime(params: {
     },
     async stop() {
       stopping = true;
+      notifyCallRegistrationWaiters();
       if (outboundReconcileTimer) {
         clearTimeout(outboundReconcileTimer);
         outboundReconcileTimer = undefined;

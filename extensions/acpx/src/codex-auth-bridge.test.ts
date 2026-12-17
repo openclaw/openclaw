@@ -558,6 +558,31 @@ describe("prepareAcpxCodexAuthConfig", () => {
     expect((await captureGeneratedCodexWrapperStderr(source)).log).toBe(expected);
   });
 
+  it("compacts multi-chunk stderr past the high-water mark to the exact 256 KiB tail", async () => {
+    const { root, stateDir, generated, prepare } = createWrapperFixture();
+    const stderrScript = path.join(root, "emit-large-stderr.mjs");
+    const chunkSize = 100 * 1024;
+    await fs.writeFile(
+      stderrScript,
+      `for (const ch of ["a", "b", "c", "d", "e", "f"]) {
+        process.stderr.write(ch.repeat(${chunkSize - 1}) + "\\n");
+      }`,
+      "utf8",
+    );
+    await prepare();
+
+    const leaseId = "lease-large-tail";
+    await runConfigured(generated.wrapperPath, stderrScript, leaseId, 1024 * 1024);
+    const log = await fs.readFile(
+      path.join(stateDir, "acpx", `codex-acp-wrapper.stderr.${leaseId}.log`),
+      "utf8",
+    );
+    const full = ["a", "b", "c", "d", "e", "f"]
+      .map((ch) => `${ch.repeat(chunkSize - 1)}\n`)
+      .join("");
+    expect(log).toBe(full.slice(-WRAPPER_STDERR_LOG_MAX_CHARS));
+  });
+
   it("does not normalize custom Claude commands that only mention the package name", async () => {
     const { prepare, config } = createWrapperFixture();
     const command =

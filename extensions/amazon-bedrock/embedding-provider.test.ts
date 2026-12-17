@@ -268,6 +268,9 @@ it.each([
       expect(client.endpoint).toBe(privateUrl);
     }
 
+    const destroySpy = vi.spyOn(bedrockRuntimeSdk.BedrockRuntimeClient.prototype, "destroy");
+    const ctorCallsBefore = vi.mocked(bedrockRuntimeSdk.BedrockRuntimeClient).mock.calls.length;
+
     await expect(provider.embed("memory", { inputType: "query" })).resolves.toEqual([0.6, 0.8]);
     await expect(
       provider.embedBatch(["first", "second"], { inputType: "document" }),
@@ -275,6 +278,13 @@ it.each([
       [0, 1],
       [0.6, 0.8],
     ]);
+
+    expect(
+      vi.mocked(bedrockRuntimeSdk.BedrockRuntimeClient).mock.calls.length - ctorCallsBefore,
+    ).toBe(1);
+    expect(destroySpy).not.toHaveBeenCalled();
+    await provider.close?.();
+    expect(destroySpy).toHaveBeenCalledTimes(1);
 
     expect(send).toHaveBeenCalledTimes(2);
     for (const [index, request] of [

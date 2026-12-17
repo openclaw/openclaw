@@ -278,22 +278,31 @@ describe("zalouser account adapter routing", () => {
 
     listZaloFriendsMatchingMock.mockResolvedValue([
       { userId: "42", displayName: "Work User" } as never,
+      { userId: "43", displayName: "Second User" } as never,
     ]);
 
     const result = await resolveTargets({
       cfg: workConfig,
-      inputs: ["Work User"],
+      inputs: ["Work User", "Second User"],
       kind: "user",
       runtime: createNonExitingRuntimeEnv(),
     });
 
-    expect(listZaloFriendsMatchingMock).toHaveBeenCalledWith("work-profile", "Work User");
+    expect(listZaloFriendsMatchingMock).toHaveBeenCalledTimes(1);
+    expect(listZaloFriendsMatchingMock).toHaveBeenCalledWith("work-profile");
     expect(result).toEqual([
       {
         input: "Work User",
         resolved: true,
         id: "42",
         name: "Work User",
+        note: undefined,
+      },
+      {
+        input: "Second User",
+        resolved: true,
+        id: "43",
+        name: "Second User",
         note: undefined,
       },
     ]);

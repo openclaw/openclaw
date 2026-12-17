@@ -555,7 +555,7 @@ extensions/qa-channel/src/channel.ts	3
 extensions/qa-channel/src/gateway.ts	2
 extensions/qa-lab/src/auth-profile.fixture.ts	3
 extensions/qa-lab/src/browser-runtime.ts	2
-extensions/qa-lab/src/bundled-plugin-staging.ts	4
+extensions/qa-lab/src/bundled-plugin-staging.ts	3
 extensions/qa-lab/src/bus-server.ts	3
 extensions/qa-lab/src/bus-state.ts	1
 extensions/qa-lab/src/character-eval.ts	2

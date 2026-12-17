@@ -21,6 +21,7 @@ import {
 
 const MAX_NATIVE_HOOK_BRIDGE_RESPONSE_BYTES = 5_000_000;
 const NATIVE_HOOK_BRIDGE_RETRY_INTERVAL_MS = 25;
+const NATIVE_HOOK_BRIDGE_RETRY_MAX_INTERVAL_MS = 200;
 export const NATIVE_HOOK_BRIDGE_REPLACEMENT_RECORD_GRACE_MS = 250;
 export const NATIVE_HOOK_RELAY_BRIDGE_STALE_REGISTRATION_ERROR =
   "native hook relay bridge stale registration";
@@ -44,6 +45,7 @@ export async function invokeNativeHookRelayBridge(
   );
   timer.unref();
   let lastError: unknown = new Error("native hook relay bridge not found");
+  let retryDelayMs = NATIVE_HOOK_BRIDGE_RETRY_INTERVAL_MS;
   try {
     while (performance.now() - startedAt < timeoutMs) {
       signal.throwIfAborted();
@@ -83,17 +85,21 @@ export async function invokeNativeHookRelayBridge(
         signal.throwIfAborted();
         lastError = error;
         const elapsedMs = performance.now() - startedAt;
-        if (
-          error instanceof Error &&
-          error.message === "native hook relay bridge not found" &&
-          elapsedMs >= registrationTimeoutMs
-        ) {
+        const isNotFound =
+          error instanceof Error && error.message === "native hook relay bridge not found";
+        if (isNotFound && elapsedMs >= registrationTimeoutMs) {
           break;
         }
         if (!isRetryableNativeHookRelayBridgeLookupError({ error, elapsedMs })) {
           break;
         }
-        await sleep(Math.min(NATIVE_HOOK_BRIDGE_RETRY_INTERVAL_MS, timeoutMs - elapsedMs), signal);
+        const retryBudgetMs = isNotFound
+          ? Math.min(timeoutMs, registrationTimeoutMs)
+          : isNativeHookRelayBridgeStaleRegistrationError(error)
+            ? Math.min(timeoutMs, NATIVE_HOOK_BRIDGE_REPLACEMENT_RECORD_GRACE_MS)
+            : timeoutMs;
+        await sleep(Math.min(retryDelayMs, retryBudgetMs - elapsedMs), signal);
+        retryDelayMs = Math.min(retryDelayMs * 2, NATIVE_HOOK_BRIDGE_RETRY_MAX_INTERVAL_MS);
       }
     }
     signal.throwIfAborted();

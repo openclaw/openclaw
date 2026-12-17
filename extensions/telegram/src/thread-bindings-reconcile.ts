@@ -17,6 +17,8 @@ type TelegramAcpBindingReconciliationParams = {
   prepareSession?: AcpSessionEntryPreparer;
 };
 
+const ACP_RECONCILE_CONCURRENCY = 8;
+
 export async function reconcileTelegramAcpBindingsOnStartup(
   params: TelegramAcpBindingReconciliationParams,
 ): Promise<void> {
@@ -31,12 +33,12 @@ export async function reconcileTelegramAcpBindingsOnStartup(
       acpSessionKeys.add(binding.targetSessionKey);
     }
 
-    const staleSessionKeys = new Set<string>();
-    for (const targetSessionKey of acpSessionKeys) {
+    const prepareSession = params.prepareSession ?? prepareAcpSessionEntryRead;
+    const inspectSession = async (targetSessionKey: string): Promise<boolean> => {
       const input = { sessionKey: targetSessionKey };
-      const preparation = (params.prepareSession ?? prepareAcpSessionEntryRead)(input);
+      const preparation = prepareSession(input);
       if (!preparation && !isAcpSessionKey(targetSessionKey)) {
-        continue;
+        return false;
       }
       const prepared = preparation ? await preparation : undefined;
       if (prepared) {
@@ -45,16 +47,32 @@ export async function reconcileTelegramAcpBindingsOnStartup(
       }
       const sessionEntry = prepared ? prepared.session : await readAcpSessionEntryAsync(input);
       if (!sessionEntry || sessionEntry.storeReadFailed) {
-        continue;
+        return false;
       }
-      const isStale =
+      return (
         !sessionEntry.entry ||
         sessionEntry.entry.status === "failed" ||
         sessionEntry.entry.status === "killed" ||
         sessionEntry.entry.status === "timeout" ||
-        sessionEntry.acp?.state === "error";
-      if (isStale) {
-        staleSessionKeys.add(targetSessionKey);
+        sessionEntry.acp?.state === "error"
+      );
+    };
+
+    const staleSessionKeys = new Set<string>();
+    const sessionKeyList = [...acpSessionKeys];
+    for (let i = 0; i < sessionKeyList.length; i += ACP_RECONCILE_CONCURRENCY) {
+      const batch = sessionKeyList.slice(i, i + ACP_RECONCILE_CONCURRENCY);
+      const settled = await Promise.allSettled(batch.map(inspectSession));
+      for (const [index, result] of settled.entries()) {
+        if (result.status === "rejected") {
+          throw result.reason;
+        }
+        if (result.value) {
+          const sessionKey = batch[index];
+          if (sessionKey !== undefined) {
+            staleSessionKeys.add(sessionKey);
+          }
+        }
       }
     }
 
