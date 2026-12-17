@@ -47,6 +47,7 @@ export type ScribeJob = {
   id: string;
   declarationKey?: string;
   agentId?: string;
+  effectiveAgentId?: string | null;
   enabled: boolean;
   configRevision?: string;
   sessionTarget?: string;
@@ -378,9 +379,10 @@ async function pairScribe(
   return { session, job };
 }
 
-async function findJobs(host: ScribeReader, agentId: string) {
+async function findJobs(host: ScribeReader, agentId?: string) {
   const jobs = new Map<string, ScribeJob[]>();
-  for (let offset: number | null = 0, page = 0; offset !== null && page < 10; page++) {
+  let offset: number | null = 0;
+  for (let page = 0; offset !== null && page < 10; page++) {
     const result: { jobs?: unknown[]; nextOffset?: number | null; hasMore?: boolean } =
       await host.request("cron.list", { agentId, includeDisabled: true, limit: 200, offset });
     for (const job of result?.jobs ?? []) {
@@ -396,7 +398,25 @@ async function findJobs(host: ScribeReader, agentId: string) {
     }
     offset = result?.hasMore && typeof result.nextOffset === "number" ? result.nextOffset : null;
   }
-  return jobs;
+  return { jobs, complete: offset === null };
+}
+
+export async function hasScribeSetup(
+  host: ScribeReader,
+  agentId: string,
+  scribe: ScribeDefinition,
+  members: readonly string[],
+) {
+  const shared = members.length > 1;
+  const { jobs, complete } = await findJobs(host, shared ? undefined : agentId);
+  const existing = jobs.get(scribeDeclarationKey(scribe.id)) ?? [];
+  return (
+    !complete ||
+    existing.some(
+      (job) => !shared || (job.effectiveAgentId && members.includes(job.effectiveAgentId)),
+    ) ||
+    (await findSessions(host, agentId, scribe)).length > 0
+  );
 }
 
 function readHistory(host: ScribeReader, session: ScribeSession, agentId: string, cursor?: string) {
@@ -591,7 +611,7 @@ export async function loadScribes(
   target?: Pick<Page, "s" | "feature"> | "count",
   previous?: readonly ScribeSnapshot[],
 ): Promise<ScribeSnapshot[]> {
-  const jobs = await findJobs(host, agentId);
+  const { jobs } = await findJobs(host, agentId);
   const view = target === "count" ? undefined : target;
   return Promise.all(
     SCRIBES.map(async (scribe) => {
