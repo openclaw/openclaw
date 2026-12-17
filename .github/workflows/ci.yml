@@ -5593,6 +5593,10 @@ jobs:
           swift_test_args=(--package-path apps/macos --build-system native --enable-code-coverage --disable-index-store -Xswiftc -gline-tables-only --skip-build)
           source .ci-harness/scripts/ci-collect-checks.sh
           if [[ -f scripts/test-macos-native.mts ]]; then
+            # Frozen targets can predate this launcher option.
+            if grep -Fq -- '--require-swift-testing' scripts/test-macos-native.mts; then
+              swift_test_args+=(--require-swift-testing)
+            fi
             logical_cpu="$(sysctl -n hw.logicalcpu)"
             if [[ ! "$logical_cpu" =~ ^[1-9][0-9]*$ ]]; then
               echo "Invalid macOS logical CPU count: $logical_cpu" >&2
