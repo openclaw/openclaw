@@ -669,6 +669,14 @@ export function createSessionTranscriptActiveContextReader(
       header ? 1 : 0,
       new Set(settings.filter((row) => !selectedBySeq.has(row.seq)).map((row) => row.seq)),
     );
+    const omittedAfterBoundary =
+      boundary &&
+      ((selection.omittedRow !== undefined &&
+        selection.omittedRow.active_position > boundary.active_position) ||
+        (fitted.truncated &&
+          selectedRows.some(
+            (row) => row.active_position > boundary.active_position && !sizes.has(row.event_seq),
+          )));
     const version = projection.version;
     consume(
       [
@@ -691,6 +699,7 @@ export function createSessionTranscriptActiveContextReader(
       totalEvents: projection.state.activeEventCount,
       transcriptMutationAt: version.updatedAt,
       truncated,
+      ...(omittedAfterBoundary ? { omittedAfterBoundary: true as const } : {}),
       ...(!truncated &&
       !fence &&
       !projection.hasUnindexedPrefix &&

@@ -36,6 +36,7 @@ export type SessionManagerBoundedView = Pick<
   | "parents"
   | "firstKeptRanges"
   | "cacheTtlProjectionPrefixes"
+  | "omittedAfterBoundary"
 > & { truncated?: boolean; serializedBytes?: number };
 export type SessionManagerBoundedContext = SessionManagerBoundedView &
   Pick<

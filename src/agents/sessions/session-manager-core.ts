@@ -209,7 +209,7 @@ export class SessionManagerCore extends SessionManagerNavigation {
     this.assertTranscriptViewAvailable();
     this.transcriptVersion = version ?? bounded?.version;
     this.boundedHistoryTruncated = bounded?.truncated === true;
-    this.historyGuardDropped = false;
+    this.historyGuardDropped = bounded?.omittedAfterBoundary === true;
     this.historyGuardSnapshot = undefined;
     this.cacheTtlProjectionPrefixes = undefined;
     this.boundedFirstKeptById.clear();
@@ -511,7 +511,8 @@ export class SessionManagerCore extends SessionManagerNavigation {
     const storedBoundary = boundary && this.byId.get(boundary.id);
     const truncated =
       this.boundedHistoryTruncated &&
-      (!boundary ||
+      (this.historyGuardDropped ||
+        !boundary ||
         ((storedBoundary?.type === "compaction" || storedBoundary?.type === "reset") &&
           storedBoundary.firstKeptEntryId !== undefined &&
           storedBoundary.firstKeptEntryId !== boundary.firstKeptEntryId));

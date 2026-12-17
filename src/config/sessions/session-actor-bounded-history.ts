@@ -133,6 +133,15 @@ export function readSessionActorBoundedHistory(
   const bySequence = new Map(active.map((row) => [row.rawSeq, row]));
   rows.splice(0, rows.length, ...fitted.rows.map((row) => bySequence.get(row.seq)!));
   const serializedBytes = fitted.serializedBytes;
+  const retainedRows = fitted.truncated ? new Set(rows) : undefined;
+  const omittedAfterBoundary =
+    boundary &&
+    ((selection.omittedRow !== undefined &&
+      selection.omittedRow.activePosition > boundary.activePosition) ||
+      (retainedRows &&
+        selectedRows.some(
+          (row) => row.activePosition > boundary.activePosition && !retainedRows.has(row),
+        )));
   truncated ||= fitted.truncated;
   if (injected && !rows.includes(injected)) {
     injected = undefined;
@@ -220,6 +229,7 @@ export function readSessionActorBoundedHistory(
       totalEvents: active.length,
       transcriptMutationAt: version.updatedAt,
       truncated,
+      ...(omittedAfterBoundary ? { omittedAfterBoundary: true as const } : {}),
       ...(!truncated && selectedRows.length === active.length ? { completeActivePath: true } : {}),
     },
   };

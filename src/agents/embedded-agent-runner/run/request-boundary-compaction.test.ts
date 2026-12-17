@@ -690,7 +690,7 @@ describe("history guard compaction at the request boundary", () => {
     expect(requests).toHaveLength(1);
   });
 
-  it.each([false, true])(
+  it.each([false, true, "summary-only"] as const)(
     "reports an omitted active slice after an oversized tool result (prior checkpoint: %s)",
     async (priorCheckpoint) => {
       const { scope, writer } = await stored();
@@ -701,9 +701,23 @@ describe("history guard compaction at the request boundary", () => {
       if (priorCheckpoint) {
         await writer.appendCompactionAsync(
           checkpointText({ Goal: "Preserve earlier history." }),
-          expectDefined(writer.getLeafId()),
+          priorCheckpoint === "summary-only"
+            ? "summary-only-checkpoint"
+            : expectDefined(writer.getLeafId()),
           100,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          priorCheckpoint === "summary-only" ? "summary-only-checkpoint" : undefined,
         );
+        if (priorCheckpoint === "summary-only") {
+          const summarized = await open(scope, { maxBytes: 32_768, maxEvents: 40 });
+          expect(summarized.getHistoryGuardPressure({ maxBytes: 32_768, maxEvents: 40 })).toEqual({
+            shouldCompact: false,
+            historyDropped: false,
+          });
+        }
       }
       await writer.appendMessageAsync(
         createAssistant(
