@@ -13,7 +13,7 @@ export const AutomationChecksSchema = Type.Array(
   {
     maxItems: MAX_AUTOMATION_CHECKS,
     description:
-      "record_result: for a broken check in this job, hold its checkpoint and ask the creating conversation to fix it with {id, requestRepair: reason}. Use a stable check id. Report {id, verified: true} only after that check succeeds. No match or waiting on someone is normal.",
+      'Report all checks and the overall outcome in one record_result call. For partial success: {"action":"record_result","outcome":"done","summary":"Processed available items","checks":[{"id":"calendar","requestRepair":"Reader failed"}]}. Hold the broken check’s checkpoint. The creating conversation handles repair. After recovery use the same ID with verified:true. No match or waiting is normal.',
   },
 );
 export type AutomationChecks = Static<typeof AutomationChecksSchema>;
