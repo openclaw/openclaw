@@ -112,16 +112,24 @@ describeTelegramDispatch("Forum topic labels", () => {
       const chatId = -10042;
       const scope = resolveTelegramTopicNameCacheScope({ cfg: {}, accountId: "default" });
       const title = "Existing";
-      const chat = { id: chatId, type: "supergroup" as const, title: "Discussion", is_forum: true as const };
+      const chat = {
+        id: chatId,
+        type: "supergroup" as const,
+        title: "Discussion",
+        is_forum: true as const,
+      };
       if (intent === "ambiguous prior forum title") {
         await updateTopicMetadata(chatId, id, { name: title, nameSource: "automatic" }, scope);
       } else if (implicit) {
         await resolveTelegramForumTopicMetadata({
           msg: {
-            chat, date: 1, message_id: id,
+            chat,
+            date: 1,
+            message_id: id,
             forum_topic_created: { name: title, is_name_implicit: true, icon_color: 7322096 },
           },
-          threadId: id, scope,
+          threadId: id,
+          scope,
         });
       } else if (implicit === false) {
         await updateTopicMetadata(chatId, id, { name: title }, scope);
@@ -129,7 +137,8 @@ describeTelegramDispatch("Forum topic labels", () => {
       resetTelegramTopicNameCacheForTest();
       const { nameSource: topicNameSource } = await resolveTelegramForumTopicMetadata({
         msg: { chat, date: 2, message_id: id + 1, text: "Review the build" },
-        threadId: id, scope,
+        threadId: id,
+        scope,
       });
       const renamed = intent === "renamed during generation";
       generateTopicLabel.mockImplementation(async () => {

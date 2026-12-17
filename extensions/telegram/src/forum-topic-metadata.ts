@@ -45,7 +45,9 @@ export async function resolveTelegramForumTopicMetadata(params: {
           ? "quoted"
           : !creation.is_name_implicit
             ? "created"
-            : direct ? "automatic" : "forum-implicit",
+            : direct
+              ? "automatic"
+              : "forum-implicit",
         creatorUserId,
         iconColor: creation.icon_color,
         iconCustomEmojiId: creation.icon_custom_emoji_id,
@@ -88,7 +90,11 @@ export async function resolveTelegramForumTopicMetadata(params: {
   topic ??= await getTopicMetadata(chatId, threadId, scope, params.observation);
   const source = topic?.nameSource;
   const nameSource =
-    source === "forum-implicit" ? ("automatic" as const) : !direct && source === "automatic" ? undefined : source;
+    source === "forum-implicit"
+      ? ("automatic" as const)
+      : !direct && source === "automatic"
+        ? undefined
+        : source;
   return {
     topicName: topic?.name,
     nameSource: historicalImplicit && !topic?.name ? ("quoted" as const) : nameSource,
