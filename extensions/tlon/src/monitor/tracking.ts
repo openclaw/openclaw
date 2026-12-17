@@ -4,11 +4,11 @@ export function createParticipatedThreadTracker() {
   const cache = createDedupeCache({ ttlMs: 0, maxSize: 2_000 });
 
   return {
-    add: (nest: string,parentId: string) => {
+    add: (nest: string, parentId: string) => {
       cache.check(`${nest}:${parentId}`);
     },
-    has: (nest: string,parentId: string) => {
-      const key=`${nest}:${parentId}`;
+    has: (nest: string, parentId: string) => {
+      const key = `${nest}:${parentId}`;
       if (!cache.peek(key)) {
         return false;
       }

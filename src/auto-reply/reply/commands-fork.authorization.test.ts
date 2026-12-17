@@ -39,11 +39,17 @@ it.each(["unchanged", "private", "admission", "native", "binding", "recap"] as c
     await withOpenClawTestState({ label: "fork-command-authority" }, async (state) => {
       const direct = stage === "private";
       const parent = direct ? "42" : "-100123";
-      const key = direct ? "agent:main:telegram:direct:42:thread:7" : "agent:main:telegram:group:-100123:topic:7";
+      const key = direct
+        ? "agent:main:telegram:direct:42:thread:7"
+        : "agent:main:telegram:group:-100123:topic:7";
       const cfg = {
         agents: { defaults: { workspace: state.workspaceDir } },
         commands: { allowFrom: { telegram: ["42"] } },
-        messages: { groupChat: { visibleReplies: direct ? "message_tool" as const : "automatic" as const } },
+        messages: {
+          groupChat: {
+            visibleReplies: direct ? ("message_tool" as const) : ("automatic" as const),
+          },
+        },
       };
       await state.writeConfig(cfg);
       setRuntimeConfigSnapshot(cfg);
@@ -57,7 +63,7 @@ it.each(["unchanged", "private", "admission", "native", "binding", "recap"] as c
       const plugin: ChannelPlugin = {
         ...createChannelTestPluginBase({
           id: "telegram",
-          capabilities: { chatTypes: ["group","direct"], threads: true },
+          capabilities: { chatTypes: ["group", "direct"], threads: true },
         }),
         conversationBindings: {
           prepareFork: async (input) => ({
@@ -95,7 +101,7 @@ it.each(["unchanged", "private", "admission", "native", "binding", "recap"] as c
         messaging: { resolveDeliveryTarget: () => ({ to: parent, threadId: "89" }) },
         outbound: {
           deliveryMode: "direct",
-          sendText: async ({to, threadId}) => {
+          sendText: async ({ to, threadId }) => {
             expect(to).toBe(parent);
             expect(String(threadId)).toBe("89");
             effects.push("recap");

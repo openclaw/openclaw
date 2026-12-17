@@ -196,8 +196,12 @@ describe("monitorTlonProvider bot-owned thread mention policy", () => {
         expect(inboundRuntimeMock.buildContext).toHaveBeenCalledWith(
           expect.objectContaining({
             messageId: row.rawReplyId,
-            conversation:expect.objectContaining({id:channelNest,threadId:"1234"}),
-            reply:expect.objectContaining({replyToId:"1234",messageThreadId:"1234",threadParentId:channelNest}),
+            conversation: expect.objectContaining({ id: channelNest, threadId: "1234" }),
+            reply: expect.objectContaining({
+              replyToId: "1234",
+              messageThreadId: "1234",
+              threadParentId: channelNest,
+            }),
             extra: expect.objectContaining({
               ReplyThreading: { implicitCurrentMessage: "deny" },
             }),
@@ -209,8 +213,10 @@ describe("monitorTlonProvider bot-owned thread mention policy", () => {
           ([value]) => value.mark === "channel-action-1",
         );
         expect(replies).toHaveLength(row.directReply ? 1 : 0);
-        if(row.directReply){
-          expect(replies[0]?.[0]).toMatchObject({json:{channel:{nest:channelNest,action:{post:{reply:{id:"1.234"}}}}}});
+        if (row.directReply) {
+          expect(replies[0]?.[0]).toMatchObject({
+            json: { channel: { nest: channelNest, action: { post: { reply: { id: "1.234" } } } } },
+          });
         }
       }
       const shouldReadRoot =

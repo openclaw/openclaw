@@ -48,6 +48,9 @@
     },
     "memory_get": {
       "replaySafe": true
+    },
+    "memory_search": {
+      "loading": "always"
     }
   },
   "commandAliases": [

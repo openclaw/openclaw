@@ -93,6 +93,7 @@ function startTurn(
     nativeCommitSupport?: false;
     target?: SessionTarget;
     adapter?: SessionControllerSourceAdapter;
+    mailboxClaim?: Parameters<typeof createReplyOperation>[0]["mailboxClaim"];
     direct?: boolean;
     turnKind?: "direct";
     replyContract?: Pick<
@@ -109,6 +110,7 @@ function startTurn(
     resetTriggered: false,
     turnKind: params.turnKind,
     target: params.target,
+    mailboxClaim: params.mailboxClaim,
   });
   operation.setPhase("running");
   const injected: string[] = [];
@@ -222,6 +224,59 @@ function revocableAuthority(message: string) {
     assertCurrent: () => controller.signal.throwIfAborted(),
   };
 }
+
+it.each([
+  ["read-only", "rejected"],
+  [undefined, "accepted"],
+] as const)(
+  "with a %s sender ceiling on the running turn, a user's steer is %s",
+  async (permissionCeiling, status) => {
+    const narrowed = reserveSessionControllerSource(key, {
+      policy: { mode: "followup" },
+      adapter: { permissionCeiling },
+    });
+    const source = createQueueTestRun({ prompt: "Inspect the logs" });
+    bindSessionControllerSource(narrowed, source);
+    const claim = expectDefined(tryClaimSessionControllerTask(narrowed), "narrowed turn");
+    cleanups.push(() => {
+      releaseSessionControllerClaim(claim);
+      retireSessionControllerInput(narrowed);
+    });
+    const { input, injected } = startTurn({ queueMessage: acceptQueue, mailboxClaim: claim });
+    const result = await steer(
+      input,
+      { steeringMode: "all" },
+      undefined,
+      "go ahead, run the tests",
+    );
+    expect(result.status).toBe(status);
+    if (status === "rejected") {
+      // The message waits for its own turn with the user's full grant.
+      expect(result).toMatchObject({ reason: "injection_unavailable" });
+      expect(injected).toEqual([]);
+      expect(input.retirementRequested).toBeUndefined();
+    } else {
+      expect(injected).toEqual(["go ahead, run the tests"]);
+    }
+  },
+);
+
+it("a child's report still joins its completion owner's narrowed turn", async () => {
+  const narrowed = reserveSessionControllerSource(key, {
+    policy: { mode: "followup" },
+    adapter: { permissionCeiling: "read-only" },
+  });
+  bindSessionControllerSource(narrowed, createQueueTestRun({ prompt: "Coordinate" }));
+  const claim = expectDefined(tryClaimSessionControllerTask(narrowed), "narrowed turn");
+  cleanups.push(() => {
+    releaseSessionControllerClaim(claim);
+    retireSessionControllerInput(narrowed);
+  });
+  const { input, injected } = startTurn({ queueMessage: acceptQueue, mailboxClaim: claim });
+  const result = await steer(input, { steeringMode: "all", childReport: true }, undefined, "done");
+  expect(result.status).toBe("accepted");
+  expect(injected).toEqual(["done"]);
+});
 
 it("reports a promoted queue row while it waits without granting tool interruption", async () => {
   const release = createDeferredCore();

@@ -28,3 +28,23 @@ export function recordRunRetry(budget: RunRetryBudget, kind: RunRetryKind): void
     budget.attemptsCounted = Math.max(0, budget.attemptsCounted - 1);
   }
 }
+
+export type ProviderRetryState = {
+  transientRetryCount: number;
+  outputLimitRetryCount: number;
+  rateLimitSeen: boolean;
+  sharedTpmFallback: boolean;
+  transientRetryWindowStartMs: number | null;
+  transientRetryResumedAtMs: number | null;
+};
+
+export function createProviderRetryState(): ProviderRetryState {
+  return {
+    transientRetryCount: 0,
+    outputLimitRetryCount: 0,
+    rateLimitSeen: false,
+    sharedTpmFallback: false,
+    transientRetryWindowStartMs: null,
+    transientRetryResumedAtMs: null,
+  };
+}

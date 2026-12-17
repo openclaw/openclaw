@@ -9,7 +9,7 @@ import { parseArgs } from "node:util";
 import type { AgentMessage } from "../../src/agents/runtime/index.js";
 import { cloneTranscriptView } from "../../src/config/sessions/transcript-snapshot.js";
 import { freezeTrustedJsonSnapshot } from "../../src/shared/immutable-data.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -184,8 +184,7 @@ await nextTurn();
 observer.disconnect();
 let sampledBytes: number | null = null;
 if (values.mode === "allocation") {
-  const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  sampledBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+  sampledBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
   inspector.disconnect();
 }
 console.log(

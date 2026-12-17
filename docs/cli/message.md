@@ -8,9 +8,8 @@ title: "Message"
 
 # `openclaw message`
 
-Single outbound command for sending messages and channel actions across
-Discord, Google Chat, iMessage, Matrix, Mattermost (plugin), Microsoft Teams,
-Signal, Slack, Telegram, and WhatsApp.
+Use `openclaw message` to send messages and run actions supported by your
+configured channel plugins.
 
 ```bash
 openclaw message <subcommand> [flags]
@@ -24,8 +23,8 @@ openclaw message <subcommand> [flags]
   A send that names a disabled channel fails without switching destinations.
   Direct sends use the local setting. For sends delegated to an explicitly
   selected Gateway, the Gateway checks its own channel setting.
-- Values: `discord|googlechat|imessage|matrix|mattermost|msteams|signal|slack|telegram|whatsapp`
-  (Mattermost requires the plugin).
+- Run `openclaw channels list` to find your channel and account IDs. Use
+  `--account <id>` to select a bot when a channel has multiple accounts.
 - Channel-prefixed targets (for example `discord:channel:123`) resolve the
   owning plugin without an explicit `--channel`.
 
@@ -179,8 +178,9 @@ openclaw message send --channel discord \
 - `--delivery <json>`: generic delivery preferences, for example `{"pin":
   true}`. `--pin` is shorthand for pinned delivery when the channel supports
   it.
-- `--reply-to <id>`, `--thread-id <id>` (Telegram forum topic; Slack thread
-  timestamp, same field as `--reply-to`).
+- `--reply-to <id>` selects a message to reply to. `--thread-id <id>` selects
+  a [thread destination](#threads) on channels that accept one. On Slack,
+  both flags refer to the parent message timestamp.
 - `--force-document`: preserve original image bytes on Slack, or send
   images/GIFs/videos as documents on Telegram and WhatsApp, to avoid channel
   compression.
@@ -280,14 +280,35 @@ openclaw message poll --channel msteams \
 
 ### Threads
 
+Check the [account's capabilities](/cli/channels#capabilities-check) before choosing a command.
+
+```bash
+openclaw channels capabilities --channel telegram --account work --json
+```
+
+Look for the operation in `threadActions`. For example, `"reply": "send"`
+means you can use `message thread reply` and the plugin will send to the
+selected thread. If the account can reply but cannot list threads, get the
+address from the chat app.
+
+- If the thread has its own address, use it as `--target`.
+- If the channel uses a parent conversation and a thread ID, give both
+  `--target` and `--thread-id`. Copy the ID exactly, including leading zeros
+  and punctuation.
+- If replies start a thread on a message, use the root message ID. A
+  separate `--reply-to` can quote another message only when the channel
+  supports both.
+
 Telegram supports topic creation and replies in forum groups and private chats with topics enabled.
 To [find known topics](/channels/telegram/threads-and-sessions#find-a-topic), run
 `openclaw message thread list --channel telegram --account work --target=-1001`.
-Use `--page-token` to continue a listing. Discord keeps its `--guild-id` and archive filters.
+Use `--page-token` with the same `--target` to continue a known thread listing. Discord guild listings use `--guild-id`. To page through archived guild threads, use `--include-archived` with `--channel-id` and `--before`.
+
 To [preview missing Telegram topics](/channels/telegram/threads-and-sessions#import-missing-topics),
 use `message thread import` with the same channel, account and parent chat.
 Supply `--topic <id-or-link>` once per topic or `--snapshot <file>`.
-Use `--apply` after reviewing the resolved addresses.
+The command previews resolved addresses by default. Omit `--dry-run`.
+Add `--apply` only after reviewing the preview.
 
 Create a topic with the parent chat ID. Use the returned topic ID in the reply target.
 For example, if Telegram returns topic ID `23`, run the second command as shown.
@@ -318,9 +339,7 @@ Use `thread close` and `thread reopen` with a forum topic address. For General,
 `thread hide` and `thread unhide` also work. [Enable topic management](/channels/telegram/threads-and-sessions#manage-a-forum-topic)
 on the selected account first.
 
-For [permanent topic deletion](/channels/telegram/threads-and-sessions#delete-a-topic), `thread delete` requires a direct administrator, `--account`, a full `--target`, and a matching `--confirm-delete`. This removes every message in the Telegram topic.
-
-A Telegram thread reply requires a topic address. Use [configured topics](/channels/telegram/threads-and-sessions#find-configured-topics) to find a known address.
+For [permanent topic deletion](/channels/telegram/threads-and-sessions#delete-a-topic), `thread delete` requires a direct administrator, `--account`, a full `--target`, and a matching `--confirm-delete`. For private topics, use the confirmation shown by the Gateway. It includes the bot ID. Deletion removes every message in the topic.
 
 Discord supports the following commands.
 

@@ -13,6 +13,7 @@ import { buildAgentSystemPrompt } from "../../agents/system-prompt.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { createGatewayTool } from "../../agents/tools/gateway-tool.js";
 import { createMacosAppInstallOwner } from "../../commands/test-runtime-config-helpers.js";
+import { resolveConfigPath } from "../../config/paths.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -511,6 +512,21 @@ it("prepares package installs through the release path on the stable channel", a
         channel: "stable",
       }),
     ),
+  );
+});
+
+it("prepares the channel saved by update --channel before the runtime config reloads", async () => {
+  install.kind = "package";
+  const configPath = resolveConfigPath();
+  await fs.mkdir(path.dirname(configPath), { recursive: true });
+  await fs.writeFile(configPath, JSON.stringify({ update: { channel: "beta" } }));
+  const { payload } = await invoke({}, null, {
+    getRuntimeConfig: () => ({ update: { channel: "stable" } }),
+    broadcast: vi.fn(),
+  });
+  expect(payload).toMatchObject({ ok: true });
+  await vi.waitFor(() =>
+    expect(prepareUpdate).toHaveBeenCalledWith(expect.objectContaining({ channel: "beta" })),
   );
 });
 

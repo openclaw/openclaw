@@ -7,7 +7,7 @@ import {
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { UrbitHttpError } from "../urbit/errors.js";
-import { createTlonIngressMonitor,decodeTlonChannelsEvent } from "./ingress.js";
+import { createTlonIngressMonitor, decodeTlonChannelsEvent } from "./ingress.js";
 
 type TlonIngressPayload = {
   version: 1;
@@ -43,20 +43,22 @@ function channelEvent(id = "message-1", nest = "chat/~zod/general", reply = fals
   };
 }
 
-it("uses the enclosing post for channel replies and refuses conflicting or incomplete evidence",()=>{
-  const event=channelEvent("5678",undefined,true);
-  expect(decodeTlonChannelsEvent(event)).toMatchObject({messageId:"5678",parentId:"1234"});
-  const post=event.response.post["r-post"];
+it("uses the enclosing post for channel replies and refuses conflicting or incomplete evidence", () => {
+  const event = channelEvent("5678", undefined, true);
+  expect(decodeTlonChannelsEvent(event)).toMatchObject({ messageId: "5678", parentId: "1234" });
+  const post = event.response.post["r-post"];
   const replySet = post.reply?.["r-reply"].set;
-  if (!replySet) { throw new Error("expected reply set"); }
-  Object.assign(replySet,{seal:{"parent-id":"1234"}});
+  if (!replySet) {
+    throw new Error("expected reply set");
+  }
+  Object.assign(replySet, { seal: { "parent-id": "1234" } });
   expect(decodeTlonChannelsEvent(event)?.parentId).toBe("1234");
-  Object.assign(replySet,{seal:{"parent-id":"1234",parent:"4321"}});
+  Object.assign(replySet, { seal: { "parent-id": "1234", parent: "4321" } });
   expect(decodeTlonChannelsEvent(event)).toBeNull();
-  Object.assign(replySet,{memo:null});
+  Object.assign(replySet, { memo: null });
   expect(decodeTlonChannelsEvent(event)).toBeNull();
-  const top=channelEvent("1234");
-  Object.assign(top.response.post["r-post"].set,{seal:{parent:"1111"}});
+  const top = channelEvent("1234");
+  Object.assign(top.response.post["r-post"].set, { seal: { parent: "1111" } });
   expect(decodeTlonChannelsEvent(top)?.parentId).toBeUndefined();
 });
 
