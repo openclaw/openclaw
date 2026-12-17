@@ -797,6 +797,7 @@ describe("Telegram physical send acceptance over HTTP", () => {
         agentId: "main",
         accountId: "default",
         parent: "123",
+        inputError: Error,
         assertCurrent: () => {},
       };
       const scope = resolveTelegramTopicNameCacheScope(input);

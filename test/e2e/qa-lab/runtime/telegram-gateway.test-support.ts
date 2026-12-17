@@ -140,6 +140,7 @@ export function createTelegramApi(options: {
   bot: Record<string, unknown>;
   chat: Record<string, unknown>;
   chatDetails?: Record<string, unknown>;
+  getChat?: (chatId: string) => Record<string, unknown>;
   messageId?: (callCount: number) => number;
   topicId?: number;
   now?: () => number;
@@ -162,7 +163,7 @@ export function createTelegramApi(options: {
       } else if (method === "getUpdates") {
         updates.poll(res);
       } else if (method === "getChat") {
-        succeedTelegram(res, { ...options.chat, ...options.chatDetails });
+        succeedTelegram(res, options.getChat ? options.getChat(String(body.chat_id)) : { ...options.chat, ...options.chatDetails });
       } else if (method === "createForumTopic" && options.topicId !== undefined) {
         succeedTelegram(res, {
           message_thread_id: options.topicId,

@@ -567,6 +567,8 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(requests.map(({ method }) => method)).toEqual(["deleteMessage"]);
   });
 
+  const directoryContext = { inputError: Error, assertCurrent: () => {} };
+
   it("discovers an enabled topic from an account-specific Telegram peer binding alone", async () => {
     cfg.channels!.telegram!.accounts = {
       ops: { botToken: "789013:topic-list-fixture" },
@@ -611,7 +613,7 @@ describe("Telegram registered action authority and input contracts", () => {
         accountId,
         agentId: "main",
         parent: "-1001",
-        assertCurrent: () => {},
+        ...directoryContext,
       });
       expect(page.entries).toEqual([{ kind: "group", id: target, name: undefined }]);
       expect(page.resolve({ target })).toMatchObject({ source: "binding", observedAt: undefined });
@@ -634,7 +636,7 @@ describe("Telegram registered action authority and input contracts", () => {
       accountId: "default",
       agentId: "support",
       parent: "-1001",
-      assertCurrent: () => {},
+      ...directoryContext,
     });
     expect(page.resolve({ target: "telegram:-1001", threadId: "77" })).toBeUndefined();
     expect(page.resolve({ target: forum })).toBeUndefined();
@@ -664,7 +666,7 @@ describe("Telegram registered action authority and input contracts", () => {
     }));
     fixture.responseFor = (method) =>
       method === "getChat" ? { id: -1001, type: "supergroup", is_forum: true } : undefined;
-    const scope = { cfg, accountId: "staff", agentId: "main", assertCurrent: () => {} };
+    const scope = { cfg, accountId: "staff", agentId: "main", ...directoryContext };
     const forum = await prepareTelegramThreadListing({ ...scope, parent: "-1001" });
     expect
       .soft(forum.entries.map((e) => e.id))
@@ -758,7 +760,7 @@ describe("Telegram registered action authority and input contracts", () => {
         accountId,
         agentId,
         parent,
-        assertCurrent: () => {},
+        ...directoryContext,
       });
       expect(page.entries).toEqual([
         { id: `${parent}:topic:7`, kind: parent === "456" ? "user" : "group", name: "Invoices" },
@@ -807,7 +809,7 @@ describe("Telegram registered action authority and input contracts", () => {
       agentId: "invoices",
       accountId: "default",
       parent: "456",
-      assertCurrent: () => {},
+      ...directoryContext,
     });
     expect(page.entries.map(({ name }) => name)).toEqual(["main"]);
   });
@@ -827,7 +829,7 @@ describe("Telegram registered action authority and input contracts", () => {
         agentId: "main",
         accountId,
         parent: "-1001",
-        assertCurrent: () => {},
+        ...directoryContext,
       });
     const topic = { chatId: "-1001", threadId: 33 };
     const address = { target: "-1001:topic:33" };
@@ -858,6 +860,26 @@ describe("Telegram registered action authority and input contracts", () => {
     });
   });
 
+  it.each([
+    ["a topic suffix", "-1001:topic:7", false],
+    ["a malformed acknowledgement", "not-a-chat", true],
+    ["a disabled chat", "-1002", false],
+    ["a group without topics", "-1003", false],
+  ] as const)("uses the caller's input error for %s", async (_, parent, acknowledge) => {
+    cfg.channels!.telegram!.groups = { "-1002": { enabled: false } };
+    fixture.responseFor = (method) =>
+      method === "getChat" ? { id: -1003, type: "supergroup", is_forum: false } : undefined;
+    const args = {
+      cfg, accountId: "default", parent, ...directoryContext, inputError: RangeError,
+    };
+    await expect(
+      acknowledge
+        ? acknowledgeTelegramThreadNotice({ ...args, operatorId: "operator" })
+        : prepareTelegramThreadListing({ ...args, agentId: "main" }),
+    ).rejects.toBeInstanceOf(RangeError);
+    expect(requests.map(({ method }) => method)).toEqual(parent === "-1003" ? ["getChat"] : []);
+  });
+
   it("guides the operator to an enabled chat before probing a disabled Telegram directory", async () => {
     cfg.channels!.telegram!.groups = { "-1001": { enabled: false } };
     await expect(
@@ -866,7 +888,7 @@ describe("Telegram registered action authority and input contracts", () => {
         agentId: "main",
         accountId: "default",
         parent: "-1001",
-        assertCurrent: () => {},
+        ...directoryContext,
       }),
     ).rejects.toThrow(/Check the account or choose an enabled chat/);
     expect(requests).toEqual([]);
@@ -909,7 +931,7 @@ describe("Telegram registered action authority and input contracts", () => {
       agentId: "main",
       accountId: "default",
       parent: "-1001",
-      assertCurrent: () => {},
+      ...directoryContext,
     };
     const page = await prepareTelegramThreadListing(input);
     expect(page.entries.map((entry) => entry.id)).toEqual(["-1001:topic:11", "-1001:topic:22"]);
@@ -934,7 +956,7 @@ describe("Telegram registered action authority and input contracts", () => {
   });
 
   it("scopes topic backfill to the stores without repeating the operator notice", async () => {
-    const input = { agentId: "main", accountId: "default", parent: "456", assertCurrent: () => {} };
+    const input = { agentId: "main", accountId: "default", parent: "456", ...directoryContext };
     const view = { operatorId: "operator-a" };
     const storeConfig = (name: string) => ({
       ...cfg,
@@ -981,7 +1003,7 @@ describe("Telegram registered action authority and input contracts", () => {
       agentId: "main",
       accountId: "default",
       parent: "456",
-      assertCurrent: () => {},
+      ...directoryContext,
     };
     const page = await prepareTelegramThreadListing(input);
     expect(page.entries.map(({ id }) => id)).toEqual(["456:topic:78"]);
@@ -1016,7 +1038,7 @@ describe("Telegram registered action authority and input contracts", () => {
           throw new Error("Listing cancelled");
         }
       };
-      const input = { cfg, agentId: "main", accountId: "default", parent: "456", assertCurrent };
+      const input = { cfg, agentId: "main", accountId: "default", parent: "456", inputError: Error, assertCurrent };
       const progress = topicProgress.openTelegramTopicProgress(assertCurrent);
       const lookup = vi.spyOn(progress, "lookup").mockImplementationOnce(async () => {
         current = !cancel;
@@ -1061,7 +1083,7 @@ describe("Telegram registered action authority and input contracts", () => {
         throw new Error("Request cancelled");
       }
     };
-    const input = { cfg, agentId: "main", accountId: "default", parent: "456", assertCurrent };
+    const input = { cfg, agentId: "main", accountId: "default", parent: "456", inputError: Error, assertCurrent };
     const listing = await prepareTelegramThreadListing(input);
     const view = { operatorId: "operator-a" };
     clearTelegramRuntimeForTest();
@@ -1097,7 +1119,7 @@ describe("Telegram registered action authority and input contracts", () => {
       agentId: "main",
       accountId: "default",
       parent: "456",
-      assertCurrent: () => {},
+      ...directoryContext,
     };
     const first = await prepareTelegramThreadListing(input);
     expect(first.entries.map((entry) => entry.id)).toEqual(["456:topic:77"]);
@@ -1185,7 +1207,7 @@ describe("Telegram registered action authority and input contracts", () => {
       accountId: "default",
       agentId: "main",
       parent: "456",
-      assertCurrent: () => {},
+      ...directoryContext,
     };
     const bare = { target: "telegram:456", threadId: "77" };
     const topic = { ...bare, peerId: "456:topic:77" };

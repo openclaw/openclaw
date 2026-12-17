@@ -634,6 +634,21 @@ describe("runGatewayConversationList", () => {
     });
   });
 
+  it("returns INVALID_REQUEST when the directory rejects the supplied parent", async () => {
+    directoryFixture(
+      "reef",
+      { prepareThreadListing: async ({ inputError }) => {
+        throw inputError("Choose a parent without a thread suffix.");
+      } },
+      async ({ target }) => outboundRoute("reef", target),
+    );
+    await expect(listThreads()).resolves.toMatchObject({
+      ok: false,
+      error: { code: "INVALID_REQUEST", message: "Choose a parent without a thread suffix." },
+    });
+    expect(conversationRegistry.registerConversationAddresses).not.toHaveBeenCalled();
+  });
+
   it.each(["directory", "registry"])(
     "keeps a thread listing retryable after a %s failure",
     async (stage) => {

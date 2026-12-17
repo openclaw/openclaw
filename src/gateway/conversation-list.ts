@@ -170,30 +170,26 @@ export async function runGatewayConversationList(params: {
           runtime: defaultRuntime,
         };
         const directory = plugin.directory;
-        if (threads?.notice === "acknowledge") {
-          if (!params.operatorId || threads.pageToken || !directory.acknowledgeThreadNotice) {
-            throw new ConversationInputError(
-              "Acknowledge a thread notice as the same operator without a page token.",
-            );
-          }
-          assertMutationCurrent();
-          await directory.acknowledgeThreadNotice({
-            cfg: params.config,
-            accountId,
-            parent: threads.parent,
-            operatorId: params.operatorId,
-            assertCurrent: assertMutationCurrent,
-          });
-          return { conversations: [] };
-        }
         if (threads) {
-          listing = await directory.prepareThreadListing?.({
+          const request = {
             cfg: params.config,
             accountId,
-            agentId: params.agentId,
             parent: threads.parent,
             assertCurrent: assertMutationCurrent,
-          });
+            // Construct the error here so a separately bundled plugin uses the Gateway's class.
+            inputError: (message: string) => new ConversationInputError(message),
+          };
+          if (threads.notice === "acknowledge") {
+            if (!params.operatorId || threads.pageToken || !directory.acknowledgeThreadNotice) {
+              throw new ConversationInputError(
+                "Acknowledge a thread notice as the same operator without a page token.",
+              );
+            }
+            assertMutationCurrent();
+            await directory.acknowledgeThreadNotice({ ...request, operatorId: params.operatorId });
+            return { conversations: [] };
+          }
+          listing = await directory.prepareThreadListing?.({ ...request, agentId: params.agentId });
           assertScopeCurrent();
           if (!listing) {
             throw new ConversationInputError(

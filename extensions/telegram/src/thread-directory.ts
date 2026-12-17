@@ -35,8 +35,8 @@ function noticeKey(accountId: string, chatId: string, operatorId: string) {
 
 export const acknowledgeTelegramThreadNotice: NonNullable<
   ChannelDirectoryAdapter["acknowledgeThreadNotice"]
-> = async ({ accountId, parent, operatorId, assertCurrent }) => {
-  const key = noticeKey(accountId, telegramThreadParent(parent), operatorId);
+> = async ({ accountId, parent, operatorId, assertCurrent, inputError }) => {
+  const key = noticeKey(accountId, telegramThreadParent(parent, inputError), operatorId);
   const progress = openTelegramTopicProgress(assertCurrent);
   const pending = await progress.lookup(key);
   if (pending && pending !== true) {
@@ -50,12 +50,13 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   accountId,
   parent,
   assertCurrent,
+  inputError,
 }) => {
-  const chatId = telegramThreadParent(parent);
+  const chatId = telegramThreadParent(parent, inputError);
   const direct = !chatId.startsWith("-");
   const config = resolveTelegramDirectoryConfig(cfg, accountId);
   if (resolveTelegramScopedGroupConfig(config, chatId).groupConfig?.enabled === false) {
-    throw new Error(
+    throw inputError(
       "This Telegram chat is disabled for the selected account. Check the account or choose an enabled chat.",
     );
   }
@@ -68,7 +69,7 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
     ? "dm"
     : await resolveTelegramGroupThreadKind({ cfg, accountId }, chatId, ownerAgentId);
   if (!kind) {
-    throw new Error("Select a Telegram forum or a private chat with topics.");
+    throw inputError("Select a Telegram forum or a private chat with topics.");
   }
   const inbox = kind === "direct-messages";
   const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, ownerAgentId });
