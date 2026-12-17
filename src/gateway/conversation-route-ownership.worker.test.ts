@@ -111,13 +111,22 @@ it("keeps owned Telegram topics eligible beside an unassigned sibling", async ()
   });
   runtime.setTelegramPluginStateRuntimeForTests();
   const topics = { "7": { agentId: "invoices" }, "8": {}, "9": { agentId: "main" } };
-  const eligibility = await resolveConversationRouteEligibilitiesForAgent({
-    config: {
-      agents: { ownership: "explicit", entries: { main: {}, invoices: {} } },
-      channels: {
-        telegram: { botToken: "123456:topic-fixture", groups: { "-1001": { topics } } },
-      },
+  const cfg: OpenClawConfig = {
+    agents: { ownership: "explicit", entries: { main: {}, invoices: {} } },
+    channels: {
+      telegram: { botToken: "123456:topic-fixture", groups: { "-1001": { topics } } },
     },
+  };
+  const manager = await telegramPlugin.conversationBindings?.createManager?.({
+    cfg,
+    accountId: "default",
+  });
+  if (!manager) {
+    throw new Error("Telegram did not register a conversation binding manager");
+  }
+  onTestFinished(() => manager.stop());
+  const eligibility = await resolveConversationRouteEligibilitiesForAgent({
+    config: cfg,
     agentId: "invoices",
     conversations: ["8", "7", "9"].map((threadId) => ({
       accountId: "default",
