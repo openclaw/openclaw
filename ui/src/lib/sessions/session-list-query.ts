@@ -819,7 +819,7 @@ export function retainSessionPaginationWindow(
   result: SessionsListResult | null,
   nextResult: SessionsListResult,
   snapshot: SessionGateway["snapshot"],
-): SessionListOptions {
+): SessionListOptions & { limit: number } {
   const ownerFirstPage =
     Boolean(snapshot.selfUser?.id.trim()) && isPrimarySessionListQuery(options);
   const retainedListLimit =

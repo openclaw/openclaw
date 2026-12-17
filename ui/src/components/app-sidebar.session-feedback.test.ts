@@ -694,7 +694,7 @@ describe("sidebar session feedback", () => {
   });
 
   it("keeps an older chat visible through pages of scheduled jobs", async () => {
-    const { sidebar, list, visible } = await mountPagedSidebar();
+    const { sidebar, list, visible, first } = await mountPagedSidebar();
     const older = { key: "agent:main:older", kind: "direct" as const, createdVia: "cron" as const };
     const job = { key: "agent:main:cron:weekly", kind: "direct" as const };
     const pending = createDeferred<ReturnType<typeof page>>();
@@ -709,7 +709,7 @@ describe("sidebar session feedback", () => {
       await vi.waitFor(() => expect(list.mock.lastCall?.[0]?.excludeCronKeys).toBe(false));
       expect(visible()).toContain(older.key);
     } finally {
-      pending.resolve(page([job], 1));
+      pending.resolve(page([job, ...first.sessions], 2));
     }
     await vi.waitFor(() => expect(visible()).toContain(job.key));
     expect(visible()).toContain(older.key);

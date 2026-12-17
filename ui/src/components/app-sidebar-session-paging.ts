@@ -246,7 +246,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       const result = projection.read(
         () => [base, continuation, page, lineageRevision, sessions.revision],
         () => {
-          if (!base || !page) {
+          if (!base || !page || base === continuation) {
             return base;
           }
           const rows = projectWorkers(base.sessions, continuation?.sessions ?? []);
@@ -292,16 +292,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
         });
         resumeScan = undefined;
       } else if (!disclose || !advanceParents(false)) {
-        const prefix = owner.sessionsResult;
-        const offset =
-          !snapshot.result &&
-          prefix?.nextOffset &&
-          prefix.sessions.length >= prefix.nextOffset &&
-          owner.sessionsAgentId === query.agentId &&
-          !prefix.sessions.some(excluded)
-            ? prefix.nextOffset
-            : undefined;
-        await sessions.refreshList({ ...scope, append: true, offset });
+        await sessions.refreshList({ ...scope, append: true });
       }
       if (
         owner.sidebarContinuation !== entry ||
@@ -513,9 +504,9 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     }
     entry.publish();
   }
-  function observe() {
+  function observe(prefix?: SessionListSnapshot) {
     const selected = scope;
-    const source = sessions.observeList(selected, apply);
+    const source = sessions.observeList(selected, apply, prefix);
     if (owner.sidebarContinuation !== entry || scope !== selected) {
       source.dispose();
       return;
@@ -525,6 +516,15 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       void source.refresh({ minimumRows: Math.max(scope.limit, keepCount) }).catch(() => undefined);
     }
   }
-  observe();
+  const prefix = !restore && !snapshot.result ? sessions.listSnapshot(query) : undefined;
+  const page = prefix?.result;
+  observe(
+    prefix?.agentId === query.agentId &&
+      page?.nextOffset &&
+      page.nextOffset <= page.sessions.length &&
+      !page.sessions.some(excluded)
+      ? prefix
+      : undefined,
+  );
   return owner.sidebarContinuation === entry ? entry : undefined;
 }
