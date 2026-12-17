@@ -1,6 +1,5 @@
 import { resolveSqliteTranscriptArchiveDirectory } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { reconcileSessionTranscriptIndexInTransaction } from "../config/sessions/session-transcript-index.js";
-import { readAgentDatabaseCorruption } from "../state/agent-database-admission.js";
 import {
   AGENT_MEDIA_SCHEMA_VERSION,
   AGENT_STORAGE_SCHEMA_VERSION,
@@ -124,11 +123,6 @@ async function migrateAgentDatabase(params: {
     return inspectPostgresMediaPersistence(params);
   }
   const { pathname, integrityCheck: check, migratedFromVersion } = params;
-  const knownDamaged = () =>
-    Boolean(
-      agentDatabaseLifecycle.terminal.peek(pathname) ||
-      readAgentDatabaseCorruption(pathname, { env: params.env }),
-    );
   const database = openNodeSqliteDatabase(pathname);
   const schemaWarnings: string[] = [];
   const schemaOptions = {
@@ -159,7 +153,7 @@ async function migrateAgentDatabase(params: {
       isTruthyEnvValue(params.env.OPENCLAW_UPDATE_IN_PROGRESS) &&
       userVersion === OPENCLAW_AGENT_SCHEMA_VERSION &&
       !hasPendingCurrentVersionAgentDatabaseMigration(database) &&
-      !knownDamaged() &&
+      !agentDatabaseLifecycle.terminal.peek(params.pathname) &&
       !readOpenClawDatabaseQuarantineFailure("agent", params.pathname, {
         env: params.env,
         fresh: true,
@@ -266,7 +260,7 @@ async function migrateAgentDatabase(params: {
     if (
       integrityChanges.length > 0 ||
       (check &&
-        (knownDamaged() ||
+        (agentDatabaseLifecycle.terminal.peek(params.pathname) ||
           readOpenClawDatabaseQuarantineFailure("agent", params.pathname, {
             env: params.env,
             fresh: true,
@@ -493,6 +487,7 @@ export async function migrateLegacyMediaPersistence(
   let leaseLoss: MigrationMessages["leaseLoss"];
   let recoverableWarningCount = 0;
   const refusedAgentDatabasePaths: string[] = [];
+  const refusedArchiveDirectories = new Set<string>();
   const recoveredAgentDatabasePaths = new Set<string>();
   const preparedRepairTargets: AgentDatabaseMigrationTarget[] = [];
   const admittedTargets: AgentDatabaseMigrationTarget[] = [];
@@ -502,6 +497,18 @@ export async function migrateLegacyMediaPersistence(
       configuredAgentDatabaseTargets: params.configuredAgentDatabaseTargets ?? [],
       preparedDiscovery: params.preparedDiscovery,
     });
+    for (const corrupt of preparedDiscovery.discovery.corruptTargets) {
+      refusedAgentDatabasePaths.push(corrupt.path);
+      refusedArchiveDirectories.add(resolveSqliteTranscriptArchiveDirectory(corrupt));
+      warnings.push(
+        formatSchemaMigrationFailure(
+          "Skipped agent database migration",
+          corrupt.path,
+          corrupt.refusal,
+        ),
+      );
+      notices.push(corrupt.refusal.refusal.repairHint);
+    }
     const advisory = agentDatabaseMigrationAdvisory(preparedDiscovery.discovery);
     if (advisory) {
       params.onPreparedRepairTargets?.([]);
@@ -522,9 +529,7 @@ export async function migrateLegacyMediaPersistence(
     };
     if (unchanged.all) {
       unchanged.targets.forEach(recordUnchanged);
-      params.onPreparedRepairTargets?.(preparedRepairTargets);
-      params.onAdmittedTargets?.(admittedTargets);
-      return { changes, warnings };
+      return finish();
     }
     const { discovery, recoveries } = await withAgentDatabaseMaintenanceLease(
       { env, processBound: true },
@@ -564,7 +569,6 @@ export async function migrateLegacyMediaPersistence(
     const seenPaths = new Set<string>();
     const archiveDirectories = new Set<string>();
     const canonicalArchivePaths = new Set<string>();
-    const refusedArchiveDirectories = new Set<string>();
     for (const entry of discovery.targets) {
       inspectionSignal?.throwIfAborted();
       const pathname = entry.path;
@@ -581,13 +585,6 @@ export async function migrateLegacyMediaPersistence(
             resolveSqliteTranscriptArchiveDirectory({ agentId: entry.agentId, path: pathname }),
           );
         }
-        continue;
-      }
-      if (!params.integrityCheck && readAgentDatabaseCorruption(pathname, { env })) {
-        refusedAgentDatabasePaths.push(pathname);
-        refusedArchiveDirectories.add(
-          resolveSqliteTranscriptArchiveDirectory({ agentId: entry.agentId, path: pathname }),
-        );
         continue;
       }
       if (seenPaths.has(entry.realPath)) {
@@ -704,21 +701,25 @@ export async function migrateLegacyMediaPersistence(
     warnings.push(`Agent database maintenance deferred: ${formatErrorMessage(error)}`);
     leaseLoss ??= createUpdateErrorFact("media-persistence", error, env).leaseLoss;
   }
-  params.onPreparedRepairTargets?.(preparedRepairTargets);
-  params.onAdmittedTargets?.(admittedTargets);
-  return {
-    changes,
-    warnings,
-    ...(leaseLoss ? { leaseLoss } : {}),
-    ...(notices.length > 0 ? { notices } : {}),
-    ...(recoveredAgentDatabasePaths.size > 0
-      ? { recoveredAgentDatabasePaths: [...recoveredAgentDatabasePaths] }
-      : {}),
-    ...(warnings.length > 0 && warnings.length === recoverableWarningCount
-      ? { warningDisposition: "recoverable" as const }
-      : warnings.length === recoverableWarningCount + refusedAgentDatabasePaths.length &&
-          refusedAgentDatabasePaths.length > 0
-        ? { refusedAgentDatabasePaths }
+  return finish();
+
+  function finish(): MigrationMessages {
+    params.onPreparedRepairTargets?.(preparedRepairTargets);
+    params.onAdmittedTargets?.(admittedTargets);
+    return {
+      changes,
+      warnings,
+      ...(leaseLoss ? { leaseLoss } : {}),
+      ...(notices.length > 0 ? { notices } : {}),
+      ...(recoveredAgentDatabasePaths.size > 0
+        ? { recoveredAgentDatabasePaths: [...recoveredAgentDatabasePaths] }
         : {}),
-  };
+      ...(warnings.length > 0 && warnings.length === recoverableWarningCount
+        ? { warningDisposition: "recoverable" as const }
+        : warnings.length === recoverableWarningCount + refusedAgentDatabasePaths.length &&
+            refusedAgentDatabasePaths.length > 0
+          ? { refusedAgentDatabasePaths }
+          : {}),
+    };
+  }
 }

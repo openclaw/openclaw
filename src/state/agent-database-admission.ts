@@ -28,6 +28,7 @@ import { sessionChanges } from "../sessions/session-row-changes.js";
 import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
 import { resolveAgentCreationClaimAgentId } from "./agent-creation-claim.js";
 import { AgentDatabaseStartupPublicationError } from "./agent-database-admission-error.js";
+import { agentDatabaseTerminalOpens } from "./openclaw-agent-db-terminal.js";
 import { isSameOpenClawAgentDatabasePath } from "./openclaw-agent-db.paths.js";
 import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
@@ -66,8 +67,7 @@ export function createAgentDatabaseAdmissionErrorShape(
 
 const log = createSubsystemLogger("state/agent-database");
 const refusalCauses = new WeakMap<AgentDatabaseAdmissionRefusal, unknown>();
-const corruptByState = new Map<string, Map<string, AgentDatabaseAdmissionRefusal>>();
-const corruptRefusals = new WeakSet<AgentDatabaseAdmissionRefusal>();
+const corruptRefusalStates = new WeakMap<AgentDatabaseAdmissionRefusal, string>();
 const readAdmissions = new Map<
   AgentDatabaseAdmissionRefusal,
   { key: string; paths: readonly string[]; assertCurrent: () => void }
@@ -162,18 +162,13 @@ export function createAgentDatabaseInspectionRefusal(params: {
 
 export function readAgentDatabaseCorruption(
   pathname: string,
-  options: AdmissionOptions = {},
 ): AgentDatabaseAdmissionError | undefined {
-  const refusal = corruptByState.get(stateKey(options))?.get(path.resolve(pathname));
-  return refusal && new AgentDatabaseAdmissionError(refusal);
-}
-
-export function forgetAgentDatabaseCorruption(pathname: string, options: AdmissionOptions): void {
-  corruptByState.get(stateKey(options))?.delete(path.resolve(pathname));
+  const known = agentDatabaseTerminalOpens.peek(pathname);
+  return known instanceof AgentDatabaseAdmissionError ? known : undefined;
 }
 
 export function isAgentDatabaseCorruptionRefusal(refusal: AgentDatabaseAdmissionRefusal): boolean {
-  return admissionRefusalParts(refusal).some((part) => corruptRefusals.has(part));
+  return admissionRefusalParts(refusal).some((part) => corruptRefusalStates.has(part));
 }
 
 export function classifyAgentDatabaseFailure(
@@ -182,11 +177,10 @@ export function classifyAgentDatabaseFailure(
   error: unknown,
   options: AdmissionOptions = {},
 ): unknown {
-  const known = readAgentDatabaseCorruption(pathname, options);
+  const known = readAgentDatabaseCorruption(pathname);
   if (known || error instanceof AgentDatabaseAdmissionError || !isSqliteCorruptionError(error)) {
     return known ?? error;
   }
-  const key = stateKey(options);
   const resolved = path.resolve(pathname);
   const refusal = createAgentDatabaseInspectionRefusal({
     agentId: normalizeAgentId(agentId),
@@ -194,16 +188,20 @@ export function classifyAgentDatabaseFailure(
     reason: `database ${resolved} is corrupt: ${formatErrorMessage(error)}`,
     cause: error,
   });
-  const paths = corruptByState.get(key) ?? new Map<string, AgentDatabaseAdmissionRefusal>();
-  corruptByState.set(key, paths.set(resolved, refusal));
-  corruptRefusals.add(refusal);
+  const refused = new AgentDatabaseAdmissionError(refusal);
+  corruptRefusalStates.set(refusal, stateKey(options));
+  agentDatabaseTerminalOpens.record(resolved, refused);
   log.error(`Agent ${refusal.agentId} ${refusal.reason}. ${refusal.repairHint}`);
-  return new AgentDatabaseAdmissionError(refusal);
+  return refused;
 }
 
 function currentAdmissionRefusals(key: string): Map<string, AgentDatabaseAdmissionRefusal> {
   const merged = new Map(refusalsByState.get(key)?.refusals);
-  for (const corrupt of corruptByState.get(key)?.values() ?? []) {
+  for (const known of agentDatabaseTerminalOpens.values()) {
+    const corrupt = known instanceof AgentDatabaseAdmissionError ? known.refusal : undefined;
+    if (!corrupt || corruptRefusalStates.get(corrupt) !== key) {
+      continue;
+    }
     const previous = merged.get(corrupt.agentId);
     if (!previous) {
       merged.set(corrupt.agentId, corrupt);

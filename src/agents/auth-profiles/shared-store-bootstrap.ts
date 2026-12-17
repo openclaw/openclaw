@@ -17,7 +17,11 @@ import {
   prepareSqliteReadOnlyLocationSync,
 } from "../../infra/sqlite-snapshot-source.js";
 import { registerListener } from "../../shared/listeners.js";
-import { readAgentDatabaseCorruption } from "../../state/agent-database-admission.js";
+import {
+  AgentDatabaseAdmissionError,
+  classifyAgentDatabaseFailure,
+  readAgentDatabaseCorruption,
+} from "../../state/agent-database-admission.js";
 import { isArtifactPreservingStateRead } from "../../state/artifact-preserving-state-reads.js";
 import { writeConfigMachineState } from "../../state/config-machine-state-write.js";
 import { agentEngineInput, openAgentEngineStore } from "../../state/openclaw-agent-db-engine.js";
@@ -191,7 +195,7 @@ function inspectNativeSharedAuthLegacyRows(sourcePath: string): SharedAuthLegacy
 
 export async function inspectSharedAuthLegacyRowsReadOnlyAsync(
   sourcePath: string,
-  behavior: { artifactPreservingReadOnly?: boolean } = {},
+  behavior: { artifactPreservingReadOnly?: boolean; agentId?: string } = {},
 ): Promise<SharedAuthLegacyRows> {
   const signal = resolveSqliteInspectionSignal();
   signal?.throwIfAborted();
@@ -219,6 +223,7 @@ export async function inspectSharedAuthLegacyRowsReadOnlyAsync(
       sourcePath,
       prepared?.location ?? sourcePath,
       postgres,
+      behavior.agentId,
     );
   } finally {
     await prepared?.cleanupAsync();
@@ -229,19 +234,26 @@ function inspectSharedAuthLegacyRowsAtLocation(
   sourcePath: string,
   readLocation: string,
   postgres: boolean,
+  agentId = "main",
 ): SharedAuthLegacyRows {
   if (postgres) {
     assertEngineStoreExecutionAllowed();
   }
-  const corrupt = readAgentDatabaseCorruption(sourcePath);
-  if (corrupt) {
-    throw corrupt;
+  const refuse = (operation: string, error: unknown) => {
+    const refused = classifyAgentDatabaseFailure(agentId, sourcePath, error);
+    return refused instanceof AgentDatabaseAdmissionError
+      ? refused
+      : new SharedAuthStoreSourceInspectionError(sourcePath, operation, error);
+  };
+  const known = readAgentDatabaseCorruption(sourcePath);
+  if (known) {
+    throw known;
   }
   let anchor: DatabaseSync;
   try {
     anchor = openNodeSqliteDatabase(readLocation, { readOnly: !postgres });
   } catch (error) {
-    throw new SharedAuthStoreSourceInspectionError(sourcePath, "open", error);
+    throw refuse("open", error);
   }
   let database: EngineConnection = anchor;
   try {
@@ -259,7 +271,7 @@ function inspectSharedAuthLegacyRowsAtLocation(
     }
     return readSharedAuthLegacyRowsFromDatabase(database);
   } catch (error) {
-    throw new SharedAuthStoreSourceInspectionError(sourcePath, "read", error);
+    throw refuse("read", error);
   } finally {
     try {
       database.close();

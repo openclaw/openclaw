@@ -189,7 +189,7 @@ it("skips a corrupt agent store with one typed refusal instead of failing the in
     }),
   ]);
   expect(isAgentDatabaseCorruptionRefusal(refusals[0]!)).toBe(true);
-  expect(readAgentDatabaseCorruption(corrupt, { env })?.refusal).toBe(refusals[0]);
+  expect(readAgentDatabaseCorruption(corrupt)?.refusal).toBe(refusals[0]);
 });
 
 function openCurrentStores(root: string, sql: string) {

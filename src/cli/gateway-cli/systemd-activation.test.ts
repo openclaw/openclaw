@@ -102,12 +102,11 @@ describe("prepareSystemdGatewayActivation", () => {
     mocks.begin.mockResolvedValue(acquired);
     mocks.fullRepair.mockResolvedValue({ changes: [], warnings: [] });
     const healthy = { agentId: "main", path: "/synthetic/main/openclaw-agent.sqlite" };
-    const damaged = { agentId: "beta", path: "/synthetic/beta/openclaw-agent.sqlite" };
     mocks.preflight.mockResolvedValue({
       indeterminate: [],
       agentRefusals: [corrupt.refusal],
-      pendingMigrations: [{ path: healthy.path }, { path: damaged.path }],
-      agentDatabaseMigrationDiscovery: { discovery: { schemaTargets: [healthy, damaged] } },
+      pendingMigrations: [{ path: healthy.path }],
+      agentDatabaseMigrationDiscovery: { discovery: { schemaTargets: [healthy] } },
     });
 
     await activate();

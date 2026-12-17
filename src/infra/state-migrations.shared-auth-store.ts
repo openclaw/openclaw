@@ -56,7 +56,6 @@ import {
   getNodeSqliteKysely,
 } from "./kysely-sync.js";
 import type { EngineConnection } from "./sql-connection.js";
-import { isSqliteCorruptionError } from "./sqlite-error-diagnostics.js";
 import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.js";
 import { withLegacyMigrationStateLock } from "./state-migrations.lock.js";
 import {
@@ -570,7 +569,10 @@ export async function detectSharedAuthStoreMigration(params: {
           (hasPendingSharedAuthCleanup(env, owner.sourcePath, params) ||
             (ownership.location === "legacy-main" &&
               rowsHaveCredentials(
-                await inspectSharedAuthLegacyRowsReadOnlyAsync(owner.sourcePath, params),
+                await inspectSharedAuthLegacyRowsReadOnlyAsync(owner.sourcePath, {
+                  ...params,
+                  agentId: owner.ownerId,
+                }),
               )))
         ) {
           source = { ...owner, hasLegacy: false };
@@ -590,7 +592,10 @@ export async function detectSharedAuthStoreMigration(params: {
           ownership.location === "legacy-main" ||
           hasPendingSharedAuthCleanup(env, source.sourcePath, params);
         if (source.hasLegacy) {
-          await inspectSharedAuthLegacyRowsReadOnlyAsync(source.sourcePath, params);
+          await inspectSharedAuthLegacyRowsReadOnlyAsync(source.sourcePath, {
+            ...params,
+            agentId: source.ownerId,
+          });
         }
         return source;
       },
@@ -601,11 +606,8 @@ export async function detectSharedAuthStoreMigration(params: {
       ? withArtifactPreservingStateReads(inspect, { agentDatabases: true })
       : inspect()
   ).catch((error: unknown) => {
-    if (
-      error instanceof AgentDatabaseAdmissionError ||
-      (error instanceof SharedAuthStoreSourceInspectionError && isSqliteCorruptionError(error))
-    ) {
-      return { ...main, hasLegacy: false };
+    if (error instanceof AgentDatabaseAdmissionError) {
+      return { ...source, hasLegacy: true, refusal: error };
     }
     throw error;
   });
@@ -624,6 +626,11 @@ export async function migrateSharedAuthStore(params: {
   const heldWarning = `Shared auth migration skipped: store held for agent ${params.detected.ownerId ?? "main"} at ${sanitizeForLog(params.detected.sourcePath)}; run openclaw doctor --fix after restoring the agent.`;
   if (params.detected.held) {
     return skipSharedAuthMigration(heldWarning);
+  }
+  if (params.detected.refusal) {
+    return skipSharedAuthMigration(
+      `Shared auth migration skipped: ${params.detected.refusal.message}`,
+    );
   }
   if (params.detected.conflictingSourcePath) {
     return skipSharedAuthMigration(

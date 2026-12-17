@@ -39,12 +39,7 @@ export function rethrowStartupConfigFailure(error: unknown): never {
   const corruption = failures.findLast(
     (failure) => failure instanceof Error && failure.message && isSqliteCorruptionError(failure),
   );
-  const agentFailure = failures.some(
-    (failure) =>
-      failure instanceof AgentDatabaseAdmissionError ||
-      (failure instanceof Error && failure.name === "SharedAuthStoreSourceInspectionError"),
-  );
-  if (corruption && !agentFailure) {
+  if (corruption && !failures.some((failure) => failure instanceof AgentDatabaseAdmissionError)) {
     const statePath = resolveOpenClawStateSqlitePath(process.env);
     const reason = formatErrorMessage(corruption);
     return throwStartupMigrationRefusal(

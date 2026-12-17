@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
+  AgentDatabaseAdmissionError,
   createAgentDatabaseInspectionRefusal,
   listAgentDatabaseAdmissionRefusals,
 } from "../state/agent-database-admission.js";
@@ -58,6 +59,25 @@ it.each([
   expect(receipt.outcome).toBe("refused");
   expect.soft(new DoctorStateMigrationRefusalError([receipt]).message).toContain(command);
   expect(fs.readFileSync(pathname)).toEqual(damaged);
+});
+
+it("classifies a corrupt agent database once at the opener", async () => {
+  const env = { OPENCLAW_STATE_DIR: tempDirs.make("agent-database-owner-") };
+  const pathname = openOpenClawAgentDatabase({ agentId: "beta", env }).path;
+  await closeOpenClawAgentDatabaseByPathAsync(pathname, "beta");
+  invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(pathname);
+  fs.writeFileSync(pathname, Buffer.alloc(4096, "X"));
+  let refused: unknown;
+  try {
+    openOpenClawAgentDatabase({ agentId: "beta", env });
+  } catch (error) {
+    refused = error;
+  }
+  expect(refused).toBeInstanceOf(AgentDatabaseAdmissionError);
+  expect(() => openOpenClawAgentDatabase({ agentId: "beta", env })).toThrow(refused as Error);
+  expect(listAgentDatabaseAdmissionRefusals({ env })).toEqual([
+    (refused as AgentDatabaseAdmissionError).refusal,
+  ]);
 });
 
 const nativeError = (fields: object) => Object.assign(new Error("native failure"), fields);

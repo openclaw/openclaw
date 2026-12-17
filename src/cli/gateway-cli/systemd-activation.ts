@@ -9,10 +9,7 @@ import {
 } from "../../infra/startup-maintenance-required.js";
 import { DoctorMaintenanceRefusalError } from "../../infra/update-doctor-result.js";
 import type { RuntimeEnv } from "../../runtime.js";
-import {
-  isAgentDatabaseCorruptionRefusal,
-  readAgentDatabaseCorruption,
-} from "../../state/agent-database-admission.js";
+import { isAgentDatabaseCorruptionRefusal } from "../../state/agent-database-admission.js";
 import type { OpenClawDatabaseSchemaPreflight } from "../../state/openclaw-database-preflight.types.js";
 import { isOpenClawStateWriteContentionError } from "../../state/openclaw-state-ownership.js";
 import { readOwnGatewayServiceCommand } from "../run-main-service-installation.js";
@@ -114,9 +111,7 @@ export async function prepareSystemdGatewayActivation(params: {
           throw new Error("Systemd activation config changed before repair; retry startup.");
         }
         const discovery = schemas.agentDatabaseMigrationDiscovery;
-        const isolated = (target: { path: string }) => readAgentDatabaseCorruption(target.path);
-        const targets = (discovery?.discovery.schemaTargets ?? []).filter((t) => !isolated(t));
-        const pendingMigrations = schemas.pendingMigrations.filter((entry) => !isolated(entry));
+        const targets = discovery?.discovery.schemaTargets ?? [];
         const { prepareDoctorDatabaseMigrations } =
           await import("../../commands/doctor-schema-migrations.js");
         const report = (result: { changes: string[]; warnings: string[]; failure?: unknown }) => {
@@ -134,8 +129,8 @@ export async function prepareSystemdGatewayActivation(params: {
           env: process.env,
           databasePaths: targets.map((target) => target.path),
           agentDatabaseTargets: targets,
-          pendingDatabasePaths: pendingMigrations.map((entry) => entry.path),
-          pendingMigrations,
+          pendingDatabasePaths: schemas.pendingMigrations.map((entry) => entry.path),
+          pendingMigrations: schemas.pendingMigrations,
         });
         report(prepared);
         if (discovery) {

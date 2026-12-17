@@ -142,7 +142,7 @@ export async function discoverDatabases(
     const pathname = path.resolve(inputPath);
     if (
       targets.some((target) => target.path === pathname) ||
-      (agentId && readAgentDatabaseCorruption(pathname, { env }))
+      (agentId && readAgentDatabaseCorruption(pathname))
     ) {
       return;
     }
@@ -359,7 +359,7 @@ export async function hasLegacyStateSources(
       ].some((agentDir) => listLegacyAuthProfileSources({ agentDir, env }).length > 0);
     if (!hasLegacySource) {
       const ownership = inspectSharedAuthStoreOwnership(env);
-      for (const { sourcePath } of authSources) {
+      for (const { sourcePath, ownerId } of authSources) {
         if (hasPendingSharedAuthCleanup(env, sourcePath, { artifactPreservingReadOnly: true })) {
           hasLegacySource = true;
           break;
@@ -368,13 +368,15 @@ export async function hasLegacyStateSources(
           continue;
         }
         const source = inspectSharedAuthLegacySourceFile(sourcePath);
-        if (
-          source.status === "present" &&
-          source.size > 0 &&
-          !readAgentDatabaseCorruption(sourcePath, { env })
-        ) {
+        if (source.status === "present" && source.size > 0) {
           const rows = await inspectSharedAuthLegacyRowsReadOnlyAsync(sourcePath, {
             artifactPreservingReadOnly: hasRollbackJournal(sourcePath),
+            agentId: ownerId,
+          }).catch((error: unknown) => {
+            if (error instanceof AgentDatabaseAdmissionError) {
+              return { store: null, state: null };
+            }
+            throw error;
           });
           if (rows.store || rows.state) {
             hasLegacySource = true;
