@@ -341,11 +341,12 @@ export const telegramPlugin = createChatChannelPlugin({
       supportsCurrentConversationBinding: true,
       bindingStore: "adapter",
       defaultTopLevelPlacement: "current",
-      resolveConversationRef: ({accountId, conversationId, parentConversationId, threadId }) => {
-        const target=(accountId && telegramGroupBindingPeer(conversationId,accountId)) || conversationId;
+      resolveConversationRef: ({ accountId, conversationId, parentConversationId, threadId }) => {
+        const target =
+          (accountId && telegramGroupBindingPeer(conversationId, accountId)) || conversationId;
         return resolveTelegramInboundConversation({
           to: target,
-          conversationId:target,
+          conversationId: target,
           parentConversationId,
           threadId: threadId ?? undefined,
         });

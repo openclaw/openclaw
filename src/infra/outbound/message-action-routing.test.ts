@@ -192,7 +192,7 @@ describe("runMessageAction plugin dispatch", () => {
     });
   });
 
-  it.for(["-1001:topic:77", "-1001:77", "telegram:group:-1001:77","tg:builds:group:-1001:77"])(
+  it.for(["-1001:topic:77", "-1001:77", "telegram:group:-1001:77", "tg:builds:group:-1001:77"])(
     "uses the effective topic to select the bound Telegram account before dispatch (%s)",
     async (buildsPeer, { onTestFinished }) => {
       const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({

@@ -374,40 +374,62 @@ describe("runGatewayConversationList", () => {
     expect(fixture.resolveRoute).not.toHaveBeenCalled();
   });
 
-  it("keeps the authorized thread page when a reminder claim fails and retries on the next listing",async()=>{
-    const config={};
-    let current=config;
-    let revoked=false;
-    const notice=vi.fn(async()=>"Partial catalogue");
-    const acknowledgeThreadNotice=vi.fn(async()=>{});
-    const fixture=directoryFixture("reef",{
-      acknowledgeThreadNotice,
-      prepareThreadListing:async({parent})=>({
-        parent,
-        entries:["chat/11","chat/22"].map(id=>({kind:"user",id})),
-        resolve:({target})=>({target,threadId:target.split("/")[1]!}),
-        notice,
-      }),
-    },async({target})=>outboundRoute("reef",target),"project");
-    const show=()=>fixture.run({
-      config,readCurrentConfig:()=>current,
-      assertMutationCurrent:()=>{if(revoked){throw new Error("Request revoked");}},
-      operatorId:"op",limit:1,
-      threads:{parent:"chat",accountId:"default",notice:"show"},
-    });
-    const failure=new Error("Claim unavailable");
+  it("keeps the authorized thread page when a reminder claim fails and retries on the next listing", async () => {
+    const config = {};
+    let current = config;
+    let revoked = false;
+    const notice = vi.fn(async () => "Partial catalogue");
+    const acknowledgeThreadNotice = vi.fn(async () => {});
+    const fixture = directoryFixture(
+      "reef",
+      {
+        acknowledgeThreadNotice,
+        prepareThreadListing: async ({ parent }) => ({
+          parent,
+          entries: ["chat/11", "chat/22"].map((id) => ({ kind: "user", id })),
+          resolve: ({ target }) => ({ target, threadId: target.split("/")[1]! }),
+          notice,
+        }),
+      },
+      async ({ target }) => outboundRoute("reef", target),
+      "project",
+    );
+    const show = () =>
+      fixture.run({
+        config,
+        readCurrentConfig: () => current,
+        assertMutationCurrent: () => {
+          if (revoked) {
+            throw new Error("Request revoked");
+          }
+        },
+        operatorId: "op",
+        limit: 1,
+        threads: { parent: "chat", accountId: "default", notice: "show" },
+      });
+    const failure = new Error("Claim unavailable");
     notice.mockRejectedValueOnce(failure);
-    const first=await show();
-    expect(first.conversations).toMatchObject([{target:"chat/11"}]);
-    expect(first.threads).toMatchObject({partial:true,hasMore:true,nextPageToken:expect.any(String)});
+    const first = await show();
+    expect(first.conversations).toMatchObject([{ target: "chat/11" }]);
+    expect(first.threads).toMatchObject({
+      partial: true,
+      hasMore: true,
+      nextPageToken: expect.any(String),
+    });
     expect(first.threads?.notice).toBeUndefined();
-    const retry=await show();
-    expect(retry).toEqual({...first,threads:{...first.threads,notice:"Partial catalogue"}});
+    const retry = await show();
+    expect(retry).toEqual({ ...first, threads: { ...first.threads, notice: "Partial catalogue" } });
     expect(acknowledgeThreadNotice).not.toHaveBeenCalled();
-    notice.mockImplementationOnce(async()=>{current={};throw failure;});
+    notice.mockImplementationOnce(async () => {
+      current = {};
+      throw failure;
+    });
     await expect(show()).rejects.toThrow(/directory changed/);
-    current=config;
-    notice.mockImplementationOnce(async()=>{revoked=true;throw failure;});
+    current = config;
+    notice.mockImplementationOnce(async () => {
+      revoked = true;
+      throw failure;
+    });
     await expect(show()).rejects.toThrow("Request revoked");
   });
 

@@ -1,4 +1,4 @@
-import { normalizeAccountId,normalizeOptionalAccountId } from "openclaw/plugin-sdk/account-id";
+import { normalizeAccountId, normalizeOptionalAccountId } from "openclaw/plugin-sdk/account-id";
 import { parseStrictNonNegativeInteger } from "openclaw/plugin-sdk/number-runtime";
 import {
   normalizeTelegramLookupTarget,
@@ -68,12 +68,15 @@ export function telegramTargetForAccount(value: string, accountId: string): stri
     : undefined;
 }
 
-export function telegramGroupBindingPeer(value:string,accountId?:string|null){
-  const target=telegramTargetForAccount(value,normalizeAccountId(accountId));
-  if(!target?.startsWith("-")) {
+export function telegramGroupBindingPeer(value: string, accountId?: string | null) {
+  const target = telegramTargetForAccount(value, normalizeAccountId(accountId));
+  if (!target?.startsWith("-")) {
     return undefined;
   }
-  return parseTelegramTopicConversation({conversationId:target})?.canonicalConversationId ?? normalizeTelegramLookupTarget(target);
+  return (
+    parseTelegramTopicConversation({ conversationId: target })?.canonicalConversationId ??
+    normalizeTelegramLookupTarget(target)
+  );
 }
 
 export function parseTelegramTopicConversation(params: {
