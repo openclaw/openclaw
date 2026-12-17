@@ -578,6 +578,8 @@ export type ChannelDirectoryEntryKind = "user" | "group" | "channel";
 export type ChannelDirectoryEntry = {
   kind: ChannelDirectoryEntryKind;
   id: string;
+  /** Match the listing owner when a general search also returns a private thread. */
+  threadOwnerId?: string;
   name?: string;
   handle?: string;
   avatarUrl?: string;

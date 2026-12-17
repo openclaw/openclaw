@@ -293,6 +293,22 @@ describe("runGatewayConversationList", () => {
     },
   );
 
+  it("forwards the current thread owner from a general directory search", async () => {
+    const fixture = directoryFixture(
+      "reef",
+      {
+        listPeers: async () => [{ kind: "user", id: "chat/77", threadOwnerId: "second" }],
+        listGroups: async () => [],
+      },
+      async ({ target }) => ({ ...outboundRoute("reef", target), threadId: "77" }),
+      "capture",
+    );
+    await fixture.run({ query: "topics:chat" });
+    expect(fixture.discovered).toMatchObject([
+      { deliveryTarget: "chat/77", threadId: "77", metadata: { threadOwnerId: "second" } },
+    ]);
+  });
+
   it("checks the current thread owner before returning or deduplicating an imported name", async () => {
     let threadOwnerId = "first";
     const fixture = directoryFixture(

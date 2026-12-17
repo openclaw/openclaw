@@ -391,7 +391,7 @@ describe("Telegram registered action authority and input contracts", () => {
       await store.register(telegramTopicDeletionKey("default", "-1001", id), true);
     }
     await store.register(telegramTopicDeletionKey("default", "-1002", 800), true);
-    expect(await readDeletedTelegramTopics("default", "-1001", cfg)).toEqual(new Set(ids));
+    expect((await readDeletedTelegramTopics("default", "-1001", cfg)).deleted).toEqual(new Set(ids));
   });
 
   it("checks Telegram deletion rights, preserves an uncertain outcome and records a confirmed deletion once", async () => {
@@ -438,7 +438,7 @@ describe("Telegram registered action authority and input contracts", () => {
     loseResponse = true;
     await expect(remove()).rejects.toThrow(/did not confirm/);
     expect(requests.filter((r) => r.method === "deleteForumTopic")).toHaveLength(1);
-    expect(await readDeletedTelegramTopics("default", "-1001", cfg)).toEqual(new Set());
+    expect((await readDeletedTelegramTopics("default", "-1001", cfg)).deleted).toEqual(new Set());
     expect(await getTopicMetadata("-1001", 77, scope)).toMatchObject({
       name: "Planning",
       creatorUserId: 654321,
@@ -461,8 +461,8 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(await getTopicMetadata("-1001", 77, scope)).toBeUndefined();
     expect((await remove()).details).toMatchObject({ alreadyDeleted: true });
     expect(requests.filter((r) => r.method === "deleteForumTopic")).toHaveLength(2);
-    expect(await readDeletedTelegramTopics("default", "-1001", cfg)).toEqual(new Set([77]));
-    expect(await readDeletedTelegramTopics("other", "-1001", cfg)).toEqual(new Set());
+    expect((await readDeletedTelegramTopics("default", "-1001", cfg)).deleted).toEqual(new Set([77]));
+    expect((await readDeletedTelegramTopics("other", "-1001", cfg)).deleted).toEqual(new Set());
     expect(await listCurrentTopic("-1001:topic:77")).toMatchObject({ threads: [] });
   });
 
@@ -719,7 +719,7 @@ describe("Telegram registered action authority and input contracts", () => {
       fail.mockRestore();
       resetTelegramTopicNameCacheForTest();
     }
-    expect(await readDeletedTelegramTopics(accountId, "456", cfg)).toEqual(new Set([77]));
+    expect((await readDeletedTelegramTopics(accountId, "456", cfg)).deleted).toEqual(new Set([77]));
     if (mode === "cache refresh") {
       expect((await getTopicMetadata("456", 77, scope))?.name).toBe("Original");
       resetTelegramTopicNameCacheForTest();
@@ -1247,7 +1247,7 @@ describe("Telegram registered action authority and input contracts", () => {
           ),
         });
         expect(failRemoval).toHaveBeenCalledTimes(failure === "cache" ? 1 : 0);
-        expect(await readDeletedTelegramTopics("default", "456", cfg)).toEqual(
+        expect((await readDeletedTelegramTopics("default", "456", cfg)).deleted).toEqual(
           failure === "record" ? new Set() : new Set([77]),
         );
         expect(requests.filter((r) => r.method === "deleteForumTopic")).toHaveLength(1);
@@ -2021,6 +2021,19 @@ describe("Telegram registered action authority and input contracts", () => {
       expect(await page.notice?.(view)).toBeUndefined();
     },
   );
+
+  it("returns the active bot on configured private thread search results", async () => {
+    const telegram = cfg.channels!.telegram!;
+    telegram.direct = { "456": { topics: { "77": {} } } };
+    const peers = () =>
+      listTelegramDirectoryPeersFromConfig({ cfg, accountId: "default", query: "topics:456" });
+    const entry = { kind: "user", id: "456:topic:77" };
+    telegram.botToken = "123456:original";
+    expect(await peers()).toEqual([{ ...entry, threadOwnerId: "123456" }]);
+    telegram.botToken = "654321:replacement";
+    expect(await peers()).toEqual([{ ...entry, threadOwnerId: "654321" }]);
+    expect(requests).toEqual([]);
+  });
 
   it("binds private import names to the bot ID across rotation and replacement", async () => {
     const telegram = cfg.channels!.telegram!;
