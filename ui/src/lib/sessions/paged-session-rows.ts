@@ -1,63 +1,47 @@
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
-import type { SessionCapability, SessionListOptions } from "./index.ts";
 
 const MAX_SESSION_LIST_PASSES = 4;
 
-export async function continueChildSessionRows(
-  sessions: Pick<SessionCapability, "refreshList">,
-  query: SessionListOptions,
-  readWindow: (allowEmpty?: boolean) => GatewaySessionRow[] | number,
-  isCurrent: () => boolean,
-): Promise<GatewaySessionRow[] | null> {
-  if (!isCurrent()) {
-    return null;
-  }
-  let next = readWindow(true);
-  let offset = 0;
-  let pass = 1;
-  while (typeof next === "number") {
-    if (next > offset) {
-      offset = next;
-    } else {
-      pass += 1;
-      if (pass > MAX_SESSION_LIST_PASSES) {
-        throw new Error("The child session list kept changing. Try again.");
-      }
-      offset = 0;
-    }
-    await sessions.refreshList(offset ? { ...query, offset, append: true } : query);
-    if (!isCurrent()) {
-      return null;
-    }
-    next = readWindow();
-  }
-  return next;
-}
-
 export async function fetchPagedSessionRows(params: {
   list: (offset: number) => Promise<SessionsListResult | null>;
+  initialResult?: SessionsListResult | null;
+  resultKind?: "page" | "window";
+  windowPagination?: () =>
+    | (Pick<SessionsListResult, "totalCount" | "hasMore" | "nextOffset"> & { count: number })
+    | undefined;
   isCurrent?: () => boolean;
   mapPageRows?: (rows: GatewaySessionRow[]) => GatewaySessionRow[];
   missingResultError: string;
   stalledPaginationError?: string;
   incompletePaginationError?: string;
 }): Promise<GatewaySessionRow[] | null> {
+  if (params.initialResult === null) {
+    return [];
+  }
   const rowsByKey = new Map<string, GatewaySessionRow>();
   let expectedTotal: number | undefined;
+  let receivedCount = 0;
   for (let pass = 0; pass < MAX_SESSION_LIST_PASSES; pass += 1) {
     const rowsBeforePass = rowsByKey.size;
     const seenOffsets = new Set<number>();
     let offset = 0;
+    let prefetched = pass === 0 ? params.initialResult : undefined;
     while (!seenOffsets.has(offset)) {
       seenOffsets.add(offset);
-      const result = await params.list(offset);
+      const result = prefetched ?? (await params.list(offset));
+      prefetched = undefined;
       if (params.isCurrent && !params.isCurrent()) {
         return null;
       }
       if (!result) {
         throw new Error(params.missingResultError);
       }
-      const totalCount = result.totalCount;
+      const pagination = params.resultKind === "window" ? params.windowPagination?.() : undefined;
+      const totalCount = pagination?.totalCount ?? result.totalCount;
+      if (params.resultKind === "window") {
+        rowsByKey.clear();
+        expectedTotal = totalCount;
+      }
       if (totalCount !== undefined) {
         expectedTotal = Math.max(expectedTotal ?? 0, totalCount);
       }
@@ -65,13 +49,18 @@ export async function fetchPagedSessionRows(params: {
       for (const row of rows) {
         rowsByKey.set(row.key, row);
       }
+      receivedCount = pagination?.count ?? rowsByKey.size;
       const hasMore =
+        pagination?.hasMore ??
         result.hasMore ??
         (result.totalCount !== undefined && offset + result.sessions.length < result.totalCount);
       if (!hasMore) {
         break;
       }
-      const nextOffset = result.nextOffset ?? (result.offset ?? offset) + result.sessions.length;
+      const nextOffset =
+        pagination?.nextOffset ??
+        result.nextOffset ??
+        (result.offset ?? offset) + result.sessions.length;
       if (nextOffset <= offset) {
         if (params.stalledPaginationError) {
           throw new Error(params.stalledPaginationError);
@@ -81,9 +70,9 @@ export async function fetchPagedSessionRows(params: {
       offset = nextOffset;
     }
     if (
-      rowsByKey.size === rowsBeforePass ||
+      (params.resultKind !== "window" && rowsByKey.size === rowsBeforePass) ||
       expectedTotal === undefined ||
-      rowsByKey.size >= expectedTotal
+      receivedCount >= expectedTotal
     ) {
       break;
     }
@@ -91,7 +80,7 @@ export async function fetchPagedSessionRows(params: {
   if (
     params.incompletePaginationError &&
     expectedTotal !== undefined &&
-    rowsByKey.size < expectedTotal
+    receivedCount < expectedTotal
   ) {
     throw new Error(params.incompletePaginationError);
   }
