@@ -882,26 +882,32 @@ describe("runGatewayConversationList", () => {
   it.each([
     ["ID", { id: "  " }],
     ["name", { id: "12", name: " \t " }],
-  ] as const)("rejects a blank import %s before the Gateway consults the directory", async (_, entry) => {
-    const prepare = vi.fn(async () => {
-      throw new Error("unexpected lookup");
-    });
-    directoryFixture("reef", { prepareThreadListing: prepare }, async ({ target }) =>
-      outboundRoute("reef", target),
-    );
-    await expect(
-      listThreads({ threads: { ...threadScope, import: { entries: [entry], apply: true } } }),
-    ).resolves.toMatchObject({
-      ok: false,
-      error: { code: "INVALID_REQUEST", message: expect.stringContaining("nonblank") },
-    });
-    expect(prepare).not.toHaveBeenCalled();
-    expect(conversationRegistry.registerConversationAddresses).not.toHaveBeenCalled();
-  });
+  ] as const)(
+    "rejects a blank import %s before the Gateway consults the directory",
+    async (_, entry) => {
+      const prepare = vi.fn(async () => {
+        throw new Error("unexpected lookup");
+      });
+      directoryFixture("reef", { prepareThreadListing: prepare }, async ({ target }) =>
+        outboundRoute("reef", target),
+      );
+      await expect(
+        listThreads({ threads: { ...threadScope, import: { entries: [entry], apply: true } } }),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: "INVALID_REQUEST", message: expect.stringContaining("nonblank") },
+      });
+      expect(prepare).not.toHaveBeenCalled();
+      expect(conversationRegistry.registerConversationAddresses).not.toHaveBeenCalled();
+    },
+  );
 
   it("normalizes import names and IDs before the Gateway compares duplicate addresses", async () => {
     const fixture = threadImportFixture();
-    const entries = [{ id: "12", name: "Builds" }, { id: " 12 ", name: " Builds " }];
+    const entries = [
+      { id: "12", name: "Builds" },
+      { id: " 12 ", name: " Builds " },
+    ];
     for (const apply of [false, true]) {
       await expect(
         listThreads({ threads: { ...threadScope, import: { entries, apply } } }),
