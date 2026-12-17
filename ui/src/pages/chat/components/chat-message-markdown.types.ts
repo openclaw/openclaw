@@ -6,6 +6,7 @@ export type MessageReplyTarget = ChatReplyTarget;
 export type MessageActionDetails = {
   copyMarkdown?: string;
   markdown?: string;
+  submittedText?: true;
   readAloudText?: string;
   fullMessage?: { messageId: string; state: AssistantMessageExpansionState | undefined };
   replyTarget?: MessageReplyTarget;

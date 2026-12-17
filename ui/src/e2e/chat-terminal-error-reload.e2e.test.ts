@@ -46,16 +46,23 @@ suite.define(() => {
       suppressed: undefined,
       reloadActive: true,
       nativeGuidance:
-        "Codex couldn't confirm that the previous turn had closed. Wait a moment, then continue in this chat.",
+        "Codex couldn't confirm that the previous turn had closed. To review what you sent, use Copy message text on your original message. Files aren’t copied.",
     },
-  ])("preserves $name", async ({ suppressed, reloadActive, nativeGuidance }) => {
+  ])("preserves $name", async ({ name, suppressed, reloadActive, nativeGuidance }) => {
     await suite.withPage({ viewport: { width: 1160, height: 850 } }, async ({ page }) => {
       const runId = reloadActive ? "reloaded-run" : "followup-run";
       const now = Date.now();
+      const viewer = {
+        id: "riley",
+        name: "Riley",
+        identity: { type: "profile" as const, id: "riley" },
+      };
       const messages = reloadActive
         ? [
             message("user", "Summarize the project status.", now - 2, {
               id: "input",
+              senderId: viewer.id,
+              senderIdentity: viewer.identity,
               seq: 1,
               runId,
               idempotencyKey: runId + ":user",
@@ -87,6 +94,7 @@ suite.define(() => {
       const gateway = await installMockGateway(page, {
         sessionKey,
         sessions: [active],
+        presenceUsers: [{ ...viewer, self: true }],
         methodResponses: {
           "chat.history": history,
           ...(reloadActive ? { "chat.startup": history } : {}),
@@ -111,7 +119,12 @@ suite.define(() => {
           buffer: Buffer.from("A draft outline"),
         });
         await attachment.waitFor();
+        await stop.waitFor();
       }
+      const plainSummary =
+        name === "a pre-write handoff timeout after active-run reload"
+          ? "Codex couldn't confirm that the previous turn had closed. Wait a moment, then continue in this chat."
+          : summary;
       const noticePolicy = suppressed === undefined ? {} : { suppressErrorNotice: suppressed };
       const failed = {
         ...active,
@@ -119,7 +132,7 @@ suite.define(() => {
         hasActiveRun: false,
         activeRunIds: [],
         lastRunId: runId,
-        lastRunError: summary,
+        lastRunError: plainSummary,
         endedAt: now + 1,
         updatedAt: now + 1,
         ...noticePolicy,
@@ -127,18 +140,19 @@ suite.define(() => {
       const notice = {
         role: "custom",
         customType: "run-failed-before-reply",
-        content: summary,
+        content: plainSummary,
         ...(reloadActive
           ? { timestamp: now + 1 }
           : { display: !suppressed, excludeFromContext: true }),
-        details: { runId, error: summary },
+        details: { runId, error: plainSummary },
         ...(!suppressed
           ? {
               openclawRunError: {
                 runId,
-                summary,
+                summary: plainSummary,
+                ...(nativeGuidance ? { desktopSummary: nativeGuidance } : {}),
                 ...(nativeGuidance
-                  ? { summaryAsTitle: true, presentation: { title: summary } }
+                  ? { summaryAsTitle: true, presentation: { title: plainSummary } }
                   : {}),
               },
             }
@@ -188,10 +202,39 @@ suite.define(() => {
           expect(await retry.count()).toBe(0);
           expect(await draft.inputValue()).toBe("Keep this unsent draft");
           expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+          const copyText = page.getByRole("button", { name: "Copy message text", exact: true });
+          await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
+            origin: new URL(suite.server.baseUrl).origin,
+          });
+          const copyAndCheck = async () => {
+            await copyText.click();
+            await expect
+              .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+              .toBe("Summarize the project status.");
+            expect(await draft.inputValue()).toBe("Keep this unsent draft");
+            await attachment.waitFor();
+          };
+          await copyAndCheck();
           await page.reload();
           await failure.getByText(summary, { exact: true }).waitFor();
           await attachment.waitFor();
+          await copyAndCheck();
           expect(await draft.inputValue()).toBe("Keep this unsent draft");
+          const next = message("user", "New turn in the same chat.", now + 2, {
+            id: "new-input",
+            seq: 3,
+            idempotencyKey: "new-run:user",
+            senderId: viewer.id,
+            senderIdentity: viewer.identity,
+          });
+          const superseded = { ...settled, messages: [...settled.messages, next] };
+          await gateway.setMethodResponse("chat.history", superseded);
+          await gateway.setMethodResponse("chat.startup", superseded);
+          await page.reload();
+          await page.getByText("New turn in the same chat.", { exact: true }).waitFor();
+          expect(await copyText.count()).toBe(0);
+          expect(await draft.inputValue()).toBe("Keep this unsent draft");
+          await attachment.waitFor();
           expect(await retry.count()).toBe(0);
           expect(await gateway.getRequests("chat.send")).toHaveLength(0);
           expect(await gateway.getRequests("sessions.reset")).toHaveLength(0);

@@ -571,8 +571,9 @@ reach the chat or a model that was reverted after a failure, appear as
 **System** rows.
 
 If Codex is waiting for the previous turn to close, the chat shows that it is
-waiting. If the wait times out, continue in the same chat. OpenClaw does not
-resend the message or reset the conversation.
+waiting. If the wait times out, use **Copy message text** on your original
+message to review the text. This copies text only, not files. It does not send
+anything, replace your current draft, or change the queue.
 
 Open **Panels**, then choose **Subagents** to inspect child runs, including swarm
 workers. **Details** also lists the conversation's subagents and opens a selected

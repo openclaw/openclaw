@@ -221,6 +221,7 @@ export function prepareMessageGroupFrame(
       "chat-group--with-footer",
       {
         "chat-group--turn-block": isTurnBlock,
+        "chat-group--recoverable-input": footerActionDetails?.submittedText,
         "chat-group--latest-assistant": opts.latestAssistant,
         "chat-group--peer": isPeerGroup,
         "chat-group--forwarded": isForwarded,

@@ -195,6 +195,15 @@
   }
 }
 
+.chat-group.chat-group--recoverable-input > .chat-group-footer {
+  --chat-footer-disclosure-opacity: 1;
+  --chat-footer-disclosure-pointer-events: auto;
+  --chat-footer-detail-position: static;
+  --chat-persistent-footer-opacity: 1;
+  --chat-message-action-opacity: 1;
+  --chat-message-action-pointer-events: auto;
+}
+
 .chat-group-footer--persistent-identity {
   opacity: var(--chat-persistent-footer-opacity, 1);
 

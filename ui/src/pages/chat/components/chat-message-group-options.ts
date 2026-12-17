@@ -43,6 +43,7 @@ export type RenderMessageGroupOptions = Omit<
     activeContinuation?: { parts: StreamGroupPart[]; options: StreamGroupOptions };
     activityRunId?: string | null;
     activityGroupKey?: string | null;
+    recoveryInputId?: string;
     bubbleActivityGroupKey?: string;
     turnDurations?: ReadonlyMap<string, number>;
     frameContent?: readonly unknown[];

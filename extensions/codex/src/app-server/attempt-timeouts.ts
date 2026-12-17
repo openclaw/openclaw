@@ -34,7 +34,13 @@ export class CodexPrewriteHandoffTimeoutError extends AgentHarnessPreflightError
   constructor(timeout: CodexAppServerStartupError) {
     const message =
       "Codex couldn't confirm that the previous turn had closed. Wait a moment, then continue in this chat.";
-    super(message, { cause: timeout, userMessage: message, summaryAsTitle: true });
+    super(message, {
+      cause: timeout,
+      userMessage: message,
+      desktopMessage:
+        "Codex couldn't confirm that the previous turn had closed. To review what you sent, use Copy message text on your original message. Files aren’t copied.",
+      summaryAsTitle: true,
+    });
     this.code = timeout.code;
   }
 }

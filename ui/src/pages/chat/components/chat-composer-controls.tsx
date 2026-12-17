@@ -448,6 +448,16 @@ export function renderChatPrimaryActionsSolid(props: ChatRunControlsProps) {
           </button>
         </openclaw-tooltip>
       </Show>
+      <Show
+        when={
+          props.canStop &&
+          hasSendableContent() &&
+          !props.voiceActive &&
+          !props.readDictation?.()?.active
+        }
+      >
+        <AbortAction {...props} />
+      </Show>
       <span class="chat-mobile-primary-action chat-desktop-primary-action">
         <PrimaryAction />
       </span>
