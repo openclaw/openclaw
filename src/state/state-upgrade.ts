@@ -123,6 +123,7 @@ export async function upgradeStateDirectory(params: {
   env: NodeJS.ProcessEnv;
   log: { info: (message: string) => void; warn: (message: string) => void };
   deferRecoveryCleanup?: (cleanup: StateUpgradeRecoveryCleanup) => boolean;
+  skipCorruptAgentStores?: boolean;
 }): Promise<StateUpgradeResult> {
   const { env, log } = params;
   const stateDir = path.resolve(resolveStateDir(env));
@@ -145,7 +146,9 @@ export async function upgradeStateDirectory(params: {
   const initialSelection = await resolveDatabaseEngineSelection(snapshot.config, env);
   const inventory = await measureStateUpgradeStep("database-inventory", () =>
     withDatabaseEngineSelection(initialSelection, () =>
-      discoverDatabases(stateDir, snapshot.config, env),
+      discoverDatabases(stateDir, snapshot.config, env, {
+        skipCorruptAgentStores: params.skipCorruptAgentStores,
+      }),
     ),
   );
   const buildId = resolveRuntimeServiceBuildId() ?? resolveRuntimeServiceCommit();

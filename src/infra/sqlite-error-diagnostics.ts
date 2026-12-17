@@ -353,7 +353,8 @@ function readSqliteErrorDetails(error: unknown) {
 const SQLITE_LOCK_ERROR_CODES = new Set(["SQLITE_BUSY", "SQLITE_LOCKED"]);
 const SQLITE_BUSY_RESULT_CODE = 5;
 const SQLITE_LOCKED_RESULT_CODE = 6;
-const SQLITE_CORRUPTION_RESULT_CODES = new Set([11, 26]);
+const SQLITE_NOTADB_RESULT_CODE = 26;
+const SQLITE_CORRUPTION_RESULT_CODES = new Set([11, SQLITE_NOTADB_RESULT_CODE]);
 const SQLITE_PRIMARY_RESULT_CODE_MASK = 0xff;
 
 export function sqliteErrorCode(error: unknown): string | undefined {
@@ -386,4 +387,8 @@ export function isSqliteCorruptionError(error: unknown): boolean {
       SQLITE_CORRUPTION_RESULT_CODES.has(sqlitePrimaryResultCode(candidate) ?? 0) ||
       /^SQLITE_(?:CORRUPT|NOTADB)(?:_|$)/u.test(sqliteErrorCode(candidate) ?? ""),
   );
+}
+
+export function isSqliteNotADatabaseError(error: unknown): boolean {
+  return sqlitePrimaryResultCode(error) === SQLITE_NOTADB_RESULT_CODE;
 }

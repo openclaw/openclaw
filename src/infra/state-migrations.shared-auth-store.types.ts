@@ -4,5 +4,4 @@ export type SharedAuthStoreMigrationDetection = {
   conflictingSourcePath?: string;
   hasLegacy: boolean;
   held?: boolean;
-  refusal?: Error;
 };

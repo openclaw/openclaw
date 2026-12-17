@@ -158,8 +158,8 @@ it("inspects current stores on ordinary boot without allocating a private whole-
   expect(prepare).not.toHaveBeenCalled();
 });
 
-it("skips a corrupt agent store with one typed refusal instead of failing the inventory", async () => {
-  const root = dirs.make("state-boundary-corrupt-");
+function seedCorruptAgentStore(prefix: string) {
+  const root = dirs.make(prefix);
   const env = { OPENCLAW_STATE_DIR: root };
   const healthy = path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite");
   const corrupt = path.join(root, "agents", "beta", "agent", "openclaw-agent.sqlite");
@@ -170,10 +170,26 @@ it("skips a corrupt agent store with one typed refusal instead of failing the in
     db.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION}`);
   }
   fs.writeFileSync(corrupt, Buffer.alloc(8192, 0x5a));
+  return { root, env, healthy, corrupt };
+}
+
+it("keeps update discovery strict for a corrupt agent store", async () => {
+  const { root, env, corrupt } = seedCorruptAgentStore("state-boundary-strict-");
+  await expect(discoverDatabases(root, {}, env)).rejects.toThrow(
+    `Cannot inspect database ${corrupt}. Run openclaw doctor with the current version before retrying the update.`,
+  );
+  await expect(preflightStateUpgrade(env, {})).rejects.toThrow(
+    `Cannot inspect database ${corrupt}`,
+  );
+  expect(listAgentDatabaseAdmissionRefusals({ env })).toEqual([]);
+});
+
+it("skips a corrupt agent store at Gateway start with one typed refusal", async () => {
+  const { root, env, healthy, corrupt } = seedCorruptAgentStore("state-boundary-corrupt-");
   const opens = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
   const corruptOpens = () => opens.mock.calls.filter(([file]) => file === corrupt).length;
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const { targets } = await discoverDatabases(root, {}, env);
+    const { targets } = await discoverDatabases(root, {}, env, { skipCorruptAgentStores: true });
     expect(targets.map((target) => target.path)).toContain(healthy);
     expect(targets.map((target) => target.path)).not.toContain(corrupt);
     expect(corruptOpens()).toBe(1);

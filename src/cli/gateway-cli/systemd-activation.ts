@@ -63,7 +63,7 @@ export async function prepareSystemdGatewayActivation(params: {
     return;
   }
   try {
-    const initial = await prepareDoctorDatabasePreflight();
+    const initial = await prepareDoctorDatabasePreflight({ skipCorruptAgentStores: true });
     if (!initial.pendingMigrations?.length) {
       return;
     }
@@ -102,7 +102,7 @@ export async function prepareSystemdGatewayActivation(params: {
     });
     try {
       await maintenance.run(async () => {
-        const schemas = await prepareDoctorDatabasePreflight();
+        const schemas = await prepareDoctorDatabasePreflight({ skipCorruptAgentStores: true });
         assertRepairable(schemas);
         if (!schemas.pendingMigrations?.length) {
           return;

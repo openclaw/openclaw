@@ -449,14 +449,16 @@ export async function preflightOpenClawDatabaseSchemas(
     }
     return false;
   });
+  const skipCorrupt = purpose === "runtime" || options.skipCorruptAgentStores;
   const recordInspectionFailure = (
     row: { agentId?: string; path: string },
     inspection: OpenClawDatabaseSchemaPreflight,
     error: unknown,
   ): boolean => {
-    const refused = row.agentId
-      ? classifyAgentDatabaseFailure(row.agentId, row.path, error, { env: options.env })
-      : error;
+    const refused =
+      row.agentId && skipCorrupt
+        ? classifyAgentDatabaseFailure(row.agentId, row.path, error, { env: options.env })
+        : error;
     if (
       refused instanceof AgentDatabaseAdmissionError &&
       isAgentDatabaseCorruptionRefusal(refused.refusal)
@@ -493,7 +495,7 @@ export async function preflightOpenClawDatabaseSchemas(
       if (refusalOwner?.reuseRefusal(row, inspection, priorRefusals)) {
         return undefined;
       }
-      const known = readAgentDatabaseCorruption(agentPath);
+      const known = skipCorrupt && readAgentDatabaseCorruption(agentPath);
       if (known && recordInspectionFailure(row, inspection, known)) {
         return undefined;
       }

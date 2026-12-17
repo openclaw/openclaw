@@ -118,7 +118,7 @@ it("fails the update canary on a corrupt leftover agent store", async () => {
       () => assertOpenClawDatabasesReady({ env, operation: "gateway-startup", config }),
       { deferInspections: false, updateCanary },
     );
-  await discoverDatabases(env.OPENCLAW_STATE_DIR, config, env);
+  await discoverDatabases(env.OPENCLAW_STATE_DIR, config, env, { skipCorruptAgentStores: true });
   await expect(ready(true)).rejects.toThrow("--session-sqlite-agent ghost");
   await ready(false);
 });
