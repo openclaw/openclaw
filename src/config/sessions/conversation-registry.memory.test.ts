@@ -155,9 +155,15 @@ describe("memory conversation registry", () => {
       return read(base.conversationRef);
     };
     await save("first", "Invoices");
-    expect(await save("first", "Renamed")).toMatchObject({ threadOwnerId: "first", label: "Invoices" });
+    expect(await save("first", "Renamed")).toMatchObject({
+      threadOwnerId: "first",
+      label: "Invoices",
+    });
     expect(await save("first")).toMatchObject({ threadOwnerId: "first", label: "Invoices" });
-    expect(await save("second", "Orders")).toMatchObject({ threadOwnerId: "second", label: "Orders" });
+    expect(await save("second", "Orders")).toMatchObject({
+      threadOwnerId: "second",
+      label: "Orders",
+    });
     expect(await save("third")).toMatchObject({ threadOwnerId: "third" });
     expect((await read(base.conversationRef))?.label).toBeUndefined();
   });

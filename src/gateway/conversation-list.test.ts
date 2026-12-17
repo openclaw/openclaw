@@ -327,13 +327,19 @@ describe("runGatewayConversationList", () => {
     };
     vi.mocked(listConversations).mockResolvedValue([saved]);
     const runImport = (apply: boolean) =>
-      fixture.run({ threads: { ...threads, import: { entries: [{ id: "77", name: "Orders" }], apply } } });
-    expect(await fixture.run({ threads })).toMatchObject({ conversations: [{ label: "Invoices" }] });
+      fixture.run({
+        threads: { ...threads, import: { entries: [{ id: "77", name: "Orders" }], apply } },
+      });
+    expect(await fixture.run({ threads })).toMatchObject({
+      conversations: [{ label: "Invoices" }],
+    });
     expect(await runImport(false)).toMatchObject({ threads: { import: { alreadyKnown: 1 } } });
     threadOwnerId = "second";
     expect(await fixture.run({ threads })).toMatchObject({ conversations: [] });
     for (const apply of [false, true]) {
-      expect(await runImport(apply)).toMatchObject({ threads: { import: { alreadyKnown: 0, applied: apply } } });
+      expect(await runImport(apply)).toMatchObject({
+        threads: { import: { alreadyKnown: 0, applied: apply } },
+      });
     }
     expect(fixture.discovered).toMatchObject([
       { label: "Orders", metadata: { threadSource: "imported", threadOwnerId: "second" } },

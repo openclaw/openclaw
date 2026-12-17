@@ -270,7 +270,11 @@ export function upsertConversationIdentities(
             // can replace a saved import during an insert-only registration.
             .where((eb) =>
               eb(
-                conversationThreadMetadata(eb, eb.ref("conversations.metadata_json"), "threadOwnerId"),
+                conversationThreadMetadata(
+                  eb,
+                  eb.ref("conversations.metadata_json"),
+                  "threadOwnerId",
+                ),
                 "!=",
                 conversationThreadMetadata(eb, eb.ref("excluded.metadata_json"), "threadOwnerId"),
               ),
@@ -283,16 +287,36 @@ export function upsertConversationIdentities(
               eb.or([
                 eb("excluded.metadata_json", "is", null),
                 eb.and([
-                  eb(conversationThreadMetadata(eb, eb.ref("excluded.metadata_json"), "threadSource"), "is", null),
                   eb(
-                    conversationThreadMetadata(eb, eb.ref("excluded.metadata_json"), "threadOwnerId"),
+                    conversationThreadMetadata(
+                      eb,
+                      eb.ref("excluded.metadata_json"),
+                      "threadSource",
+                    ),
+                    "is",
+                    null,
+                  ),
+                  eb(
+                    conversationThreadMetadata(
+                      eb,
+                      eb.ref("excluded.metadata_json"),
+                      "threadOwnerId",
+                    ),
                     "=",
-                    conversationThreadMetadata(eb, eb.ref("conversations.metadata_json"), "threadOwnerId"),
+                    conversationThreadMetadata(
+                      eb,
+                      eb.ref("conversations.metadata_json"),
+                      "threadOwnerId",
+                    ),
                   ),
                 ]),
               ]),
               eb(
-                conversationThreadMetadata(eb, eb.ref("conversations.metadata_json"), "threadSource"),
+                conversationThreadMetadata(
+                  eb,
+                  eb.ref("conversations.metadata_json"),
+                  "threadSource",
+                ),
                 "=",
                 "imported",
               ),

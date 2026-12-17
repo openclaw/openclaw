@@ -35,7 +35,14 @@ import { ConversationInputError } from "./conversation-errors.js";
 
 type ConversationRouteCandidate = Pick<
   ConversationRecord,
-  "accountId" | "channel" | "kind" | "parentConversationRef" | "peerId" | "target" | "threadId" | "threadOwnerId"
+  | "accountId"
+  | "channel"
+  | "kind"
+  | "parentConversationRef"
+  | "peerId"
+  | "target"
+  | "threadId"
+  | "threadOwnerId"
 > & {
   nativeChannelId?: string;
   routeContext?: ConversationRouteContext;

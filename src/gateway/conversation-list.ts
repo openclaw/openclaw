@@ -65,7 +65,11 @@ async function planThreadImport(
     }
   }
   const saved = (await listConversations(scope, { channel })).filter((row) => {
-    if (row.channel !== channel || row.accountId !== accountId || !matchesThreadOwner(row, listing)) {
+    if (
+      row.channel !== channel ||
+      row.accountId !== accountId ||
+      !matchesThreadOwner(row, listing)
+    ) {
       return false;
     }
     const entry = listing.resolve(row);

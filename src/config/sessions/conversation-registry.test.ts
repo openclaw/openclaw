@@ -195,16 +195,28 @@ describe("conversation registry", () => {
     const base = address("reef:peer-a", "reef:peer-a/topic", { threadId: "23" })!;
     const save = async (threadOwnerId: string, label?: string) => {
       const metadata = label ? { threadOwnerId, threadSource: "imported" } : { threadOwnerId };
-      await registerConversationAddresses(registryScope(), [{ ...base, label, metadata }], 100, undefined, {
-        preserveExisting: Boolean(label),
-      });
+      await registerConversationAddresses(
+        registryScope(),
+        [{ ...base, label, metadata }],
+        100,
+        undefined,
+        {
+          preserveExisting: Boolean(label),
+        },
+      );
       await closeOpenClawAgentDatabasesAsync(tempDir);
       return read(base.conversationRef);
     };
     await save("first", "Invoices");
-    expect(await save("first", "Renamed")).toMatchObject({ threadOwnerId: "first", label: "Invoices" });
+    expect(await save("first", "Renamed")).toMatchObject({
+      threadOwnerId: "first",
+      label: "Invoices",
+    });
     expect(await save("first")).toMatchObject({ threadOwnerId: "first", label: "Invoices" });
-    expect(await save("second", "Orders")).toMatchObject({ threadOwnerId: "second", label: "Orders" });
+    expect(await save("second", "Orders")).toMatchObject({
+      threadOwnerId: "second",
+      label: "Orders",
+    });
     expect(await save("third")).toMatchObject({ threadOwnerId: "third" });
     expect((await read(base.conversationRef))?.label).toBeUndefined();
   });

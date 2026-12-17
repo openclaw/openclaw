@@ -49,8 +49,7 @@ function registerIdentities(
     const keepImport =
       saved?.metadata?.threadSource === "imported" &&
       !identity.label &&
-      (!identity.metadata ||
-        (owner && previousOwner === owner && !identity.metadata.threadSource));
+      (!identity.metadata || (owner && previousOwner === owner && !identity.metadata.threadSource));
     shared.catalog.set(identity.conversationRef, {
       identity: structuredClone(
         keepImport ? { ...identity, label: saved.label, metadata: saved.metadata } : identity,
@@ -170,7 +169,9 @@ function addressRecord(value: SessionActorMemoryConversationAddress): Conversati
     target: deliveryTarget,
     firstSeenAt,
     lastSeenAt,
-    ...(typeof metadata?.threadOwnerId === "string" ? { threadOwnerId: metadata.threadOwnerId } : {}),
+    ...(typeof metadata?.threadOwnerId === "string"
+      ? { threadOwnerId: metadata.threadOwnerId }
+      : {}),
     ...(metadata?.threadSource === "imported" ? { importedThread: true } : {}),
   };
 }
