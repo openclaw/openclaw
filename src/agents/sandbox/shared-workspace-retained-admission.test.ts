@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { DOCKER_SANDBOX_ENGINE, execContainer } from "./container-engine.js";
 import { resolveDockerSourceNamespace } from "./docker-mount-source.js";
-import { updateRegistry, writeSharedWorkspaceMigration } from "./registry.js";
+import { readRegistry, updateRegistry, writeSharedWorkspaceMigration } from "./registry.js";
 import { acquireSandboxGatewayOwner, useSandboxRegistryState } from "./registry.test-support.js";
 import {
   assertLegacySharedWorkspaceRetired,
@@ -116,6 +116,11 @@ async function retain(params: {
     },
   };
   await updateRegistry(runtime.entry);
+  const registered = (await readRegistry()).entries.find(
+    (entry) => entry.containerName === runtime.entry.containerName,
+  );
+  expect(registered).toBeDefined();
+  runtime.entry = registered!;
   await writeSharedWorkspaceMigration(runtime, {
     ...createSharedWorkspaceMigration({
       runtime,
@@ -217,7 +222,7 @@ it("ignores an unavailable recorded engine only when saved mounts prove separati
         ([engine, args]) =>
           args[0] === "info" && engine.globalArgs?.includes(unavailableTarget.globalArgs[1]!),
       ),
-  ).toHaveLength(1);
+  ).toHaveLength(0);
   await retain({
     index: 9,
     rootDir: path.join(state.root, "recorded-elsewhere"),
@@ -227,6 +232,71 @@ it("ignores an unavailable recorded engine only when saved mounts prove separati
   await expect(admit(requestedRoot, owner.assertCurrent)).rejects.toThrow(
     "sandbox recreate --runtime old-9",
   );
+});
+
+it("checks a stopped retained generation when nested Gateway mounts prevent translation", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  const rootDir = path.join(state.root, "requested");
+  vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
+    { type: "bind", source: "/daemon/workspaces", destination: rootDir, writable: true },
+    {
+      type: "volume",
+      source: "/daemon/volumes/cache",
+      destination: path.join(rootDir, "shared-a4d26868", "cache"),
+      writable: true,
+    },
+  ]);
+  const id = await retain({
+    index: 1,
+    rootDir: path.join(state.root, "recorded-elsewhere"),
+    mountSources: ["/daemon/other"],
+  });
+  await expect(admit(rootDir, owner.assertCurrent)).resolves.toBeUndefined();
+  expect(inspections(id)).toHaveLength(3);
+  runtimes.get(id)!.running = true;
+  await expect(admit(rootDir, owner.assertCurrent)).rejects.toThrow("not safely stopped");
+  expect(inspections(id)).toHaveLength(5);
+});
+
+it("reuses a failed recorded-engine probe across a housekeeping inventory", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  const unavailableTarget = {
+    key: "docker:unavailable-retained-daemon",
+    globalArgs: ["--host", "unix:///tmp/unavailable-retained.sock"],
+  };
+  vi.mocked(resolveDockerSourceNamespace).mockImplementation(async (engine) => {
+    if (engine.globalArgs?.includes(unavailableTarget.globalArgs[1]!)) {
+      throw new Error("original Gateway namespace unavailable");
+    }
+    return undefined;
+  });
+  await retain({
+    index: 1,
+    rootDir: path.join(state.root, "recorded-elsewhere"),
+    mountSources: [state.root],
+    target: unavailableTarget,
+  });
+  const inventory = createSharedWorkspaceMigrationInventory();
+  for (const root of ["a", "b"]) {
+    await expect(
+      admit(path.join(state.root, root), owner.assertCurrent, inventory),
+    ).rejects.toThrow("original daemon unavailable");
+  }
+  expect(
+    vi
+      .mocked(execContainer)
+      .mock.calls.filter(
+        ([engine, args]) =>
+          args[0] === "info" && engine.globalArgs?.includes(unavailableTarget.globalArgs[1]!),
+      ),
+  ).toHaveLength(1);
+  expect(
+    vi
+      .mocked(resolveDockerSourceNamespace)
+      .mock.calls.filter(([engine]) =>
+        engine.globalArgs?.includes(unavailableTarget.globalArgs[1]!),
+      ),
+  ).toHaveLength(1);
 });
 
 it("reuses a relevant retained generation check across a housekeeping inventory", async () => {

@@ -15,8 +15,8 @@ vi.mock("../../packages/terminal-core/src/note.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../packages/terminal-core/src/note.js")>()),
   note: mocks.note,
 }));
-vi.mock("../update/sandbox-workspace.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../update/sandbox-workspace.js")>()),
+vi.mock("../agents/sandbox/workspace-layout.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/sandbox/workspace-layout.js")>()),
   inspectSharedSandboxWorkspaceRepair: mocks.inspect,
   runSharedSandboxWorkspaceRepair: mocks.repair,
 }));
@@ -53,7 +53,9 @@ it("requires exclusive maintenance before retrying the canonical repair", async 
   );
   expect(mocks.repair).not.toHaveBeenCalled();
   mocks.ownsMaintenance = true;
+  mocks.inspect.mockClear();
   await maybeRepairSharedSandboxWorkspaces({}, { shouldRepair: true });
+  expect(mocks.inspect).not.toHaveBeenCalled();
   expect(mocks.repair).toHaveBeenCalledTimes(1);
   mocks.repair.mock.calls[0]![0].assertCurrent();
   expect(mocks.assertOwnerCurrent).toHaveBeenCalledTimes(1);

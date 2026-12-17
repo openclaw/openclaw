@@ -42,7 +42,9 @@ const packageDigests = {};
 for (const arm of ["before", "after"]) {
   assert.match(values[`${arm}-sha256`] ?? "", /^[a-f0-9]{64}$/u, `Required: --${arm}-sha256`);
   const hash = createHash("sha256");
-  for await (const bytes of createReadStream(packages[arm])) hash.update(bytes);
+  for await (const bytes of createReadStream(packages[arm])) {
+    hash.update(bytes);
+  }
   packageDigests[arm] = hash.digest("hex");
   assert.equal(packageDigests[arm], values[`${arm}-sha256`], `${arm} package digest changed`);
 }
@@ -79,10 +81,10 @@ assert.notEqual(
   "Select distinct exact package builds",
 );
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-sandbox-upgrade-measure-"));
-const id = randomUUID();
-const runtimePrefix = `ocum-${id.slice(0, 8)}-`;
-const stableImage = `openclaw-upgrade-measure-${id}:stable`;
-const sandboxImage = values["sandbox-image"] ?? `openclaw-upgrade-measure-${id}:sandbox`;
+const workloadId = randomUUID();
+const runtimePrefix = `ocum-${workloadId.slice(0, 8)}-`;
+const stableImage = `openclaw-upgrade-measure-${workloadId}:stable`;
+const sandboxImage = values["sandbox-image"] ?? `openclaw-upgrade-measure-${workloadId}:sandbox`;
 const samples = [];
 const owned = new Set();
 let gateway;
@@ -211,7 +213,9 @@ function launchGateway(label) {
 async function stopGateway(signal = "SIGTERM") {
   const child = gateway;
   gateway = undefined;
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  if (!child || child.exitCode !== null || child.signalCode !== null) {
+    return;
+  }
   const closed = once(child, "exit");
   dexec([
     "node",
@@ -258,7 +262,9 @@ function commandCounts() {
 }
 async function cleanupSample() {
   const runtimeIds = new Set(owned);
-  if (proof) await fs.writeFile(path.join(proof, "release"), "release").catch(() => {});
+  if (proof) {
+    await fs.writeFile(path.join(proof, "release"), "release").catch(() => {});
+  }
   await stopGateway();
   if (gatewayContainer) {
     removeOwnedContainer(gatewayContainer);
@@ -286,12 +292,17 @@ async function cleanupSample() {
       removeOwnedContainer(container.Id);
     }
   }
-  for (const container of [...owned]) removeOwnedContainer(container);
+  for (const container of owned) {
+    removeOwnedContainer(container);
+  }
   if (data) {
     const directory = path.dirname(data);
     assert.equal(path.dirname(directory), root);
-    if (process.getuid?.() === 0) await fs.rm(directory, { recursive: true, force: true });
-    else run("sudo", ["rm", "-rf", "--", directory]);
+    if (process.getuid?.() === 0) {
+      await fs.rm(directory, { recursive: true, force: true });
+    } else {
+      run("sudo", ["rm", "-rf", "--", directory]);
+    }
     data = undefined;
     proof = undefined;
   }
@@ -308,8 +319,8 @@ function removeOwnedContainer(id) {
     throw error;
   }
 }
-async function fixture(arm, index) {
-  const sampleRoot = path.join(root, `${arm}-${index}`);
+async function fixture(arm, sampleIndex) {
+  const sampleRoot = path.join(root, `${arm}-${sampleIndex}`);
   data = path.join(sampleRoot, "data");
   proof = path.join(sampleRoot, "proof");
   for (const directory of [
@@ -400,8 +411,9 @@ async function fixture(arm, index) {
     const container = inspect(entry.containerName);
     privateIds.push(container.Id);
     owned.add(container.Id);
-    if (index === 0)
+    if (index === 0) {
       privatePath = container.Mounts.find((mount) => mount.Destination === "/workspace").Source;
+    }
   }
   docker(["exec", privateIds[0], "sh", "-c", "printf %s private-data > /workspace/private-marker"]);
   const old = inspect((await admit("main")).containerName);
@@ -431,8 +443,9 @@ async function fixture(arm, index) {
   await fs.writeFile(path.join(data, "sandboxes", "notes.md"), "shared-notes");
   const tree = path.join(data, "sandboxes", "project");
   await fs.mkdir(tree);
-  for (let index = 0; index < files; index++)
+  for (let index = 0; index < files; index++) {
     await fs.writeFile(path.join(tree, `file-${index}`), `value-${index}`);
+  }
   const sourceIdentity = await fs.stat(source, { bigint: true });
   await stopGateway();
   const npmMajor = Number(dexec(["npm", "--version"]).split(".")[0]);
@@ -457,9 +470,9 @@ async function fixture(arm, index) {
   assert.deepEqual(actual, expected[arm]);
   return { old, privateIds, privatePath, source, sourceIdentity };
 }
-async function sample(arm, index, interrupt = false) {
+async function runSample(arm, sampleIndex, interrupt = false) {
   const beforeLoad = os.loadavg();
-  const fixtureState = await fixture(arm, index);
+  const fixtureState = await fixture(arm, sampleIndex);
   const { old, privateIds, privatePath, source, sourceIdentity } = fixtureState;
   await fs.writeFile(path.join(proof, "measure"), "measure");
   if (interrupt) {
@@ -476,9 +489,9 @@ async function sample(arm, index, interrupt = false) {
   }
   const readyMs = await launchGateway(`${arm} candidate`);
   const healthMs = [];
-  let measuring = true;
+  const healthController = new AbortController();
   const healthLoop = (async () => {
-    while (measuring) {
+    while (!healthController.signal.aborted) {
       healthMs.push(await health());
       await delay(25);
     }
@@ -517,7 +530,9 @@ async function sample(arm, index, interrupt = false) {
       (await fs.readdir(path.join(data, "sandboxes", "shared-a4d26868", "project"))).length,
       files,
     );
-    for (const privateId of privateIds) assert.equal(inspect(privateId).Id, privateId);
+    for (const privateId of privateIds) {
+      assert.equal(inspect(privateId).Id, privateId);
+    }
     const targetPath = path.join(data, "sandboxes", "shared-a4d26868", "large.dat");
     const target = await fs.stat(targetPath, { bigint: true });
     assert.equal(target.size, BigInt(largeBytes));
@@ -555,19 +570,22 @@ async function sample(arm, index, interrupt = false) {
       assert(existsSync(source), "Reviewed baseline did not retain the original shared file");
     }
   } finally {
-    measuring = false;
+    healthController.abort();
     await healthLoop;
   }
   const coldCommands = commandCounts();
-  if (arm === "after")
+  if (arm === "after") {
     assert.equal(coldCommands.export ?? 0, 0, "Automatic cutover exported a whole container");
-  else
+  } else {
     assert(
       (coldCommands.export ?? 0) > 0,
       "Reviewed baseline did not exercise full-container archival",
     );
+  }
   const warmHealthMs = [];
-  for (let index = 0; index < 10; index++) warmHealthMs.push(await health());
+  for (let index = 0; index < 10; index++) {
+    warmHealthMs.push(await health());
+  }
   await stopGateway();
   const restartMs = await launchGateway(`${arm} restart`);
   assert.equal(
@@ -575,13 +593,16 @@ async function sample(arm, index, interrupt = false) {
       .content,
     "shared-notes",
   );
-  for (const privateId of privateIds) assert.equal(inspect(privateId).Id, privateId);
+  for (const privateId of privateIds) {
+    assert.equal(inspect(privateId).Id, privateId);
+  }
   const allCommands = commandCounts();
-  if (arm === "after")
+  if (arm === "after") {
     assert.equal(allCommands.export ?? 0, 0, "Restart exported a whole container");
+  }
   const row = {
     arm,
-    index,
+    index: sampleIndex,
     interrupt,
     commit: expected[arm].commit,
     stable: values.stable,
@@ -603,8 +624,8 @@ async function sample(arm, index, interrupt = false) {
   await fs.appendFile(output, `${JSON.stringify({ type: "sample", ...row })}\n`);
   await cleanupSample();
 }
-const distribution = (values) => {
-  const sorted = [...values].sort((left, right) => left - right);
+const distribution = (measurements) => {
+  const sorted = measurements.toSorted((left, right) => left - right);
   return {
     n: sorted.length,
     min: sorted[0],
@@ -613,6 +634,7 @@ const distribution = (values) => {
     max: sorted.at(-1),
   };
 };
+const runFailures = [];
 try {
   docker(["info", "--format", "{{.ID}}"]);
   await fs.mkdir(path.dirname(output), { recursive: true });
@@ -648,9 +670,13 @@ try {
   );
   docker(["build", "-t", stableImage, context], { stdio: "inherit" });
   for (let index = 0; index < pairs; index++) {
-    for (const arm of ["before", "after"]) await sample(arm, index);
+    for (const arm of ["before", "after"]) {
+      await runSample(arm, index);
+    }
   }
-  if (!values["skip-interruption"]) await sample("after", "interruption", true);
+  if (!values["skip-interruption"]) {
+    await runSample("after", "interruption", true);
+  }
   const summary = {};
   for (const arm of ["before", "after"]) {
     const selected = samples.filter((sample) => sample.arm === arm && !sample.interrupt);
@@ -677,20 +703,39 @@ try {
     for (const percentile of ["median", "p95"]) {
       const before = summary.before[metric][percentile];
       const after = summary.after[metric][percentile];
-      if (after >= before * 1.2) regressions.push({ metric, percentile, before, after });
+      if (after >= before * 1.2) {
+        regressions.push({ metric, percentile, before, after });
+      }
     }
   }
   await fs.appendFile(output, `${JSON.stringify({ type: "summary", summary, regressions })}\n`);
   process.stdout.write(`${JSON.stringify({ output, summary, regressions })}\n`);
-  if (regressions.length) process.exitCode = 1;
-} finally {
+  if (regressions.length) {
+    process.exitCode = 1;
+  }
+} catch (error) {
+  runFailures.push(error);
+}
+try {
+  await cleanupAll();
+} catch (error) {
+  runFailures.push(error);
+}
+if (runFailures.length === 1) {
+  throw runFailures[0];
+}
+if (runFailures.length > 1) {
+  throw new AggregateError(runFailures, "Workspace upgrade measurement and cleanup failed");
+}
+
+async function cleanupAll() {
   const failures = [];
   try {
     await cleanupSample();
   } catch (error) {
     failures.push(error);
   }
-  for (const container of [...owned]) {
+  for (const container of owned) {
     try {
       removeOwnedContainer(container);
     } catch (error) {
@@ -714,7 +759,12 @@ try {
     }
   }
   assert(path.basename(root).startsWith("openclaw-sandbox-upgrade-measure-"));
-  if (process.getuid?.() === 0) await fs.rm(root, { recursive: true, force: true });
-  else run("sudo", ["rm", "-rf", "--", root]);
-  if (failures.length) throw new AggregateError(failures, "Task-owned cleanup had failures");
+  if (process.getuid?.() === 0) {
+    await fs.rm(root, { recursive: true, force: true });
+  } else {
+    run("sudo", ["rm", "-rf", "--", root]);
+  }
+  if (failures.length) {
+    throw new AggregateError(failures, "Task-owned cleanup had failures");
+  }
 }

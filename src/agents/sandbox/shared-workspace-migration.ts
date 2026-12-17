@@ -80,6 +80,8 @@ export function createSharedWorkspaceMigrationInventory() {
   const retainedRoots = new Set<string>();
   const retainedSources = new Map<string, Promise<readonly string[]>>();
   const retainedChecks = new Map<string, Promise<void>>();
+  const engineProbes = new Map<string, Promise<string | undefined>>();
+  const sourceNamespaces = new Map<string, Promise<readonly InspectedSandboxMount[] | undefined>>();
   const retainedKey = (engine: SandboxContainerEngine, migration: SharedWorkspaceMigration) =>
     JSON.stringify([
       engineKey(engine),
@@ -99,6 +101,31 @@ export function createSharedWorkspaceMigrationInventory() {
       const roots = [...retainedRoots];
       retainedRoots.clear();
       return roots;
+    },
+    async engineStore(
+      engine: SandboxContainerEngine,
+      target: SandboxContainerEngineTarget,
+      signal?: AbortSignal,
+    ): Promise<string | undefined> {
+      const key = JSON.stringify([engineKey(engine), target]);
+      let pending = engineProbes.get(key);
+      if (!pending) {
+        pending = (async () => {
+          await validateSharedWorkspaceEngineTarget(engine, target, signal);
+          return captureSharedWorkspaceEngineStore(engine, signal);
+        })();
+        engineProbes.set(key, pending);
+      }
+      return racePromiseWithAbortSignal(pending, signal);
+    },
+    async sourceNamespace(engine: SandboxContainerEngine, signal?: AbortSignal) {
+      const key = JSON.stringify([engine, process.env.DOCKER_HOST, process.env.DOCKER_CONTEXT]);
+      let pending = sourceNamespaces.get(key);
+      if (!pending) {
+        pending = resolveDockerSourceNamespace(engine);
+        sourceNamespaces.set(key, pending);
+      }
+      return racePromiseWithAbortSignal(pending, signal);
     },
     async retainedMountSources(params: {
       engine: SandboxContainerEngine;
@@ -275,10 +302,7 @@ export async function assertLegacySharedWorkspaceRetired(
       ? bindPodmanSandboxEngine(target)
       : bindSharedWorkspaceDockerTarget(target);
   const inspectComparison = async (engine: SandboxContainerEngine) => {
-    const namespace = await racePromiseWithAbortSignal(
-      resolveDockerSourceNamespace(engine),
-      params.signal,
-    );
+    const namespace = await inventory.sourceNamespace(engine, params.signal);
     const gatewayMount = (hostPath: string) =>
       namespace
         ?.filter((mount) => isPathInside(mount.destination, hostPath))
@@ -357,53 +381,38 @@ export async function assertLegacySharedWorkspaceRetired(
     }
     return comparison;
   };
-  const retainedCouldExpose = async (migration: SharedWorkspaceMigration) => {
-    if (!migration.mountSources || !migration.engineTarget) {
-      return true;
-    }
-    if (migration.mountSources.length === 0) {
+  const mountsCouldExpose = async (
+    engine: SandboxContainerEngine,
+    mountSources: readonly string[],
+  ) => {
+    if (mountSources.length === 0) {
       return false;
     }
     try {
-      const { sources } = await loadComparison(
-        bindEngine(migration.engineId, migration.engineTarget),
-      );
-      return migration.mountSources.some((mount) =>
-        sources.some((source) => overlaps(mount, source)),
-      );
+      const { sources } = await loadComparison(engine);
+      return mountSources.some((mount) => sources.some((source) => overlaps(mount, source)));
     } catch {
       params.signal?.throwIfAborted();
       return true;
     }
   };
-  const failedEngines = new Map<string, unknown>();
   const addEngine = async (
     backend: "docker" | "podman",
     target: SandboxContainerEngineTarget,
     configured = false,
   ) => {
-    const attempt = JSON.stringify([backend, target]);
-    if (failedEngines.has(attempt)) {
-      throw failedEngines.get(attempt);
+    const engine = bindEngine(backend, target);
+    const key = backend === "docker" ? target.key : engineKey(engine);
+    let selected = engines.get(key);
+    if (!selected) {
+      const store = await inventory.engineStore(engine, target, params.signal);
+      selected = { engine, target, store, configured, owners: new Map() };
+      engines.set(key, selected);
+    } else if (JSON.stringify(selected.target) !== JSON.stringify(target)) {
+      await inventory.engineStore(engine, target, params.signal);
     }
-    try {
-      const engine = bindEngine(backend, target);
-      const key = backend === "docker" ? target.key : engineKey(engine);
-      let selected = engines.get(key);
-      if (!selected) {
-        await validateSharedWorkspaceEngineTarget(engine, target, params.signal);
-        const store = await captureSharedWorkspaceEngineStore(engine, params.signal);
-        selected = { engine, target, store, configured, owners: new Map() };
-        engines.set(key, selected);
-      } else if (JSON.stringify(selected.target) !== JSON.stringify(target)) {
-        await validateSharedWorkspaceEngineTarget(engine, target, params.signal);
-      }
-      selected.configured ||= configured;
-      return selected;
-    } catch (error) {
-      failedEngines.set(attempt, error);
-      throw error;
-    }
+    selected.configured ||= configured;
+    return selected;
   };
   for (const backend of configuredBackends) {
     await addEngine(backend, await currentTarget(backend), true);
@@ -449,20 +458,34 @@ export async function assertLegacySharedWorkspaceRetired(
       }
     }
   }
+  const separatedRetained = new Set<string>();
+  const retireRetained = (engine: SandboxContainerEngine, migration: SharedWorkspaceMigration) =>
+    inventory.retire(
+      engine,
+      migration.id,
+      migration.replacementReadyAtMs === undefined ? replacementRoot(migration) : undefined,
+    );
   for (const migration of retained) {
     if (!migration.engineTarget || !migration.runtime) {
       continue;
     }
     try {
+      const engine = bindEngine(migration.engineId, migration.engineTarget);
+      if (
+        migration.mountSources !== undefined &&
+        !(await mountsCouldExpose(engine, migration.mountSources))
+      ) {
+        separatedRetained.add(migration.key);
+        retireRetained(engine, migration);
+        continue;
+      }
       const selected = await addEngine(migration.engineId, migration.engineTarget);
       if (selected.store !== migration.engineStore) {
         throw new Error("The original retained container store changed.");
       }
     } catch (cause) {
       params.signal?.throwIfAborted();
-      if (await retainedCouldExpose(migration)) {
-        throw recoveryError(migration.runtime, cause);
-      }
+      throw recoveryError(migration.runtime, cause);
     }
   }
   params.assertCurrent();
@@ -525,6 +548,10 @@ export async function assertLegacySharedWorkspaceRetired(
       ) {
         continue;
       }
+      if (separatedRetained.has(migration.key)) {
+        retireRetained(engine, migration);
+        continue;
+      }
       try {
         const mountSources = await inventory.retainedMountSources({
           engine,
@@ -532,22 +559,15 @@ export async function assertLegacySharedWorkspaceRetired(
           signal: probeSignal(),
         });
         params.assertCurrent();
-        if (mountSources.length > 0) {
-          const sources = (comparison ??= await loadComparison(engine)).sources;
-          if (mountSources.some((mount) => sources.some((source) => overlaps(mount, source)))) {
-            await inventory.assertRetainedStopped(engine, migration, probeSignal());
-            params.assertCurrent();
-          }
+        if (await mountsCouldExpose(engine, mountSources)) {
+          await inventory.assertRetainedStopped(engine, migration, probeSignal());
+          params.assertCurrent();
         }
       } catch (cause) {
         params.signal?.throwIfAborted();
         throw recoveryError(migration.runtime, cause);
       }
-      inventory.retire(
-        engine,
-        migration.id,
-        migration.replacementReadyAtMs === undefined ? replacementRoot(migration) : undefined,
-      );
+      retireRetained(engine, migration);
     }
     let listed: Awaited<ReturnType<typeof inventory.list>>;
     try {

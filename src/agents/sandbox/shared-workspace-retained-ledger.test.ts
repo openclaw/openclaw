@@ -44,6 +44,11 @@ it("starts retention after workspace replacement and never removes the new regis
     },
   };
   await updateRegistry(runtime.entry);
+  const registered = (await readRegistry()).entries.find(
+    (entry) => entry.containerName === runtime.entry.containerName,
+  );
+  expect(registered).toBeDefined();
+  runtime.entry = registered!;
   const retainedName = `openclaw-recovery-${id.slice(0, 40)}`;
   const receipt = {
     ...createSharedWorkspaceMigration({

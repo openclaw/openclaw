@@ -355,9 +355,11 @@ async function pruneSandboxes(
   try {
     const currentConfig = config ?? getRuntimeConfig();
     const workspaceGuard = { ...prepared, assertHost, beforeLegacyApply: assertCurrent };
-    const { runSharedSandboxWorkspaceRepair } = await import("../../update/sandbox-workspace.js");
+    const { entries: initialEntries } = await readRegistry();
+    const { runSharedSandboxWorkspaceRepair } = await import("./workspace-layout.js");
     const workspaceRepair = await runSharedSandboxWorkspaceRepair({
       config: currentConfig,
+      containerEntries: initialEntries,
       guard: workspaceGuard,
       assertCurrent: () => {
         assertHost?.();
@@ -372,7 +374,9 @@ async function pruneSandboxes(
       await import("./shared-workspace-retained-cleanup.js");
     await runRetainedSharedWorkspacePrune(currentConfig, workspaceGuard, cursor);
     const { recoverSandboxPersistentExecOrphans } = await import("./persistent-exec.js");
-    const { entries } = await readRegistry();
+    const entries = workspaceRepair.registryMayHaveChanged
+      ? (await readRegistry()).entries
+      : initialEntries;
     try {
       phases.mark("attempt.setup.sandbox.prune.orphan_recovery");
       await recoverSandboxPersistentExecOrphans(entries);

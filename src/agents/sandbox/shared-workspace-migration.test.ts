@@ -1878,12 +1878,13 @@ it("keeps the registered workspace relevant after a recovery starts at another r
   expect(legacyExists).toBe(true);
 });
 
-it("automatically carries shared-root work through workspace admission", async () => {
+it("automatically moves shared-root work through workspace admission", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
   legacyExists = false;
   config.agents!.defaults!.sandbox!.scope = "shared";
   await fs.writeFile(path.join(root, "old-work.txt"), "shared-data");
+  const original = await fs.stat(path.join(root, "old-work.txt"));
   const privateDirectory = path.join(root, "workspace-" + "a".repeat(32));
   await fs.mkdir(privateDirectory);
   await fs.writeFile(path.join(privateDirectory, "private-marker"), "private-data");
@@ -1893,7 +1894,12 @@ it("automatically carries shared-root work through workspace admission", async (
   await expect(
     fs.stat(path.join(workspace, path.basename(privateDirectory))),
   ).rejects.toMatchObject({ code: "ENOENT" });
-  expect(await fs.readFile(path.join(root, "old-work.txt"), "utf8")).toBe("shared-data");
+  expect(await fs.stat(path.join(workspace, "old-work.txt"))).toMatchObject({
+    dev: original.dev,
+    ino: original.ino,
+    size: original.size,
+  });
+  await expect(fs.lstat(path.join(root, "old-work.txt"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 it("retains an absent Podman owner whose original store was never recorded", async () => {

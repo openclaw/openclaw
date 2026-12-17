@@ -1,31 +1,29 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
-import { DOCKER_SANDBOX_ENGINE } from "../agents/sandbox/container-engine.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { DOCKER_SANDBOX_ENGINE } from "./container-engine.js";
 import {
+  readRegistry,
   readSharedWorkspaceMigrations,
   updateRegistry,
   writeSharedWorkspaceMigration,
-} from "../agents/sandbox/registry.js";
-import {
-  acquireSandboxGatewayOwner,
-  useSandboxRegistryState,
-} from "../agents/sandbox/registry.test-support.js";
-import type { SharedWorkspaceRuntime } from "../agents/sandbox/shared-workspace-migration.types.js";
-import { createSharedWorkspaceMigration } from "../agents/sandbox/shared-workspace-retirement.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
+} from "./registry.js";
+import { acquireSandboxGatewayOwner, useSandboxRegistryState } from "./registry.test-support.js";
+import type { SharedWorkspaceRuntime } from "./shared-workspace-migration.types.js";
+import { createSharedWorkspaceMigration } from "./shared-workspace-retirement.js";
 import {
   inspectSharedSandboxWorkspaceRepair,
   runSharedSandboxWorkspaceRepair,
-} from "./sandbox-workspace.js";
+} from "./workspace-layout.js";
 
 const mocks = vi.hoisted(() => ({ retire: vi.fn(), markReady: vi.fn() }));
-vi.mock("../agents/sandbox/shared-workspace-migration.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../agents/sandbox/shared-workspace-migration.js")>()),
+vi.mock("./shared-workspace-migration.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./shared-workspace-migration.js")>()),
   assertLegacySharedWorkspaceRetired: mocks.retire,
 }));
-vi.mock("../agents/sandbox/shared-workspace-retirement.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../agents/sandbox/shared-workspace-retirement.js")>()),
+vi.mock("./shared-workspace-retirement.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./shared-workspace-retirement.js")>()),
   markRetainedSharedWorkspaceReplaced: mocks.markReady,
 }));
 
@@ -35,6 +33,17 @@ const shared = (workspaceRoot: string) => ({
   scope: "shared" as const,
   workspaceRoot,
 });
+
+async function registerRuntime(runtime: Extract<SharedWorkspaceRuntime, { kind: "container" }>) {
+  await updateRegistry(runtime.entry);
+  const entry = (await readRegistry()).entries.find(
+    (candidate) => candidate.containerName === runtime.entry.containerName,
+  );
+  if (!entry) {
+    throw new Error("Test runtime was not registered");
+  }
+  return { ...runtime, entry };
+}
 
 beforeEach(() => {
   mocks.retire.mockReset().mockImplementation((params, inventory) => {
@@ -79,7 +88,12 @@ it("prepares shared roots in bounded passes and skips completed work", async () 
   expect(await run()).toMatchObject({ pending: true, repaired: 1, warnings: [] });
   expect(await run()).toMatchObject({ pending: false, repaired: 1, warnings: [] });
   expect(await inspectSharedSandboxWorkspaceRepair(config)).toEqual([]);
-  expect(await run()).toEqual({ pending: false, repaired: 0, warnings: [] });
+  expect(await run()).toEqual({
+    pending: false,
+    repaired: 0,
+    warnings: [],
+    registryMayHaveChanged: false,
+  });
   expect(mocks.retire).toHaveBeenCalledTimes(2);
   for (const root of roots) {
     await expect(fs.lstat(path.join(root, "report"))).rejects.toMatchObject({ code: "ENOENT" });
@@ -99,7 +113,7 @@ it("revisits a completed shared root when an overlapping retirement is pending",
   expect(await run()).toMatchObject({ pending: false, repaired: 1 });
   expect(await inspectSharedSandboxWorkspaceRepair(config)).toEqual([]);
   const target = { key: "docker:workspace-repair", globalArgs: [] };
-  const runtime: SharedWorkspaceRuntime = {
+  const runtime = await registerRuntime({
     kind: "container",
     entry: {
       containerName: "pending-private",
@@ -111,8 +125,7 @@ it("revisits a completed shared root when an overlapping retirement is pending",
       image: "test",
       workspaceDir: privateDir,
     },
-  };
-  await updateRegistry(runtime.entry);
+  });
   await writeSharedWorkspaceMigration(
     runtime,
     createSharedWorkspaceMigration({
@@ -178,6 +191,7 @@ it("does not migrate a recorded private workspace as a shared root", async () =>
     pending: false,
     repaired: 0,
     warnings: [],
+    registryMayHaveChanged: false,
   });
   expect(mocks.retire).not.toHaveBeenCalled();
   expect(await fs.readFile(path.join(privateDir, "secret"), "utf8")).toBe("private");
@@ -208,7 +222,12 @@ it("keeps an explicitly shared agent checkout out of eager file migration", asyn
   expect(await inspectSharedSandboxWorkspaceRepair(config)).toEqual([]);
   expect(
     await runSharedSandboxWorkspaceRepair({ config, assertCurrent: owner.assertCurrent }),
-  ).toEqual({ pending: false, repaired: 0, warnings: [] });
+  ).toEqual({
+    pending: false,
+    repaired: 0,
+    warnings: [],
+    registryMayHaveChanged: false,
+  });
   expect(mocks.retire).not.toHaveBeenCalled();
   expect(await fs.readFile(path.join(workspaceDir, "README.md"), "utf8")).toBe("checkout");
 });
@@ -247,7 +266,7 @@ it("starts retention only for the root prepared in the current bounded pass", as
   }
   const target = { key: "docker:test", globalArgs: ["--host", "unix:///tmp/test.sock"] };
   for (const [index, rootDir] of roots.entries()) {
-    const runtime: SharedWorkspaceRuntime = {
+    const runtime = await registerRuntime({
       kind: "container",
       entry: {
         containerName: `retained-${index}`,
@@ -259,9 +278,8 @@ it("starts retention only for the root prepared in the current bounded pass", as
         image: "test",
         workspaceDir: rootDir,
       },
-    };
+    });
     const id = String(index).repeat(64);
-    await updateRegistry(runtime.entry);
     await writeSharedWorkspaceMigration(runtime, {
       ...createSharedWorkspaceMigration({
         runtime,
@@ -276,9 +294,9 @@ it("starts retention only for the root prepared in the current bounded pass", as
       mountSources: [rootDir],
     });
   }
-  const actual = await vi.importActual<
-    typeof import("../agents/sandbox/shared-workspace-retirement.js")
-  >("../agents/sandbox/shared-workspace-retirement.js");
+  const actual = await vi.importActual<typeof import("./shared-workspace-retirement.js")>(
+    "./shared-workspace-retirement.js",
+  );
   mocks.markReady.mockImplementation(actual.markRetainedSharedWorkspaceReplaced);
   mocks.retire.mockImplementation((_params, inventory) => {
     for (const [index, root] of roots.entries()) {

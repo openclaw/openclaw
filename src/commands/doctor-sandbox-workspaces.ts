@@ -1,11 +1,11 @@
 import { note } from "../../packages/terminal-core/src/note.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveCommandProcessSignal } from "../process/exec-spawn.js";
-import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
 import {
   inspectSharedSandboxWorkspaceRepair,
   runSharedSandboxWorkspaceRepair,
-} from "../update/sandbox-workspace.js";
+} from "../agents/sandbox/workspace-layout.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveCommandProcessSignal } from "../process/exec-spawn.js";
+import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
 import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
 
@@ -22,11 +22,15 @@ export async function maybeRepairSharedSandboxWorkspaces(
   config: OpenClawConfig,
   prompter: Pick<DoctorPrompter, "shouldRepair">,
 ): Promise<string[]> {
-  const roots = await inspectSharedSandboxWorkspaceRepair(config);
-  if (roots.length === 0) {
-    return [];
-  }
-  if (!prompter.shouldRepair) {
+  const maintenance = getOpenClawDatabaseMaintenanceScope();
+  if (!prompter.shouldRepair || !maintenance?.ownsSchemaMaintenance) {
+    const roots = await inspectSharedSandboxWorkspaceRepair(config);
+    if (roots.length === 0) {
+      return [];
+    }
+    if (prompter.shouldRepair) {
+      throw new Error("Sandbox workspace repair requires exclusive maintenance ownership");
+    }
     note(
       [
         "Shared sandbox workspace preparation is pending:",
@@ -36,10 +40,6 @@ export async function maybeRepairSharedSandboxWorkspaces(
       "Sandbox workspaces",
     );
     return [];
-  }
-  const maintenance = getOpenClawDatabaseMaintenanceScope();
-  if (!maintenance?.ownsSchemaMaintenance) {
-    throw new Error("Sandbox workspace repair requires exclusive maintenance ownership");
   }
   const result = await runSharedSandboxWorkspaceRepair({
     config,
