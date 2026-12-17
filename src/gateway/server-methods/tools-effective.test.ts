@@ -930,6 +930,28 @@ describe("tools.effective handler", () => {
     ]);
   });
 
+  it("excludes both core and warm MCP tools for a model without tools", async () => {
+    runtimeMocks.acquireEffectiveToolInventoryRuntimeModelContext.mockImplementation(async () => ({
+      run: (project) =>
+        project({
+          modelApi: "openai-responses",
+          runtimeModel: makeProviderModelFixture({
+            id: "model",
+            provider: "fixture",
+            api: "openai-responses",
+            baseUrl: "https://catalog.example/v1",
+            compat: { supportsTools: false },
+          }),
+        }),
+      [Symbol.asyncDispose]: vi.fn(async () => {}),
+    }));
+    mockMcpTools([makeMcpTool()]);
+    const result = await readInventory({});
+    expect(runtimeMocks.buildBundleMcpToolsFromCatalog).toHaveBeenCalledOnce();
+    expect(result.tools).toEqual([]);
+    expect(result.notices?.filter((n) => n.id === "model-tools-unavailable")).toHaveLength(1);
+  });
+
   it("quarantines warm MCP tools with schemas the runtime cannot project", async () => {
     mockMcpTools([makeMcpTool({ type: "array", items: { type: "string" } })]);
 
