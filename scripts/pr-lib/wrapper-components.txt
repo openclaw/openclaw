@@ -407,7 +407,6 @@ src/agents/utility-model-setting.ts
 src/agents/utility-model-selection.ts
 src/agents/utils/git.ts
 src/agents/workspace-access.ts
-src/agents/workspace-memory-copy.ts
 src/agents/workspace-default-path.ts
 src/agents/workspace-default.ts
 src/agents/workspace-dirs.ts

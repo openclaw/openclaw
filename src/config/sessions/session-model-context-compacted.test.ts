@@ -139,6 +139,8 @@ const cases = [
   "fence-cycle",
   "anchor",
   "no-boundary",
+  "forward-thinking-warm",
+  "forward-thinking-append",
 ] as const;
 it.each(cases)("preserves exact model bytes for %s and bounds eligible navigation", (kind) =>
   withOpenClawTestState({ label: `compacted-model-${kind}` }, async (state) => {
@@ -149,6 +151,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       storePath: state.statePath("transcript.sqlite"),
     };
     let rewritePrefix = false;
+    const forward = kind.startsWith("forward-thinking");
     const imported = importedCases.some((scenario) => scenario === kind);
     const seed = () =>
       importSqliteSessionRowsBatch([
@@ -315,7 +318,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                   message: { role: "user", content: "Abandoned branch", timestamp: 1 },
                 });
               }
-              if (turn === 77 && (kind === "fence-forward" || kind === "fence-leaf")) {
+              if (turn === 77 && (kind === "fence-forward" || kind === "fence-leaf" || forward)) {
                 append({
                   type: "message",
                   id: "side-p",
@@ -371,7 +374,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
               });
             } else if (kind !== "no-boundary") {
               add("boundary", {
-                type: kind === "reset" ? "reset" : "compaction",
+                type: kind === "reset" || forward ? "reset" : "compaction",
                 firstKeptEntryId: kind === "prefix-model" ? "boundary" : "user-78",
                 summary: "Earlier conversation",
                 reason: "new",
@@ -386,6 +389,16 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
               });
             }
             message("latest", { role: "user", content: "Continue", timestamp: 100 });
+            if (forward) {
+              append({
+                type: "thinking_level_change",
+                id: "forward-p",
+                parentId: "result-77",
+                appendMode: "side",
+                timestamp,
+                thinkingLevel: "low",
+              });
+            }
             if (kind === "fence-forward") {
               append({
                 type: "message",
@@ -436,7 +449,8 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       fenced && anchor
         ? { ...anchor, role: "user" as const, logicalTurnId: "synthetic-turn" }
         : undefined;
-    const requests: CompactedContextWorkerInput["requests"] = [false, true].map((omit) => ({
+    const omits = forward ? [false, false] : [false, true];
+    const requests: CompactedContextWorkerInput["requests"] = omits.map((omit) => ({
       limits: {
         maxBytes: omit ? 24_000 : 100_000,
         maxEvents: 100,
@@ -479,7 +493,17 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     if (kind === "fence") {
       await appendStep("First tool step");
     }
-    const expected = requests.map(read);
+    const fresh = (extra: number) => {
+      const limits = requests[0]!.limits!;
+      const reference = readSessionTranscriptModelContext(scope, undefined, {
+        ...limits,
+        maxEvents: 1000 + extra,
+      });
+      expect(reference.events.length).toBeLessThan(limits.maxEvents);
+      return reference;
+    };
+    const cold = forward ? fresh(0) : undefined;
+    const expected = cold ? [cold, cold] : requests.map(read);
     if (kind === "anchor") {
       const request = requests[0]!;
       requests.push(request, { ...request, through: undefined });
@@ -527,6 +551,10 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     const actual = await readWorker(
       { scope, requests },
       async (index) => {
+        if (kind === "forward-thinking-append" && index === 0) {
+          await appendStep("Reply");
+          expected[1] = fresh(1);
+        }
         if (kind === "unscoped-write" && index === 0) {
           runOpenClawAgentWriteTransaction(
             ({ db }) => {
@@ -577,6 +605,13 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       expect(actual[1]!.json).toContain("synthetic-rewrite-run");
       expect(actual[1]!.navigationRows).toBeGreaterThan(0);
       expect(actual[2]!.navigationRows).toBe(0);
+    }
+    if (kind === "forward-thinking-warm") {
+      expect(actual[1]!.navigationRows).toBe(0);
+    }
+    if (kind === "forward-thinking-append") {
+      expect(actual[1]!.navigationRows).toBeGreaterThan(0);
+      expect(actual[1]!.navigationRows).toBeLessThanOrEqual(2);
     }
     if (kind === "compaction" || kind === "prefix-rewrite") {
       expect(actual[0]!.temporaryActiveGroupSorts).toBe(0);

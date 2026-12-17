@@ -95,7 +95,7 @@ function rowBytes(row: ModelContextNavigationRow, omitCheckpoint: boolean): numb
   return omitCheckpoint ? row.withoutCheckpointBytes : row.bytes;
 }
 
-function rebuildEntries(snapshot: NavigationSnapshot): void {
+function rebuildEntries(snapshot: NavigationSnapshot, ordered: readonly ContextEntry[]): void {
   const entries = new Map(
     [...snapshot.requests, ...snapshot.pending].map(({ entry }) => [entry.seq, entry]),
   );
@@ -110,10 +110,16 @@ function rebuildEntries(snapshot: NavigationSnapshot): void {
   if (snapshot.thinking) {
     entries.set(snapshot.thinking.seq, snapshot.thinking);
   }
-  snapshot.entries = [...entries.values()].toSorted((a, b) => a.seq - b.seq);
+  snapshot.entries = [];
+  for (const entry of ordered) {
+    const retained = entries.get(entry.seq);
+    if (retained) {
+      snapshot.entries.push(retained);
+    }
+  }
 }
 
-function trimRequests(snapshot: NavigationSnapshot): void {
+function trimRequests(snapshot: NavigationSnapshot, ordered: readonly ContextEntry[]): void {
   const boundary = snapshot.requests.find(
     ({ entry }) => entry.type === "compaction" || entry.type === "reset",
   );
@@ -134,7 +140,7 @@ function trimRequests(snapshot: NavigationSnapshot): void {
   }
   snapshot.requests = boundary ? [boundary, ...candidates] : candidates;
   snapshot.pairing.retain(messages(snapshot.requests));
-  rebuildEntries(snapshot);
+  rebuildEntries(snapshot, ordered);
 }
 
 function appendRows(snapshot: NavigationSnapshot, rows: ModelContextNavigationRow[]): boolean {
@@ -202,7 +208,7 @@ function appendRows(snapshot: NavigationSnapshot, rows: ModelContextNavigationRo
   }
   snapshot.leafId = leafId;
   snapshot.appendParentId = appendParentId;
-  trimRequests(snapshot);
+  trimRequests(snapshot, [...snapshot.entries, ...entries]);
   return true;
 }
 
@@ -434,7 +440,7 @@ export function readModelContextNavigationPages(params: {
       thinking: entries.findLast((entry) => entry.type === "thinking_level_change"),
       pairing: createModelContextPairing(messages(requests), messages(requests.slice(-maxEvents))),
     };
-    trimRequests(snapshot);
+    trimRequests(snapshot, entries);
     if (receiptsMatchSnapshot()) {
       cache.set(sessionId, snapshot);
     }
