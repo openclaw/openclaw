@@ -15,7 +15,6 @@ import {
 } from "./agent-tool-availability.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import { CODE_MODE_NODES_TOOL_ID, isCodeModeSwarmAvailable } from "./code-mode-bridge.js";
-import type { CodeModeCatalogBinding } from "./code-mode-catalog.js";
 import type { CodeModeConfig } from "./code-mode-config.types.js";
 import {
   CODE_MODE_EXEC_TOOL_NAME,
@@ -48,7 +47,12 @@ import { executionTitleSchema } from "./schema/typebox.js";
 import { isCoreCodingSurfaceToolName } from "./tool-catalog.js";
 import { describeRequiredHumanActionTool } from "./tool-description-presets.js";
 import { resolveToolResultBudget } from "./tool-result-limits.js";
-import { applyToolCatalogCompaction, isDirectVisibleCatalogTool } from "./tool-search-catalog.js";
+import {
+  applyToolCatalogCompaction,
+  isDirectVisibleCatalogTool,
+  toolSearchCatalogInputHint,
+  toolSearchCatalogOutputHint,
+} from "./tool-search-catalog.js";
 import { getToolSearchCatalogDescriptors } from "./tool-search-prepared-catalog.js";
 import {
   TOOL_CALL_RAW_TOOL_NAME,
@@ -128,64 +132,79 @@ function renderCodeModeCatalogIndex(lines: readonly string[], total: number): st
 }
 
 function formatCodeModeCatalogIndex(
-  bindings: readonly CodeModeCatalogBinding[],
+  bindings: ReturnType<typeof getPreparedCodeModeCatalogBindings>,
   usageRanking?: ToolUsageRankingSnapshot,
 ): string {
-  const priority = (entry: CodeModeCatalogBinding) =>
-    entry.id === `openclaw:core:${entry.name}` &&
-    (isCoreCodingSurfaceToolName(entry.name) ||
-      entry.name === AUTOMATIONS_TOOL_NAME ||
-      entry.name === "progress_card")
-      ? 0
-      : entry.output
-        ? 1
-        : 2;
-  const rows = bindings
-    .toSorted((a, b) => priority(a) - priority(b) || a.callableName.localeCompare(b.callableName))
-    .map((entry) => ({
-      id: entry.id,
-      line: `- ${entry.callableName} ${entry.input ?? "unknown"} -> ${entry.output ?? "?"}`,
-      pinned: priority(entry) === 0,
-    }));
-  const lines = rows.map((row) => row.line);
-  if (lines.length === 0) {
+  if (bindings.length === 0) {
     return "";
   }
-  const fullIndex = renderCodeModeCatalogIndex(lines, lines.length);
-  if (fullIndex.length <= MAX_CODE_MODE_CATALOG_INDEX_CHARS) {
-    return fullIndex;
+  const rows = bindings
+    .map(({ entry, callableName }) => {
+      const pinned =
+        entry.id === `openclaw:core:${entry.name}` &&
+        (isCoreCodingSurfaceToolName(entry.name) ||
+          entry.name === AUTOMATIONS_TOOL_NAME ||
+          entry.name === "progress_card");
+      const output = pinned ? undefined : toolSearchCatalogOutputHint(entry);
+      let line: string | undefined;
+      return {
+        id: entry.id,
+        callableName,
+        pinned,
+        priority: pinned ? 0 : output ? 1 : 2,
+        minLineChars: `- ${callableName}  -> ${output ?? "?"}`.length,
+        get line() {
+          return (line ??= `- ${callableName} ${toolSearchCatalogInputHint(entry)} -> ${(pinned ? toolSearchCatalogOutputHint(entry) : output) ?? "?"}`);
+        },
+      };
+    })
+    .toSorted((a, b) => a.priority - b.priority || a.callableName.localeCompare(b.callableName));
+  const overheadChars = (included: number) =>
+    CODE_MODE_CATALOG_INDEX_HEADING.length +
+    2 +
+    codeModeCatalogIndexFooter(included, rows.length).length;
+  const full: string[] = [];
+  let fullChars = overheadChars(rows.length);
+  for (const row of rows) {
+    if (fullChars + 1 + row.minLineChars > MAX_CODE_MODE_CATALOG_INDEX_CHARS) {
+      break;
+    }
+    fullChars += 1 + row.line.length;
+    if (fullChars > MAX_CODE_MODE_CATALOG_INDEX_CHARS) {
+      break;
+    }
+    full.push(row.line);
+  }
+  if (full.length === rows.length) {
+    return renderCodeModeCatalogIndex(full, rows.length);
   }
   if (hasToolUsageRanking(usageRanking)) {
     const selected = selectUsageRankedToolRows(
       rows,
       usageRanking,
       MAX_CODE_MODE_CATALOG_INDEX_CHARS,
-      (included) =>
-        CODE_MODE_CATALOG_INDEX_HEADING.length +
-        2 +
-        codeModeCatalogIndexFooter(included, lines.length).length,
+      overheadChars,
     );
     return renderCodeModeCatalogIndex(
       selected.map((row) => row.line),
-      lines.length,
+      rows.length,
     );
   }
 
   const included: string[] = [];
   let includedLineLength = 0;
-  for (const line of lines) {
-    const candidateLineLength = includedLineLength + 1 + line.length;
-    const candidateLength =
-      CODE_MODE_CATALOG_INDEX_HEADING.length +
-      candidateLineLength +
-      2 +
-      codeModeCatalogIndexFooter(included.length + 1, lines.length).length;
-    if (candidateLength <= MAX_CODE_MODE_CATALOG_INDEX_CHARS) {
-      included.push(line);
-      includedLineLength = candidateLineLength;
+  for (const row of rows) {
+    const remaining =
+      MAX_CODE_MODE_CATALOG_INDEX_CHARS -
+      overheadChars(included.length + 1) -
+      includedLineLength -
+      1;
+    if (row.minLineChars <= remaining && row.line.length <= remaining) {
+      included.push(row.line);
+      includedLineLength += 1 + row.line.length;
     }
   }
-  return renderCodeModeCatalogIndex(included, lines.length);
+  return renderCodeModeCatalogIndex(included, rows.length);
 }
 
 const CODE_MODE_SHELL_ID = "openclaw:core:exec";
@@ -243,17 +262,17 @@ export function buildCodeModeCatalogPrompt(
       : "");
   const bindings = getPreparedCodeModeCatalogBindings(catalog);
   const catalogIndex = formatCodeModeCatalogIndex(bindings, usageRanking);
-  const shellTool = shellAvailable && bindings.find((entry) => entry.id === CODE_MODE_SHELL_ID);
+  const shellTool = shellAvailable && bindings.find(({ entry }) => entry.id === CODE_MODE_SHELL_ID);
   const shellGuidance = shellTool
     ? ` Use the shell tool \`${shellTool.callableName}\` for commands and heavier computation. For multiline commands, join JavaScript strings with \`"\\n"\`, e.g. \`${shellTool.callableName}({command:["pwd","git diff --check"].join("\\n")})\`; never put literal newlines inside ordinary quoted strings.`
     : "";
   const editTools = bindings.filter(
-    (entry) => entry.id === "openclaw:core:edit" || entry.id === "openclaw:core:apply_patch",
+    ({ entry }) => entry.id === "openclaw:core:edit" || entry.id === "openclaw:core:apply_patch",
   );
   const editGuidance = editTools.length
     ? ` Prefer ${editTools.map((entry) => `\`${entry.callableName}\``).join(" or ")} for file changes instead of shell/Python rewriting with nested escaping.`
     : "";
-  const askUserTool = bindings.find((entry) => entry.id === "openclaw:core:ask_user");
+  const askUserTool = bindings.find(({ entry }) => entry.id === "openclaw:core:ask_user");
   const humanActionGuidance = askUserTool
     ? describeRequiredHumanActionTool(askUserTool.callableName)
     : "";
