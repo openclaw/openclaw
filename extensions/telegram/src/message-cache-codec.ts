@@ -12,6 +12,8 @@ import {
   buildSenderName,
   getTelegramTextParts,
   normalizeForwardedContext,
+  resolveTelegramDmTopicMode,
+  resolveTelegramMessageThreadSpec,
   type TelegramThreadSpec,
 } from "./bot/helpers.js";
 import { isTelegramForumServiceMessage } from "./forum-service-message.js";
@@ -113,8 +115,9 @@ export function normalizeMessageNode(
   const threadBinding = normalizeTelegramMessageThreadBinding(params.threadBinding);
   if (
     threadBinding?.threadSpec.scope === "dm" &&
-    msg.is_topic_message &&
-    msg.message_thread_id === threadBinding.threadSpec.id
+    msg.chat?.type === "private" &&
+    resolveTelegramDmTopicMode(undefined, msg).isTopicMessage &&
+    resolveTelegramMessageThreadSpec(msg).id === threadBinding.threadSpec.id
   ) {
     threadBinding.confirmedDmTopic = true;
   }

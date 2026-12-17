@@ -32,6 +32,7 @@ import {
   publishTelegramTestConfig,
 } from "./bot.create-telegram-bot.native-pipeline.test-support.js";
 import { startTelegramCallbackQueryAnswer } from "./callback-query-answer-state.js";
+import { recordOutboundMessageForPromptContext } from "./outbound-message-context.js";
 import { getTelegramRuntime, setTelegramRuntime } from "./runtime.js";
 import { getCachedSticker } from "./sticker-cache.js";
 import {
@@ -512,6 +513,52 @@ it.each([
       `agent:${override ? "support" : "main"}:main${enabled ? suffix : ""}`,
       `agent:${override ? "support" : "ops"}:main${suffix}`,
     ]);
+  },
+);
+
+it.each(["mdl_prov", "cmd:option_a"])(
+  "recovers only the confirmed private message for an unflagged callback %s",
+  async (data) => {
+    const cfg = privateTopicRoutes();
+    const bot = await configuredBot(openUnstreamed, cfg, true);
+    const messageId = nextTelegramTestMessageId();
+    const matched = await recordOutboundMessageForPromptContext({
+      cfg,
+      account: { accountId: "default" },
+      ownerAgentId: "owner",
+      chatId: chat.id,
+      messageId,
+      message: { chat, message_thread_id: 77, text: "Choose" },
+      successfulSendThread: { scope: "dm", id: 77 },
+    });
+    expect(matched).toBe(true);
+    for (const [id, threadId] of [
+      [nextTelegramTestMessageId(), 77],
+      [messageId, 88],
+      [messageId, 77],
+    ] as const) {
+      const query = callback(`pressed-${id}-${threadId}`, data, "dm", id);
+      await bot.handleUpdate({
+        update_id: nextTelegramTestMessageId(),
+        callback_query: {
+          ...query,
+          message: { ...query.message, message_thread_id: threadId },
+        },
+      });
+    }
+    if (data === "mdl_prov") {
+      expect(harness.buildModelsProviderData.mock.calls.map(([, agentId]) => agentId)).toEqual([
+        "main",
+        "main",
+        "ops",
+      ]);
+    } else {
+      expect(harness.replySpy.mock.calls.map(([ctx]) => ctx.OriginatingTo)).toEqual([
+        `telegram:${chat.id}`,
+        `telegram:${chat.id}`,
+        `telegram:${chat.id}:topic:77`,
+      ]);
+    }
   },
 );
 

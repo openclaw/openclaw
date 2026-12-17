@@ -5,6 +5,8 @@ import {
   resetPluginStateStoreForTests,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { beforeEach, describe, expect, it } from "vitest";
+import { resolveTelegramMessageThreadSpec } from "./bot/helpers.js";
+import { adoptTelegramDmTopicUpdate, createTelegramDmTopicAdoptState } from "./dm-topic-adopt.js";
 import {
   resolveTelegramMessageCachePersistentScopeKey,
   type PersistedTelegramMessageCacheValue,
@@ -153,6 +155,25 @@ describe("telegram message cache", () => {
     expect(await replyChain(reference(chat.id, 9), chat.id)).toMatchObject([
       { messageId: "9", body: "Local body" },
     ]);
+  });
+
+  it("retains an adopted DM root after the transient topic marker is gone", async () => {
+    const state = createTelegramDmTopicAdoptState();
+    const created = message(7, "Ada", {
+      message_thread_id: 7,
+      is_topic_message: true,
+      forum_topic_created: { name: "Builds", icon_color: 0 },
+    });
+    const root = message(8, "Ada", { text: "First" });
+    adoptTelegramDmTopicUpdate({ message: created }, state);
+    expect(adoptTelegramDmTopicUpdate({ message: root }, state)).toBe(7);
+    await record(root, { providerObservedThread: resolveTelegramMessageThreadSpec(root) });
+    const recovered = await reloadGet("8");
+    expect(recovered?.sourceMessage.message_thread_id).toBeUndefined();
+    expect(recovered?.threadBinding).toMatchObject({
+      threadSpec: { scope: "dm", id: 7 },
+      confirmedDmTopic: true,
+    });
   });
 
   it("keeps DM topic confirmation on the edited message without lending it to a quote", async () => {
