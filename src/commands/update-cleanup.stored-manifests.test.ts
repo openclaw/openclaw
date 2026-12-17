@@ -91,7 +91,12 @@ function storedManifest(
   return { manifestPath, manifest };
 }
 
-async function storedInstall(record: (destinations: string[], completedAt: string) => void) {
+type Recovery = Awaited<ReturnType<typeof inspectSessionSqliteRecovery>>;
+
+async function storedInstall(
+  record: (destinations: string[], completedAt: string) => void,
+  seePreview: (preview: Recovery) => void = () => {},
+) {
   const now = Date.now();
   let later: string;
   {
@@ -116,9 +121,11 @@ async function storedInstall(record: (destinations: string[], completedAt: strin
   }
   finishUpdateRun(later, { status: "succeeded" }, { env });
   await closeOpenClawStateDatabaseAsync();
+  const preview = await inspectSessionSqliteRecovery({ cfg: {}, env });
+  seePreview(preview);
   return await retireSessionSqliteRecovery({
     env,
-    preview: await inspectSessionSqliteRecovery({ cfg: {}, env }),
+    preview,
     readConfig: async () => ({}),
     confirm: async () => true,
   });
@@ -162,6 +169,31 @@ it("retires originals from stored pre-reboot manifests after later destination w
   );
   expect(archives.filter((file) => fs.existsSync(file))).toEqual([]);
   expectOnlyReceiptsChanged(stored, true);
+});
+
+it("does not offer originals whose destination database was replaced after the migration", async () => {
+  let stored!: ReturnType<typeof storedManifest>;
+  let preview!: Recovery;
+  const report = await storedInstall(
+    (destinations, completedAt) => {
+      stored = storedManifest(destinations, completedAt);
+      const replaced = destinations[0]!;
+      fs.copyFileSync(replaced, `${replaced}.next`);
+      fs.renameSync(`${replaced}.next`, replaced);
+    },
+    (inspected) => {
+      preview = inspected;
+    },
+  );
+  const archives = stored.manifest.targets.map((target) => target.completedMoves[0]!.archivePath);
+  const seen = (recovery: Recovery) =>
+    archives.map((file) => {
+      const item = recovery.artifacts.find((artifact) => artifact.path === file);
+      return [item?.outcome, item?.reason];
+    });
+  expect(seen(preview)[0]).toEqual(["protected", "destination-replaced"]);
+  expect(seen(report)).toEqual(seen(preview));
+  expect(archives.filter((file) => fs.existsSync(file))).toEqual(archives);
 });
 
 it("settles stored disposal receipts whose original is already gone", async () => {

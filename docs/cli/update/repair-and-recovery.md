@@ -1455,7 +1455,9 @@ as proof of a remount: it must be on the destination's current device with its
 recorded inode, modification time, and size, and the destination must keep its
 recorded inode. Cleanup then restamps the device in the existing manifest without
 recording a new fingerprint, so destinations written since the migration still
-qualify. A destination with a different inode always keeps its originals. Without
+qualify. A destination with a different inode always keeps its originals: the
+preview lists them as `protected` / `destination-replaced`, and previewing again
+or stopping the Gateway does not change that. Without
 remount proof, for example when the original is on another device, cleanup needs
 independent content evidence: it can re-verify a closed destination against a
 producer-verified full original or an earlier verified destination fingerprint.
