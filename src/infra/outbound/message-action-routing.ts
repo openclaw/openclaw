@@ -33,6 +33,7 @@ import {
   resolveImplicitMessageActionTarget,
 } from "./message-action-normalization.js";
 import { hasPotentialPluginActionParam } from "./message-action-param-keys.js";
+import { applySendMediaPrecedence } from "./message-action-params.js";
 import { actionRequiresTarget } from "./message-action-spec.js";
 import { addTargetCandidates, resolveMessageAgentBinding } from "./message-agent-binding.js";
 import { enforceCrossContextPolicy, resolveActionContextTarget } from "./outbound-policy.js";
@@ -198,6 +199,11 @@ export async function prepareMessageRoute(params: {
     route: { cfg, accountId },
     allowResourceOnly: input.conversationReadOrigin === "direct-operator",
   });
+  // Some adapters delegate buffers but send public URLs locally. Resolve the
+  // primary source before delegation decides who selects the account and prefix.
+  if (action === "send" && actionParams.buffer != null) {
+    applySendMediaPrecedence(actionParams);
+  }
   const delegatesActionToGateway =
     Boolean(input.gateway) &&
     (action !== "send" || !requiresCoreMessageDelivery(input)) &&
