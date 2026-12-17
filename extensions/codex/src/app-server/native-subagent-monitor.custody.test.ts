@@ -609,6 +609,75 @@ it("admits a delayed exact start under warm backing and retains its completion o
   expect(holds).toEqual({ client: 0, parent: 0, child: 0 });
 });
 
+it.each(["children", "ended", "adjacent"] as const)(
+  "tracks only outstanding collaboration waits across admission (%s)",
+  async (mode) => {
+    vi.useFakeTimers();
+    const open = createDeferred<void>();
+    let closed = false;
+    const custody = createCustody(() => (closed ? () => open.promise : true));
+    const { client, submit, runtime, submissionStore } = await createSubmissionFixture(
+      true,
+      custody.root,
+      true,
+    );
+    const emit = vi.fn();
+    runtime.createAgentHarnessCompletionEventSink.mockReturnValue(emit);
+    await submit("turn-b");
+    closed = mode !== "adjacent";
+    const started = startTurn(client, "turn-b");
+    const wait = (phase: "started" | "completed", id = "wait-b") =>
+      client.notify({
+        method: `item/${phase}`,
+        params: {
+          threadId: "child-thread",
+          turnId: "turn-b",
+          item: collabItem("wait", phase === "started" ? ["grandchild"] : [], {
+            id,
+            senderThreadId: "child-thread",
+            status: phase === "started" ? "inProgress" : "completed",
+          }),
+        },
+      });
+    // The client can dispatch adjacent frames before either handler settles.
+    await Promise.all([started, wait("started")]);
+    await wait("completed", mode === "ended" ? "wait-b" : "other");
+    if (closed) {
+      expect(emit).not.toHaveBeenCalled();
+    }
+    closed = false;
+    open.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    if (mode !== "ended") {
+      expect(
+        emit.mock.calls.filter(
+          ([event]) => event.stream === "execution" && event.data.state === "waiting",
+        ),
+      ).toHaveLength(1);
+      expect(emit).toHaveBeenLastCalledWith({
+        stream: "execution",
+        data: expect.objectContaining({
+          executionId: "turn-b",
+          state: "waiting",
+          wait: {
+            kind: "children",
+            pendingCount: 1,
+            dependencies: [{ runId: "codex-thread:grandchild" }],
+          },
+        }),
+      });
+      await wait("completed");
+    }
+    expect(emit).toHaveBeenLastCalledWith({
+      stream: "execution",
+      data: expect.objectContaining({ executionId: "turn-b", state: "running" }),
+    });
+    await completeTurn(client, "turn-b", "result B");
+    expect(await submissionStore.read()).toEqual([]);
+    expect(custody.live()).toEqual([]);
+  },
+);
+
 it.each(["systemError", "approval", "user_input", "cleared"] as const)(
   "applies the latest status to a deferred worker start (%s)",
   async (mode) => {
@@ -671,95 +740,138 @@ it.each(["systemError", "approval", "user_input", "cleared"] as const)(
   },
 );
 
-it.each(["start", "completed", "pair", "both", "control", "late"] as const)(
-  "follows exact starts after admission reopens (%s)",
-  async (mode) => {
-    vi.useFakeTimers();
-    const open = createDeferred<void>();
-    const wait = vi.fn(() => open.promise);
-    let closed = false;
-    const custody = createCustody(() => (closed ? wait : true));
-    const fixture = await createSubmissionFixture(true, custody.root, true);
-    const { client, parent, submissionStore, runtime, consume } = fixture;
-    const pair = mode !== "start" && mode !== "completed";
-    await fixture.submit("turn-b", false);
-    if (pair) {
-      // B already ended on the server, but its notifications trail both
-      // accepted calls. Both receipts therefore name A as the predecessor.
-      await client.item(
-        collabItem("sendInput", ["child-thread"], { id: "send-c" }),
-        "parent-turn-b",
-      );
-      await client.sendInputOutput({
-        turnId: "parent-turn-b",
-        callId: "send-c",
-        submissionId: "turn-c",
+it.each([
+  "start",
+  "completed",
+  "pair",
+  "both",
+  "control",
+  "late",
+  "queued-error",
+  "queued-wait",
+  "queued-end",
+] as const)("follows exact starts after admission reopens (%s)", async (mode) => {
+  vi.useFakeTimers();
+  const open = createDeferred<void>();
+  const wait = vi.fn(() => open.promise);
+  let closed = false;
+  const custody = createCustody(() => (closed ? wait : true));
+  const fixture = await createSubmissionFixture(true, custody.root, true);
+  const { client, parent, submissionStore, runtime, consume } = fixture;
+  const pair = mode !== "start" && mode !== "completed";
+  const queued = mode.startsWith("queued-");
+  const failed = mode === "late" || mode === "queued-error";
+  const emit = vi.fn();
+  runtime.createAgentHarnessCompletionEventSink.mockReturnValue(emit);
+  const mailbox = (phase: "started" | "completed") =>
+    client.notify({
+      method: `item/${phase}`,
+      params: {
+        threadId: "child-thread",
+        turnId: "turn-c",
+        item: collabItem("wait", [], {
+          senderThreadId: "child-thread",
+          id: "wait-c",
+          status: phase === "started" ? "inProgress" : "completed",
+        }),
+      },
+    });
+  await fixture.submit("turn-b", false);
+  if (pair) {
+    // B already ended on the server, but its notifications trail both
+    // accepted calls. Both receipts therefore name A as the predecessor.
+    await client.item(collabItem("sendInput", ["child-thread"], { id: "send-c" }), "parent-turn-b");
+    await client.sendInputOutput({
+      turnId: "parent-turn-b",
+      callId: "send-c",
+      submissionId: "turn-c",
+    });
+    expect(
+      (await submissionStore.read()).map(({ predecessorNativeTurnId }) => predecessorNativeTurnId),
+    ).toEqual(["turn-a", "turn-a"]);
+  }
+  await parent.unregister();
+  await vi.advanceTimersByTimeAsync(29 * 60_000 + 59_000);
+  closed = mode !== "control";
+  await startTurn(client, "turn-b");
+  if (mode !== "start" && mode !== "late" && !queued) {
+    await completeTurn(client, "turn-b", "result B");
+  }
+  if (pair) {
+    await startTurn(client, "turn-c");
+    if (failed) {
+      // Codex preserves the newer turn's status when an older turn completes late.
+      await client.notify({
+        method: "thread/status/changed",
+        params: { threadId: "child-thread", status: { type: "systemError" } },
       });
-      expect(
-        (await submissionStore.read()).map(
-          ({ predecessorNativeTurnId }) => predecessorNativeTurnId,
-        ),
-      ).toEqual(["turn-a", "turn-a"]);
-    }
-    await parent.unregister();
-    await vi.advanceTimersByTimeAsync(29 * 60_000 + 59_000);
-    closed = mode !== "control";
-    await startTurn(client, "turn-b");
-    if (mode !== "start" && mode !== "late") {
-      await completeTurn(client, "turn-b", "result B");
-    }
-    if (pair) {
-      await startTurn(client, "turn-c");
-      if (mode === "late") {
-        // Codex preserves the newer turn's status when an older turn completes late.
-        await client.notify({
-          method: "thread/status/changed",
-          params: { threadId: "child-thread", status: { type: "systemError" } },
-        });
+      if (!queued) {
         await completeTurn(client, "turn-b", "result B");
       }
-      if (mode === "both") {
-        await completeTurn(client, "turn-c", "result C");
+    } else if (queued) {
+      await mailbox("started");
+    }
+    if (mode === "both") {
+      await completeTurn(client, "turn-c", "result C");
+    }
+  }
+  if (closed) {
+    expect(custody.executions.size).toBe(0);
+    expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+    expect(wait).toHaveBeenCalledTimes(pair ? 2 : 1);
+    closed = false;
+    open.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  if (queued) {
+    if (mode === "queued-end") {
+      await mailbox("completed");
+    }
+    await completeTurn(client, "turn-b", "result B");
+    if (!failed) {
+      expect(emit).toHaveBeenLastCalledWith({
+        stream: "execution",
+        data: expect.objectContaining({
+          executionId: "turn-c",
+          ...(mode === "queued-end"
+            ? { state: "running" }
+            : { state: "waiting", wait: { kind: "agent_messages" } }),
+        }),
+      });
+      if (mode === "queued-wait") {
+        await mailbox("completed");
       }
     }
-    if (closed) {
-      expect(custody.executions.size).toBe(0);
-      expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
-      expect(wait).toHaveBeenCalledTimes(pair ? 2 : 1);
-      closed = false;
-      open.resolve();
-      await vi.advanceTimersByTimeAsync(0);
-    }
-    if (mode === "late") {
-      await vi.advanceTimersByTimeAsync(7_000);
-    } else if (mode !== "completed" && mode !== "both") {
-      expect.soft(isCodexAppServerLiveThreadClaimed(client.client, "child-thread")).toBe(true);
-      await vi.advanceTimersByTimeAsync(2_000);
-      expect.soft(isCodexAppServerLiveThreadClaimed(client.client, "child-thread")).toBe(true);
-      await completeTurn(client, pair ? "turn-c" : "turn-b", pair ? "result C" : "result B");
-    }
-    await vi.advanceTimersByTimeAsync(0);
-    expect(
-      runtime.deliverAgentHarnessCompletion.mock.calls.map(([event]) => [
-        event.childSessionKey,
-        event.result,
-      ]),
-    ).toEqual([
-      [followupRunId, "result B"],
-      ...(pair
-        ? [
-            [
-              "codex-thread:child-thread:turn:turn-c",
-              mode === "late" ? "Subagent runtime reported a system error." : "result C",
-            ],
-          ]
-        : []),
-    ]);
-    expect(consume).toHaveBeenCalledTimes(pair ? 2 : 1);
-    expect(await submissionStore.read()).toEqual([]);
-    expect(custody.live()).toEqual([]);
-  },
-);
+  }
+  if (failed) {
+    await vi.advanceTimersByTimeAsync(7_000);
+  } else if (mode !== "completed" && mode !== "both") {
+    expect.soft(isCodexAppServerLiveThreadClaimed(client.client, "child-thread")).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect.soft(isCodexAppServerLiveThreadClaimed(client.client, "child-thread")).toBe(true);
+    await completeTurn(client, pair ? "turn-c" : "turn-b", pair ? "result C" : "result B");
+  }
+  await vi.advanceTimersByTimeAsync(0);
+  expect(
+    runtime.deliverAgentHarnessCompletion.mock.calls.map(([event]) => [
+      event.childSessionKey,
+      event.result,
+    ]),
+  ).toEqual([
+    [followupRunId, "result B"],
+    ...(pair
+      ? [
+          [
+            "codex-thread:child-thread:turn:turn-c",
+            failed ? "Subagent runtime reported a system error." : "result C",
+          ],
+        ]
+      : []),
+  ]);
+  expect(consume).toHaveBeenCalledTimes(pair ? 2 : 1);
+  expect(await submissionStore.read()).toEqual([]);
+  expect(custody.live()).toEqual([]);
+});
 
 it.each(["reopen", "duplicate", "drain", "expired"] as const)(
   "rechecks an exact completion after the last warm poll (%s)",

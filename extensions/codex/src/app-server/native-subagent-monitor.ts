@@ -209,6 +209,7 @@ class Monitor {
           ? receiver.assignment.runId
           : undefined;
       },
+      onTurnStarted: (child) => this.submissions.resumeActivity(child),
       onTurnEnded: (child) => {
         if (child.nativeTurnState) {
           releaseNativeDirectChild(child);
@@ -265,6 +266,7 @@ class Monitor {
       resumeChild: (child) => this.resumeChild(child),
       completeChild: (notification, child) => this.handleChildTurnCompletion(notification, child),
       replay: (notification) => this.processNotification(notification, true),
+      startWait: (child, wait, project) => this.turnObservation.startWait(child, wait, project),
       retain: (state, threadId) => {
         const releases = [
           this.retainClient?.(),
@@ -1466,7 +1468,11 @@ class Monitor {
     if (child.nativeTurnState && child.nativeTurnState !== "active") {
       releaseNativeDirectChild(child);
     }
-    this.recordObservedChildTurn(state, child, observedTurn);
+    // A history read can also advance a queued turn without a start event.
+    const current = this.recordObservedChildTurn(state, child, observedTurn);
+    if (current) {
+      this.submissions.resumeActivity(current);
+    }
   }
 
   private recordObservedChildTurn(
