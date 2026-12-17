@@ -2,6 +2,7 @@ import type { SkillBinTrustEntry } from "../infra/exec-approvals.js";
 import { realpathForExec } from "../infra/exec-command-resolution.js";
 import { resolveExecutableFromPathEnvAsync } from "../infra/executable-path.js";
 import type { NodeHostClient } from "./client.js";
+import { nodeHostLauncherSearchOrder } from "./launcher-search-order.js";
 
 export async function resolveExecutableTrustPathFromEnv(
   bin: string,
@@ -21,26 +22,21 @@ export async function resolveExecutableTrustPathFromEnv(
   }
 }
 
-/**
- * Resolves the Claude executable the node host spawns. npm installs a bare, non-runnable sh
- * shim beside its .cmd launcher, so Windows searches PATH for PATHEXT launchers before
- * retaining a bare-only native host.
- */
+/** Use the catalog's launcher order without blocking node startup on filesystem probes. */
 export async function resolveClaudeLaunchPathFromEnv(pathEnv: string): Promise<string | null> {
-  const resolvedPath =
-    (process.platform === "win32"
-      ? await resolveExecutableFromPathEnvAsync("claude", pathEnv, undefined, {
-          includeExtensionless: false,
-        })
-      : undefined) ?? (await resolveExecutableFromPathEnvAsync("claude", pathEnv));
-  if (!resolvedPath) {
-    return null;
+  for (const includeExtensionless of nodeHostLauncherSearchOrder()) {
+    const resolvedPath = await resolveExecutableFromPathEnvAsync("claude", pathEnv, undefined, {
+      includeExtensionless,
+    });
+    if (resolvedPath) {
+      try {
+        return await realpathForExec(resolvedPath);
+      } catch {
+        return resolvedPath;
+      }
+    }
   }
-  try {
-    return await realpathForExec(resolvedPath);
-  } catch {
-    return resolvedPath;
-  }
+  return null;
 }
 
 async function resolveSkillBinTrustEntries(

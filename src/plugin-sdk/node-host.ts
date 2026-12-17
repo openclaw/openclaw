@@ -1,5 +1,6 @@
 import { resolveExecutableFromPathEnv } from "../infra/executable-path.js";
 import { resolveExecutableFromUserShellPath as resolveExecutableFromUserShellPathInternal } from "../infra/shell-env.js";
+import { nodeHostLauncherSearchOrder } from "../node-host/launcher-search-order.js";
 
 export {
   decodeNodePtyResumeParams,
@@ -44,10 +45,11 @@ export function resolveNodeHostExecutable(
       strategy: options.strategy,
     });
   };
-  if (options.includeExtensionless !== undefined || process.platform !== "win32") {
-    return resolve(options.includeExtensionless ?? true);
+  for (const includeExtensionless of nodeHostLauncherSearchOrder(options.includeExtensionless)) {
+    const resolved = resolve(includeExtensionless);
+    if (resolved) {
+      return resolved;
+    }
   }
-  // npm installs a non-runnable bare shim beside its .cmd launcher. Search every
-  // PATH source for PATHEXT launchers before retaining bare-only native hosts.
-  return resolve(false) ?? resolve(true);
+  return undefined;
 }
