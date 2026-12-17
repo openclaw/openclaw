@@ -22,6 +22,7 @@ import { useCompactHooksSessionFixture } from "./compact.hooks.fixture.test-supp
 import {
   buildConfiguredAgentSystemPromptMock,
   createOpenClawCodingToolsMock,
+  getApiKeyForModelMock,
   limitHistoryTurnsMock,
   loadCompactHooksHarness,
   resolveBootstrapContextForRunMock,
@@ -54,7 +55,13 @@ async function compactWithSentTools(
     disableAutomatic = false,
     supportsTools,
     bootstrapWorkspaceDir,
-  }: { disableAutomatic?: boolean; supportsTools?: boolean; bootstrapWorkspaceDir?: string } = {},
+    failOver = false,
+  }: {
+    failOver?: boolean;
+    disableAutomatic?: boolean;
+    supportsTools?: boolean;
+    bootstrapWorkspaceDir?: string;
+  } = {},
 ) {
   const { guardSessionManager } = await import("../session-tool-result-guard-wrapper.js");
   const { createAgentSession } = await import("../sessions/sdk.js");
@@ -64,7 +71,7 @@ async function compactWithSentTools(
     provider: "openai",
     id: "gpt-5.4",
     baseUrl: "https://api.openai.com/v1",
-    contextWindow: 32_768,
+    contextWindow: failOver ? 8_000 : 32_768,
     maxTokens: 1_024,
   };
   const manager = SessionManager.inMemory(prepared.workspaceDir);
@@ -78,7 +85,7 @@ async function compactWithSentTools(
   for (let turn = 0; turn < 8; turn++) {
     await manager.appendMessageAsync({
       role: "user",
-      content: `Remember code word copper. Document ${turn}. ${"older context ".repeat(200)}`,
+      content: `Remember code word copper. Document ${turn}. ${"older context ".repeat(failOver ? 800 : 200)}`,
       timestamp: turn * 2 + 1,
     });
     await manager.appendMessageAsync(createAssistant(model, [{ type: "text", text: "ACK" }]));
@@ -140,6 +147,30 @@ async function compactWithSentTools(
 
   const history = structuredClone(manager.getEntries());
   const lastMessage = manager.buildSessionContext().messages.at(-1);
+  const runtime = {};
+  const primary = "gpt-5.4-pro";
+  if (failOver) {
+    // A failed primary leaves its foreground budget on the shared recovery context.
+    const { attachCompactionAccountingRecorder } =
+      await import("./run/compaction-accounting-bridge.js");
+    const { createCompactionRequestBudget } =
+      await import("../sessions/compaction/request-budget.js");
+    const primaryModel = { ...model, id: primary, contextWindow: 128_000 };
+    resolveModelMock.mockReturnValueOnce({
+      ...createCompactHooksResolvedModel(model.provider, primary),
+      model: primaryModel,
+    });
+    getApiKeyForModelMock.mockRejectedValueOnce(
+      Object.assign(new Error("Too many requests"), { status: 429 }),
+    );
+    attachCompactionAccountingRecorder(runtime, {
+      requestBudget: createCompactionRequestBudget({
+        contextWindow: primaryModel.contextWindow,
+        reserveTokens: 1_024,
+        tools: [sent],
+      }),
+    });
+  }
   const result = await compact({
     agentId: "main",
     sessionId: prepared.sessionId,
@@ -154,7 +185,13 @@ async function compactWithSentTools(
         ? { agents: { entries: { main: { workspace: bootstrapWorkspaceDir } } } }
         : {},
     provider: model.provider,
-    model: model.id,
+    model: failOver ? primary : model.id,
+    ...(failOver
+      ? {
+          modelFallbacksOverride: [`${model.provider}/${model.id}`],
+          contextEngineRuntimeContext: runtime,
+        }
+      : {}),
     trigger,
     force: trigger === "manual",
     tokenBudget: 512,
@@ -167,6 +204,12 @@ async function compactWithSentTools(
   expect(request.method).toBe("POST");
   expect(request.url).toBe("https://api.openai.com/v1/responses");
   const body = await requestBody({ headers: request.headers, body: await request.arrayBuffer() });
+  if (failOver) {
+    expect(resolveModelMock.mock.calls.map(([, id]) => id)).toEqual([primary, model.id]);
+    const input = JSON.stringify(body.input);
+    expect(input).toContain("older context");
+    expect(input.length / 4).toBeLessThan(model.contextWindow);
+  }
   expect(body).toMatchObject({ model: model.id, stream: true, tool_choice: "none" });
   expect(body.tools).toEqual(
     supportsTools === false ? [] : [expect.objectContaining({ name: sent.name })],
@@ -221,6 +264,13 @@ it.each(["manual", "overflow"] as const)(
 it("compacts with the model window beside the sent tools, not the deferred registry", async () => {
   await compactWithSentTools("manual");
 });
+
+it.each(["manual", "overflow"] as const)(
+  "fits the %s checkpoint to a smaller fallback after the primary fails",
+  async (trigger) => {
+    await compactWithSentTools(trigger, { failOver: true });
+  },
+);
 
 it("omits pinned schemas when the current model cannot use tools", async () => {
   await compactWithSentTools("manual", { supportsTools: false });
