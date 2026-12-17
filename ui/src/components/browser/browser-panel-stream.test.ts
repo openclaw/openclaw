@@ -755,6 +755,20 @@ describe("Browser panel streaming", () => {
     expect(controller.login).toBeNull();
   });
 
+  it("clears the last handback notice when another sign-in starts", async () => {
+    const { controller, host } = setup();
+    host.sessionKey = "agent:main:chat";
+    controller.setState("login", signIn);
+    await controller.finishLogin(false);
+    expect(controller.noticeText).toBe("Tab shared.");
+    controller.handleGatewayEvent({
+      type: "event",
+      event: "plugin.browser.login_requested",
+      payload: host.sessionKey,
+    });
+    expect(controller.noticeText).toBeNull();
+  });
+
   it("does not restore a sign-in ended while status was in flight", async () => {
     const reply = createDeferred<unknown>();
     const { controller, host } = setup(async ({ path }) =>

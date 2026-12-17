@@ -4,6 +4,7 @@ import { parseFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { ConsoleMessage, Dialog, Frame, Page } from "playwright-core";
+import { getOptionalBrowserStateRuntime } from "../browser-runtime-state.js";
 import { currentBrowserObservationSource } from "./cdp-observation-source.js";
 import { saveBrowserDownload } from "./pw-download-capture.js";
 import {
@@ -23,6 +24,7 @@ import {
   type RoleRefsCacheEntry,
   BrowserObservedDialogBlockedError,
 } from "./pw-session-contracts.js";
+import { cachedPageTargetId } from "./pw-session-page-target.js";
 
 const roleRefsByTarget = new Map<string, RoleRefsCacheEntry>();
 const MAX_ROLE_REFS_CACHE = 50;
@@ -146,7 +148,21 @@ export function ensurePageState(page: Page): PageState {
   };
   pageStates.set(page, state);
 
+  const privateEntry = () => {
+    const requests = getOptionalBrowserStateRuntime()?.loginRequests;
+    if (!requests?.size) {
+      return false;
+    }
+    const targetId = cachedPageTargetId(page);
+    return !targetId || requests.has(targetId);
+  };
   page.on("console", (msg: ConsoleMessage) => {
+    for (const arg of msg.args()) {
+      void arg.dispose().catch(() => {});
+    }
+    if (privateEntry()) {
+      return;
+    }
     const location = msg.location();
     const entry: ObservedEntry<BrowserConsoleMessage> = {
       type: truncateObservedPageText(msg.type()),
@@ -159,11 +175,11 @@ export function ensurePageState(page: Page): PageState {
     if (state.console.length > MAX_CONSOLE_MESSAGES) {
       state.console.shift();
     }
-    for (const arg of msg.args()) {
-      void arg.dispose().catch(() => {});
-    }
   });
   page.on("pageerror", (err: Error) => {
+    if (privateEntry()) {
+      return;
+    }
     state.errors.push({
       message: truncateObservedPageText(err.message || String(err)),
       name: err.name ? truncateObservedPageText(err.name) : undefined,

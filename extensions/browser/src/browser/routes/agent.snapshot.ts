@@ -259,9 +259,7 @@ export function registerBrowserAgentSnapshotRoutes(
       return jsonError(res, 400, "fullPage is not supported for element screenshots");
     }
 
-    const observer = createBrowserTabObservation(
-      req.requester?.operatorUi ? req.requester.signal : undefined,
-    );
+    const observer = createBrowserTabObservation();
     await withRouteTabContext({
       req,
       res,

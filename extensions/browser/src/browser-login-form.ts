@@ -274,6 +274,15 @@ export async function browserLoginForm(
     if (new URL(page.url()).origin !== origin) {
       return fallback;
     }
+    if (
+      await page
+        .locator(
+          '[role="alert"]:visible, [role="status"]:visible, [aria-busy="true"]:visible, :is(footer, [role="contentinfo"]) form:visible',
+        )
+        .count()
+    ) {
+      return fallback;
+    }
     const next = formSchema.safeParse(await interact());
     check();
     if (next.success) {
@@ -282,15 +291,18 @@ export async function browserLoginForm(
     if (
       await page
         .locator(
-          'form:visible, input:not([type=hidden],[type=search]):visible, iframe, [role="dialog"]:visible, [role="alert"]:visible, [aria-busy="true"]:visible',
+          'form:visible, input:not([type=hidden],[type=search]):visible, iframe, [role="dialog"]:visible',
         )
         .count()
     ) {
       return fallback;
     }
+    const controls = 'a, button, h1, h2, h3, h4, h5, h6, [role="heading"]';
     const hasContent = await page
+      .locator('main:visible, [role="main"]:visible, article:visible')
+      .filter({ has: page.getByRole("heading") })
       .getByText(/\S/)
-      .and(page.locator(":visible:not(a, button, a *, button *)"))
+      .and(page.locator(`:visible:not(${controls}, :is(${controls}) *)`))
       .count();
     check();
     return hasContent ? { id, origin, submitted: true } : fallback;

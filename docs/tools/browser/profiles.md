@@ -81,12 +81,13 @@ current step. Fill them in and choose **Send**. The site receives your answers
 directly. Both visible and masked answers stay out of the conversation.
 Never put passwords or codes in a chat message.
 
-If the page needs more information, the agent can ask again. After the last
-step, the agent resumes on the same tab. It can then see what the site displays.
+If the page needs more information, the agent can ask again. When the account
+page opens, the agent can resume on the same tab and see what the site displays.
 
 For single sign-on, passkeys, a captcha or an unsupported form, choose
-**Open in browser**. Complete the step on the site, then choose **Share tab**.
-If you took control, choose **Release control** first.
+**Open in browser**. Use the same option if the card stays open after you
+send your answers. Check the site for an error or another step, then choose
+**Share tab** when you're ready. If you took control, choose **Release control** first.
 
 Choose **Cancel** to stop without sharing the tab. Closing the tab also
 cancels sign-in. If you close it outside OpenClaw, the panel detects that
@@ -94,8 +95,11 @@ change when it next refreshes the tab list.
 
 While sign-in is pending, the agent's browser tool can't see or use this tab.
 It can work in other tabs. OpenClaw stops live views of the sign-in tab.
-Choose **Open in browser** on the card to see it in your window. Other
-windows stay disconnected. OpenClaw also stops any Playwright trace that
+Choose **Open in browser** on the card to see it in your window. Viewing a
+private tab requires a live stream because OpenClaw won't save screenshots
+of the tab. Other windows stay disconnected. The browser tool leaves network
+requests, console messages and page errors from this step out of its history.
+OpenClaw also stops any Playwright trace that
 covers the tab, even if you started it from another tab in the same browser
 context. Start a new recording after sign-in. This doesn't stop independent
 screen recorders or block shell access on Chrome's host. **Take control** pauses agent input across the
