@@ -42,13 +42,12 @@ can be rebased onto repository-relative identities. Global setup dependencies
 apply to every file. A cache shared across incompatible runtime or pool
 identities is treated as missing.
 
-Generated paths under `.artifacts/vitest-workers/` remain unusable as source
-evidence until a compiler-owned projection exists. Test outcomes stay intact.
-`dependencyReason` distinguishes missing native records, invalid data, generated
-workers, ambiguous runtimes and export-size removal. The evaluator's
-`dependencyCoverage` counts each reason; older captures without reasons remain
-`unattributed`. Reasons yield to dependency and outcome evidence at the export
-limit. Selection and model features still reject historical generated paths.
+Generated `.artifacts/vitest-workers/` paths stay unknown until a compiler-owned
+source projection exists. Outcomes remain intact. `dependencyReason` distinguishes
+missing records, invalid data, compiled workers, ambiguous runtimes and export-size
+removal. Evaluation counts reasons in `dependencyCoverage`; older captures remain
+`unattributed`. Optional reasons yield to dependency and outcome evidence at the
+export limit. Selection and model features still reject historical generated paths.
 
 The export contains repository-relative source identities, counts, outcomes,
 durations, and dependencies. It does not copy test titles, errors, or log text.

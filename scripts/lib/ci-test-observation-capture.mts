@@ -251,6 +251,9 @@ export function createCiTestObservationCapture(options: {
           if (Buffer.byteLength(output) > MAX_BYTES) {
             output = JSON.stringify(compact, omitDependencyReason);
           }
+          if (Buffer.byteLength(output) > MAX_BYTES) {
+            output = JSON.stringify(exported, omitDependencyReason);
+          }
         }
         if (kind === "run" && Buffer.byteLength(output) > MAX_BYTES) {
           for (const invocation of observations.invocations) {
