@@ -714,6 +714,7 @@ it("packs small optional dictionaries without installing their siblings", async 
     common: { health: "Ready" },
     chat: { title: "Chat" },
     activity: { title: "Activity ".repeat(500) },
+    usage: { title: "Usage ".repeat(950) },
     skillGroups: { title: "Groups ".repeat(300) },
     skillStatus: { title: "Status ".repeat(300) },
     nativeLinkMenu: { title: "Links ".repeat(400) },
@@ -743,7 +744,11 @@ it("packs small optional dictionaries without installing their siblings", async 
       let executable = result;
       for (const [ref, asset] of assets) {
         if (asset.fileName.includes("-group-")) {
-          expect(Buffer.byteLength(asset.source)).toBeLessThanOrEqual(8 * 1024);
+          const medium = asset.source.includes("export const activity =");
+          expect(Buffer.byteLength(asset.source)).toBeLessThanOrEqual((medium ? 32 : 8) * 1024);
+          if (medium) {
+            expect(asset.source).toContain("export const usage =");
+          }
         }
         executable = executable.replaceAll(
           `import.meta.ROLLUP_FILE_URL_${ref}`,
@@ -757,6 +762,9 @@ it("packs small optional dictionaries without installing their siblings", async 
       expect(catalog.skillStatus).toBeUndefined();
       expect(catalog.chat).toBeUndefined();
       expect(catalog.activity).toBeUndefined();
+      await loadNamespace("activity");
+      expect(catalog.activity).toEqual(source.activity);
+      expect(catalog.usage).toBeUndefined();
       await loadAll();
       expect(catalog).toEqual(source);
     },

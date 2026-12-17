@@ -296,29 +296,37 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
               .digest("base64url")
               .slice(0, 8);
             const groups: Array<Array<readonly [string, string]>> = [];
-            let small: Array<readonly [string, string]> = [];
-            let smallBytes = 0;
+            // Avoid fetching a medium dictionary for a tiny optional namespace.
+            const buckets = [8, 32].map((kib) => ({
+              limit: kib * 1024,
+              entries: [] as Array<readonly [string, string]>,
+              bytes: 0,
+            }));
             for (const [namespace, source] of sources) {
+              const size = Buffer.byteLength(source);
               if (
                 CONTROL_UI_CHAT_LOCALE_PRELOAD_NAMESPACES.includes(namespace) ||
                 controlUiLocaleErrorNamespaces.includes(namespace) ||
-                Buffer.byteLength(source) > 3 * 1024
+                size > 12 * 1024
               ) {
                 groups.push([[namespace, source]]);
                 continue;
               }
+              const bucket = buckets[size <= 3 * 1024 ? 0 : 1]!;
               const namedSource = namespaceSource(partition, namespace, true);
               const bytes = Buffer.byteLength(namedSource);
-              if (smallBytes + bytes > 8 * 1024) {
-                groups.push(small);
-                small = [];
-                smallBytes = 0;
+              if (bucket.bytes + bytes > bucket.limit) {
+                groups.push(bucket.entries);
+                bucket.entries = [];
+                bucket.bytes = 0;
               }
-              small.push([namespace, namedSource]);
-              smallBytes += bytes;
+              bucket.entries.push([namespace, namedSource]);
+              bucket.bytes += bytes;
             }
-            if (small.length > 0) {
-              groups.push(small);
+            for (const bucket of buckets) {
+              if (bucket.entries.length > 0) {
+                groups.push(bucket.entries);
+              }
             }
             for (const group of groups) {
               const namespace = group[0]![0];
