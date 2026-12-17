@@ -266,6 +266,7 @@ describe("message actions through the CLI parser", () => {
       .mockImplementation(async (options) => options.runLocal(offlineOwner));
     readGatewayDispatchConfigMock.mockReset().mockReturnValue({});
     readRuntimeConfig.mockReset();
+    resolveMessageChannelSelectionMock.mockReset();
     readCommandConfigSnapshot.mockReset();
     messageCommandMock.mockResolvedValue(undefined);
     pluginRegistry.typedHooks.length = 0;
@@ -466,7 +467,7 @@ describe("message actions through the CLI parser", () => {
           resolveExecutionMode: () => (scenario === "local" ? "local" : "gateway"),
         },
       }));
-      resolveMessageChannelSelectionMock.mockRejectedValueOnce(
+      resolveMessageChannelSelectionMock.mockRejectedValue(
         new NoConfiguredMessageChannelError("No local channel"),
       );
       const target = "-1001:topic:23";
@@ -474,8 +475,9 @@ describe("message actions through the CLI parser", () => {
       expect(stateOwnerMock).not.toHaveBeenCalled();
       expect(loadPluginRegistryHandleMock).not.toHaveBeenCalled();
       if (scenario === "single") {
+        expect(messageCommandMock.mock.calls[0]?.[0]).not.toHaveProperty("channel");
         expect(messageCommandMock).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ action: "send", channel: "telegram", target }),
+          expect.objectContaining({ action: "send", target }),
           expect.anything(),
           expect.anything(),
           expect.objectContaining({

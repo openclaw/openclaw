@@ -1,5 +1,6 @@
 import type { SessionEntryWithForkRequesterInput } from "./session-entry-lineage.js";
 import { SESSION_ENTRY_PRIVATE_CLEAR_PATCH } from "./session-entry-projection.js";
+import { sessionThreadTitleRoute } from "./thread-title.js";
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
 function generationValidPrivateFieldsForSameSession(
@@ -19,8 +20,15 @@ function generationValidPrivateFieldsForSameSession(
       ? { forkRequesterUserEntryId: existingEntry.forkRequesterUserEntryId }
       : {}),
     ...(existingEntry.titleFallbackReady ? { titleFallbackReady: true } : {}),
-    ...(existingEntry.otherThreadTitles
-      ? { otherThreadTitles: existingEntry.otherThreadTitles }
+    ...(existingEntry.topicNameRoute !== undefined ||
+    existingEntry.otherThreadTitles ||
+    (existingEntry.topicName && sessionThreadTitleRoute(existingEntry))
+      ? {
+          topicName: existingEntry.topicName,
+          topicNameSource: existingEntry.topicNameSource,
+          topicNameRoute: existingEntry.topicNameRoute,
+          otherThreadTitles: existingEntry.otherThreadTitles,
+        }
       : {}),
     ...(existingEntry.localWorkspaceHandoff
       ? { localWorkspaceHandoff: existingEntry.localWorkspaceHandoff }
