@@ -39,6 +39,7 @@ import {
   type ResolvedActionContext,
 } from "./message-action-contracts.js";
 import { annotateSourceDelivery } from "./message-action-result-acceptance.js";
+import { resolveNativeActionTarget } from "./message-action-spec.js";
 import { resolveAndApplyOutboundThreadId } from "./message-action-threading.js";
 import {
   GATEWAY_SEND_RECONCILIATION_TIMEOUT_MS,
@@ -477,9 +478,15 @@ export async function executeMessagePlugin(
     );
   }
 
-  const targetForThreading =
-    normalizeOptionalString(params.to) ?? normalizeOptionalString(params.channelId) ?? "";
   const threadTarget = resolveActionThreadTarget(action, channelPlugin.threading);
+  const nativeTarget = threadTarget === "delivery"
+    ? resolveNativeActionTarget(action, params, {
+        channel,
+        aliasSpec: channelPlugin.actions.messageActionTargetAliases?.[action],
+      })
+    : undefined;
+  const targetForThreading =
+    nativeTarget ?? normalizeOptionalString(params.to) ?? normalizeOptionalString(params.channelId) ?? "";
   if (targetForThreading && (!threadTarget || threadTarget === "delivery")) {
     resolveAndApplyOutboundThreadId(params, {
       cfg,

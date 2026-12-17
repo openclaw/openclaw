@@ -174,7 +174,7 @@ describe("runMessageAction context isolation", () => {
       pluginId: "telegram",
       artifactBasename: "api.ts",
     });
-    const handleAction = vi.fn(async () => ({ content: [], details: { ok: true } }));
+    const handleAction = vi.fn(async (_ctx: { params: Record<string, unknown> }) => ({ content: [], details: { ok: true } }));
     setActivePluginRegistry(
       createTestRegistry([
         {
@@ -209,6 +209,15 @@ describe("runMessageAction context isolation", () => {
       reasonCode: "message_cross_context_denied",
       policyRef: "message-cross-context:target",
     });
+    for (const [target, native, threadId, expected] of [
+      [current, { chatId: other }, undefined, undefined],
+      [current, { chat_id: Number(other) }, undefined, undefined],
+      [other, { chatId: current }, undefined, "5"],
+      [current, { chatId: other }, 9, "9"],
+    ] as const) {
+      await run("topic-edit", { target, ...native, threadId }, true);
+      expect.soft(handleAction.mock.lastCall?.[0].params.threadId).toBe(expected);
+    }
     const sameChat = [
       {},
       { target: current },

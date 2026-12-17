@@ -339,6 +339,10 @@ describe("runMessageAction plugin dispatch", () => {
       expect.soft(await select("thread-reopen", "-1001", { message_thread_id: 77 })).toBe("builds");
       expect.soft(await select("topic-edit", "-1001", { messageThreadId: 88 })).toBe("releases");
       expect.soft(await select("topic-create", "-1001", { chatId: -1002 })).toBe("builds");
+      for (const nativeChat of [{ chatId: "-1002" }, { chat_id: -1002 }]) {
+        expect.soft(await select("topic-edit", "-1001", nativeChat, undefined, "77")).toBe("builds");
+      }
+      expect.soft(await select("topic-edit", "-1002", { chatId: -1001 }, undefined, "77")).toBe("builds");
       for (const ids of [
         { chatId: "-1002", threadId: 77 },
         { chat_id: -1002, message_thread_id: 77 },

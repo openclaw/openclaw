@@ -86,6 +86,20 @@ export function resolveActionDeliveryTargetAlias(
   return targets[0];
 }
 
+export function resolveNativeActionTarget(
+  action: ChannelMessageActionName,
+  args: Record<string, unknown>,
+  options: ActionTargetAliasOptions,
+) {
+  if (!options.aliasSpec) {
+    return undefined;
+  }
+  // A plugin can consume its own destination even alongside a generic target.
+  // Resolve it separately so policy, binding and thread inheritance agree.
+  const { target: _target, to: _to, ...aliases } = args;
+  return resolveActionDeliveryTargetAlias(action, aliases, options);
+}
+
 export function actionHasResourceReference(
   action: ChannelMessageActionName,
   params: Record<string, unknown>,
