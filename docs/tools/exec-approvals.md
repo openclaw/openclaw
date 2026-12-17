@@ -94,11 +94,11 @@ request hash) with a short TTL.
 
 ## Inspecting the effective policy
 
-| Command                                                          | Shows                                                                                   |
-| ---------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `openclaw approvals get` / `--gateway` / `--node <id\|name\|ip>` | Requested policy, host policy sources, and effective result.                            |
+| Command                                                          | Shows                                                                                    |
+| ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `openclaw approvals get` / `--gateway` / `--node <id\|name\|ip>` | Requested policy, host policy sources, and effective result.                             |
 | `openclaw exec-policy show`                                      | Tool policies and local command approvals; `--session <key>` previews a session's tools. |
-| `openclaw exec-policy set` / `preset`                            | Syncs local requested policy and the local host approvals document.                     |
+| `openclaw exec-policy set` / `preset`                            | Syncs local requested policy and the local host approvals document.                      |
 
 Per-session `/exec` overrides are not included; run `/exec` in that session.
 See [session overrides](/tools/exec#session-overrides-%2Fexec).
@@ -209,13 +209,13 @@ Example policy:
 
 `tools.exec.mode` is the preferred policy surface for host exec:
 
-| Value       | Behavior                                                                                       |
-| ----------- | ---------------------------------------------------------------------------------------------- |
-| `deny`      | Block host exec.                                                                               |
-| `allowlist` | Run only allowlisted commands without asking.                                                  |
-| `ask`       | Use allowlist policy and ask on misses.                                                        |
+| Value       | Behavior                                                                                      |
+| ----------- | --------------------------------------------------------------------------------------------- |
+| `deny`      | Block host exec.                                                                              |
+| `allowlist` | Run only allowlisted commands without asking.                                                 |
+| `ask`       | Use allowlist policy and ask on misses.                                                       |
 | `auto`      | Run allowlist matches; misses get `allow` (once), `deny` (reason to agent), or `ask` (human). |
-| `full`      | No ordinary policy prompts; see strict inline eval below.                                      |
+| `full`      | No ordinary policy prompts; see strict inline eval below.                                     |
 
 Doctor migrates supported legacy `tools.exec.security` / `tools.exec.ask` pairs
 to `mode`. If a deploy script or generator still sends the old fields,
@@ -557,12 +557,12 @@ start the named tool.
 
 ### Safe bins versus allowlist
 
-| Topic          | `tools.exec.safeBins`                         | Allowlist (host approvals document)                     |
-| -------------- | --------------------------------------------- | ------------------------------------------------------- |
-| Goal           | Auto-allow narrow stdin filters               | Trust specific executables                              |
-| Match          | Executable name + safe-bin argv policy        | Resolved path glob, or bare name for PATH-invoked       |
-| Arguments      | Safe-bin profile and literal-token rules      | Path match; optional `argPattern`                       |
-| Examples       | `head`, `tail`, `tr`, `wc`                    | `jq`, `python3`, `node`, `ffmpeg`, custom CLIs          |
+| Topic     | `tools.exec.safeBins`                    | Allowlist (host approvals document)               |
+| --------- | ---------------------------------------- | ------------------------------------------------- |
+| Goal      | Auto-allow narrow stdin filters          | Trust specific executables                        |
+| Match     | Executable name + safe-bin argv policy   | Resolved path glob, or bare name for PATH-invoked |
+| Arguments | Safe-bin profile and literal-token rules | Path match; optional `argPattern`                 |
+| Examples  | `head`, `tail`, `tr`, `wc`               | `jq`, `python3`, `node`, `ffmpeg`, custom CLIs    |
 
 `safeBins`, `safeBinTrustedDirs`, and `safeBinProfiles` live under
 `tools.exec.*` or per agent under `agents.entries.*.tools.exec.*`; per-agent
