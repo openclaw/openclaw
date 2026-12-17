@@ -50,6 +50,7 @@ export async function rebuildDeferredPluginSessionSourceIndex(
   },
 ): Promise<boolean> {
   const receipt = readDeferredPluginSessionImportReceipt(params);
+  let integrityCheck = params.integrityCheck;
   if (!receipt) {
     return false;
   }
@@ -180,7 +181,9 @@ export async function rebuildDeferredPluginSessionSourceIndex(
                 requireCompleteTranscript: true,
                 verifiedSourcePaths,
                 assertCurrent,
+                integrityCheck,
               });
+              integrityCheck = undefined;
             }
             if (
               !sameMigrationArtifact(readMigrationArtifactIdentity(candidate), identity) ||

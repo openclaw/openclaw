@@ -477,9 +477,8 @@ function* openOpenClawAgentDatabaseSteps(
         invalidateOpenClawAgentDatabaseValidation(pathname, "a failed open");
       }
       const refused = classifyAgentDatabaseFailure(agentId, pathname, err, databaseOptions);
-      if (refused instanceof AgentDatabaseAdmissionError) {
-        recordOpenClawAgentDatabaseOpenFailure(pathname, refused);
-      } else if (
+      if (
+        !(refused instanceof AgentDatabaseAdmissionError) &&
         err instanceof Error &&
         (isSqliteSchemaVersionError(err) || isTerminalSqliteIntegrityError(err))
       ) {

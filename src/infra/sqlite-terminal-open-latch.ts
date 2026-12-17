@@ -10,7 +10,7 @@ export function createSqliteTerminalOpenLatch(options: {
   return {
     peek: (pathname: string): Error | undefined => failures.get(path.resolve(pathname)),
     get: (pathname: string): Error | undefined => failures.get(path.resolve(pathname)),
-    values: (): Error[] => [...failures.values()],
+    values: () => failures.values(),
     record: (pathname: string, error: Error): void => {
       const resolvedPath = path.resolve(pathname);
       materializeErrorStack(error);

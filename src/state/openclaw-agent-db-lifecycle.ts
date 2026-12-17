@@ -94,7 +94,11 @@ const cache = resolveGlobalSingleton<AgentDatabaseLifecycle>(
   }),
 );
 
-agentDatabaseTerminalOpens.hooks.close = (pathname) => closeOpenClawAgentDatabaseByPath(pathname);
+agentDatabaseTerminalOpens.hooks.close = (pathname) => {
+  invalidateOpenClawAgentDatabaseValidation(pathname, "a refused open");
+  revokeSqliteDatabaseAdmissionsForPath(pathname);
+  closeOpenClawAgentDatabaseByPath(pathname);
+};
 agentDatabaseBorrowers.refreshIdleTimer = refreshAgentDatabaseIdleTimer;
 registerAgentDatabaseResourceReleaseHandler((resource) => {
   if (!getGatewayShutdownCleanupSignal().aborted) {
@@ -439,8 +443,6 @@ export function closeOpenClawAgentDatabases(rootPath?: string): void {
 }
 
 export function recordOpenClawAgentDatabaseOpenFailure(pathname: string, error: Error): void {
-  invalidateOpenClawAgentDatabaseValidation(pathname, "a refused open");
-  revokeSqliteDatabaseAdmissionsForPath(pathname);
   cache.terminal.record(pathname, error);
 }
 
