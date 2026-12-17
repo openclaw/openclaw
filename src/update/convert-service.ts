@@ -29,9 +29,13 @@ export async function stageReleaseService(params: {
   }
   const command = await service
     .readCommand(params.env, { requireEffective: true })
-    .catch((error: unknown) =>
-      findSystemdServiceAccountMismatch(error) ? null : Promise.reject(error),
-    );
+    .catch(async (error: unknown) => {
+      const unit = findSystemdServiceAccountMismatch(error);
+      if (unit && (await gatewayServiceCommandMatchesRoot(params.runningRoot, unit)) === false) {
+        return null;
+      }
+      throw error;
+    });
   if (!command || (await gatewayServiceCommandMatchesRoot(params.runningRoot, command)) !== true) {
     return;
   }

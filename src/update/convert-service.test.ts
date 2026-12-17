@@ -146,13 +146,31 @@ const foreignMismatch = {
   workingDirectory: "/other/openclaw",
 };
 
-it("leaves a system unit run by another account alone instead of failing the update", async () => {
+it("leaves another account's system unit for a different installation alone", async () => {
   mockProcessPlatform("linux");
   mocks.readCommand.mockRejectedValue(new SystemdServiceAccountRefusalError(foreignMismatch));
+  mocks.matches.mockResolvedValue(false);
   await expect(stageReleaseService(params)).resolves.toBeUndefined();
+  expect(mocks.matches).toHaveBeenCalledWith(
+    params.runningRoot,
+    expect.objectContaining({ workingDirectory: foreignMismatch.workingDirectory }),
+  );
   expect(mocks.reconcile).not.toHaveBeenCalled();
   expect(mocks.stage).not.toHaveBeenCalled();
 });
+
+it.each([true, null])(
+  "keeps refusing another account's system unit when it may serve this installation (%s)",
+  async (matches) => {
+    mockProcessPlatform("linux");
+    mocks.readCommand.mockRejectedValue(new SystemdServiceAccountRefusalError(foreignMismatch));
+    mocks.matches.mockResolvedValue(matches);
+    await expect(stageReleaseService(params)).rejects.toMatchObject({
+      reason: "systemd-account-refused",
+    });
+    expect(mocks.stage).not.toHaveBeenCalled();
+  },
+);
 
 it("still fails on other service read errors", async () => {
   mockProcessPlatform("linux");
