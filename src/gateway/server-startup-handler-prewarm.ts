@@ -77,6 +77,16 @@ function gatewayPrewarmItems(getConfig: () => OpenClawConfig): GatewayHandlerPre
       },
     },
     {
+      name: "media-understanding",
+      load: async (isCancelled) => {
+        const { prewarmMediaUnderstandingRuntime } =
+          await import("../auto-reply/reply/get-reply-run-helpers.js");
+        if (!isCancelled()) {
+          await prewarmMediaUnderstandingRuntime();
+        }
+      },
+    },
+    {
       name: "plugins",
       requiresControlUi: true,
       load: async (isCancelled) => {
