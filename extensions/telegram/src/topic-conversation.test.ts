@@ -9,9 +9,19 @@ it.each([
   ["telegram:other:channel:-1001:topic:77", undefined],
   ["work:work:channel:-1001:77", undefined],
   ["channel:77", "channel:77"],
+  ["channel:topic:77", "channel:topic:77"],
+  ["tg:work:channel:77", "channel:77"],
+  ["tg:other:channel:77", undefined],
+  ["channel:42001:topic:77", undefined],
+  ["channel:@other:77", undefined],
   ["@channel:77", "@channel:77"],
 ] as const)("normalizes channel addresses within one Telegram account for %s", (input, target) => {
   expect(telegramTargetForAccount(input, "work")).toBe(target);
+});
+
+it("keeps channel as the account for qualified private peers", () => {
+  expect(telegramTargetForAccount("channel:42001:topic:77", "channel")).toBe("42001:topic:77");
+  expect(telegramTargetForAccount("channel:@other:77", "channel")).toBe("@other:77");
 });
 
 describe("parseTelegramTopicConversation", () => {

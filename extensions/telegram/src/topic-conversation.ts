@@ -52,20 +52,22 @@ function normalizeTopicMarker(value: string) {
 
 export function telegramTargetForAccount(value: string, accountId: string): string | undefined {
   const input = normalizeTopicMarker(value);
-  const match =
-    /^((?:[a-z0-9_-]+:\s*)*?)((?:channel:)?(?:-?\d+|@[a-z0-9_]+)(?::(?:(?:direct-)?topic:)?\d+)?)$/iu.exec(
+  // Only negative numeric peers take the channel alias. A positive suffix
+  // can be a topic on @channel, and channel can itself be an account ID.
+  const [, prefix, target] =
+    /^((?:[a-z0-9_-]+:\s*)*?)((?:channel:-\d+|-?\d+|@[a-z0-9_]+|channel)(?::(?:(?:direct-)?topic:)?\d+)?)$/iu.exec(
       input,
-    );
-  if (!match) {
+    ) ?? [];
+  if (prefix === undefined || !target) {
     return input;
   }
-  const accounts = match[1]
+  const accounts = prefix
     .toLowerCase()
     .split(/:\s*/u)
     .filter((part) => part && part !== "telegram" && part !== "tg" && part !== "group");
   return accounts.length === 0 ||
     (accounts.length === 1 && normalizeOptionalAccountId(accounts[0]) === accountId)
-    ? normalizeTelegramOutboundTarget(match[2])
+    ? normalizeTelegramOutboundTarget(target)
     : undefined;
 }
 
