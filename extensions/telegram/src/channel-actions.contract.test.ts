@@ -73,9 +73,13 @@ describe("telegram actions contract", () => {
     expectActions(cfg, "ordinary", ["send"], controls);
     expectActions(cfg, "manager", controls, ["send"]);
     expect(describeActions(cfg, "disabled")?.actions ?? []).not.toContain("thread-close");
-    cfg.channels!.telegram!.actions = { manageForumTopics: true };
-    cfg.channels!.telegram!.accounts!.ordinary.actions = { manageForumTopics: false };
-    expectActions(cfg, "ordinary", ["send"], controls);
+    const optedOut = telegramConfig({
+      actions: { manageForumTopics: true },
+      accounts: {
+        ordinary: { botToken: "tok-ordinary", actions: { manageForumTopics: false } },
+      },
+    });
+    expectActions(optedOut, "ordinary", ["send"], controls);
   });
 
   it("requires send and poll permission on the same discoverable account", () => {
