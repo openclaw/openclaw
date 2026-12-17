@@ -403,6 +403,7 @@ type PromptContextAttempt = Pick<
   | "internalEvents"
   | "fallbackActive"
   | "runtimeContextFragments"
+  | "sessionForkRequest"
   | "sessionId"
   | "sessionKey"
   | "sessionTarget"
