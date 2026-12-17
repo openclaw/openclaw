@@ -45,6 +45,7 @@ describe("update conversation notices", () => {
     ).toBe(status !== "running");
     expect(text.split("\n")).toEqual([
       headline,
+      ...(status === "rolled-back" ? ["Update failed before completion (restart-unhealthy)."] : []),
       ...(status === "succeeded"
         ? ["Settings changed:", `- ${migration.configChange.message}`]
         : []),
