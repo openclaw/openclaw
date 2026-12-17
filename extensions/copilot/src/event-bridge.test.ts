@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import type { SessionEvent } from "@github/copilot-sdk";
+import type { SessionEvent } from "@microsoft/copilot-sdk";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { describe, expect, it, vi } from "vitest";
 import { buildAssistantMessage } from "./event-bridge-transcript.js";

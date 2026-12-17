@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { CronConfig } from "../../config/types.cron.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
@@ -239,7 +240,7 @@ export function createJob(
   delete initialState.autoDisabled;
   delete initialState.admissionDeferred;
   delete initialState.lastMeaningfulResult;
-  delete initialState.scriptOffer;
+  delete initialState.review;
   delete initialState.sourceIdentity;
   delete initialState.streamSourceIdentity;
   assertCronJobStateTimestamps(initialState);
@@ -490,7 +491,7 @@ export function applyJobPatch(
     delete statePatch.autoDisabled;
     delete statePatch.admissionDeferred;
     delete statePatch.lastMeaningfulResult;
-    delete statePatch.scriptOffer;
+    delete statePatch.review;
     delete statePatch.sourceIdentity;
     delete statePatch.streamSourceIdentity;
     assertCronJobStateTimestamps(statePatch);
@@ -538,7 +539,11 @@ export function acceptsCronScriptPayload(
   opts: { cronConfig?: CronConfig; defaultAgentId?: string; hostExecutionDisabled?: boolean },
 ): boolean {
   const principal = resolveScheduledPrincipal(job, { trigger: "cron", agentId: job.agentId ?? "" });
-  if ("error" in principal || principal.kind === "parent") {
+  if (
+    "error" in principal ||
+    principal.kind === "parent" ||
+    !isRuntimeToolAllowed("exec", job.payload.toolsAllow)
+  ) {
     return false;
   }
   const candidate = cloneCronJobForMutation(job);

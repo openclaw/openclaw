@@ -29,6 +29,7 @@ import { registerChatMediaEnglish } from "../../ui/src/i18n/locales/en-chat-medi
 import { registerChatMentionInviteEnglish } from "../../ui/src/i18n/locales/en-chat-mention-invite.ts";
 import { registerChatMessageMetadataEnglish } from "../../ui/src/i18n/locales/en-chat-message-metadata.ts";
 import { registerChatMoveToProjectEnglish } from "../../ui/src/i18n/locales/en-chat-move-to-project.ts";
+import { registerChatNoticeContentEnglish } from "../../ui/src/i18n/locales/en-chat-notice-content.ts";
 import { registerChatOutputsEnglish } from "../../ui/src/i18n/locales/en-chat-outputs.ts";
 import { registerChatPermissionsEnglish } from "../../ui/src/i18n/locales/en-chat-permissions.ts";
 import { registerChatProviderReviewEnglish } from "../../ui/src/i18n/locales/en-chat-provider-review.ts";
@@ -179,6 +180,7 @@ const sourceFiles = [
   "en-chat-goals-optional.ts",
   "en-chat-mention-invite.ts",
   "en-chat-message-metadata.ts",
+  "en-chat-notice-content.ts",
   "en-chat-move-to-project.ts",
   "en-chat-media.ts",
   "en-chat-provider-review.ts",
@@ -713,7 +715,10 @@ export function loadControlUiSourceCatalog(): TranslationMap {
         welcome: registerCommandPaletteEnglish.catalog.chat.welcome,
         messages: registerChatMessageMetadataEnglish.catalog.chat.messages,
         toolCards,
-        systemNotice: registerChatMessageMetadataEnglish.catalog.chat.systemNotice,
+        systemNotice: {
+          ...registerChatMessageMetadataEnglish.catalog.chat.systemNotice,
+          ...registerChatNoticeContentEnglish.catalog.chat.systemNotice,
+        },
         questions: registerChatQuestionPanelEnglish.catalog.chat.questions,
         imageLightbox: registerChatMediaEnglish.catalog.chat.imageLightbox,
         mediaPlayer: registerChatMediaEnglish.catalog.chat.mediaPlayer,

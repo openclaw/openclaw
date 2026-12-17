@@ -561,11 +561,14 @@ fingerprints remain null; account startup retains responsibility for token
 rotation and any required ingress purge. Updates run this repair before account
 startup. After a manual package replacement, run `openclaw doctor --fix` first.
 
-Old `openclaw.extension.json` npm declaration stubs are ignored by discovery and
-Doctor. They are not plugin manifests, and their files remain unchanged. Reinstall
-the package with `openclaw plugins install npm:<package>` and update any explicit
-`plugins.load.paths` entry to the installed plugin root. To use the old automatic
-stub repair, run `openclaw doctor --fix` on `2026.9.7` before upgrading. Current
+If Doctor recognizes an entry as an alias for an available bundled plugin,
+`openclaw doctor --fix` removes it from `plugins.load.paths`. Keep independent
+`--link` paths.
+
+Discovery and Doctor ignore `openclaw.extension.json` stubs. Run
+`openclaw plugins install npm:<package>` and repoint explicit paths to the
+installed root. For automatic stub repair, run `openclaw doctor --fix` on
+`2026.9.7` before upgrading. Current
 `openclaw.plugin.json` manifests and npm package installation remain supported.
 
 Discord `voice.tts.<provider>` blocks and guild-channel `allow` and `agentId`
@@ -1454,6 +1457,12 @@ against the current SQLite owners before the import can rename profiles.
       format, follow Doctor's intermediate-upgrade instructions before retrying.
     </Note>
 
+    Flat TTS provider settings move into `tts.providers` at the top level and in
+    Voice Call defaults. For channel and account overrides, use the channel's
+    supported schema. Feishu accepts `tts.providers.<provider>`. For old Discord
+    `voice.tts.<provider>` blocks, follow the
+    [intermediate upgrade steps](/gateway/doctor/config-migrations#retention-policy).
+
     Active migrations:
 
     | Legacy key                                                                                    | Current key                                                                 |
@@ -1467,6 +1476,7 @@ against the current SQLite owners before the import can rename profiles.
     | `messages.tts`                                                                                  | top-level `tts`                                                              |
     | `messages.tts.<provider>` (`openai`/`elevenlabs`/`microsoft`/`edge`)                             | `tts.providers.<provider>`                                                   |
     | `messages.tts.provider: "edge"` / `messages.tts.providers.edge`                                  | `tts.provider: "microsoft"` / `tts.providers.microsoft`                    |
+    | `tts.enabled` (root, agents, supported channels/accounts, Discord `voice.tts`, Voice Call defaults) | Local `auto` wins. `true` → `"always"`, `false` → `"off"`. Omit both to inherit a parent mode. |
     | `tools.exec.security` + `tools.exec.ask`                                                         | `tools.exec.mode`                                                            |
     | `session.idleMinutes`                                                                            | `session.reset.idleMinutes`                                                  |
     | `threadBindings.spawnSubagentSessions` and `threadBindings.spawnAcpSessions` | Doctor keeps an explicit `spawnSessions` at each session, channel or account scope. Otherwise it uses the supplied booleans. Any `false` wins, including when the flags disagree. |
@@ -1474,8 +1484,6 @@ against the current SQLite owners before the import can rename profiles.
     | `web.enabled`                                                                                    | `channels.whatsapp.enabled`                                                  |
     | `meta.lastTouchedAt`, hook installs, cron store, bundled discovery, global TTS prefs path            | shared SQLite state                                                       |
     | TTS speaker fields `voice`/`voiceName`/`voiceId`                                                 | `speakerVoice`/`speakerVoiceId`                                              |
-    | `channels.<id>.tts.<provider>` / `channels.<id>.accounts.<accountId>.tts.<provider>` (all channels except Discord)                                          | `...tts.providers.<provider>`                                                |
-    | `channels.<id>.voice.tts.<provider>` / `channels.<id>.accounts.<accountId>.voice.tts.<provider>` (all channels except Discord)                          | `...voice.tts.providers.<provider>`                                          |
     | `plugins.entries.voice-call.config.tts.<provider>` (`openai`/`elevenlabs`/`microsoft`/`edge`)     | `plugins.entries.voice-call.config.tts.providers.<provider>`                |
     | `plugins.entries.voice-call.config.tts.provider: "edge"` / `...tts.providers.edge`                | `provider: "microsoft"` / `...tts.providers.microsoft`                      |
     | `plugins.entries.voice-call.config.provider: "log"`                                              | `"mock"`                                                                      |

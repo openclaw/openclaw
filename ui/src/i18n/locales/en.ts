@@ -90,11 +90,7 @@ type EnglishCatalog = TranslationMap & {
       sessionSharing: TranslationMap & Record<"draft", string>;
       workspaceFiles: TranslationMap & Record<"copyPath", string>;
       toolCards: TranslationMap & Record<"activity" | "review" | "verbs", TranslationMap>;
-      systemNotice: TranslationMap &
-        Record<
-          "guardian" | "automationRecovery" | "gatewayRestarted" | "claudeCliTaskNotification",
-          TranslationMap
-        >;
+      systemNotice: TranslationMap & { guardian: TranslationMap };
       mermaid: TranslationMap;
       questions: TranslationMap;
       imageLightbox: TranslationMap;
@@ -1659,9 +1655,6 @@ const startupEnglish = {
     newIncognitoSession: "New Incognito session",
     systemNotice: {
       guardian: {},
-      automationRecovery: {},
-      gatewayRestarted: {},
-      claudeCliTaskNotification: {},
     },
     skillLearned: {},
     progressLabels: {},

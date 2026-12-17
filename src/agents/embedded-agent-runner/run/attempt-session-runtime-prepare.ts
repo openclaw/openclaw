@@ -463,6 +463,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
             },
             onSystemPromptChanged: (nextSystemPrompt) => {
               state.systemPromptText = nextSystemPrompt;
+              systemPrompt.recordPublishedSystemPrompt?.(nextSystemPrompt);
             },
             runAbortSignal,
             transcriptLifecycle: sessionLock.transcriptLifecycle,

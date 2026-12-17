@@ -345,3 +345,52 @@ it.each([
 ])("resolves session-row error: %s", (error, expected) => {
   expect(resolveSessionRunError({ error }, "failed")).toBe(expected);
 });
+
+it("stores the live notice by default and a generic notice when history details are off", async () => {
+  const { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } =
+    await import("../config/runtime-snapshot.js");
+  const notice =
+    "The AI service is having trouble.\n\nError details: Upstream refused this request";
+  try {
+    for (const labelled of [true, false]) {
+      for (const enabled of [undefined, false]) {
+        const error = labelled ? notice : "Upstream refused this request";
+        setRuntimeConfigSnapshot({ messages: { providerErrorDetails: { history: enabled } } });
+        vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+          if (report.kind !== "custom") {
+            throw new Error("Expected a custom run-failure notice");
+          }
+          const saved = report.selectReport(undefined);
+          const expected = labelled
+            ? enabled === false
+              ? "The AI service is having trouble."
+              : notice
+            : "Your request couldn't be completed.";
+          expect(saved?.content).toBe(expected);
+          if (labelled) {
+            expect(saved?.details).toHaveProperty("desktopNotice", expected);
+          }
+          expect(saved?.details).toHaveProperty(
+            "error",
+            enabled === false ? expected : error.replace(/\s+/gu, " "),
+          );
+          return { ok: true, value: undefined };
+        });
+        await recordGatewaySessionRunFailure({
+          target: {
+            agentId: "main",
+            storePath: "/synthetic/sessions.json",
+            sessionKey: "agent:main:details",
+            sessionId: "details",
+          },
+          runId: "failed-run",
+          error,
+          errorObservation: { provider: "fixture" },
+          ...(labelled ? { notice, desktopNotice: notice } : {}),
+        });
+      }
+    }
+  } finally {
+    clearRuntimeConfigSnapshot();
+  }
+});
