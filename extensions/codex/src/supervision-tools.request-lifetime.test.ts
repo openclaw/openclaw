@@ -65,9 +65,9 @@ const clients: Array<ReturnType<typeof createRequestClientHarness>["client"]> = 
 const threadResponse = (type = "idle", fields = {}) => ({
   thread: { id: "thread-1", status: { type }, ...fields },
 });
-function respondingClient(result: (method: string) => unknown) {
-  const harness = createRequestClientHarness((method, id, _params, send) =>
-    send({ id, result: result(method) }),
+function respondingClient(result: (method: string, params: unknown) => unknown) {
+  const harness = createRequestClientHarness((method, id, params, send) =>
+    send({ id, result: result(method, params) }),
   );
   clients.push(harness.client);
   return harness;
@@ -92,6 +92,8 @@ describe("Codex supervision request lifetime", () => {
         "completed",
         "replaced",
         "first turn",
+        "first after cursor",
+        "unchanged after cursor",
         ...(native ? [] : ["account"]),
       ].map((timing) => ({
         native,
@@ -105,14 +107,17 @@ describe("Codex supervision request lifetime", () => {
       const methods: string[] = [];
       let itemPages = 0;
       let metadataReads = 0;
+      const firstTurn = timing === "first turn" || timing === "first after cursor";
+      const continuation = timing === "first after cursor" || timing === "unchanged after cursor";
+      const confirmations: unknown[] = [];
       const startedAt = performance.now();
       const now = vi.spyOn(performance, "now").mockReturnValue(startedAt);
       try {
-        const harness = respondingClient((method) => {
+        const harness = respondingClient((method, params) => {
           methods.push(method);
           if (method === "thread/read") {
             metadataReads++;
-            if (timing === "first turn") {
+            if (firstTurn) {
               return threadResponse("idle", { historyMode: "paginated", updatedAt: 1, turns: [] });
             }
             const active = timing === "completed" || (timing === "started" && itemPages > 0);
@@ -122,8 +127,14 @@ describe("Codex supervision request lifetime", () => {
             });
           }
           if (method === "thread/turns/list") {
-            if (timing === "first turn" && metadataReads < 2) {
+            if (firstTurn && metadataReads < 2) {
               return { data: [] };
+            }
+            if (continuation && metadataReads === 2) {
+              confirmations.push(params);
+              if (confirmations.length === 1) {
+                return { data: [], nextCursor: "more-turns" };
+              }
             }
             if (timing === "revoke") {
               config = {
@@ -203,7 +214,7 @@ describe("Codex supervision request lifetime", () => {
           timing === "started" ||
           timing === "completed" ||
           timing === "replaced" ||
-          timing === "first turn"
+          firstTurn
         ) {
           await expect(result).rejects.toThrow(/history changed.*retry/);
         } else if (timing === "late") {
@@ -236,7 +247,11 @@ describe("Codex supervision request lifetime", () => {
             "thread/items/list",
             "thread/read",
             "thread/turns/list",
+            ...(continuation ? ["thread/turns/list"] : []),
           ]);
+        }
+        if (continuation) {
+          expect(confirmations).toMatchObject([{ limit: 1 }, { limit: 1, cursor: "more-turns" }]);
         }
         expect(sharedClientMocks.getLeasedSharedCodexAppServerClient).toHaveBeenCalledOnce();
         expect(sharedClientMocks.releaseLeasedSharedCodexAppServerClient).toHaveBeenCalledOnce();

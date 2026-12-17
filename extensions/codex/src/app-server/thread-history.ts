@@ -28,6 +28,10 @@ async function* pages<T>(request: (cursor?: string) => Promise<CodexCursorPage<T
         throw new Error("Invalid or repeated Codex history cursor");
       }
       seen.add(cursor);
+      // A cursor promises more history. A one-page reader must not mistake an empty page for the end.
+      if (data.length === 0) {
+        continue;
+      }
     }
     yield data;
     if (!cursor) {
