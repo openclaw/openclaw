@@ -138,28 +138,31 @@ describe("topic-name-cache", () => {
   it.each([
     { message_id: 7 },
     { message_id: 8, message_thread_id: 7, is_topic_message: true as const },
-  ])("does not revive an old automatic DM name from creation message $message_id after eviction", async (service) => {
-    const chat = { id: 42, type: "private" as const, first_name: "User" };
-    const recovered = await resolveTelegramForumTopicMetadata({
-      msg: {
-        message_id: 9,
-        date: 2,
-        chat,
-        text: "follow up",
-        reply_to_message: {
-          ...service,
-          date: 1,
+  ])(
+    "does not revive an old automatic DM name from creation message $message_id after eviction",
+    async (service) => {
+      const chat = { id: 42, type: "private" as const, first_name: "User" };
+      const recovered = await resolveTelegramForumTopicMetadata({
+        msg: {
+          message_id: 9,
+          date: 2,
           chat,
-          forum_topic_created: { name: "Old draft", icon_color: 7322096, is_name_implicit: true },
+          text: "follow up",
+          reply_to_message: {
+            ...service,
+            date: 1,
+            chat,
+            forum_topic_created: { name: "Old draft", icon_color: 7322096, is_name_implicit: true },
+          },
         },
-      },
-      scope: "expired",
-      threadId: 7,
-    });
-    expect(recovered.topicName).toBeUndefined();
-    expect(recovered.nameSource).toBe("quoted");
-    expect(await getTopicMetadata(42, 7, "expired")).toBeUndefined();
-  });
+        scope: "expired",
+        threadId: 7,
+      });
+      expect(recovered.topicName).toBeUndefined();
+      expect(recovered.nameSource).toBe("quoted");
+      expect(await getTopicMetadata(42, 7, "expired")).toBeUndefined();
+    },
+  );
 
   it("applies icon removal after learning a topic from its creation reply", async () => {
     const chat = { id: 42, type: "private" as const, first_name: "User" };
