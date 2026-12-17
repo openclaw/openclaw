@@ -81,16 +81,12 @@ function runNode(f: ReturnType<typeof fixture>, args: string[], env: NodeJS.Proc
   return spawnSync(node, args, { env: { ...f.env, ...env }, encoding: "utf8", timeout: 10_000 });
 }
 
-function capture(f: ReturnType<typeof fixture>, outcome: "failed" | "passed" = "failed") {
-  const result = runNode(f, [
-    observer,
-    "capture",
-    f.artifacts,
-    "update-candidate",
-    "1",
-    "",
-    f.artifacts,
-  ]);
+function capture(
+  f: ReturnType<typeof fixture>,
+  outcome: "failed" | "passed" = "failed",
+  phase = "update-candidate",
+) {
+  const result = runNode(f, [observer, "capture", f.artifacts, phase, "1", "", f.artifacts]);
   expect(result.status, result.stderr).toBe(0);
   const output = path.join(f.root, "public");
   publishDiagnostics(f.artifacts, output, redactSensitiveText, outcome);
@@ -102,6 +98,62 @@ function capture(f: ReturnType<typeof fixture>, outcome: "failed" | "passed" = "
   expect(text).not.toContain(privateBody);
   return JSON.parse(text);
 }
+
+it.each([false, true])(
+  "retains same-build evidence after log truncation (activation: %s)",
+  (attempted) => {
+    const f = fixture();
+    const build = {
+      version: "2026.11.34",
+      buildId: "2026.11.34-release-0b779ad2f6f2-2026-12-17T12-43-37.000Z",
+    };
+    const identity = { runId: randomUUID(), before: build, after: build };
+    const swaps = attempted ? [{ name: "package-swap", exitCode: 1 }] : [];
+    const steps = attempted
+      ? [{ step: "activating", status: "in_progress" }]
+      : [{ step: "restart", status: "skipped" }];
+    const run = { ...identity, phase: "finished", status: "succeeded", steps };
+    write(path.join(f.artifacts, "candidate-build.json"), build);
+    write(path.join(f.artifacts, "status.json"), {
+      rpc: { ok: true, server: build, prompt: privateBody },
+    });
+    write(path.join(f.artifacts, "update.json"), {
+      ...identity,
+      status: "ok",
+      mode: "npm",
+      steps: [{ name: "package-install", exitCode: 0, stdoutTail: "x".repeat(18000) }, ...swaps],
+      postUpdate: { plugins: { changed: true } },
+      run: { ...run, steps: [{ step: privateBody, status: "completed" }, ...steps] },
+    });
+    const report = capture(f, "failed", "status");
+    expect(report.omissions["update.json"]).toContain("truncated");
+    expect(report.activation).toMatchObject({
+      candidate: build,
+      serving: build,
+      rpcOk: true,
+      trial: null,
+      receipt: { ...identity, pluginsChanged: true, swaps, run },
+    });
+  },
+);
+
+it.each(['{"run":', '{"steps":[{}],"run":{"steps":[]}}', "x".repeat(270000)])(
+  "does not infer activation from incomplete receipts %#",
+  (text) => {
+    const f = fixture();
+    fs.writeFileSync(path.join(f.artifacts, "update.json"), text);
+    write(path.join(f.state, "git-install/releases/.trial"), {
+      phase: "pending",
+      runId: secret,
+      detail: privateBody,
+    });
+    expect(capture(f, "failed", "status").activation).toMatchObject({
+      receipt: { availability: "unknown" },
+      trial: { phase: "pending", runId: null },
+      serving: null,
+    });
+  },
+);
 
 it("keeps the terminal activation error after bounded startup output", () => {
   const f = fixture();
