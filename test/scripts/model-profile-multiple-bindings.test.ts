@@ -1,5 +1,5 @@
 import type { AgentProfileV2Resource } from "agentprofiles";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
 
 const profile: AgentProfileV2Resource = {
   apiVersion: "agentprofiles.io/v2",
@@ -19,14 +19,19 @@ async function loadBuiltIn(second = profile) {
         await importOriginal<
           typeof import("../../src/agents/model-profiles/plugin-bindings.generated.js")
         >();
+      const google = actual.PLUGIN_MODEL_PROFILE_BINDINGS.find(
+        ([resource]) => resource.metadata.name === "google-gemini-3-5-flash",
+      )?.[0];
+      const deepseek = actual.PLUGIN_MODEL_PROFILE_BINDINGS.find(
+        ([resource]) => resource.metadata.name === "deepseek-v4-flash",
+      )?.[0];
+      assert(google && deepseek, "Missing profile replacement targets");
       const replacements = new Map([
-        [actual.GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE, profile],
-        [actual.DEEPSEEK_V4_FLASH_MODEL_PROFILE, second],
+        [google, profile],
+        [deepseek, second],
       ]);
       return {
         ...actual,
-        GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE: profile,
-        DEEPSEEK_V4_FLASH_MODEL_PROFILE: second,
         PLUGIN_MODEL_PROFILE_BINDINGS: actual.PLUGIN_MODEL_PROFILE_BINDINGS.map(
           ([resource, selector]) => [replacements.get(resource) ?? resource, selector] as const,
         ),

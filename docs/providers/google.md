@@ -11,7 +11,7 @@ The Google plugin provides access to Gemini models through Google AI Studio, plu
 - Provider: `google`
 - Auth: Google AI Ultra plan sign-in, or `GEMINI_API_KEY` / `GOOGLE_API_KEY`
 - API: Google Gemini API
-- Default model: `google/gemini-4-argon`
+- Default model: `google/gemini-4-carbon`
 - Managed-cloud provider: `google-vertex` with Google Cloud Application Default Credentials
 - Optional runtime: `agentRuntime.id: "google-gemini-cli"` runs an explicitly configured model through the local Gemini CLI
 - Default utility model: `google/gemini-3.5-flash-lite` for both plan sign-in and API keys, unless you set [`utilityModel`](/concepts/models).
@@ -27,7 +27,7 @@ the Gateway already runs inside a managed Google Cloud environment.
 
     <Steps>
       <Step title="Get an API key">
-        Create a free key in [Google AI Studio](https://aistudio.google.com/apikey).
+        Create a key in [Google AI Studio](https://aistudio.google.com/apikey). Carbon requires a paid API project.
       </Step>
       <Step title="Run onboarding">
         ```bash
@@ -48,7 +48,7 @@ the Gateway already runs inside a managed Google Cloud environment.
         {
           agents: {
             defaults: {
-              model: { primary: "google/gemini-4-argon" },
+              model: { primary: "google/gemini-4-carbon" },
             },
           },
         }
@@ -152,7 +152,7 @@ the Gateway already runs inside a managed Google Cloud environment.
 </Tabs>
 
 <Note>
-`google/gemini-3-pro-preview` was retired on 2026-03-09; use `google/gemini-4-argon` instead. Re-running Gemini API key setup (`openclaw onboard --auth-choice gemini-api-key` or `openclaw models auth login --provider google --method api-key`) updates the configured primary model to `google/gemini-4-argon`.
+`google/gemini-3-pro-preview` was retired on 2026-03-09; use `google/gemini-4-carbon` instead. Re-running Gemini API key setup (`openclaw onboard --auth-choice gemini-api-key` or `openclaw models auth login --provider google --method api-key`) updates the configured primary model to `google/gemini-4-carbon`.
 </Note>
 
 ## Google AI Ultra plan
@@ -183,23 +183,26 @@ Gemini API-key rate-limit handling is unchanged.
 See the [Google AI Ultra plan guide](/providers/google-ai-ultra-plan) for setup, supported models, and troubleshooting.
 Google's guide is at [ai.dev/connect](https://ai.dev/connect).
 
-## Gemini 4 Argon
+<a id="gemini-4-argon"></a>
 
-`google/gemini-4-argon` is the default Google model, with a 1,048,576-token
-context window and up to 65,536 output tokens. `google/gemini-4` is its shorthand;
-the same model ID and shorthand are available for `google-vertex`.
+## Gemini 4 Carbon
 
-Gemini 4 Argon supports text, image, audio, video, and PDF inputs, function
-calling, structured outputs, and search grounding. It uses implicit context
-caching only: explicit `cachedContents` handles and the Live API are not
-supported. See [Google's model documentation](https://ai.google.dev/gemini-api/docs/models/gemini-4-argon).
+Gemini API key setup selects `google/gemini-4-carbon`. The built-in `gemini` alias
+and `google/gemini-4` shorthand also select Carbon. On Vertex AI, use
+`google-vertex/gemini-4-carbon` or `google-vertex/gemini-4`.
+
+[Google deprecated Argon](https://ai.google.dev/gemini-api/docs/changelog#12-15-2026)
+on December 15, 2026. New Gemini API projects cannot call Argon. Google routes
+existing projects' Argon requests to Carbon at Carbon rates. If you pinned
+`google/gemini-4-argon`, select Carbon explicitly to match the model serving
+your requests.
 
 ## Gemini 4 Hydrogen
 
 `google/gemini-4-hydrogen` has a 1,048,576-token context window shared by input
 and output, and up to 65,536 output tokens by default. Google accepts text,
 image, video, audio, and PDF input. Thinking levels are low, medium, and high;
-xhigh currently sends high. Like Argon, it supports implicit context caching only.
+xhigh currently sends high. It supports implicit context caching only.
 The catalog prices it at Google's paid-tier rates per million tokens: $1.50 input,
 $7.50 output (thinking tokens included), and $0.075 cached input. See
 [Google's model documentation](https://ai.google.dev/gemini-api/docs/models/gemini-4-hydrogen)
@@ -325,7 +328,7 @@ a fixed OpenClaw level. Gemini 3 and Gemini 4 omit a fixed `thinkingLevel` so
 Google can choose the level; Gemini 2.5 sends Google's dynamic sentinel
 `thinkingBudget: -1`.
 
-Gemini 4 Argon supports `low`, `medium`, and `high`. OpenClaw maps `minimal` and
+Gemini 4 Carbon supports `low`, `medium`, and `high`. OpenClaw maps `minimal` and
 `off` to `low`, because thinking cannot be fully disabled on this model.
 
 Gemma 4 models (for example `gemma-4-26b-a4b-it`) support thinking mode. OpenClaw
@@ -351,10 +354,10 @@ remain omitted.
 The bundled `google` image-generation provider defaults to
 `google/gemini-nano-banana-2.1`.
 
-- Also supports `google/gemini-3.1-flash-image` and `google/gemini-3-pro-image`
+- Also supports `google/gemini-nano-banana-3`, `google/gemini-3.1-flash-image` and `google/gemini-3-pro-image`
 - Generate: up to 4 images per request
-- Edit mode: enabled, up to 5 input images (up to 14 reference images on `google/gemini-nano-banana-2.1`)
-- Geometry controls: `size`, `aspectRatio` (including `1:4`, `4:1`, `1:8`, and `8:1` on `google/gemini-nano-banana-2.1`), and `resolution` (`1K`, `2K`, `4K`)
+- Edit mode: enabled, up to 5 input images (up to 14 reference images on Nano Banana 2.1 and 3)
+- Geometry controls: `size`, `aspectRatio` (including `1:4`, `4:1`, `1:8`, and `8:1` on Nano Banana 2.1 and 3), and `resolution` (`1K`, `2K`, `4K`)
 
 To use Google as the default image provider:
 
@@ -412,10 +415,10 @@ The bundled `google` plugin also registers music generation through the shared
 `music_generate` tool.
 
 - Default music model: `google/lyria-3-clip-preview`
-- Also supports `google/lyria-3-pro-preview`
+- Also supports `google/lyria-3-pro-preview` and `google/lyria-4`
 - Prompt controls: `lyrics` and `instrumental`
 - Output format: `mp3` by default, plus `wav` on `google/lyria-3-pro-preview`
-- Reference inputs: up to 10 images
+- Reference inputs: up to 10 images for Lyria 3. Use a text prompt for Lyria 4.
 - Session-backed runs detach through the shared task/status flow, including `action: "status"`
 
 To use Google as the default music provider:
@@ -640,8 +643,9 @@ keeps provider credentials on the Gateway.
 
 ### Gemini 4 Live: optional proactive video
 
-With a Google API key configured for [Talk](/nodes/talk), select `gemini-4-live`
-for a conversation. To let Gemini speak when it sees a change, opt in with
+With a Google API key configured for [Talk](/nodes/talk), select
+`gemini-live-1` or `gemini-4-live` for a conversation. To let Gemini speak when it
+sees a change, opt in with
 `proactiveVideo`:
 
 ```json5
@@ -668,7 +672,7 @@ usage and requires `turnCoverage` to include all video (the default or
 For fast replies, leave `thinkingLevel` unset or use `minimal`. With `low`,
 `medium` or `high`, tools are non-blocking and OpenClaw sends one final result
 without scheduling or interim consult responses. Spoken progress does not end the
-interaction. This model does not use `thinkingBudget`. The default Google Talk
+interaction. Both models ignore `thinkingBudget`. The default Google Talk
 model remains `gemini-3.1-flash-live-preview`.
 
 ### Gemini 4 Live Translate: audio interpreter
@@ -723,7 +727,7 @@ roundtrip; pass `--openai-audio-cycles 3` for a short repeated lifecycle soak.
   <Accordion title="Gemini Interactions API (stateless)">
     Gemini text models use the Interactions API by default on the API-key
     `google` provider when the effective base URL is the official Google AI Studio
-    endpoint. This covers Flash, Flash-Lite, Pro, the default `google/gemini-4-argon`,
+    endpoint. This covers Flash, Flash-Lite, Pro, the default `google/gemini-4-carbon`,
     `-latest` aliases, and forward-compatible Gemini model IDs. Gemma models keep
     `google-generative-ai` (GenerateContent). Custom proxy URLs default to
     `google-generative-ai`, even when the model comes from the catalog rather than

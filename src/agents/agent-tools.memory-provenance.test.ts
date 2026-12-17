@@ -8,14 +8,27 @@ import {
 import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-store.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
+import type { SandboxFsBridge } from "./sandbox/fs-bridge.js";
 import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
 import {
   createHostSandboxFsBridge,
   createSandboxFsBridgeFromResolver,
 } from "./test-helpers/host-sandbox-fs-bridge.js";
+import { createBaseOnlyToolConstructionPlan } from "./test-helpers/tool-construction-plan.js";
 import { registerAgentWorkspaceAccess } from "./workspace-access.js";
 
 afterEach(() => resetPluginStateStoreForTests());
+
+function memorySandbox(workspaceDir: string, fsBridge: SandboxFsBridge) {
+  return createSandboxTestContext({
+    overrides: {
+      workspaceDir,
+      agentWorkspaceDir: workspaceDir,
+      containerWorkdir: "/workspace",
+      fsBridge,
+    },
+  });
+}
 
 it("keeps an alternate local workspace from rewriting configured workspace provenance", async () => {
   await withStateDirEnv("openclaw-alternate-memory-", async ({ tempRoot }) => {
@@ -41,13 +54,7 @@ it("keeps an alternate local workspace from rewriting configured workspace prove
       senderIsOwner: false,
       agentId: "main",
       sessionKey: "agent:main:alternate-memory",
-      toolConstructionPlan: {
-        includeBaseCodingTools: true,
-        includeShellTools: false,
-        includeChannelTools: false,
-        includeOpenClawTools: false,
-        includePluginTools: false,
-      },
+      toolConstructionPlan: createBaseOnlyToolConstructionPlan(),
     });
     const write = tools.find((tool) => tool.name === "write");
     expect(write).toBeDefined();
@@ -132,23 +139,10 @@ it.each(["local", "shared", "separate-remote", "other-canonical"] as const)(
           sessionKey: "agent:main:offline-memory",
           modelProvider: "openai",
           modelId: "gpt-4.1",
-          sandbox:
-            mode !== "local"
-              ? createSandboxTestContext({
-                  overrides: {
-                    workspaceDir: tempRoot,
-                    agentWorkspaceDir: tempRoot,
-                    containerWorkdir: "/workspace",
-                    fsBridge: selectedBridge,
-                  },
-                })
-              : undefined,
+          sandbox: mode !== "local" ? memorySandbox(tempRoot, selectedBridge) : undefined,
           toolConstructionPlan: {
-            includeBaseCodingTools: true,
+            ...createBaseOnlyToolConstructionPlan(),
             includeShellTools: true,
-            includeChannelTools: false,
-            includeOpenClawTools: false,
-            includePluginTools: false,
           },
         });
         const call = async (name: string, args: unknown) => {
@@ -217,14 +211,7 @@ it.each(["remote-only", "matching host path", "alternate host root", "shared"] a
                       : undefined,
                 }),
               };
-      const sandbox = createSandboxTestContext({
-        overrides: {
-          workspaceDir: host,
-          agentWorkspaceDir: host,
-          containerWorkdir: "/workspace",
-          fsBridge: bridge,
-        },
-      });
+      const sandbox = memorySandbox(host, bridge);
       const config = {
         agents: { defaults: { workspace: host } },
         tools: {
@@ -244,11 +231,8 @@ it.each(["remote-only", "matching host path", "alternate host root", "shared"] a
           modelProvider: "openai",
           modelId: "gpt-4.1",
           toolConstructionPlan: {
-            includeBaseCodingTools: true,
+            ...createBaseOnlyToolConstructionPlan(),
             includeShellTools: true,
-            includeChannelTools: false,
-            includeOpenClawTools: false,
-            includePluginTools: false,
           },
         });
       const local = build(false);

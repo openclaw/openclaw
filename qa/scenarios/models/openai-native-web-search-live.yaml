@@ -23,7 +23,7 @@ scenario:
           provider: null
   docsRefs:
     - docs/tools/web.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
     - docs/concepts/qa-e2e-automation.md
   codeRefs:
     - extensions/openai/responses-stream.runtime.ts

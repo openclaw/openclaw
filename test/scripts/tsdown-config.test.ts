@@ -346,6 +346,32 @@ it("keeps independent SQLite worker owners in separate sealed chunks", async () 
     const chunks = bundles.flatMap((bundle) =>
       bundle.chunks.filter((chunk) => chunk.type === "chunk"),
     );
+    const byName = new Map(chunks.map((chunk) => [chunk.fileName, chunk]));
+    function startupModules(entry: string) {
+      const names = new Set([entry]);
+      const modules = new Set<string>();
+      for (const name of names) {
+        const chunk = byName.get(name);
+        if (!chunk) {
+          continue;
+        }
+        for (const dependency of chunk.imports) {
+          names.add(dependency);
+        }
+        for (const id of chunk.moduleIds) {
+          modules.add(path.normalize(id));
+        }
+      }
+      return modules;
+    }
+    const worker = startupModules("worker/worker.mjs");
+    const sqlite = startupModules("worker/sqlite-store.worker.mjs");
+    const workerEntry = path.resolve("src/worker/worker-deploy-entry.ts");
+    const sqliteEntry = path.resolve("src/worker/worker-deploy-sqlite-store.ts");
+    expect(worker.has(workerEntry)).toBe(true);
+    expect(worker.has(sqliteEntry)).toBe(false);
+    expect(sqlite.has(sqliteEntry)).toBe(true);
+    expect(sqlite.has(workerEntry)).toBe(false);
     const owners = [
       "src/state/openclaw-state.worker.ts",
       "src/state/openclaw-state-db.ts",
@@ -372,6 +398,7 @@ it("keeps independent SQLite worker owners in separate sealed chunks", async () 
       expect(chunk.fileName.startsWith("worker/")).toBe(true);
       expect(
         chunk.fileName === "worker/sqlite-store.worker.mjs" ||
+          chunk.fileName === "worker/worker.mjs" ||
           WORKER_BUNDLE_CHUNK_PATH_PATTERN.test(chunk.fileName.slice(7)),
       ).toBe(true);
     }
@@ -1055,6 +1082,8 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
         bundle.chunks.filter((file) => file.type === "chunk"),
       );
       expect(chunks.map((chunk) => chunk.fileName)).toEqual(["voice-call.js"]);
+      const files = bundles.flatMap((bundle) => bundle.chunks.map((file) => file.fileName));
+      expect(files.filter((file) => file.includes("sqlite-schema"))).toEqual([]);
       const preflight = Object.entries(chunks[0]!.modules).find(
         ([id]) => path.normalize(id) === path.resolve("src/state/openclaw-database-preflight.ts"),
       );
@@ -1108,6 +1137,7 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
       for (const chunk of chunks.values()) {
         expect(chunk.code, chunk.fileName).not.toContain("src/gateway/operator-session-run.ts");
       }
+      expect(fs.existsSync(path.join(root, "assets/sqlite-schema"))).toBe(false);
       const queue = Object.keys(entries).map((entry) => `${entry}.js`);
       const visited = new Set<string>();
       const dependencies = JSON.parse(fs.readFileSync("package.json", "utf8")).dependencies;
@@ -2101,8 +2131,10 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
         const config = findWorkerBuildConfig(target);
         expect(config?.entry).toEqual({
           [entry]: source,
-          ...(target === "worker"
+          ...(target === "worker" || target === "sqlite-store"
             ? {
+                "worker/worker": "src/worker/worker-deploy-entry.ts",
+                "worker/sqlite-store.worker": "src/worker/worker-deploy-sqlite-store.ts",
                 "worker/worker-chunk-highlight": path.resolve(
                   "node_modules/highlight.js/lib/index.js",
                 ),
@@ -2148,7 +2180,7 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
     expect(workerConfig?.outputOptions).toMatchObject({
       codeSplitting: expect.any(Object),
       strictExecutionOrder: true,
-      chunkFileNames: "worker/worker-chunk-[hash].mjs",
+      chunkFileNames: expect.any(Function),
       assetFileNames: "worker/[name][extname]",
     });
     expect(receiverConfig?.define).toBeUndefined();

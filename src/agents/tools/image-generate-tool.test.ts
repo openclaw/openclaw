@@ -2153,6 +2153,38 @@ describe("createImageGenerateTool", () => {
     expect(resultText(result)).toContain("editing up to 14 refs depending on model");
   });
 
+  it.each([false, true])(
+    "lists editing on the correct model when the base supports editing: %s",
+    async (baseEdit) => {
+      const provider = createFalEditProvider({ defaultModel: "base", models: ["base", "variant"] });
+      const { generate, edit } = provider.capabilities;
+      edit.enabled = baseEdit;
+      vi.spyOn(imageGenerationRuntime, "listRuntimeImageGenerationProviders").mockReturnValue([
+        {
+          ...provider,
+          capabilitiesByModel: { variant: { generate, edit: { ...edit, enabled: !baseEdit } } },
+        },
+      ]);
+      const tool = createToolWithPrimaryImageModel("fal/base");
+      const result = await tool.execute("call-list-edit-modes", { action: "list" });
+      const generationOnly = baseEdit ? "variant" : "base";
+      const editable = baseEdit ? "base" : "variant";
+      expect(resultText(result)).toContain(`model ${generationOnly}: modes=generate`);
+      expect(resultText(result)).not.toContain(`model ${generationOnly}: modes=generate/edit`);
+      expect(resultDetails(result)).toMatchObject({
+        providers: [
+          {
+            modes: ["generate", "edit"],
+            catalog: expect.arrayContaining([
+              expect.objectContaining({ model: generationOnly, modes: ["generate"] }),
+              expect.objectContaining({ model: editable, modes: ["generate", "edit"] }),
+            ]),
+          },
+        ],
+      });
+    },
+  );
+
   it("surfaces capabilitiesByModel overrides in list summary and catalog entries", async () => {
     const baseCapabilities: ImageGenerationProvider["capabilities"] = {
       generate: {

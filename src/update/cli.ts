@@ -199,8 +199,7 @@ async function delegateInstalledPackageUpdate(
   if (!frontend) {
     return false;
   }
-  const prefix = resolvePrefix();
-  const launcher = path.join(prefix, "openclaw-launcher.mjs");
+  const launcher = path.join(resolvePrefix(), "openclaw-launcher.mjs");
   await assertGlobalUpdateOwner({
     root: opts.runningRoot,
     installKind: "package",
@@ -215,7 +214,7 @@ async function delegateInstalledPackageUpdate(
     );
   }
   if (sameBuild || order === -1) {
-    await markForwarding(opts.runningRoot, launcher, prefix).catch((error: unknown) =>
+    await markForwarding(opts.runningRoot, launcher).catch((error: unknown) =>
       notice(
         `The installed CLI could not be attached to the resident launcher: ${formatErrorMessage(error)}. It remains a separate CLI.`,
       ),
@@ -287,11 +286,8 @@ export async function tryRunSystemServicePackageUpdate(
     return false;
   }
   const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
-  if (!root) {
-    return false;
-  }
-  const unit = await findSystemServicePackageUnit(process.env, root);
-  if (!unit) {
+  const unit = root && (await findSystemServicePackageUnit(process.env, root));
+  if (!root || !unit) {
     return false;
   }
   await updateSystemServicePackage(opts, root, unit);
@@ -455,9 +451,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     throw error;
   }
   if (opts.json) {
-    defaultRuntime.writeJson(
-      record ?? { status: "unknown", ...(request?.runId ? { runId: request.runId } : {}) },
-    );
+    defaultRuntime.writeJson(record ?? { status: "unknown", runId: request?.runId });
   } else if (
     !record ||
     (record.status === "running" && !isPendingActivation(record)) ||
