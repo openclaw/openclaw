@@ -5,6 +5,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { draftReplySession } from "../draft-message-boundaries.js";
 import { requireSlackMessageEvent, type SlackMessageEvent } from "../types.js";
@@ -18,7 +19,11 @@ import {
 } from "./ingress.test-support.js";
 import * as dedupe from "./message-dispatch-dedupe.js";
 import { buildSlackDebounceKey } from "./message-handler/debounce-key.js";
-import { createInboundSlackTestContext } from "./message-handler/prepare.test-helpers.js";
+import { resolveSlackRoutingContext } from "./message-handler/prepare-routing.js";
+import {
+  createInboundSlackTestContext,
+  createSlackTestAccount,
+} from "./message-handler/prepare.test-helpers.js";
 import type { PreparedSlackMessage } from "./message-handler/types.js";
 import * as sessionRuns from "./session-run-targets.js";
 
@@ -387,11 +392,13 @@ describe("createSlackMessageHandler", () => {
     prepareMock.mockResolvedValue({ ctxPayload: {}, route: { sessionKey: "shared" } });
     dispatchMock.mockImplementationOnce(() => releaseRoot.promise);
     const handler = testHandler({ cfg: { messages: { inbound: { debounceMs: 0 } } } });
-    const root = handler(makeMessage("900.001", "root"));
+    const root = handler(makeMessage("900.001", "root", { channel_type: "channel" }));
     let reply: ReturnType<typeof handler> | undefined;
     try {
       await vi.waitFor(() => expect(dispatchMock).toHaveBeenCalledOnce());
-      reply = handler(makeMessage("900.002", "reply", { thread_ts: "900.001" }));
+      reply = handler(
+        makeMessage("900.002", "reply", { channel_type: "channel", thread_ts: "900.001" }),
+      );
       await vi.waitFor(() => expect(replyEnqueued).toBe(true));
       expect(flushed).toEqual(["900.001"]);
     } finally {
@@ -639,6 +646,61 @@ describe("createSlackMessageHandler", () => {
 
     expect(flushKeyMock).toHaveBeenCalledWith(buildSlackDebounceKey(pendingRoot, "default"));
   });
+
+  it.each([true, false])(
+    "routes replies after a buffered root starts (active: %s)",
+    async (active) => {
+      await withOpenClawTestState({ label: "slack-buffered-root-routing" }, async () => {
+        const cfg: OpenClawConfig = {
+          ...debouncedConfig,
+          channels: { slack: { replyToMode: "off" } },
+        };
+        const ctx = createInboundSlackTestContext({ cfg, defaultRequireMention: false });
+        const account = createSlackTestAccount({ replyToMode: "off" });
+        const rootMessage = makeMessage("77.001", "root", { channel_type: "channel" });
+        const root = await resolveSlackRoutingContext({
+          ctx,
+          account,
+          message: rootMessage,
+          chatType: "channel",
+        });
+        const predecessor = createDeferred<boolean>();
+        await testHandler({ ctx })(
+          makeMessage("77.002", "reply", { channel_type: "channel", thread_ts: "77.001" }),
+          { turnAdoptionLifecycle: { ...lifecycle(), debouncePredecessor: predecessor.promise } },
+        );
+        const finishRoot = sessionRuns.registerSlackSessionRun(
+          ctx,
+          { channelId: rootMessage.channel, requestRootTs: rootMessage.ts },
+          root.route,
+        );
+        predecessor.resolve(true);
+        if (!active) {
+          finishRoot();
+        }
+        try {
+          prepareMock.mockImplementation(async (params) => {
+            if (!params) {
+              throw new Error("Missing Slack preparation input");
+            }
+            const routing = await resolveSlackRoutingContext({
+              ctx: params.ctx,
+              account,
+              message: params.message,
+              chatType: "channel",
+            });
+            return { ctxPayload: { SessionKey: routing.sessionKey }, route: routing.route };
+          });
+          await runOnFlush();
+          expect(dispatchMock.mock.calls.map(([turn]) => turn.ctxPayload.SessionKey)).toEqual([
+            active ? root.sessionKey : `${root.sessionKey}:thread:77.001`,
+          ]);
+        } finally {
+          finishRoot();
+        }
+      });
+    },
+  );
 
   it("separates replies received before and after a group DM task finishes", async () => {
     useRealDebouncer = createRealDebouncer;

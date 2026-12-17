@@ -65,6 +65,29 @@ function shouldDebounceSlackMessage(message: SlackMessageEvent, cfg: SlackMonito
   });
 }
 
+function resolveReplyRootSessionKey(
+  ctx: SlackMonitorContext,
+  message: SlackMessageEvent,
+  eventScope?: SlackEventScope,
+): string | undefined {
+  const { channel, channel_type, thread_ts, ts } = message;
+  if (
+    thread_ts &&
+    thread_ts !== ts &&
+    normalizeSlackChannelType(
+      channel_type ?? ctx.recallSlackChannelType(channel, eventScope),
+      channel,
+    ) !== "im"
+  ) {
+    return getSlackThreadReplySessionKey(ctx, {
+      channelId: channel,
+      threadTs: thread_ts,
+      eventScope,
+    });
+  }
+  return undefined;
+}
+
 export function createSlackMessageHandler(params: {
   ctx: SlackMonitorContext;
   abortSignal?: AbortSignal;
@@ -250,7 +273,11 @@ export function createSlackMessageHandler(params: {
                   surviving.length === 1
                     ? last.message.attachments
                     : surviving.flatMap(({ message }) => message.attachments ?? []),
-                [draftReplySession]: last.replyRootSessionKey,
+                [draftReplySession]:
+                  last.replyRootSessionKey ??
+                  (last.buffered || last.opts.turnAdoptionLifecycle?.debouncePredecessor
+                    ? resolveReplyRootSessionKey(runtimeContext, last.message, last.opts.eventScope)
+                    : undefined),
               };
               const sourceMessageIds = surviving.flatMap((entry) =>
                 entry.message.ts ? [entry.message.ts] : [],
@@ -460,23 +487,10 @@ export function createSlackMessageHandler(params: {
       ...(opts.turnAdoptionLifecycle ? { turnAdoptionLifecycle: opts.turnAdoptionLifecycle } : {}),
     });
     const teamId = opts.eventScope?.teamId;
-    let replyRootSessionKey = noteSlackDraftReply(ctx, resolvedMessage, teamId);
-    const { channel, channel_type, thread_ts, ts } = resolvedMessage;
-    if (
-      !replyRootSessionKey &&
-      thread_ts &&
-      thread_ts !== ts &&
-      normalizeSlackChannelType(
-        channel_type ?? ctx.recallSlackChannelType(channel, opts.eventScope),
-        channel,
-      ) !== "im"
-    ) {
-      replyRootSessionKey = getSlackThreadReplySessionKey(ctx, {
-        channelId: channel,
-        threadTs: thread_ts,
-        eventScope: opts.eventScope,
-      });
-    }
+    const replyRootSessionKey =
+      noteSlackDraftReply(ctx, resolvedMessage, teamId) ??
+      resolveReplyRootSessionKey(ctx, resolvedMessage, opts.eventScope);
+    const { channel, ts } = resolvedMessage;
     const debounceKey = buildSlackDebounceKey(resolvedMessage, ctx.accountId, teamId);
     const conversationKey = buildTopLevelSlackConversationKey(
       resolvedMessage,
