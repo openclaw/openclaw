@@ -45,11 +45,13 @@ import {
   readPublishedDriverConfigBackup,
   withPublishedDriverUpdate,
 } from "./published-driver-update.mjs";
+import { seedSavedFailureAlert } from "./saved-failure-alert.mjs";
 import { readSqliteStoreFacts } from "./schema-store-facts.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const [candidateArg, artifactsArg, driverTag = "latest", observation] = process.argv.slice(2);
 const differential = observation === "differential";
+const savedFailureAlert = observation === "saved-failure-alert";
 const legacySqlite = process.env.OPENCLAW_PUBLISHED_DRIVER_LEGACY_SQLITE === "1";
 const scopedRestore = process.env.OPENCLAW_PUBLISHED_DRIVER_SCOPED_RESTORE === "1";
 const crashGateway = process.env.OPENCLAW_PUBLISHED_DRIVER_CRASH_GATEWAY === "1";
@@ -290,6 +292,8 @@ async function ready(name, port) {
 process.exitCode = await runCancelableCommand(async (signal) => {
   commandSignal = signal;
   let fixtureInstalled = false;
+  let alertFixture;
+  let reportSavedAlertSuccess;
   const failures = [];
   const followUps = [];
   let fingerprint;
@@ -343,7 +347,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       build = { ...build, version: fixtureVersion };
     }
     const driverBuild =
-      differential || legacySqlite || reportsRun
+      differential || legacySqlite || reportsRun || savedFailureAlert
         ? readJson(path.join(packageRoot, "dist/build-info.json"))
         : undefined;
     if (differential) {
@@ -356,6 +360,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     }
     writeJson("inputs", {
       driverVersion,
+      ...(savedFailureAlert ? { scenario: "saved-failure-alert" } : {}),
       candidate: build,
       ...(legacySqlite
         ? {
@@ -481,10 +486,10 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         auth: { mode: "token", token },
         reload: { mode: "off" },
       },
-      plugins: { enabled: false },
+      plugins: { enabled: savedFailureAlert },
       agents: {
         ownership: "explicit",
-        defaults: { heartbeat: { every: "0m" } },
+        ...(savedFailureAlert ? {} : { defaults: { heartbeat: { every: "0m" } } }),
         entries: {
           main: { workspace: path.join(runtime, "workspaces", "main") },
           second: { workspace: path.join(runtime, "workspaces", "second") },
@@ -511,10 +516,44 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     if (legacySqlite) {
       writeJson("sqlite-seeded", seedPublishedDriverLegacySqlite(state));
     }
+    if (savedFailureAlert) {
+      await run("saved-alert-plugin-install", "openclaw", [
+        "plugins",
+        "install",
+        `npm:@openclaw/slack@${driverVersion}`,
+      ]);
+      const configured = readJson(env.OPENCLAW_CONFIG_PATH);
+      configured.plugins.allow = [
+        ...new Set([...(configured.plugins.allow ?? []), "slack", "telegram"]),
+      ];
+      configured.plugins.entries ??= {};
+      configured.plugins.entries.telegram = { enabled: true };
+      configured.channels = {
+        slack: {
+          enabled: true,
+          mode: "http",
+          signingSecret: "synthetic-saved-alert-signing-secret",
+          defaultAccount: "reports",
+          accounts: {
+            reports: { botToken: "xoxb-synthetic-reports", webhookPath: "/slack/reports" },
+            alerts: { botToken: "xoxb-synthetic-alerts", webhookPath: "/slack/alerts" },
+          },
+        },
+        telegram: {
+          enabled: true,
+          defaultAccount: "reports",
+          accounts: { reports: { botToken: "123456789:synthetic-saved-alert" } },
+        },
+      };
+      fs.writeFileSync(env.OPENCLAW_CONFIG_PATH, `${JSON.stringify(configured)}\n`);
+      await run("saved-alert-config-validate", "openclaw", ["config", "validate"]);
+    }
     await run("install-service", "openclaw", ["gateway", "install", "--force", "--json"]);
     await ready("before-ready", port);
-    if (legacySqlite) {
+    let baselineServer;
+    if (legacySqlite || savedFailureAlert) {
       const serving = await probe("running-before", driverVersion);
+      baselineServer = serving.server;
       const buildComparable =
         typeof serving.server.buildId === "string" && typeof driverBuild.buildId === "string";
       if (buildComparable) {
@@ -546,6 +585,40 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       ]);
       return output(name);
     };
+    const inspectSavedAlertOffline = async (name, inspect, expected) => {
+      await run(name + "-stop", path.join(bin, "systemctl"), [
+        "--user",
+        "stop",
+        "openclaw-gateway.service",
+      ]);
+      try {
+        inspect();
+      } finally {
+        await run(name + "-start", path.join(bin, "systemctl"), [
+          "--user",
+          "start",
+          "openclaw-gateway.service",
+        ]);
+        await ready(name + "-ready", port);
+        const resumed = await probe(name + "-version", expected.version);
+        if (expected.buildId !== undefined) {
+          assert.equal(resumed.server.buildId, expected.buildId);
+        }
+      }
+    };
+    if (savedFailureAlert) {
+      alertFixture = await seedSavedFailureAlert({
+        gateway,
+        state,
+        servicePidFile: env.OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE,
+        writeJson,
+      });
+      await inspectSavedAlertOffline(
+        "saved-alert-baseline",
+        alertFixture.captureOriginalOffline,
+        baselineServer,
+      );
+    }
     const servicePid = async (name, previousPid) => {
       const supervisorPid = fs.readFileSync(
         env.OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE,
@@ -785,7 +858,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       beforePid,
       "Update did not replace the managed service",
     );
-    if (legacySqlite || reportsRun) {
+    if (legacySqlite || reportsRun || savedFailureAlert) {
       assert.equal(typeof build.buildId, "string", "Candidate build identity is missing");
       assert.equal(target.server.buildId, build.buildId);
     }
@@ -802,6 +875,20 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       }
     }
     inspectIncognito("incognito-artifacts-after");
+    if (alertFixture) {
+      await inspectSavedAlertOffline(
+        "saved-alert-roundtrip",
+        alertFixture.assertRetainedOffline,
+        build,
+      );
+      await alertFixture.move();
+      await inspectSavedAlertOffline(
+        "saved-alert-moved",
+        alertFixture.captureMovedOffline,
+        build,
+      );
+      await alertFixture.afterRestart();
+    }
     if (sqliteBefore) {
       const converted =
         publishedDriverActivationPath({
@@ -1002,18 +1089,26 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         assert(JSON.stringify(history.messages).includes(session.marker), "Durable content lost");
       }
     }
-    writeJson("summary", {
-      followUps,
-      driverVersion,
-      candidate: build,
-      runId: recorded.runId,
-      phase: recorded.phase,
-      readyz: 200,
-      runningVersion: target.server.version,
-    });
-    console.log(
-      `PASS published ${driverVersion} → candidate ${build.version} (${build.commit}): finished, readyz=200, running version verified`,
-    );
+    const reportSuccess = () => {
+      writeJson("summary", {
+        followUps,
+        ...(savedFailureAlert ? { scenario: "saved-failure-alert" } : {}),
+        driverVersion,
+        candidate: build,
+        runId: recorded.runId,
+        phase: recorded.phase,
+        readyz: 200,
+        runningVersion: target.server.version,
+      });
+      console.log(
+        `PASS published ${driverVersion} → candidate ${build.version} (${build.commit}): finished, readyz=200, running version verified`,
+      );
+    };
+    if (savedFailureAlert) {
+      reportSavedAlertSuccess = reportSuccess;
+    } else {
+      reportSuccess();
+    }
   } catch (error) {
     if (!failures.includes(error)) {
       failures.push(error);
@@ -1026,6 +1121,9 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         "stop",
         "openclaw-gateway.service",
       ]);
+      if (alertFixture && failures.length === 0) {
+        alertFixture.assertPersistedOffline();
+      }
       if (fingerprint && failures.every((error) => error === observedFailure)) {
         const stores = publishedDriverSqliteTargets(state)
           .filter((target) => fs.existsSync(target.path))
@@ -1078,5 +1176,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     }
     return failures[0].exitCode || 1;
   }
+  reportSavedAlertSuccess?.();
   return 0;
 });
