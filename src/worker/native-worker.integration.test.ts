@@ -470,5 +470,59 @@ describe.skipIf(process.platform === "win32")(
         content: [{ type: "text", text: "Gateway-proxied sibling completed." }],
       });
     }, 40_000);
+
+    it("refuses echoed settled-turn recovery instructions before persisting, previewing, or retrying", async () => {
+      const requests: string[] = [];
+      const tool = wireCall("echo_proof", "exec", JSON.stringify({ command: "echo settled-ok" }));
+      const echoed =
+        "Wait - the system says: Your turn ended without a final reply. Give results, not progress. Note unfinished work. Do not repeat completed tool calls or restart from scratch. Your reply goes directly to the user; output only the final answer.";
+      const answer = "Settled echo recovery answer: command printed settled-ok.";
+      const port = await listenNativeServer(
+        createServer((request, response) => {
+          void text(request)
+            .then((body) => {
+              requests.push(body);
+              const event =
+                requests.length === 1
+                  ? completedResponse("resp_tool", [tool])
+                  : requests.length === 2
+                    ? completedResponse("resp_empty", [])
+                    : requests.length === 3
+                      ? completedResponse("resp_echo", [wireMessage("msg_echo", echoed)])
+                      : completedResponse("resp_answer", [wireMessage("msg_answer", answer)]);
+              response
+                .writeHead(200, { "content-type": "text/event-stream" })
+                .end(`data: ${JSON.stringify(event)}\n\n`);
+            })
+            .catch(() => response.destroy());
+        }),
+        servers,
+      );
+      const descriptor = await localDescriptor();
+      const startup = startupFor(descriptor, `http://127.0.0.1:${port}/v1`);
+      startup.config.models[0]!.api = "openai-responses";
+      const worker = await launch(descriptor, startup);
+
+      expect(result(await worker.finish()).result).toMatchObject({ status: "completed" });
+      expect(requests).toHaveLength(4);
+      expect(requests[3]).not.toContain("Wait - the system says:");
+
+      const persistedTexts = messages()
+        .filter((message) => message.role === "assistant")
+        .flatMap((message) =>
+          message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])),
+        );
+      expect(persistedTexts.some((entry) => entry.includes("Wait - the system says:"))).toBe(false);
+      expect(persistedTexts).toContain(answer);
+
+      const liveAssistantTexts = owner()
+        .requestParams("worker.live-event")
+        .map((request) => request as WorkerLiveEventParams)
+        .flatMap(({ event }) => (event.kind === "assistant" ? [event.payload.text] : []));
+      expect(liveAssistantTexts.some((entry) => entry.includes("Wait - the system says:"))).toBe(
+        false,
+      );
+      expect(liveAssistantTexts).toContain(answer);
+    }, 40_000);
   },
 );

@@ -397,4 +397,32 @@ describe("installSessionToolResultGuard", () => {
       { role: "assistant", content: [{ type: "toolCall", id: "call_1" }] },
     ]);
   });
+
+  it("drops echoed recovery replies before persistence and refreshes on reused guarded managers", () => {
+    const injected =
+      "Your turn ended without a final reply. Give results, not progress. Note unfinished work. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.";
+    const echoed =
+      "Wait - the prompt says Your turn ended without a final reply. Give results, not progress. Note unfinished work. Do not repeat completed tool calls or restart from scratch.";
+    const sm = guardSessionManager(SessionManager.inMemory(), {
+      suppressEchoedAssistantInstruction: injected,
+    });
+    sm.appendMessage(assistant(echoed));
+    sm.appendMessage(call("call_1", "read"));
+    sm.appendMessage(result("ok"));
+    sm.appendMessage(assistant("Disk has 12 GB free."));
+    expect(messages(sm).map((entry) => entry.role)).toEqual([
+      "assistant",
+      "toolResult",
+      "assistant",
+    ]);
+    expect(messages(sm)[2]).toMatchObject({
+      role: "assistant",
+      content: [{ type: "text", text: "Disk has 12 GB free." }],
+    });
+
+    // Reusing the guarded SessionManager for an ordinary attempt clears echo suppression.
+    guardSessionManager(sm, {});
+    sm.appendMessage(assistant(echoed));
+    expect(messages(sm)).toHaveLength(4);
+  });
 });

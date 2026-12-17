@@ -733,27 +733,69 @@ export async function runWorkerEmbeddedTurn(
             session.agent.state.tools = [];
           }
           const settledCutOff = isSettledTurnCutOffByLengthLimit(settledAttempt);
-          await session.sendCustomMessage(
-            {
-              customType: "openclaw.settled-tool-finalization",
-              content: continuation.instruction,
-              display: false,
-            },
-            { triggerTurn: true },
-          );
-          terminalAssistant = completion.getCurrentAttemptAssistant();
+          const settledMessages = [...session.agent.state.messages];
+          const maxFinalizationAttempts = 2;
           let emptyFinalization: EmptySettledTurnFinalizationError | undefined;
-          try {
-            assertSettledTurnFinalizationResult({ assistant: terminalAssistant! });
-          } catch (error) {
-            // Malformed or failed finalizer results stay distinct from an empty answer.
-            if (!(error instanceof EmptySettledTurnFinalizationError)) {
+          let silentFinalization = false;
+          for (
+            let finalizationAttempt = 1;
+            finalizationAttempt <= maxFinalizationAttempts;
+            finalizationAttempt += 1
+          ) {
+            if (finalizationAttempt > 1) {
+              session.agent.state.messages = [...settledMessages];
+            }
+            liveRuntime.beginBufferedAttempt();
+            transcriptRuntime.beginBufferedAttempt();
+            try {
+              await session.sendCustomMessage(
+                {
+                  customType: "openclaw.settled-tool-finalization",
+                  content: continuation.instruction,
+                  display: false,
+                },
+                { triggerTurn: true },
+              );
+              await completion.waitForPendingEvents();
+              params.signal?.throwIfAborted();
+              terminalAssistant = completion.getCurrentAttemptAssistant();
+              emptyFinalization = undefined;
+              silentFinalization = false;
+              try {
+                assertSettledTurnFinalizationResult(
+                  { assistant: terminalAssistant! },
+                  { injectedInstruction: continuation.instruction },
+                );
+              } catch (error) {
+                // Malformed or failed finalizer results stay distinct from an empty answer.
+                if (!(error instanceof EmptySettledTurnFinalizationError)) {
+                  throw error;
+                }
+                emptyFinalization = error;
+                silentFinalization =
+                  emptyFinalization.result.preparedTerminalReply.terminalReply.disposition ===
+                  "silent";
+              }
+              const acceptedSilent =
+                silentFinalization && !silenceRequiresResult && !settledAttempt.lastToolError;
+              if (!emptyFinalization || acceptedSilent) {
+                liveRuntime.commitBufferedAttempt();
+                await transcriptRuntime.commitBufferedAttempt();
+                break;
+              }
+              liveRuntime.discardBufferedAttempt();
+              transcriptRuntime.discardBufferedAttempt();
+              session.agent.state.messages = [...settledMessages];
+              terminalAssistant = emptyFinalization.result.assistant;
+              if (silentFinalization || finalizationAttempt >= maxFinalizationAttempts) {
+                break;
+              }
+            } catch (error) {
+              liveRuntime.discardBufferedAttempt();
+              transcriptRuntime.discardBufferedAttempt();
               throw error;
             }
-            emptyFinalization = error;
           }
-          const silentFinalization =
-            emptyFinalization?.result.preparedTerminalReply.terminalReply.disposition === "silent";
           if (silentFinalization && silenceRequiresResult) {
             throw settledIncompleteFailure(requiredResultMissingText);
           }

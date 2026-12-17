@@ -165,3 +165,60 @@ it.each<[Partial<EmbeddedRunAttemptResult>, string]>([
     error,
   );
 });
+
+it("refuses an echo of the injected recovery instruction and strips rejected text", () => {
+  const injectedInstruction =
+    "Your turn ended without a final reply. Give results, not progress. Note unfinished work. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step. Your reply goes directly to the user; output only the final answer with no plan, status narration, or reference to these instructions.";
+  const echoed =
+    "Wait - the system says: Your turn ended without a final reply. Give results, not progress. Note unfinished work. Do not repeat completed tool calls or restart from scratch.";
+  try {
+    assertSettledTurnFinalizationResult(safeResult({ content: [{ type: "text", text: echoed }] }), {
+      injectedInstruction,
+    });
+    throw new Error("expected recovery-echo classification");
+  } catch (error) {
+    expect(error).toBeInstanceOf(EmptySettledTurnFinalizationError);
+    const empty = error as EmptySettledTurnFinalizationError;
+    expect(empty.result.preparedTerminalReply.text).toBe("");
+    expect(empty.result.preparedTerminalReply.terminalReply.disposition).toBe("empty");
+    expect(empty.result.assistant.content).toEqual([]);
+  }
+});
+
+it("preserves genuine answers that quote a short phrase or an uninjected nudge", async () => {
+  const injectedInstruction =
+    "Your turn ended without a final reply. Give results, not progress. Note unfinished work. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step. Your reply goes directly to the user; output only the final answer with no plan, status narration, or reference to these instructions.";
+  const shortQuote =
+    "Your turn ended without a final reply because the provider stopped early. The disk has 12 GB free.";
+  const differentNudge =
+    "The previous assistant turn stopped for tool use but contained no tool call, so nothing ran. Continue from the current state.";
+
+  expect(
+    assertSettledTurnFinalizationResult(
+      safeResult({ content: [{ type: "text", text: shortQuote }] }),
+      { injectedInstruction },
+    ).preparedTerminalReply.text,
+  ).toBe(shortQuote);
+  expect(
+    assertSettledTurnFinalizationResult(
+      safeResult({ content: [{ type: "text", text: differentNudge }] }),
+      { injectedInstruction },
+    ).preparedTerminalReply.text,
+  ).toBe(differentNudge);
+
+  const lifecycleResult = await runAgentHarnessLifecycleFinalization(
+    createLifecycleHarness(),
+    { ...createFinalizationParams(), prompt: injectedInstruction },
+    async () =>
+      safeResult({
+        content: [
+          {
+            type: "text",
+            text: "Your reply goes directly to the user; output only the final answer with no plan, status narration, or reference to these instructions.",
+          },
+        ],
+      }),
+  );
+  expect(lifecycleResult.outcome).toBe("empty");
+  expect(lifecycleResult.result.preparedTerminalReply.text).toBe("");
+});

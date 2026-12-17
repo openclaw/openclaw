@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
+import { withAnswerOnlyRecoveryContract } from "../../recovery-nudge-text.js";
 import { makeEmbeddedRunnerAttempt as makeAttempt } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
 import { isIncompleteTerminalAssistantTurn } from "./incomplete-turn-classification.js";
@@ -15,8 +16,9 @@ import {
 } from "./settled-turn-fixtures.test-support.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
-const CONTINUATION =
-  "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.";
+const CONTINUATION = withAnswerOnlyRecoveryContract(
+  "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.",
+);
 
 function continuation(
   attemptOverrides: Partial<EmbeddedRunAttemptResult>,
