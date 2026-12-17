@@ -167,12 +167,13 @@ export function projectSessionEntryRecord(
             kind: readStringValue(provenance?.kind),
             sourceTool: readStringValue(provenance?.sourceTool),
           },
-          ...(automation ? { openclawAutomation: { kind: readStringValue(automation.kind) } } : {}),
           __openclaw: {
             runId: readStringValue(metadata?.runId),
             senderIsOwner: metadata?.senderIsOwner === true,
             turnTainted: metadata?.turnTainted === true,
           },
+          // Ingestion skips automation result mirrors; keep only the marker the renderer checks.
+          ...(automation ? { openclawAutomation: { kind: readStringValue(automation.kind) } } : {}),
         }
       : undefined,
   };
