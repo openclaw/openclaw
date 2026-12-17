@@ -393,7 +393,7 @@ Submitting on the New session page opens the conversation. **Cmd/Ctrl+Shift+Ente
 
 ### Split view
 
-Open the session **⋯** menu and select **Open split view**, or use **View** to split a pane right or down. Each pane has its own transcript and composer. Drag a session from the sidebar into the chat to open it in a pane. The active pane drives the sidebar selection and URL. **Close pane** (×) closes only that view. Narrow screens show only the active pane. Layouts persist in the browser.
+Open the session **⋯** menu and select **Open split view**, or use **View** to split a pane right or down. Each pane has its own transcript and composer. Drag a session from the sidebar into the chat to open it in a pane. The active pane drives the sidebar selection and URL. **Close pane** closes only that view. Narrow screens show only the active pane. Layouts persist in the browser.
 
 Agents with the `screen` tool can change panes and panels in the browser that requested the turn; see [Screen](/tools/screen).
 
@@ -409,7 +409,7 @@ Task progress cards show the current step. The options menu offers **Refresh tas
 
 ### Files
 
-The **Files** tab (⇧⌘B) lists thread files, project files, and artifacts. Selecting a file, or a file reference in chat or a tool card, opens it in a tab with a source view; Markdown, HTML, and desktop SVG also offer **Preview**.
+The **Files** tab (⇧⌘B) lists thread files, project files, and artifacts. Selecting a file, or a file reference in chat or a tool card, opens it in a tab with a source view; Markdown, HTML, and desktop SVG also offer **Preview**. Hover a file for **Download file**.
 
 When the Gateway advertises `sessions.files.set` to an `operator.admin` connection, **Edit file** enables editing with Cmd/Ctrl-S save. Saves compare against the content hash from `sessions.files.get`: if the file changed, choose **Reload** or **Overwrite**. Edits are limited to existing files up to 256 KiB UTF-8 inside the workspace. If an update blocks reloading, use **Review file drafts** to copy or download unsaved edits.
 
@@ -481,7 +481,7 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 - You can stop work you started from any browser or device while you can control the conversation. Owning or joining a conversation does not grant Stop over another person's work.
 - Stopping pauses the composer queue: a **Queue paused** row offers **Resume** and **Clear paused**. Messages sent after stopping go out normally; when both kinds wait, each row shows **Paused** or **Queued**. **Clear paused** keeps failed messages and their **Retry** and **Discard** actions.
 - If Stop reports incomplete descendant cancellation, check `/subagents list` and ask the agent to retry. See [Sub-agent stopping](/tools/subagents#stopping).
-- Plain text such as `stop` is a normal message.
+- Plain text `stop` is a normal message.
 
 ### Follow-ups while the agent is working
 

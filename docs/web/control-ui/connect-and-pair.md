@@ -16,45 +16,6 @@ access, then choose **Connect**. Returning to the tab or restoring your network
 does not retry an access denial. Temporary connection failures still reconnect
 with capped exponential backoff and jitter.
 
-## Sign in with the Gateway secret
-
-Gateway auth runs before device pairing. A direct loopback connection does not
-bypass token or password auth. The login screen and **Settings → Gateway** use
-one **Gateway secret** field: paste the token or type the password. With token
-auth, the UI keeps the secret in session storage for the current browser tab and
-Gateway origin. Passwords stay in memory and are never persisted. After pairing,
-the browser uses its stored per-device token on later connections.
-
-To get the token, run `openclaw gateway auth-token --show` in an interactive
-terminal on the Gateway host. A setup code from **Devices → Connect a device →
-Copy setup code** is for the OpenClaw mobile app (**Settings → Gateway**), not
-for the Control UI; the login screen says so if you paste one.
-
-Local onboarding generates a token by default and preserves existing password
-mode. Use `--gateway-auth password` or `--gateway-password <value>` for
-explicit password setup; Tailscale Funnel requires password mode. If the
-Gateway starts in token mode without a configured token, it uses an ephemeral
-runtime token that is not written to config and cannot be recovered. Run
-`openclaw doctor --generate-gateway-token`, restart the Gateway, then run
-`openclaw gateway auth-token --show` and paste the output. If Windows PowerShell
-reports that running scripts is disabled, use
-[npm's `openclaw.cmd`](/platforms/windows#powershell-execution-policy) instead
-of changing the execution policy.
-
-### Embedded Control UI
-
-When a plugin such as [MCP Relay](/plugins/mcp-relay) embeds the Control UI
-through [remote ingress](/plugins/sdk-gateway-ingress), its live grant admits
-the browser's signed device identity without a shared credential. Access is
-bound to the grant's principal and capped by its access limit, and no device
-token is stored. Embedded pages stay connected to the serving Gateway, hide
-Gateway URL and shared-secret controls, and do not register a service worker.
-
-An embedder that supplies linked Gateways adds them to the identity menu's
-**Gateway** section, with **Set as primary** and **Gateway settings…** when the
-host offers them. Native window actions, native Gateway keyboard shortcuts, and
-native reconnect actions are unavailable in embedded mode.
-
 ## Reconnect after the Gateway secret changes
 
 Changing the Gateway token or password invalidates browser device tokens issued
@@ -82,6 +43,8 @@ After gateway auth succeeds, connecting from a new browser or device usually req
     ```
   </Step>
 </Steps>
+
+<a id="sign-in-with-the-gateway-secret" />
 
 If the Gateway runs under a named CLI profile, use that profile on the host. For example, for a Gateway started with `--profile work`, run `openclaw --profile work devices approve <requestId>` to approve the browser or `openclaw --profile work gateway auth-token --show` to retrieve its token. Without `--profile`, a fresh shell targets the default profile.
 
