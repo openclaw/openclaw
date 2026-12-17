@@ -21,6 +21,7 @@ import {
 } from "./gateway-lock-payload.js";
 import { classifyGatewayLockProcessNamespace } from "./gateway-lock-recovery-namespace.js";
 import { classifyOpenClawArgv } from "./gateway-process-argv.js";
+import { createOfflineMaintenanceError } from "./gateway-state-maintenance-holder.js";
 import {
   ensureOwnerDirectory,
   resolveStateOwnerIdentity,
@@ -145,7 +146,12 @@ export function assertPersistedStateDatabaseAccessAllowed(params: {
   if (owner.stateOwnerKind === "schema" && owner.role === "sqlite-maintenance") {
     throw new StateDatabaseAdmissionPendingError(databasePath, maintenancePending);
   }
-  throw new StateDatabaseOfflineMaintenanceError(databasePath, maintenancePending);
+  throw createOfflineMaintenanceError(
+    databasePath,
+    maintenancePending,
+    owner.pid,
+    namespace === "same",
+  );
 }
 
 export function defaultPayload(databasePath: string): LockPayload {

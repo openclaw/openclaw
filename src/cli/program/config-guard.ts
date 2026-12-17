@@ -120,6 +120,8 @@ export async function ensureConfigReady(params: {
       throw new Error("The managed node runtime state directory changed after launcher admission.");
     }
   }
+  const isServiceStart =
+    (commandName === "gateway" || commandName === "daemon") && subcommandName === "start";
   const isRestartController =
     (commandName === "gateway" || commandName === "daemon") && subcommandName === "restart";
   let preflightResult: StartupConfigPreflightResult | null = null;
@@ -141,7 +143,7 @@ export async function ensureConfigReady(params: {
       (await import("../../commands/startup-config-preflight.js")).runStartupConfigPreflight({
         gateway: prepareGatewayState,
         ...(params.measure ? { measure: params.measure } : {}),
-        ...(commandName === "status" ? { observe: false } : {}),
+        ...(commandName === "status" || isServiceStart ? { observe: false } : {}),
         ...(prepareGatewayState
           ? {
               validateStartupConfig: async (snapshot: ConfigFileSnapshot) => {
@@ -163,11 +165,16 @@ export async function ensureConfigReady(params: {
           ? { beforeStatePreparation: params.beforeStatePreparation }
           : {}),
       });
+    const prepare = () =>
+      params.suppressDoctorStdout
+        ? withSuppressedNotes(runStartupConfigPreflight)
+        : runStartupConfigPreflight();
     try {
-      preflightResult = !params.suppressDoctorStdout
-        ? await runStartupConfigPreflight()
-        : await withSuppressedNotes(runStartupConfigPreflight);
-      preflightCache = preflightResult.pluginCache;
+      preflightResult = isServiceStart
+        ? await (
+            await import("../daemon-cli/service-start-maintenance.js")
+          ).readServiceStartConfig(prepare, (result) => result.snapshot)
+        : await prepare();
     } catch (error) {
       if (prepareGatewayState) {
         await (
@@ -180,6 +187,7 @@ export async function ensureConfigReady(params: {
       }
       throw error;
     }
+    preflightCache = preflightResult.pluginCache;
   }
 
   // Read-only diagnostics must not record config health. Core-only validation

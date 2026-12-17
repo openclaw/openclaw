@@ -1,4 +1,8 @@
 import {
+  createOfflineMaintenanceError,
+  readLocalMaintenancePid,
+} from "../infra/gateway-state-maintenance-holder.js";
+import {
   isSqliteLockError,
   isSqliteNativeOpenFailure,
   markSqliteNativeOpenFailure,
@@ -133,8 +137,15 @@ export function encodeOpenClawStateWorkerError(
         (identity.type !== "error" && identity.type !== "aggregate");
       const code = "code" in current ? current.code : undefined;
       const errno = "errno" in current ? current.errno : undefined;
+      const holderPid =
+        identity.type === "state-offline-maintenance"
+          ? readLocalMaintenancePid(current)
+          : undefined;
       nodes.push({
         ...identity,
+        // Correlate only native, local maintenance errors on this worker hop. ErrorIdentity
+        // is also a public transcript payload, not a source of service authority.
+        ...(holderPid === undefined ? {} : { holderPid, localHolder: true }),
         // The reserved pair may only originate from the canonical worker error.
         name: workerOutcome
           ? "SqliteWorkerError"
@@ -162,6 +173,24 @@ export function encodeOpenClawStateWorkerError(
   } catch {
     return undefined;
   }
+}
+
+function createWorkerError(
+  node: ErrorNode & { holderPid?: unknown; localHolder?: unknown },
+): Error {
+  if (
+    node.type === "state-offline-maintenance" &&
+    Object.hasOwn(node, "localHolder") &&
+    Object.hasOwn(node, "holderPid")
+  ) {
+    return createOfflineMaintenanceError(
+      node.databasePath,
+      node.message,
+      node.holderPid,
+      node.localHolder,
+    );
+  }
+  return createError(node);
 }
 
 function decodeErrorGraph(
@@ -194,9 +223,9 @@ function decodeErrorGraph(
         const canonical = new SqliteWorkerError(node.message, node.code);
         return node.type === "error"
           ? canonical
-          : retainSqliteWorkerErrorCode(createError(node), canonical);
+          : retainSqliteWorkerErrorCode(createWorkerError(node), canonical);
       }
-      return createError(node);
+      return createWorkerError(node);
     });
     const decodeValue = (entry: ErrorValue): unknown =>
       "ref" in entry ? errors[entry.ref] : "value" in entry ? entry.value : undefined;

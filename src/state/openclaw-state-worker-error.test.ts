@@ -11,7 +11,14 @@ import {
   type TranscriptAppendRefusal,
 } from "../config/sessions/session-transcript-writer-claim-error.js";
 import { WorkerSessionAlreadyAttachedError } from "../gateway/worker-environments/session-attachment.js";
-import { StateDatabaseAccessError } from "../infra/gateway-state-owner-errors.js";
+import {
+  createOfflineMaintenanceError,
+  readLocalMaintenancePid,
+} from "../infra/gateway-state-maintenance-holder.js";
+import {
+  StateDatabaseAccessError,
+  StateDatabaseOfflineMaintenanceError,
+} from "../infra/gateway-state-owner-errors.js";
 import { GatewayStateOwnerContentionError } from "../infra/gateway-state-owner.js";
 import {
   classifyGatewayStorageFailure,
@@ -78,6 +85,39 @@ function roundTrip(error: Error): Error {
   expect(decoded).toMatchObject({ name: error.name, message: error.message });
   return decoded;
 }
+
+it("preserves local offline maintenance across the private worker hop without trusting older or invalid metadata", () => {
+  const held = createOfflineMaintenanceError("fixture.sqlite", "held", 42, true);
+  const local = roundTrip(held);
+  expect(local).toMatchObject({ databasePath: held.databasePath });
+  expect(readLocalMaintenancePid(local)).toBe(42);
+  const foreign = createOfflineMaintenanceError(held.databasePath, "foreign", 42, false);
+  expect(readLocalMaintenancePid(roundTrip(foreign))).toBeUndefined();
+  const ordinary = Object.assign(
+    new StateDatabaseOfflineMaintenanceError(held.databasePath, "unverified"),
+    { holderPid: 42, localHolder: true },
+  );
+  expect(readLocalMaintenancePid(roundTrip(ordinary))).toBeUndefined();
+  const legacy = {
+    type: "state-offline-maintenance",
+    name: held.name,
+    message: held.message,
+    databasePath: held.databasePath,
+  } as const;
+  for (const node of [
+    legacy,
+    { ...legacy, holderPid: 42 },
+    { ...legacy, holderPid: 0, localHolder: true },
+    { ...legacy, holderPid: 42, localHolder: "true" },
+  ]) {
+    const decoded = hydrateOpenClawStateWorkerError(
+      remoteError({ version: 1, root: 0, nodes: [node] }),
+    );
+    expect(decoded).toBeInstanceOf(StateDatabaseOfflineMaintenanceError);
+    expect(decoded).toMatchObject({ databasePath: held.databasePath });
+    expect(readLocalMaintenancePid(decoded)).toBeUndefined();
+  }
+});
 
 it("retains canonical uncertainty on an ordinary diagnostic wrapper", () => {
   const error = retainSqliteWorkerErrorCode(
