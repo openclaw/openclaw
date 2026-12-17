@@ -324,8 +324,6 @@ class Monitor {
           },
         ),
       order: (state, pending) => {
-        // Admission, detached delivery and native receipts all use the same
-        // saved-to-live run identity, even when a concurrent write bound a turn.
         const trackers = new Map<CodexNativeSubagentDeliveryReceipts, SavedReceiptAssignment[]>([
           [state.deliveryReceipts, []],
         ]);
@@ -371,6 +369,7 @@ class Monitor {
             trackers.get(target)?.push({
               runId,
               childThreadId,
+              nativeTurnId,
               agentPaths: known?.parent === state ? known.agentPaths : undefined,
             });
           }
@@ -404,8 +403,6 @@ class Monitor {
         }
         const current = this.knownChildren.get(assignment.childThreadId)?.assignment;
         const order = state.restoredRunIds ?? [];
-        // A consumed successor is absent from storage but still owns the next
-        // follow-up. Only advance past it with positive evidence from history.
         const currentIndex = current ? order.indexOf(current.runId) : -1;
         const historical =
           current &&
@@ -1524,7 +1521,6 @@ class Monitor {
     if (!child.nativeTurnId || known?.parent !== state) {
       return child;
     }
-    // Settlement consumes the recovered turn ID, even when a later run owns the worker.
     this.assignments.record(state, child);
     if (known.assignment.runId !== child.runId) {
       return child;
@@ -1708,8 +1704,6 @@ class Monitor {
     if (claimDirectChild && this.recovery.isTerminalThread(childThreadId)) {
       return undefined;
     }
-    // A wait can report a worker during a failed inventory read. Its receipt
-    // is still observed by the parent, but it cannot identify the first turn.
     if (
       !preparedAssignment &&
       !this.knownChildren.has(childThreadId) &&

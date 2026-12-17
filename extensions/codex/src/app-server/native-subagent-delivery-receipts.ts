@@ -1,4 +1,5 @@
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { codexNativeSubagentRunId } from "./native-subagent-assignment.js";
 import type { CodexNativeSubagentNotification } from "./native-subagent-notification.js";
 
 type ReceiptParent = Readonly<{
@@ -44,17 +45,23 @@ export function registerCodexNativeSubagentReceiptAlias<Parent extends ReceiptPa
   return known.deliveryReceipts.addAlias(childThreadId, agentPath);
 }
 
-type Receipt = { agentPath: string; result?: string; contextual: boolean };
+type Receipt = {
+  agentPath: string;
+  result?: string;
+  requiresResult: boolean;
+  candidates?: ReadonlySet<ReceiptPosition>;
+};
 type Outcome = {
   result?: string;
   received: boolean;
   receiptResults: Set<string | undefined>;
 };
-type ReceiptPosition = { paths: Set<string>; outcome?: Outcome };
+type ReceiptPosition = { paths: Set<string>; canonicalRunId?: string; outcome?: Outcome };
 export type SavedReceiptAssignment = {
   runId: string;
   childThreadId: string;
   agentPaths?: ReadonlySet<string>;
+  nativeTurnId?: string;
 };
 
 export class CodexNativeSubagentDeliveryReceipts {
@@ -62,17 +69,45 @@ export class CodexNativeSubagentDeliveryReceipts {
   private readonly pending: Receipt[] = [];
   private readonly positions = new Map<string, ReceiptPosition>();
 
-  // A late wait identifies the worker, but not its turn. Keep the observed
-  // paths when refreshing an unresolved position and rematch on retirement.
-  reserve(assignments: readonly SavedReceiptAssignment[]): string[] {
-    const previous = new Map(this.positions);
-    for (const [id, position] of previous) {
+  retainUnresolved(): CodexNativeSubagentDeliveryReceipts {
+    const next = new CodexNativeSubagentDeliveryReceipts();
+    for (const [id, position] of this.positions) {
       if (!position.outcome) {
+        next.positions.set(id, position);
+      }
+    }
+    for (const receipt of this.pending) {
+      const candidates = new Set(
+        [...next.positions.values()].filter(
+          (position) =>
+            position.paths.has(receipt.agentPath) &&
+            (!receipt.candidates || receipt.candidates.has(position)),
+        ),
+      );
+      if (candidates.size) {
+        next.pending.push({ ...receipt, candidates });
+      }
+    }
+    return next;
+  }
+
+  reserve(assignments: readonly SavedReceiptAssignment[]): string[] {
+    const previous = new Map<string, ReceiptPosition>();
+    for (const [id, position] of this.positions) {
+      if (!position.outcome) {
+        previous.set(id, position);
+        if (position.canonicalRunId) {
+          previous.set(position.canonicalRunId, position);
+        }
         this.positions.delete(id);
       }
     }
-    for (const { runId, childThreadId, agentPaths } of assignments) {
-      const position = previous.get(runId) ?? { paths: new Set([childThreadId]) };
+    for (const { runId, childThreadId, agentPaths, nativeTurnId } of assignments) {
+      const position: ReceiptPosition = this.positions.get(runId) ??
+        previous.get(runId) ?? { paths: new Set([childThreadId]) };
+      if (nativeTurnId) {
+        position.canonicalRunId = codexNativeSubagentRunId(childThreadId, nativeTurnId);
+      }
       for (const path of agentPaths ?? []) {
         position.paths.add(path);
       }
@@ -88,7 +123,11 @@ export class CodexNativeSubagentDeliveryReceipts {
         continue;
       }
       this.seen.add(id);
-      this.pending.push({ agentPath, contextual, result: receiptResultKey(result) });
+      this.pending.push({
+        agentPath,
+        requiresResult: contextual,
+        result: receiptResultKey(result),
+      });
     }
     return this.match();
   }
@@ -134,9 +173,16 @@ export class CodexNativeSubagentDeliveryReceipts {
     const received: string[] = [];
     for (let index = 0; index < this.pending.length;) {
       const receipt = this.pending[index]!;
-      const matches = [...this.positions].filter(([, position]) =>
-        position.paths.has(receipt.agentPath),
+      const matches = [...this.positions].filter(
+        ([, position]) =>
+          position.paths.has(receipt.agentPath) &&
+          (!receipt.candidates || receipt.candidates.has(position)),
       );
+      if (receipt.candidates && !matches.length) {
+        this.pending.splice(index, 1);
+        continue;
+      }
+      receipt.requiresResult ||= matches.length > 1;
       const match = matches.find(
         ([, { outcome }]) =>
           outcome?.result === undefined ||
@@ -149,7 +195,7 @@ export class CodexNativeSubagentDeliveryReceipts {
         !outcome ||
         (outcome.result === undefined &&
           !outcome.receiptResults.has(receipt.result) &&
-          (receipt.contextual || matches.length > 1))
+          receipt.requiresResult)
       ) {
         index += 1;
         continue;

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { readVisibleSessionTranscriptMessageEntries } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { retainCodexAppServerLiveThread } from "./client-runtime.js";
 import {
   fixture,
   completeInForeground,
@@ -620,7 +621,17 @@ describe("native pending assignment inventory through registered monitor admissi
       const parentHistory = threadRead({ childThreadId: "parent-thread" });
       parentHistory.thread.turns = [];
       client.setThreadRead("parent-thread", parentHistory);
-      await f.settle(client);
+      const parent = await f.register(client);
+      await parent.ready;
+      parent.bindTurn("parent-turn");
+      await client.item(
+        collabItem("wait", ["child-thread"], { id: "delayed", status: "inProgress" }),
+        "parent-turn",
+        "parent-thread",
+        "started",
+      );
+      await vi.advanceTimersByTimeAsync(2_000);
+      await parent.unregister();
       if (observeTurn) {
         expect(f.deliver).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ result: "Actual child result" }),
@@ -893,6 +904,7 @@ describe("native pending assignment inventory through registered monitor admissi
     ["interrupted", "intermediate"],
     ["completed", "immediate"],
     ["interrupted", "partial"],
+    ["interrupted", "stale active"],
     ["interrupted", "metadata"],
     ["interrupted", "owner"],
     ["completed", "owner"],
@@ -931,8 +943,15 @@ describe("native pending assignment inventory through registered monitor admissi
           nativeTurnId: scenario === "intermediate" ? "middle-turn" : "resumed-turn",
         };
         await f.record(surviving);
-        if (scenario === "metadata" || scenario === "partial") {
+        if (scenario === "metadata" || scenario === "partial" || scenario === "stale active") {
           client.setThreadReadFactory("child-thread", ({ includeTurns }) => {
+            if (scenario === "stale active") {
+              return threadRead({
+                turnId: initial.nativeTurnId,
+                status: "inProgress",
+                threadStatus: "active",
+              });
+            }
             const earlier = threadRead({ turnId: initial.nativeTurnId, status });
             if (scenario === "partial") {
               return earlier;
@@ -966,7 +985,9 @@ describe("native pending assignment inventory through registered monitor admissi
           }
           await Promise.all([peer?.ready, recovered.ready]);
           await vi.advanceTimersByTimeAsync(
-            scenario === "partial" || scenario === "metadata" ? 5_000 : 2_000,
+            scenario === "partial" || scenario === "metadata" || scenario === "stale active"
+              ? 5_000
+              : 2_000,
           );
         } finally {
           await peer?.unregister();
@@ -1321,7 +1342,7 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
-  it.each(["wait", "early receipt", "exact alias"])(
+  it.each(["wait", "early receipt", "exact alias", "warm release"])(
     "binds an unbound first turn across a %s during backoff",
     async (scenario) => {
       const f = await detachedAssignment(false);
@@ -1344,6 +1365,15 @@ describe("native pending assignment inventory through registered monitor admissi
             "parent-thread",
             "started",
           );
+        } else if (scenario === "warm release") {
+          await retainCodexAppServerLiveThread(client.client, "parent-thread", async () => {});
+          await client.item(
+            collabItem("wait", ["child-thread"], {
+              id: "wait-before-release",
+              agentsStates: { "child-thread": { status: "completed", message: "First result" } },
+            }),
+          );
+          await parent.unregister();
         } else if (scenario === "exact alias") {
           await f.record({
             ...saved,
@@ -1373,7 +1403,8 @@ describe("native pending assignment inventory through registered monitor admissi
         client.setThreadRead("child-thread", full);
         await vi.advanceTimersByTimeAsync(2_000);
         await parent.unregister();
-        const expected = scenario === "early receipt" ? [] : ["First result"];
+        const expected =
+          scenario === "early receipt" || scenario === "warm release" ? [] : ["First result"];
         expect(f.deliver.mock.calls.map(([input]) => input.result)).toEqual(expected);
         expect(await f.assignments()).toEqual([]);
         const restart = createClient();

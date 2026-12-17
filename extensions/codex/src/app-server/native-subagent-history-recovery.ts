@@ -87,8 +87,6 @@ export class CodexNativeSubagentHistoryRecovery {
         )
       ) {
         const missing = !turns.some((turn) => readString(turn, "id") === assignment.nativeTurnId);
-        // A steer can have a submission ID that will never be a turn ID.
-        // Keep looking for an exact match without blocking unrelated completed work.
         const prior = readNativeTurnEnd(
           turns.find((turn) => readString(turn, "id") === options.predecessorNativeTurnId),
         );
@@ -117,9 +115,8 @@ export class CodexNativeSubagentHistoryRecovery {
           );
       if (!initialTurnId) {
         return {
-          ...(!forkedFromId
-            ? { parentThreadId: readThreadParentThreadId(thread), awaitingTurn: "history" }
-            : {}),
+          parentThreadId: readThreadParentThreadId(thread),
+          awaitingTurn: "history",
           resumable: false,
           threadState: "unavailable",
           observedPendingTurns: [],

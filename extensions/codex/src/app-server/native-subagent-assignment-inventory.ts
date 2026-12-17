@@ -323,8 +323,6 @@ export class CodexNativeSubagentAssignmentInventory {
         if (!active()) {
           return;
         }
-        // Retry workers from the live inventory. A sibling still in storage
-        // cannot stand in for a generic assignment another owner consumed.
         const queue = assignments.filter(
           (entry) =>
             matchesNativeAssignmentLifecycle(entry.owner, current) &&
@@ -348,7 +346,6 @@ export class CodexNativeSubagentAssignmentInventory {
             return;
           }
           const { childThreadId } = saved;
-          // A changed ID for an interrupted turn must still be verified against its original.
           const retry = batch.failed
             ?.get(childThreadId)
             ?.find((entry) => entry.runId === saved.runId);
@@ -398,8 +395,6 @@ export class CodexNativeSubagentAssignmentInventory {
                 entry.nativeTurnId === recovery.nativeTurnId,
             )
           ) {
-            // A partial history can start with a separately submitted turn.
-            // Check it with its own predecessor evidence instead of adopting it.
             if (surviving) {
               defer(assignment);
             } else if (
@@ -423,7 +418,8 @@ export class CodexNativeSubagentAssignmentInventory {
             );
             await this.drain(state);
           } else if (
-            (recovery.resumable || !recovery.nativeTurnId) &&
+            recovery.nativeTurnState !== "completed" &&
+            recovery.nativeTurnState !== "failed" &&
             findPendingAssignment(pending, assignment)
           ) {
             defer(assignment);

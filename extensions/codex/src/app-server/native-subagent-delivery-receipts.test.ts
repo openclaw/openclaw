@@ -85,6 +85,43 @@ describe("native subagent delivery receipts", () => {
     expect(receipts.record("first", [childThreadId], "same")).toEqual(["first"]);
   });
 
+  it.each([true, false])(
+    "keeps an ambiguous wait pending until the survivor reports a result (removed=%s)",
+    (removed) => {
+      const receipts = new CodexNativeSubagentDeliveryReceipts();
+      const childThreadId = "child-thread";
+      const second = { runId: "second", childThreadId };
+      receipts.reserve([{ runId: "first", childThreadId }, second]);
+      receipts.track("second", [childThreadId]);
+      expect(receipts.observe(waitReceipt("earlier"))).toEqual([]);
+      expect(receipts.reserve(removed ? [] : [second])).toEqual([]);
+      expect(receipts.record("second", [childThreadId], "later")).toEqual([]);
+      expect(receipts.observe(waitReceipt("later", "new"))).toEqual(["second"]);
+    },
+  );
+
+  it("retains only receipts for the original saved positions across foreground release", () => {
+    const receipts = new CodexNativeSubagentDeliveryReceipts();
+    const childThreadId = "child-thread";
+    const nativeTurnId = "first";
+    const first = { runId: "codex-thread:child-thread", childThreadId, nativeTurnId };
+    receipts.reserve([first]);
+    expect(
+      receipts.observe([
+        ...waitReceipt("saved"),
+        { id: "unrelated", agentPath: "unrelated", result: "different" },
+      ]),
+    ).toEqual([]);
+    const discarded = receipts.retainUnresolved();
+    discarded.reserve([]);
+    expect(discarded.record("later", [childThreadId], "saved")).toEqual([]);
+    const next = receipts.retainUnresolved();
+    const canonical = { ...first, runId: "codex-thread:child-thread:turn:first" };
+    next.reserve([canonical]);
+    expect(next.record(canonical.runId, [childThreadId], "saved")).toEqual([canonical.runId]);
+    expect(next.record("unrelated", ["unrelated"], "different")).toEqual([]);
+  });
+
   it("remembers accepted native renderings", () => {
     const receipts = new CodexNativeSubagentDeliveryReceipts();
     receipts.track("first-run", ["child-thread"]);

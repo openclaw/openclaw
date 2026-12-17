@@ -55,8 +55,6 @@ export class CodexNativeSubagentCompletionDelivery {
       const child = this.dependencies.children.get(runId);
       const deliveryParent = child && this.dependencies.parents.get(child.parentThreadId);
       if (
-        // A receipt can precede history. record() rematches it once the child
-        // has persisted its turn and produced a terminal result.
         !child?.pendingCompletion ||
         !deliveryParent ||
         !this.isCurrent(state, child) ||
@@ -91,8 +89,6 @@ export class CodexNativeSubagentCompletionDelivery {
   }
 
   deliverDetached(state: ParentState): void {
-    // A live receipt can arrive before history recovers a previous turn. Drain
-    // saved runs in assignment order, followed by any newly registered children.
     const children = this.dependencies.children;
     const ids = state.restoredRunIds
       ? new Set([...state.restoredRunIds, ...children.keys()])
