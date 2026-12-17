@@ -1968,8 +1968,13 @@ it("delivers a saved kit-use notice when the restarted Gateway acquires registra
 
 it("requires live owner approval for the signed peer and reports success only after publication", async ({
   state,
+  onTestFinished,
 }) => {
   state.applyEnv();
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const f = liveFixture(state.stateDir);
   const relay = createCeremonyRelay("https://example.test", async () => {
     throw new Error("No network");
@@ -1983,7 +1988,13 @@ it("requires live owner approval for the signed peer and reports success only af
     expect(
       await api.prepareDevice(f.connection, second.keys, { method: "approval", peerKey: peer(19) }),
     ).toBeNull();
-    const signal = new AbortController().signal;
+    using serve = vi.spyOn(api.enrollment, "serve");
+    const poll = async () => {
+      serve.mockClear();
+      vi.advanceTimersToNextTimer();
+      await serve.mock.results[0]?.value;
+      expect(serve).toHaveBeenCalledTimes(1);
+    };
 
     const item = {
       requestId: "second-device",
@@ -2001,12 +2012,13 @@ it("requires live owner approval for the signed peer and reports success only af
         await verifyEnrollmentChallenge(value, plan.binding.gatewayKey, signature, nativeMlDsa87),
       ).toBe(true);
       challenge = value;
+      vi.advanceTimersToNextTimer();
     };
     relay.readProof = async () => deviceProof;
     relay.postResult = async (_claw, _holder, _id, value) => {
       result = value.ok;
     };
-    await api.enrollment.serve(signal);
+    await poll();
     if (!challenge) {
       throw new Error("Missing signed challenge");
     }
@@ -2017,7 +2029,7 @@ it("requires live owner approval for the signed peer and reports success only af
     expect(api.status()?.revision).toBe(2);
     deviceProof = await proveDeviceEnrollment(challenge, second);
     expect(await api.commitDevice(f.connection, operationId, deviceProof)).toBe(false);
-    await api.enrollment.serve(signal);
+    await poll();
     expect(api.enrollment.pending()).toMatchObject({ operationId, code, role: "owner" });
     const different = `${code.startsWith("A") ? "B" : "A"}${code.slice(1)}`;
     expect(await api.enrollment.approve(operationId, different, () => {})).toBe(false);
@@ -2066,11 +2078,11 @@ it("requires live owner approval for the signed peer and reports success only af
     expect(await approve(true)).toEqual([true, { ok: true }]);
     expect(incumbent.isCurrent()).toBe(true);
     expect(await api.enrollment.approve(operationId, code, () => {})).toBe(false);
-    await api.enrollment.serve(signal);
+    await poll();
     expect(result).toBeUndefined();
     await service.publish();
     expect(await service.publish()).toMatchObject({ state: "published" });
-    await api.enrollment.serve(signal);
+    await poll();
     expect(result).toBe(true);
     expect(incumbent.isCurrent()).toBe(true);
     expect(api.browserMembership()?.admitted).toEqual([peer(19), peer(20)]);
