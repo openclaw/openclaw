@@ -5,6 +5,7 @@ import {
 } from "../config/sessions/store-maintenance.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import { createHostIoPressureProbe } from "../infra/host-io-pressure.js";
 import {
   isGatewayWorkAdmissionClosed,
   runWithGatewayDetachedWorkAdmission,
@@ -12,7 +13,7 @@ import {
 
 type MaintenanceStatus = SessionsStorageStatusResult["maintenance"];
 type MaintenanceOwner = {
-  run: () => Promise<void>;
+  run: (options?: { automatic: boolean }) => Promise<void>;
   status: () => MaintenanceStatus;
   nextStart: () => AbortSignal;
   stop: () => Promise<void>;
@@ -45,13 +46,14 @@ export function startSessionColdStorageMaintenance(params: {
 }): MaintenanceOwner {
   const previousDrain = owners.get(params.getRuntimeConfig)?.stop();
   const scheduler = params.scheduler.scope();
+  const hasIoPressure = createHostIoPressureProbe();
   let inFlight: Promise<void> | undefined;
   let nextStart = new AbortController();
   const status = idleStatus();
   const owner: MaintenanceOwner = {
     status: () => ({ ...status }),
     nextStart: () => nextStart.signal,
-    run: () => {
+    run: (options) => {
       const config = params.getRuntimeConfig();
       if (scheduler.signal.aborted || !hasTranscriptMaintenanceWork(config)) {
         throw new Error("Chat history maintenance is disabled");
@@ -85,9 +87,14 @@ export function startSessionColdStorageMaintenance(params: {
           assertCurrent();
           const { runSessionColdStorageMaintenance } =
             await import("../config/sessions/session-cold-storage.js");
+          const deferIdlePageReclamation =
+            options?.automatic === true &&
+            resolveSessionColdStorageConfig(config.session?.maintenance).enabled &&
+            (await hasIoPressure());
           assertCurrent();
           const result = await runSessionColdStorageMaintenance({
             config,
+            deferIdlePageReclamation,
             assertCurrent,
             signal: scheduler.signal,
             onProgress: (progress) => {
@@ -142,7 +149,9 @@ export function startSessionColdStorageMaintenance(params: {
       ) {
         return undefined;
       }
-      return owner.run().catch((error: unknown) => params.onError(String(error)));
+      return owner
+        .run({ automatic: true })
+        .catch((error: unknown) => params.onError(String(error)));
     },
   });
   return owner;

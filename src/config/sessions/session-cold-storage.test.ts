@@ -501,7 +501,7 @@ describe("cold transcript storage workers", () => {
     return fixture;
   }
 
-  it("reclaims idle pages without an empty archive write and resumes after a slow unit", async () => {
+  it("defers idle pages under pressure and resumes after a slow reclamation unit", async () => {
     const fixture = await createIdleFixture();
     const database = fixture.database();
     database
@@ -530,6 +530,16 @@ describe("cold transcript storage workers", () => {
         return write(...args);
       },
     );
+
+    await expectCounts(
+      runSessionColdStorageMaintenance({
+        config: maintenanceConfig(fixture.scope.storePath),
+        deferIdlePageReclamation: true,
+      }),
+      0,
+    );
+    expect(units).toBe(0);
+    expect(freePages()).toBe(before);
 
     await expectCounts(maintain(fixture), 0);
     const remaining = freePages();

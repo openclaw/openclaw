@@ -273,6 +273,8 @@ leave them intact. Files remain after restore so a backup can finish capturing
 its original snapshot. Total disk use may grow even as the working database shrinks.
 
 Cold maintenance reclaims free SQLite pages even when no transcripts need archiving.
+When the host reports I/O pressure, a scheduled sweep leaves otherwise idle stores'
+free pages for a later sweep. A new manual run still attempts reclamation.
 After one second per store it stops starting new reclamation units. Later sweeps
 resume the work. Queued foreground writes take priority between units. A commit
 or checkpoint already in progress can still delay a write, and readers can delay
