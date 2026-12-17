@@ -635,7 +635,8 @@ export function readSessionRowDatabaseFacts(
                 !request.transcript ||
                 (storedTranscript &&
                   storedTranscript.lastAssistantMessage !== "unknown" &&
-                  storedTranscript.hasMessages !== undefined)
+                  storedTranscript.hasMessages !== undefined &&
+                  (!entry.fallbackNotice || storedTranscript.terminalModel !== null))
                   ? storedTranscript
                   : (readSessionRowTranscriptFieldsInDatabase(database, {
                       ...transcriptScope,

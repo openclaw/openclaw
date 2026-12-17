@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
+import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
 import { sanitizeTranscriptMessage } from "../../agents/transcript-sanitize.js";
 import {
@@ -121,8 +122,12 @@ export function appendTranscriptEventInTransaction(
         isRecord(persistedEvent) &&
         persistedEvent.type === "custom_message" &&
         Boolean(previewMessage);
+      const isArtifact =
+        isRecord(previewMessage) &&
+        typeof previewMessage.provider === "string" &&
+        isTranscriptArtifactProvider(previewMessage.provider);
       const previousDisplay =
-        isCompaction || isNotice
+        isCompaction || isNotice || isArtifact
           ? (cursor.rowTranscript ??
             readStoredSessionRowTranscriptProjection({
               json: window?.row_transcript_json,
@@ -133,8 +138,12 @@ export function appendTranscriptEventInTransaction(
           : undefined;
       let markerFacts:
         | Pick<SessionRowTranscriptProjection, "hasMessages" | "terminalModel">
-        | undefined = isNotice ? previousDisplay : undefined;
-      if (isNotice && !markerFacts && !cursor.initialized) {
+        | undefined = isNotice
+        ? previousDisplay
+        : isArtifact && previousDisplay
+          ? { hasMessages: true, terminalModel: previousDisplay.terminalModel }
+          : undefined;
+      if ((isNotice || isArtifact) && !markerFacts && !cursor.initialized) {
         const prior = readCurrentProjectionSnapshot(database, scope, (projection) => {
           const tail = readSessionTranscriptBoundedMessageTailPageFromProjection(projection, {
             maxMessages: 8,
@@ -142,7 +151,7 @@ export function appendTranscriptEventInTransaction(
             offset: 0,
           });
           return {
-            hasMessages: tail.totalMessages > 0,
+            hasMessages: isArtifact || tail.totalMessages > 0,
             terminalModel: readSessionTranscriptTerminalModelFromTail(tail.events),
           };
         });
