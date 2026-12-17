@@ -1,34 +1,23 @@
-import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { createFixtureLifetime } from "../../../test/helpers/fixture-lifetime.js";
 import {
   awaitGateBeforeSettlement,
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { SandboxBackendHandle } from "../../agents/sandbox/backend-handle.types.js";
 import { requireGit } from "../../agents/worktrees/git.js";
-import { deleteRegistryWorktree } from "../../agents/worktrees/registry.js";
 import { getRegistryWorktree } from "../../agents/worktrees/registry.test-support.js";
-import {
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "../../config/runtime-snapshot.js";
+import { clearRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import * as fsSafe from "../../infra/fs-safe.js";
-import { gitNullConfigPath } from "../../infra/git-exec.js";
-import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import {
   closeOpenClawStateDatabaseAsync,
-  closeOpenClawStateDatabaseByPathAsync,
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
-import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { decodeLocalWorkspaceTree } from "./local-workspace-cas.js";
 import { readLocalWorkspaceTree } from "./local-workspace-cas.kernel.js";
@@ -60,9 +49,15 @@ import {
 import {
   checkpointLocalWorkspace,
   resolveLocalWorkspaceOwner,
-  withLocalWorkspaceProjection,
   withSettledLocalWorkspace,
 } from "./local-workspace-projection.js";
+import {
+  expectText,
+  git,
+  readText,
+  useLocalWorkspaceProjectionFixture,
+  writeText,
+} from "./local-workspace-projection.test-support.js";
 import { registerLocalWorkspaceReconciliationTests } from "./local-workspace-reconciliation.test-support.js";
 import {
   proveHostWorkspaceOmission,
@@ -83,11 +78,7 @@ import {
   proveWarmWorkspaceReuse,
   proveWarmWorkspaceReuseFailure,
 } from "./local-workspace-reuse.test-support.js";
-import { withLocalWorkspaceStore } from "./local-workspace-store.js";
-import {
-  observeLocalWorkspaceStoreSql,
-  readLocalWorkspaceProjection,
-} from "./local-workspace-store.test-support.js";
+import { observeLocalWorkspaceStoreSql } from "./local-workspace-store.test-support.js";
 import type { LocalWorkspaceOwner } from "./local-workspace-types.js";
 
 const checkpointLog = vi.hoisted(() => vi.fn<(message: string) => void>());
@@ -109,105 +100,29 @@ let repo: string;
 let canonical: string;
 let owner: LocalWorkspaceOwner;
 let revoked = false;
-const git = (cwd: string, ...args: string[]) => requireGit(cwd, args);
 const podmanFixture = createFixtureLifetime();
-const readText = (directory: string, ...parts: string[]) =>
-  fs.readFile(path.join(directory, ...parts), "utf8");
-const prepare = () => withLocalWorkspaceProjection(owner, (state) => state.prepare());
-const synchronize = () =>
-  withLocalWorkspaceProjection(owner, (state) => state.synchronize("canonical"));
-const settleProjection = () => withLocalWorkspaceProjection(owner, (state) => state.settle());
-const readProjection = () => readLocalWorkspaceProjection(owner.worktree.id);
-const writeText = (directory: string, relative: string, data: string) =>
-  fs.writeFile(path.join(directory, relative), data);
-async function expectText(directory: string, relative: string, expected: string) {
-  expect(await readText(directory, relative)).toBe(expected);
-}
+const { setup, prepare, synchronize, settleProjection, readProjection } =
+  useLocalWorkspaceProjectionFixture({
+    assertCurrent: () => {
+      if (revoked) {
+        throw new Error("revoked");
+      }
+    },
+    cleanup: async () => {
+      await podmanFixture.cleanup();
+      revoked = false;
+    },
+  });
+beforeEach(async () => {
+  revoked = false;
+  ({ root, stateRoot, repo, canonical, owner } = await setup());
+});
 
 const archiveFixture = (provisionedPaths: string[] = []) =>
   prepareLocalWorkspaceArchiveFixture(owner, provisionedPaths);
 const treePaths = (tree: string) => git(repo, "ls-tree", "-r", "--name-only", tree);
 
 it("keeps archive preparation worker-owned and lossless", () => proveWorkerOwnedArchive(owner));
-
-const suiteDirs = useAutoCleanupTempDirTracker((cleanup) =>
-  afterAll(async () => {
-    await closeOpenClawAgentDatabasesAsync();
-    await closeOpenClawStateDatabaseAsync();
-    cleanup();
-  }),
-);
-beforeAll(() => {
-  stateRoot = suiteDirs.make("openclaw-local-projection-state-");
-  openOpenClawStateDatabase({ env: { ...process.env, OPENCLAW_STATE_DIR: stateRoot } });
-});
-
-beforeEach(async () => {
-  root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "openclaw-local-projection-"));
-  vi.stubEnv("OPENCLAW_STATE_DIR", stateRoot);
-  vi.stubEnv("GIT_CONFIG_GLOBAL", gitNullConfigPath());
-  vi.stubEnv("GIT_CONFIG_SYSTEM", gitNullConfigPath());
-  setRuntimeConfigSnapshot({});
-  repo = path.join(root, "source");
-  canonical = path.join(root, "canonical");
-  await fs.mkdir(repo);
-  await git(repo, "init", "--quiet", "-b", "main");
-  await git(repo, "config", "user.name", "Test");
-  await git(repo, "config", "user.email", "test@example.invalid");
-  await writeText(repo, "source.txt", "original\n");
-  await writeText(repo, ".gitignore", ".env.local\n");
-  await git(repo, "add", ".");
-  await git(repo, "commit", "--quiet", "-m", "base");
-  await git(repo, "worktree", "add", "--quiet", "-b", "openclaw/guest", canonical);
-  await writeText(canonical, ".env.local", "host-only-secret");
-  await git(repo, "config", "credential.helper", "!echo host-credential");
-  revoked = false;
-  const sessionKey = `agent:main:dashboard:guest-${randomUUID()}`;
-  owner = {
-    agentId: "main",
-    sessionKey,
-    sessionId: randomUUID(),
-    lifecycleRevision: null,
-    assertCurrent: () => {
-      if (revoked) {
-        throw new Error("revoked");
-      }
-    },
-    worktree: {
-      id: randomUUID(),
-      name: "guest",
-      repoFingerprint: "test",
-      repoRoot: repo,
-      path: canonical,
-      branch: "openclaw/guest",
-      baseRef: "main",
-      ownerKind: "session",
-      ownerId: sessionKey,
-      createdAt: 0,
-      lastActiveAt: 0,
-    },
-  };
-});
-
-afterEach(async () => {
-  await podmanFixture.cleanup();
-  revoked = false;
-  vi.restoreAllMocks();
-  await withLocalWorkspaceStore({ worktreeId: owner.worktree.id }, async (store) => {
-    const row = store.get();
-    if (row) {
-      await store.delete(row);
-      await fs.rm(path.dirname(row.projection_path), { recursive: true, force: true });
-    }
-  });
-  await deleteRegistryWorktree(process.env, owner.worktree.id);
-  if (process.env.OPENCLAW_STATE_DIR !== stateRoot) {
-    await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath());
-  }
-  clearRuntimeConfigSnapshot();
-  vi.unstubAllEnvs();
-  await fs.rm(root, { recursive: true, force: true });
-});
 
 it("keeps projection-free settlement independent of runtime config", async () => {
   await archiveFixture();
@@ -284,9 +199,9 @@ it.each(["read", "observation", "cancel"] as const)(
 it("joins waiting sandbox checkpoints across handles without losing later writes", ({ signal }) =>
   proveSharedSandboxCheckpoints(owner, signal));
 
-it("skips oversized files and resumes an unstaged checkpoint", async () => {
+it("skips oversized files and resumes an unstaged checkpoint", async ({ signal }) => {
   await archiveFixture();
-  await proveOversizedWorkspaceOmission({ owner, canonical, stateRoot });
+  await proveOversizedWorkspaceOmission({ owner, canonical, stateRoot }, signal);
 });
 
 it("refuses publication and archive with oversized files", async () => {
