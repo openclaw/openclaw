@@ -2,6 +2,7 @@ import type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
 import { expressionBuilder, sql } from "kysely";
 import { beginEngineStoreReadSnapshot } from "../../infra/database-engine/adapters.js";
 import {
+  jsonExtractText,
   jsonNativeFieldsValid,
   jsonObjectFieldsForScan,
   jsonType,
@@ -65,6 +66,8 @@ import type {
 } from "./session-store-projection.types.js";
 
 const RESTART_RECOVERY_ROW_BYTES = 64 * 1024;
+const RESTART_RECOVERY_MARKER_BYTES = 8 * 1024;
+const sessionNodeExpression = expressionBuilder<DB, "session_nodes">();
 const sessionEntryJson = expressionBuilder<DB, "session_nodes">().ref("entry_json");
 const canonicalFields = {
   sessionId: true,
@@ -191,18 +194,34 @@ function readSessionEntryPage(
       );
     },
   );
-  const fields = restartRecovery
+  const recoveryFields = restartRecovery
     ? ({
         ...canonicalFields,
         archivedAt: true,
+        acp: { state: true },
+        modelSelectionLocked: true,
+        createdVia: true,
+        incognito: true,
         lifecycleRevision: true,
         lifecycleRunId: true,
         lifecycleRestartScope: true,
         activeWriterRunId: true,
-        resumeAfterRestart: { scope: true },
+        lastRunId: true,
+        endedAt: true,
+        resumeAfterRestart: {
+          scope: true,
+          sourceRunId: true,
+          directChat: true,
+          admittedSource: { kind: true },
+          operatorSource: { kind: true },
+          memoryImport: { kind: true },
+        },
         mainRestartRecovery: { cycleId: true, tombstone: true },
       } as const)
-    : promptCacheSince !== undefined
+    : undefined;
+  const fields =
+    recoveryFields ??
+    (promptCacheSince !== undefined
       ? ({
           ...canonicalFields,
           lastActivityAt: true,
@@ -213,7 +232,7 @@ function readSessionEntryPage(
             ...canonicalFields,
             ...Object.fromEntries((scope.fields ?? []).map((key) => [key, true] as const)),
           }
-        : undefined;
+        : undefined);
   const full = !fields && (scope.projection !== "list" || cronRetention || expiredCronRuns);
   const fullKeys =
     full && expiredCronRuns
@@ -239,12 +258,34 @@ function readSessionEntryPage(
     ({ session_key: key }) =>
       selectedKeys.has(key) || (pendingKeys?.has(key) && !isInternalSessionEffectsKey(key)),
   );
-  const payload = selectSessionEntryRows(
-    database,
-    rowProjection,
-    fullKeys,
-    fields ? jsonObjectFieldsForScan(database.db, sessionEntryJson, fields) : undefined,
-  )
+  const project = (projectedFields: NonNullable<typeof fields>) =>
+    jsonObjectFieldsForScan(database.db, sessionEntryJson, projectedFields);
+  const projectedEntry = recoveryFields
+    ? sessionNodeExpression
+        .case()
+        .when(
+          sessionNodeExpression
+            .case()
+            .when(jsonNativeFieldsValid(database.db, sessionEntryJson))
+            .then(
+              sessionNodeExpression.fn<number>("octet_length", [
+                jsonExtractText(database.db, sessionEntryJson, "resumeAfterRestart"),
+              ]),
+            )
+            .end(),
+          ">",
+          RESTART_RECOVERY_MARKER_BYTES,
+        )
+        .then(project(recoveryFields))
+        .else(
+          jsonObjectFieldsForScan(database.db, sessionEntryJson, {
+            ...recoveryFields,
+            resumeAfterRestart: true,
+          }),
+        )
+        .end()
+    : fields && project(fields);
+  const payload = selectSessionEntryRows(database, rowProjection, fullKeys, projectedEntry)
     .select(["current_session_id", "updated_at"])
     .where("session_key", "in", sqliteStringSet(payloadKeys.map((row) => row.session_key)));
   const byteColumns = [
