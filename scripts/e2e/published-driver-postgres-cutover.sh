@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+die() { printf '%s\n' "$*" >&2; exit 1; }
+[[ $# == 5 ]] || die 'usage: published-driver-postgres-cutover.sh SOURCE_DIR T.tgz SHA256 SOURCE_COMMIT NEW_EVIDENCE_DIR'
+ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+source_dir=$(realpath "$1")
+[[ -f "$2" && ! -L "$2" ]] || die 'invalid cutover archive'
+archive=$(realpath "$2")
+export CUTOVER_T_SHA256="$3" CUTOVER_T_COMMIT="$4"
+[[ "$3" =~ ^[0-9a-f]{64}$ && "$4" =~ ^[0-9a-f]{40}$ ]] || die 'invalid cutover seal'
+digest=$(sha256sum "$archive"); [[ ${digest%% *} == "$3" ]] || die 'cutover archive checksum mismatch'
+build=$(tar -xOf "$archive" package/dist/build-info.json)
+manifest="$(dirname "$archive")/install-smoke-candidate-payload.json"
+manifest_sha=${CUTOVER_MANIFEST_SHA256:-}
+producer_harness=""
+producer_attempt=""
+source_archive_sha=""
+if [[ -n "$manifest_sha" || -e "$manifest" || -L "$manifest" ]]; then
+  [[ "$manifest_sha" =~ ^[0-9a-f]{64}$ ]] || die 'producer manifest digest required'
+  [[ -f "$manifest" && ! -L "$manifest" && "${archive##*/}" == candidate.tgz ]] || die 'invalid install-smoke payload'
+  digest=$(sha256sum "$manifest")
+  [[ "${digest%% *}" == "$manifest_sha" ]] || die 'cutover manifest digest mismatch'
+  [[ "${CUTOVER_ARTIFACT_ID:-}" =~ ^[1-9][0-9]*$ && "${CUTOVER_ARTIFACT_RUN_ID:-}" =~ ^[1-9][0-9]*$ ]] || die 'invalid producer artifact or run ID'
+  producer_harness=$(jq -er '.harnessSha' "$manifest")
+  producer_attempt=$(jq -er '.runAttempt' "$manifest")
+  source_archive_sha=$(jq -er '.sourceArchiveSha256' "$manifest")
+  version=$(jq -er '.version' <<<"$build")
+  node "$ROOT_DIR/scripts/install-smoke-candidate-payload.mts" verify \
+    --payload-dir "$(dirname "$archive")" --repository "${CUTOVER_REPOSITORY:?missing repository}" \
+    --target-sha "$CUTOVER_T_COMMIT" --harness-repository "$CUTOVER_REPOSITORY" --harness-sha "$producer_harness" \
+    --run-id "$CUTOVER_ARTIFACT_RUN_ID" --run-attempt "$producer_attempt" --package-version "$version" \
+    --manifest-sha256 "$manifest_sha" --source-archive-sha256 "$source_archive_sha" >/dev/null
+fi
+jq -e --arg sha "$4" --arg seal "$manifest_sha" \
+  'has("commit") and (.commit == $sha or (.commit == null and $seal != ""))' <<<"$build" >/dev/null || die 'cutover archive source mismatch'
+jq -e '.buildId | type == "string" and length > 0' <<<"$build" >/dev/null || die 'cutover archive build ID missing'
+[[ $(git -C "$source_dir" rev-parse HEAD) == "$4" ]] || die 'cutover checkout source mismatch'
+source_status=$(git -C "$source_dir" status --porcelain --untracked-files=normal)
+[[ -z "$source_status" ]] || die 'cutover source is not clean'
+version=$(jq -er '.version' "$source_dir/package.json")
+tar -xOf "$archive" package/package.json | jq -e --arg version "$version" '.name=="openclaw" and .version==$version' >/dev/null || die 'cutover package/source version mismatch'
+jq -e --arg version "$version" '.version==$version' <<<"$build" >/dev/null || die 'cutover build/source version mismatch'
+[[ $(uname -s) == Linux ]] || die 'Linux Docker runner required'
+
+harness=$(git -C "$ROOT_DIR" rev-parse HEAD)
+[[ "${CUTOVER_HARNESS_SHA:?missing harness commit}" == "$harness" ]] || die 'cutover harness revision mismatch'
+kit="$ROOT_DIR/scripts/e2e/lib/upgrade-survivor/postgres-cutover"
+mkdir -m 700 "$5"
+out=$(realpath "$5")
+work="$out/private"
+public="$out/public"
+mkdir -m 700 "$work" "$public"
+jq -n --argjson build "$build" --arg sha "$CUTOVER_T_SHA256" --arg source "$CUTOVER_T_COMMIT" \
+  --arg harness "$harness" --arg producerHarness "$producer_harness" --arg attempt "$producer_attempt" \
+  --arg repo "${CUTOVER_REPOSITORY:-}" --arg manifest "$manifest_sha" --arg sourceArchive "$source_archive_sha" \
+  --arg artifact "${CUTOVER_ARTIFACT_ID:-}" --arg run "${CUTOVER_ARTIFACT_RUN_ID:-}" \
+  '{repository:$repo,source:$source,packageCommit:$build.commit,buildId:$build.buildId,version:$build.version,
+    tSha256:$sha,harness:$harness,producerHarness:$producerHarness,producerAttempt:$attempt,producerRun:$run,
+    artifactId:$artifact,manifestSha256:$manifest,sourceArchiveSha256:$sourceArchive}' >"$public/admission.json"
+chmod 644 "$public/admission.json"
+# shellcheck source=scripts/lib/docker-e2e-image.sh
+source "$ROOT_DIR/scripts/lib/docker-e2e-image.sh"
+export DOCKER_E2E_HARNESS_ROOT_DIR="$source_dir"
+nonce=$(tr -d '-' </proc/sys/kernel/random/uuid)
+label="org.openclaw.cutover=$nonce"
+tag="openclaw-cutover-bare:$nonce"
+pg='pgvector/pgvector:pg17@sha256:ac08538c6f8b9904c33c8224c5e5706dbe760aca29db1d096972b4052c22a75d'
+owned_image=false
+
+clean_resources() {
+  local ids networks cid net left
+  ids=$(docker_e2e_docker_cmd ps -aq --no-trunc --filter "label=$label") || return 1
+  for cid in $ids; do docker_e2e_docker_cmd rm -fv "$cid" >/dev/null || return 1; done
+  networks=$(docker_e2e_docker_cmd network ls --no-trunc -q --filter "label=$label") || return 1
+  for net in $networks; do docker_e2e_docker_cmd network rm "$net" >/dev/null || return 1; done
+  left=$(docker_e2e_docker_cmd ps -aq --no-trunc --filter "label=$label") || return 1
+  [[ -z "$left" ]] || return 1
+  left=$(docker_e2e_docker_cmd network ls -q --filter "label=$label") || return 1
+  [[ -z "$left" ]]
+}
+
+finish() {
+  local rc=$? cleanup=true images
+  trap - EXIT INT TERM HUP
+  clean_resources || cleanup=false
+  if [[ "$owned_image" == true ]]; then
+    images=$(docker_e2e_docker_cmd image ls -q --filter "reference=$tag") || cleanup=false
+    if [[ -n "$images" ]]; then docker_e2e_docker_cmd image rm "$tag" >/dev/null || cleanup=false; fi
+    images=$(docker_e2e_docker_cmd image ls -q --filter "reference=$tag") || cleanup=false
+    [[ -z "$images" ]] || cleanup=false
+  fi
+  jq -n --argjson rc "$rc" --argjson cleaned "$cleanup" \
+    '{exitCode:$rc, resourcesAbsent:$cleaned}' >"$public/cleanup.json" || exit 1
+  [[ "$cleanup" == true ]] || exit 1
+  exit "$rc"
+}
+trap finish EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+python3 -B "$kit/render.py" "$source_dir" "$work/projected"
+mkdir -m 1777 "$work/inputs"
+chmod 755 "$work/projected"
+chmod 644 "$work/projected/"*.mjs
+image_list=$(docker_e2e_docker_cmd image ls -q --filter "reference=$tag")
+[[ -z "$image_list" ]] || die 'cutover image tag collision'
+owned_image=true
+OPENCLAW_SKIP_DOCKER_BUILD=0 docker_e2e_build_or_reuse "$tag" postgres-cutover "$ROOT_DIR/scripts/e2e/Dockerfile" "$source_dir" bare >"$work/bare-build.log" 2>&1
+bare=$(docker_e2e_docker_cmd image inspect --format '{{.Id}}' "$tag")
+docker_e2e_docker_cmd pull "$pg" >"$work/postgres-pull.log" 2>&1
+pg_id=$(docker_e2e_docker_cmd image inspect --format '{{.Id}}' "$pg")
+docker_e2e_docker_run_cmd run --rm --init --label "$label" --cap-drop ALL --security-opt=no-new-privileges \
+  --env CI=true --env GIT_CONFIG_COUNT=1 --env GIT_CONFIG_KEY_0=safe.directory --env GIT_CONFIG_VALUE_0=/source \
+  -v "$source_dir:/source:ro" -v "$archive:/inputs/t.tgz:ro" -v "$public/admission.json:/inputs/admission.json:ro" -v "$work/projected:/projected:ro" \
+  -v "$work/inputs:/output" "$bare" node /projected/release-fixture.mjs /source /inputs/t.tgz /output >"$work/successor-build.log" 2>&1
+read -r CUTOVER_NEXT_SHA256 _ < <(sha256sum "$work/inputs/next.tgz"); export CUTOVER_NEXT_SHA256
+tv=$(jq -er '.previous.version' "$work/inputs/fixture.json")
+jq -n --arg harness "$harness" --arg source "$CUTOVER_T_COMMIT" --arg t "$CUTOVER_T_SHA256" \
+  --arg n "$CUTOVER_NEXT_SHA256" --arg bare "$bare" --arg pg "$pg_id" --arg pgRef "$pg" \
+  --arg artifact "${CUTOVER_ARTIFACT_ID:-}" --arg run "${CUTOVER_ARTIFACT_RUN_ID:-}" \
+  --slurpfile builds "$work/inputs/fixture.json" \
+  '{harness:$harness,source:$source,tSha256:$t,successorSha256:$n,bareImage:$bare,pgImage:$pg,pgDigest:$pgRef,artifactId:$artifact,producerRun:$run,builds:$builds[0]}' >"$public/provenance.json"
+
+for CUTOVER_MODE in reuse recapture; do
+  export CUTOVER_MODE
+  raw="$work/$CUTOVER_MODE"; mkdir -m 1777 "$raw"
+  record="$public/$CUTOVER_MODE"; mkdir -m 700 "$record"
+  net=$(docker_e2e_docker_cmd network create --label "$label" "cutover-$nonce-$CUTOVER_MODE")
+  db="cutover_${CUTOVER_MODE}_${nonce:0:12}"
+  # shellcheck disable=SC2016
+  cid=$(docker_e2e_docker_cmd create --init --label "$label" --network "$net" --network-alias cutover-pg \
+    --user postgres --cap-drop ALL --security-opt=no-new-privileges \
+    --tmpfs /var/lib/postgresql/data:rw,mode=1777 --entrypoint bash "$pg_id" -euc '
+      export PGDATA=/var/lib/postgresql/data/cluster
+      initdb --encoding=UTF8 --auth-local=peer --auth-host=reject >/dev/null
+      printf "local all postgres peer\nhost %s %s all trust\nhost all all all reject\n" "$1" "$1" > "$PGDATA/pg_hba.conf"
+      exec postgres -k /tmp -c listen_addresses="*"
+    ' init "$db")
+  docker_e2e_docker_cmd inspect "$cid" | jq -e '
+    .[0] | (.HostConfig.PortBindings | length == 0) and
+    (all(.Mounts[]?; .Type != "volume" and .Type != "bind")) and
+    (.HostConfig.Tmpfs | has("/var/lib/postgresql/data"))' >/dev/null
+  docker_e2e_docker_cmd start "$cid" >/dev/null
+  control=(exec --user postgres "$cid" psql -X -h /tmp -U postgres -v ON_ERROR_STOP=1)
+  deadline=$(( SECONDS + 90 ))
+  until docker_e2e_docker_cmd exec --user postgres "$cid" pg_isready -q -h /tmp; do
+    (( SECONDS < deadline )) || die 'private PostgreSQL did not become ready'
+    sleep 1
+  done
+  docker_e2e_docker_cmd "${control[@]}" -c "CREATE ROLE $db LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+  docker_e2e_docker_cmd "${control[@]}" -c "CREATE DATABASE $db OWNER $db"
+  docker_e2e_docker_cmd "${control[@]}" -d "$db" -c 'CREATE EXTENSION unaccent; CREATE EXTENSION pg_trgm; CREATE EXTENSION vector;'
+  export OPENCLAW_UPGRADE_TEST_POSTGRES_DSN="postgresql://$db@cutover-pg:5432/$db"
+  export CELL_DEADLINE_EPOCH_SECONDS=$(( $(date +%s) + 1500 ))
+  DOCKER_E2E_CONTAINER_CIDFILE="$work/$CUTOVER_MODE.cid"
+  # shellcheck disable=SC2016
+  OPENCLAW_DOCKER_E2E_RUN_TIMEOUT=1560s docker_e2e_run_with_harness --init --label "$label" --network "$net" \
+    --cap-drop ALL --security-opt=no-new-privileges \
+    -e CELL_DEADLINE_EPOCH_SECONDS -e CUTOVER_MODE -e CUTOVER_T_SHA256 -e CUTOVER_T_COMMIT \
+    -e CUTOVER_NEXT_SHA256 -e OPENCLAW_UPGRADE_TEST_POSTGRES_DSN \
+    -v "$kit:/proof:ro" -v "$archive:/inputs/t.tgz:ro" -v "$public/admission.json:/inputs/admission.json:ro" \
+    -v "$work/inputs/next.tgz:/inputs/next.tgz:ro" -v "$work/inputs/fixture.json:/inputs/fixture.json:ro" \
+    -v "$work/projected/published-driver.mjs:/app/scripts/e2e/lib/upgrade-survivor/published-driver.mjs:ro" \
+    -v "$raw:/tmp/cutover-evidence" "$bare" bash -euc '
+      umask 022
+      node scripts/e2e/lib/upgrade-survivor/published-driver.mjs /inputs/next.tgz /tmp/cutover-evidence "$1"
+      cd /tmp/cutover-evidence
+      for f in migration-*.json product-evidence.json stop-service-exit.json; do
+        [[ -f "$f" && ! -L "$f" ]] && chmod 644 "$f" || exit 1
+      done
+    ' cutover "$tv" >"$work/$CUTOVER_MODE.log" 2>&1
+  jq -e '.exitCode == 0 and .processTreeState == "terminated"' "$raw/stop-service-exit.json" >/dev/null
+  [[ ! -e "$raw/failure.json" && ! -e "$raw/retained-runtime.json" ]] || die 'service cleanup incomplete'
+  jq -e --arg mode "$CUTOVER_MODE" 'select(.mode==$mode and .ledger.verification.coreReady==true and (.postCaptureAck.method | type=="string")) |
+    {mode,runId,decision,source,prepared,restoredAnchor,postCaptureAck,restoredPid,preparedMarker,originalMarker,postRestoreMarker,ownedNamespaces,ledger:{phase:.ledger.phase,status:.ledger.status,runningBuildId:.ledger.verification.runningBuildId,rollback:.ledger.verification.rollbackOutcome.status,coreReady:.ledger.verification.coreReady}}' \
+    "$raw/product-evidence.json" >"$record/product.json"
+  jq -se 'map({pid,attempt,runId:.trial.runId,launcherSha,buildId:.build.buildId,version:.active.version,minReader:.active.minReader,preimage:.pre.anchor,preVersion:.pre.version,imageSha}) | select(length > 0)' \
+    "$raw"/migration-*.json >"$record/migrations.json"
+  app=$(cat "$DOCKER_E2E_CONTAINER_CIDFILE")
+  [[ "$cid" =~ ^[0-9a-f]{64}$ && "$app" =~ ^[0-9a-f]{64}$ && "$net" =~ ^[0-9a-f]{64}$ ]] || die 'missing container or network identity'
+  clean_resources
+  for id in "$cid" "$app"; do
+    left=$(docker_e2e_docker_cmd ps -aq --no-trunc --filter "id=$id")
+    [[ -z "$left" ]] || die 'fixture container remains after cleanup'
+  done
+  left=$(docker_e2e_docker_cmd network ls -q --filter "id=$net")
+  [[ -z "$left" ]] || die 'fixture network remains after cleanup'
+  jq -n --arg pg "$cid" --arg net "$net" --arg app "$app" \
+    '{serviceStopped:true,containersAbsent:true,networkAbsent:true,pgData:"tmpfs",pg:$pg,network:$net,app:$app}' >"$record/cleanup.json"
+done

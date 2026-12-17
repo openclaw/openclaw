@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { sealInstallSmokeCandidatePayload } from "../../scripts/install-smoke-candidate-payload.mts";
 import { shouldRunPublishedDriverUpdate } from "../../scripts/lib/ci-published-driver-update-plan.mts";
 import { mainLanes } from "../../scripts/lib/docker-e2e-scenarios.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -128,6 +129,242 @@ it("keeps candidate execution read-only with permissions granted by its caller",
   const download = actionStep("actions/download-artifact@");
   expect(download.with["artifact-ids"]).toBe("${{ inputs.candidate_artifact_id }}");
   expect(download.with["github-token"]).toBe("${{ github.token }}");
+});
+
+it("routes the installed PostgreSQL proof only with a selected source commit", () => {
+  const cutover = updateWorkflow.jobs["postgres-cutover"];
+  expect(cutover).toBeDefined();
+  for (const [source, installer, old, proof, shell] of [
+    ["", "", true, false, false],
+    ["", "b".repeat(40), false, false, true],
+    ["a".repeat(40), "", false, true, false],
+    ["a".repeat(40), "b".repeat(40), false, true, false],
+  ] as const) {
+    const context = {
+      ...baseContext,
+      inputs: { cutover_source_sha: source, shell_installer_ref: installer },
+    };
+    for (const [job, expected] of [
+      [updateJob, old],
+      [cutover, proof],
+      [updateWorkflow.jobs["shell-installer"], shell],
+    ] as const) {
+      expect(evaluateWorkflowExpression(`\${{ ${job.if} }}`, context)).toBe(expected);
+    }
+  }
+  expect(cutover.permissions ?? updateWorkflow.permissions).toEqual({
+    contents: "read",
+    actions: "read",
+  });
+  const download = cutover.steps.find((step: WorkflowStep) =>
+    step.uses?.startsWith("actions/download-artifact@"),
+  );
+  const cell = requiredWorkflowStep(cutover.steps, "Qualify installed reuse and recapture");
+  expect(cell.env.CUTOVER_ARTIFACT_ID).toBe(download?.with?.["artifact-ids"]);
+  expect(cell.env.CUTOVER_ARTIFACT_RUN_ID).toBe(download?.with?.["run-id"]);
+  expect(cell.env.CUTOVER_MANIFEST_SHA256).toBe("${{ inputs.cutover_manifest_sha256 }}");
+  expect(cell.env.CUTOVER_REPOSITORY).toBe("${{ github.repository }}");
+  const refs = cutover.steps.filter((s: WorkflowStep) => s.uses?.startsWith("actions/checkout@"));
+  expect(refs.map((s: WorkflowStep) => s.with?.ref)).toEqual([
+    "${{ github.sha }}",
+    "${{ inputs.cutover_source_sha }}",
+  ]);
+  expect(refs.every((s: WorkflowStep) => s.with?.["persist-credentials"] === false)).toBe(true);
+});
+
+it.each([
+  ["a".repeat(40), "b".repeat(64), "candidate.tgz", "", true],
+  ["main", "b".repeat(64), "candidate.tgz", "", false],
+  ["a".repeat(40), "b".repeat(64), "../candidate.tgz", "", false],
+  ["a".repeat(40), "b".repeat(64), "candidate.tgz", "main", false],
+])(
+  "admits only an unambiguous sealed cutover request (%s, %s, %s, %s)",
+  (source, digest, filename, installer, accepted) => {
+    const f = fixture("cutover-inputs");
+    const step = requiredWorkflowStep(
+      updateWorkflow.jobs["postgres-cutover"].steps,
+      "Validate cutover inputs",
+    );
+    const result = f.run(step.run, {
+      T_SOURCE: source,
+      T_SHA256: digest,
+      T_FILENAME: filename,
+      INSTALLER: installer,
+    });
+    expect(result.status === 0).toBe(accepted);
+  },
+);
+
+it.each(["checksum", "source"] as const)(
+  "refuses an installed cutover %s mismatch before setup",
+  (bad) => {
+    const f = fixture("cutover-seal");
+    const expected = "a".repeat(40);
+    f.file(
+      "package/dist/build-info.json",
+      JSON.stringify({ commit: "b".repeat(40), buildId: "fixture" }),
+    );
+    const packed = f.run("tar -czf candidate.tgz package", {});
+    expect(packed.status).toBe(0);
+    const digest = createHash("sha256")
+      .update(readFileSync(f.file("candidate.tgz")))
+      .digest("hex");
+    f.executable("docker", ["#!/bin/sh", "touch unexpected-docker", "exit 1"]);
+    const outcome = f.run(
+      'bash "$WRAPPER" "$PWD" "$PWD/candidate.tgz" "$HASH" "$SOURCE" "$PWD/evidence"',
+      {
+        WRAPPER: path.resolve("scripts/e2e/published-driver-postgres-cutover.sh"),
+        HASH: bad === "checksum" ? "0".repeat(64) : digest,
+        SOURCE: expected,
+      },
+    );
+    expect(outcome.status).not.toBe(0);
+    expect(outcome.stderr).toContain(
+      bad === "checksum" ? "cutover archive checksum mismatch" : "cutover archive source mismatch",
+    );
+    expect(existsSync(f.file("unexpected-docker"))).toBe(false);
+    expect(existsSync(f.file("evidence"))).toBe(false);
+  },
+);
+
+it.each([
+  "valid",
+  "targetSha",
+  "runId",
+  "repository",
+  "checksum",
+  "manifest",
+  "size",
+  "packageCommit",
+  "noSeal",
+  "bareNull",
+  "filename",
+  "buildId",
+  "checkout",
+  "dirty",
+] as const)("binds the install-smoke payload before Docker: %s", async (variant) => {
+  const f = fixture("cutover-install-smoke");
+  const head = "a".repeat(40),
+    other = "b".repeat(40),
+    version = "2026.12.14",
+    buildId = "compiled-from-source-archive";
+  const pkg = JSON.stringify({ name: "openclaw", version });
+  f.file("repo/scripts/install.sh", "#!/bin/sh\ntrue\n");
+  f.file("repo/scripts/install-cli.sh", "#!/bin/sh\ntrue\n");
+  f.file("src/package.json", pkg);
+  f.file("package/package.json", pkg);
+  f.file(
+    "package/dist/build-info.json",
+    JSON.stringify({
+      buildId: variant === "buildId" ? "" : buildId,
+      version,
+      commit: variant === "packageCommit" ? other : null,
+    }),
+  );
+  expect(
+    f.run(
+      "mkdir package-output; tar -czf repo.tgz repo && tar -czf package-output/candidate.tgz package",
+      {},
+    ).status,
+  ).toBe(0);
+  const manifest = await sealInstallSmokeCandidatePayload({
+    archivePath: f.file("repo.tgz"),
+    packageDir: f.file("package-output"),
+    outputDir: f.file("payload"),
+    harnessRepository: "openclaw/openclaw",
+    harnessSha: other,
+    repository: variant === "repository" ? "example/fork" : "openclaw/openclaw",
+    targetSha: head,
+    runId: "123",
+    runAttempt: "2",
+  });
+  if (variant === "size") {
+    for (const file of manifest.files) {
+      if (file.role === "package") {
+        file.size++;
+      }
+    }
+    f.file("payload/install-smoke-candidate-payload.json", JSON.stringify(manifest));
+  }
+  const sha = (file: string) =>
+    createHash("sha256")
+      .update(readFileSync(f.file(file)))
+      .digest("hex");
+  const digest = sha("payload/candidate.tgz"),
+    manifestSha = sha("payload/install-smoke-candidate-payload.json");
+  for (const name of ["release-fixture.mjs", "published-driver.mjs"]) {
+    const rel = `scripts/e2e/lib/upgrade-survivor/${name}`;
+    f.file("src/" + rel, readFileSync(rel, "utf8"));
+  }
+  f.executable("git", [
+    "#!/bin/sh",
+    'case "$3" in rev-parse) if [ "$2" = "$SOURCE_DIR" ]; then echo "$CHECKOUT"; else echo "$CUTOVER_HARNESS_SHA"; fi;; status) if [ "$DIRTY" = 1 ]; then echo " M package.json"; fi;; *) exit 2;; esac',
+  ]);
+  f.executable("docker", ["#!/bin/sh", "touch reached-docker; exit 42"]);
+  if (variant === "filename") {
+    copyFileSync(f.file("payload/candidate.tgz"), f.file("payload/other.tgz"));
+  }
+  const archive =
+    variant === "filename"
+      ? "payload/other.tgz"
+      : variant === "bareNull"
+        ? "package-output/candidate.tgz"
+        : "payload/candidate.tgz";
+  const result = f.run(
+    'bash "$WRAPPER" "$SOURCE_DIR" "$ARCHIVE" "$HASH" "$SOURCE" "$PWD/evidence"',
+    {
+      WRAPPER: path.resolve("scripts/e2e/published-driver-postgres-cutover.sh"),
+      SOURCE_DIR: f.file("src"),
+      ARCHIVE: f.file(archive),
+      HASH: variant === "checksum" ? "0".repeat(64) : digest,
+      SOURCE: variant === "targetSha" ? other : head,
+      CHECKOUT: variant === "checkout" ? other : head,
+      DIRTY: variant === "dirty" ? "1" : "0",
+      CUTOVER_HARNESS_SHA: "c".repeat(40),
+      CUTOVER_ARTIFACT_ID: "45",
+      CUTOVER_ARTIFACT_RUN_ID: variant === "runId" ? "124" : "123",
+      CUTOVER_REPOSITORY: "openclaw/openclaw",
+      CUTOVER_MANIFEST_SHA256:
+        variant === "noSeal" || variant === "bareNull"
+          ? ""
+          : variant === "manifest"
+            ? "f".repeat(64)
+            : manifestSha,
+    },
+  );
+  expect(existsSync(f.file("reached-docker")), result.stderr).toBe(variant === "valid");
+  expect(sha("payload/candidate.tgz")).toBe(digest);
+  if (variant === "valid") {
+    expect(JSON.parse(f.read("evidence/public/admission.json"))).toMatchObject({
+      source: head,
+      packageCommit: null,
+      buildId,
+      tSha256: digest,
+      producerRun: "123",
+      manifestSha256: manifestSha,
+      producerHarness: other,
+      harness: "c".repeat(40),
+    });
+  } else {
+    expect(result.status).not.toBe(0);
+    expect(existsSync(f.file("evidence"))).toBe(false);
+    const expected = {
+      targetSha: "targetSha",
+      runId: "runId",
+      repository: "repository",
+      checksum: "checksum mismatch",
+      manifest: "manifest digest",
+      size: "digest does not match for candidate.tgz",
+      packageCommit: "archive source mismatch",
+      noSeal: "manifest digest required",
+      bareNull: "archive source mismatch",
+      filename: "invalid install-smoke payload",
+      buildId: "archive build ID missing",
+      checkout: "checkout source mismatch",
+      dirty: "source is not clean",
+    };
+    expect(result.stderr).toContain(expected[variant]);
+  }
 });
 
 it("passes the candidate companion registry through the native installer job", () => {

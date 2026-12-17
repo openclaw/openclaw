@@ -508,6 +508,8 @@ const repositoryScriptEntries = [
   "scripts/e2e/lib/upgrade-survivor/projects-doctor.mjs!",
   // published-driver-update-docker.sh launches this managed-update proof inside Docker.
   "scripts/e2e/lib/upgrade-survivor/published-driver.mjs!",
+  "scripts/e2e/lib/upgrade-survivor/postgres-cutover/observe.mjs!",
+  "scripts/e2e/lib/upgrade-survivor/postgres-cutover/qualify.mjs!",
   "scripts/e2e/lib/upgrade-survivor/published-driver-plugin-publication.mjs!",
   // Published driver CI executes the PostgreSQL upgrade against its service database.
   "scripts/e2e/lib/upgrade-survivor/published-driver-postgres.mjs!",

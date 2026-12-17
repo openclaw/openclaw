@@ -3,6 +3,14 @@ name: Published driver update
 on:
   workflow_call:
     inputs:
+      cutover_manifest_sha256:
+        description: "Install-smoke producer manifest SHA-256; use candidate.tgz and its inner SHA-256 for this payload"
+        default: ""
+        type: string
+      cutover_source_sha:
+        description: "Opt in to installed PostgreSQL cutover; full sealed package source commit (empty keeps existing behavior)"
+        default: ""
+        type: string
       candidate_artifact_id:
         required: true
         type: string
@@ -35,6 +43,14 @@ on:
 
   workflow_dispatch:
     inputs:
+      cutover_manifest_sha256:
+        description: "Install-smoke producer manifest SHA-256; use candidate.tgz and its inner SHA-256 for this payload"
+        default: ""
+        type: string
+      cutover_source_sha:
+        description: "Opt in to installed PostgreSQL cutover; full sealed package source commit (empty keeps existing behavior)"
+        default: ""
+        type: string
       candidate_artifact_id:
         required: true
         type: string
@@ -59,7 +75,7 @@ permissions:
 jobs:
   update:
     name: Published driver update
-    if: inputs.shell_installer_ref == ''
+    if: inputs.shell_installer_ref == '' && inputs.cutover_source_sha == ''
     runs-on: ubuntu-24.04
     services:
       postgres:
@@ -270,9 +286,73 @@ jobs:
           path: .artifacts/published-driver-update
           retention-days: 7
 
+  postgres-cutover:
+    name: Installed PostgreSQL cutover
+    if: inputs.cutover_source_sha != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Validate cutover inputs
+        env:
+          INSTALLER: ${{ inputs.shell_installer_ref }}
+          PAYLOAD_DIGEST: ${{ inputs.cutover_manifest_sha256 }}
+          T_SOURCE: ${{ inputs.cutover_source_sha }}
+          T_SHA256: ${{ inputs.candidate_sha256 }}
+          T_FILENAME: ${{ inputs.candidate_file_name }}
+        run: |
+          set -euo pipefail
+          [[ -z "$INSTALLER" ]]
+          [[ -z "${PAYLOAD_DIGEST:-}" || ( "$PAYLOAD_DIGEST" =~ ^[0-9a-f]{64}$ && "$T_FILENAME" == candidate.tgz ) ]]
+          [[ "$T_SOURCE" =~ ^[0-9a-f]{40}$ && "$T_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$T_FILENAME" =~ ^[a-zA-Z0-9._-]+\.tgz$ ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.cutover_source_sha }}
+          path: cutover-source
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ inputs.candidate_artifact_id }}
+          path: ${{ runner.temp }}/cutover-package
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run_id || github.run_id }}
+          digest-mismatch: error
+          merge-multiple: true
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.22.1"
+          package-manager-cache: false
+      - name: Qualify installed reuse and recapture
+        timeout-minutes: 110
+        env:
+          CUTOVER_HARNESS_SHA: ${{ github.sha }}
+          CUTOVER_REPOSITORY: ${{ github.repository }}
+          CUTOVER_MANIFEST_SHA256: ${{ inputs.cutover_manifest_sha256 }}
+          CUTOVER_ARTIFACT_ID: ${{ inputs.candidate_artifact_id }}
+          CUTOVER_ARTIFACT_RUN_ID: ${{ inputs.candidate_run_id || github.run_id }}
+          T_SOURCE: ${{ inputs.cutover_source_sha }}
+          T_SHA256: ${{ inputs.candidate_sha256 }}
+          T_FILENAME: ${{ inputs.candidate_file_name }}
+        run: |
+          timeout --signal=TERM --kill-after=90s 105m bash scripts/e2e/published-driver-postgres-cutover.sh \
+            "$GITHUB_WORKSPACE/cutover-source" "$RUNNER_TEMP/cutover-package/$T_FILENAME" \
+            "$T_SHA256" "$T_SOURCE" "$RUNNER_TEMP/postgres-cutover"
+      - name: Preserve cutover receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: postgres-cutover-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/postgres-cutover/public
+          retention-days: 7
+          if-no-files-found: warn
+
   shell-installer:
     name: npm shell installer / native systemd
-    if: inputs.shell_installer_ref != ''
+    if: inputs.shell_installer_ref != '' && inputs.cutover_source_sha == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
