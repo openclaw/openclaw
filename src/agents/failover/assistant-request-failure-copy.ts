@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
@@ -296,11 +297,9 @@ const ECHOED_OUTPUT_PATTERN =
 const IDENTIFIER_PATTERNS: ReadonlyArray<[RegExp, string]> = [
   [/\b[a-z][\w+.-]*:\/\/\S+/giu, "[url]"],
   [/[\w.%+-]+@[\w-]+(?:\.[\w-]+)+/gu, "[email]"],
-  [
-    /\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b|\b[\da-f]{0,4}(?::[\da-f]{0,4}){2,7}:[\da-f]{1,4}\b/giu,
-    "[ip]",
-  ],
-  [/(?:\b[a-z]:\\|~\/|\.{0,2}\/)[^\s/\\]+(?:[/\\][^\s/\\]+)+/giu, "[path]"],
+  [/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/gu, "[ip]"],
+  [/(?:\b[a-z]:[/\\]|\\\\|~[/\\]|\.{0,2}\/)[^\s<>"']+/giu, "[path]"],
+  [/\b(?=[a-z\d.-]*[a-z])[a-z\d][a-z\d.-]*:\d+\b/giu, "[host]"],
   [/\b(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z]{2,}\b/giu, "[host]"],
   [
     /\b(?:org|user|usr|acct|account|proj|project|sess|team|ws)[-_][\w-]{4,}|\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b|\b\d{10,}\b|\b(?=\w*\d)(?=\w*[a-z])\w{24,}\b/giu,
@@ -311,7 +310,16 @@ const IDENTIFIER_PATTERNS: ReadonlyArray<[RegExp, string]> = [
 function stripIdentifiers(detail: string): string {
   return IDENTIFIER_PATTERNS.reduce(
     (value, [pattern, label]) => value.replace(pattern, label),
-    detail,
+    detail
+      .replace(/\[(?!output\])[\w.-]+\](?::\d+)?/giu, "[host]")
+      .replace(/\[([\da-f:.]+(?:%[\w.-]+)?)\](?::\d+)?/giu, (match, host: string) =>
+        isIP(host.split("%")[0] ?? "") ? "[ip]" : match,
+      )
+      .replace(/(?<![\w:])(?:[\da-f]{0,4}:){2,}[\da-f:.]*(?:%[\w.-]+)?(?![\w:])/giu, (host) => {
+        const address = host.replace(/\.+$/u, "");
+        const candidate = isIP(address.split("%")[0] ?? "") ? address : address.replace(/:$/u, "");
+        return isIP(candidate.split("%")[0] ?? "") ? `[ip]${host.slice(candidate.length)}` : host;
+      }),
   );
 }
 

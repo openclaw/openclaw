@@ -68,15 +68,20 @@ export function telegramTargetForAccount(value: string, accountId: string): stri
     : undefined;
 }
 
-export function telegramGroupBindingPeer(value: string, accountId?: string | null) {
+export function telegramBindingPeer(value: string, accountId?: string | null) {
   const target = telegramTargetForAccount(value, normalizeAccountId(accountId));
-  if (!target?.startsWith("-")) {
+  if (!target) {
     return undefined;
   }
-  return (
-    parseTelegramTopicConversation({ conversationId: target })?.canonicalConversationId ??
-    normalizeTelegramLookupTarget(target)
-  );
+  const topic = parseTelegramTopicConversation({ conversationId: target });
+  if (target.startsWith("-")) {
+    return topic?.canonicalConversationId ?? normalizeTelegramLookupTarget(target);
+  }
+  return topic?.thread.scope === "dm"
+    ? topic.canonicalConversationId
+    : resolveTelegramChatType(target) === "direct"
+      ? target
+      : undefined;
 }
 
 export function parseTelegramTopicConversation(params: {

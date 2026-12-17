@@ -230,7 +230,7 @@ describe("embedded system prompt MCP server instructions", () => {
           api: "openai-responses",
           baseUrl: "https://api.openai.com/v1",
         });
-        const capabilityToolNames = new Set(tools.map((tool) => tool.name));
+        const visibleAllowedToolNames = new Set(tools.map((tool) => tool.name));
         const initial = await prepareEmbeddedAttemptSystemPrompt({
           attempt: {
             provider: model.provider,
@@ -250,7 +250,8 @@ describe("embedded system prompt MCP server instructions", () => {
           }),
           bootstrap: createEmptyPromptBootstrap(),
           activeContextEngine: undefined,
-          capabilityToolNames,
+          capabilityToolNames: new Set(),
+          visibleAllowedToolNames,
           effectiveTools: tools,
           isRawModelRun: false,
           modelToolsEnabled: true,
@@ -259,7 +260,16 @@ describe("embedded system prompt MCP server instructions", () => {
           toolSearchRuntimeConfig: {},
         });
         expect(initial.systemPromptText).toContain("Leaked guidance.");
-        capabilityToolNames.clear();
+        visibleAllowedToolNames.clear();
+        const restricted = (await initial.prepareToolPrompt!(tools))(initial.systemPromptText);
+        expect(restricted).not.toContain("Cite sources.");
+        expect(restricted).not.toContain("Leaked guidance.");
+
+        for (const tool of tools) {
+          visibleAllowedToolNames.add(tool.name);
+        }
+        const restored = (await initial.prepareToolPrompt!(tools))(restricted);
+        expect(restored).toBe(initial.systemPromptText);
         const refresh = await initial.prepareToolPrompt!([]);
         const refreshed = refresh(initial.systemPromptText);
 

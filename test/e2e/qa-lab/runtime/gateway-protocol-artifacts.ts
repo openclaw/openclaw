@@ -472,7 +472,7 @@ async function runGatewayProtocolArtifactsProducer(
         "scripts/protocol-gen-swift.ts",
         "apps/shared/OpenClawKit/Tests/OpenClawKitTests/GatewayProtocolGeneratedModelsTests.swift",
       ],
-      docsRefs: ["docs/gateway/protocol.md", "docs/reference/test/local.md"],
+      docsRefs: ["docs/gateway/protocol.md", "contributing/reference/test/local.md"],
       id: "gateway-protocol-artifacts",
       sourcePath: SOURCE_PATH,
       title: "Gateway published protocol artifacts",

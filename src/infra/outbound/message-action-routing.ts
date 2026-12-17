@@ -138,6 +138,7 @@ type PreparedMessageRoute = {
   channelPlugin: ChannelPlugin;
   accountId?: string | null;
   dryRun: boolean;
+  gatewaySelectsAccount: boolean;
   defersExternalTargetResolution: boolean;
   assertReadAuthorityCurrent?: () => void;
   assertTargetAuthorityCurrent?: () => void;
@@ -211,7 +212,7 @@ export async function prepareMessageRoute(params: {
       agentId,
       channel,
       channelPlugin,
-      resolveActionContextTarget(action, actionParams, channelPlugin.threading),
+      resolveActionContextTarget({ action, args: actionParams, channel, plugin: channelPlugin }),
     );
   }
   if (
@@ -304,6 +305,7 @@ export async function prepareMessageRoute(params: {
     telegramPostingRestrictions,
     accountId,
     dryRun,
+    gatewaySelectsAccount,
     defersExternalTargetResolution,
     assertReadAuthorityCurrent,
     assertTargetAuthorityCurrent,

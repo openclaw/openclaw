@@ -78,11 +78,11 @@ export async function settleAgentFallbackCycle(params: {
   const deferredTerminal = resolveDeferredLifecycleTerminal(
     runResult,
     deferredLifecycleError,
+    terminalOutcome.status === "timeout" ? terminalOutcome.error : userFacingErrorPayload,
     terminalMetadata,
   );
   const terminalErrorMessage =
     deferredTerminal.error ??
-    (terminalOutcome.status === "timeout" ? terminalOutcome.error : userFacingErrorPayload) ??
     hostMissingReplyError ??
     (embeddedError ? "Agent run failed" : undefined);
   const emitSettledLifecycleError = (error: Error, extraData?: Record<string, unknown>) => {

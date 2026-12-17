@@ -16,6 +16,7 @@ import type { MessageToolsConfig } from "../../config/types.tools.js";
 import type { MessagePresentation } from "../../interactive/payload.js";
 import { readTrimmedStringAlias } from "../../utils/string-readers.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
+import { resolveActionDeliveryTargetAlias } from "./message-action-spec.js";
 import { normalizeTargetForProvider } from "./target-normalization.js";
 import { formatTargetDisplay, lookupDirectoryDisplay } from "./target-resolver.js";
 
@@ -138,31 +139,42 @@ export function resolveThreadContextTarget(
   return threadId ? threading?.resolveCurrentChannelId?.({ to, threadId }) : undefined;
 }
 
-export function resolveActionContextTarget(
-  action: ChannelMessageActionName,
-  args: Record<string, unknown>,
-  threading?: ChannelThreadingAdapter,
-  currentTarget?: string,
-) {
+type ActionTargetContext = {
+  channel: ChannelId;
+  plugin?: Pick<ChannelPlugin, "threading" | "actions">;
+  action: ChannelMessageActionName;
+  args: Record<string, unknown>;
+};
+
+export function resolveActionContextTarget(params: ActionTargetContext, currentTarget?: string) {
+  const { action, args, channel, plugin } = params;
+  const threading = plugin?.threading;
   const preferChannel = resolveChannelMessageActionFacts(action)?.preferChannelId;
-  const target = readTrimmedStringAlias(
+  const requested = readTrimmedStringAlias(
     args,
     preferChannel ? ["channelId", "to"] : ["to", "channelId"],
   );
-  const to = target ?? currentTarget;
+  const aliasSpec = plugin?.actions?.messageActionTargetAliases?.[action];
+  let native: string | undefined;
+  if (aliasSpec) {
+    const { target: _target, to: _to, ...aliases } = args;
+    native = resolveActionDeliveryTargetAlias(action, aliases, { channel, aliasSpec });
+  }
   const threadTarget = resolveActionThreadTarget(action, threading);
-  const effective =
+  const project = (to?: string) =>
     to && (threadTarget === "delivery" || threadTarget === "explicit")
       ? (resolveThreadContextTarget(to, args.threadId, threading) ?? to)
-      : target;
-  return { target: effective, parentTarget: effective !== to ? to : undefined };
+      : to;
+  const to = native ?? requested ?? currentTarget;
+  const target = project(to);
+  return {
+    target,
+    parentTarget: target !== to ? to : undefined,
+    additionalTarget: native && requested !== native ? project(requested) : undefined,
+  };
 }
 
-export function enforceCrossContextPolicy(params: {
-  channel: ChannelId;
-  plugin?: Pick<ChannelPlugin, "threading">;
-  action: ChannelMessageActionName;
-  args: Record<string, unknown>;
+export function enforceCrossContextPolicy(params: ActionTargetContext & {
   toolContext?: ChannelThreadingToolContext;
   cfg: OpenClawConfig;
   agentId?: string | null;
@@ -199,25 +211,23 @@ export function enforceCrossContextPolicy(params: {
     return;
   }
 
-  const threading = (params.plugin ?? getChannelPlugin(params.channel))?.threading;
-  const { target } = resolveActionContextTarget(
-    params.action,
-    params.args,
-    threading,
-    currentTarget,
+  const plugin = params.plugin ?? getChannelPlugin(params.channel);
+  const threading = plugin?.threading;
+  const { target, additionalTarget } = resolveActionContextTarget({ ...params, plugin }, currentTarget);
+  const deniedTarget = [target, additionalTarget].find(
+    (candidate): candidate is string =>
+      candidate !== undefined &&
+      isCrossContextTarget(
+        { channel: params.channel, target: candidate, toolContext: params.toolContext },
+        threading,
+      ),
   );
-  if (
-    !target ||
-    !isCrossContextTarget(
-      { channel: params.channel, target, toolContext: params.toolContext },
-      threading,
-    )
-  ) {
+  if (!deniedTarget) {
     return;
   }
 
   throw new MessageActionDeniedError(
-    `Cross-context messaging denied: action=${params.action} target="${target}" while bound to "${currentTarget}" (channel=${params.channel}).`,
+    `Cross-context messaging denied: action=${params.action} target="${deniedTarget}" while bound to "${currentTarget}" (channel=${params.channel}).`,
     "message_cross_context_denied",
     "message-cross-context:target",
   );

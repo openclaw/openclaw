@@ -347,7 +347,9 @@ export async function deleteForumTopicTelegram(
     }
     if (recorded && warnings.length) {
       warnings.push(
-        "Telegram deleted the topic. Repeat the same confirmed command to retry local cleanup only.",
+        direct
+          ? "Telegram deleted the topic. Repeat the same command with the same bot to retry local cleanup only. Do not retry after replacing the bot."
+          : "Telegram deleted the topic. Repeat the same confirmed command to retry local cleanup only.",
       );
     }
     return {

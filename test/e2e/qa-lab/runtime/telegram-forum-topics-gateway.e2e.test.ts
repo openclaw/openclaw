@@ -49,6 +49,22 @@ test("a Telegram topic keeps its address through operator actions and a General 
                   match: {
                     channel: "telegram",
                     accountId: "proof",
+                    peer: { kind: "direct", id: "456" },
+                  },
+                },
+                {
+                  agentId: "ops",
+                  match: {
+                    channel: "telegram",
+                    accountId: "proof",
+                    peer: { kind: "direct", id: "tg:proof:456:77" },
+                  },
+                },
+                {
+                  agentId: "qa",
+                  match: {
+                    channel: "telegram",
+                    accountId: "proof",
                     peer: { kind: "group", id: "-1001" },
                   },
                 },
@@ -77,17 +93,23 @@ test("a Telegram topic keeps its address through operator actions and a General 
             idempotencyKey: `forum-${++request}`,
           });
         const to = String(chat.id);
-        const list = (agentId = "qa") =>
+        const list = (agentId = "qa", parent = to) =>
           gateway.call("conversations.list", {
             agentId,
             channel: "telegram",
-            threads: { accountId: "proof", parent: to },
+            threads: { accountId: "proof", parent },
           });
         const bound = {
           conversations: [
             { target: "-1001:topic:7", threadId: "7", thread: { source: "binding" } },
           ],
         };
+        expect(await list("qa", "456")).toMatchObject({ conversations: [] });
+        expect(await list("ops", "456")).toMatchObject({
+          conversations: [
+            { target: "456:topic:77", threadId: "77", thread: { source: "binding" } },
+          ],
+        });
         expect(await list()).toMatchObject({ conversations: [] });
         expect(await list("ops")).toMatchObject(bound);
         const created = await act("topic-create", { to, name: "Builds" });

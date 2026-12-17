@@ -33,7 +33,10 @@ export function resolveActionThreadTarget(
 ) {
   return (
     resolveChannelMessageActionFacts(action)?.threadTarget ??
-    (threading?.deliveryThreadIds?.[action] ? "delivery" : undefined)
+    (threading?.deliveryThreadIds?.[action] ||
+    (action === "sticker" && threading?.isThreadAddressedByTarget)
+      ? "delivery"
+      : undefined)
   );
 }
 
