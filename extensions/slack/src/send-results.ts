@@ -43,6 +43,7 @@ export function annotateSlackPostResult(
   teamId?: string,
   blocks?: (Block | KnownBlock)[],
   acceptedText?: string,
+  preparedRoute?: SlackPreparedRoute,
 ): SlackSendResult {
   const parts: SlackPostPart[] = result.receipt.parts;
   for (const part of parts) {
@@ -54,13 +55,18 @@ export function annotateSlackPostResult(
     }
   }
   const slackQuestionActionIds = resolveSlackQuestionActionIds(blocks);
-  return slackQuestionActionIds.length
+  return slackQuestionActionIds.length || preparedRoute
     ? {
         ...result,
         meta: {
           ...result.meta,
-          slackQuestionActionIds,
-          [SLACK_QUESTION_FINALIZATION_BLOCKS]: blocks,
+          ...(slackQuestionActionIds.length
+            ? {
+                slackQuestionActionIds,
+                [SLACK_QUESTION_FINALIZATION_BLOCKS]: blocks,
+              }
+            : {}),
+          ...(preparedRoute ? { slackPreparedRoute: preparedRoute } : {}),
         },
       }
     : result;

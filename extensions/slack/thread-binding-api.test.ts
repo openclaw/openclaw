@@ -1,5 +1,7 @@
-import type { WebClient } from "@slack/web-api";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { WebClient } from "@slack/web-api";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   captureDeliveryPlacementEvidence,
   resolveDeliveryPlacementEvidence,
@@ -144,6 +146,313 @@ describe("Slack DM delivery placement evidence (#225298)", () => {
         reported: { targets: ["channel:D12345678"], threads: ["1782584647.000099"] },
         contexts: [fact!],
       }),
+    ).toBeUndefined();
+  });
+
+  it("keeps queued slackPreparedRoute bound to looked-up DM channel on response channel mismatch", async () => {
+    const stub = {
+      chat: {
+        postMessage: vi.fn<Post>(async () => ({
+          ok: true,
+          channel: "D0OTHERDM",
+          ts: "1782584647.000020",
+        })),
+      },
+      conversations: {
+        open: vi.fn<Lookup>(async () => ({ channel: { id: "D0OWNERDM" } })),
+      },
+    } as const;
+
+    const result = await sendMessageSlack("user:U12345678", "scheduled report", {
+      cfg: { channels: { slack: { botToken: "xoxb-test" } } },
+      client: stub as unknown as WebClient,
+      deliveryQueueId: "queue-conflict",
+    });
+
+    expect(result.channelId).toBe("D0OTHERDM");
+    expect(result.meta?.slackPreparedRoute).toEqual({
+      requestedTo: "user:U12345678",
+      recipientKind: "user",
+      recipientId: "U12345678",
+      channelId: "D0OWNERDM",
+    });
+
+    const placement = captureDeliveryPlacementEvidence(
+      {
+        channel: "slack",
+        messageId: result.messageId,
+        target: { kind: "channel", id: result.channelId },
+        meta: result.meta,
+        receipt: result.receipt,
+      },
+      "slack",
+    );
+
+    expect(
+      resolveDeliveryPlacementEvidence(placement, {
+        channel: "slack",
+        to: "user:U12345678",
+      }),
+    ).toBeUndefined();
+  });
+
+  it("attaches slackPreparedRoute on block sends and delivery callbacks", async () => {
+    const seenCallbacks: Array<{ channelId: string; routeChannel?: string }> = [];
+    const stub = {
+      chat: {
+        postMessage: vi.fn<Post>(async () => ({
+          ok: true,
+          channel: "D12345678",
+          ts: "1782584647.000030",
+        })),
+      },
+      conversations: {
+        open: vi.fn<Lookup>(async () => ({ channel: { id: "D12345678" } })),
+      },
+    } as const;
+
+    const result = await sendMessageSlack("user:U12345678", "fallback text", {
+      cfg: { channels: { slack: { botToken: "xoxb-test" } } },
+      client: stub as unknown as WebClient,
+      deliveryQueueId: "queue-blocks",
+      blocks: [{ type: "section", text: { type: "mrkdwn", text: "Block report" } }],
+      onDeliveryResult: async (deliveryResult) => {
+        seenCallbacks.push({
+          channelId: deliveryResult.channelId,
+          routeChannel: deliveryResult.meta?.slackPreparedRoute?.channelId,
+        });
+      },
+    });
+
+    expect(seenCallbacks).toEqual([{ channelId: "D12345678", routeChannel: "D12345678" }]);
+    expect(result.meta?.slackPreparedRoute).toEqual({
+      requestedTo: "user:U12345678",
+      recipientKind: "user",
+      recipientId: "U12345678",
+      channelId: "D12345678",
+    });
+
+    const placement = captureDeliveryPlacementEvidence(
+      {
+        channel: "slack",
+        messageId: result.messageId,
+        target: { kind: "channel", id: result.channelId },
+        meta: result.meta,
+        receipt: result.receipt,
+      },
+      "slack",
+    );
+
+    expect(
+      resolveDeliveryPlacementEvidence(placement, {
+        channel: "slack",
+        to: "user:U12345678",
+      }),
+    ).toEqual({ canonicalTo: "channel:D12345678" });
+  });
+
+  it("omits slackPreparedRoute for direct unqueued user posts without a lookup", async () => {
+    const stub = {
+      chat: {
+        postMessage: vi.fn<Post>(async () => ({
+          ok: true,
+          channel: "D12345678",
+          ts: "1782584647.000040",
+        })),
+      },
+      conversations: {
+        open: vi.fn<Lookup>(async () => ({ channel: { id: "D12345678" } })),
+      },
+    } as const;
+
+    const result = await sendMessageSlack("user:U12345678", "direct unqueued ping", {
+      cfg: { channels: { slack: { botToken: "xoxb-test" } } },
+      client: stub as unknown as WebClient,
+    });
+
+    expect(stub.conversations.open).not.toHaveBeenCalled();
+    expect(result.meta?.slackPreparedRoute).toBeUndefined();
+  });
+});
+
+describe("Slack DM delivery placement via real WebClient loopback HTTP", () => {
+  const servers: Array<ReturnType<typeof createServer>> = [];
+
+  afterEach(async () => {
+    await Promise.all(
+      servers.splice(0).map((server) => {
+        server.closeAllConnections?.();
+        return new Promise<void>((resolve, reject) => {
+          server.close((err) => {
+            if (err) {
+              reject(err);
+            } else {
+              resolve();
+            }
+          });
+        });
+      }),
+    );
+  });
+
+  async function startLoopbackSlack(responseChannelOverride?: string) {
+    const postedByChannel = new Map<
+      string,
+      Array<{ ts: string; text?: string; blocks?: unknown }>
+    >();
+    let seq = 1;
+
+    const readBody = (req: IncomingMessage) =>
+      new Promise<string>((resolve, reject) => {
+        const chunks: Buffer[] = [];
+        req.on("data", (chunk: Buffer) => chunks.push(chunk));
+        req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+        req.on("error", reject);
+      });
+
+    const parseParams = (req: IncomingMessage, raw: string): Record<string, string> => {
+      const contentType = req.headers["content-type"] ?? "";
+      if (contentType.includes("application/json")) {
+        return JSON.parse(raw) as Record<string, string>;
+      }
+      return Object.fromEntries(new URLSearchParams(raw).entries());
+    };
+
+    const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+      const raw = await readBody(req);
+      const method = (req.url ?? "").replace(/^\/+/, "").split("?")[0];
+      res.setHeader("content-type", "application/json; charset=utf-8");
+      res.setHeader("connection", "close");
+
+      if (method === "conversations.open") {
+        res.end(JSON.stringify({ ok: true, channel: { id: "D0OWNERDM" } }));
+        return;
+      }
+
+      if (method === "chat.postMessage") {
+        const body = parseParams(req, raw);
+        const reportedChannel = responseChannelOverride ?? String(body.channel);
+        const ts = `1782584647.${String(seq++).padStart(6, "0")}`;
+        const list = postedByChannel.get(reportedChannel) ?? [];
+        list.push({ ts, text: body.text, blocks: body.blocks });
+        postedByChannel.set(reportedChannel, list);
+        res.end(
+          JSON.stringify({
+            ok: true,
+            channel: reportedChannel,
+            ts,
+            message: { ts, text: body.text ?? "" },
+          }),
+        );
+        return;
+      }
+
+      res.statusCode = 404;
+      res.end(JSON.stringify({ ok: false, error: "unknown_method" }));
+    });
+
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", () => {
+        resolve();
+      });
+    });
+    servers.push(server);
+    const { port } = server.address() as AddressInfo;
+    const client = new WebClient("xoxb-loopback-test", {
+      slackApiUrl: `http://127.0.0.1:${port}/`,
+    });
+    return { client, postedByChannel };
+  }
+
+  it("confirms queued text, block, and multipart sends and rejects response channel conflicts over @slack/web-api", async () => {
+    const { client, postedByChannel } = await startLoopbackSlack();
+    const cfg = { channels: { slack: { botToken: "xoxb-loopback-test", textChunkLimit: 25 } } };
+
+    const textResult = await sendMessageSlack("user:U0OWNER", "Single text report", {
+      cfg,
+      client,
+      deliveryQueueId: "q-http-text",
+    });
+    const textPlacement = captureDeliveryPlacementEvidence(
+      {
+        channel: "slack",
+        messageId: textResult.messageId,
+        target: { kind: "channel", id: textResult.channelId },
+        meta: textResult.meta,
+        receipt: textResult.receipt,
+      },
+      "slack",
+    );
+    expect(
+      resolveDeliveryPlacementEvidence(textPlacement, { channel: "slack", to: "user:U0OWNER" }),
+    ).toEqual({ canonicalTo: "channel:D0OWNERDM" });
+
+    const blockResult = await sendMessageSlack("user:U0OWNER", "Block fallback", {
+      cfg,
+      client,
+      deliveryQueueId: "q-http-blocks",
+      blocks: [{ type: "section", text: { type: "mrkdwn", text: "Block HTTP report" } }],
+    });
+    const blockPlacement = captureDeliveryPlacementEvidence(
+      {
+        channel: "slack",
+        messageId: blockResult.messageId,
+        target: { kind: "channel", id: blockResult.channelId },
+        meta: blockResult.meta,
+        receipt: blockResult.receipt,
+      },
+      "slack",
+    );
+    expect(
+      resolveDeliveryPlacementEvidence(blockPlacement, { channel: "slack", to: "user:U0OWNER" }),
+    ).toEqual({ canonicalTo: "channel:D0OWNERDM" });
+
+    const multiResult = await sendMessageSlack(
+      "user:U0OWNER",
+      "First report segment followed by second segment",
+      {
+        cfg,
+        client,
+        deliveryQueueId: "q-http-multi",
+      },
+    );
+    expect(multiResult.receipt.parts.length).toBeGreaterThan(1);
+    const multiPlacement = captureDeliveryPlacementEvidence(
+      {
+        channel: "slack",
+        messageId: multiResult.messageId,
+        target: { kind: "channel", id: multiResult.channelId },
+        meta: multiResult.meta,
+        receipt: multiResult.receipt,
+      },
+      "slack",
+    );
+    expect(
+      resolveDeliveryPlacementEvidence(multiPlacement, { channel: "slack", to: "user:U0OWNER" }),
+    ).toEqual({ canonicalTo: "channel:D0OWNERDM" });
+
+    expect(postedByChannel.get("D0OWNERDM")?.length).toBe(2 + multiResult.receipt.parts.length);
+
+    const conflictHarness = await startLoopbackSlack("D0OTHERDM");
+    const conflictResult = await sendMessageSlack("user:U0OWNER", "Conflicting response", {
+      cfg,
+      client: conflictHarness.client,
+      deliveryQueueId: "q-http-conflict",
+    });
+    expect(conflictResult.meta?.slackPreparedRoute?.channelId).toBe("D0OWNERDM");
+    expect(conflictResult.channelId).toBe("D0OTHERDM");
+    const conflictPlacement = captureDeliveryPlacementEvidence(
+      {
+        channel: "slack",
+        messageId: conflictResult.messageId,
+        target: { kind: "channel", id: conflictResult.channelId },
+        meta: conflictResult.meta,
+        receipt: conflictResult.receipt,
+      },
+      "slack",
+    );
+    expect(
+      resolveDeliveryPlacementEvidence(conflictPlacement, { channel: "slack", to: "user:U0OWNER" }),
     ).toBeUndefined();
   });
 });
