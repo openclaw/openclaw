@@ -168,8 +168,10 @@ describe("Code Mode guest source validation", () => {
       error = cause;
     }
     const message = error instanceof Error ? error.message : "";
-    expect(message).toContain(`Identifier '${"a".repeat(227)}`);
-    expect(message.includes("\uD835")).toBe(false);
+    const header = message.split("\n")[0] ?? "";
+    expect(header).toContain(`Identifier '${"a".repeat(227)}`);
+    expect(header.includes("\uD835")).toBe(false);
+    expect(message.isWellFormed()).toBe(true);
   });
 
   it("bounds diagnostics containing long duplicate identifiers", () => {
@@ -192,7 +194,41 @@ describe("Code Mode guest source validation", () => {
       message: "Unexpected token",
       line: 1,
       column: 10,
+      endsEarly: false,
     });
+  });
+
+  it("shows a caret excerpt for an error deep in a one-line program", () => {
+    const code = `const patch = "${"x".repeat(900)}"; return patch);`;
+    const column = code.indexOf(");");
+    expect(() => prepareSource(code)).toThrow(
+      `SyntaxError at openclaw-code-mode:user.js:1:${column + 1}: Unexpected token.\n…${code.slice(column - 30)}\n${" ".repeat(31)}^\n`,
+    );
+  });
+
+  it.each([
+    ["return await exec({command:", "1:28", "return await exec({command:\n" + " ".repeat(27)],
+    [
+      'const cmd = "ls";\nreturn await exec({ command: cmd, workdir:\n\n',
+      "2:43",
+      "… exec({ command: cmd, workdir:\n" + " ".repeat(31),
+    ],
+  ])("reports a program that ends mid-statement %j", (code, location, excerpt) => {
+    expect(() => prepareSource(code)).toThrow(
+      `SyntaxError at openclaw-code-mode:user.js:${location}: the program ends unexpectedly after line ${location.split(":")[0]}, mid-statement:\n${excerpt}^\n`,
+    );
+  });
+
+  it("aligns the caret under the token after wide characters", () => {
+    expect(() => prepareSource("const 文 = ;")).toThrow(
+      `SyntaxError at openclaw-code-mode:user.js:1:11: Unexpected token.\nconst 文 = ;\n${" ".repeat(11)}^\n`,
+    );
+  });
+
+  it("locates an extra closing brace instead of reporting an early end", () => {
+    expect(() => prepareSource("return 1;\n}")).toThrow(
+      "SyntaxError at openclaw-code-mode:user.js:2:1: Unexpected token.\n}\n^\n",
+    );
   });
 
   it.each([

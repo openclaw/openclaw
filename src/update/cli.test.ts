@@ -388,6 +388,77 @@ it.each(["missing", "committed", "unreadable"] as const)(
   },
 );
 
+it.each(["restart window", "--timeout", "reconnect", "last poll"] as const)(
+  "reports a rollback when the restored Gateway cannot (ends by: %s)",
+  async (end) => {
+    const { GatewayClientRequestError } = await import("../gateway/client.js");
+    const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const local = end === "--timeout";
+    const trial = await createTrialPending({
+      runId: local ? "run-cli" : gatewayRunId,
+      target: "releases/new/openclaw",
+      previous: "releases/old/openclaw",
+      version: "2026.11.10",
+    });
+    const failure = "new build failed to start";
+    const reason = `${failure}; ${end === "reconnect" ? "v2026.11.9 is still running" : "the previous release was restored"}`;
+    const outcome = {
+      status: "rolled-back",
+      ...(local ? {} : { reason: failure }),
+      at: Date.now() - 120_000,
+    } as const;
+    await writeTrial({ ...trial, phase: "rolled-back", outcome });
+    const target = { kind: "git", sha: "a".repeat(40) } as const;
+    const running = () => ({
+      run: {
+        status: "running" as const,
+        phase: "activating" as const,
+        steps: [{ step: "activating", status: "in_progress" as const }],
+        verification: { coreReady: true },
+        target,
+      },
+    });
+    const unavailable = () => {
+      vi.setSystemTime(Date.now() + 35_000);
+      throw new GatewayClientRequestError({ code: "UNAVAILABLE", retryable: true, message: "" });
+    };
+    if (local) {
+      install.kind = "package";
+      Object.assign(localRun, running().run);
+      runsGet.push(unavailable, () => ({ run: null }), unavailable);
+    } else if (end === "reconnect") {
+      runsGet.push(running, unavailable, () => ({ run: { status: "failed", reason } }));
+    } else if (end === "last poll") {
+      runsGet.push(() => {
+        vi.setSystemTime(Date.now() + 200_000);
+        return running();
+      });
+    } else {
+      runsGet.push(running, unavailable, running, unavailable, unavailable, unavailable);
+    }
+    await runReleaseUpdateCli({
+      json: true,
+      restart: true,
+      runningRoot: local ? "/tmp/openclaw-package" : root,
+      tag: local ? "2026.11.10" : undefined,
+      timeoutMs: local ? 60_000 : 200_000,
+    });
+    expect(process.exitCode).toBe(1);
+    expect(json).toHaveBeenCalledWith(expect.objectContaining({ status: "failed", reason }));
+    if (end !== "reconnect") {
+      expect(json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          target,
+          steps: [expect.objectContaining({ step: "activating", status: "failed" })],
+          verification: { rollbackOutcome: { status: "succeeded", reason } },
+        }),
+      );
+    }
+    expect(runsGet).toHaveLength(end === "restart window" ? 1 : 0);
+  },
+);
+
 registerReleaseUpdateGatewayTests(() => ({
   home,
   root,

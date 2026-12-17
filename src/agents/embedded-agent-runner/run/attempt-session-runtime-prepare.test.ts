@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -48,6 +49,7 @@ import {
 } from "../../github-read-identity.js";
 import { selectSwitchView, withContextHandoff } from "../../harness/context-handoff.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
+import { buildModelToolsUnavailablePrompt, supportsModelTools } from "../../model-tool-support.js";
 import { prepareParticipationTestRun } from "../../participation-ceiling.test-support.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { createSandboxTestContext } from "../../sandbox/test-fixtures.js";
@@ -332,6 +334,7 @@ function createFixture() {
       effectiveWorkspace: "/tmp/workspace",
     },
     toolBase: {
+      toolsEnabled: true,
       codeModeControlsEnabledForRun: false,
       toolSearchConfig: resolveToolSearchConfig({ tools: { toolSearch: false } }),
       runtimeCapabilityProfile: resolveConversationCapabilityProfile({
@@ -401,6 +404,39 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     }
     expect(promptStartsAtHistoryCompletion).toEqual([1, 2]);
     expect(promptStarts).toBe(2);
+  });
+
+  it("retires a direct listing when the same model withdraws tool support", async () => {
+    const fixture = createHistoryFixture();
+    const { input } = fixture;
+    const read = createStubTool("read");
+    const turn = async (enabled: boolean) => {
+      input.attempt.model = { ...input.attempt.model, compat: { supportsTools: enabled } };
+      input.toolBase.toolsEnabled = supportsModelTools(input.attempt.model);
+      const tools = input.toolBase.toolsEnabled ? [read] : [];
+      input.toolCatalog.effectiveTools = tools;
+      input.bundleTools.uncompactedEffectiveTools = tools;
+      const current =
+        buildModelToolsUnavailablePrompt(input.toolBase.toolsEnabled) ?? "Read is available.";
+      const runtime = await fixture.prepare();
+      const prompt = await runtime.prepareSystemPromptUpdate!(current);
+      prompt.commit?.();
+      const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+      const listed = pinTools(tools) as AnyAgentTool[];
+      await fixture.persist(runtime);
+      expect(prompt.systemPrompt).toBe(current);
+      expect(listed.map((tool) => tool.name)).toEqual(tools.map((tool) => tool.name));
+      if (enabled) {
+        expect(listed[0]?.execute).toBe(read.execute);
+      }
+      return runtime.state.systemPromptSeries;
+    };
+    await turn(true);
+    expect(await turn(true)).toBe("pinned");
+    expect(await turn(false)).toBe("restarted:route:surface");
+    expect(await turn(false)).toBe("pinned");
+    expect(await turn(true)).toBe("restarted:route:surface");
+    expect(await turn(true)).toBe("pinned");
   });
 
   it.each(["direct", "search", "code-mode"] as const)(
@@ -1063,7 +1099,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     },
   );
 
-  it.each(["cachePrewarm", "cachedReply"] as const)(
+  it.each(["cachePrewarm", "cachedReply", "memoryFlush"] as const)(
     "preserves quoted update headings when a pinned %s reads earlier notes",
     async (kind) => {
       const notes =
@@ -1084,12 +1120,17 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
         data: { restart: true },
         timestamp: new Date(3).toISOString(),
       });
-      fixture.input.attempt.sessionForkRequest = {
-        ownOutputLimit: true,
-        [kind]: true,
-        pin: { prefix: "Pinned", tools: [] },
-      };
+      if (kind === "memoryFlush") {
+        fixture.input.attempt.memoryFlushPin = { prefix: "Pinned", tools: [] };
+      } else {
+        fixture.input.attempt.sessionForkRequest = {
+          ownOutputLimit: true,
+          [kind]: true,
+          pin: { prefix: "Pinned", tools: [] },
+        };
+      }
       const ping = await fixture.prepare();
+      expect(ping.pinnedSystemPrompt).toBe("Pinned");
       const messages = ping.agentSession.activeSession.messages;
       expect(projectRecordedModelPrompt(messages[0]!)).toMatchObject({ content: notes });
       expect(await ping.prepareSystemPromptUpdate!("ignored")).toMatchObject({
@@ -1998,6 +2039,11 @@ describe("saved MCP aliases", () => {
           toolSearchRuntimeConfig,
         }));
       const runtime = await fixture.prepare();
+      const prepared = await expectDefined(preparedSystemPrompt, "prepared system prompt");
+      expect(prepared.systemPromptReport?.systemPrompt).toMatchObject({
+        chars: "runtime prompt".length,
+        hash: createHash("sha256").update("runtime prompt").digest("hex"),
+      });
       const { initialSystemPrompt, clientToolPreparation } =
         mocks.prepareAgentSession.mock.calls.at(-1)![0];
       if (rawNames.length > 1) {
@@ -2029,10 +2075,7 @@ describe("saved MCP aliases", () => {
       const direct = listed.find((t) => t.name === alias)!;
       expect(getPluginToolMeta(direct)?.mcp?.toolName).toBe("weather.probe");
       await direct.execute("probe", {});
-      const refresh = await expectDefined(
-        (await expectDefined(preparedSystemPrompt, "prepared system prompt")).prepareToolPrompt,
-        "tool prompt",
-      )(listed);
+      const refresh = await expectDefined(prepared.prepareToolPrompt, "tool prompt")(listed);
       const prompt = await runtime.prepareSystemPromptUpdate!(refresh(initialSystemPrompt), true);
       prompt.commit?.();
       await fixture.persist(runtime);

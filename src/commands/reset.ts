@@ -129,7 +129,7 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
 
   if (scope === "config") {
     const configPath = resolveConfigPath();
-    if (!(await removePath(configPath, runtime, { dryRun, label: configPath })).ok) {
+    if (!(await removePath(configPath, runtime, { dryRun, configFile: true })).ok) {
       runtime.error("Reset incomplete. Resolve the removal error above, then retry reset.");
       runtime.exit(1);
     }
