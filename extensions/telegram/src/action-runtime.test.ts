@@ -652,6 +652,9 @@ describe("Telegram registered action authority and input contracts", () => {
     cfg.channels!.telegram!.groups = { "-1001": { topics: { "34": { enabled: false } } } };
     cfg.bindings = [
       "tg:staff:group:-1001:7",
+      "channel:-1001:topic:9",
+      "tg:staff:channel:-1001:10",
+      "tg:other:channel:-1001:11",
       "telegram:other:-1001:topic:8",
       "telegram:staff:-1001:topic:34",
     ].map((id) => ({
@@ -662,10 +665,13 @@ describe("Telegram registered action authority and input contracts", () => {
       method === "getChat" ? { id: -1001, type: "supergroup", is_forum: true } : undefined;
     const scope = { cfg, accountId: "staff", agentId: "main", assertCurrent: () => {} };
     const forum = await prepareTelegramThreadListing({ ...scope, parent: "-1001" });
-    expect.soft(forum.entries.map((e) => e.id)).toEqual(["-1001:topic:7"]);
+    expect.soft(forum.entries.map((e) => e.id)).toEqual(["-1001:topic:7", "-1001:topic:9", "-1001:topic:10"]);
     for (const target of [
       "telegram:staff:-1001:topic:7",
       "tg:STAFF:group:-1001:7",
+      "channel:-1001",
+      "channel:-1001:topic:7",
+      "tg:staff:channel:-1001:7",
       "group:telegram:staff:-1001:Topic:7",
       "telegram:staff:-1001",
     ]) {
@@ -676,6 +682,8 @@ describe("Telegram registered action authority and input contracts", () => {
     for (const target of [
       "telegram:other:-1001:topic:7",
       "telegram:staff:other:-1001:topic:7",
+      "tg:other:channel:-1001:7",
+      "channel:-1001:direct-topic:7",
       "tg:*:-1001:7",
       "tg:staff:-1001:direct-topic:7",
       "tg:staff:-1001:topic:34",

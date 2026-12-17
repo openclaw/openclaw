@@ -465,6 +465,9 @@ describe("inspectTelegramConversationRouteOwner", () => {
           binding("main", "-100123"),
           binding("ops", "tg:staff:group:-100123:7"),
           binding("ops", "tg:other:group:-100123:8"),
+          binding("ops", "telegram:staff:channel:-100123:10"),
+          binding("main", "-100123:topic:10"),
+          binding("ops", "tg:other:channel:-100123:11"),
           binding("ops", "tg:staff:group:-100123:9", "*"),
         ],
       },
@@ -490,6 +493,12 @@ describe("inspectTelegramConversationRouteOwner", () => {
     expect(await inspect("-100123:direct-topic:7")).toEqual(mainOwner);
     expect(await inspect("-100123:topic:8")).toEqual(mainOwner);
     expect(await inspect("-100123:topic:9")).toEqual(mainOwner);
+    expect.soft((await route(10)).route).toMatchObject({agentId:"ops",matchedBy:"binding.peer"});
+    expect.soft(await inspect("channel:-100123:topic:10")).toEqual({ kind: "agent", agentId: "ops" });
+    expect.soft(await inspect("tg:staff:channel:-100123:10")).toEqual({kind:"agent",agentId:"ops"});
+    expect(await inspect("tg:other:channel:-100123:10")).toBeNull();
+    expect(await inspect("-100123:topic:11")).toEqual(mainOwner);
+    expect(cfg.bindings?.[3]?.match.peer?.id).toBe("telegram:staff:channel:-100123:10");
     expect(cfg.bindings?.[1]?.match.peer?.id).toBe("tg:staff:group:-100123:7");
     cfg.bindings = [binding("main", "-100123")];
     expect((await route(7)).route.agentId).toBe("main");

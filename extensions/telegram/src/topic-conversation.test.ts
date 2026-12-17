@@ -1,5 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { parseTelegramTopicConversation } from "./topic-conversation.js";
+import { parseTelegramTopicConversation, telegramTargetForAccount } from "./topic-conversation.js";
+
+it.each([
+  ["channel:-1001", "-1001"],
+  ["CHANNEL:-1001:77", "-1001:77"],
+  ["tg:work:channel:-1001:Topic:77", "-1001:topic:77"],
+  ["telegram:work:channel:-1001:direct-topic:77", "-1001:direct-topic:77"],
+  ["telegram:other:channel:-1001:topic:77", undefined],
+  ["work:work:channel:-1001:77", undefined],
+  ["channel:77", "channel:77"],
+  ["@channel:77", "@channel:77"],
+] as const)("normalizes channel addresses within one Telegram account for %s", (input, target) => {
+  expect(telegramTargetForAccount(input, "work")).toBe(target);
+});
 
 describe("parseTelegramTopicConversation", () => {
   it.each([

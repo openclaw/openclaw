@@ -2,6 +2,7 @@ import { normalizeAccountId, normalizeOptionalAccountId } from "openclaw/plugin-
 import { parseStrictNonNegativeInteger } from "openclaw/plugin-sdk/number-runtime";
 import {
   normalizeTelegramLookupTarget,
+  normalizeTelegramOutboundTarget,
   parseTelegramTarget,
   resolveTelegramChatType,
   type TelegramTarget,
@@ -52,10 +53,10 @@ function normalizeTopicMarker(value: string) {
 export function telegramTargetForAccount(value: string, accountId: string): string | undefined {
   const input = normalizeTopicMarker(value);
   const match =
-    /^((?:[a-z0-9_-]+:\s*)*?)((?:-?\d+|@[a-z0-9_]+)(?::(?:(?:direct-)?topic:)?\d+)?)$/iu.exec(
+    /^((?:[a-z0-9_-]+:\s*)*?)((?:channel:)?(?:-?\d+|@[a-z0-9_]+)(?::(?:(?:direct-)?topic:)?\d+)?)$/iu.exec(
       input,
     );
-  if (!match?.[1]) {
+  if (!match) {
     return input;
   }
   const accounts = match[1]
@@ -64,7 +65,7 @@ export function telegramTargetForAccount(value: string, accountId: string): stri
     .filter((part) => part && part !== "telegram" && part !== "tg" && part !== "group");
   return accounts.length === 0 ||
     (accounts.length === 1 && normalizeOptionalAccountId(accounts[0]) === accountId)
-    ? match[2]
+    ? normalizeTelegramOutboundTarget(match[2])
     : undefined;
 }
 
