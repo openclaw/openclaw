@@ -6,6 +6,7 @@ import { expect, it } from "vitest";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
 import { createDeferred, withTestTimeout } from "../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { waitForCatalogPublication } from "./models-auth-catalog.test-support.js";
 import {
   catalogTransportModels,
   catalogReply,
@@ -20,7 +21,9 @@ import {
 } from "./models-catalog-fixture.test-support.js";
 import { startModelsGateway } from "./models-integration.test-support.js";
 
-it("dispatches a discovered model outside the agent workspace and preserves it after withdrawal", async () => {
+it("dispatches a discovered model outside the agent workspace and preserves it after withdrawal", async ({
+  signal,
+}) => {
   await using state = await createCatalogState("models-dispatch-catalog");
   const provider = "opencode";
   const model = "live-only-model";
@@ -126,12 +129,19 @@ it("dispatches a discovered model outside the agent workspace and preserves it a
   const { client, server } = gateway;
   const rpc = catalogSessionRpc(client);
   await server.startupSettled;
-  const refresh = () =>
+  const list = (refresh = false) =>
     client.request<ModelsListResult>("models.list", {
       agentId: "main",
       provider,
       view: "all",
-      refresh: true,
+      refresh,
+    });
+  const refresh = () =>
+    waitForCatalogPublication({
+      signal,
+      start: () => list(true),
+      read: list,
+      ready: (result) => !result.pendingProviders?.includes(provider),
     });
   expect((await refresh()).models.filter((row) => row.provider === provider)).toEqual([]);
   advertised = [{ id: model, name: "Live-only model" }];
