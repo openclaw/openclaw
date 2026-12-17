@@ -22,6 +22,7 @@ import {
 } from "openclaw/plugin-sdk/interactive-runtime";
 import type { MessagePresentation } from "openclaw/plugin-sdk/interactive-runtime";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
+import { captureTransportContext } from "../thread-binding-api.js";
 import { createTelegramActionGate, resolveTelegramPollActionGateState } from "./accounts.js";
 import { TELEGRAM_MESSAGE_ACTION_MAP, isTelegramThreadControl } from "./action-names.js";
 import {
@@ -78,7 +79,7 @@ import {
 } from "./send.js";
 import { TELEGRAM_SUPPORTED_REACTION_EMOJI_LIST } from "./status-reaction-variants.js";
 import { getCacheStats, searchStickers } from "./sticker-cache.js";
-import { normalizeTelegramOutboundTarget } from "./targets.js";
+import { normalizeTelegramChatId, normalizeTelegramOutboundTarget, parseTelegramTarget } from "./targets.js";
 import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
 import { resolveTelegramToken } from "./token.js";
 import { formatTelegramDeliveryTarget } from "./topic-conversation.js";
@@ -497,6 +498,10 @@ export async function handleTelegramAction(
     }
     const result = durableResult.results.at(-1);
     const receipt = durableResult.receipt;
+    const preparedRoute =
+      result && receipt.threadId && !normalizeTelegramChatId(parseTelegramTarget(to).chatId)
+        ? captureTransportContext(result)
+        : undefined;
     notifyVisibleOutboundSuccess(to, messageThreadId);
     return jsonResult({
       ok: true,
@@ -504,6 +509,7 @@ export async function handleTelegramAction(
         result?.messageId ?? receipt.primaryPlatformMessageId ?? receipt.platformMessageIds.at(-1),
       chatId: result?.target?.kind === "chat" ? result.target.id : undefined,
       receipt: { threadId: receipt.threadId, replyToId: receipt.replyToId },
+      ...(preparedRoute ? { meta: { telegramPreparedRoute: preparedRoute } } : {}),
       ...buildTelegramControlDegradation(droppedControls, Boolean(content.trim())),
     });
   }

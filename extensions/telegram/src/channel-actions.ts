@@ -18,6 +18,7 @@ import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-sn
 import { asNonArrayRecord, readStringValue } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { extractToolSend } from "openclaw/plugin-sdk/tool-send";
 import { Type } from "typebox";
+import { captureTransportContext, resolveDeliveryPlacement } from "../thread-binding-api.js";
 import { inspectTelegramAccount } from "./account-inspect.js";
 import {
   createTelegramActionGate,
@@ -159,11 +160,13 @@ export const resolveConfirmedTelegramThread: NonNullable<
   }
   let confirmedChat: unknown;
   let receipt = value.receipt;
+  let meta = value.meta;
   if (action === "send" && value.channel === "telegram" && value.deliveryStatus === "sent") {
     const delivery = asNonArrayRecord(value.result);
     const target = asNonArrayRecord(delivery?.target);
     confirmedChat = target?.kind === "chat" ? target.id : undefined;
     receipt = delivery?.receipt;
+    meta = delivery?.meta;
   } else if (value.ok === true && value.deliveryStatus === undefined) {
     confirmedChat = value.chatId;
   }
@@ -182,14 +185,32 @@ export const resolveConfirmedTelegramThread: NonNullable<
       return undefined;
     }
     const parsed = parseTelegramTarget(target);
-    const thread = resolveTelegramDeliveryThread(parsed, readTelegramThreadId(params));
+    const requestedThreadId = readTelegramThreadId(params);
+    const thread = resolveTelegramDeliveryThread(parsed, requestedThreadId);
     id = parseStrictPositiveInteger(asNonArrayRecord(receipt)?.threadId);
     if (
-      parsed.chatId !== chatId ||
+      !id ||
       thread.id !== id ||
       (parsed.chatType === "direct" && !matchesTelegramTopicAddress(parsed, id))
     ) {
       return undefined;
+    }
+    if (parsed.chatId !== chatId) {
+      // A public username can move. Require the mapping observed by this send,
+      // never a second lookup after delivery or an unrelated numeric receipt.
+      const route = captureTransportContext({ meta: asNonArrayRecord(meta) });
+      if (
+        !chatId.startsWith("-") ||
+        !route ||
+        route.threadScope !== thread.scope ||
+        !resolveDeliveryPlacement({
+          intended: { to: target, threadId: requestedThreadId },
+          reported: { targets: [chatId], threads: [String(id)] },
+          contexts: [route],
+        })?.canonicalTo
+      ) {
+        return undefined;
+      }
     }
     inbox = thread.scope === "direct-messages";
   } else if (action === "topic-create") {

@@ -609,6 +609,57 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       await state.cleanup();
     });
 
+    it.each(["adapter", "action"])("registers a resolved forum username from the %s receipt", async (pathway) => {
+      const chat = { id: -1001, type: "supergroup", is_forum: true, title: "Forum" };
+      fixture.responseFor = (method) =>
+        method === "getChat"
+          ? chat
+          : {
+              message_id: 102,
+              date: 1_700_000_000,
+              chat,
+              message_thread_id: 77,
+              is_topic_message: true,
+            };
+      const params = { to: "@forum:topic:77", message: "Build" };
+      const result =
+        pathway === "adapter"
+          ? {
+              channel: "telegram",
+              deliveryStatus: "sent",
+              result: await sendPayload({ text: params.message }, { to: params.to }),
+            }
+          : (await action("send", params)).details;
+      expectMethods("getChat", "sendMessage");
+      expectFields({ chat_id: "@forum" });
+      expectFields({ chat_id: "-1001", message_thread_id: 77 }, 1);
+      const confirm = (to: string, delivered: unknown = result) =>
+        telegramPlugin.threading?.resolveConfirmedThread?.({
+          cfg,
+          accountId: "default",
+          action: "send",
+          params: { ...params, to },
+          result: delivered,
+        });
+      expect(confirm(params.to)).toMatchObject({ id: "-1001:topic:77", threadId: "77" });
+      expect(confirm("@other:topic:77")).toBeUndefined();
+      expect(confirm("@forum:topic:88")).toBeUndefined();
+      expect(confirm("-1002:topic:77")).toBeUndefined();
+      const received = { ok: true, chatId: "-1001", receipt: { threadId: "77" } };
+      expect(confirm(params.to, received)).toBeUndefined();
+      const route = {
+        requestedTo: params.to, chatId: "-1001", threadId: 77, threadScope: "forum",
+      };
+      for (const mismatched of [
+        { chatId: "-1002" }, { threadScope: "direct-messages" }, { threadId: 88 },
+      ]) {
+        expect(confirm(params.to, {
+          ...received,
+          meta: { telegramPreparedRoute: { ...route, ...mismatched } },
+        })).toBeUndefined();
+      }
+    });
+
     it.each([
       ["requested topic", 77, false, "77"],
       ["non-forum reply chain", undefined, false, undefined],

@@ -27,6 +27,9 @@ test("a Telegram topic keeps its address through operator actions and a General 
     chat,
     topicId: 77,
     getChat(chatId) {
+      if (chatId === "@forum") {
+        return chat;
+      }
       if (chatId === archiveParent) {
         return archive;
       }
@@ -256,6 +259,17 @@ test("a Telegram topic keeps its address through operator actions and a General 
             }),
           ]),
         });
+        await act("send", { to: "@forum:topic:86", message: "Alias" });
+        expect(await catalog()).toMatchObject({
+          conversations: expect.arrayContaining([
+            expect.objectContaining({
+              channel: "telegram", accountId: "proof", target: "telegram:-1001", threadId: "86",
+            }),
+          ]),
+        });
+        expect(await list()).toMatchObject({
+          conversations: expect.arrayContaining([expect.objectContaining({ target: "-1001:topic:86" })]),
+        });
         expect(
           api.calls
             .filter(({ method }) => method.includes("ForumTopic") || method === "sendMessage")
@@ -269,6 +283,7 @@ test("a Telegram topic keeps its address through operator actions and a General 
           ["hideGeneralForumTopic", to, undefined],
           ["unhideGeneralForumTopic", to, undefined],
           ["deleteForumTopic", to, 77],
+          ["sendMessage", to, 86],
         ]);
       } finally {
         await settleTelegramCleanup(
