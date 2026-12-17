@@ -84,7 +84,7 @@ export function reconcileStoredDictationChoice(
   const before = profiles(event.oldValue);
   const after = profiles(event.newValue);
   for (const [profile, enabled] of changes) {
-    if (enabled && before.has(profile) !== after.has(profile)) {
+    if (before.has(profile) !== after.has(profile) && (enabled || !after.has(profile))) {
       changes.delete(profile);
     }
   }

@@ -180,6 +180,33 @@ it.each(["local save", "other tab"])(
   },
 );
 
+it("retires a failed disable when another tab saves it before enabling again", () => {
+  rememberProfileAppearanceIdentity(scope, "first");
+  setDictationAudioEnabled(true);
+  const enabled = JSON.stringify({ ...stableSettings, dictationAudioProfiles: ["profile:first"] });
+  const blocked = blockSettingsWrite();
+  try {
+    expect(setDictationAudioEnabled(false).dictationAudioSavePending).toBe(true);
+  } finally {
+    blocked.mockRestore();
+  }
+  const saveInOtherTab = (newValue: string) => {
+    const oldValue = localStorage.getItem(settingsKey);
+    localStorage.setItem(settingsKey, newValue);
+    reconcileStoredDictationChoice(scope, { oldValue, newValue });
+  };
+  saveInOtherTab(JSON.stringify(stableSettings));
+  expect(dictationAudioConsent()).toBeUndefined();
+  saveInOtherTab(enabled);
+  patchSettings({ navWidth: 340 });
+  expect(loadSettings()).toMatchObject({
+    navWidth: 340,
+    dictationAudioEnabled: true,
+    dictationAudioSavePending: false,
+  });
+  setDictationAudioEnabled(false);
+});
+
 it("never grants or persists a failed opt-in through an unrelated save", () => {
   rememberProfileAppearanceIdentity(scope, "first");
   const write = localStorage.setItem.bind(localStorage);
