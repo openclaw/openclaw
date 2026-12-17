@@ -11,7 +11,6 @@ import {
   prepareClawBinding,
   signRegistrationLease,
   verifyOwnership,
-  type BrowserDeviceKeys,
   type RegistrationLeaseRequest,
   type IrohEndpointKey,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
@@ -23,6 +22,7 @@ import type {
   ClientTrust,
   ResetScheduler,
 } from "./client-recovery-operations.js";
+import { createDeviceEnrollment } from "./device-enrollment.js";
 import { registrationForRun, type RegistrationOwner } from "./exclusive-registration.js";
 import type { GrantPublisher } from "./grant-publisher.js";
 import type { BindingApproval, LocalBindingOwner } from "./joint-binding.js";
@@ -77,7 +77,6 @@ export type LiveAuthorityInputs = {
   exclusiveRegistration: (signer: LeaseSigner) => RegistrationOwner;
   notifyOwners: ClientRecoveryTrustSource["notifyOwners"];
   serverKey(): IrohEndpointKey | null;
-  ownerPeers(keys: BrowserDeviceKeys): readonly IrohEndpointKey[] | null;
   publication: Pick<GrantPublisher, "read" | "send">;
   /** Discovery's ceremony relay and the verifier audience; without it a full reset cannot start. */
   ceremony?: {
@@ -259,14 +258,10 @@ export async function createLiveAuthority(
         if (!subject || !serverKey) {
           return null;
         }
-        const owners = [];
-        for (const { keys } of subject.devices) {
-          const peers = inputs.ownerPeers({ ...keys });
-          if (!peers) {
-            return null;
-          }
-          owners.push({ deviceKey: keys.ed25519, peers });
-        }
+        const owners = subject.devices.map(({ keys, peerKey }) => ({
+          deviceKey: keys.ed25519,
+          peers: [peerKey],
+        }));
         return {
           membershipRevision: trust()?.revision ?? 1,
           inventory: ownerInventory(subject, scopeDigest),
@@ -410,10 +405,6 @@ export async function createLiveAuthority(
         }
       },
     });
-  const enrollments = new Map<
-    string,
-    { connection: object; operationId: string; expiresAtMs: number }
-  >();
   let resetGrantId: { keys: unknown; grantId: string } | undefined;
   source.resetOwner = resetRelay
     ? {
@@ -506,7 +497,6 @@ export async function createLiveAuthority(
     ) {
       return null;
     }
-    const mapping = listing.owners.map((owner) => owner.peers.slice());
     const rows = { members: [], ownerPeerKeys: peers, memberPeerKeys: [], nodePeerKeys: [] };
     if (
       createHash("sha256")
@@ -532,8 +522,7 @@ export async function createLiveAuthority(
           now.publicBinding === binding &&
           registered() &&
           inputs.serverKey() === serverKey &&
-          equal(source.liveGrant(now.binding, accountId), grant) &&
-          subject.devices.every(({ keys }, i) => equal(inputs.ownerPeers({ ...keys }), mapping[i])),
+          equal(source.liveGrant(now.binding, accountId), grant),
         );
       } catch {
         valid = false;
@@ -544,7 +533,6 @@ export async function createLiveAuthority(
       binding,
       accepted,
       key,
-      listing,
       subject,
       accountId,
       clawId,
@@ -590,7 +578,6 @@ export async function createLiveAuthority(
         binding,
         accepted,
         key,
-        listing,
         subject,
         accountId,
         clawId,
@@ -599,8 +586,7 @@ export async function createLiveAuthority(
         grant,
         isCurrent,
       } = current;
-      const match = listing.owners.find((owner) => owner.peers.includes(clientKey));
-      const device = subject.devices.find((d) => d.keys.ed25519 === match?.deviceKey);
+      const device = subject.devices.find((d) => d.peerKey === clientKey);
       if (!device || !isCurrent()) {
         return null;
       }
@@ -768,49 +754,18 @@ export async function createLiveAuthority(
       }
       return ok;
     },
-    enrollment: {
-      /** Serves one round of relayed enrollment requests; the service calls it on a timer. */
-      async serve(signal: AbortSignal) {
+    enrollment: createDeviceEnrollment({
+      relay: ceremony?.relay,
+      account: (connection, id) => relayedAccounts.set(connection, id),
+      signer: () => signer,
+      holder() {
         const lease = registration.status();
-        const clawId = trust()?.binding.clawId;
-        if (!ceremony || lease.state !== "held" || !clawId || trust()?.pendingReset) {
-          return;
-        }
-        const holder = lease.holder;
-        for (const item of await ceremony.relay.listEnrollments(clawId, holder, signal)) {
-          let open = enrollments.get(item.requestId);
-          if (!open) {
-            const connection = {};
-            relayedAccounts.set(connection, item.accountId);
-            const request = await recovery.prepare(connection, item.keys);
-            if (!request) {
-              await ceremony.relay
-                .postResult(clawId, holder, item.requestId, { ok: false }, signal)
-                .catch(() => undefined);
-              continue;
-            }
-            open = {
-              connection,
-              operationId: request.operationId,
-              expiresAtMs: request.expiresAtMs,
-            };
-            await ceremony.relay.postChallenge(clawId, holder, item.requestId, request, signal);
-            enrollments.set(item.requestId, open);
-          }
-          if (Date.now() >= open.expiresAtMs) {
-            enrollments.delete(item.requestId);
-            continue;
-          }
-          const proof = await ceremony.relay.readProof(clawId, holder, item.requestId, signal);
-          if (proof === null) {
-            continue;
-          }
-          enrollments.delete(item.requestId);
-          const ok = await recovery.complete(open.connection, open.operationId, proof);
-          await ceremony.relay.postResult(clawId, holder, item.requestId, { ok }, signal);
-        }
+        return active() && lease.state === "held" ? lease.holder : null;
       },
-    },
+      trust,
+      recovery,
+      notify: () => void notices(),
+    }),
     reset: {
       available: () => Boolean(resetRelay),
       start: () => {

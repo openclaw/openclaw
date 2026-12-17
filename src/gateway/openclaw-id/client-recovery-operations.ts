@@ -7,6 +7,7 @@ import {
   utf8,
   type BrowserDeviceKeys,
   type ClientRecoveryRequest,
+  isIrohEndpointKey,
   type ClawBinding,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { GatewayCronServiceContract } from "../server-cron-contract.js";
@@ -92,6 +93,7 @@ type Subject = {
   registration: Registration;
   devices: {
     keys: BrowserDeviceKeys;
+    peerKey: ClientRecoveryRequest["peerKey"];
     scopeDigest: string;
     operationId: string;
     enrolledAtMs: number;
@@ -230,6 +232,13 @@ export function createClientRecoveryOperations(owner: {
       predecessorDigest: digest,
     };
     return { authority, pending };
+  }
+  function availablePeer(trust: ClientTrust, peerKey: ClientRecoveryRequest["peerKey"]) {
+    return (
+      isIrohEndpointKey(peerKey) &&
+      trust.delivery?.accepted?.serverKey !== peerKey &&
+      !trust.subjects.some(({ devices }) => devices.some((device) => device.peerKey === peerKey))
+    );
   }
   function available(trust: ClientTrust, mlDsa87: string, ed25519?: string) {
     return (
@@ -520,7 +529,11 @@ export function createClientRecoveryOperations(owner: {
         return true;
       });
     },
-    prepare(connection: object, pair: BrowserDeviceKeys) {
+    prepare(
+      connection: object,
+      pair: BrowserDeviceKeys,
+      { peerKey, method }: Pick<ClientRecoveryRequest, "peerKey" | "method">,
+    ) {
       const keys = { ed25519: pair.ed25519, mlDsa87: pair.mlDsa87 };
       return serialize(async () => {
         const current = await load();
@@ -529,6 +542,7 @@ export function createClientRecoveryOperations(owner: {
           !current ||
           !trust ||
           trust.pendingReset ||
+          !availablePeer(trust, peerKey) ||
           !available(trust, keys.mlDsa87, keys.ed25519)
         ) {
           return null;
@@ -545,6 +559,7 @@ export function createClientRecoveryOperations(owner: {
         const pending = prepareClientRecovery(
           readAttempt(trust, connection, subject).authority,
           keys,
+          { peerKey, method },
         );
         if (!pending) {
           return null;
@@ -567,7 +582,12 @@ export function createClientRecoveryOperations(owner: {
         return structuredClone(pending);
       });
     },
-    complete(connection: object, operationId: string, proof: unknown) {
+    complete(
+      connection: object,
+      operationId: string,
+      proof: unknown,
+      approval?: Parameters<typeof completeClientRecovery>[3],
+    ) {
       return serialize(async () => {
         const current = await load();
         const trust = current?.client_trust;
@@ -577,6 +597,7 @@ export function createClientRecoveryOperations(owner: {
         const subject = trust.subjects.find((s) => s.pending?.operationId === operationId);
         if (
           !subject?.pending ||
+          !availablePeer(trust, subject.pending.peerKey) ||
           !available(trust, subject.pending.keys.mlDsa87, subject.pending.keys.ed25519)
         ) {
           return false;
@@ -586,31 +607,39 @@ export function createClientRecoveryOperations(owner: {
           return false;
         }
         const read = () => readAttempt(trust, connection, subject);
-        return completeClientRecovery(read(), proof, async (decide) => {
-          const request = decide(read());
-          if (!request) {
-            return false;
-          }
-          const device = {
-            keys: request.keys,
-            scopeDigest: request.scopeDigest,
-            operationId,
-            enrolledAtMs: Date.now(),
-          };
-          const subjects = trust.subjects.map((s) =>
-            s === subject ? { ...s, devices: [...s.devices, device] } : s,
-          );
-          const next = await advance(trust, trust.binding, subjects);
-          next.notices = [
-            ...next.notices,
-            { type: "notify_owners", event: "kit_used", ref: operationId },
-          ];
-          await commit({ ...current, client_trust: next }, () => {
-            assertSame(registered(), true);
-            assertSame(decide(read()), request);
-          });
-          return true;
-        });
+        return completeClientRecovery(
+          read(),
+          proof,
+          async (decide) => {
+            const request = decide(read());
+            if (!request) {
+              return false;
+            }
+            const device = {
+              keys: request.keys,
+              peerKey: request.peerKey,
+              scopeDigest: request.scopeDigest,
+              operationId,
+              enrolledAtMs: Date.now(),
+            };
+            const subjects = trust.subjects.map((s) =>
+              s === subject ? { ...s, devices: [...s.devices, device] } : s,
+            );
+            const next = await advance(trust, trust.binding, subjects);
+            if (request.method === "kit") {
+              next.notices = [
+                ...next.notices,
+                { type: "notify_owners", event: "kit_used", ref: operationId },
+              ];
+            }
+            await commit({ ...current, client_trust: next }, () => {
+              assertSame(registered(), true);
+              assertSame(decide(read()), request);
+            });
+            return true;
+          },
+          approval,
+        );
       });
     },
     async deliverOwnerNotices() {

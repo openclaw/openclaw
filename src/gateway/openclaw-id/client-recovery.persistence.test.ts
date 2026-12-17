@@ -27,6 +27,10 @@ import {
   nativeMlDsa87,
   nativeRecoveryMlDsa87,
   proveClientRecoveryEnrollment,
+  proveDeviceEnrollment,
+  deviceEnrollmentCode,
+  verifyEnrollmentChallenge,
+  type ClientRecoveryRequest,
   type ClientRecoveryContext,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { createDefaultDeps } from "../../cli/deps.js";
@@ -49,8 +53,11 @@ import { restoreCronOperatorSource } from "../cron-operator-source.js";
 import { recoveryFixture } from "../operator-run-recovery.test-support.js";
 import { checkGatewayWsBrowserOrigin } from "../origin-check.js";
 import { createLazyGatewayCronState } from "../server-cron-lazy.js";
+import { openclawIdHandlers } from "../server-methods/openclaw-id.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
+import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { createOpenClawIdAuthority } from "./authority.js";
+import { createCeremonyRelay } from "./ceremony-relay.js";
 import { clawOriginOfRecord } from "./claw-origin.js";
 import { readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { fullClaw } from "./claw-store.test-support.js";
@@ -274,8 +281,13 @@ async function setup(scheduler?: () => CronService | undefined, publication?: Gr
   }
   async function request() {
     const { signer } = await createBrowserDevice(nativeMlDsa87);
-    expect(await recovery.prepare({}, signer.keys)).toBeNull();
-    const pending = await recovery.prepare(connection, signer.keys);
+    expect(
+      await recovery.prepare({}, signer.keys, { method: "kit", peerKey: peer(19) }),
+    ).toBeNull();
+    const pending = await recovery.prepare(connection, signer.keys, {
+      method: "kit",
+      peerKey: peer(19),
+    });
     if (!pending) {
       throw new Error("expected a request");
     }
@@ -334,7 +346,12 @@ it("reopens a pending member request and atomically installs one pair and owner 
   expect(await restored.clientRecovery.complete(connection, pending.operationId, proof)).toBe(
     false,
   );
-  expect(await restored.clientRecovery.prepare(connection, pending.keys)).toBeNull();
+  expect(
+    await restored.clientRecovery.prepare(connection, pending.keys, {
+      method: "kit",
+      peerKey: peer(19),
+    }),
+  ).toBeNull();
   const record = restored.current();
   expect(record?.authority).toBeNull();
   expect(record?.client_trust?.subjects[1]).toMatchObject({
@@ -456,7 +473,9 @@ it("keeps a committed reset closed across restart until exact successor publicat
     expect(await api.commitReset()).toBe(false);
     expect(await api.confirmPublication()).toBe(false);
     owner.grant = next.grant;
-    expect(await api.prepare(connection, pending.keys)).toBeNull();
+    expect(
+      await api.prepare(connection, pending.keys, { method: "kit", peerKey: peer(19) }),
+    ).toBeNull();
     source.publishedReset = (id, binding) =>
       id === reset.operationId && binding.bindingDigest === next.registration.bindingDigest;
     expect(await api.confirmPublication()).toBe(true);
@@ -466,7 +485,9 @@ it("keeps a committed reset closed across restart until exact successor publicat
     const published = (await open()).clientRecovery;
     expect(published.status()?.pendingResetOperationId).toBeUndefined();
     expect(await published.complete(connection, pending.operationId, proof)).toBe(false);
-    expect(await published.prepare(connection, pending.keys)).toMatchObject({
+    expect(
+      await published.prepare(connection, pending.keys, { method: "kit", peerKey: peer(19) }),
+    ).toMatchObject({
       generation: "g2",
       recoveryKey: next.registration.recoveryKey,
     });
@@ -483,7 +504,9 @@ it("requires the active registration through device enrollment admission", async
   const before = await readStoredClaw();
   registration.holder = null;
   expect(await recovery.complete(connection, pending.operationId, proof)).toBe(false);
-  expect(await recovery.prepare(connection, pending.keys)).toBeNull();
+  expect(
+    await recovery.prepare(connection, pending.keys, { method: "kit", peerKey: peer(19) }),
+  ).toBeNull();
   registration.holder = Symbol("reacquired");
   const dispatch = sqliteWorkerOwnerProbe.command(stateWriter, async (command, args, scope) => {
     if (command.type === "pluginState.replace") {
@@ -548,7 +571,12 @@ it("replaces only a rejoined member's independently approved grant and key", asy
     false,
   );
   const { signer } = await createBrowserDevice(nativeMlDsa87);
-  expect(await restored.clientRecovery.prepare(connection, signer.keys)).toMatchObject({
+  expect(
+    await restored.clientRecovery.prepare(connection, signer.keys, {
+      method: "kit",
+      peerKey: peer(19),
+    }),
+  ).toMatchObject({
     grantId: "rejoined",
     recoveryKey: fresh.registration.recoveryKey,
   });
@@ -1023,7 +1051,10 @@ it("retains a scheduled grant across a jointly signed key change but not a new g
     expect(restored.current()?.client_trust).toEqual(updated);
     expect(await restored.clientRecovery.commitBinding(proof)).toBe(false);
     const { signer } = await createBrowserDevice(nativeMlDsa87);
-    const fresh = await restored.clientRecovery.prepare(connection, signer.keys);
+    const fresh = await restored.clientRecovery.prepare(connection, signer.keys, {
+      method: "kit",
+      peerKey: peer(19),
+    });
     if (!fresh) {
       throw new Error("missing post-upgrade challenge");
     }
@@ -1625,7 +1656,9 @@ it("keeps a signed reset closed through interrupted suspension and lost publicat
     source.publishedReset = () => true;
     expect(await reopened.confirmPublication()).toBe(false);
     const { signer } = await createBrowserDevice(nativeMlDsa87);
-    expect(await reopened.prepare(connection, signer.keys)).toBeNull();
+    expect(
+      await reopened.prepare(connection, signer.keys, { method: "kit", peerKey: peer(19) }),
+    ).toBeNull();
     await expect(reopened.publish(signal)).rejects.toThrow();
     expect(publishIfApproved).not.toHaveBeenCalled();
     outcome = "unapplied";
@@ -1650,7 +1683,9 @@ it("keeps a signed reset closed through interrupted suspension and lost publicat
     };
     outcome = { ...exact, resetDigest: digest(99) };
     await expect(final.publish(signal)).rejects.toThrow();
-    expect(await final.prepare(connection, signer.keys)).toBeNull();
+    expect(
+      await final.prepare(connection, signer.keys, { method: "kit", peerKey: peer(19) }),
+    ).toBeNull();
     outcome = exact;
     registration.holder = null;
     await expect(final.publish(signal)).rejects.toThrow();
@@ -1661,7 +1696,10 @@ it("keeps a signed reset closed through interrupted suspension and lost publicat
     expect(final.status()?.pendingResetOperationId).toBeUndefined();
     fresh.registration.bindingDigest = target.checkpoint.bindingDigest;
     Object.assign(owner, fresh);
-    const request = await final.prepare(connection, signer.keys);
+    const request = await final.prepare(connection, signer.keys, {
+      method: "kit",
+      peerKey: peer(19),
+    });
     if (!request) {
       throw new Error("expected fresh enrollment");
     }
@@ -1694,7 +1732,6 @@ function liveFixture(stateDir: string) {
   let holder = "synthetic";
   let pendingPin: string | undefined;
   let leaseSigner: Parameters<LiveAuthorityInputs["exclusiveRegistration"]>[0] | undefined;
-  let mapped = peer(19);
   let server = peer(18);
   let remote: Awaited<ReturnType<LiveAuthorityInputs["publication"]["read"]>> = null;
   let authorized = false;
@@ -1721,7 +1758,6 @@ function liveFixture(stateDir: string) {
       };
     },
     serverKey: () => server,
-    ownerPeers: () => [mapped],
     notifyOwners: async () => false,
     publication: {
       read: async () => remote,
@@ -1818,9 +1854,6 @@ function liveFixture(stateDir: string) {
     stale: (value: boolean) => {
       stale = value;
     },
-    map: (value: IrohEndpointKey) => {
-      mapped = value;
-    },
     route: (value: IrohEndpointKey) => {
       server = value;
     },
@@ -1835,6 +1868,152 @@ function liveFixture(stateDir: string) {
     counts: () => ({ accepted, sends }),
   };
 }
+async function enrollFirstOwner(
+  f: ReturnType<typeof liveFixture>,
+  service: ReturnType<ReturnType<typeof liveFixture>["open"]>,
+) {
+  const api = (await service.liveAuthority())!;
+  const key = (await api.setupKey(f.connection))!;
+  const initial = await issueOwnerKit(f.identity, key.gatewayKeyId, nativeRecoveryMlDsa87);
+  const setupApproval = (await api.prepareSetup(f.connection, {
+    ownerKey: initial.publicKey,
+    rootPin: initial.context.rootPin,
+    recoveryKey: await clientRecoveryPublicKey(initial.kit, initial.context, nativeRecoveryMlDsa87),
+  }))!;
+  f.approve(setupApproval);
+  const plan = await prepareClawBinding(setupApproval.request);
+  expect(
+    await api.commitSetup(f.connection, {
+      bindingDigest: plan.bindingDigest,
+      ownerProof: await proveOwnership(initial.kit, plan.owner, nativeRecoveryMlDsa87),
+    }),
+  ).toBe(true);
+  f.authorize();
+  await service.publish();
+  expect(await service.publish()).toMatchObject({ state: "published" });
+  const { signer: first } = await createBrowserDevice(nativeMlDsa87);
+  const request = (await api.prepareDevice(f.connection, first.keys, {
+    method: "kit",
+    peerKey: peer(19),
+  }))!;
+  const proof = await proveClientRecoveryEnrollment(
+    initial.kit,
+    await clientRecoveryEnrollmentForRequest(request),
+    first,
+    nativeRecoveryMlDsa87,
+  );
+  expect(await api.commitDevice(f.connection, request.operationId, proof)).toBe(true);
+  await service.publish();
+  expect(await service.publish()).toMatchObject({ state: "published" });
+  return { api, initial, plan, request };
+}
+
+it("requires live owner approval for the signed peer and reports success only after publication", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const f = liveFixture(state.stateDir);
+  const relay = createCeremonyRelay("https://example.test", async () => {
+    throw new Error("No network");
+  });
+  relay.listEnrollments = async () => [];
+  f.inputs.ceremony = { relay, audience: "local.test", loaderOrigin: null };
+  const service = f.open();
+  try {
+    const { api, plan, request } = await enrollFirstOwner(f, service);
+    const { signer: second } = await createBrowserDevice(nativeMlDsa87);
+    expect(
+      await api.prepareDevice(f.connection, second.keys, { method: "approval", peerKey: peer(19) }),
+    ).toBeNull();
+    const signal = new AbortController().signal;
+
+    const item = {
+      requestId: "second-device",
+      accountId: f.identity.accountId,
+      keys: second.keys,
+      method: "approval" as const,
+      peerKey: peer(20),
+    };
+    let challenge: ClientRecoveryRequest | undefined;
+    let deviceProof: unknown = null;
+    let result: boolean | undefined;
+    relay.listEnrollments = async () => (result === undefined ? [item] : []);
+    relay.postChallenge = async (_claw, _holder, _id, value, signature) => {
+      expect(
+        await verifyEnrollmentChallenge(value, plan.binding.gatewayKey, signature, nativeMlDsa87),
+      ).toBe(true);
+      challenge = value;
+    };
+    relay.readProof = async () => deviceProof;
+    relay.postResult = async (_claw, _holder, _id, value) => {
+      result = value.ok;
+    };
+    await api.enrollment.serve(signal);
+    expect(api.enrollment.pending()).toBeNull();
+    if (!challenge) {
+      throw new Error("Missing signed challenge");
+    }
+    const { operationId } = challenge;
+    const code = await deviceEnrollmentCode(challenge);
+    deviceProof = await proveDeviceEnrollment(challenge, second);
+    expect(await api.commitDevice(f.connection, operationId, deviceProof)).toBe(false);
+    await api.enrollment.serve(signal);
+    expect(api.enrollment.pending()).toMatchObject({ operationId, code, role: "owner" });
+    expect(await api.enrollment.approve(operationId, "different", () => {})).toBe(false);
+    expect(await api.enrollment.approve("other", code, () => {})).toBe(false);
+    await expect(
+      api.enrollment.approve(operationId, code, () => {
+        throw new Error("Disconnected");
+      }),
+    ).rejects.toThrow("Disconnected");
+    expect(api.browserMembership()?.admitted).toEqual([peer(19)]);
+    const context = createContext([], () => ({ gateway: { openclawId: { enabled: true } } }));
+    const params = { operationId, code };
+    const method = "openclawId.enrollment.approve";
+    const approve = async (local: boolean) => {
+      const respond = vi.fn();
+      await openclawIdHandlers[method]!({
+        req: { id: "approve", type: "req", method, params },
+        params,
+        client: {
+          connect: gatewayConnect(["operator.admin"]),
+          internal: local
+            ? { isLocalClient: true }
+            : {
+                openclawIdPeerKey: peer(19),
+                openclawIdPrincipal: {
+                  kind: "owner",
+                  peerKey: peer(19),
+                  authority: {
+                    v: 2,
+                    clawId: f.identity.clawId,
+                    generation: f.identity.generation,
+                    grantId: request.grantId,
+                  },
+                },
+              },
+        },
+        isWebchatConnect: () => false,
+        respond,
+        context: { ...context, openclawIdService: service },
+      });
+      return respond.mock.calls[0];
+    };
+    expect(await approve(false)).toMatchObject([false, undefined, expect.anything()]);
+    expect(await approve(true)).toEqual([true, { ok: true }]);
+    expect(await api.enrollment.approve(operationId, code, () => {})).toBe(false);
+    await api.enrollment.serve(signal);
+    expect(result).toBeUndefined();
+    await service.publish();
+    expect(await service.publish()).toMatchObject({ state: "published" });
+    await api.enrollment.serve(signal);
+    expect(result).toBe(true);
+    expect(api.browserMembership()?.admitted).toEqual([peer(19), peer(20)]);
+    expect((await readStoredClaw())?.client_trust?.notices).toHaveLength(1);
+  } finally {
+    await service.stop();
+  }
+});
 it("resumes the approved live reset on fresh leases before and after Discovery applies it", async ({
   state,
 }) => {
@@ -1925,48 +2104,21 @@ it("resumes the approved live reset on fresh leases before and after Discovery a
   };
   try {
     await cron.start();
-    const api = (await service.liveAuthority())!;
-    const key = (await api.setupKey(f.connection))!;
-    const initial = await issueOwnerKit(f.identity, key.gatewayKeyId, nativeRecoveryMlDsa87);
-    const setupApproval = (await api.prepareSetup(f.connection, {
-      ownerKey: initial.publicKey,
-      rootPin: initial.context.rootPin,
-      recoveryKey: await clientRecoveryPublicKey(
-        initial.kit,
-        initial.context,
-        nativeRecoveryMlDsa87,
-      ),
+    const { api, initial, plan } = await enrollFirstOwner(f, service);
+    const { signer: another } = await createBrowserDevice(nativeMlDsa87);
+    const request = (await api.prepareDevice(f.connection, another.keys, {
+      method: "kit",
+      peerKey: peer(20),
     }))!;
-    f.approve(setupApproval);
-    const plan = await prepareClawBinding(setupApproval.request);
-    expect(
-      await api.commitSetup(f.connection, {
-        bindingDigest: plan.bindingDigest,
-        ownerProof: await proveOwnership(initial.kit, plan.owner, nativeRecoveryMlDsa87),
-      }),
-    ).toBe(true);
-    f.authorize();
+    const proof = await proveClientRecoveryEnrollment(
+      initial.kit,
+      await clientRecoveryEnrollmentForRequest(request),
+      another,
+      nativeRecoveryMlDsa87,
+    );
+    expect(await api.commitDevice(f.connection, request.operationId, proof)).toBe(true);
     await service.publish();
     expect(await service.publish()).toMatchObject({ state: "published" });
-    const mappedPeers = new Map<string, IrohEndpointKey>();
-    f.inputs.ownerPeers = (keys) => {
-      const endpoint = mappedPeers.get(keys.ed25519);
-      return endpoint ? [endpoint] : null;
-    };
-    for (const id of [19, 20]) {
-      const { signer } = await createBrowserDevice(nativeMlDsa87);
-      mappedPeers.set(signer.keys.ed25519, peer(id));
-      const request = (await api.prepareDevice(f.connection, signer.keys))!;
-      const proof = await proveClientRecoveryEnrollment(
-        initial.kit,
-        await clientRecoveryEnrollmentForRequest(request),
-        signer,
-        nativeRecoveryMlDsa87,
-      );
-      expect(await api.commitDevice(f.connection, request.operationId, proof)).toBe(true);
-      await service.publish();
-      expect(await service.publish()).toMatchObject({ state: "published" });
-    }
     const oldJob = await addRemote(cron, {
       v: 2,
       clawId: f.identity.clawId,
@@ -2007,7 +2159,9 @@ it("resumes the approved live reset on fresh leases before and after Discovery a
     expect(settled.status()?.pendingResetOperationId).toBeUndefined();
     expect(f.pin()?.bindingDigest).toBe(settled.status()?.bindingDigest);
     const { signer } = await createBrowserDevice(nativeMlDsa87);
-    expect(await settled.prepareDevice(f.connection, signer.keys)).not.toBeNull();
+    expect(
+      await settled.prepareDevice(f.connection, signer.keys, { method: "kit", peerKey: peer(19) }),
+    ).not.toBeNull();
   } finally {
     await service.stop();
     cron.stop();
@@ -2060,7 +2214,9 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
     const reopened = (await restart())!;
     expect(await reopened.setupKey(connection)).toBeNull();
     const { signer } = await createBrowserDevice(nativeMlDsa87);
-    expect(await reopened.prepareDevice(connection, signer.keys)).toBeNull();
+    expect(
+      await reopened.prepareDevice(connection, signer.keys, { method: "kit", peerKey: peer(19) }),
+    ).toBeNull();
     expect(await service.publish()).toMatchObject({ state: "failed" });
     expect(f.counts()).toEqual({ accepted: 0, sends: 1 });
     expect(await readStoredClaw()).toEqual(before);
@@ -2071,7 +2227,10 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
     expect(await service.publish()).toMatchObject({ state: "published" });
     expect(f.counts()).toEqual({ accepted: 1, sends: 2 });
     expect((await readStoredClaw())?.client_trust?.delivery?.pending).toBeNull();
-    const request = (await recovered.prepareDevice(connection, signer.keys))!;
+    const request = (await recovered.prepareDevice(connection, signer.keys, {
+      method: "kit",
+      peerKey: peer(19),
+    }))!;
     const response = await proveClientRecoveryEnrollment(
       issued.kit,
       await clientRecoveryEnrollmentForRequest(request),
@@ -2148,9 +2307,7 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
       );
     expect(await live.answerBrowserChannel({ ...probe, serverKey: peer(22) })).toBeNull();
     expect(await live.answerBrowserChannel({ ...probe, clientKey: peer(20) })).toBeNull();
-    f.map(peer(20));
-    expect(await live.answerBrowserChannel({ ...probe, clientKey: peer(20) })).toBeNull();
-    f.map(peer(19));
+    expect(published.subjects[0]?.devices[0]?.peerKey).toEqual(transport.clientKey);
     const start = async () => {
       const client = await browser();
       const gateway = (await runtime.answerBrowserChannel!({ ...transport, hello: client.hello }))!;
@@ -2180,12 +2337,6 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
     expect(admitted.isCurrent()).toBe(false);
     f.route(peer(18));
     expect(admitted.isCurrent()).toBe(false);
-    const moved = await start();
-    const mapped = await moved.gateway.finish(moved.frame);
-    f.map(peer(20));
-    expect(mapped.isCurrent()).toBe(false);
-    f.map(peer(19));
-    expect(mapped.isCurrent()).toBe(false);
     const renewed = await start();
     const session = await renewed.gateway.finish(renewed.frame);
     f.release();

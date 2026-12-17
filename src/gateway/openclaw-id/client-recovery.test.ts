@@ -43,7 +43,10 @@ async function ceremony(role: "owner" | "member" = "member") {
     predecessorDigest: digest(4),
   } satisfies RecoveryAuthority;
   const { signer } = await createBrowserDevice(nativeMlDsa87);
-  const pending = prepareClientRecovery(authority, signer.keys);
+  const pending = prepareClientRecovery(authority, signer.keys, {
+    peerKey: `iroh:${"1".repeat(64)}`,
+    method: "kit",
+  });
   if (!pending) {
     throw new Error("no request");
   }
@@ -121,7 +124,7 @@ it("requires the same authenticated grant and approved registration at issue and
     { registration: { ...registration, accountId: "bob" } },
   ];
   for (const change of changes) {
-    expect(prepareClientRecovery({ ...authority, ...change }, pending.keys)).toBeNull();
+    expect(prepareClientRecovery({ ...authority, ...change }, pending.keys, pending)).toBeNull();
   }
   const replacements = await createBrowserDevice(nativeMlDsa87);
   await expect(

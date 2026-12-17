@@ -6,6 +6,7 @@ import {
   nativeMlDsa87,
   randomBytes,
   verifyClientRecoveryEnrollment,
+  verifyDeviceEnrollment,
   type BrowserDeviceKeys,
   type ClientRecoveryRequest,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
@@ -64,7 +65,12 @@ function approved(state: RecoveryAuthority) {
   };
 }
 
-export function prepareClientRecovery(state: RecoveryAuthority, keys: BrowserDeviceKeys) {
+export type EnrollmentSelection = Pick<ClientRecoveryRequest, "peerKey" | "method">;
+export function prepareClientRecovery(
+  state: RecoveryAuthority,
+  keys: BrowserDeviceKeys,
+  { peerKey, method }: EnrollmentSelection,
+) {
   const subject = approved(state);
   if (!subject) {
     return null;
@@ -72,6 +78,8 @@ export function prepareClientRecovery(state: RecoveryAuthority, keys: BrowserDev
   const request: ClientRecoveryRequest = {
     ...subject,
     keys: { ...keys },
+    peerKey,
+    method,
     operationId: crypto.randomUUID(),
     challenge: bytesToBase64url(randomBytes(32)),
     expiresAtMs: Date.now() + 120_000,
@@ -87,8 +95,16 @@ function currentRequest({ authority, pending }: RecoveryAttempt) {
   if (!subject || !pending || pending.expiresAtMs <= Date.now()) {
     return null;
   }
-  const { keys, operationId, challenge, expiresAtMs } = pending;
-  return isDeepStrictEqual(pending, { ...subject, keys, operationId, challenge, expiresAtMs })
+  const { keys, peerKey, method, operationId, challenge, expiresAtMs } = pending;
+  return isDeepStrictEqual(pending, {
+    ...subject,
+    keys,
+    peerKey,
+    method,
+    operationId,
+    challenge,
+    expiresAtMs,
+  })
     ? pending
     : null;
 }
@@ -99,17 +115,36 @@ export async function completeClientRecovery(
   consumeAndEnroll: (
     decide: (current: RecoveryAttempt) => ClientRecoveryRequest | null,
   ) => Promise<boolean>,
+  approval?: { request: ClientRecoveryRequest; assertCurrent: () => void },
 ): Promise<boolean> {
   const pending = currentRequest(attempt);
   if (!pending) {
     return false;
   }
   const request = structuredClone(pending);
-  const expected = await clientRecoveryEnrollmentForRequest(request);
-  if (!(await verifyClientRecoveryEnrollment(expected, request.keys, proof, nativeMlDsa87))) {
-    return false;
+  if (request.method === "approval") {
+    if (
+      !approval ||
+      request.role !== "owner" ||
+      !isDeepStrictEqual(approval.request, request) ||
+      !(await verifyDeviceEnrollment(request, proof, nativeMlDsa87))
+    ) {
+      return false;
+    }
+  } else {
+    const expected = await clientRecoveryEnrollmentForRequest(request);
+    if (
+      approval ||
+      !(await verifyClientRecoveryEnrollment(expected, request.keys, proof, nativeMlDsa87))
+    ) {
+      return false;
+    }
   }
-  return consumeAndEnroll((current) =>
-    isDeepStrictEqual(currentRequest(current), request) ? request : null,
-  );
+  return consumeAndEnroll((current) => {
+    if (!isDeepStrictEqual(currentRequest(current), request)) {
+      return null;
+    }
+    approval?.assertCurrent();
+    return request;
+  });
 }

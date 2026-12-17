@@ -1,4 +1,8 @@
-import type { BrowserDeviceKeys } from "../../../packages/openclaw-id-protocol/src/index.js";
+import {
+  isIrohEndpointKey,
+  type ClientRecoveryRequest,
+  type BrowserDeviceKeys,
+} from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { CeremonyRelay } from "./reset-relay.js";
 
 export type EnrollRelay = {
@@ -6,12 +10,20 @@ export type EnrollRelay = {
     clawId: string,
     holder: string,
     signal: AbortSignal,
-  ): Promise<Array<{ requestId: string; accountId: string; keys: BrowserDeviceKeys }>>;
+  ): Promise<
+    Array<
+      { requestId: string; accountId: string; keys: BrowserDeviceKeys } & Pick<
+        ClientRecoveryRequest,
+        "peerKey" | "method"
+      >
+    >
+  >;
   postChallenge(
     clawId: string,
     holder: string,
     requestId: string,
-    request: unknown,
+    request: ClientRecoveryRequest,
+    gatewaySignature: string,
     signal: AbortSignal,
   ): Promise<void>;
   readProof(
@@ -212,11 +224,15 @@ export function createCeremonyRelay(
         const keys = record(item.keys);
         return typeof item.requestId === "string" &&
           typeof item.accountId === "string" &&
+          isIrohEndpointKey(item.peerKey) &&
+          (item.method === "kit" || item.method === "approval") &&
           typeof keys.ed25519 === "string" &&
           typeof keys.mlDsa87 === "string"
           ? [
               {
                 requestId: item.requestId,
+                peerKey: item.peerKey,
+                method: item.method,
                 accountId: item.accountId,
                 keys: { ed25519: keys.ed25519, mlDsa87: keys.mlDsa87 },
               },
@@ -224,14 +240,14 @@ export function createCeremonyRelay(
           : [];
       });
     },
-    async postChallenge(clawId, holder, requestId, request, signal) {
+    async postChallenge(clawId, holder, requestId, request, gatewaySignature, signal) {
       expect(
         await call(
           "POST",
           `${claw(clawId)}/enroll-requests/${encodeURIComponent(requestId)}/challenge`,
           signal,
           holder,
-          { request },
+          { request, gatewaySignature },
         ),
         [204],
         "enrollment challenge",
