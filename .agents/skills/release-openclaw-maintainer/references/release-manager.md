@@ -28,12 +28,6 @@ surfaces need serialized ownership: two releases on the same beta/stable train
 cannot independently mutate the same canonical branch. Sequence them or hand
 off the existing owner rather than inventing alternate cut branches.
 
-When one release must publish before another, record that dependency separately
-from permission to qualify the successor. A publication-only hold does not stop
-already authorized, independent qualification. Pass both scopes to the owner;
-if the instruction also holds validation or its scope is unclear, do not infer
-permission to dispatch.
-
 ## Formulate and start a release
 
 1. Read the current owner lifecycle and applicable phase references. Resolve
@@ -69,8 +63,6 @@ Kind: <patch | feature>. Base: <verified tag/branch/SHA or resolution rule>.
 Mode: <new | resume | handoff>; existing owner record: <link or none>.
 Preparation scope: <approved fixes/selection authority; excluded changes>.
 Intake: <open until checkpoint | frozen; conditional additions if any>.
-Qualification: <authorized scope or hold; shared ref owner and expected SHA if applicable>.
-Publication dependency: <none | predecessor version, required surfaces and receipt links or pending>.
 Publication: <beta management authority | held pending approval | exact prior approval>.
 Selected surfaces: <track defaults plus explicit selections/exclusions>.
 Manager: <session link or none>; report backport dispositions and blockers here.

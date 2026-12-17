@@ -60,16 +60,9 @@ arbitrary later candidate. A new channel, identity, scope, or material risk
 requires a new decision. Tool access and green CI are not approval; enforced
 signing and workflow environment gates still apply.
 
-If publication depends on a prior release, continue independently authorized
-qualification while publication waits. Before advancing a shared ref, confirm
-with its owner that the prior release no longer needs the current tip and check
-the live SHA against the agreed base. If ownership or the tip differs, stop
-that write and reconcile; do not create a competing branch. Before publishing,
-verify the required predecessor receipts against the named version and live
-surfaces (for example, the signed tag and npm version). A dispatch or a green
-validation run is not a publication receipt. Recheck any baseline or selector
-that changed before relying on earlier qualification. Satisfying the dependency
-does not lift a separate hold or grant publication approval.
+While awaiting a prior release’s publication, continue only independently
+authorized qualification, check ownership and the expected tip before advancing
+shared refs, and verify the prior release’s publication receipts before publishing.
 
 Carry explicit channel/contact restrictions and approved gate exceptions through
 candidate changes and handoffs alongside that authority. A version-wide grant
