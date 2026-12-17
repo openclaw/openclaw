@@ -756,9 +756,16 @@ it("recaptures when the verified image differs from the refresh connection's dig
   expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
 });
 
-it.each(["copy", "preimage", "live reads"] as const)(
-  "refuses fallback publication when drained custody is lost after %s",
-  async (phase) => {
+it.each(
+  ([true, false] as const).flatMap((allowPreparedPostgres) =>
+    (["copy", "preimage", "live reads"] as const).map((phase) => ({
+      allowPreparedPostgres,
+      phase,
+    })),
+  ),
+)(
+  "refuses fallback publication when drained custody is lost after $phase with reuse=$allowPreparedPostgres",
+  async ({ phase, allowPreparedPostgres }) => {
     const f = fixture();
     let revoked = false;
     const scope = createOpenClawDatabaseMaintenanceScope({
@@ -804,7 +811,7 @@ it.each(["copy", "preimage", "live reads"] as const)(
           {
             targets: [{ path: f.sourcePath, engine: "postgres" }],
             config: f.config,
-            allowPreparedPostgres: true,
+            allowPreparedPostgres,
           },
         ),
       ),
@@ -814,5 +821,103 @@ it.each(["copy", "preimage", "live reads"] as const)(
       expect(fs.existsSync(f.targetPath)).toBe(false);
     }
     expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["absent", "row removed", "retired"] as const)(
+  "refuses publication when the reused image receipt becomes %s",
+  async (change) => {
+    const f = fixture();
+    await f.prepare();
+    const receipt = path.join(path.dirname(f.releaseRoot), ".postgres-recovery", "receipts.sqlite");
+    const rename = fs.renameSync;
+    let removed = false;
+    vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      rename(from, to);
+      if (String(to) !== f.targetPath) {
+        return;
+      }
+      if (change === "absent") {
+        fs.unlinkSync(receipt);
+      } else {
+        using db = new DatabaseSync(receipt);
+        db.exec(
+          change === "retired"
+            ? "UPDATE prepared_postgres_recovery SET retired = 1"
+            : "DELETE FROM prepared_postgres_recovery",
+        );
+      }
+      removed = true;
+    });
+    await expect(f.publish()).rejects.toThrow(/receipt|capture/u);
+    expect(removed).toBe(true);
+    expect(fs.existsSync(path.join(path.dirname(f.releaseRoot), ".restore"))).toBe(false);
+    expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
+    expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
+  },
+);
+
+it.each([false, true])(
+  "falls back after a clean online clone failure, created=%s",
+  async (created) => {
+    const f = fixture();
+    const copy = vi.mocked(backup.clonePostgresUpgrade).getMockImplementation()!;
+    vi.mocked(backup.clonePostgresUpgrade).mockImplementationOnce(async (...args) => {
+      if (created) {
+        await copy(...args);
+      }
+      throw new Error("online clone unavailable");
+    });
+    expect(await f.prepare()).toEqual({ prepared: 0, changed: 1 });
+    expect(backup.retirePostgresUpgrade).toHaveBeenCalledTimes(created ? 1 : 0);
+    await f.publish();
+    expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
+    expect(backup.clonePostgresUpgrade).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("retains failed online clone evidence when retirement is uncertain", async () => {
+  const f = fixture();
+  const copy = vi.mocked(backup.clonePostgresUpgrade).getMockImplementation()!;
+  vi.mocked(backup.clonePostgresUpgrade).mockImplementationOnce(async (...args) => {
+    await copy(...args);
+    throw new Error("online clone unavailable");
+  });
+  vi.mocked(backup.retirePostgresUpgrade).mockRejectedValueOnce(new Error("retirement unknown"));
+  await expect(f.prepare()).rejects.toThrow("retirement unknown");
+  const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+  expect(fs.readdirSync(root).filter((name) => /^[a-f0-9]{64}\.sqlite$/u.test(name))).toHaveLength(
+    1,
+  );
+  expect(fs.existsSync(f.targetPath)).toBe(false);
+});
+
+it("preserves cancellation during an online clone failure", async () => {
+  const f = fixture();
+  const controller = new AbortController();
+  vi.mocked(backup.clonePostgresUpgrade).mockImplementationOnce(async () => {
+    controller.abort(new Error("cancelled online clone"));
+    throw new Error("online clone unavailable");
+  });
+  await expect(
+    preparePostgresRecovery({ ...f, sourcePaths: [f.sourcePath], signal: controller.signal }),
+  ).rejects.toThrow("cancelled online clone");
+  expect(fs.existsSync(f.targetPath)).toBe(false);
+});
+
+it.each([false, true])(
+  "performs only the necessary standalone full-image scan, metadata=%s",
+  async (refreshMetadata) => {
+    const f = fixture();
+    const scan = vi.mocked(backup.fingerprintPostgresUpdate).getMockImplementation()!;
+    vi.mocked(backup.fingerprintPostgresUpdate).mockImplementation(async (...args) => ({
+      ...(await scan(...args)),
+      refreshMetadata,
+    }));
+    await f.prepare();
+    vi.mocked(backup.fingerprintPostgresBackup).mockClear();
+    expect(await f.scope.run(f.reuse)).toBe(true);
+    expect(backup.fingerprintPostgresBackup).toHaveBeenCalledTimes(1);
+    expect(backup.refreshPostgresUpdateRecovery).toHaveBeenCalledTimes(refreshMetadata ? 1 : 0);
   },
 );

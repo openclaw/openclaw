@@ -152,13 +152,20 @@ export async function preparePostgresRecovery(params: {
     }
     let needsCleanup = false;
     try {
-      await clonePostgresUpgrade(
-        sourcePath,
-        anchor,
-        params.config,
-        params.signal,
-        before.databaseIdentity,
-      );
+      try {
+        await clonePostgresUpgrade(
+          sourcePath,
+          anchor,
+          params.config,
+          params.signal,
+          before.databaseIdentity,
+        );
+      } catch {
+        needsCleanup = fs.existsSync(anchor);
+        params.signal?.throwIfAborted();
+        changed++;
+        continue;
+      }
       needsCleanup = true;
       params.signal?.throwIfAborted();
       const after = await readOptionalFingerprint(
@@ -250,13 +257,14 @@ export async function reusePreparedPostgresRecovery(params: {
         current.generation === capture.source_generation &&
         current.databaseIdentity === capture.database_identity &&
         current.refreshMetadata === (capture.refresh_metadata === 1) &&
-        (await fingerprintPostgresBackup(
-          anchor,
-          params.config,
-          undefined,
-          undefined,
-          capture.database_identity,
-        )) === capture.image_generation;
+        (current.refreshMetadata ||
+          (await fingerprintPostgresBackup(
+            anchor,
+            params.config,
+            undefined,
+            undefined,
+            capture.database_identity,
+          )) === capture.image_generation);
     } else {
       valid = false;
     }
@@ -317,34 +325,46 @@ export async function reusePreparedPostgresRecovery(params: {
   return true;
 }
 
-export function isPreparedPostgresRecoveryImage(params: {
+export async function retainPreparedPostgresRecoveryImage(params: {
   releaseRoot: string;
   runId: string;
   anchorPath: string;
-}): boolean {
-  const captures = readCaptures(params.releaseRoot, params.runId);
-  if (captures.length === 0) {
+}): Promise<boolean> {
+  const root = directory(params.releaseRoot);
+  if (!fs.existsSync(root)) {
     return false;
   }
-  const existing = readBackupEngine(params.anchorPath);
-  if (existing.engine !== "postgres") {
-    return false;
+  if (!fs.lstatSync(root).isDirectory() || !fs.lstatSync(params.anchorPath).isFile()) {
+    throw new Error("Prepared PostgreSQL recovery anchor is invalid; preserve it for inspection");
   }
-  return captures.some((capture) => {
-    if (capture.retired === 1) {
-      return false;
+  const expected = sha256FileSync(params.anchorPath);
+  try {
+    const captures = readCaptures(params.releaseRoot, params.runId);
+    if (
+      captures.some((capture) => {
+        const file = path.join(root, capture.anchor_name);
+        return (
+          capture.retired === 0 &&
+          capture.anchor_sha256 === expected &&
+          fs.lstatSync(file).isFile() &&
+          sha256FileSync(file) === expected
+        );
+      })
+    ) {
+      return true;
     }
-    const file = path.join(directory(params.releaseRoot), capture.anchor_name);
-    if (!fs.lstatSync(file).isFile() || sha256FileSync(file) !== capture.anchor_sha256) {
-      throw new Error("Prepared PostgreSQL recovery anchor changed; preserve it for inspection");
-    }
-    const prepared = readBackupEngine(file);
-    return (
-      prepared.engine === "postgres" &&
-      prepared.namespace === existing.namespace &&
-      prepared.storeId === existing.storeId
-    );
-  });
+  } catch {}
+  const retained = path.join(root, `retained-${expected}.sqlite`);
+  if (!fs.existsSync(retained)) {
+    await publishFileNoClobber(params.anchorPath, retained, {
+      strategy: "link-or-copy",
+      durability: "fail-closed",
+    });
+  }
+  if (!fs.lstatSync(retained).isFile() || sha256FileSync(retained) !== expected) {
+    throw new Error("Retained PostgreSQL recovery anchor changed; preserve it for inspection");
+  }
+  return true;
 }
 
 function independentAnchorMatches(root: string, file: string, expected: string): boolean {
@@ -364,14 +384,21 @@ export function recordPreparedPostgresRecoveryPublication(params: {
   runId: string;
   sourcePath: string;
   preimage: string;
+  reused: boolean;
 }): void {
   const capture = readCaptures(params.releaseRoot, params.runId).find(
-    (entry) => entry.source_path === params.sourcePath,
+    (entry) => entry.source_path === params.sourcePath && entry.retired === 0,
   );
   if (!capture) {
+    if (params.reused) {
+      throw new Error("Reused PostgreSQL recovery capture receipt is missing or retired");
+    }
     return;
   }
   const published = sha256FileSync(params.preimage);
+  if (params.reused && published !== capture.anchor_sha256) {
+    throw new Error("Reused PostgreSQL recovery capture does not match its publication receipt");
+  }
   if (!independentAnchorMatches(directory(params.releaseRoot), params.preimage, published)) {
     throw new Error("Published PostgreSQL recovery anchor must be independent");
   }
@@ -379,8 +406,8 @@ export function recordPreparedPostgresRecoveryPublication(params: {
   db.exec("PRAGMA synchronous = FULL");
   const updated = db
     .prepare(`UPDATE prepared_postgres_recovery SET published_anchor_sha256 = ?
-    WHERE run_id = ? AND source_path = ?`)
-    .run(published, params.runId, params.sourcePath);
+    WHERE run_id = ? AND source_path = ? AND anchor_sha256 = ? AND retired = 0`)
+    .run(published, params.runId, params.sourcePath, capture.anchor_sha256);
   if (updated.changes !== 1) {
     throw new Error("Prepared PostgreSQL publication receipt changed");
   }

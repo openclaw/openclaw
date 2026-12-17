@@ -12,7 +12,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { clonePostgresUpgrade, retirePostgresUpgrade } from "../snapshot/database-backup.js";
 import {
   discardPreparedPostgresRecovery,
-  isPreparedPostgresRecoveryImage,
+  retainPreparedPostgresRecoveryImage,
   recordPreparedPostgresRecoveryPublication,
   reusePreparedPostgresRecovery,
 } from "../update/postgres-recovery.js";
@@ -161,10 +161,7 @@ export async function publishStateUpgradeRestore(
     plan.targets.filter((target) => target.engine !== "file").map((target) => target.path),
   );
   const assertCurrent = () => {
-    if (
-      !plan.allowPreparedPostgres ||
-      !plan.targets.some((target) => target.engine === "postgres")
-    ) {
+    if (!plan.targets.some((target) => target.engine === "postgres")) {
       return;
     }
     const scope = getOpenClawDatabaseMaintenanceScope();
@@ -259,6 +256,14 @@ export async function publishStateUpgradeRestore(
     let reused = false;
     if (target.engine === "postgres") {
       assertCurrent();
+      const retainExisting =
+        fs.existsSync(preimage) &&
+        (await retainPreparedPostgresRecoveryImage({
+          releaseRoot,
+          runId: restore.runId,
+          anchorPath: preimage,
+        }));
+      assertCurrent();
       reused =
         plan.allowPreparedPostgres === true &&
         (await reusePreparedPostgresRecovery({
@@ -281,14 +286,7 @@ export async function publishStateUpgradeRestore(
           next.engine === "postgres" &&
           existing.storeId === next.storeId &&
           existing.namespace === next.namespace;
-        if (
-          !sameNamespace &&
-          !isPreparedPostgresRecoveryImage({
-            releaseRoot,
-            runId: restore.runId,
-            anchorPath: preimage,
-          })
-        ) {
+        if (!sameNamespace && !retainExisting) {
           assertCurrent();
           await retirePostgresUpgrade(preimage, plan.config, [...databasePaths]);
           assertCurrent();
@@ -320,6 +318,7 @@ export async function publishStateUpgradeRestore(
           runId: restore.runId,
           sourcePath: live,
           preimage,
+          reused,
         });
       } catch (error) {
         if (reused) {

@@ -434,6 +434,63 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     expect(await f.value(`${second}.pre-${f.generation}`)).toBe('"before-capture"');
   }, 90_000);
 
+  it.each(["missing", "unreadable"] as const)(
+    "publishes a verified retry without destroying old recovery evidence when the receipt is %s",
+    async (change) => {
+      const f = await fixture(41);
+      const second = path.join(f.root, "state", "second.sqlite");
+      await backup.clonePostgresUpgrade(f.sourcePath, second, f.config);
+      await f.prepare();
+      const privateRoot = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+      const privateAnchor = path.join(
+        privateRoot,
+        fs.readdirSync(privateRoot).find((name) => /^[a-f0-9]{64}\.sqlite$/u.test(name))!,
+      );
+      const image = readBackupEngine(privateAnchor);
+      if (image.engine !== "postgres") {
+        throw new Error("Expected prepared image");
+      }
+      const oldBytes = fs.readFileSync(privateAnchor);
+      const copying = vi
+        .spyOn(backup, "clonePostgresUpgrade")
+        .mockRejectedValueOnce(new Error("second store unavailable"));
+      await expect(f.publish([{ path: second, engine: "postgres" }])).rejects.toThrow(
+        "second store unavailable",
+      );
+      expect(readBackupEngine(f.preimage)).toEqual(image);
+      const receipt = path.join(privateRoot, "receipts.sqlite");
+      if (change === "missing") {
+        fs.unlinkSync(receipt);
+      } else {
+        fs.writeFileSync(receipt, "unreadable receipt");
+      }
+      await f.write("acknowledged-before-retry");
+      const retiring = vi.spyOn(backup, "retirePostgresUpgrade");
+      await f.publish([{ path: second, engine: "postgres" }]);
+      expect(copying).toHaveBeenCalledTimes(3);
+      expect(retiring).not.toHaveBeenCalled();
+      expect(fs.readFileSync(privateAnchor)).toEqual(oldBytes);
+      expect(
+        (await f.client.query("SELECT to_regnamespace($1) AS value", [image.namespace])).rows[0]
+          ?.value,
+      ).not.toBeNull();
+      expect(await f.value(privateAnchor)).toBe('"before-capture"');
+      expect(await f.value(f.preimage)).toBe('"acknowledged-before-retry"');
+      expect(
+        readStateUpgradeRestoreManifest(path.join(path.dirname(f.releaseRoot), ".restore"))?.files,
+      ).toContainEqual({ live: f.sourcePath, preimage: f.preimage });
+      await f.write("failed-trial-only-write");
+      retireSqliteDatabaseAdmissionForPath(f.sourcePath);
+      runInNewContext(
+        `${LEGACY_ROLLBACK_SOURCE}\nrestoreState(collectPreserved(stateDir,suffix,0,4,[]),suffix);`,
+        { fs, path, stateDir: f.root, suffix: `.pre-${f.generation}` },
+      );
+      expect(await f.value(f.sourcePath)).toBe('"acknowledged-before-retry"');
+      expect(await f.value(privateAnchor)).toBe('"before-capture"');
+    },
+    90_000,
+  );
+
   it("does not reuse an intermediate copy after source rows change back", async () => {
     const f = await fixture(41);
     const clone = backup.clonePostgresUpgrade;
