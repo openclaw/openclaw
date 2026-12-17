@@ -167,18 +167,18 @@ export async function assertSupportedRuntime(
     }
     return;
   }
+  const canRunWithoutUpgrade =
+    details.kind === "node" &&
+    argv !== undefined &&
+    canRunOpenClawNodeDiagnostics(details.version, details.hasNodeSqlite) &&
+    classifyUnsupportedNodeCommand(argv) !== null;
   if (details.kind === "node" && argv && recoveryEnv) {
     const { recoverNodeRuntime } = await import("../../node-runtime-recovery.mjs");
-    if (await recoverNodeRuntime({ env: recoveryEnv })) {
+    if (await recoverNodeRuntime({ env: recoveryEnv, allowInstall: !canRunWithoutUpgrade })) {
       throw new ExitError(Number(process.exitCode ?? 0));
     }
   }
-  if (
-    details.kind === "node" &&
-    canRunOpenClawNodeDiagnostics(details.version, details.hasNodeSqlite) &&
-    argv &&
-    classifyUnsupportedNodeCommand(argv)
-  ) {
+  if (canRunWithoutUpgrade) {
     if (emitDiagnosticWarning && !diagnosticWarningPrinted) {
       const warning = formatUnsupportedNodeDiagnosticWarning(details.version);
       writeNotice(warning);
