@@ -2,7 +2,6 @@ import "../test-utils/prepare-compiled-subprocesses.js";
 // oxfmt-ignore
 import {
   installRunMainTestHooks,
-  type ConfigSnapshotStub,
   cliArgs,
   tempDirs,
   runCli,
@@ -68,8 +67,8 @@ function expectGatewayTarget(expected: Parameters<typeof expectBoundTui>[0]): vo
   expectBoundTui(expected);
 }
 
-function primeBareRootConfig(sourceConfig: ConfigSnapshotStub["sourceConfig"]): void {
-  readConfigFileSnapshotMock.mockResolvedValueOnce({ exists: true, valid: true, sourceConfig });
+function primeBareRootConfig(sourceConfig: OpenClawConfig): void {
+  readConfigFileSnapshotMock.mockResolvedValueOnce(validConfig(sourceConfig));
 }
 
 async function expectNonInteractiveBareCliError(
@@ -167,7 +166,7 @@ describe("runCli exit behavior", () => {
     {
       name: "resumes onboarding when an interrupted first run only persisted risk acknowledgement",
       snapshot: validConfig({
-        meta: { updatedBy: "fixture" },
+        meta: { lastTouchedVersion: "0.0.0" },
         wizard: { securityAcknowledgedAt: "2026-07-13T00:00:00.000Z" },
       }),
     },
@@ -206,8 +205,8 @@ describe("runCli exit behavior", () => {
             tlsFingerprint: `sha256:${TLS_FINGERPRINT.toUpperCase()}`,
           },
         },
-      };
-      readConfigFileSnapshotMock.mockResolvedValueOnce({ exists: true, valid: true, sourceConfig });
+      } satisfies OpenClawConfig;
+      readConfigFileSnapshotMock.mockResolvedValueOnce(validConfig(sourceConfig));
       probeGatewayConfiguredModelMock.mockImplementationOnce(async (options) =>
         options.url === "ws://127.0.0.1:18789" && !options.originScopedDeviceAuth
           ? "reachable-unverified"
@@ -273,13 +272,11 @@ describe("runCli exit behavior", () => {
               source: "exec",
               command: process.execPath,
               args: ["-e", tokenProgram],
-              allowInsecurePath: true,
             },
             passwordprovider: {
               source: "exec",
               command: process.execPath,
               args: ["-e", passwordProgram],
-              allowInsecurePath: true,
             },
           },
         },
@@ -442,11 +439,9 @@ describe("runCli exit behavior", () => {
   });
 
   it("routes invalid configured bare root invocations to classic doctor guidance", async () => {
-    readConfigFileSnapshotMock.mockResolvedValueOnce({
-      exists: true,
-      valid: false,
-      sourceConfig: { gateway: { mode: "local" } },
-    });
+    readConfigFileSnapshotMock.mockResolvedValueOnce(
+      validConfig({ gateway: { mode: "local" } }, { valid: false }),
+    );
 
     await runBareCli();
 
@@ -464,12 +459,9 @@ describe("runCli exit behavior", () => {
       agents: { defaults: { model: { primary: "openai/gpt-5.6-luna" } } },
       wizard: { securityAcknowledgedAt },
     };
-    readConfigFileSnapshotMock.mockResolvedValueOnce({
-      exists: true,
-      valid: true,
-      path: configPath,
-      sourceConfig,
-    });
+    readConfigFileSnapshotMock.mockResolvedValueOnce(
+      validConfig(sourceConfig, { path: configPath }),
+    );
     readLocalOnboardingStateMock.mockResolvedValueOnce({
       version: 1,
       status: "completed",

@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, vi, type MockInstan
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { ConfigSnapshotReadOptions } from "../config/io.types.js";
 import { createSnapshot } from "../config/mutate.test-support.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { GATEWAY_SERVICE_RUNTIME_PID_ENV } from "../daemon/constants.js";
 import { loggingState } from "../logging/state.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -20,17 +20,6 @@ type RunMainModule = typeof import("./run-main.js");
 
 let runCli: RunMainModule["runCli"];
 let startupConfig: typeof import("../commands/config-preflight-snapshot.js");
-
-export type ConfigSnapshotStub = {
-  exists: boolean;
-  hash?: string;
-  issues?: Array<{ message: string; path: string }>;
-  legacyIssues?: Array<{ message: string; path: string }>;
-  path?: string;
-  raw?: string | null;
-  valid: boolean;
-  sourceConfig: Record<string, unknown>;
-};
 
 const tryRouteCliMock = vi.hoisted(() => vi.fn());
 const loadDotEnvMock = vi.hoisted(() => vi.fn());
@@ -94,7 +83,7 @@ const restoreRuntimeTerminalStateMock = vi.hoisted(() => vi.fn());
 const hasEnvHttpProxyAgentConfiguredMock = vi.hoisted(() => vi.fn(() => false));
 const ensureGlobalUndiciEnvProxyDispatcherMock = vi.hoisted(() => vi.fn());
 const readConfigFileSnapshotMock = vi.hoisted(() =>
-  vi.fn<(options?: ConfigSnapshotReadOptions) => Promise<ConfigSnapshotStub>>(async () =>
+  vi.fn<(options?: ConfigSnapshotReadOptions) => Promise<ConfigFileSnapshot>>(async () =>
     validConfig({ gateway: { mode: "local" } }),
   ),
 );
@@ -137,7 +126,7 @@ type GatewayRunCommandHooks = {
   beforeRun?: (opts: { reset?: boolean }) => Promise<void>;
 };
 type CliExecutionBootstrapOptions = {
-  beforeStatePreparation?: (snapshot?: ConfigSnapshotStub) => Promise<boolean>;
+  beforeStatePreparation?: (snapshot?: ConfigFileSnapshot) => Promise<boolean>;
 };
 const addGatewayRunCommandMock = vi.hoisted(() =>
   vi.fn<(command: unknown, hooks?: GatewayRunCommandHooks) => unknown>((command) => command),
@@ -468,10 +457,10 @@ function makeProgram<T>(primary: string | undefined, parseAsync: T) {
 }
 
 function validConfig(
-  sourceConfig: ConfigSnapshotStub["sourceConfig"],
-  overrides: Partial<Omit<ConfigSnapshotStub, "sourceConfig">> = {},
-): ConfigSnapshotStub {
-  return { exists: true, valid: true, sourceConfig, ...overrides };
+  sourceConfig: OpenClawConfig,
+  overrides: Partial<Omit<ConfigFileSnapshot, "sourceConfig">> = {},
+): ConfigFileSnapshot {
+  return { ...createSnapshot({ sourceConfig }), ...overrides };
 }
 
 export {

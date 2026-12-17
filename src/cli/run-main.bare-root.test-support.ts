@@ -1,4 +1,5 @@
 import { expect, it, vi, type Mock } from "vitest";
+import { createSnapshot } from "../config/mutate.test-support.js";
 import { createCliTtyMock } from "./test-runtime-capture.js";
 
 export async function withCliTty(value: boolean, fn: () => Promise<void>): Promise<void> {
@@ -22,7 +23,7 @@ export function registerBareRootArgumentTests({
   expectNonInteractiveBareCliError,
 }: {
   runCli: (argv: string[]) => Promise<void>;
-  readConfigFileSnapshotMock: Mock;
+  readConfigFileSnapshotMock: typeof import("./run-main.test-support.js").readConfigFileSnapshotMock;
   buildProgramMock: Mock;
   setupWizardCommandMock: Mock;
   runTuiMock: Mock;
@@ -31,11 +32,9 @@ export function registerBareRootArgumentTests({
   expectNonInteractiveBareCliError: (message: string, assert?: () => void) => Promise<void>;
 }): void {
   it("reports unknown root options instead of opening setup or the TUI", async () => {
-    readConfigFileSnapshotMock.mockResolvedValue({
-      exists: true,
-      valid: true,
-      sourceConfig: { agents: { defaults: { workspace: "/tmp/workspace" } } },
-    });
+    readConfigFileSnapshotMock.mockResolvedValue(
+      createSnapshot({ sourceConfig: { agents: { defaults: { workspace: "/tmp/workspace" } } } }),
+    );
     const writeErr = vi.fn();
     const { Command } = await vi.importActual<typeof import("commander")>("commander");
     const previousBuildProgram = buildProgramMock.getMockImplementation();
@@ -57,9 +56,8 @@ export function registerBareRootArgumentTests({
 
   it("points noninteractive fresh bare root invocations to onboarding automation", async () => {
     readConfigFileSnapshotMock.mockResolvedValueOnce({
+      ...createSnapshot({ sourceConfig: {} }),
       exists: false,
-      valid: true,
-      sourceConfig: {},
     });
 
     await expectNonInteractiveBareCliError(

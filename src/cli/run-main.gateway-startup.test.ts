@@ -124,7 +124,7 @@ describe("runCli exit behavior", () => {
       const futureService = kind === "future service config";
       readConfigFileSnapshotMock.mockResolvedValue(
         validConfig(
-          { cron: { store: "/tmp/included-a.json" }, gateway: { mode: "local" } },
+          { cron: { enabled: false }, gateway: { mode: "local" } },
           { hash: "guarded", path: "/tmp/openclaw.json", raw: "{}" },
         ),
       );
@@ -138,7 +138,7 @@ describe("runCli exit behavior", () => {
               env: { vars: { OPENCLAW_SERVICE_MARKER: "gateway" } },
               meta: { lastTouchedVersion: "9999.1.1" },
             }
-          : { cron: { store: "/tmp/included-b.json" }, gateway: { mode: "local" } },
+          : { cron: { enabled: true }, gateway: { mode: "local" } },
         { hash: futureService ? "future" : "guarded", path: "/tmp/openclaw.json", raw: "{}" },
       );
       if (!futureService) {
@@ -297,16 +297,15 @@ describe("runCli exit behavior", () => {
 
   it("does not apply environment variables from invalid config snapshots", async () => {
     await withEnvAsync({ OPENCLAW_INCLUDE_ROOTS: undefined }, async () => {
-      readConfigFileSnapshotMock.mockResolvedValue({
-        exists: true,
-        issues: [{ message: "invalid", path: "gateway" }],
-        legacyIssues: [],
-        valid: false,
-        sourceConfig: {
-          env: { vars: { OPENCLAW_INCLUDE_ROOTS: "/tmp/openclaw-includes" } },
-          gateway: { mode: "local" },
-        },
-      });
+      readConfigFileSnapshotMock.mockResolvedValue(
+        validConfig(
+          {
+            env: { vars: { OPENCLAW_INCLUDE_ROOTS: "/tmp/openclaw-includes" } },
+            gateway: { mode: "local" },
+          },
+          { issues: [{ message: "invalid", path: "gateway" }], legacyIssues: [], valid: false },
+        ),
+      );
 
       await runCli(cliArgs("gateway"));
       await runGatewayBeforeHook();
