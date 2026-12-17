@@ -5,6 +5,11 @@ import {
   appendTranscriptMessage,
   loadTranscriptEvents,
 } from "../../config/sessions/session-accessor.js";
+import { deriveSessionLifecycleSnapshot } from "../../config/sessions/session-run-lifecycle-projection.js";
+import {
+  buildSessionTranscriptTurnExpectedState,
+  sessionMatchesExpectedTranscriptTurn,
+} from "../../config/sessions/session-transcript-turn-state.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import {
   initSessionState,
@@ -64,8 +69,72 @@ describe("terminal completion session reuse", () => {
       expect(result.abortedLastRun).toBe(false);
       expect(entry).toMatchObject(retained);
       expect(entry?.status).toBeUndefined();
-      expect(entry?.abortedLastRun).toBeUndefined();
+      expect(entry?.abortedLastRun).toBe(false);
       expect(await loadTranscriptEvents(scope)).toEqual(transcriptBefore);
     },
   );
+
+  it("keeps a recovered visible-turn entry a matching adoption preimage when the next run starts", async () => {
+    const storePath = path.join(
+      tempDirs.make("openclaw-terminal-recovery-preimage-"),
+      "sessions.json",
+    );
+    const sessionKey = "agent:main:slack:fixture:direct:requester";
+    const sessionId = "recovery-preimage-session";
+    const sourceRunId = "announce:child:succeeded-preimage";
+    await writeSessionStoreFast(storePath, {
+      [sessionKey]: {
+        sessionId,
+        lifecycleRevision: "recovery-preimage-revision",
+        status: "killed",
+        abortedLastRun: true,
+        updatedAt: Date.now(),
+      },
+    });
+    const scope = { agentId: "main", storePath, sessionId };
+    await appendTranscriptMessage(
+      { ...scope, sessionKey },
+      {
+        eventId: "recovery-preimage-input",
+        message: {
+          role: "user",
+          content: "The child task completed.",
+          idempotencyKey: `${sourceRunId}:user`,
+          provenance: {
+            kind: "inter_session",
+            sourceChannel: "internal",
+            sourceTool: "agent_harness_completion",
+            sourceSessionKey: "child",
+          },
+          __openclaw: { runId: sourceRunId },
+        },
+      },
+    );
+    const result = await initSessionState({
+      cfg: { session: { store: storePath } },
+      ctx: { Body: "Queued after the restart", SessionKey: sessionKey, Provider: "slack" },
+    });
+    expect(result.isNewSession).toBe(false);
+    const recovered = readSessionStoreFast(storePath)[sessionKey];
+    if (!recovered) {
+      throw new Error("expected the recovered session entry");
+    }
+    expect(recovered.status).toBeUndefined();
+
+    const expectation = buildSessionTranscriptTurnExpectedState(recovered);
+    const startedAt = Date.now() + 1;
+    const projected = {
+      ...recovered,
+      ...deriveSessionLifecycleSnapshot({
+        session: recovered,
+        event: { runId: "replayed-run", ts: startedAt, data: { phase: "start", startedAt } },
+      }),
+    };
+    expect(
+      sessionMatchesExpectedTranscriptTurn(
+        { entry: projected },
+        { expectedSessionId: recovered.sessionId, expectedSessionState: expectation },
+      ),
+    ).toBe(true);
+  });
 });
