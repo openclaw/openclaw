@@ -123,6 +123,8 @@ export async function upgradeStateDirectory(params: {
   env: NodeJS.ProcessEnv;
   log: { info: (message: string) => void; warn: (message: string) => void };
   deferRecoveryCleanup?: (cleanup: StateUpgradeRecoveryCleanup) => boolean;
+  skipCorruptAgentStores?: boolean;
+  retainedRecoveryIntegrityCheck?: "quick";
 }): Promise<StateUpgradeResult> {
   const { env, log } = params;
   const stateDir = path.resolve(resolveStateDir(env));
@@ -145,7 +147,9 @@ export async function upgradeStateDirectory(params: {
   const initialSelection = await resolveDatabaseEngineSelection(snapshot.config, env);
   const inventory = await measureStateUpgradeStep("database-inventory", () =>
     withDatabaseEngineSelection(initialSelection, () =>
-      discoverDatabases(stateDir, snapshot.config, env),
+      discoverDatabases(stateDir, snapshot.config, env, {
+        skipCorruptAgentStores: params.skipCorruptAgentStores,
+      }),
     ),
   );
   const buildId = resolveRuntimeServiceBuildId() ?? resolveRuntimeServiceCommit();
@@ -398,10 +402,15 @@ export async function upgradeStateDirectory(params: {
           const { closeOpenClawStateDatabaseAsync } = await import("./openclaw-state-db-cache.js");
           await closeOpenClawStateDatabaseAsync();
         }
+        const migrationPaths = new Set(
+          dataMigrations.flatMap((owner) => (owner.prepareBackup ? owner.databasePaths : [])),
+        );
         const restoreTargets = skipMigration
           ? []
           : [
-              ...protectedTargets,
+              ...inventory.targets.filter(
+                (target) => protectedTargets.includes(target) || migrationPaths.has(target.path),
+              ),
               ...dataMigrations.flatMap((owner) => owner.fileTargets ?? []),
               ...(configWritePending || includeRepair || restampConfig
                 ? [{ path: snapshot.path, engine: "file" as const }]
@@ -622,6 +631,7 @@ export async function upgradeStateDirectory(params: {
                     env,
                     doctorOnlyStateMigrations: true,
                     invocationPurpose: "startup",
+                    skipCorruptAgentStores: params.skipCorruptAgentStores,
                     legacySessionSurfaces,
                   },
                 );
@@ -638,6 +648,7 @@ export async function upgradeStateDirectory(params: {
                       cfg: mandatoryConfig,
                       env,
                       doctorOnlyStateMigrations: true,
+                      skipCorruptAgentStores: params.skipCorruptAgentStores,
                       configIncludedPaths: snapshot.includedPaths,
                       legacySessionSurfaces,
                     })
@@ -672,6 +683,7 @@ export async function upgradeStateDirectory(params: {
                     env,
                     shouldRepair: true,
                     invocationPurpose: "startup",
+                    retainedRecoveryIntegrityCheck: params.retainedRecoveryIntegrityCheck,
                     postSessionPluginMigration,
                     postSessionPluginMigrationPlanBound: true,
                     onStepReceipt: (receipt) => throwIfDoctorStateMigrationRefused([receipt]),

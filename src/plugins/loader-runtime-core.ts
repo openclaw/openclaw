@@ -8,11 +8,12 @@ import type { PluginCapabilityCatalogHostContext } from "./capability-catalog-co
 import { normalizePluginsConfig, resolveEffectivePluginActivationState } from "./config-state.js";
 import { isPluginEnabledByDefaultForPlatform } from "./default-enablement.js";
 import { discoverOpenClawPlugins, type PluginDiscoveryResult } from "./discovery.js";
+import { artifactKey } from "./installs.js";
 import { isCachedPluginRegistryLoad } from "./loader-cache.js";
 import {
   resolvePluginLoadCacheContext,
+  resolvePluginLoadContext,
   resolveRuntimeSubagentMode,
-  type PluginLoadCacheContext,
 } from "./loader-load-context.js";
 import { createPluginLoadLoopState } from "./loader-load-loop-state.js";
 import {
@@ -39,9 +40,7 @@ import {
   prepareRuntimePluginConfig,
   type PreparedPluginConfig,
   createPluginCandidatesFromManifestRegistry,
-  matchesScopedPluginOrDreamingSidecar,
   maybeThrowOnPluginLoadError,
-  resolveAuthorizedDreamingSidecar,
 } from "./loader-shared.js";
 import type { PluginLoadOptions } from "./loader-types.js";
 import {
@@ -138,7 +137,7 @@ function createCapabilityCatalogContextResolver(
 function bindRuntimeLoadContext(
   registry: PluginRegistry,
   options: PluginLoadOptions,
-  context: PluginLoadCacheContext,
+  context: ReturnType<typeof resolvePluginLoadContext>,
   manifestRegistry: PluginManifestRegistry,
   logger: NonNullable<PluginLoadOptions["logger"]>,
   selectedContextEngine?: PluginRuntimeLoadContextState["selectedContextEngine"],
@@ -197,7 +196,7 @@ export function* loadOpenClawPluginsSteps(
       bindRuntimeLoadContext(
         emptyRegistry,
         options,
-        resolvePluginLoadCacheContext(options),
+        resolvePluginLoadContext(options),
         options.manifestRegistry ?? options.metadataSnapshot.manifestRegistry,
         options.logger ?? createSubsystemLogger("plugins"),
       );
@@ -373,13 +372,6 @@ export function* loadOpenClawPluginsSteps(
       ...(options.moduleRecoveries?.keys() ?? []),
     ]);
     const memorySlot = context.normalized.slots.memory;
-    const dreamingSidecar = resolveAuthorizedDreamingSidecar({
-      cfg: context.cfg,
-      normalized: context.normalized,
-      activationSource: context.activationSource,
-      manifestRegistry,
-      memorySlot,
-    });
     const inputs = new Map<string, PluginLoadInput>();
     const retained = new Map<string, PluginRegistry["plugins"][number]>();
     const lendingConfig =
@@ -389,14 +381,7 @@ export function* loadOpenClawPluginsSteps(
         : undefined;
     const lendingEntries = lendingConfig && normalizePluginsConfig(lendingConfig.plugins).entries;
     for (const { candidate, manifest } of orderedCandidates) {
-      if (
-        inputs.has(manifest.id) ||
-        !matchesScopedPluginOrDreamingSidecar({
-          onlyPluginIdSet,
-          pluginId: manifest.id,
-          sidecar: dreamingSidecar,
-        })
-      ) {
+      if (inputs.has(manifest.id) || (onlyPluginIdSet && !onlyPluginIdSet.has(manifest.id))) {
         continue;
       }
       const activation = resolveEffectivePluginActivationState({
@@ -417,7 +402,10 @@ export function* loadOpenClawPluginsSteps(
       const identityInputs = [
         candidate.source,
         candidate.origin,
-        [installOwner, installOwner ? context.installRecords[installOwner] : undefined],
+        [
+          installOwner,
+          installOwner ? artifactKey(context.installRecords[installOwner]) : undefined,
+        ],
         { ...runtimeManifest, controlUi: controlUi !== undefined },
         activation,
         selectedContextEngine,
@@ -427,7 +415,6 @@ export function* loadOpenClawPluginsSteps(
           ? degradedPlugin
           : undefined,
         hasKind(manifest.kind, "memory") ? memorySlot : undefined,
-        manifest.id === dreamingSidecar?.engineId ? dreamingSidecar : undefined,
         context.channelPluginLoadIntent,
         context.includeSetupOnlyChannelPlugins,
         context.forceSetupOnlyChannelPlugins,
@@ -543,7 +530,6 @@ export function* loadOpenClawPluginsSteps(
         context,
         options,
         onlyPluginIdSet,
-        dreamingSidecar,
         validateOnly,
         registryBuilder,
         loadPluginModule,

@@ -37,6 +37,9 @@ export type CodexAppServerThreadLifecycleBinding = CodexAppServerThreadBinding &
   preparedInstructionSources?: CodexEphemeralThreadPolicy["instructionSources"];
   preparedEffectiveConfig?: CodexConfigReadResponse;
   preparedToolResultMaxBytes?: number;
+  // Native auth may omit the persisted provider. Keep the admitted response identity
+  // transient so diagnostics neither lose it nor infer it from the requested model.
+  admittedModelIdentity?: Pick<CodexAppServerThreadBinding, "model" | "modelProvider">;
 };
 
 export type CodexThreadFinalConfigPatchDecision = (
@@ -98,6 +101,7 @@ export type CodexStartOrResumeThreadParams = Omit<
   historyBootstrapItems?: JsonValue[] | ((assertCurrent: () => void) => Promise<JsonValue[]>);
   historyDeltaItems?: JsonValue[];
   signal?: AbortSignal;
+  onPrewriteHandoffWait?: (waiting: boolean) => void;
   onPrewriteHandoffCancelled?: () => void;
 };
 

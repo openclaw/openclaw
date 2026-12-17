@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
+import path from "node:path";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
   SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY,
   type SystemRunExecutionContext,
@@ -28,9 +30,11 @@ import {
   resolveAllowAlwaysPatternCoverage,
   type AllowAlwaysPattern,
 } from "../infra/exec-approvals.js";
+import { isWindowsShellWrapperAllowlistBlocked } from "../infra/exec-policy.js";
 import {
   hasPosixShellStartupBeforeInlineCommand,
   isBlockedShellWrapperCommand,
+  resolveShellWrapperTransportArgv,
 } from "../infra/exec-wrapper-resolution.js";
 import { buildNodeShellCommand } from "../infra/node-shell.js";
 import { buildExecRoutingEnv } from "../infra/openclaw-exec-env.js";
@@ -421,6 +425,16 @@ export async function analyzeNodeApprovalRequirement(params: {
       (entry) =>
         entry.command.trim() === autoReviewBindingCommand.trim() && entry.cwd === approvalCwd,
     )?.allowlistEval ?? baseAllowlistEval;
+  // The prepared shell is transport. Its analyzed payload determines whether
+  // the starting directory is trustworthy, including any nested wrappers.
+  const transport = buildNodeShellCommand(params.request.command, params.target.platform);
+  const isNodeTransport =
+    preparedShellPayload === params.request.command &&
+    transport.length === params.prepared.argv.length &&
+    transport.every((arg, index) => arg === params.prepared.argv[index]);
+  const uncertainCwd = isNodeTransport
+    ? autoReviewBindingEval.uncertainCwd === true
+    : bindingCommandEvals.some((entry) => entry.allowlistEval.uncertainCwd);
   const policyCommandEvals = [...bindingCommandEvals];
   await addCommandEval(policyCommandEvals, params.prepared.plan.commandPreview, approvalCwd);
   await addCommandEval(policyCommandEvals, params.request.command, params.request.workdir);
@@ -483,11 +497,12 @@ export async function analyzeNodeApprovalRequirement(params: {
               (await evaluateCommand(entry.command, entry.cwd, allowlist, true)).allowlistSatisfied;
             const exactDurableApprovalSatisfied = hasExactCommandDurableExecApproval({
               allowlist,
-              commandText: entry.command,
+              commandText: uncertainCwd ? undefined : entry.command,
             });
             let nodeCommandDurableApprovalSatisfied = false;
             const normalizedCommand = params.prepared.rawCommand.trim();
             if (
+              !uncertainCwd &&
               normalizedCommand &&
               entry.allowlistEval.segments.length > 0 &&
               hasNodeCommandAllowAlwaysMarker({ allowlist, commandText: normalizedCommand })
@@ -526,7 +541,7 @@ export async function analyzeNodeApprovalRequirement(params: {
                 analysisOk: allowlistEval.analysisOk,
                 segmentAllowlistEntries: allowlistEval.segmentAllowlistEntries,
                 allowlist,
-                commandText: entry.command,
+                commandText: uncertainCwd ? undefined : entry.command,
               }),
             };
           }),
@@ -544,6 +559,23 @@ export async function analyzeNodeApprovalRequirement(params: {
         analysisOk = allowlistEvals.some((entry) => entry.allowlistEval.analysisOk);
       }
     } catch {}
+  }
+  const transportArgv =
+    resolveShellWrapperTransportArgv(params.prepared.argv) ?? params.prepared.argv;
+  const transportExecutable = normalizeLowercaseStringOrEmpty(
+    path.win32.basename(transportArgv[0]?.trim() ?? ""),
+  );
+  if (
+    isWindowsShellWrapperAllowlistBlocked({
+      security: params.prepared.execPolicy?.security ?? params.hostSecurity,
+      shellWrapperInvocation: preparedShellPayload !== null,
+      isWindows: normalizeLowercaseStringOrEmpty(params.target.platform).startsWith("win"),
+      cmdInvocation: transportExecutable === "cmd.exe" || transportExecutable === "cmd",
+    })
+  ) {
+    analysisOk = false;
+    allowlistSatisfied = false;
+    remoteAllowlistSatisfied = false;
   }
   const [autoReviewSegment] = autoReviewBindingEval.segments;
   const autoReviewArgv =
@@ -595,6 +627,7 @@ export async function analyzeNodeApprovalRequirement(params: {
       strictInlineEval: params.request.strictInlineEval,
       authorizationPlan: baseAllowlistEval.authorizationPlan,
       runtimePayload: inlineEvalHit !== null,
+      uncertainCwd,
       preparedCoverage: params.prepared.allowAlwaysCoverage,
     }),
     autoReviewArgv,

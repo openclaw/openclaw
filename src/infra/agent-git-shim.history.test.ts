@@ -214,6 +214,27 @@ it.skipIf(process.platform === "win32").each([
 );
 
 it.skipIf(process.platform === "win32")(
+  "batches the three sides of a trivial merge without reading unchanged results",
+  () =>
+    withHistoryFixture(async ({ git, origin, reader }) => {
+      const { invoke, requests, newPacks } = await reader();
+      const refs = ["HEAD~5", "HEAD~3", "HEAD~1"] as const;
+      const identical = ["merge-tree", refs[0], refs[1], refs[1]];
+      expect(await invoke(identical)).toMatchObject({ code: 0, stdout: "" });
+      expect(await requests()).toEqual([]);
+
+      const args = ["merge-tree", "--trivial-merge", ...refs];
+      const expected = git(origin, args);
+      expect(expected).toContain("changed in both");
+      expect(await invoke(args)).toMatchObject({ code: 0, stdout: expected });
+      expect(await newPacks()).toHaveLength(1);
+      expect(await requests()).toHaveLength(6);
+      expect(await invoke(["merge-tree", ...refs])).toMatchObject({ code: 0, stdout: expected });
+      expect(await requests()).toHaveLength(6);
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
   "batches historical blobs while preserving native command output and path scope",
   () =>
     withHistoryFixture(async ({ origin, file, git, reader }) => {
@@ -427,6 +448,20 @@ it.skipIf(process.platform === "win32")(
       expect(warmEvents).not.toMatch(/"event":"start".*"--no-walk"/);
       expect(warmEvents).not.toMatch(/"event":"start".*"fetch"/);
     }),
+);
+
+it.skipIf(process.platform !== "linux")("batches blame history without system clock tools", () =>
+  withHistoryFixture(async ({ root, origin, file, git, reader }) => {
+    const shim = path.join(root, "git");
+    const script = await fs.readFile(shim, "utf8");
+    await fs.writeFile(shim, script.replace("\n", "\ncommand() { return 127; }\n"));
+    const { invoke, newPacks } = await reader();
+    const args = ["blame", "HEAD", "--", file];
+    const result = await invoke(args);
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toBe(git(origin, args));
+    expect(await newPacks()).toHaveLength(1);
+  }),
 );
 
 it.skipIf(process.platform === "win32")(

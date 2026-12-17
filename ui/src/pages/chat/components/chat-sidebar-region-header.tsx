@@ -59,6 +59,7 @@ export function closeEmptyMobileHost(
 
 type SidebarRegionHeaderProps = RegionProps & {
   host: RegionElement;
+  onOpenPanel: (slot: SidebarSlotId) => void;
   onOpenMobileLauncher?: () => void;
   hostedRevision: () => number;
   refreshHostedTabs: () => void;
@@ -186,7 +187,7 @@ export function SidebarPanelLauncher(props: {
   );
 }
 
-const HOSTED_TAB_REQUESTS = [
+export const HOSTED_TAB_REQUESTS = [
   ["browser", BROWSER_PANEL_TOGGLE_EVENT, { open: true, newTab: true }],
   ["link-reader", LINK_READER_PANEL_TOGGLE_EVENT, { open: true, newTab: true }],
   ["terminal", TERMINAL_PANEL_TOGGLE_EVENT, { open: true, newSession: true }],
@@ -263,16 +264,7 @@ function TypeMenu(props: SidebarRegionHeaderProps) {
           return;
         }
         definition.prepare?.();
-        const slot = definition.slot;
-        const alreadyOpen = openSlots().has(slot);
-        props.callbacks?.openSlot(slot);
-        const request = HOSTED_TAB_REQUESTS.find(([panel]) => panel === slot);
-        if (request && alreadyOpen) {
-          props.host.deliverPanelEvent(
-            slot,
-            new CustomEvent(request[1], { detail: { ...request[2] } }),
-          );
-        }
+        props.onOpenPanel(definition.slot);
       }}
     />
   );

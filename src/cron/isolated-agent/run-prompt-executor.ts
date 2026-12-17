@@ -42,6 +42,7 @@ import { resolveScheduledRunMemoryReceipt } from "../execution-context-registry.
 import { prepareCronRunAdmission } from "../run-admission.js";
 import { resolveCronAuthenticatedChannelRequester } from "../tools-allow-provenance.js";
 import { isCommandStyleCronMessage } from "./command-style-prompt.js";
+import { pickLastCronTextErrorPayload } from "./helpers.js";
 import {
   assertCronCandidateSandboxPlacement,
   assertCronRuntimeAuthorityCandidate,
@@ -192,6 +193,11 @@ export function createCronPromptExecutor(
       storeAdmission: params.preRunSessionPersisted ? params.cronSession : undefined,
       scheduledExecution,
       operatorAuthority: params.operatorAuthority,
+      // A read-only ceiling inherited from the scheduling conversation applies to this run.
+      executionGrant:
+        params.cronSession.sessionEntry.permissionMode === "read-only"
+          ? { permissionMode: "read-only" }
+          : undefined,
       admissionSource: params.admissionSource,
       ...(params.occurrence.childParent?.binding
         ? { assertSourceCurrent: params.occurrence.childParent.assertCurrent }
@@ -606,15 +612,18 @@ export function createCronPromptExecutor(
         throw error;
       })
       .finally(() => cronRunExecSource.dispose());
+    const executionFailed = Boolean(
+      fallbackResult.result.meta.error || fallbackResult.outcome === "exhausted",
+    );
+    const selectedError = executionFailed
+      ? pickLastCronTextErrorPayload(fallbackResult.result.payloads ?? [])?.text?.trim()
+      : undefined;
     const terminal = resolveDeferredLifecycleTerminal(
       fallbackResult.result,
       params.lifecycle.getDeferredError(),
+      selectedError,
     );
-    const executionError =
-      terminal.error ??
-      (fallbackResult.result.meta.error || fallbackResult.outcome === "exhausted"
-        ? "Agent run failed"
-        : undefined);
+    const executionError = terminal.error ?? (executionFailed ? "Agent run failed" : undefined);
     if (executionError) {
       params.lifecycle.capture("error", executionError, terminal.metadata);
     } else {

@@ -196,6 +196,8 @@ export async function createResponsesStreamWithRecovery(params: {
   observePrompt?: NonNullable<ReturnType<typeof createResponsesPromptEgressObserver>>;
   initialAttemptKind?: ResponsesEncryptedContentAttemptKind;
   canRetryStream?: () => boolean;
+  initialTierCeiling?: "priority" | "default";
+  onReplayOverride?: (fields: Readonly<Record<string, unknown>>) => void;
   onServiceTierRejected?: (tier: "ultrafast" | "priority") => void;
   wrapStream?: (result: {
     stream: AsyncIterable<unknown>;
@@ -344,7 +346,7 @@ export async function createResponsesStreamWithRecovery(params: {
 
   const encodeBody =
     params.encodeBody ?? prepareModelRequestBody(undefined, undefined, "service_tier");
-  let tierCeiling: "priority" | "default" | undefined;
+  let tierCeiling = params.initialTierCeiling;
   const limitTier = (request: OpenAIResponsesRequestParams) =>
     tierCeiling &&
     (request.service_tier === "ultrafast" ||
@@ -392,7 +394,13 @@ export async function createResponsesStreamWithRecovery(params: {
         egress: "responses-sdk",
         payloadVariant: attempt.kind,
       });
+      const tier = attempt.request.service_tier;
       const encoded = await encodeBody(attempt.request);
+      // Keep the pre-policy history for forks. Only the tier selected by recovery
+      // survives a rebuild, including a WebSocket fallback that entered via SSE.
+      if (tierCeiling && tier === tierCeiling) {
+        params.onReplayOverride?.({ service_tier: tier });
+      }
       const { serializedValue, ...bodyOptions } = encoded;
       const requestServiceTier =
         "serializedValue" in encoded

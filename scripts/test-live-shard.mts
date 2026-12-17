@@ -15,6 +15,8 @@ import {
 } from "./vitest-process-group.mts";
 
 const LIVE_TEST_SUFFIX = ".live.test.ts";
+const OPENAI_LONG_CONTEXT_FILE = "src/gateway/gateway-openai-long-context.live.test.ts";
+const OPENAI_PROFILE_SUITE = "native-live-src-gateway-profiles-openai";
 const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
   ["extensions/agentsapi/agentsapi-harness.live.test.ts", ["OPENCLAW_LIVE_AGENTSAPI"]],
   ["extensions/comfy/comfy.live.test.ts", ["COMFY_LIVE_TEST"]],
@@ -287,7 +289,9 @@ function isGatewayBackendLiveTest(file: string) {
 }
 
 function isGatewayProfilesLiveTest(file: string) {
-  return file === "src/gateway/gateway-models.profiles.live.test.ts";
+  return (
+    file === "src/gateway/gateway-models.profiles.live.test.ts" || file === OPENAI_LONG_CONTEXT_FILE
+  );
 }
 
 function isExtensionMediaLiveTest(file: string) {
@@ -326,7 +330,11 @@ function isMoonshotLiveTest(file: string) {
   return file.startsWith("extensions/moonshot/");
 }
 
-export function selectLiveShardFiles(shard: string, files = collectAllLiveTestFiles()) {
+export function selectLiveShardFiles(
+  shard: string,
+  files = collectAllLiveTestFiles(),
+  suiteId?: string,
+) {
   switch (shard) {
     case "native-live-src-agents":
       return files.filter(
@@ -349,7 +357,11 @@ export function selectLiveShardFiles(shard: string, files = collectAllLiveTestFi
           !isGatewayProfilesLiveTest(file),
       );
     case "native-live-src-gateway-profiles":
-      return files.filter(isGatewayProfilesLiveTest);
+      return files.filter(
+        (file) =>
+          isGatewayProfilesLiveTest(file) &&
+          (file !== OPENAI_LONG_CONTEXT_FILE || !suiteId || suiteId === OPENAI_PROFILE_SUITE),
+      );
     case "native-live-src-gateway-backends":
       return files.filter(isGatewayBackendLiveTest);
     case "native-live-src-infra":
@@ -443,7 +455,10 @@ export function buildLiveShardPnpmArgs(files: string[], passthroughArgs: string[
   return ["test:live", "--", ...files, ...passthroughArgs];
 }
 
-export function resolveLiveShardPreparation(files: string[]): LiveShardPreparation | null {
+export function resolveLiveShardPreparation(
+  files: string[],
+  suiteId?: string,
+): LiveShardPreparation | null {
   const gatewayProfiles = files.some(isGatewayProfilesLiveTest);
   if (
     files.some(isSourceGatewayLiveTest) ||
@@ -459,6 +474,12 @@ export function resolveLiveShardPreparation(files: string[]): LiveShardPreparati
       ...(gatewayProfiles
         ? {
             runtimeEnv: {
+              ...(suiteId === OPENAI_PROFILE_SUITE && files.includes(OPENAI_LONG_CONTEXT_FILE)
+                ? {
+                    OPENCLAW_LIVE_OPENAI_LONG_CONTEXT: "1",
+                    OPENCLAW_LIVE_OPENAI_LONG_CONTEXT_PROFILE: "full",
+                  }
+                : {}),
               OPENCLAW_DISABLE_BONJOUR: "1",
               OPENCLAW_GATEWAY_STARTUP_TRACE: "1",
               OPENCLAW_LIVE_TEST_QUIET: "0",
@@ -756,9 +777,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     process.exit(2);
   }
 
+  const suiteId = process.env.OPENCLAW_LIVE_SUITE_ID;
   let files;
   try {
-    files = selectLiveShardFiles(shard);
+    files = selectLiveShardFiles(shard, undefined, suiteId);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     usage();
@@ -776,7 +798,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     process.exit(0);
   }
 
-  const preparation = resolveLiveShardPreparation(files);
+  const preparation = resolveLiveShardPreparation(files, suiteId);
   if (preparation) {
     console.log(
       `[test:live:shard] preparing ${preparation.profile} for ${preparation.requiredArtifact}`,

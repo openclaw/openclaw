@@ -33,6 +33,25 @@ Private writable Knowledge access alone does not make those tools available.
 This check does not grant tools or replace the run's session, sandbox, and access
 checks.
 
+## Automatic weekly review
+
+When an administrator connects to the Control UI, Knowledge schedules
+**Knowledge Consolidation** for the default agent. It uses that administrator’s
+model account on Sundays at 3:45 a.m. in their time zone. The first run waits
+for the schedule. Choose **Run now** to review sooner.
+
+Setup requires a writable store and the agent’s review tools. A Gateway
+without a Control UI connection needs an administrator to connect once.
+If another agent sharing the store already has a consolidation schedule,
+Knowledge leaves that schedule in place, even when paused. If you remove the
+default agent’s automation, reconnecting won’t recreate it while that agent
+keeps the scribe session under its original title. Other scribes start only
+when you choose them.
+
+If setup stops after creating the session but before scheduling the review,
+reconnecting won’t finish setup. Open **Knowledge → Scribes** and choose
+**Turn on** next to **Knowledge Consolidation**.
+
 ## The scribes
 
 | Scribe                  | Runs            | Options                                                                          | Skill                           |
@@ -41,7 +60,7 @@ checks.
 | Learn from chat history | Once or ongoing | Active only, or active and archived; starting 30 days, 90 days, all, or today    | `knowledge-ingest`              |
 | Learn from Granola      | Once or ongoing | Your meetings, or every meeting you can read; starting 7 days, 30 days, or today | `knowledge-meeting-ingest`      |
 | Learn from Mail         | Once or ongoing | Starting 7 days, 30 days, or today; threads you wrote in                         | `knowledge-source-ingest`       |
-| Learn from Memory       | Once            | `MEMORY.md`, daily notes, and the Dreaming diary (`DREAMS.md`)                   | `knowledge-ingest`              |
+| Learn from Memory       | Once            | `MEMORY.md`, daily notes, and historical `DREAMS.md` files                       | `knowledge-ingest`              |
 | Learn from Notion       | Once or ongoing | Pages you edited, or pages you created; starting 7 days, 30 days, or today       | `knowledge-source-ingest`       |
 | Learn from Slack        | Once or ongoing | Starting 7 days, 30 days, or today; Slack user token; direct messages            | `knowledge-source-ingest`       |
 
@@ -102,6 +121,9 @@ checks.
   Your original Memory files stay intact.
   The import checks private write access before reading the workspace. It saves facts cited
   from a selected file before marking that file complete.
+  The date in a daily note’s filename dates the note. It applies to a fact
+  only when the text says so. A month without a day stays a month.
+  If a proposed date is unresolved, the file stays pending for the next import.
   **This agent’s saved memories and MEMORY.md** also works when the file is missing.
   If prompted, install or update the [Memory LanceDB plugin](/plugins/memory-lancedb). The import copies
   the original text into private Knowledge without sending it to the Scribe.

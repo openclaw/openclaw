@@ -25,7 +25,8 @@ import { SESSION_TITLE_TARGET_SELECTOR } from "./session-progress-hovercard-targ
 import type { SessionProgressHovercardProvider } from "./session-progress-hovercard.runtime.tsx";
 
 const SESSION_KEY = "agent:main:research";
-const DASHBOARD_KEY = "agent:main:dashboard:d0effac9-3211-4641-b993-10f619f124e6";
+const DASHBOARD_KEY = "agent:main:dashboard:3c4d5e6f-3333-4444-8555-666677778888";
+const SAME_PREFIX_KEY = "agent:main:dashboard:3c4d5e6f-9999-4444-8555-666677778888";
 function row(displayName?: string, key = SESSION_KEY): GatewaySessionRow {
   return { key, kind: "direct", displayName, updatedAt: Date.now() };
 }
@@ -404,13 +405,13 @@ describe("SessionLinkTitler", () => {
     const key = DASHBOARD_KEY;
     const request = vi.fn().mockResolvedValue({
       ok: false,
-      candidates: [key, key.replace("3211", "4322")].map((candidate) => ({
+      candidates: [key, SAME_PREFIX_KEY].map((candidate) => ({
         key: candidate,
         agentId: "main",
       })),
     });
     const { host, titler } = createTitler(retired ? [row("Previous Gateway", key)] : [], request);
-    const href = "/chat/main/d0effac9?view=details#latest";
+    const href = "/chat/main/3c4d5e6f?view=details#latest";
     const source = `${location.origin}${href}`;
     const link = renderMarkdown(titler, host, source)();
     if (retired) {
@@ -426,7 +427,7 @@ describe("SessionLinkTitler", () => {
     expect(link.classList.contains("markdown-session-link--titled")).toBe(false);
     expectAttributes(link, { title: null, "data-session-key": null, href });
     expect(request).toHaveBeenCalledExactlyOnceWith("sessions.resolve", {
-      shortId: "d0effac9",
+      shortId: "3c4d5e6f",
       agentId: "main",
       allowMissing: true,
     });
@@ -437,8 +438,8 @@ describe("SessionLinkTitler", () => {
     async (fullKey) => {
       const displayName = fullKey ? "Peter's plan" : undefined;
       const source = fullKey
-        ? "`https://chat.example/chat/main/dashboard/d0effac9-3211-4641-b993-10f619f124e6`"
-        : `${location.origin}/chat/main/d0effac9?view=details`;
+        ? "`https://chat.example.test/chat/main/dashboard/3c4d5e6f-3333-4444-8555-666677778888`"
+        : `${location.origin}/chat/main/3c4d5e6f?view=details`;
       const params = fullKey
         ? {
             reference: { key: DASHBOARD_KEY },
@@ -447,7 +448,7 @@ describe("SessionLinkTitler", () => {
             includeUnknown: true,
             allowMissing: true,
           }
-        : { shortId: "d0effac9", agentId: "main", allowMissing: true };
+        : { shortId: "3c4d5e6f", agentId: "main", allowMissing: true };
       const key = DASHBOARD_KEY;
       const request = vi.fn(async (method: string) =>
         method === "sessions.resolve"
@@ -455,7 +456,7 @@ describe("SessionLinkTitler", () => {
           : previewResponse({ sessionKey: key, title: undefined, derivedTitle: "Derived plan" }),
       );
       const { host, titler } = createTitler([], request);
-      titler.context = sessionContext([], "https://chat.example");
+      titler.context = sessionContext([], "https://chat.example.test");
       titler.context.gateway.snapshot.phase = "connecting";
       const getLink = renderMarkdown(titler, host, source);
       await refresh(titler);
@@ -481,19 +482,19 @@ describe("SessionLinkTitler", () => {
   );
 
   it.each([
-    ["bare URL", `${location.origin}/chat/main/d0effac9?view=details#latest`],
-    ["relative href", "[Contract](/chat/main/old-name-d0effac9?view=details#latest)"],
-    ["titled short href", "[Contract](/chat/main/shared-contract-d0effac9?view=details#latest)"],
+    ["bare URL", `${location.origin}/chat/main/3c4d5e6f?view=details#latest`],
+    ["relative href", "[Contract](/chat/main/old-name-3c4d5e6f?view=details#latest)"],
+    ["titled short href", "[Contract](/chat/main/shared-contract-3c4d5e6f?view=details#latest)"],
     ["slug-only href", "[Contract](/chat/main/shared-contract?view=details#latest)"],
-    ["inline code", "`/chat/main/d0effac9?view=details#latest`"],
-    ["public URL", "https://chat.example/chat/main/d0effac9?view=details#latest"],
-    ["public inline code", "`https://chat.example/chat/main/d0effac9?view=details#latest`"],
+    ["inline code", "`/chat/main/3c4d5e6f?view=details#latest`"],
+    ["public URL", "https://chat.example.test/chat/main/3c4d5e6f?view=details#latest"],
+    ["public inline code", "`https://chat.example.test/chat/main/3c4d5e6f?view=details#latest`"],
   ])("preserves hover identity and route intent for %s", async (_kind, markdown) => {
     const key = DASHBOARD_KEY;
     const session = row("Shared contract", key);
     const rows: GatewaySessionRow[] = [session];
     const { host, titler, request } = createTitler(rows);
-    titler.context = sessionContext(rows, "https://CHAT.example:443/");
+    titler.context = sessionContext(rows, "https://CHAT.example.test:443/");
     host.innerHTML = toSanitizedMarkdownHtml(markdown, { sessionLinks: true, fileLinks: true });
     registerTargets(titler, host);
     titler.refresh();
@@ -505,7 +506,7 @@ describe("SessionLinkTitler", () => {
     });
     expectAttributes(link, { title: null, target: null });
     expect(link.getAttribute("href")).toMatch(
-      /^\/chat\/main\/(?:.*d0effac9|shared-contract)\?view=details#latest$/,
+      /^\/chat\/main\/(?:.*3c4d5e6f|shared-contract)\?view=details#latest$/,
     );
     expect(request).not.toHaveBeenCalled();
     titler.disconnect();
@@ -517,13 +518,13 @@ describe("SessionLinkTitler", () => {
       [],
       vi.fn(() => gate.promise),
     );
-    titler.context = sessionContext([], "https://chat.example");
+    titler.context = sessionContext([], "https://chat.example.test");
     renderMarkdown(
       titler,
       host,
-      "[Local](/chat/main/d0effac9?view=details#latest) " +
-        "[Public](https://chat.example/chat/main/aabbccdd?view=details#latest) " +
-        "[External](https://elsewhere.example/chat/main/d0effac9)",
+      "[Local](/chat/main/3c4d5e6f?view=details#latest) " +
+        "[Public](https://chat.example.test/chat/main/aabbccdd?view=details#latest) " +
+        "[External](https://elsewhere.example.test/chat/main/3c4d5e6f)",
     );
     const links = [...host.querySelectorAll<HTMLAnchorElement>("a")];
     const pending = links.map((link) => titler.decorate(link));
@@ -545,13 +546,13 @@ describe("SessionLinkTitler", () => {
     const key = DASHBOARD_KEY;
     const rows: GatewaySessionRow[] = [];
     const { host, titler, request } = createTitler(rows, vi.fn().mockResolvedValue({ ok: false }));
-    const hrefs = ["d0effac9?view=details#first", "d0effac9?view=details#second", "aabbccdd"].map(
+    const hrefs = ["3c4d5e6f?view=details#first", "3c4d5e6f?view=details#second", "aabbccdd"].map(
       (path) => `/chat/main/${path}`,
     );
     host.innerHTML = toSanitizedMarkdownHtml(
       hrefs.map((href, index) => `[Link ${index}](${href})`).join(" ") +
         " " +
-        "[Remote](https://elsewhere.example/chat/main/d0effac9) `https://elsewhere.example/chat/main/d0effac9`",
+        "[Remote](https://elsewhere.example.test/chat/main/3c4d5e6f) `https://elsewhere.example.test/chat/main/3c4d5e6f`",
       { sessionLinks: true },
     );
     registerTargets(titler, host);
@@ -571,7 +572,7 @@ describe("SessionLinkTitler", () => {
       expect(observer.takeRecords()).toEqual([]);
       expect(links.map((link) => link.getAttribute("href"))).toEqual(hrefs);
 
-      rows.push({ key: key.replace("3211", "4322"), kind: "direct", updatedAt: Date.now() });
+      rows.push({ key: SAME_PREFIX_KEY, kind: "direct", updatedAt: Date.now() });
       titler.refresh();
       expect(keys()).toEqual(unresolved);
       observer.takeRecords();
@@ -783,7 +784,7 @@ describe("producer-owned session titles", () => {
       provider.remove();
     });
     const first = toSanitizedMarkdownHtml(
-      `${location.origin}/chat/main/d0effac9?view=details#latest`,
+      `${location.origin}/chat/main/3c4d5e6f?view=details#latest`,
       {
         sessionLinks: true,
       },
@@ -794,7 +795,7 @@ describe("producer-owned session titles", () => {
     await vi.dynamicImportSettled();
     await vi.waitFor(() => expect(host.textContent?.trim()).toBe("Shared contract"));
     const firstLink = host.querySelector<HTMLAnchorElement>("a")!;
-    expect(firstLink.getAttribute("href")).toBe("/chat/main/d0effac9?view=details#latest");
+    expect(firstLink.getAttribute("href")).toBe("/chat/main/3c4d5e6f?view=details#latest");
 
     provider.remove();
     await Promise.resolve();
