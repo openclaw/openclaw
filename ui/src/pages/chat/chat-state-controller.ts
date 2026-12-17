@@ -318,6 +318,7 @@ export function createChatState<TState extends ChatPageHost>(
       const commitDraftChange = state.handleChatDraftChange;
       state.handleChatDraftChange = (next, mentions) => {
         commitDraftChange(next, mentions);
+        abortStalePrivateDraftReview();
         composerPersistence.schedule();
         publishComposerDraft();
       };
@@ -460,27 +461,28 @@ export function createChatState<TState extends ChatPageHost>(
     const retryReload = state.captureComposerRecoveryReload?.();
     const sameSession = () =>
       stateValue === state && state.client === owner.client && state.sessionKey === sessionKey;
-    const review = {
-      controller: new AbortController(),
-      isCurrent: () => {
-        const current = chatDraftForPersistence(state);
-        return (
-          sameSession() &&
-          isChatComposerOwnerCurrent(state, owner) &&
-          state.connectionEpoch === connectionEpoch &&
-          (fallback
-            ? state.chatComposerFallbackByScope[fallback[0]] === fallback[1]
-            : current.chatMessage === chatMessage &&
-              draftMetadata(current.chatMentions) === mentionsMetadata &&
-              state.chatGoalDraftMode === chatGoalDraftMode &&
-              state.chatReplyTarget === chatReplyTarget &&
-              attachmentReadsValue === reads &&
-              reads.pendingReads === pendingReads &&
-              state.chatAttachments.length === attachments.length &&
-              attachments.every((attachment, index) => state.chatAttachments[index] === attachment))
-        );
-      },
+    const controller = new AbortController();
+    const { signal } = controller;
+    const isCurrent = () => {
+      const current = chatDraftForPersistence(state);
+      return (
+        !signal.aborted &&
+        sameSession() &&
+        isChatComposerOwnerCurrent(state, owner) &&
+        state.connectionEpoch === connectionEpoch &&
+        (fallback
+          ? state.chatComposerFallbackByScope[fallback[0]] === fallback[1]
+          : current.chatMessage === chatMessage &&
+            draftMetadata(current.chatMentions) === mentionsMetadata &&
+            state.chatGoalDraftMode === chatGoalDraftMode &&
+            state.chatReplyTarget === chatReplyTarget &&
+            attachmentReadsValue === reads &&
+            reads.pendingReads === pendingReads &&
+            state.chatAttachments.length === attachments.length &&
+            attachments.every((attachment, index) => state.chatAttachments[index] === attachment))
+      );
     };
+    const review = { controller, isCurrent };
     privateDraftReview = review;
     try {
       const { recoverPrivateDraft } = await loadPrivateDraftReview();
@@ -493,21 +495,21 @@ export function createChatState<TState extends ChatPageHost>(
           attachments,
           hasGoal,
           pendingReads,
-          isCurrent: review.isCurrent,
-          signal: review.controller.signal,
+          isCurrent,
+          signal,
         },
         publishStateEffects,
         retryReload,
       );
     } catch {
-      if (review.isCurrent()) {
+      if (isCurrent()) {
         showToast({ severity: "error", message: t("chat.privateDraftReload.unavailable") });
       }
     } finally {
       if (privateDraftReview === review) {
         privateDraftReview = undefined;
       }
-      if (!review.isCurrent() && sameSession() && privateDraftSource(state)) {
+      if (!isCurrent() && sameSession() && privateDraftSource(state)) {
         offerPrivateDraftReview(state, "chat.privateDraftReload.changed");
       }
     }
@@ -517,10 +519,14 @@ export function createChatState<TState extends ChatPageHost>(
     return !disposed && renderLifecycleScope === scope;
   }
 
-  function publishStateEffects(): void {
+  function abortStalePrivateDraftReview(): void {
     if (privateDraftReview && !privateDraftReview.isCurrent()) {
       privateDraftReview.controller.abort();
     }
+  }
+
+  function publishStateEffects(): void {
+    abortStalePrivateDraftReview();
     composerPersistence.persistChangedState();
     const draft = composerDraft.read();
     if (

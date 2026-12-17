@@ -152,16 +152,21 @@ it("reviews the reserved Incognito draft during prompt recall", async () => {
   await pending.promise;
 });
 
-it("does not open a stale private review after an edit during loading", async () => {
+it("does not open a stale private review after a mention edit and undo during loading", async () => {
   const { state } = createControllerFixture();
   state.sessionKey = "agent:main:dashboard:incognito-private-review";
-  state.handleChatDraftChange("private draft before review", []);
+  const text = "@Alex keep this private draft";
+  const mention = { profileId: "alex", start: 0, end: 5 };
+  state.handleChatDraftChange(text, [mention]);
+  recovery.review.mockResolvedValue(false);
   expect(canReloadControlUiDocument(true)).toBe(false);
   recovery.toast.mock.lastCall?.[0].onAction?.();
-  state.handleChatDraftChange("newer private edit", []);
+  state.handleChatDraftChange(text, []);
+  state.handleChatDraftChange(text, [{ ...mention }]);
+  await vi.dynamicImportSettled();
+  expect(recovery.review).not.toHaveBeenCalled();
+  expect(state).toMatchObject({ chatMessage: text, chatMentions: [mention] });
   await vi.waitFor(() =>
     expect(recovery.toast.mock.lastCall?.[0].message).toContain("draft changed"),
   );
-  expect(recovery.review).not.toHaveBeenCalled();
-  expect(state.chatMessage).toBe("newer private edit");
 });
