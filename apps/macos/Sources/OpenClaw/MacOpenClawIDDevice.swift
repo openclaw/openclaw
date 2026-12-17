@@ -269,15 +269,18 @@ final class MacOpenClawIDDeviceStore {
                     discoveryOrigin: device.discoveryOrigin,
                     store: store)
                 await store.close()
-                let saved = try await enrolled.refreshRoute(
-                    session: self.session(for: device),
-                    discovery: OpenClawIDDiscoveryAccount(origin: device.discoveryOrigin))
-                guard await self.load() == device else { throw CancellationError() }
                 return MacOpenClawIDOperatorCredential(
-                    identity: saved.identity,
-                    verifiedTarget: { (saved.serverKey, saved.relayURL) },
+                    identity: enrolled.identity,
+                    verifiedTarget: { (enrolled.serverKey, enrolled.relayURL) },
                     close: {},
-                    channel: saved.channel)
+                    verifiedChannel: {
+                        let session = await self.session(for: device)
+                        let refreshed = try await enrolled.refreshRoute(
+                            session: session,
+                            discovery: OpenClawIDDiscoveryAccount(origin: device.discoveryOrigin))
+                        guard await self.load() == device else { throw CancellationError() }
+                        return refreshed.channel
+                    })
             }
             let peer = try await OpenClawIDNodeIdentity.loadOrCreate(store: OpenClawIDNodeIdentityKeychainStore(
                 enrollmentID: device.deviceEnrollmentID, purpose: .devicePeer))

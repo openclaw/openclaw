@@ -26,10 +26,15 @@ func openClawIDNodeDeadline<T: Sendable>(
 
 public actor OpenClawIDNodeTunnel: Observable {
     private let endpoint: any OpenClawIDNodeEndpoint
-    private let serverKey: @Sendable () async throws -> String
+    private struct DialTarget: Sendable {
+        let serverKey: String
+        let admission: (@Sendable (any OpenClawIDNodeConnection) async throws -> Void)?
+    }
+
+    private let resolveTarget: @Sendable () async throws -> DialTarget
     private let relayURL: URL
     private let clock: OpenClawIDNodeClock
-    private let admission: (@Sendable (any OpenClawIDNodeConnection) async throws -> Void)?
+    private let requiresProof: Bool
     private var dialWaiters: Set<UUID> = []
     private var pending: Task<Void, Error>?
     private nonisolated let observation = ObservationRegistrar()
@@ -48,7 +53,7 @@ public actor OpenClawIDNodeTunnel: Observable {
         return self.connected.withLock { $0 }
     }
 
-    private var keyLane: Task<String, Error>?
+    private var keyLane: Task<DialTarget, Error>?
     private var latestKey: String?
     private var closeWatcher: Task<Void, Never>?
     private var watchdog: Task<Void, Never>?
@@ -81,24 +86,54 @@ public actor OpenClawIDNodeTunnel: Observable {
         relayURL: URL,
         clock: OpenClawIDNodeClock)
     {
-        self.init(
-            endpoint: endpoint,
-            verifiedServerKey: { channel.route.serverKey },
-            relayURL: relayURL,
-            clock: clock,
-            admission: { try await channel.authenticate($0) })
+        self.init(endpoint: endpoint, verifiedChannel: { channel }, relayURL: relayURL, clock: clock)
+    }
+
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+    public init(
+        endpoint: any OpenClawIDNodeEndpoint,
+        verifiedChannel: @escaping @Sendable () async throws -> OpenClawIDV2Channel,
+        relayURL: URL)
+    {
+        self.init(endpoint: endpoint, verifiedChannel: verifiedChannel, relayURL: relayURL, clock: .init())
+    }
+
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+    private init(
+        endpoint: any OpenClawIDNodeEndpoint,
+        verifiedChannel: @escaping @Sendable () async throws -> OpenClawIDV2Channel,
+        relayURL: URL,
+        clock: OpenClawIDNodeClock)
+    {
+        self.init(endpoint: endpoint, relayURL: relayURL, clock: clock, requiresProof: true) {
+            let channel = try await verifiedChannel()
+            return DialTarget(
+                serverKey: channel.route.serverKey,
+                admission: { try await channel.authenticate($0) })
+        }
     }
 
     init(
         endpoint: any OpenClawIDNodeEndpoint,
         verifiedServerKey: @escaping @Sendable () async throws -> String,
         relayURL: URL,
-        clock: OpenClawIDNodeClock,
-        admission: (@Sendable (any OpenClawIDNodeConnection) async throws -> Void)? = nil)
+        clock: OpenClawIDNodeClock)
     {
-        self.admission = admission
+        self.init(endpoint: endpoint, relayURL: relayURL, clock: clock, requiresProof: false) {
+            try await DialTarget(serverKey: verifiedServerKey(), admission: nil)
+        }
+    }
+
+    private init(
+        endpoint: any OpenClawIDNodeEndpoint,
+        relayURL: URL,
+        clock: OpenClawIDNodeClock,
+        requiresProof: Bool,
+        resolveTarget: @escaping @Sendable () async throws -> DialTarget)
+    {
+        self.requiresProof = requiresProof
         self.endpoint = endpoint
-        self.serverKey = verifiedServerKey
+        self.resolveTarget = resolveTarget
         self.relayURL = relayURL
         self.clock = clock
         self.lastReceived = clock.now()
@@ -119,22 +154,22 @@ public actor OpenClawIDNodeTunnel: Observable {
         try Task.checkCancellation()
     }
 
-    private func verifiedKey() async throws -> String {
+    private func verifiedTarget() async throws -> DialTarget {
         let previous = self.keyLane
-        let refresh = self.serverKey
+        let refresh = self.resolveTarget
         let task = Task {
             _ = try? await previous?.value
             try self.checkActive()
-            let key: String
+            let target: DialTarget
             do {
-                key = try await refresh()
+                target = try await refresh()
             } catch {
                 await self.publish(nil)
                 throw error
             }
             try self.checkActive()
-            await self.publish(key)
-            return key
+            await self.publish(target.serverKey)
+            return target
         }
         self.keyLane = task
         return try await task.value
@@ -155,12 +190,13 @@ public actor OpenClawIDNodeTunnel: Observable {
         let delay = max(0, self.nextDial - self.clock.now())
         if delay > 0 { try await self.clock.sleep(.seconds(delay)) }
         try self.checkActive()
-        let key = try await self.verifiedKey()
+        let target = try await self.verifiedTarget()
+        let key = target.serverKey
         try self.checkActive()
         let endpoint = self.endpoint
         let relay = self.relayURL
         let clock = self.clock
-        let admission = self.admission
+        let admission = target.admission
         let alpn = admission == nil
             ? OpenClawIDNodeTunnelProtocol.alpn
             : Data(OpenClawIDNodeTunnelProtocol.channelALPN.utf8)
@@ -240,7 +276,7 @@ public actor OpenClawIDNodeTunnel: Observable {
             task = Task { try await self.installConnection() }
             self.pending = task
         }
-        if self.admission != nil {
+        if self.requiresProof {
             let id = UUID()
             self.dialWaiters.insert(id)
             defer { self.dialWaiters.remove(id) }
@@ -309,7 +345,7 @@ public actor OpenClawIDNodeTunnel: Observable {
 
     private func verifyRemoval() async -> Bool {
         do {
-            _ = try await self.verifiedKey()
+            _ = try await self.verifiedTarget()
         } catch let error as OpenClawIDNodeEnrollmentError where error == .notAdmitted || error == .ownerReset {
             self.removed = true
             await self.shutdown()
@@ -346,7 +382,7 @@ public actor OpenClawIDNodeTunnel: Observable {
             await connection.close(code: 0)
         }
         self.probe = task
-        let requiresProof = self.admission != nil
+        let requiresProof = self.requiresProof
         do {
             try await withTaskCancellationHandler {
                 try await task.value

@@ -19,7 +19,7 @@ struct MacOpenClawIDOperatorCredential: Sendable {
     let verifiedTarget: @Sendable () async throws -> (serverKey: String, relayURL: URL)
     /// Releases enrollment-owned resources (such as a trust store) after the route retires.
     let close: @Sendable () async -> Void
-    var channel: OpenClawIDV2Channel?
+    var verifiedChannel: (@Sendable () async throws -> OpenClawIDV2Channel)?
 }
 
 /// One live operator route: the tunnel the primary Gateway connection uses directly, and the
@@ -169,8 +169,8 @@ final class MacOpenClawIDOperatorRoute {
             try authority.check()
             let endpoint = try await OpenClawIDNodeNativeEndpoint.bind(
                 identity: credential.identity, relayURL: relayURL)
-            let tunnel = if let channel = credential.channel {
-                OpenClawIDNodeTunnel(endpoint: endpoint, channel: channel, relayURL: relayURL)
+            let tunnel = if let verifiedChannel = credential.verifiedChannel {
+                OpenClawIDNodeTunnel(endpoint: endpoint, verifiedChannel: verifiedChannel, relayURL: relayURL)
             } else {
                 OpenClawIDNodeTunnel(
                     endpoint: endpoint,
@@ -185,7 +185,7 @@ final class MacOpenClawIDOperatorRoute {
                     relayURL: relayURL)
             }
             do {
-                if credential.channel != nil { try await tunnel.authenticate() }
+                if credential.verifiedChannel != nil { try await tunnel.authenticate() }
                 try authority.check()
                 let proxy = try await MacOpenClawIDDashboardProxy.start(
                     tunnel: tunnel, logicalOrigin: origin, onUnexpectedStop: onInvalidated)
@@ -195,7 +195,7 @@ final class MacOpenClawIDOperatorRoute {
                     await proxy.shutdown()
                     throw error
                 }
-                let transport: GatewayConnection.OpenClawIDTransport = if credential.channel != nil {
+                let transport: GatewayConnection.OpenClawIDTransport = if credential.verifiedChannel != nil {
                     .browser(tunnel)
                 } else {
                     .native(WebSocketSessionBox(session: OpenClawIDNodeWebSocketSession(

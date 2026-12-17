@@ -8,6 +8,30 @@ private typealias ChannelIdentity = OpenClawIDNodeIdentity
 
 struct OpenClawIDV2ChannelTests {
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+    @Test func `an established tunnel refreshes the signed channel on probe and redial`() async throws {
+        let original = try ChannelFixture()
+        let moved = try ChannelFixture(serverByte: "ef")
+        let first = ChannelPeer(original, .accept)
+        let probe = ChannelPeer(moved, .accept)
+        let next = ChannelPeer(moved, .accept)
+        let endpoint = ChannelEndpoint([first, probe, next])
+        let tunnel = OpenClawIDNodeTunnel(
+            endpoint: endpoint,
+            verifiedChannel: { await endpoint.dials == 0 ? original.channel : moved.channel },
+            relayURL: original.relay)
+        try await tunnel.authenticate()
+        #expect(tunnel.isConnected)
+        try await tunnel.checkLiveness()
+        #expect(await first.didClose)
+        #expect(await probe.finished)
+        _ = try await tunnel.openStream()
+        #expect(await next.finished)
+        #expect(await next.opens == 2)
+        #expect(await endpoint.dials == 3)
+        await tunnel.shutdown()
+    }
+
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
     @Test func `only a signed receipt admits HTTP and every probe and redial repeats the proof`() async throws {
         let fixture = try ChannelFixture()
         let first = ChannelPeer(fixture, .accept)
@@ -103,7 +127,7 @@ private struct ChannelFixture: Sendable {
     let channel: OpenClawIDV2Channel
     let gateway: MLDSA87.PrivateKey
 
-    init() throws {
+    init(serverByte: String = "ab") throws {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("../../../../../packages/openclaw-id-protocol/fixtures/v2/grant-publication.json")
         guard case let .object(vector) = try ChannelJSON.parse(Data(contentsOf: url.standardizedFileURL)),
@@ -122,7 +146,7 @@ private struct ChannelFixture: Sendable {
         let gateway = try MLDSA87.PrivateKey(seedRepresentation: Data(repeating: 1, count: 32), publicKey: nil)
         var route: [String: ChannelJSON] = [
             "v": .integer(2), "kind": .string("discovery-route"), "profile": .string("ML-DSA-87"),
-            "serverKey": .string("iroh:" + String(repeating: "ab", count: 32)), "bindingDigest": .string(digest),
+            "serverKey": .string("iroh:" + String(repeating: serverByte, count: 32)), "bindingDigest": .string(digest),
             "revision": .integer(0), "predecessorDigest": .null,
         ]
         let message = Data("openclaw/discovery-route/v2\0".utf8) + ChannelJSON.object(route).encoded
