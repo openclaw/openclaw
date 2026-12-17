@@ -787,6 +787,74 @@ it("packs small optional dictionaries without installing their siblings", async 
   );
 });
 
+it("shares chat keys with locales that translate different pages", async () => {
+  const source = {
+    common: { health: "Ready" },
+    chat: { title: "Chat" },
+    mcpApp: { title: "App" },
+  };
+  const memory = (rows: Record<string, [string, string]>) =>
+    Object.entries(rows)
+      .map(([segment_id, [text, translated]]) =>
+        JSON.stringify({
+          cache_key: segment_id,
+          segment_id,
+          text,
+          text_hash: hashControlUiTranslationText(text),
+          translated,
+        }),
+      )
+      .join("\n");
+  const memories: Record<string, string> = {
+    fr: memory({ "chat.title": ["Chat", "Discussion"] }),
+    de: memory({ "mcpApp.title": ["App", "Anwendung"] }),
+  };
+  await withSourceImport(
+    async () => catalogImport(source),
+    async () => {
+      await withMemory("", async () => {
+        await fsMocks.readFileSync.withImplementation(
+          (file) => memories[path.basename(String(file)).slice(0, 2)] ?? "",
+          async () => {
+            const { load } = await localeHooks([], true);
+            const assets = new Map<string, { source: string }>();
+            const emitFile = (asset: { source: string }) => {
+              const ref = `asset${assets.size}`;
+              assets.set(ref, asset);
+              return ref;
+            };
+            const catalogs: TranslationMap[] = [];
+            for (const locale of ["fr", "de"]) {
+              const generated = await load.call(
+                { addWatchFile: vi.fn(), emitFile } as never,
+                `\0virtual:openclaw-control-ui-locale/${locale}`,
+                {} as never,
+              );
+              if (typeof generated !== "string") {
+                throw new Error("Expected locale module loader to return generated source");
+              }
+              let executable = generated;
+              for (const [ref, asset] of assets) {
+                executable = executable.replaceAll(
+                  `import.meta.ROLLUP_FILE_URL_${ref})`,
+                  `${JSON.stringify(dataModuleUrl(asset.source))})`,
+                );
+              }
+              const { catalog, loadAll } = await executeLocale(load, executable, true);
+              await loadAll();
+              catalogs.push(catalog);
+            }
+            expect(catalogs).toEqual([
+              { chat: { title: "Discussion" } },
+              { mcpApp: { title: "Anwendung" } },
+            ]);
+          },
+        );
+      });
+    },
+  );
+});
+
 it("defers page and config-hint translations until their namespace loads", async () => {
   const { load, resolveId } = await localeHooks();
   const resolve = (id: string) => resolveId.call({} as never, id, undefined, {} as never);

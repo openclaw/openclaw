@@ -41,7 +41,6 @@ export function createLazyLocaleCatalog(
 
 type CatalogOutline = { [key: string]: 0 | CatalogOutline };
 
-/** Rebuilds a catalog from its shared keys and one locale's strings, stored in key order. */
 export function expandCatalog(
   outline: CatalogOutline,
   values: ReadonlyArray<string | 0>,
@@ -51,7 +50,6 @@ export function expandCatalog(
     const catalog: TranslationMap = {};
     for (const [key, child] of Object.entries(node)) {
       const value = child === 0 ? values[index++] : expand(child);
-      // Untranslated strings are stored as 0 so that English stays the fallback.
       if (value) {
         catalog[key] = value;
       }

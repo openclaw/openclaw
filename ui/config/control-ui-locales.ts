@@ -133,7 +133,6 @@ function namespaceSource(
     .join("\n")}`;
 }
 
-/** The nested keys of one namespace, without the strings that load at startup. */
 function keyOutline(
   sourceCatalog: TranslationMap,
   namespace: string,
@@ -178,7 +177,6 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
   const createCatalogCache = () => ({
     sourceCatalogLoad: null as ReturnType<typeof loadCurrentSourceCatalog> | null,
     partitionLoads: new Map<string, Promise<ControlUiLocaleCatalogPartition>>(),
-    // Key files are shared by every locale, so each is emitted once per build.
     keyAssets: new Map<string, string>(),
   });
   let catalogCache = createCatalogCache();
@@ -344,7 +342,6 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
                   CONTROL_UI_CHAT_LOCALE_PRELOAD_NAMESPACES.includes(namespace) ||
                   controlUiLocaleErrorNamespaces.includes(namespace) ||
                   Buffer.byteLength(source) > 3 * 1024;
-                // Every locale repeats the same keys, so larger files keep only their strings.
                 const keys =
                   ownFile && !controlUiLocaleErrorNamespaces.includes(namespace)
                     ? keyOutline(
@@ -372,13 +369,14 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
               let ref = activeCache.keyAssets.get(name);
               if (!ref) {
                 const members = chat
-                  ? sources.filter(
-                      (entry) =>
-                        entry.keys &&
-                        CONTROL_UI_CHAT_LOCALE_PRELOAD_NAMESPACES.includes(entry.namespace),
+                  ? CONTROL_UI_CHAT_LOCALE_PRELOAD_NAMESPACES.filter(
+                      (member) => !controlUiLocaleErrorNamespaces.includes(member),
                     )
-                  : sources.filter((entry) => entry.namespace === namespace);
-                const source = `export default ${outlineSource(Object.assign({}, ...members.map((entry) => entry.keys)))};`;
+                  : [namespace];
+                const outlines = members.map((member) =>
+                  keyOutline(sourceCatalogResult.catalog, member, sourceCatalogResult.startupKeys),
+                );
+                const source = `export default ${outlineSource(Object.assign({}, ...outlines))};`;
                 const keysHash = createHash("sha256").update(source).digest("base64url");
                 ref = this.emitFile({
                   type: "asset",
