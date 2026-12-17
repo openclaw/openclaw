@@ -236,6 +236,8 @@ it("resolves the current default tip when no background refresh owns the templat
   // Another clone pushes, so this repository's origin/main still matches the template.
   const other = path.join(f.root, "other");
   await git(f.root, "clone", "--quiet", await git(f.repo, "remote", "get-url", "origin"), other);
+  await git(other, "config", "user.name", "OpenClaw Test");
+  await git(other, "config", "user.email", "openclaw-test@example.invalid");
   const tip = await advanceLocal(other, "ahead\n");
   await git(other, "push", "origin", "main");
   f.tick(31_000);
