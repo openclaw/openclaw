@@ -268,9 +268,9 @@ describe("handleDiscordAction messaging", () => {
           {
             id: "thread-1",
             name: "Old project",
-            type:ChannelType.PublicThread,
-            parent_id:"C1",
-            guild_id:"G1",
+            type: ChannelType.PublicThread,
+            parent_id: "C1",
+            guild_id: "G1",
             thread_metadata: { archive_timestamp: "2026-05-25T17:00:00.000Z" },
           },
         ],
@@ -289,7 +289,14 @@ describe("handleDiscordAction messaging", () => {
       name: "archived page without archive timestamps",
       params: { guildId: "G1", channelId: "C1", includeArchived: true, limit: 1 },
       page: {
-        threads: [{ id: "thread-without-archive-timestamp", name: "Legacy project",type:ChannelType.PublicThread,parent_id:"C1" }],
+        threads: [
+          {
+            id: "thread-without-archive-timestamp",
+            name: "Legacy project",
+            type: ChannelType.PublicThread,
+            parent_id: "C1",
+          },
+        ],
         members: [],
         has_more: true,
       },
@@ -300,7 +307,15 @@ describe("handleDiscordAction messaging", () => {
       name: "complete active page",
       params: { guildId: "111" },
       page: {
-        threads: [{ id: "thread-active", name: "Current project",type:ChannelType.PublicThread,parent_id:"222",guild_id:"111" }],
+        threads: [
+          {
+            id: "thread-active",
+            name: "Current project",
+            type: ChannelType.PublicThread,
+            parent_id: "222",
+            guild_id: "111",
+          },
+        ],
         members: [{ id: "thread-active" }],
       },
       cfg: discordGuildChannelsCfg({ "*": { enabled: true } }),
@@ -331,58 +346,102 @@ describe("handleDiscordAction messaging", () => {
     }
   });
 
-  it("preserves a public archive cursor after filtering hidden threads and memberships",async()=>{
-    const cfg=discordGuildChannelsCfg({"222":{enabled:true},"335":{enabled:false}});
+  it("preserves a public archive cursor after filtering hidden threads and memberships", async () => {
+    const cfg = discordGuildChannelsCfg({ "222": { enabled: true }, "335": { enabled: false } });
     fetchChannelInfoDiscord.mockResolvedValueOnce(guildChannel("222"));
-    const start={parent_id:"222",guild_id:"111",type:ChannelType.PublicThread};
-    const cursor="2026-05-25T17:00:00.000Z";
-    const threads=[
-      {...start,id:"331"},
-      {...start,id:"332",parent_id:"other"},
-      {...start,id:"333",guild_id:"other"},
-      {...start,id:"334",type:ChannelType.PrivateThread},
-      {...start,id:"335",thread_metadata:{archive_timestamp:cursor}},
+    const start = { parent_id: "222", guild_id: "111", type: ChannelType.PublicThread };
+    const cursor = "2026-05-25T17:00:00.000Z";
+    const threads = [
+      { ...start, id: "331" },
+      { ...start, id: "332", parent_id: "other" },
+      { ...start, id: "333", guild_id: "other" },
+      { ...start, id: "334", type: ChannelType.PrivateThread },
+      { ...start, id: "335", thread_metadata: { archive_timestamp: cursor } },
     ];
-    listThreadsDiscord.mockResolvedValueOnce({threads,members:threads.map(({id})=>({id})),has_more:true});
-    const result=await handleMessagingAction("threadList",{guildId:"111",channelId:"222",includeArchived:true},{},cfg);
-    expect(result.details).toMatchObject({threads:{threads:[threads[0]],members:[{id:"331"}]},nextBefore:cursor,complete:false,returnedCount:1});
+    listThreadsDiscord.mockResolvedValueOnce({
+      threads,
+      members: threads.map(({ id }) => ({ id })),
+      has_more: true,
+    });
+    const result = await handleMessagingAction(
+      "threadList",
+      { guildId: "111", channelId: "222", includeArchived: true },
+      {},
+      cfg,
+    );
+    expect(result.details).toMatchObject({
+      threads: { threads: [threads[0]], members: [{ id: "331" }] },
+      nextBefore: cursor,
+      complete: false,
+      returnedCount: 1,
+    });
     expect(fetchChannelInfoDiscord).toHaveBeenCalledTimes(1);
     expect(canViewDiscordGuildChannel).not.toHaveBeenCalled();
   });
 
   it.each([
-    ["delegated","default",false,false],
-    ["delegated","default",true,true],
-    ["delegated","other",true,false],
-    ["direct-operator","default",false,true],
-  ] as const)("pages active threads after checking private visibility for %s on %s (%s)",async(conversationReadOrigin,requesterAccountId,member,visible)=>{
-    const cfg=discordGuildChannelsCfg({"*":{enabled:true}});
-    const threads=[{id:"55",type:ChannelType.PrivateThread},{id:"44",type:ChannelType.PublicThread},{id:"33",type:ChannelType.AnnouncementThread}].map((thread)=>({...thread,guild_id:"111",parent_id:"222"}));
-    const value={threads,members:threads.map(({id})=>({id}))};
-    canViewDiscordGuildChannel.mockResolvedValue(member);
-    const page = (before?:string) => {
-      listThreadsDiscord.mockResolvedValueOnce(value);
-      return handleMessagingAction("threadList",{guildId:"111",limit:1,before},{},cfg,{
-        conversationReadOrigin,
-        readContext:{currentChannelProvider:"discord",currentChannelId:"222",requesterAccountId, requesterSenderId:"sender-1"},
+    ["delegated", "default", false, false],
+    ["delegated", "default", true, true],
+    ["delegated", "other", true, false],
+    ["direct-operator", "default", false, true],
+  ] as const)(
+    "pages active threads after checking private visibility for %s on %s (%s)",
+    async (conversationReadOrigin, requesterAccountId, member, visible) => {
+      const cfg = discordGuildChannelsCfg({ "*": { enabled: true } });
+      const threads = [
+        { id: "55", type: ChannelType.PrivateThread },
+        { id: "44", type: ChannelType.PublicThread },
+        { id: "33", type: ChannelType.AnnouncementThread },
+      ].map((thread) => ({ ...thread, guild_id: "111", parent_id: "222" }));
+      const value = { threads, members: threads.map(({ id }) => ({ id })) };
+      canViewDiscordGuildChannel.mockResolvedValue(member);
+      const page = (before?: string) => {
+        listThreadsDiscord.mockResolvedValueOnce(value);
+        return handleMessagingAction("threadList", { guildId: "111", limit: 1, before }, {}, cfg, {
+          conversationReadOrigin,
+          readContext: {
+            currentChannelProvider: "discord",
+            currentChannelId: "222",
+            requesterAccountId,
+            requesterSenderId: "sender-1",
+          },
+        });
+      };
+      const first = visible ? "55" : "44";
+      expect((await page()).details).toMatchObject({
+        threads: { threads: [{ id: first }], members: [{ id: first }] },
+        hasMore: true,
+        nextBefore: first,
+        returnedCount: 1,
       });
-    };
-    const first=visible?"55":"44";
-    expect((await page()).details).toMatchObject({threads:{threads:[{id:first}],members:[{id:first}]},hasMore:true,nextBefore:first,returnedCount:1});
-    if (conversationReadOrigin==="delegated" && requesterAccountId==="default") {
-      expect(canViewDiscordGuildChannel).toHaveBeenCalledWith("111","55","sender-1",{cfg});
-    } else {
-      expect(canViewDiscordGuildChannel).not.toHaveBeenCalled();
-    }
-    expect((await page(first)).details).toMatchObject({threads:{threads:[{id:visible?"44":"33"}]},hasMore:visible});
-  });
+      if (conversationReadOrigin === "delegated" && requesterAccountId === "default") {
+        expect(canViewDiscordGuildChannel).toHaveBeenCalledWith("111", "55", "sender-1", { cfg });
+      } else {
+        expect(canViewDiscordGuildChannel).not.toHaveBeenCalled();
+      }
+      expect((await page(first)).details).toMatchObject({
+        threads: { threads: [{ id: visible ? "44" : "33" }] },
+        hasMore: visible,
+      });
+    },
+  );
 
-  it("refuses incomplete parent proof and malformed listings",async()=>{
-    await expect(handleMessagingAction("threadList",{guildId:"other",channelId:"C1",includeArchived:true})).rejects.toThrow(/parent metadata/);
-    await expect(handleMessagingAction("threadList",{guildId:"G1",before:"yesterday"})).rejects.toThrow(/cursor/);
+  it("refuses incomplete parent proof and malformed listings", async () => {
+    await expect(
+      handleMessagingAction("threadList", {
+        guildId: "other",
+        channelId: "C1",
+        includeArchived: true,
+      }),
+    ).rejects.toThrow(/parent metadata/);
+    await expect(
+      handleMessagingAction("threadList", { guildId: "G1", before: "yesterday" }),
+    ).rejects.toThrow(/cursor/);
     expect(listThreadsDiscord).not.toHaveBeenCalled();
-    listThreadsDiscord.mockResolvedValueOnce({threads:[]});
-    await expect(handleMessagingAction("threadList",{guildId:"G1",channelId:"C1"})).rejects.toThrow(/incomplete thread page/);
+    listThreadsDiscord.mockResolvedValueOnce({ threads: [] });
+    await expect(
+      handleMessagingAction("threadList", { guildId: "G1", channelId: "C1" }),
+    ).rejects.toThrow(/incomplete thread page/);
   });
 
   it("resolves Discord DM targets for reaction adds", async () => {

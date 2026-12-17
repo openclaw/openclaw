@@ -95,7 +95,7 @@ async function dispatchDiscordMessageAction(
     ctx.toolContext.currentChannelId
       ? {
           requesterAccountId: ctx.requesterAccountId,
-          requesterSenderId:ctx.requesterSenderId,
+          requesterSenderId: ctx.requesterSenderId,
           currentChannelProvider: ctx.toolContext.currentChannelProvider,
           currentChannelId: ctx.toolContext.currentChannelId,
           currentChatType: ctx.toolContext.currentChatType,

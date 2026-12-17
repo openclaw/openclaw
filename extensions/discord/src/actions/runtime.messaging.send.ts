@@ -271,12 +271,18 @@ export async function handleDiscordMessageSendAction(ctx: DiscordMessagingAction
         throw new Error("Choose a parent channel ID to list public archived threads.");
       }
       if (!archived && before && !/^\d{1,20}$/.test(before)) {
-        throw new Error("Use a Discord thread ID as the active list cursor. Archive pages use ISO timestamps.");
+        throw new Error(
+          "Use a Discord thread ID as the active list cursor. Archive pages use ISO timestamps.",
+        );
       }
       const limit = readPositiveIntegerParam(ctx.params, "limit");
-      const parent = channelId ? await ctx.assertReadTargetAllowed({
-        guildId,channelId,requireGuildMetadata:true,
-      }) : undefined;
+      const parent = channelId
+        ? await ctx.assertReadTargetAllowed({
+            guildId,
+            channelId,
+            requireGuildMetadata: true,
+          })
+        : undefined;
       if (!parent) {
         await ctx.assertGuildReadTargetAllowed({
           guildId,
@@ -286,12 +292,12 @@ export async function handleDiscordMessageSendAction(ctx: DiscordMessagingAction
       }
       const query = { guildId, channelId, includeArchived, before, limit };
       const value = await discordMessagingActionRuntime.listThreadsDiscord(query, ctx.withOpts());
-      const page = await ctx.projectThreadPage({guildId,parent,value,archived,before,limit});
+      const page = await ctx.projectThreadPage({ guildId, parent, value, archived, before, limit });
       return jsonResult({
-        ok:true,
+        ok: true,
         ...page,
         source: archived ? "discord.threadList.archived" : "discord.threadList.active",
-        query:{...query,includeArchived:archived},
+        query: { ...query, includeArchived: archived },
       });
     }
     case "threadReply": {
@@ -310,7 +316,7 @@ export async function handleDiscordMessageSendAction(ctx: DiscordMessagingAction
         content,
         {
           ...ctx.withOpts(),
-          requireThread:true,
+          requireThread: true,
           mediaUrl,
           mediaAccess: ctx.options?.mediaAccess,
           mediaLocalRoots: ctx.options?.mediaLocalRoots,

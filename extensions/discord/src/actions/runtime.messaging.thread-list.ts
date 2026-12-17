@@ -59,17 +59,20 @@ export async function projectDiscordThreadPage(params: {
   limit?: number;
   parent?: DiscordReadTargetContext;
   isAllowed: (target: DiscordReadTargetContext) => boolean;
-  canViewPrivate: (threadId:string) => Promise<boolean>;
+  canViewPrivate: (threadId: string) => Promise<boolean>;
 }) {
   const response = asOptionalRecord(params.value);
-  if (!Array.isArray(response?.threads) || !Array.isArray(response.members) ||
-    (params.archived && typeof response.has_more !== "boolean")) {
+  if (
+    !Array.isArray(response?.threads) ||
+    !Array.isArray(response.members) ||
+    (params.archived && typeof response.has_more !== "boolean")
+  ) {
     throw new Error("Discord returned an incomplete thread page. Retry this listing.");
   }
   const { guildId, parent, archived } = params;
   const threads: unknown[] = [];
   const threadIds = new Set<string>();
-  const limit = Math.min(params.limit ?? 100,100);
+  const limit = Math.min(params.limit ?? 100, 100);
   const before = !archived && params.before ? BigInt(params.before) : undefined;
   let more = archived && response.has_more === true;
   let lastId: string | undefined;
@@ -79,7 +82,9 @@ export async function projectDiscordThreadPage(params: {
     const threadGuildId = readDiscordChannelStringField(thread, "guild_id");
     const channelType = readDiscordChannelType(thread);
     if (
-      !id || !parentId || threadIds.has(id) ||
+      !id ||
+      !parentId ||
+      threadIds.has(id) ||
       (parent && parentId !== parent.channelId) ||
       (threadGuildId !== guildId && !(archived && parent && !threadGuildId)) ||
       !isDiscordThreadChannelType(channelType) ||
@@ -88,17 +93,29 @@ export async function projectDiscordThreadPage(params: {
       continue;
     }
     const channelName = readDiscordChannelStringField(thread, "name");
-    if (parent && !params.isAllowed({
-      channelId:id,
-      channelSlug:channelName ? normalizeDiscordSlug(channelName) : id,
-      guildId,metadataKnown:true,ancestryComplete:parent.ancestryComplete,
-      ancestors:[parent, ...parent.ancestors],
-      channelType,scope:"thread",parentId,
-      parentSlug:parent.channelSlug,channelName,parentName:parent.channelName,
-    })) {
+    if (
+      parent &&
+      !params.isAllowed({
+        channelId: id,
+        channelSlug: channelName ? normalizeDiscordSlug(channelName) : id,
+        guildId,
+        metadataKnown: true,
+        ancestryComplete: parent.ancestryComplete,
+        ancestors: [parent, ...parent.ancestors],
+        channelType,
+        scope: "thread",
+        parentId,
+        parentSlug: parent.channelSlug,
+        channelName,
+        parentName: parent.channelName,
+      })
+    ) {
       continue;
     }
-    if (channelType === ChannelType.PrivateThread && (archived || !(await params.canViewPrivate(id)))) {
+    if (
+      channelType === ChannelType.PrivateThread &&
+      (archived || !(await params.canViewPrivate(id)))
+    ) {
       continue;
     }
     if (!archived && threads.length === limit) {
@@ -114,11 +131,16 @@ export async function projectDiscordThreadPage(params: {
     return id !== undefined && threadIds.has(id);
   });
   const cursor = archived
-    ? readDiscordChannelStringField(asOptionalRecord(response.threads.at(-1))?.thread_metadata,"archive_timestamp")
+    ? readDiscordChannelStringField(
+        asOptionalRecord(response.threads.at(-1))?.thread_metadata,
+        "archive_timestamp",
+      )
     : lastId;
   return {
-    threads:{threads,members,...(archived ? {has_more:more} : {})},
-    hasMore:more, complete:!more,returnedCount:threads.length,
-    ...(more && cursor ? {nextBefore:cursor} : {}),
+    threads: { threads, members, ...(archived ? { has_more: more } : {}) },
+    hasMore: more,
+    complete: !more,
+    returnedCount: threads.length,
+    ...(more && cursor ? { nextBefore: cursor } : {}),
   };
 }

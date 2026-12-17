@@ -11,18 +11,28 @@ const options = {
 };
 
 describe("message schema variants", () => {
-  it.each(["thread-list","thread-reply"])("keeps create options and moderation fields out of %s",action=>{
-    const schema=buildMessageToolSchemaFromActions([action],options);
-    for (const field of ["threadName","autoArchiveMin","appliedTags","memberId","includeMembers","emoji"]) {
-      expect(schema.properties).not.toHaveProperty(field);
-    }
-    expect(schema.properties).toHaveProperty(action==="thread-list"?"limit":"messageId");
-    expect(schema.properties).not.toHaveProperty("includeArchived");
-    expect(schema.properties).not.toHaveProperty("around");
-  });
+  it.each(["thread-list", "thread-reply"])(
+    "keeps create options and moderation fields out of %s",
+    (action) => {
+      const schema = buildMessageToolSchemaFromActions([action], options);
+      for (const field of [
+        "threadName",
+        "autoArchiveMin",
+        "appliedTags",
+        "memberId",
+        "includeMembers",
+        "emoji",
+      ]) {
+        expect(schema.properties).not.toHaveProperty(field);
+      }
+      expect(schema.properties).toHaveProperty(action === "thread-list" ? "limit" : "messageId");
+      expect(schema.properties).not.toHaveProperty("includeArchived");
+      expect(schema.properties).not.toHaveProperty("around");
+    },
+  );
 
-  it("keeps a starter message ID and title on thread creation",()=>{
-    const schema=buildMessageToolSchemaFromActions(["thread-create"],options);
+  it("keeps a starter message ID and title on thread creation", () => {
+    const schema = buildMessageToolSchemaFromActions(["thread-create"], options);
     expect(schema.properties).toHaveProperty("messageId");
     expect(schema.properties).toHaveProperty("threadName");
     expect(schema.properties).not.toHaveProperty("autoArchiveMin");

@@ -75,7 +75,9 @@ export type DiscordMessagingActionContext = {
     channelTargetRequiredMessage?: string;
     filteredResults?: boolean;
   }) => Promise<void>;
-  projectThreadPage: (params: Omit<Parameters<typeof projectDiscordThreadPage>[0],"isAllowed"|"canViewPrivate">) => ReturnType<typeof projectDiscordThreadPage>;
+  projectThreadPage: (
+    params: Omit<Parameters<typeof projectDiscordThreadPage>[0], "isAllowed" | "canViewPrivate">,
+  ) => ReturnType<typeof projectDiscordThreadPage>;
   filterGuildChannelList: <T>(params: { guildId: string; channels: T[] }) => Promise<T[]>;
   resolveReactionChannelId: () => Promise<string>;
   withOpts: (extra?: Record<string, unknown>) => { cfg: OpenClawConfig; accountId?: string };
@@ -450,7 +452,9 @@ export function createDiscordMessagingActionContext(params: {
         requireGuildMetadata &&
         (!guildId || !target.metadataKnown || target.guildId !== guildId)
       ) {
-        throw new Error("Discord thread parent metadata is unavailable. Check the guild and parent channel IDs.");
+        throw new Error(
+          "Discord thread parent metadata is unavailable. Check the guild and parent channel IDs.",
+        );
       }
       const currentConversation = isCurrentReadTarget(targetChannelId);
       if (guildId && target.metadataKnown && target.guildId !== guildId) {
@@ -517,14 +521,26 @@ export function createDiscordMessagingActionContext(params: {
     },
     projectThreadPage: async (page) => {
       const guildInfo = page.parent ? await resolveReadGuildEntry(page.guildId) : null;
-      const sender = currentReadContext?.currentChannelProvider?.trim().toLowerCase() === "discord" &&
+      const sender =
+        currentReadContext?.currentChannelProvider?.trim().toLowerCase() === "discord" &&
         currentReadContext.requesterAccountId &&
-        normalizeAccountId(currentReadContext.requesterAccountId) === normalizeAccountId(resolvedReactionAccountId)
-          ? currentReadContext.requesterSenderId?.trim() : undefined;
+        normalizeAccountId(currentReadContext.requesterAccountId) ===
+          normalizeAccountId(resolvedReactionAccountId)
+          ? currentReadContext.requesterSenderId?.trim()
+          : undefined;
       return projectDiscordThreadPage({
         ...page,
-        canViewPrivate:async (threadId) => directOperator || Boolean(sender &&
-          await discordMessagingActionRuntime.canViewDiscordGuildChannel(page.guildId,threadId,sender,withOpts())),
+        canViewPrivate: async (threadId) =>
+          directOperator ||
+          Boolean(
+            sender &&
+            (await discordMessagingActionRuntime.canViewDiscordGuildChannel(
+              page.guildId,
+              threadId,
+              sender,
+              withOpts(),
+            )),
+          ),
         isAllowed: (target) =>
           (directOperator && isExpandedReadTargetEnabled(guildInfo, target, false)) ||
           (isCurrentReadTarget(target.channelId) &&
