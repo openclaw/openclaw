@@ -612,6 +612,7 @@ function createResponsesTransportExecutor(config: {
               responsesOptions,
               admitted,
               terminal.output,
+              continuationClaim?.prefixFingerprint,
             );
           }
           const stored = terminal && persistentClaim?.commit(terminal);

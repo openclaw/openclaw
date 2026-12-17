@@ -448,8 +448,15 @@ export async function listSessionWorkspaceFiles(
     if (!dirents) {
       return undefined;
     }
-    const entries = sortDirents(dirents)
-      .slice(0, MAX_BROWSER_ENTRIES + 1)
+    const visibleDirents = dirents
+      .filter((dirent) => dirent.isFile || dirent.isDirectory)
+      .toSorted((a, b) => {
+        const aDir = !a.isFile && a.isDirectory;
+        const bDir = !b.isFile && b.isDirectory;
+        return aDir !== bDir ? (aDir ? -1 : 1) : a.name.localeCompare(b.name);
+      });
+    const entries = visibleDirents
+      .slice(0, MAX_BROWSER_ENTRIES)
       .map((dirent) => {
         const entryPath = browserPath ? `${browserPath}/${dirent.name}` : dirent.name;
         return toWorkspaceBrowserEntry(entryPath, dirent, relevance);
@@ -461,8 +468,8 @@ export async function listSessionWorkspaceFiles(
       ...(browserPath
         ? { parentPath: parent === "." ? "" : literalWorkspaceRelativePath(parent) }
         : {}),
-      entries: sortWorkspaceEntries(entries.slice(0, MAX_BROWSER_ENTRIES)),
-      ...(entries.length > MAX_BROWSER_ENTRIES ? { truncated: true } : {}),
+      entries,
+      ...(visibleDirents.length > MAX_BROWSER_ENTRIES ? { truncated: true } : {}),
     };
   })();
   return {

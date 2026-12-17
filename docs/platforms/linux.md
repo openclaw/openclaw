@@ -521,6 +521,7 @@ draft. If the queued message was canceled in another window, press Send after
 reconnecting to send it again without editing it. Reconnecting alone does not resend it.
 If the message had already started and was then stopped, pressing Send recovers
 the stopped reply and clears the draft without starting another turn.
+After a confirmed failure, press **Send** again to retry without editing the draft.
 
 To stop a streaming reply, type `/stop` and press Return. Quick Chat clears the
 composer once the Gateway acknowledges the command, including when there was

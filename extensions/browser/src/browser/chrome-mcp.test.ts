@@ -407,15 +407,13 @@ describe("chrome MCP page parsing", () => {
   it("wraps snapshot refs and rejects stale or cross-target refs before dispatch", async () => {
     const clickedUids: unknown[] = [];
     const { targets } = await setupSnapshotSession(
-      (call) => {
-        if (call.name === "take_snapshot") {
-          return snapshotResult(snapshotWithControls({ id: "1_2", role: "button", name: "Run" }));
-        }
-        if (call.name === "click") {
+      {
+        take_snapshot: () =>
+          snapshotResult(snapshotWithControls({ id: "1_2", role: "button", name: "Run" })),
+        click: (call) => {
           clickedUids.push(call.arguments?.uid);
           return textResult("clicked");
-        }
-        return undefined;
+        },
       },
       [1, 2],
     );
@@ -441,9 +439,9 @@ describe("chrome MCP page parsing", () => {
 
   it("masks sensitive snapshot values while preserving a benign field", async () => {
     const evaluateArgs: unknown[] = [];
-    const { targets } = await setupSnapshotSession((call) => {
-      if (call.name === "take_snapshot") {
-        return snapshotResult(
+    const { targets } = await setupSnapshotSession({
+      take_snapshot: () =>
+        snapshotResult(
           snapshotWithControls(
             { id: "email", role: "textbox", name: "Email", value: "visible@example.test" },
             { id: "otp", role: "textbox", name: "Code", value: "123456" },
@@ -455,9 +453,8 @@ describe("chrome MCP page parsing", () => {
               children: [{ id: "card-text", role: "StaticText", name: "4242424242424242" }],
             },
           ),
-        );
-      }
-      if (call.name === "evaluate_script") {
+        ),
+      evaluate_script: (call) => {
         evaluateArgs.push(call.arguments?.args);
         return textResult(
           JSON.stringify([
@@ -466,8 +463,7 @@ describe("chrome MCP page parsing", () => {
             { tagName: "INPUT", type: "text", autocomplete: "cc-number" },
           ]),
         );
-      }
-      return undefined;
+      },
     });
 
     const root = await takeChromeMcpSnapshot(targets[0]!);
@@ -481,21 +477,17 @@ describe("chrome MCP page parsing", () => {
   });
 
   it("masks valued fields when Chrome MCP cannot describe their DOM attributes", async () => {
-    const { targets } = await setupSnapshotSession((call) => {
-      if (call.name === "take_snapshot") {
-        return snapshotResult(
+    const { targets } = await setupSnapshotSession({
+      take_snapshot: () =>
+        snapshotResult(
           snapshotWithControls({
             id: "detached",
             role: "textbox",
             name: "Detached",
             value: "secret",
           }),
-        );
-      }
-      if (call.name === "evaluate_script") {
-        return textResult("element no longer exists", true);
-      }
-      return undefined;
+        ),
+      evaluate_script: () => textResult("element no longer exists", true),
     });
 
     const root = await takeChromeMcpSnapshot(targets[0]!);
@@ -512,9 +504,9 @@ describe("chrome MCP page parsing", () => {
       };
     }
     root.role = "RootWebArea";
-    const { targets } = await setupSnapshotSession((call) =>
-      call.name === "take_snapshot" ? { structuredContent: { snapshot: root } } : undefined,
-    );
+    const { targets } = await setupSnapshotSession({
+      take_snapshot: () => snapshotResult(root),
+    });
     let node = await takeChromeMcpSnapshot(targets[0]!);
     let depth = 0;
     while (node.children?.[0]) {
@@ -930,18 +922,14 @@ describe("chrome MCP page parsing", () => {
 
   it("preserves unrelated targets and refs when new_page returns only the created page", async () => {
     let clickedUid: unknown;
-    const { session, targets } = await setupSnapshotSession((call) => {
-      if (call.name === "take_snapshot") {
-        return snapshotResult(snapshotWithControls({ id: "uid-a", role: "button", name: "Run A" }));
-      }
-      if (call.name === "new_page") {
-        return pagesResult([{ id: 2, url: "about:blank", selected: true }]);
-      }
-      if (call.name === "click") {
+    const { session, targets } = await setupSnapshotSession({
+      take_snapshot: () =>
+        snapshotResult(snapshotWithControls({ id: "uid-a", role: "button", name: "Run A" })),
+      new_page: () => pagesResult([{ id: 2, url: "about:blank", selected: true }]),
+      click: (call) => {
         clickedUid = call.arguments?.uid;
         return textResult("clicked");
-      }
-      return undefined;
+      },
     });
     const target = targets[0]!;
     const snapshot = await takeChromeMcpSnapshot(target);

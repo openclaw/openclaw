@@ -25,6 +25,7 @@ import {
   completionConfig,
   completionContext,
   completionModel,
+  completionModelDefinition,
   startCompletionServer,
 } from "./simple-completion.test-support.js";
 
@@ -119,7 +120,7 @@ module.exports = {
           api,
           baseUrl,
           apiKey: "synthetic-fixture",
-          models: [],
+          models: mode === "agent" ? [completionModelDefinition({ id: "entry" })] : [],
         },
         {
           agents: {

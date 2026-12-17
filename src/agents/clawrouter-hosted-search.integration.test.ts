@@ -616,12 +616,16 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
               apiKey: snapshot.apiKeyInfo?.apiKey,
             });
           };
-          expect(runtime.snapshot().lastProfileId).toBe(ids[0]);
+          const initial = runtime.snapshot();
+          expect(initial.lastProfileId).toBe(ids[0]);
           const failed = await dispatch();
           expect(failed.result.stopReason).toBe("error");
           expect(failed.result.errorMessage).toContain("Synthetic profile rate limit");
           expect(await runtime.advanceAttemptAuthProfile()).toBe(true);
-          expect(runtime.snapshot().lastProfileId).toBe(ids[1]);
+          const retry = runtime.snapshot();
+          expect(retry.lastProfileId).toBe(ids[1]);
+          expect(retry.providerRuntimeHandle).not.toBe(initial.providerRuntimeHandle);
+          expect(runtime.snapshot().providerRuntimeHandle).toBe(retry.providerRuntimeHandle);
           expect((await dispatch()).result.stopReason).toBe("stop");
           const attempts = requests.slice(before);
           expect(attempts.map((request) => request.authorization)).toEqual([
@@ -639,6 +643,7 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
             );
           }
           expect(await runtime.advanceAttemptAuthProfile()).toBe(false);
+          expect(runtime.snapshot().providerRuntimeHandle).toBe(retry.providerRuntimeHandle);
         } finally {
           runtime.stopRuntimeAuthRefreshTimer();
           rejectedRotationKey = undefined;

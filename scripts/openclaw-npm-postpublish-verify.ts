@@ -23,11 +23,7 @@ import {
   type RuntimeDependencyOwnership,
 } from "../src/infra/runtime-dependency-ownership.js";
 import { managedHandoffRuntimeEntrypoint } from "../src/infra/update-managed-service-handoff-runtime-assets.js";
-import {
-  WORKER_BUNDLE_ENTRY_PATH,
-  WORKER_BUNDLE_RSYNC_RECEIVER_PATH,
-  WORKER_BUNDLE_SQLITE_STORE_PATH,
-} from "../src/shared/worker-bundle-hash.js";
+import { WORKER_BUNDLE_CHUNK_PATH_PATTERN } from "../src/shared/worker-bundle-hash.js";
 import { readBoundedResponseText } from "./lib/bounded-response.mjs";
 import { bundledModuleRegions } from "./lib/bundled-module-regions.mjs";
 import { formatErrorMessage, formatErrorMessageWithCauses } from "./lib/error-format.mts";
@@ -80,10 +76,7 @@ const MAX_INSTALLED_ROOT_DIST_JS_FILES = 20_000;
 const MAX_INSTALLED_WORKER_DIST_JS_FILES = 10_000;
 const MAX_INSTALLED_BUNDLED_PLUGIN_FILES = 20_000;
 const ROOT_DIST_JAVASCRIPT_MODULE_FILE_RE = /\.(?:c|m)?js$/u;
-const SELF_CONTAINED_WORKER_DEPLOY_DIST_PATHS = new Set([
-  `worker/${WORKER_BUNDLE_ENTRY_PATH}`,
-  `worker/${WORKER_BUNDLE_RSYNC_RECEIVER_PATH}`,
-  `worker/${WORKER_BUNDLE_SQLITE_STORE_PATH}`,
+const SELF_CONTAINED_RUNTIME_PATHS = new Set([
   packageActivationRuntimeEntrypoint.distWorkerPath,
   managedHandoffRuntimeEntrypoint.distWorkerPath,
 ]);
@@ -586,9 +579,14 @@ function formatInstalledDistFileScanLimitError(scope: string, limit: number): st
 function readInstalledRootDistJavaScriptFile(
   packageRoot: string,
   filePath: string,
+  workerArtifacts?: ReadonlySet<string>,
 ): InstalledRootDistJavaScriptReadResult {
   const relativePath = relative(join(packageRoot, "dist"), filePath).replaceAll("\\", "/");
-  const maxBytes = SELF_CONTAINED_WORKER_DEPLOY_DIST_PATHS.has(relativePath)
+  const selfContained =
+    SELF_CONTAINED_RUNTIME_PATHS.has(relativePath) ||
+    (workerArtifacts?.has(`dist/${relativePath}`) &&
+      !WORKER_BUNDLE_CHUNK_PATH_PATTERN.test(pathPosix.basename(relativePath)));
+  const maxBytes = selfContained
     ? MAX_INSTALLED_WORKER_DEPLOY_DIST_JS_BYTES
     : MAX_INSTALLED_ROOT_DIST_JS_BYTES;
   const fileStat = lstatSync(filePath);
@@ -598,7 +596,7 @@ function readInstalledRootDistJavaScriptFile(
       ok: false,
     };
   }
-  if (SELF_CONTAINED_WORKER_DEPLOY_DIST_PATHS.has(relativePath)) {
+  if (selfContained) {
     return { ok: true, relativePath, source: null };
   }
   return { ok: true, relativePath, source: readFileSync(filePath, "utf8") };
@@ -609,13 +607,25 @@ export function collectInstalledContextEngineRuntimeErrors(packageRoot: string):
   if (rootDistFiles.limitExceeded) {
     return [formatInstalledDistFileScanLimitError("root dist", rootDistFiles.limit)];
   }
+  for (const dir of ["worker", "worker-artifacts"]) {
+    const stat = lstatSync(join(packageRoot, "dist", dir), { throwIfNoEntry: false });
+    if (stat && !stat.isDirectory()) {
+      return [`installed package dist/${dir} must be a directory.`];
+    }
+  }
   const workerDistFiles = listInstalledDistJavaScriptFiles(packageRoot, "worker");
   if (workerDistFiles.limitExceeded) {
     return [formatInstalledDistFileScanLimitError("worker dist", workerDistFiles.limit)];
   }
 
+  const { workerArtifacts } = readInstalledPackageDistInventory(packageRoot);
+  for (const entry of workerArtifacts) {
+    if (!lstatSync(join(packageRoot, entry), { throwIfNoEntry: false })?.isFile()) {
+      return [`installed worker artifact is missing or not a regular file: ${entry}`];
+    }
+  }
   for (const filePath of [...rootDistFiles.files, ...workerDistFiles.files]) {
-    const file = readInstalledRootDistJavaScriptFile(packageRoot, filePath);
+    const file = readInstalledRootDistJavaScriptFile(packageRoot, filePath, workerArtifacts);
     if (!file.ok) {
       return [file.error];
     }
@@ -985,6 +995,7 @@ export function resolveInstalledBinaryCommandInvocation(
 
 function readInstalledPackageDistInventory(packageRoot: string): {
   bundledPluginArtifacts: string[];
+  workerArtifacts: Set<string>;
   error?: string;
 } {
   const inventoryPath = join(packageRoot, PACKAGE_DIST_INVENTORY_RELATIVE_PATH);
@@ -1008,6 +1019,11 @@ function readInstalledPackageDistInventory(packageRoot: string): {
       seen.add(entry);
     }
     return {
+      workerArtifacts: new Set(
+        [...seen].filter(
+          (entry) => entry.startsWith("dist/worker/") || entry.startsWith("dist/worker-artifacts/"),
+        ),
+      ),
       bundledPluginArtifacts: [...seen]
         .filter((entry) => entry.startsWith("dist/extensions/"))
         .toSorted((left, right) => left.localeCompare(right)),
@@ -1015,6 +1031,7 @@ function readInstalledPackageDistInventory(packageRoot: string): {
   } catch (error) {
     return {
       bundledPluginArtifacts: [],
+      workerArtifacts: new Set(),
       error: `installed package dist inventory is missing or invalid: ${PACKAGE_DIST_INVENTORY_RELATIVE_PATH}: ${formatErrorMessage(error)}.`,
     };
   }

@@ -60,7 +60,10 @@ import {
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { withRestoredMocks } from "../../test-utils/vitest-spies.js";
-import { sessionManagerOpenTranscriptCohort } from "./session-manager-core.js";
+import {
+  sessionManagerOpenTranscriptCohort,
+  sessionManagerReloadTranscriptCohort,
+} from "./session-manager-core.js";
 import {
   sessionManagerPrepareCurrentTurnReplay,
   sessionManagerReadInitialContext,
@@ -130,6 +133,42 @@ function toolCall(message: ReturnType<typeof assistantMessage>) {
   assert(call?.type === "toolCall");
   return call;
 }
+
+it("retains the indexed prefix across a foreign append and cohort publication", () =>
+  withTranscriptState("append-prefix-reload", async ({ scope: target }) => {
+    const { source } = await seedUser(target);
+    for (let index = 0; index < 16; index++) {
+      await source.appendMessageAsync(userMessage(`before ${index}`, index + 2));
+    }
+    await withActor(target, async () => {
+      const manager = await SessionManager.openBoundedAsync(target, contextLimits);
+      const prefix = manager[sessionManagerReadTranscriptBranch]();
+      expect(prefix).toHaveLength(17);
+      await source.appendMessageAsync(userMessage("foreign append", 20));
+      await manager.reloadPersistedTranscriptAsync();
+      const reloaded = manager[sessionManagerReadTranscriptBranch]();
+      expect(reloaded.filter((entry, index) => entry !== prefix[index])).toHaveLength(1);
+      expect(reloaded.at(-1)?.parentId).toBe(prefix.at(-1)?.id);
+      const consume = vi.fn((_prepared, assertView: () => void) => assertView());
+      await manager[sessionManagerReloadTranscriptCohort](
+        { sessionKey: target.sessionKey, entryIds: [] },
+        consume,
+      );
+      expect(consume).toHaveBeenCalledOnce();
+      expect(
+        manager[sessionManagerReadTranscriptBranch]().filter(
+          (entry, index) => entry !== reloaded[index],
+        ),
+      ).toHaveLength(0);
+      await source.appendMessageAsync(userMessage("later foreign append", 21));
+      const committedId = await manager.appendMessageAsync(userMessage("worker append", 22));
+      const afterCommit = manager[sessionManagerReadTranscriptBranch]();
+      expect(afterCommit.filter((entry, index) => entry !== reloaded[index])).toHaveLength(2);
+      expect(afterCommit.at(-1)?.id).toBe(committedId);
+      const fresh = await SessionManager.openBoundedAsync(target, contextLimits);
+      expect(manager.getPersistedEntries()).toEqual(fresh.getPersistedEntries());
+    });
+  }));
 
 it("reuses resident transcript bytes for admitted reads outside the actor without growing residency", ({
   signal,

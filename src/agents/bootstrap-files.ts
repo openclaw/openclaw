@@ -28,6 +28,7 @@ import {
   WORKSPACE_BOOTSTRAP_FILENAMES,
 } from "./workspace-bootstrap-policy.js";
 import { loadPersonalUserBootstrapFile } from "./workspace-personal-bootstrap.js";
+import { isFileMemoryStarter, loadOptionalWorkspaceTemplate } from "./workspace-template-load.js";
 import {
   DEFAULT_AGENTS_FILENAME,
   DEFAULT_BOOTSTRAP_FILENAME,
@@ -260,7 +261,14 @@ export async function resolveBootstrapFilesForRun(
         path.resolve(file.path) === executionAgentsPath
       ) {
         file.origin = { kind: "execution-project", rootPath: executionWorkspaceDir };
-        bootstrapFiles.push(file);
+        // A bootstrap hook can already have loaded this project's instructions.
+        // Keep its budget position but use the execution workspace's copy and origin.
+        const existing = bootstrapFiles.findIndex((entry) => entry.path === executionAgentsPath);
+        if (existing === -1) {
+          bootstrapFiles.push(file);
+        } else {
+          bootstrapFiles[existing] = file;
+        }
       }
     }
   }
@@ -436,7 +444,11 @@ async function resolveBootstrapFiles(
       continue;
     }
     seenPaths.add(dedupeKey);
-    sanitized.push({ ...file, path: resolvedPath });
+    const projected = { ...file, path: resolvedPath };
+    if (file.content && isFileMemoryStarter(file.name, file.content)) {
+      projected.content = (await loadOptionalWorkspaceTemplate(file.name)) ?? file.content;
+    }
+    sanitized.push(projected);
   }
   return sanitized;
 }
