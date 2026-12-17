@@ -274,22 +274,30 @@ it.each(pendingRecoveryCases)(
       });
       onTestFinished(() => blocked.mockRestore());
       const fresh = open();
+      fresh.state.chatReplyTarget = {
+        messageId: "reply",
+        sourceMessageId: "prior-message",
+        text: "Prior prompt",
+      };
       fresh.state.handleChatDraftChange("New plain text");
       await handleSendChat(fresh.state);
       expect(request).toHaveBeenCalledWith(
         "chat.send",
         expect.objectContaining({
           message: "New plain text",
+          replyToId: "prior-message",
           attachments: undefined,
         }),
         expect.anything(),
       );
+      expect(fresh.state.chatReplyTarget).toBeNull();
       blocked.mockRestore();
       fresh.persistence.persistChangedState();
       await fresh.persistence.restoring;
       await waitForAttachments(["original bytes"]);
       expect(fresh.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([original]);
       expect(fresh.state.chatMessage).toBe("");
+      expect(fresh.state.chatReplyTarget).toBeNull();
       expect(request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
       return;
     }

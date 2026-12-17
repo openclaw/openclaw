@@ -210,7 +210,6 @@ export class ChatComposerPersistence {
             unresolved.manifest === undefined &&
             unresolved.version === undefined &&
             !state.chatGoalDraftMode &&
-            !state.chatReplyTarget &&
             !state.chatAttachments?.length &&
             Boolean(state.chatMessage.trim()) &&
             !parseSlashCommand(state.chatMessage)))
