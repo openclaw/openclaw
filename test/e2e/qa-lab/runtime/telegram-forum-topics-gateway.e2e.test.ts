@@ -146,10 +146,19 @@ test("a Telegram topic keeps its address through operator actions and a General 
           hidden: false,
         });
         await expect(act("thread-delete", topic)).rejects.toThrow(/confirm-delete/);
+        const general = expect.objectContaining({
+          channel: "telegram",
+          accountId: "proof",
+          target: "telegram:-1001",
+          threadId: "1",
+        });
+        expect(await catalog()).toMatchObject({
+          conversations: expect.arrayContaining([scoped, general]),
+        });
         await act("thread-delete", { ...topic, confirmDelete: "proof:-1001:topic:77" });
         const remaining = (await list()) as { conversations: { target: string }[] };
         expect(remaining.conversations.map((row) => row.target)).not.toContain(topic.to);
-        expect(await catalog()).toMatchObject({ conversations: expect.arrayContaining([scoped]) });
+        expect(await catalog()).toMatchObject({ conversations: [general] });
         const importBatch = (apply: boolean, id = "78") =>
           gateway.call("conversations.list", {
             agentId: "qa",
