@@ -583,13 +583,10 @@ export const mattermostPlugin: ChannelPlugin<ResolvedMattermostAccount> = create
         looksLikeId: looksLikeMattermostTargetId,
         hint: "<channelId|user:ID|channel:ID>",
         resolveTarget: async ({ cfg, accountId, input }) => {
-          const resolved = await (
-            await loadMattermostChannelRuntime()
-          ).resolveMattermostOpaqueTarget({
-            input,
-            cfg,
-            accountId,
-          });
+          const runtime = await loadMattermostChannelRuntime();
+          const resolved =
+            (await runtime.resolveMattermostExplicitChannelTarget({ input, cfg, accountId })) ??
+            (await runtime.resolveMattermostOpaqueTarget({ input, cfg, accountId }));
           if (!resolved) {
             return null;
           }

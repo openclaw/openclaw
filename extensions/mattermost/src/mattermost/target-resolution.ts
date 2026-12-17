@@ -79,35 +79,57 @@ export function parseMattermostTarget(raw: string): MattermostTarget {
   return { kind: "channel", id: trimmed };
 }
 
+type MattermostTargetClientParams =
+  | { cfg: OpenClawConfig; accountId?: string | null }
+  | { client: MattermostClient };
+
+function resolveMattermostTargetClient(
+  params: MattermostTargetClientParams,
+): MattermostClient | null {
+  if ("client" in params) {
+    return params.client;
+  }
+  const account = resolveMattermostAccount({ cfg: params.cfg, accountId: params.accountId });
+  if (!account.enabled) {
+    throw new Error(`Mattermost account "${account.accountId}" is disabled`);
+  }
+  const token = normalizeOptionalString(account.botToken);
+  const baseUrl = normalizeMattermostBaseUrl(account.baseUrl);
+  if (!token || !baseUrl) {
+    return null;
+  }
+  return createMattermostClient({
+    baseUrl,
+    botToken: token,
+    allowPrivateNetwork: account.config.network?.dangerouslyAllowPrivateNetwork === true,
+  });
+}
+
+async function classifyMattermostChannel(
+  client: MattermostClient,
+  id: string,
+): Promise<"channel" | "group" | undefined> {
+  try {
+    const channel = await fetchMattermostChannel(client, id);
+    return resolveMattermostTrustedChatKind({ channelType: channel.type }) === "group"
+      ? "group"
+      : "channel";
+  } catch {
+    return undefined;
+  }
+}
+
 export async function resolveMattermostOpaqueTarget(
-  params: { input: string } & (
-    | { cfg: OpenClawConfig; accountId?: string | null }
-    | { client: MattermostClient }
-  ),
+  params: { input: string } & MattermostTargetClientParams,
 ): Promise<MattermostOpaqueTargetResolution | null> {
   const input = params.input.trim();
   if (!isMattermostId(input)) {
     return null;
   }
 
-  let client: MattermostClient;
-  if ("client" in params) {
-    client = params.client;
-  } else {
-    const account = resolveMattermostAccount({ cfg: params.cfg, accountId: params.accountId });
-    if (!account.enabled) {
-      throw new Error(`Mattermost account "${account.accountId}" is disabled`);
-    }
-    const token = normalizeOptionalString(account.botToken);
-    const baseUrl = normalizeMattermostBaseUrl(account.baseUrl);
-    if (!token || !baseUrl) {
-      return null;
-    }
-    client = createMattermostClient({
-      baseUrl,
-      botToken: token,
-      allowPrivateNetwork: account.config.network?.dangerouslyAllowPrivateNetwork === true,
-    });
+  const client = resolveMattermostTargetClient(params);
+  if (!client) {
+    return null;
   }
 
   const key = cacheKey(client.baseUrl, client.token, input);
@@ -122,17 +144,35 @@ export async function resolveMattermostOpaqueTarget(
           return undefined;
         }
       }
-      try {
-        const channel = await fetchMattermostChannel(client, input);
-        return resolveMattermostTrustedChatKind({ channelType: channel.type }) === "group"
-          ? "group"
-          : "channel";
-      } catch {
-        return undefined;
-      }
+      return await classifyMattermostChannel(client, input);
     },
     { allowStale: false },
   );
   const kind = value ?? "channel";
   return { kind, to: `${kind === "user" ? "user" : "channel"}:${input}` };
+}
+
+export async function resolveMattermostExplicitChannelTarget(
+  params: { input: string } & MattermostTargetClientParams,
+): Promise<MattermostOpaqueTargetResolution | null> {
+  const match = /^(?:channel|group):\s*([a-z0-9]{26})$/i.exec(params.input.trim());
+  const id = match?.[1];
+  if (!id || !isMattermostId(id)) {
+    return null;
+  }
+
+  const client = resolveMattermostTargetClient(params);
+  if (!client) {
+    return null;
+  }
+
+  const { value } = await mattermostOpaqueTargetCache.read(
+    cacheKey(client.baseUrl, client.token, `channel::${id}`),
+    async () => await classifyMattermostChannel(client, id),
+    { allowStale: false },
+  );
+  if (value !== "channel" && value !== "group") {
+    return null;
+  }
+  return { kind: value, to: `channel:${id}` };
 }

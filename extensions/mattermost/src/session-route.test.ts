@@ -81,6 +81,31 @@ describe("mattermost session route", () => {
     expect(route.sessionKey).not.toContain("mattermost:group:pub999");
   });
 
+  it("keeps a matching private group session when the channel kind is only inferred", () => {
+    const currentSessionKey = sessionKey("group:priv123");
+    const route = resolveRoute("channel:priv123", {
+      currentSessionKey,
+      resolvedTarget: { to: "channel:priv123", kind: "channel", source: "normalized" },
+    });
+    expect(route).toMatchObject({
+      peer: { kind: "group", id: "priv123" },
+      chatType: "group",
+      to: "channel:priv123",
+      sessionKey: currentSessionKey,
+    });
+  });
+
+  it("routes a provider-confirmed private channel to its group session", () => {
+    const route = resolveRoute("channel:priv123", {
+      resolvedTarget: { to: "channel:priv123", kind: "group", source: "directory" },
+    });
+    expect(route).toMatchObject({
+      peer: { kind: "group", id: "priv123" },
+      to: "channel:priv123",
+      sessionKey: sessionKey("group:priv123"),
+    });
+  });
+
   it("returns null when the target is empty after normalization", () => {
     expect(
       resolveMattermostOutboundSessionRoute({ cfg: {}, agentId: "main", target: "mattermost:" }),

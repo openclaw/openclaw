@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MattermostClient } from "./client.js";
 import {
   parseMattermostTarget,
+  resolveMattermostExplicitChannelTarget,
   resolveMattermostOpaqueTarget,
   type MattermostTarget,
 } from "./target-resolution.js";
@@ -194,6 +195,67 @@ describe("mattermost target resolution", () => {
 
     expect(normalizeMattermostBaseUrl).not.toHaveBeenCalled();
     expect(createMattermostClient).not.toHaveBeenCalled();
+    expect(fetchMattermostUser).not.toHaveBeenCalled();
+  });
+  it.each([
+    ["P", "group"],
+    ["O", "channel"],
+  ] as const)(
+    "classifies explicit channel ids of type %s from channel metadata only",
+    async (type, kind) => {
+      const id = type.toLowerCase().repeat(26);
+      fetchMattermostChannel.mockResolvedValue({ id, type });
+      const client = fixtureClient(`explicit-${type}`);
+      for (const input of [`channel:${id}`, ` group:${id} `]) {
+        await expect(resolveMattermostExplicitChannelTarget({ input, client })).resolves.toEqual({
+          kind,
+          to: `channel:${id}`,
+        });
+      }
+      expect(fetchMattermostChannel).toHaveBeenCalledTimes(1);
+      expect(fetchMattermostUser).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    "user:" + "u".repeat(26),
+    "u".repeat(26),
+    "channel:town",
+    "mattermost:" + "u".repeat(26),
+  ])("leaves non-channel-id input %j to the existing resolvers", async (input) => {
+    await expect(
+      resolveMattermostExplicitChannelTarget({ input, cfg: directoryConfig }),
+    ).resolves.toBeNull();
+    expect(resolveMattermostAccount).not.toHaveBeenCalled();
+    expect(fetchMattermostChannel).not.toHaveBeenCalled();
+  });
+
+  it("keeps a warm bare-id user result away from an explicit channel target", async () => {
+    const id = "w".repeat(26);
+    const client = fixtureClient("warm-user");
+    fetchMattermostUser.mockResolvedValue({ id });
+    await expect(resolveMattermostOpaqueTarget({ input: id, client })).resolves.toEqual({
+      kind: "user",
+      to: `user:${id}`,
+    });
+    fetchMattermostChannel.mockResolvedValue({ id, type: "P" });
+    await expect(
+      resolveMattermostExplicitChannelTarget({ input: `channel:${id}`, client }),
+    ).resolves.toEqual({ kind: "group", to: `channel:${id}` });
+  });
+
+  it("returns null and retries when explicit channel metadata is unavailable", async () => {
+    const id = "x".repeat(26);
+    const client = fixtureClient("explicit-fail");
+    fetchMattermostChannel.mockRejectedValueOnce(new Error("Mattermost API 503"));
+    await expect(
+      resolveMattermostExplicitChannelTarget({ input: `channel:${id}`, client }),
+    ).resolves.toBeNull();
+    fetchMattermostChannel.mockResolvedValueOnce({ id, type: "P" });
+    await expect(
+      resolveMattermostExplicitChannelTarget({ input: `channel:${id}`, client }),
+    ).resolves.toEqual({ kind: "group", to: `channel:${id}` });
+    expect(fetchMattermostChannel).toHaveBeenCalledTimes(2);
     expect(fetchMattermostUser).not.toHaveBeenCalled();
   });
 });
