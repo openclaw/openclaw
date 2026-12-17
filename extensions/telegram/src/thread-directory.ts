@@ -16,6 +16,7 @@ import {
 import {
   buildTelegramConversationId,
   resolveTelegramConversationRef,
+  telegramTargetForAccount,
 } from "./topic-conversation.js";
 import { openTelegramTopicProgress } from "./topic-discovery-state.js";
 import {
@@ -68,7 +69,8 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   const address = (id: number) =>
     buildTelegramConversationId({ chatId, thread: { id, scope: kind } });
   function match(target: string, threadId?: string) {
-    const parsed = resolveTelegramConversationRef({ conversationId: target });
+    const conversationId = telegramTargetForAccount(target,accountId);
+    const parsed = conversationId ? resolveTelegramConversationRef({conversationId}): null;
     if (
       parsed?.chatId !== chatId ||
       (parsed.thread.scope !== "none" && parsed.thread.scope !== kind)
