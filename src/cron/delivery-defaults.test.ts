@@ -46,7 +46,13 @@ describe("cron default delivery destination", () => {
       deleteAfterRun: true,
       delivery: { mode: "announce" },
     });
-    expect(resolveCronDeliveryPlan(job, { cronConfig: globalOnly })).toMatchObject({
+    const source = { sessionKey: "agent:main:build", sessionId: "build" };
+    const legacy = { ...job, sourceConversation: source };
+    const watch = { ...job, sourceConversation: { ...source, watchHostProcessId: "host" } };
+    expect(resolveCronDeliveryPlan(legacy, { cronConfig: globalOnly })).toMatchObject(
+      globalDelivery,
+    );
+    expect(resolveCronDeliveryPlan(watch, { cronConfig: globalOnly })).toMatchObject({
       channel: "last",
       to: undefined,
     });

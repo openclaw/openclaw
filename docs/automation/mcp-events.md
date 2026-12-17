@@ -126,7 +126,8 @@ are not trusted authorization facts.
 
 Ask “Tell me here when build 42 finishes.” If your connected server can filter
 for that build finishing, the agent can set a temporary watch. You can keep
-chatting while you wait. The update comes back to that chat.
+chatting while you wait. The update comes back to that chat unless you choose
+a different destination.
 
 The agent sets `deleteAfterRun: true` on the event job. OpenClaw removes the
 watch after the first matching run, even if the run fails. Using `/new` or
