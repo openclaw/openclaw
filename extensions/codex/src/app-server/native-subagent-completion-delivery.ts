@@ -54,8 +54,12 @@ export class CodexNativeSubagentCompletionDelivery {
     for (const runId of runIds) {
       const child = this.dependencies.children.get(runId);
       const deliveryParent = child && this.dependencies.parents.get(child.parentThreadId);
+      // Codex can return a live wait before turn/completed. Settle it even if
+      // the client closes first. A restored ID can be an interrupted turn.
+      const activeTurn = child?.nativeTurnId && child.nativeTurnState === "active";
       if (
-        !child?.pendingCompletion ||
+        !child ||
+        (!child.pendingCompletion && !activeTurn) ||
         !deliveryParent ||
         !this.isCurrent(state, child) ||
         this.dependencies.retiredParents.has(deliveryParent)

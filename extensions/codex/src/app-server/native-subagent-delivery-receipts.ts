@@ -320,7 +320,9 @@ export class CodexNativeSubagentDeliveryReceipts {
           outcome.receiptResults.has(receipt.result),
       );
       const match = eligible[0];
-      receipt.requiresResult ||= Boolean(match && !match.outcome && receipt.result !== undefined);
+      // A saved position has no result yet. A message-free status must
+      // not acknowledge an answer that only a later history read reveals.
+      receipt.requiresResult ||= Boolean(match && !match.outcome);
       // Codex wait names the worker, not the turn. Once its saved runs
       // retire, a later turn can reuse both the path and the reply text.
       if (match && eligible.every(({ outcome }) => outcome?.result === undefined)) {

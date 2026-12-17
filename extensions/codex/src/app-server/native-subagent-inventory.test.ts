@@ -136,6 +136,32 @@ function completeChild(
   });
 }
 
+function observeWait(
+  client: Client,
+  id: string,
+  state: { status: string; message: string | null },
+) {
+  return client.item(
+    collabItem("wait", ["child-thread"], {
+      id,
+      agentsStates: { "child-thread": state },
+    }),
+  );
+}
+
+async function consumeAssignment(
+  f: Inventory,
+  assignment: Parameters<Inventory["record"]>[0],
+  store = f.store,
+) {
+  const applied = await store.mutate(
+    f.identity,
+    { kind: "consume-native-subagent-assignment", owner: assignment.owner, assignment },
+    () => {},
+  );
+  expect(applied).toBe(true);
+}
+
 function captureSource(
   client: Client,
   threadId = "child-thread",
@@ -1054,6 +1080,46 @@ describe("native pending assignment inventory through registered monitor admissi
     }
   });
 
+  it.each(["completed", "shutdown"])(
+    "does not consume a saved answer on a message-free %s wait during backoff",
+    async (status) => {
+      const f = await detachedAssignment();
+      const client = createClient();
+      client.setThreadRead("child-thread", new Error("history not ready"));
+      const parent = await f.register(client);
+      try {
+        await parent.ready;
+        parent.bindTurn("parent-turn");
+        await observeWait(client, "early", { status, message: null });
+        client.setThreadRead("child-thread", finalHistory("child-turn", "Recovered"));
+        await vi.advanceTimersByTimeAsync(2_000);
+        await parent.unregister();
+        expect(f.deliver.mock.calls.map(([input]) => input.result)).toEqual(["Recovered"]);
+        expect(await f.assignments()).toEqual([]);
+      } finally {
+        await closeAssignment(parent, client);
+      }
+    },
+  );
+
+  it.each([
+    { status: "completed", message: "Native result" },
+    { status: "shutdown", message: null },
+  ])("settles a live $status wait if the client closes before the turn ends", async (state) => {
+    const { f, client, parent } = await startAssignment();
+    await observeWait(client, "wait", state);
+    // The server reports the wait before the separate child turn notification.
+    client.close();
+    await parent.unregister();
+    const afterClose = await f.assignments();
+    const restart = createClient();
+    restart.setThreadRead("child-thread", finalHistory("child-turn", "Native result"));
+    await f.settle(restart);
+    expect(f.deliver).not.toHaveBeenCalled();
+    expect(afterClose).toEqual([]);
+    expect(await f.assignments()).toEqual([]);
+  });
+
   it.each(["first", "second"])(
     "checks a %s result against the sole saved assignment during backoff",
     async (message) => {
@@ -1067,12 +1133,7 @@ describe("native pending assignment inventory through registered monitor admissi
       try {
         await parent.ready;
         parent.bindTurn("parent-turn");
-        await client.item(
-          collabItem("wait", ["child-thread"], {
-            id: "early",
-            agentsStates: { "child-thread": { status: "completed", message } },
-          }),
-        );
+        await observeWait(client, "early", { status: "completed", message });
         await f.record(second);
         client.setThreadRead(
           "child-thread",
@@ -1170,13 +1231,7 @@ describe("native pending assignment inventory through registered monitor admissi
       f,
       shorter ? prependHistory(finalHistory("third-turn", "Same"), full) : undefined,
     );
-    const wait = () =>
-      client.item(
-        collabItem("wait", ["child-thread"], {
-          id: "wait",
-          agentsStates: { "child-thread": { status: "completed", message: "Same" } },
-        }),
-      );
+    const wait = () => observeWait(client, "wait", { status: "completed", message: "Same" });
     try {
       const retry = mode.startsWith("retry ");
       if (retry) {
@@ -1188,15 +1243,7 @@ describe("native pending assignment inventory through registered monitor admissi
         await wait();
         if (mode !== "early wait") {
           const consumed = mode.endsWith("wait") ? first : second;
-          await f.store.mutate(
-            f.identity,
-            {
-              kind: "consume-native-subagent-assignment",
-              owner: consumed.owner,
-              assignment: consumed,
-            },
-            () => {},
-          );
+          await consumeAssignment(f, consumed);
           expect(await f.assignments()).toEqual([consumed === first ? second : first]);
         }
       }
@@ -1288,24 +1335,11 @@ describe("native pending assignment inventory through registered monitor admissi
       await parent.ready;
       parent.bindTurn("parent-turn");
       if (!noWait) {
-        await client.item(
-          collabItem("wait", ["child-thread"], {
-            id: "early",
-            agentsStates: { "child-thread": { status: "completed", message: "Same" } },
-          }),
-        );
+        await observeWait(client, "early", { status: "completed", message: "Same" });
       }
       const latest = finalHistory("next", "Same");
       if (retired) {
-        await f.newBindingStore().mutate(
-          f.identity,
-          {
-            kind: "consume-native-subagent-assignment",
-            owner: first.owner,
-            assignment: first,
-          },
-          () => {},
-        );
+        await consumeAssignment(f, first, f.newBindingStore());
         expect(await f.assignments()).toEqual([next]);
       }
       if (incomplete) {
@@ -1440,13 +1474,7 @@ describe("native pending assignment inventory through registered monitor admissi
           }),
         );
         if (hold) {
-          await f
-            .newBindingStore()
-            .mutate(
-              f.identity,
-              { kind: "consume-native-subagent-assignment", owner: a.owner, assignment: a },
-              () => {},
-            );
+          await consumeAssignment(f, a, f.newBindingStore());
           hold.history.resolve(history("c"));
           await parent.ready;
         }
@@ -1766,15 +1794,7 @@ describe("native pending assignment inventory through registered monitor admissi
           history.reject(new Error("first history unavailable"));
           await parent.ready;
         }
-        await f.store.mutate(
-          f.identity,
-          {
-            kind: "consume-native-subagent-assignment",
-            owner: first.owner,
-            assignment: first,
-          },
-          () => {},
-        );
+        await consumeAssignment(f, first);
         if (phase === "recorded") {
           client.setThreadReadFactory("child-thread", ({ includeTurns }) => {
             if (includeTurns) {
@@ -1846,22 +1866,13 @@ describe("native pending assignment inventory through registered monitor admissi
       if (delayed) {
         await client.notify(deliveredNativeCompletion());
       } else {
-        await client.item(
-          collabItem("wait", ["child-thread"], {
-            id: "earlier",
-            agentsStates: { "child-thread": { status: "completed", message: "Same result" } },
-          }),
-        );
+        await observeWait(client, "earlier", { status: "completed", message: "Same result" });
       }
       if (scenario === "consumed predecessor" || replace) {
         if (!replace) {
           await parent.unregister();
         }
-        await f.store.mutate(
-          f.identity,
-          { kind: "consume-native-subagent-assignment", owner: first.owner, assignment: first },
-          () => {},
-        );
+        await consumeAssignment(f, first);
         if (replace) {
           await f.record(next);
         }
@@ -1973,12 +1984,10 @@ describe("native pending assignment inventory through registered monitor admissi
         if (scenario === "warm release") {
           await retainCodexAppServerLiveThread(client.client, "parent-thread", async () => {});
         }
-        await client.item(
-          collabItem("wait", ["child-thread"], {
-            id: "wait-before-release",
-            agentsStates: { "child-thread": { status: "completed", message: "First result" } },
-          }),
-        );
+        await observeWait(client, "wait-before-release", {
+          status: "completed",
+          message: "First result",
+        });
         if (scenario === "warm release") {
           await parent.unregister();
         } else {
@@ -2094,12 +2103,7 @@ describe("native pending assignment inventory through registered monitor admissi
         await parent.ready;
         if (identical) {
           parent.bindTurn("parent-turn");
-          await client.item(
-            collabItem("wait", ["child-thread"], {
-              id: "late",
-              agentsStates: { "child-thread": { status: "completed", message: "First result" } },
-            }),
-          );
+          await observeWait(client, "late", { status: "completed", message: "First result" });
           await parent.unregister();
           expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey)).toEqual([
             second.runId,
