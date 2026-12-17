@@ -442,7 +442,7 @@ it.each(["trial", "restoring"] as const)(
         status: "failed",
         reason: "update-running",
         message:
-          "Another update is switching releases. Wait for the Gateway to finish starting, then update again.",
+          "An earlier update has not finished. If the Gateway is stopped, start it to finish the pending update. If it is already starting, wait for it to finish, then update again.",
       });
       expect(await readTrial()).toMatchObject({ runId: trialRun.runId, phase });
     } finally {
