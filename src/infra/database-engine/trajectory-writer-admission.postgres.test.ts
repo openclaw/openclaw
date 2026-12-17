@@ -207,6 +207,75 @@ describe.skipIf(!mixedAgentConnection)("trajectory writer admission", () => {
     }
   });
 
+  it("keeps a reserved prefix intact when later events overflow the buffer", async () => {
+    const a = await fixture();
+    const observer = await connect();
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    const work: Promise<unknown>[] = [];
+    const held = runOpenClawAgentWriteAdmission(a.options, async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    work.push(held);
+    try {
+      await entered.promise;
+      const earlier = a.sink.flush();
+      work.push(earlier);
+      const atMaintenance = runOpenClawAgentWriteAdmission(a.options, () => a.rows(observer));
+      work.push(atMaintenance);
+      const later = { ...a.event, type: "later", data: { text: "x".repeat(36_000) } };
+      const last = { ...later, type: "last" };
+      a.sink.write(later, JSON.stringify(later));
+      a.sink.write(last, JSON.stringify(last));
+      const following = a.sink.flush();
+      work.push(following);
+      release.resolve();
+      const [rows] = await Promise.all([atMaintenance, earlier, following, held]);
+      expect(rows.map(({ event }) => event.type)).toEqual([a.event.type]);
+      expect((await a.rows(observer)).map(({ event }) => event.type)).toEqual([last.type]);
+    } finally {
+      release.resolve();
+      await Promise.allSettled(work);
+      await observer.end();
+    }
+  });
+
+  it("settles a nested flush before releasing the writer blocking its queued background turn", async () => {
+    const a = await fixture();
+    const observer = await connect();
+    const entered = createDeferredCore();
+    const flushNow = createDeferredCore();
+    const release = createDeferredCore();
+    let nested: Promise<void> | undefined;
+    let settled = false;
+    const held = runOpenClawAgentWriteAdmission(a.options, async () => {
+      entered.resolve();
+      await flushNow.promise;
+      nested = a.sink.flush().then(() => {
+        settled = true;
+      });
+      void nested.catch(() => {});
+      await release.promise;
+    });
+    try {
+      await entered.promise;
+      for (let index = 1; index < 32; index++) {
+        a.sink.write(a.event, JSON.stringify(a.event));
+      }
+      flushNow.resolve();
+      await expect.poll(async () => (await a.rows(observer)).length, { timeout: 5000 }).toBe(32);
+      await expect.poll(() => settled, { timeout: 2000 }).toBe(true);
+    } finally {
+      flushNow.resolve();
+      release.resolve();
+      await held;
+      await nested;
+      await runOpenClawAgentWriteAdmission(a.options, async () => {});
+      await observer.end();
+    }
+  });
+
   it("keeps an earlier prepared maintenance acquisition ahead of trajectory discovery", async () => {
     const a = await fixture();
     const observer = await connect();

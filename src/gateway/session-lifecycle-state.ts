@@ -101,6 +101,9 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
   void prepared.catch(() => undefined);
   return async () => {
     const sessionEntry = await prepared;
+    if (requiresCommitReceipt && !sessionEntry.entry) {
+      throw new Error("Reserved RPC cancellation target disappeared before persistence");
+    }
     try {
       await persistPreparedGatewaySessionLifecycleEvent(
         params,

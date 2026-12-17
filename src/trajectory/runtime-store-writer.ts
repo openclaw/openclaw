@@ -34,6 +34,7 @@ import {
 import type { RetainedWorkerTransactionAdmission } from "../infra/sqlite-worker-operation-settlement.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import { runOutsideStoreWriterContext } from "../shared/store-writer-queue.js";
 import type { OpenClawAgentDatabaseOptions } from "../state/openclaw-agent-db-contract.js";
 import type { AgentDatabaseRequestExecutionSource } from "../state/openclaw-agent-execution-admission-contract.js";
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../state/openclaw-agent-execution.js";
@@ -223,13 +224,18 @@ function buildSqliteTrajectoryRuntimeSink(
     }
     return { maxGlobalRuntimeBytes: policy.maxGlobalRuntimeBytes, trajectoryArchiveGuard: false };
   };
-  let pendingEvents = new Map<SerializedTrajectoryEvent, { bytes: number; sequence: number }>();
-  let sequence = 0;
+  let pendingEvents = new Map<SerializedTrajectoryEvent, number>();
   let queuedBytes = 0;
   let discardPrevious = false;
-  let inFlight:
-    | { events: typeof pendingEvents; bytes: number; discardPrevious: boolean }
-    | undefined;
+  const reserved: {
+    cutoff: number;
+    events: typeof pendingEvents;
+    bytes: number;
+    discardPrevious: boolean;
+  }[] = [];
+  let sequence = 0;
+  let reservedBytes = 0;
+  let activeFlushes = 0;
   let unsettledAppend: SqliteWorkerError | undefined;
   const trimPending = () => {
     if (
@@ -243,55 +249,69 @@ function buildSqliteTrajectoryRuntimeSink(
       );
     }
     while (queuedBytes > params.maxRuntimeFileBytes && pendingEvents.size > 1) {
-      const [oldest, value] = pendingEvents.entries().next().value!;
+      const [oldest, bytes] = pendingEvents.entries().next().value!;
       pendingEvents.delete(oldest);
-      queuedBytes -= value.bytes;
+      queuedBytes -= bytes;
       discardPrevious = true;
     }
   };
   const flushPending = async () => {
-    const cutoff = sequence;
     if (unsettledAppend) {
       throw unsettledAppend;
     }
-    if (pendingEvents.size === 0 && !inFlight) {
+    if (pendingEvents.size) {
+      if (reservedBytes > params.maxRuntimeFileBytes) {
+        throw new Error("Trajectory flush backlog is full; retry after the pending append settles");
+      }
+      reserved.push({
+        cutoff: ++sequence,
+        events: pendingEvents,
+        bytes: queuedBytes,
+        discardPrevious,
+      });
+      reservedBytes += queuedBytes;
+      pendingEvents = new Map();
+      queuedBytes = 0;
+      discardPrevious = false;
+    }
+    if (!reserved.length) {
       return;
     }
-    await runSqliteTrajectoryRuntimeWrite(
-      databaseOptions,
-      marker,
-      readRetentionPolicy,
-      params.assertCommitAllowed,
-      async (append) => {
-        if (unsettledAppend) {
-          throw unsettledAppend;
-        }
-        const selected = new Map(
-          [...pendingEvents].filter(([, value]) => value.sequence <= cutoff),
-        );
-        if (selected.size === 0) {
-          return;
-        }
-        const batch = { events: selected, bytes: 0, discardPrevious };
-        for (const [event, value] of selected) {
-          pendingEvents.delete(event);
-          batch.bytes += value.bytes;
-        }
-        inFlight = batch;
-        queuedBytes -= batch.bytes;
-        discardPrevious = false;
-        const events = [...batch.events.keys()];
-        try {
+    const cutoff = sequence;
+    activeFlushes++;
+    try {
+      await runSqliteTrajectoryRuntimeWrite(
+        databaseOptions,
+        marker,
+        readRetentionPolicy,
+        params.assertCommitAllowed,
+        async (append) => {
+          if (unsettledAppend) {
+            throw unsettledAppend;
+          }
+          const batches = reserved.filter((batch) => batch.cutoff <= cutoff);
+          if (!batches.length) {
+            return;
+          }
+          const discardAt = batches.findLastIndex((batch) => batch.discardPrevious);
+          const events: SerializedTrajectoryEvent[] = [];
+          for (const batch of batches.slice(Math.max(0, discardAt))) {
+            for (const event of batch.events.keys()) {
+              events.push(event);
+            }
+          }
           await append(
             {
               events,
-              discardPrevious: batch.discardPrevious,
+              discardPrevious: discardAt >= 0,
               maxRuntimeBytes: params.maxRuntimeFileBytes,
               sessionId: marker.sessionId,
             },
             (outcome) => {
               if (outcome === "committed") {
-                inFlight = undefined;
+                for (const batch of reserved.splice(0, batches.length)) {
+                  reservedBytes -= batch.bytes;
+                }
               } else {
                 unsettledAppend = new SqliteWorkerError(
                   "Trajectory append outcome is unknown; pending events cannot be replayed",
@@ -300,24 +320,32 @@ function buildSqliteTrajectoryRuntimeSink(
               }
             },
           );
-        } finally {
-          if (inFlight === batch && !unsettledAppend) {
-            inFlight = undefined;
-            if (!discardPrevious) {
-              for (const [event, bytes] of pendingEvents) {
-                batch.events.set(event, bytes);
-              }
-              pendingEvents = batch.events;
-              queuedBytes += batch.bytes;
-              discardPrevious = batch.discardPrevious;
-              trimPending();
+        },
+      );
+    } finally {
+      if (--activeFlushes === 0 && reserved.length && !unsettledAppend) {
+        if (!discardPrevious) {
+          const restored = new Map<SerializedTrajectoryEvent, number>();
+          const discardAt = reserved.findLastIndex((batch) => batch.discardPrevious);
+          for (const batch of reserved.slice(Math.max(0, discardAt))) {
+            for (const [event, bytes] of batch.events) {
+              restored.set(event, bytes);
             }
+            queuedBytes += batch.bytes;
           }
+          for (const [event, bytes] of pendingEvents) {
+            restored.set(event, bytes);
+          }
+          pendingEvents = restored;
+          discardPrevious = discardAt >= 0;
         }
-      },
-    );
+        reserved.length = 0;
+        reservedBytes = 0;
+        trimPending();
+      }
+    }
   };
-  let backgroundFlush: Promise<void> | undefined;
+  let backgroundFlush = false;
   let backgroundFailed = false;
   const scheduleFlush = () => {
     if (
@@ -328,35 +356,31 @@ function buildSqliteTrajectoryRuntimeSink(
     ) {
       return;
     }
-    backgroundFlush = flushPending()
+    backgroundFlush = true;
+    void runOutsideStoreWriterContext(flushPending)
       .catch(() => {
         backgroundFailed = true;
       })
       .finally(() => {
-        backgroundFlush = undefined;
+        backgroundFlush = false;
         scheduleFlush();
       });
   };
   return {
     describeFlushState: () =>
-      pendingEvents.size > 0 || inFlight
-        ? `pendingRows=${pendingEvents.size + (inFlight?.events.size ?? 0)} queuedBytes=${queuedBytes + (inFlight?.bytes ?? 0)} activeOperation=sqlite-append`
+      pendingEvents.size > 0 || reserved.length
+        ? `pendingRows=${reserved.reduce((rows, batch) => rows + batch.events.size, pendingEvents.size)} queuedBytes=${queuedBytes + reservedBytes} activeOperation=sqlite-append`
         : undefined,
     flush: async () => {
-      const background = backgroundFlush;
       try {
         await flushPending();
       } finally {
-        await background;
         backgroundFailed = false;
       }
     },
     write: (event: TrajectoryEvent, line: string) => {
       const bytes = Buffer.byteLength(line, "utf8") + 1;
-      pendingEvents.set(
-        { runId: event.runId, ts: event.ts, type: event.type, line },
-        { bytes, sequence: ++sequence },
-      );
+      pendingEvents.set({ runId: event.runId, ts: event.ts, type: event.type, line }, bytes);
       queuedBytes += bytes;
       trimPending();
       scheduleFlush();

@@ -59,6 +59,7 @@ it
     "receipt-missing",
     "receipt-deferred",
     "selection-current",
+    "selection-missing",
     "selection-shared",
     "selection-writer",
     "selection-revision",
@@ -430,7 +431,7 @@ it
             expect(deletionOwner).toBeDefined();
           }
           selectionRead.resolve();
-          return loaded;
+          return mode === "selection-missing" ? { ...loaded, entry: undefined } : loaded;
         }),
     );
     const queueTasks = new WeakMap<object, { label: string; callers: string[] }>();
@@ -881,8 +882,9 @@ it
               status: string | null;
               run: string | null;
               writer: string | null;
+              lifecycle: string | null;
             }>(
-              `SELECT pg_backend_pid() AS pid,current_session_id AS id,status,entry_json::jsonb->>'lastRunId' AS run,entry_json::jsonb->>'lifecycleRunId' AS writer FROM ${schema}.session_nodes WHERE session_key=$1`,
+              `SELECT pg_backend_pid() AS pid,current_session_id AS id,status,entry_json::jsonb->>'lastRunId' AS run,entry_json::jsonb->>'lifecycleRunId' AS lifecycle,entry_json::jsonb->>'activeWriterRunId' AS writer FROM ${schema}.session_nodes WHERE session_key=$1`,
               [target],
             )
           ).rows[0]!,
@@ -962,9 +964,9 @@ it
     await withinTest(stream.incoming, signal);
     await expect
       .poll(row, { timeout: 10_000 })
-      .toMatchObject({ id: a, writer: runId, status: null });
+      .toMatchObject({ id: a, writer: runId, lifecycle: runId, status: null });
     const prior = await row();
-    expect(prior).toMatchObject({ id: a, writer: runId, status: null });
+    expect(prior).toMatchObject({ id: a, writer: runId, lifecycle: runId, status: null });
     if (fallbackMode) {
       await annotate(JSON.stringify({ mode, phase: "fallback-run-ready", runId }));
     }
@@ -1400,6 +1402,13 @@ it
       expect(selectionReads).toBe(1);
       expect(selectionObserved?.sessionId).toBe(a);
     }
+    if (mode === "selection-missing") {
+      await expect(stop).rejects.toMatchObject({ code: "UNAVAILABLE", gatewayCode: "UNAVAILABLE" });
+      expect(replied).toBe(false);
+      expect(committed).toEqual([]);
+      await annotate(JSON.stringify({ mode, phase: "missing-target-refused" }));
+      return;
+    }
     if (deferredReceipt) {
       await expect.poll(() => retainedEvents.filter(({ exact }) => exact).length).toBe(1);
       const reserved = retainedEvents.find(({ exact }) => exact)!;
@@ -1557,7 +1566,7 @@ it
       const saved = await row();
       expect(events.filter((phase) => phase === "end")).toHaveLength(1);
       if (mode === "stale-run") {
-        expect(saved.writer).toBe("successor");
+        expect(saved).toMatchObject({ writer: "successor", lifecycle: "successor" });
       }
       if (!unconfirmed) {
         expect(saved.run).not.toBe(runId);
@@ -1606,7 +1615,7 @@ it
       }
       expect(replied).toBe(false);
       expect(committed).toEqual([]);
-      expect(await row()).toMatchObject({ id: a, writer: runId, status: null });
+      expect(await row()).toMatchObject({ id: a, writer: runId, lifecycle: runId, status: null });
       if (trajectoryMode) {
         expect(trajectoryFlushed).toBe(false);
         expect(
@@ -1690,7 +1699,7 @@ it
         expect(joined).toBe(true);
       }
     }
-    expect(await stop).toMatchObject({ aborted: true, runIds: [runId] });
+    expect(await stop).toMatchObject({ ok: true, aborted: true, runIds: [runId] });
     if (fallbackMode) {
       expect(fallbackSourceChecks).toBeGreaterThan(0);
     }
