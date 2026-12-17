@@ -2296,6 +2296,15 @@ export async function continueFailed(plan, rootRunId, reader, options = {}) {
           ? [{ child: ready[index].key, ...failedPlan }]
           : [],
       );
+      for (const child of ready) {
+        if (child.key === "normalCi") {
+          log(
+            formatProgressEvent("continue", {
+              message: `normalCi run ${child.runId} attempt ${child.effectiveRunAttempt}: a rerun creates a new attempt; even cancelling the rerun can prevent reuse of the current CI receipt and trigger fresh CI.`,
+            }),
+          );
+        }
+      }
       if (options.dryRun) {
         if (target?.name !== undefined) {
           await selectedRerunJob(ready[0], target, client, operationDeadline);
