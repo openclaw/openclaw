@@ -1,32 +1,25 @@
-import path from "node:path";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
-import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { getControllerEmbeddedAttachment } from "../agents/embedded-agent-runner/run-state.js";
 import {
   attachActiveEmbeddedRun,
   detachActiveEmbeddedRun,
 } from "../agents/embedded-agent-runner/runs.js";
-import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
 import { captureRequesterOrigin } from "../agents/requester-origin.js";
 import { withMessageInjectionAdmission } from "../auto-reply/reply/message-injection-authority.js";
 import { prepareReplyRunToolAuthority } from "../auto-reply/reply/reply-tool-authority.js";
-import {
-  createQueueTestRun,
-  toolAuthorityOverlay,
-} from "../auto-reply/reply/reply-tool-authority.test-support.js";
 import { prepareSteeringDelivery } from "../auto-reply/reply/steering-delivery-preparation.js";
-import {
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "../config/runtime-snapshot.js";
-import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
-import type { SessionEntry } from "../config/sessions/types.js";
+import { clearRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { withSessionTurn } from "./session-controller.admission.js";
 import type { EmbeddedAgentQueueHandle } from "./session-controller.contracts.js";
 import { replyMessageInjectionTargetOwner } from "./session-controller.contracts.js";
 import { captureReplyExecutionSelection } from "./session-controller.execution-selection.js";
 import { captureReplyMessageInjectionTarget } from "./session-controller.message-injection.js";
+import {
+  createMessageJoinIncumbent,
+  messageJoinCaller,
+  prepareJoinSession,
+} from "./session-controller.message-join.fixture.test-support.js";
 import { prepareReplyMessageContinuation } from "./session-controller.message-join.js";
 import { steerSessionControllerOperation } from "./session-controller.steer.js";
 import { testing } from "./session-controller.test-support.js";
@@ -36,7 +29,6 @@ import { createTestUserTurnTranscriptTarget } from "./user-turn-transcript.test-
 const dirs = useSessionStoreTempDirs(afterAll, "openclaw-native-reply-authority-");
 const sessionId = "synthetic-native-reply";
 const sessionKey = "agent:main:synthetic-native-reply";
-const route = { provider: "openai", model: "synthetic-model" };
 afterEach(() => {
   testing.resetSessionControllerForTest();
   clearRuntimeConfigSnapshot();
@@ -47,42 +39,13 @@ afterEach(() => {
 it.each(["unbound", "requester-unbound"] as const)(
   "refuses to steer a native handle without reply operation authority: %s",
   async (scenario) => {
-    const storePath = path.join(dirs.make(), "sessions.json");
-    const config = { session: { store: storePath }, tools: { allow: ["read", "exec"] } };
-    setRuntimeConfigSnapshot(config);
-    await replaceSessionEntry({ storePath, sessionKey }, { sessionId, updatedAt: 1 });
-    const modelPolicy = prepareOperatorModelPolicy({
-      cfg: config,
-      policy: { allow: [`${route.provider}/${route.model}`] },
-    });
-    const authority = (profileId: string) =>
-      createTestOperatorAuthority({
-        profileId,
-        scopes: ["operator.admin", "operator.read", "operator.write"],
-        gatewayAccessGrant: null,
-        modelPolicy,
-      });
-    const entry: SessionEntry = { sessionId, updatedAt: 1 };
-    const incumbent = createQueueTestRun({
-      prompt: "Synthetic work",
-      originatingChannel: "webchat",
-    });
-    incumbent.operatorAuthority = authority("synthetic-owner");
-    Object.assign(incumbent.run, {
-      agentId: "main",
+    const { config, storePath } = await prepareJoinSession(dirs.make(), sessionKey, sessionId);
+    const { incumbent, entry, authority } = createMessageJoinIncumbent({
       config,
       sessionId,
       sessionKey,
-      sessionFile: path.join(path.dirname(storePath), "synthetic.jsonl"),
-      workspaceDir: path.dirname(storePath),
-      ...route,
-      messageProvider: "webchat",
-      messageChannel: "webchat",
-      chatType: "direct",
       senderId: "synthetic-sender",
-      senderIsOwner: true,
-      clientCaps: [],
-      traceAuthorized: false,
+      prompt: "Synthetic work",
     });
     const frozenSelection = captureReplyExecutionSelection({
       run: incumbent.run,
@@ -180,11 +143,7 @@ it.each(["unbound", "requester-unbound"] as const)(
             prompt: "Synthetic correction",
             run: { ...incumbent.run },
           };
-          const {
-            traceAuthorized: _trace,
-            allowCollaborativeSteering: _collaboration,
-            ...caller
-          } = toolAuthorityOverlay(incoming);
+          const caller = messageJoinCaller(incoming);
           delivery = prepareSteeringDelivery({
             agentId: "main",
             sessionKey,

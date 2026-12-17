@@ -1235,6 +1235,18 @@ There is no lint-staged formatter configuration; staged-file formatting belongs
 to the hooks above. References in configuration, test fixtures, and scope
 classifiers do not invoke a formatter.
 
+## Find deprecated SDK imports
+
+Run `pnpm check:deprecated-api-usage --report-sdk-imports` to inventory imports
+under `src`, `packages` and `extensions` with the guard's usual test exclusions.
+Each row shows the registry status, the public import policy and separate value
+and type-only counts. The lines below the table point to the callers.
+
+A restricted path can also appear in the registry. Count each literal reference
+once. Mixed imports count as values. The report includes re-exports, dynamic
+imports and CommonJS calls. It does not resolve computed names or infer runtime
+use. Only the selected guard rules affect the exit status.
+
 ## Script Families
 
 The database-worker ratchet always analyzes current sources, including personal
@@ -1362,3 +1374,13 @@ Package validation uses the selected npm's file-list libraries on POSIX with
 npm 11/12. Windows, packages with overrides, and unavailable libraries retain
 `npm pack --dry-run`. Inventory avoids archive compression and payload reads;
 the callers still copy or extract package contents before checking filenames.
+
+## Package import validation timing
+
+Run `node scripts/perf/package-dist-imports-measure.mjs <extracted-package-root>`
+to measure import collection and closure validation on a fixed package. Add
+`--module <baseline-module>` to select a preserved collector beside its matching
+`javascript-statements.mjs`. Use `--count` separately to count manifest parses
+and array checks; instrumentation is excluded from timing runs. Compare the
+reported graph hash across paired runs. Syntax parsing remains enabled for
+every statement, including those whose trees contain no possible import edges.

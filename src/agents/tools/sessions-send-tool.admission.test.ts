@@ -271,6 +271,31 @@ describe("sessions_send dispatch admission", () => {
     expect(result.details, JSON.stringify(result.details)).toMatchObject({ status: "accepted" });
   });
 
+  it("delivers the started turn's answer to a supplied conversation", async () => {
+    const callGateway = mockAgentGateway(async (request) => {
+      expect(
+        validateAgentParams(request.params),
+        formatValidationErrors(validateAgentParams.errors),
+      ).toBe(true);
+      return { runId };
+    });
+    const replyDestination = { channel: "telegram", to: "group:42", accountId: "ops" };
+    const result = await execute(createTool({ callGateway, replyDestination }), "destination");
+    expect(result.details).toMatchObject({ status: "accepted" });
+    expect(requestParams(callGateway, "agent")).toEqual([
+      expect.objectContaining({
+        ...replyDestination,
+        sessionKey: targetSessionKey,
+        deliver: true,
+        sourceReplyDeliveryMode: "automatic",
+        inputProvenance: expect.objectContaining({
+          kind: "inter_session",
+          sourceSessionKey: requesterSessionKey,
+        }),
+      }),
+    ]);
+  });
+
   it("delivers a long message without a description in full", async () => {
     const message = "🦞".repeat(300) + "\nend of brief";
     const callGateway = mockAgentGateway(async (request) => {

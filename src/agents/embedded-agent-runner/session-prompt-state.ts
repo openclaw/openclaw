@@ -225,14 +225,11 @@ export async function prepareSessionToolUsageRanking(params: {
         params.catalogIds.map((id) => [id, usage.firstSeen?.[id] ?? params.now]),
       ),
     };
-  } else if (
-    frozen &&
-    (params.catalogIds.some((id) => frozen.newcomers?.[id] === undefined) ||
-      frozen.orderedToolIds.some((id) => !params.catalogIds.includes(id)))
-  ) {
+  } else if (frozen && params.catalogIds.some((id) => frozen.newcomers?.[id] === undefined)) {
+    // A tool missing from this turn's catalog (an MCP server reconnecting) keeps its learned
+    // rank: rendering skips absent rows, and the frozen order returns intact with the tool.
     snapshot = {
       ...frozen,
-      orderedToolIds: frozen.orderedToolIds.filter((id) => params.catalogIds.includes(id)),
       newcomers: {
         ...frozen.newcomers,
         ...Object.fromEntries(

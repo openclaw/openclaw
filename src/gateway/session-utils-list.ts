@@ -188,6 +188,7 @@ export function selectSessionEntries(
     }
   };
   if (incremental) {
+    const sharedPageWindows = params.retained!.sharedPageWindows;
     const activityFacets = profile && hasStableActivityFacets(params);
     const partitions = params.partitions!;
     const revisionFor = (partition: (typeof partitions)[number]) =>
@@ -220,7 +221,13 @@ export function selectSessionEntries(
       }
       const revision = revisionFor(partition);
       let part = params.retained!.get(revision);
-      if (!part || params.now > (part.activityExpiresAt ?? Infinity)) {
+      if (
+        !part ||
+        params.now > (part.activityExpiresAt ?? Infinity) ||
+        (sharedPageWindows &&
+          !profile &&
+          part.entries.length < Math.min(pageEnd ?? Infinity, part.totalCount))
+      ) {
         if (profile && misses > 0 && performance.now() > facetDeadline) {
           recordSessionRowPartitionCache(0, misses, getMainThreadTaskName());
           throw new SessionListFacetsPending("Activity facets are still being prepared");
@@ -239,7 +246,7 @@ export function selectSessionEntries(
           );
           part.ownerEntries = sortAndLimitSessionEntries(
             part.ownerEntries,
-            ownerLimit,
+            sharedPageWindows ? SESSIONS_LIST_OWNER_LIMIT : ownerLimit,
             params.opts.sortBy,
             rank,
           );
@@ -893,6 +900,7 @@ export async function listProjectedSessions(params: {
                 opts.involvingProfileId && hasStableActivityFacets(filters)
                   ? filters.profileIndex?.activityFacetRevision
                   : undefined,
+                prepared.partitions !== undefined,
               )
             : select();
         return {

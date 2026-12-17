@@ -43,6 +43,7 @@ import {
   resolveMainSessionCronDeliveryContext,
 } from "./timer-execution-timeout.js";
 import { preparesCronSessionEvents, runsCronMainSessionRoute } from "./timer-session-route.js";
+import { resolveDeferredNoticePickupForRun } from "./wake.js";
 
 export async function executeJobCore(
   state: CronServiceState,
@@ -193,9 +194,19 @@ export async function executeJobCore(
       if (target?.agentId && target.sessionKey) {
         const { runningAtMs } = job.state;
         const marker = options?.activeJobMarker;
-        settleSavedNotices = await state.deps.restoreDeferredSessionEvents?.(job, () => {
-          hasNoticeOverflow = true;
-        });
+        const resolvePickup = resolveDeferredNoticePickupForRun(state, job);
+        settleSavedNotices = await state.deps.restoreDeferredSessionEvents?.(
+          job,
+          () => {
+            hasNoticeOverflow = true;
+          },
+          resolvePickup
+            ? (notBeforeRunAtMs, noticeId) =>
+                marker?.deferredNoticeIds?.has(noticeId)
+                  ? undefined
+                  : resolvePickup(notBeforeRunAtMs)
+            : undefined,
+        );
         const { prepareAutomationSystemEvents } = await import("../../infra/system-events.js");
         sessionPreparation = {
           agentId: target.agentId,

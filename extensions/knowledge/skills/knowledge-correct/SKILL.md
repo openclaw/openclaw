@@ -1,6 +1,6 @@
 ---
 name: knowledge-correct
-description: Correct or withdraw specific saved Knowledge claims, explicit relationships, or pages at the user's request, preserving provenance and inspecting affected knowledge. Use for “that's wrong”, “retract that”, or a Knowledge chat reference; not automatic contradiction resolution or physical erasure.
+description: Correct or withdraw specific saved Knowledge claims, explicit relationships, or pages at the user's request, preserving provenance and inspecting affected knowledge. Use when the user changes a previous assignment or preference, lifts a hold, retracts a statement, or refers to a Knowledge record; not automatic contradiction resolution or physical erasure.
 ---
 
 # Correct saved knowledge through agent tools
@@ -19,8 +19,11 @@ Use a supplied structured record/claim ID and revision as the primary target,
 not just its display label. Read `knowledge_record` with metadata and evidence;
 confirm its current revision/hash. A referenced revision that changed requires
 rereading and reconciling the request, not silently acting on a new assertion.
-Without an exact reference, use lookup/search, inspect candidates, and ask only
-when the requested target or correction remains materially ambiguous.
+When the user changes a prior assignment or other standing fact, find the active
+claim for that subject and task. On subsequent changes, target the latest active
+replacement. Without an exact reference, search and inspect candidates. If none
+matches or several still fit, ask which claim they mean. Saving the update as a
+new claim would leave both answers current.
 
 Distinguish an erroneous saved assertion from an unsupported answer, conflicting
 source statements, and a fact that changed over time. Contradiction alone does
@@ -35,9 +38,10 @@ record exists or treat a retraction as evidence for its opposite. For an all-cle
 - **Claim or explicit relationship correction:** call `knowledge_correct` with
   the exact ID, observed `expectedRevision` and `expectedHash`, reason, observed
   vault UUID and ontology fingerprint. For a plain source statement from the current user, pass `replacement: {kind: "claim", userExcerpt: "..."}` with their
-  exact new statement (up to 500 characters). Knowledge verifies the quotation,
-  saves it as the replacement body and evidence, and keeps the claim kind and
-  subject links. Use a complete replacement for a belief or when fields such
+  exact new statement (up to 500 characters). Keep its original capitalization,
+  including the first letter of a passage copied mid-sentence. Knowledge verifies
+  the quotation, saves it as the replacement body and evidence, and keeps the
+  claim kind and subject links. Use a complete replacement for a belief or when fields such
   as the owner, deadline or dependencies must change or carry forward.
   For a date-only claim correction, send
   `replacement: {kind: "claim", occurred_at: "YYYY-MM-DD"}`. Knowledge preserves

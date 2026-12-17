@@ -1565,17 +1565,12 @@ describe("OpenClaw performance workflow", () => {
     expect(verify.run).toContain("Artifact-only performance mode requires");
   });
 
-  it("serializes report publishers across runs without blocking other lanes", () => {
-    const concurrency = expectDefined(
-      readWorkflow().jobs?.publish?.concurrency,
-      "publisher concurrency",
-    );
-    const group = (runId: number, lane: string) =>
-      evaluateWorkflow(concurrency.group, { runId, matrix: { lane } });
-    expect(group(1, "mock-provider")).toBe(group(2, "mock-provider"));
-    expect(group(1, "mock-provider")).not.toBe(group(1, "mock-deep-profile"));
-    expect(concurrency["cancel-in-progress"]).toBe(false);
-    expect(concurrency.queue).toBe("max");
+  it("queues all report publishers targeting the same branch across lanes and runs", () => {
+    expect(readWorkflow().jobs?.publish?.concurrency).toEqual({
+      group: "openclaw-performance-publish-clawgrit-reports-main",
+      "cancel-in-progress": false,
+      queue: "max",
+    });
   });
 
   it("publishes reports through repository-scoped pull requests", () => {
