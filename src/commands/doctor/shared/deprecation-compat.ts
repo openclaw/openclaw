@@ -369,6 +369,8 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     source: "TTS provider speaker selection fields named voice, voiceName, and voiceId",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.tts.ts",
     replacement: "speakerVoice and speakerVoiceId",
+    notes:
+      "v2026.5.7 supported provider and persona voice fields. Voice Call v2026.12.12 accepts voice and voiceId for defaults and numbers. Its Doctor contract leaves ambiguous or layered speakers for review.",
     docsPath: "/tools/tts",
   }),
   compatRecord("doctor-bundled-plugin-load-paths", "removal-pending", {
@@ -380,6 +382,8 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/commands/doctor/shared/bundled-plugin-load-paths.ts",
     replacement: "packaged bundled plugins and the persisted plugin registry",
     docsPath: "/cli/plugins#registry",
+    notes:
+      "The v2026.6.35 updater wrote bundled paths for explicit path installs. Keep the repair while direct upgrades can carry these aliases. Preserve unrelated paths from plugins install --link.",
   }),
   compatRecord("doctor-bundled-provider-discovery-allowlist", "removal-pending", {
     owner: "plugin",

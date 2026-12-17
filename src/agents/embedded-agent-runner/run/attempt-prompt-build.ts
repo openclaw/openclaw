@@ -372,6 +372,9 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
   return {
     assertHostActive,
     hookCtx,
+    ...(legacySystemPrompt || prependSystemContext?.trim() || appendSystemContext?.trim()
+      ? { hasSystemPromptHook: true as const }
+      : {}),
     effectivePrompt,
     promptBuildPrependContext,
     promptBuildAppendContext,
