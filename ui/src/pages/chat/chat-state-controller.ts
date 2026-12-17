@@ -259,10 +259,14 @@ export function createChatState<TState extends ChatPageHost>(
         attachmentDestination = captureAttachmentDestination(state, reads, readSignal);
       }
       return {
-        uploadConfig: state.uploadConfig,
+        get uploadConfig() {
+          return state.uploadConfig;
+        },
         attachmentReads: reads,
         attachments: state.chatAttachments,
-        attachmentLimits: resolveChatAttachmentLimits(state.hello?.policy),
+        get attachmentLimits() {
+          return resolveChatAttachmentLimits(state.hello?.policy);
+        },
         ...attachmentDestination.callbacks,
         pendingAttachmentReads: reads.pendingReads,
         readSignal,

@@ -688,8 +688,17 @@ export class ChatComposerPersistence {
   }
 
   #persistDurable(snapshot: DurableChatComposerSnapshot) {
-    if (!this.#unresolvedFor(snapshot.scope)) {
+    const unresolved = this.#unresolvedFor(snapshot.scope);
+    if (!unresolved) {
       return this.#durablePersistence.persist(snapshot);
+    }
+    if (
+      !unresolved.manifest &&
+      unresolved.version === undefined &&
+      snapshot.expectedRevision > 0 &&
+      snapshot.storedAttachments?.length
+    ) {
+      return this.#durablePersistence.persist({ ...snapshot, preserveAttachments: true });
     }
     if (snapshot.attachmentManifest) {
       const fence = this.#durablePersistence.pendingRestoreFence(snapshot.scope);

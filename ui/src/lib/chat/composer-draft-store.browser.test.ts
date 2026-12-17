@@ -1,4 +1,5 @@
 import { expect, it, onTestFinished, vi } from "vitest";
+import { SESSION_ABORT_KEEPS_QUEUE } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import {
   getChatAttachmentDataUrl,
@@ -13,6 +14,7 @@ import {
   replacePaneStagedAttachmentGatewayOwner,
   restorePaneStagedAttachments,
 } from "../../pages/chat/chat-pane-attachment-handoff.ts";
+import { createChatPaneSessionActionCallbacks } from "../../pages/chat/chat-pane-session-controls.ts";
 import { createCapturedChatSession } from "../../pages/chat/chat-pane-session-operations.runtime.ts";
 import { createTestChatPane, getPaneTestRuntime } from "../../pages/chat/chat-pane.test-support.ts";
 import { handleSendChat } from "../../pages/chat/chat-send-submit.ts";
@@ -23,7 +25,9 @@ import * as chatPersistence from "../../pages/chat/durable-composer-persistence.
 import { recordNonTranscriptInputHistory } from "../../pages/chat/input-history.ts";
 import { foldPastedTextAttachments, readPastedText } from "../../pages/chat/pasted-text-card.ts";
 import * as newSession from "../../pages/new-session/draft-persistence.ts";
+import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import * as sessionKeys from "../sessions/session-key.ts";
 import * as draftApi from "./composer-draft-store.runtime.ts";
 import * as databaseApi from "./control-ui-database.runtime.ts";
@@ -223,14 +227,20 @@ const pendingRecoveryCases = [
   "reserved original before preview",
   "Cancel before attachment metadata",
   "ordinary selection before attachment metadata",
+  "legacy lookup before callback reload",
+  "waiting selection direct handoff",
+  "toolbar Stop during Send recovery",
 ] as const;
 
 it.each(pendingRecoveryCases)(
   "keeps the original bytes through %s while durable recovery is pending",
   async (flow) => {
-    const request = vi.fn(async (method: string, _params?: unknown) =>
-      method === "chat.send" ? { status: "started", runId: "sent" } : { messages: [] },
-    );
+    const request = vi.fn(async (method: string, _params?: unknown) => {
+      if (method === "chat.send") {
+        return { status: "started", runId: "sent" };
+      }
+      return method.endsWith(".abort") ? { aborted: true } : { messages: [] };
+    });
     const client = createTestGatewayClient(request);
     const open = (restore = true, browserClient = client) => {
       const { pane, state } = createTestChatPane({ client: browserClient });
@@ -257,6 +267,51 @@ it.each(pendingRecoveryCases)(
     const first = open();
     await first.persistence.restoring;
     const scope = first.persistence.durableScope!;
+    if (flow === "legacy lookup before callback reload") {
+      first.persistence.stop();
+      const revision = first.persistence.draftRevision + 1;
+      expect(
+        await draftApi.writeDurableComposerDraft(
+          scope,
+          {
+            revision,
+            text: "Legacy draft",
+            attachments: [],
+          },
+          { expectedRevision: 0, writeId: "legacy" },
+        ),
+      ).toMatchObject({ status: "persisted" });
+      expect(
+        persistChatComposerState(first.state, first.state.sessionKey, {
+          draft: "Legacy draft",
+          draftRevision: revision,
+        }),
+      ).toBe(true);
+      const lookup = holdComposerDraftLookup();
+      const view = open();
+      const releaseLookup = await lookup;
+      try {
+        expect(
+          appendChatAttachmentFiles(
+            [new File(["added bytes"], "added.png", { type: "image/png" })],
+            view.owner.attachmentInputProps(view.state),
+          ),
+        ).toBe(1);
+        await expect
+          .poll(() => view.state.chatAttachments.map(getChatAttachmentDataUrl))
+          .toEqual([added]);
+        view.state.handleChatDraftChange("Legacy draft with an attachment");
+        view.persistence.persistNow();
+        view.persistence.stop();
+        const reopened = open();
+        await reopened.persistence.restoring;
+        expect(reopened.state.chatMessage).toBe("Legacy draft with an attachment");
+        expect(reopened.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([added]);
+      } finally {
+        releaseLookup();
+      }
+      return;
+    }
     if (
       flow === "file completed before metadata" ||
       flow === "reserved original before preview" ||
@@ -851,6 +906,48 @@ it.each(pendingRecoveryCases)(
     ) {
       sessionStorage.removeItem(storageTargetForComposer(first.state).key);
     }
+    if (flow === "waiting selection direct handoff") {
+      const lookup = holdComposerDraftLookup();
+      const source = open();
+      const releaseLookup = await lookup;
+      const register = (view: typeof source, region: "page" | "dock") => {
+        const handoff = new ChatPaneComposerHandoff(source.pane.context, {
+          state: () => view.state,
+          owner: () => client,
+          persistence: view.persistence,
+          region: () => region,
+          presented: () => true,
+          takeAttachmentReads: () => view.owner.takeAttachmentReads(),
+          adoptAttachmentReads: (reads) => view.owner.adoptAttachmentReads(reads, view.state),
+        });
+        onTestFinished(() => handoff.dispose());
+        return handoff;
+      };
+      const reader = vi.spyOn(FileReader.prototype, "readAsDataURL");
+      const target = open(false);
+      try {
+        register(source, "page");
+        expect(
+          appendChatAttachmentFiles(
+            [new File(["added bytes"], "added.png", { type: "image/png" })],
+            source.owner.attachmentInputProps(source.state),
+          ),
+        ).toBe(1);
+        expect(reader).not.toHaveBeenCalled();
+        register(target, "dock").claim();
+      } finally {
+        reader.mockRestore();
+        releaseLookup();
+      }
+      await target.persistence.restoring;
+      await expect
+        .poll(() => target.state.chatAttachments.map(getChatAttachmentDataUrl))
+        .toEqual([original, added]);
+      expect(source.state.chatAttachments).toEqual([]);
+      target.persistence.persistNow();
+      await waitForAttachments(["original bytes", "added bytes"]);
+      return;
+    }
     if (flow === "first lookup") {
       const initial = open();
       initial.state.handleChatDraftChange("Edited before lookup");
@@ -931,6 +1028,55 @@ it.each(pendingRecoveryCases)(
     let view = open();
     const release = await held.promise;
     expect(view.state.chatAttachments).toEqual([]);
+    if (flow === "toolbar Stop during Send recovery") {
+      const { state, pane, persistence } = view;
+      state.chatRunId = "active-test-run";
+      const hello = sessionMutationGatewayHello(["operator.write"]);
+      hello.features = { ...hello.features, capabilities: [SESSION_ABORT_KEEPS_QUEUE] };
+      state.hello = hello;
+      state.sessionsResult = {
+        ...createSessionsListResult(),
+        sessions: [
+          {
+            key: state.sessionKey,
+            kind: "direct",
+            sessionId: "stop-session",
+            sharingRole: "owner",
+            hasActiveRun: true,
+            activeRunIds: ["active-test-run"],
+            status: "running",
+            updatedAt: 1,
+          },
+        ],
+      };
+      const stop = createChatPaneSessionActionCallbacks({
+        getSnapshot: () => ({ ...pane.context.gateway.snapshot, hello }),
+        state,
+        sessionParticipationBlocked: false,
+        onDenied: vi.fn(),
+        onRewind: vi.fn(async () => true),
+        onFork: vi.fn(async () => {}),
+      }).onAbort;
+      const send = handleSendChat(state);
+      try {
+        expect(stop).toBeTypeOf("function");
+        stop?.();
+        await expect
+          .poll(() => request.mock.calls.some(([method]) => method.endsWith(".abort")))
+          .toBe(true);
+        state.chatRunId = null;
+        state.sessionsResult = { ...createSessionsListResult(), sessions: [] };
+      } finally {
+        release();
+      }
+      await persistence.restoring;
+      await send;
+      expect(state.chatQueue).toEqual([]);
+      expect(request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
+      expect(state.chatMessage).toBe("Original caption");
+      expect(state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([original]);
+      return;
+    }
     if (flow === "caption before hydration reload") {
       try {
         view.state.chatReplyTarget = null;

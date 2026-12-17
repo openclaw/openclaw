@@ -15,6 +15,7 @@ import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { outboxStorageScope } from "../../lib/chat/outbox-payload-store.runtime.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { captureMcpAppContext } from "../../lib/mcp-app-context.ts";
+import { listen } from "../../lib/reactive/listener.ts";
 import { scopedAgentIdForSession, visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
@@ -110,22 +111,36 @@ function executesLocalCommand(parsed: ReturnType<typeof parseSlashCommand>) {
   );
 }
 
-export function handleSendChat(
+type RecoveredSubmission = {
+  isCurrent: () => boolean;
+  release: () => void;
+};
+
+export async function handleSendChat(
   host: ChatHost,
   messageOverride?: string,
   opts: ChatSendSubmitOptions = {},
   submissionAction?: Event,
-) {
-  return submitChatDraft(host, messageOverride, opts, submissionAction);
+): Promise<boolean | undefined> {
+  const result = await submitChatDraft(host, messageOverride, opts, submissionAction);
+  if (typeof result !== "object") {
+    return result;
+  }
+  try {
+    const submitted = await submitChatDraft(host, messageOverride, opts, submissionAction, result);
+    return typeof submitted === "boolean" ? submitted : undefined;
+  } finally {
+    result.release();
+  }
 }
 
 async function submitChatDraft(
   host: ChatHost,
-  messageOverride?: string,
-  opts: ChatSendSubmitOptions = {},
-  submissionAction?: Event,
-  recoveredSubmission?: { attachments: readonly ChatAttachment[]; isCurrent: () => boolean },
-): Promise<boolean | undefined> {
+  messageOverride: string | undefined,
+  opts: ChatSendSubmitOptions,
+  submissionAction: Event | undefined,
+  recoveredSubmission?: RecoveredSubmission,
+): Promise<boolean | RecoveredSubmission | undefined> {
   if (host.isRouteSessionPending?.() || (recoveredSubmission && !recoveredSubmission.isCurrent())) {
     return undefined;
   }
@@ -149,8 +164,7 @@ async function submitChatDraft(
   }
   const fromComposer = messageOverride == null;
   const inputAttachments = () =>
-    recoveredSubmission?.attachments ??
-    (fromComposer ? host.chatAttachments : (opts.attachmentsOverride ?? []));
+    fromComposer ? host.chatAttachments : (opts.attachmentsOverride ?? []);
   const stop = async (command: string) => {
     if (host.connected && !requireChatSessionAction(host, "abort")) {
       return;
@@ -177,20 +191,42 @@ async function submitChatDraft(
   const afterAttachmentRecovery = (policy?: "known" | "plain-text") => {
     const recovery =
       fromComposer && !recoveredSubmission && host.waitForSubmissionAttachments?.(policy);
-    return recovery
-      ? recovery.then((ready) =>
+    if (!recovery) {
+      return undefined;
+    }
+    const request = chatOutboxOwner(host).admissions.beginRequest(
+      host,
+      submitGuardOptions.scope,
+      generateUUID(),
+    );
+    const cancelled = Promise.withResolvers<false>();
+    const unlisten = listen(request.signal, "abort", () => cancelled.resolve(false), {
+      once: true,
+    });
+    const isCurrent = () => !request.signal.aborted && submitGuardOptions.isCurrent();
+    const release = () => {
+      unlisten();
+      request.release();
+    };
+    return Promise.race([recovery, cancelled.promise]).then(
+      (ready) => {
+        if (
           ready &&
-          submitGuardOptions.isCurrent() &&
+          isCurrent() &&
           host.currentSessionId === submittedSessionId &&
           host.chatMessage === previousDraft &&
           readDisplayedMetadata() === displayedMetadata
-            ? submitChatDraft(host, messageOverride, opts, submissionAction, {
-                attachments: snapshotChatAttachments(inputAttachments()),
-                isCurrent: submitGuardOptions.isCurrent,
-              })
-            : undefined,
-        )
-      : undefined;
+        ) {
+          return { isCurrent, release };
+        }
+        release();
+        return undefined;
+      },
+      (error: unknown) => {
+        release();
+        throw error;
+      },
+    );
   };
   const previousMentions = host.chatMentions?.map((mention) => ({ ...mention }));
   const previousReplyTarget = host.chatReplyTarget ? { ...host.chatReplyTarget } : null;
@@ -595,7 +631,9 @@ async function submitChatDraft(
     effectiveMentions,
   );
   const submissionIsCurrent = () =>
-    scopeIsCurrent() && (!connectionBound || submittedConnectionIsCurrent());
+    (recoveredSubmission?.isCurrent() ?? true) &&
+    scopeIsCurrent() &&
+    (!connectionBound || submittedConnectionIsCurrent());
   const submitMessage = async (guard: ChatSubmitGuard) => {
     if (host.chatLoading && connectionBound) {
       if (!(await loadChatHistory(host, { startup: isInitialChatHistoryUnavailable(host) }))) {

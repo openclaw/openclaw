@@ -554,6 +554,7 @@ export async function writeDurableComposerDraft(
     expectedRevision: number;
     expectedWriteId?: string;
     expectedWriteIds?: readonly string[];
+    preserveAttachments?: true;
     writeId: string;
     consumeDictation?: { recordingId: string; isCurrent: () => boolean };
   },
@@ -590,7 +591,6 @@ export async function writeDurableComposerDraft(
     const remaining = consumption
       ? pending.filter((id) => id !== consumption.recordingId)
       : pending;
-    const manifest = draft.attachmentManifest;
     const previous = new Map(
       current &&
         [...current.attachments, ...(current.goalAttachments ?? [])].map((attachment, index) => {
@@ -601,6 +601,26 @@ export async function writeDurableComposerDraft(
     const incoming = new Map(
       draft.attachments.map((attachment) => [attachment.draftId, attachment]),
     );
+    const previousVisible =
+      current?.attachmentManifest?.visible ??
+      current?.attachments.map((attachment, index) =>
+        durableComposerAttachmentId(attachment, index, current.writeId),
+      ) ??
+      [];
+    const previousOriginal = current?.attachmentManifest?.original ?? previousVisible;
+    const manifest = options.preserveAttachments
+      ? {
+          visible: [
+            ...new Set([
+              ...(draft.goalMode?.action === "edit"
+                ? previousVisible
+                : [...previousOriginal, ...previousVisible]),
+              ...[...incoming.keys()].filter((id): id is string => id !== undefined),
+            ]),
+          ],
+          ...(draft.goalMode?.action === "edit" ? { original: previousOriginal } : {}),
+        }
+      : draft.attachmentManifest;
     const desired = manifest ? composerAttachmentIds(manifest) : [];
     const matching = (lookup: (id: string) => DurableComposerDraftAttachment | undefined) =>
       desired.flatMap((id) => lookup(id) ?? []);

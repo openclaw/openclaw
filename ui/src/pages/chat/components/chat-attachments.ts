@@ -97,41 +97,9 @@ export function chatAttachmentFromDataUrl(
   return chatAttachmentFromFile(parsed.file, parsed.dataUrl);
 }
 
-function deferAttachmentAdmission(props: ChatAttachmentControlsProps, admit: () => void): boolean {
-  const reads = props.attachmentReads;
-  const signal = props.readSignal ?? reads?.readSignal;
-  const waiting = props.waitForAttachmentMetadata?.();
-  if (!waiting) {
-    return false;
-  }
-  if (signal) {
-    reads?.updatePending(signal, 1);
-  }
-  void waiting.then((current) => {
-    try {
-      if (current && !signal?.aborted) {
-        admit();
-      }
-    } finally {
-      if (signal) {
-        reads?.updatePending(signal, -1);
-      }
-    }
-  });
-  return true;
-}
-
 export function appendChatAttachmentFiles(
   candidates: readonly File[],
   props: ChatAttachmentControlsProps,
-): number {
-  return admitChatAttachmentFiles(candidates, props, true);
-}
-
-function admitChatAttachmentFiles(
-  candidates: readonly File[],
-  props: ChatAttachmentControlsProps,
-  mayDefer: boolean,
 ): number {
   if (!props.onAttachmentsChange || candidates.length === 0 || props.readSignal?.aborted) {
     return 0;
@@ -149,11 +117,15 @@ function admitChatAttachmentFiles(
   const reads = props.attachmentReads ?? new ChatAttachmentReadLifecycle(() => {});
   const stagedBytes = stagedAttachmentBytes(props);
   const supported = candidates.filter((file) => !unsupported.includes(file));
+  const destination = {
+    ...props,
+    getAttachments: () => currentAttachments(props),
+    onAttachmentsChange: props.onAttachmentsChange,
+  };
   if (
     supported.length &&
-    mayDefer &&
     !Number.isFinite(stagedBytes) &&
-    deferAttachmentAdmission(props, () => admitChatAttachmentFiles(supported, props, false))
+    reads.waitForAdmission(supported, destination)
   ) {
     return supported.length;
   }
@@ -167,11 +139,7 @@ function admitChatAttachmentFiles(
   const entries = reads.begin(
     files,
     currentAttachments(props),
-    {
-      getAttachments: () => currentAttachments(props),
-      onAttachmentsChange: props.onAttachmentsChange,
-      onPendingReadsChange: props.onPendingReadsChange,
-    },
+    destination,
     props.attachmentLimits,
     stagedBytes,
   );
@@ -279,22 +247,14 @@ export function handleChatAttachmentPaste(
     pasted &&
     (!props.attachmentLimits || pasted.file.size <= props.attachmentLimits.maxImageBytes)
   ) {
-    const commit = () => {
-      if (
-        !uploadsEnabled(props.uploadConfig) ||
-        props.readSignal?.aborted ||
-        admitAttachmentFiles([pasted.file], props.attachmentLimits, stagedAttachmentBytes(props))
-          .length === 0
-      ) {
-        return;
-      }
-      props.onAttachmentsChange?.([
+    const stagedBytes = stagedAttachmentBytes(props);
+    if (!Number.isFinite(stagedBytes)) {
+      appendChatAttachmentFiles([pasted.file], props);
+    } else if (admitAttachmentFiles([pasted.file], props.attachmentLimits, stagedBytes).length) {
+      props.onAttachmentsChange([
         ...currentAttachments(props),
         chatAttachmentFromFile(pasted.file, pasted.dataUrl),
       ]);
-    };
-    if (Number.isFinite(stagedAttachmentBytes(props)) || !deferAttachmentAdmission(props, commit)) {
-      commit();
     }
     return;
   }

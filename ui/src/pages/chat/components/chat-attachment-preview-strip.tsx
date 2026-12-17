@@ -131,7 +131,7 @@ function AttachmentTile(props: {
   retryLabel: string;
 }) {
   const att = () => props.entry.attachment;
-  const reading = () => props.entry.state === "reading";
+  const reading = () => props.entry.state === "reading" || props.entry.state === "waiting";
   const failed = () => props.entry.state === "error";
   const preparing = () =>
     Boolean(

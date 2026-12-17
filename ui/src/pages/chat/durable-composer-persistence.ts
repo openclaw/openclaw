@@ -159,6 +159,7 @@ export async function writeDurableComposerSnapshot(snapshot: DurableChatComposer
       ...(snapshot.expectedWriteId ? { expectedWriteId: snapshot.expectedWriteId } : {}),
       ...(snapshot.expectedWriteIds?.length ? { expectedWriteIds: snapshot.expectedWriteIds } : {}),
       writeId: snapshot.writeId,
+      ...(snapshot.preserveAttachments ? { preserveAttachments: true } : {}),
       ...(snapshot.consumeDictation ? { consumeDictation: snapshot.consumeDictation } : {}),
     },
   );
