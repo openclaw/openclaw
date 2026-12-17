@@ -754,10 +754,11 @@ export function createClientRecoveryOperations(owner: {
           throw new Error("OpenClaw ID reset requires a current automation inventory");
         }
         const storeKey = cron.getStoreKey();
-        const next = await advance(trust, binding, [
+        const next = await advance(signed ? undefined : trust, binding, [
           { registration: successor, devices: [], pending: null },
         ]);
         if (signed && verified && plan && trust.delivery) {
+          next.notices = trust.notices;
           next.publicBinding = plan.binding;
           next.delivery = {
             accepted: trust.delivery.accepted,

@@ -13,6 +13,7 @@ import {
 import { checkPinnedBinding } from "../../../packages/openclaw-id-protocol/src/v2/grant-publication.js";
 import { CONTROL_UI_OWNER_BOOTSTRAP_OPERATOR_SCOPES } from "../../shared/device-bootstrap-profile.js";
 import { recoveryMembership, type ClientTrust } from "./client-recovery-operations.js";
+import { verifyPendingReset } from "./publication-reset.js";
 
 export async function ownerScopeDigest() {
   return bytesToBase64url(
@@ -48,7 +49,6 @@ export async function validateOwnerTrust(trust: ClientTrust, scopeDigest: string
     binding.keyRevision !== 0 ||
     binding.predecessorDigest !== null ||
     !delivery ||
-    trust.pendingReset ||
     subjects.length !== 1 ||
     !subject ||
     revision !== subject.devices.length + 1
@@ -84,7 +84,10 @@ export async function validateOwnerTrust(trust: ClientTrust, scopeDigest: string
   if (!current.recoveryGrant(accountId) || (!delivery.accepted && !delivery.pending)) {
     throw new Error("Missing OpenClaw ID owner authority");
   }
-  for (const head of [delivery.accepted, delivery.pending?.target]) {
+  if (trust.pendingReset) {
+    await verifyPendingReset(trust);
+  }
+  for (const head of [trust.pendingReset ? null : delivery.accepted, delivery.pending?.target]) {
     if (!head) {
       continue;
     }

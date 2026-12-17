@@ -1617,6 +1617,7 @@ it("keeps a signed reset closed through interrupted suspension and lost publicat
     await closeOpenClawStateDatabaseAsync();
     installed = true;
     const reopened = (await open()).clientRecovery;
+    expect(reopened.status()?.revision).toBe(1);
     cron = resetCron(state.stateDir, scheduler, reopened.resumeSuspension);
     await cron.start();
     expect((await cron.readJob(other.id))?.enabled).toBe(false);

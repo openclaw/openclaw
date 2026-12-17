@@ -245,20 +245,11 @@ export async function preparePublicationReset(
     },
   };
 }
-export async function reconcileReset(
-  trust: ClientTrust,
-  source: ClientRecoveryTrustSource,
-  signal: AbortSignal,
-  registrationFor: RegistrationForRun,
-) {
-  const local = source.resetOwner;
-  const publisher = source.publication;
+export async function verifyPendingReset(trust: ClientTrust) {
   const intent = trust.pendingReset;
   const pending = trust.delivery?.pending;
   const reset = intent?.publication;
-  requireCurrent(
-    local && publisher && intent && reset && pending && intent.suspension?.stopRequested === 0,
-  );
+  requireCurrent(intent && reset && pending && trust.revision === 1);
   const { request, proof, resetDigest } = reset;
   const { publication, projection, route } =
     pending.evidence.publication !== undefined
@@ -282,9 +273,29 @@ export async function reconcileReset(
       }) &&
       equal(request.current.checkpoint, trust.delivery?.accepted?.checkpoint) &&
       equal(request.current.route, trust.delivery?.accepted?.route) &&
-      request.current.bindingDigest === intent.predecessor.bindingDigest &&
-      request.current.binding.generation === intent.predecessor.generation,
+      target.checkpoint.membershipRevision === trust.revision &&
+      request.current.checkpoint.membershipRevision === intent.predecessorRevision &&
+      equal(intent.predecessor, {
+        clawId: request.current.binding.clawId,
+        generation: request.current.binding.generation,
+        rootPin: request.current.binding.rootPin,
+        bindingDigest: request.current.bindingDigest,
+      }),
   );
+  return { intent, reset, target, evidence };
+}
+export async function reconcileReset(
+  trust: ClientTrust,
+  source: ClientRecoveryTrustSource,
+  signal: AbortSignal,
+  registrationFor: RegistrationForRun,
+) {
+  const local = source.resetOwner;
+  const publisher = source.publication;
+  requireCurrent(local && publisher && trust.pendingReset?.suspension?.stopRequested === 0);
+  const { intent, reset, target, evidence } = await verifyPendingReset(trust);
+  const { operationId } = intent;
+  const { resetDigest } = reset;
   const read = () => local.readOutcome(operationId, resetDigest, signal);
   let outcome = await read();
   if (outcome === "unapplied") {
