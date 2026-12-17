@@ -23,6 +23,7 @@ export type BrowserLoginRequest = {
   expectedTarget: Awaited<ReturnType<PluginRuntime["system"]["captureSessionEventTarget"]>>;
   sending?: boolean;
   submitting?: boolean;
+  viewer?: AbortSignal;
   form?: {
     origin: string;
     publicKey: string;
@@ -58,7 +59,7 @@ export type BrowserStateRuntime = {
   gateway?: PluginRuntime["gateway"];
   system?: Pick<PluginRuntime["system"], "captureSessionEventTarget" | "enqueueSessionEvent">;
   loginRequests?: Map<string, BrowserLoginReservation>;
-  activeToolTabs?: Map<AbortController, string>;
+  activeTabObservers?: Map<AbortController, string>;
   dashboardOperations: Map<string, Promise<void>>;
   gatewayEvents?: OpenClawPluginGatewayEvents;
   sessionDashboards?: Map<string, SessionBrowserDashboard>;
@@ -74,6 +75,43 @@ const {
 });
 
 export { getBrowserStateRuntime, getOptionalBrowserStateRuntime, setBrowserStateRuntime };
+
+export function createBrowserTabObservation(viewer?: AbortSignal) {
+  const runtime = getOptionalBrowserStateRuntime();
+  const controller = new AbortController();
+  let cancelled = false;
+  return {
+    signal: controller.signal,
+    get cancelled() {
+      return cancelled;
+    },
+    select(targetId: string) {
+      const login = runtime?.loginRequests?.get(targetId);
+      if (
+        login &&
+        (login.cancelled || login.closed || !viewer || viewer.aborted || login.viewer !== viewer)
+      ) {
+        cancelled = login.cancelled === true || login.closed === true;
+        controller.abort(new DOMException("This tab is private during sign-in.", "AbortError"));
+      }
+      controller.signal.throwIfAborted();
+      if (runtime) {
+        (runtime.activeTabObservers ??= new Map()).set(controller, targetId);
+      }
+    },
+    release() {
+      runtime?.activeTabObservers?.delete(controller);
+    },
+  };
+}
+
+export function stopBrowserTabObservations(runtime: BrowserStateRuntime, targetId: string) {
+  for (const [controller, selected] of runtime.activeTabObservers ?? []) {
+    if (selected === targetId) {
+      controller.abort(new DOMException("This tab is private during sign-in.", "AbortError"));
+    }
+  }
+}
 
 export function browserLoginForTab(targetId: string, runtime = getOptionalBrowserStateRuntime()) {
   const login = runtime?.loginRequests?.get(targetId);
@@ -101,6 +139,7 @@ export function settleBrowserLogin(
   if (requests?.get(login.tab.targetId) !== login) {
     return;
   }
+  stopBrowserTabObservations(runtime, login.tab.targetId);
   if (keepHidden) {
     requests.set(login.tab.targetId, { cancelled: true, tab: login.tab });
   } else {

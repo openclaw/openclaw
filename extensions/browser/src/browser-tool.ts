@@ -20,17 +20,16 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { BrowserDashboardResponse } from "./browser-dashboard.types.js";
-import {
-  createBrowserToolTabGuard,
-  privateFormInstruction,
-  resolveBrowserPanelSessionKey,
-} from "./browser-login.js";
+import { privateFormInstruction, resolveBrowserPanelSessionKey } from "./browser-login.js";
 import {
   createBrowserNodeProxyRequest,
   createBrowserNodeSessionTabRoute,
   type BrowserProxyRequest,
 } from "./browser-node-proxy.js";
-import { getOptionalBrowserStateRuntime } from "./browser-runtime-state.js";
+import {
+  createBrowserTabObservation,
+  getOptionalBrowserStateRuntime,
+} from "./browser-runtime-state.js";
 import { isBrowserLifecycleAction } from "./browser-tool-action-facts.js";
 import { applyBrowserTabToolBinding } from "./browser-tool-binding.js";
 import { createBrowserToolDefinition } from "./browser-tool-description.js";
@@ -711,7 +710,7 @@ export function createBrowserTool(
         observed.signInForm = action === "open" ? "probe" : "check";
       }
       let result: AgentToolResult<unknown>;
-      const toolTab = createBrowserToolTabGuard();
+      const toolTab = createBrowserTabObservation();
       try {
         result = await withBrowserRequestScope(
           {

@@ -473,6 +473,7 @@ describe("session tab scope", () => {
       id: "request",
       sessionKey,
       agentId: "main",
+      viewer: client.connectionSignal,
       tab: { target: "host" as const, profile: profile.name, targetId },
       expectedTarget: await capture("main", sessionKey),
     };

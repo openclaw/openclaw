@@ -47,6 +47,7 @@ import {
 import {
   browserLoginForSession,
   getOptionalBrowserStateRuntime,
+  stopBrowserTabObservations,
 } from "../browser-runtime-state.js";
 import { applyBrowserTabToolBinding } from "../browser-tool-binding.js";
 import { createBrowserToolSessionTabs } from "../browser-tool-session-tabs.js";
@@ -182,7 +183,9 @@ export async function handleBrowserGatewayRequest({
     if (login?.closed) {
       return login.sending ? { login: null } : { pendingCancellationId: login.id };
     }
-    return { login: login ? { id: login.id, tab: login.tab } : null };
+    return {
+      login: login && login.viewer === connectionSignal ? { id: login.id, tab: login.tab } : null,
+    };
   };
 
   const applyTabScope = async (scopeParams: {
@@ -288,7 +291,20 @@ export async function handleBrowserGatewayRequest({
               referenced.has(tab.targetId) ||
               Boolean(tab.tabId && referenced.has(tab.tabId)),
           )
-          .map((tab) => tab.value),
+          .map((tab) => {
+            const reservation =
+              !nodeRoute && getOptionalBrowserStateRuntime()?.loginRequests?.get(tab.targetId);
+            if (
+              reservation &&
+              (reservation.cancelled ||
+                !operatorUi ||
+                !connectionSignal ||
+                reservation.viewer !== connectionSignal)
+            ) {
+              return { targetId: tab.targetId, tabId: tab.tabId, urlUnavailableReason: "private" };
+            }
+            return tab.value;
+          }),
       };
     }
 
@@ -339,6 +355,34 @@ export async function handleBrowserGatewayRequest({
   }
   if (methodRaw !== "GET" && methodRaw !== "POST" && methodRaw !== "DELETE") {
     reject(ErrorCodes.INVALID_REQUEST, "method must be GET, POST, or DELETE");
+    return;
+  }
+  if (path === "/login/view") {
+    const runtime = getOptionalBrowserStateRuntime();
+    const login = panelSessionKey && browserLoginForSession(panelSessionKey, runtime);
+    if (
+      !runtime ||
+      !login ||
+      !connectionSignal ||
+      explicitNode ||
+      methodRaw !== "POST" ||
+      login.closed ||
+      login.sending ||
+      login.submitting ||
+      login.id !== asNullableRecord(body)?.id
+    ) {
+      reject(ErrorCodes.INVALID_REQUEST, "This sign-in request has ended.");
+      return;
+    }
+    assertRequesterCurrent();
+    if (login.viewer !== connectionSignal) {
+      stopBrowserTabObservations(runtime, login.tab.targetId);
+      login.viewer = connectionSignal;
+      runtime.gatewayEvents?.emit("login_view_changed", login.sessionKey, {
+        scope: "operator.admin",
+      });
+    }
+    respond(true, { ok: true });
     return;
   }
   if (path === "/login/form") {

@@ -131,7 +131,9 @@ export type RoleRefsCacheEntry = {
 
 export type ContextState = {
   traceActive: boolean;
-  traceStarting?: boolean;
+  traceStarting?: ReturnType<BrowserContext["tracing"]["start"]>;
+  traceStopping?: Promise<string>;
+  stoppedTrace?: string;
   submissions?: number;
 };
 

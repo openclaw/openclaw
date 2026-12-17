@@ -21,6 +21,11 @@ import { resolveBrowserToolCapabilities } from "./browser-tool.schema.js";
 import type { BrowserActionPathResult } from "./browser/client-actions-types.js";
 import { DEFAULT_AI_SNAPSHOT_MAX_CHARS } from "./browser/constants.js";
 import { getBrowserRequestScope } from "./browser/request-scope.js";
+import { screencastParams } from "./browser/screencast/test-support.js";
+import {
+  mintBrowserScreencastToken,
+  consumeBrowserScreencastToken,
+} from "./browser/screencast/tokens.js";
 import type { BrowserSessionTabRoute } from "./browser/session-tab-route.js";
 
 const {
@@ -2274,10 +2279,16 @@ it("hides the reserved tab, drops a late read and wakes only the requesting conv
     await done.promise;
     return { text: "late read", targetId: "raw" };
   });
+  const ticket = () =>
+    mintBrowserScreencastToken(screencastParams({ targetId: account.targetId })).token;
+  const spare = ticket();
+  const live = expectDefined(consumeBrowserScreencastToken(ticket()), "screencast");
   const read = call("text", "raw");
   await started.promise;
   const login = await request();
   done.resolve();
+  expect(live.requesterSignal?.aborted).toBe(true);
+  expect(() => ticket()).toThrow(/private/);
   await expect(read).resolves.toMatchObject({ details: { status: "login_pending" } });
   client.browserTabs.mockResolvedValueOnce({ running: true, tabs });
   const listed = await call("tabs");
@@ -2328,6 +2339,7 @@ it("hides the reserved tab, drops a late read and wakes only the requesting conv
     }),
   );
   expect(browserLoginForTab("raw")).toBeUndefined();
+  expect(consumeBrowserScreencastToken(spare)).toBeUndefined();
   const next = await request();
   await finishBrowserLogin(sessionKey, next.id, true);
   actions.browserPageText.mockImplementationOnce(async () => {

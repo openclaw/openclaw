@@ -93,9 +93,12 @@ cancels sign-in. If you close it outside OpenClaw, the panel detects that
 change when it next refreshes the tab list.
 
 While sign-in is pending, the agent's browser tool can't see or use this tab.
-It can work in other tabs. This protection applies to the requested tab in
-the running browser service. It doesn't stop streams or recordings or block
-shell access on Chrome's host. **Take control** pauses agent input across the
+It can work in other tabs. OpenClaw stops live views of the sign-in tab.
+Choose **Open in browser** on the card to see it in your window. Other
+windows stay disconnected. OpenClaw also stops any Playwright trace that
+covers the tab, even if you started it from another tab in the same browser
+context. Start a new recording after sign-in. This doesn't stop independent
+screen recorders or block shell access on Chrome's host. **Take control** pauses agent input across the
 profile but still lets the agent view pages.
 
 ### When to use it

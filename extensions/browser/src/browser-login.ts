@@ -7,6 +7,7 @@ import {
   browserLoginForTab,
   browserLoginForSession,
   settleBrowserLogin,
+  stopBrowserTabObservations,
   getBrowserStateRuntime,
   getOptionalBrowserStateRuntime,
   getPendingBrowserDashboardRegistrations,
@@ -28,32 +29,6 @@ const logger = createSubsystemLogger("browser");
 
 export function resolveBrowserPanelSessionKey(key?: string) {
   return key && key.trim().length <= 512 ? resolveBrowserSessionKey(key) : undefined;
-}
-
-export function createBrowserToolTabGuard() {
-  const runtime = getOptionalBrowserStateRuntime();
-  const controller = new AbortController();
-  let cancelled = false;
-  return {
-    signal: controller.signal,
-    get cancelled() {
-      return cancelled;
-    },
-    select(targetId: string) {
-      const login = runtime?.loginRequests?.get(targetId);
-      if (login !== undefined) {
-        cancelled = login.cancelled === true || login.closed === true;
-        controller.abort();
-      }
-      controller.signal.throwIfAborted();
-      if (runtime) {
-        (runtime.activeToolTabs ??= new Map()).set(controller, targetId);
-      }
-    },
-    release() {
-      runtime?.activeToolTabs?.delete(controller);
-    },
-  };
 }
 
 const privateFields = z
@@ -271,10 +246,8 @@ export async function requestBrowserLogin(params: {
     tab: { target: "host" as const, profile, targetId: tab.targetId },
   };
   requests.set(tab.targetId, login);
-  for (const [controller, selected] of runtime.activeToolTabs ?? []) {
-    if (selected === tab.targetId) {
-      controller.abort();
-    }
+  if (!pending) {
+    stopBrowserTabObservations(runtime, tab.targetId);
   }
   if (!pending && runtime.gatewayEvents) {
     const { browserLoginForm } = await import("./browser-login-form.js");

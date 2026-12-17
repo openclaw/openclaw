@@ -14,6 +14,7 @@ import {
   withPageNavigationRequestGuard,
 } from "./browser/pw-session.js";
 import { withPageScopedCdpClient } from "./browser/pw-session.page-cdp.js";
+import { stopTraceForPrivateEntry } from "./browser/pw-tools-core.trace.js";
 
 const formSchema = z.object({
   inputs: z.array(z.enum([...PRIVATE_INPUT_TYPES, "one-time-code"])).min(1),
@@ -164,7 +165,7 @@ export async function browserLoginForm(
   }
   const state = getBrowserControlState();
   const profile = state && resolveProfile(state.resolved, tab.profile);
-  if (!state || !profile || !isLocalManagedProfile(profile)) {
+  if (!state || !profile) {
     return fallback;
   }
   const policy = resolveBrowserNavigationPolicy(state, profile);
@@ -190,6 +191,17 @@ export async function browserLoginForm(
       targetId: tab.targetId,
     });
     check();
+    if (!submit) {
+      try {
+        await stopTraceForPrivateEntry(page.context());
+      } catch {
+        return { id, recording: true };
+      }
+      check();
+    }
+    if (!isLocalManagedProfile(profile)) {
+      return fallback;
+    }
     const recording = ensureContextState(page.context());
     if (recording.traceActive || recording.traceStarting) {
       return { id, recording: true };

@@ -3,8 +3,8 @@ import { createPluginStateKeyedStoreForTests } from "openclaw/plugin-sdk/plugin-
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withBrowserFetchPreconnect } from "../../test-fetch.js";
-import { createBrowserToolTabGuard, finishBrowserLogin } from "../browser-login.js";
-import { browserLoginForTab } from "../browser-runtime-state.js";
+import { finishBrowserLogin } from "../browser-login.js";
+import { browserLoginForTab, createBrowserTabObservation } from "../browser-runtime-state.js";
 import "../test-support/browser-security.mock.js";
 import "./server-context.chrome-test-harness.js";
 import { CDP_JSON_NEW_TIMEOUT_MS } from "./cdp-timeouts.js";
@@ -894,7 +894,7 @@ it("does not release a filtered sign-in tab until Chromium confirms closure", as
   const list = () => openclaw.listTabs({ includeOperatorPages: true });
   expect((await list()).some((t) => t.targetId === tab.targetId)).toBe(false);
   hidden.clear();
-  const guard = createBrowserToolTabGuard();
+  const guard = createBrowserTabObservation();
   try {
     await expect(
       withBrowserRequestScope({ toolTab: guard }, () => openclaw.ensureTabAvailable(tab.targetId)),

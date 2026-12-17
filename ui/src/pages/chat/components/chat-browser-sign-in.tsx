@@ -64,7 +64,7 @@ export function BrowserSignIn(props: {
         tabScope: { sessionKey },
         ...(body ? { body } : {}),
       });
-    function display(form: Form | null, problem?: "submit" | "notify") {
+    function display(form: Form | null, problem?: "submit" | "notify" | "view") {
       drafts.clear();
       activeId = form?.id;
       const version = ++revision;
@@ -79,7 +79,18 @@ export function BrowserSignIn(props: {
       const { id, origin } = form;
       const fields =
         globalThis.isSecureContext && form.publicKey && origin ? form.fields : undefined;
-      const open = () => {
+      const open = async () => {
+        if (!current()) {
+          return;
+        }
+        try {
+          await request("POST", "/login/view", { id });
+        } catch {
+          if (current()) {
+            display({ id }, "view");
+          }
+          return;
+        }
         if (!current()) {
           return;
         }
@@ -126,11 +137,13 @@ export function BrowserSignIn(props: {
             ? t("browser.signInWaiting")
             : form.recording
               ? t("browser.signInRecording")
-              : problem === "submit"
-                ? t("browser.signInUnconfirmed")
-                : problem === "notify"
-                  ? t("browser.signInNotifyFailed")
-                  : t("browser.signInInTab");
+              : problem === "view"
+                ? t("browser.signInViewFailed")
+                : problem === "submit"
+                  ? t("browser.signInUnconfirmed")
+                  : problem === "notify"
+                    ? t("browser.signInNotifyFailed")
+                    : t("browser.signInInTab");
       setPanel({
         model: {
           requestKey: id + "-" + version,
@@ -156,7 +169,9 @@ export function BrowserSignIn(props: {
           fields ? "chat.runControls.send" : form.recording ? "common.retry" : "browser.signInOpen",
         ),
         skipLabel: t("common.cancel"),
-        alternative: fields ? { label: t("browser.signInOpen"), run: open } : undefined,
+        alternative: fields
+          ? { label: t("browser.signInOpen"), run: () => void open() }
+          : undefined,
         onSkip: cancel,
         onSubmit: async (answers) => {
           if (!current()) {
@@ -167,7 +182,7 @@ export function BrowserSignIn(props: {
             return;
           }
           if (!fields) {
-            open();
+            await open();
             return;
           }
           drafts.clear();
