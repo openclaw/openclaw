@@ -1,4 +1,7 @@
 import { captureUpdateCommandExecutorAuthority } from "../cli/update-cli/update-command-executor-capabilities.js";
+import type { PreManagedServiceStop } from "../cli/update-cli/update-command-service-maintenance.js";
+import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
+import { StateDatabaseOfflineMaintenanceError } from "../infra/gateway-state-owner-errors.js";
 import { UPDATE_RUN_ID_ENV } from "../infra/update-control-plane-sentinel.js";
 import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js";
 import { createUpdateFailureFact } from "../infra/update-failure-facts.js";
@@ -6,7 +9,10 @@ import { inspectUpdateRepairDriverAdmission } from "../infra/update-run-activity
 import { recordUpdateRunRepairContinuation } from "../infra/update-run-ledger.js";
 import { createUpdateRunAdmissionReader } from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
+import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { openDoctorStateSchemaReadAdmission } from "../state/openclaw-state-db-doctor-schema.js";
+import { readDoctorGatewayOwnerLease } from "./doctor-maintenance-inspection.js";
+import type { createDoctorMaintenanceState } from "./doctor-maintenance-state.js";
 import type { DoctorMaintenanceParams } from "./doctor-maintenance-types.js";
 
 export function resolveDoctorUpdateAdmission(
@@ -102,4 +108,97 @@ export function resolveDoctorUpdateAdmission(
       }
     },
   };
+}
+
+/** A startup lease may defer inspection, never the service stop or an acquired writer. */
+export function createDoctorStartupAdmission(options: {
+  env: NodeJS.ProcessEnv;
+  inspection: PreManagedServiceStop;
+  state: Pick<
+    Awaited<ReturnType<typeof createDoctorMaintenanceState>>,
+    "acquire" | "owner" | "env"
+  >;
+  updateInProgress: boolean;
+  signal: AbortSignal;
+  remainingMs: () => number | undefined;
+  onAuthorityRefused: () => void;
+}) {
+  const { env, inspection, state, signal, remainingMs, updateInProgress, onAuthorityRefused } =
+    options;
+  const readDuringStartup = async <T>(read: () => T | Promise<T>): Promise<T> => {
+    if (!updateInProgress) {
+      return await read();
+    }
+    const { readServiceStartupState } =
+      await import("../cli/daemon-cli/service-start-maintenance.js");
+    return await readServiceStartupState(read, "repair", undefined, {
+      signal,
+      remainingMs,
+    });
+  };
+  const readAdmission = async <T>(read: () => T): Promise<T> => {
+    try {
+      return await readDuringStartup(read);
+    } catch (error) {
+      onAuthorityRefused();
+      throw error;
+    }
+  };
+
+  const acquireBeforeStop = async ({
+    assertDeadline,
+    assertCallerCurrent,
+    admitted,
+  }: {
+    assertDeadline: (() => void) | undefined;
+    assertCallerCurrent: (() => void) | undefined;
+    admitted: ReturnType<typeof resolveDoctorUpdateAdmission> | undefined;
+  }) => {
+    const refusal = await readDuringStartup(async () => {
+      try {
+        await state.acquire(assertDeadline);
+      } catch (error) {
+        if (state.owner || hasCommandProcessCleanupError(error)) {
+          return { error };
+        }
+        // A running managed Gateway legitimately owns this state until its
+        // service is stopped. Any other holder is knowable before that mutation.
+        const servingOwner = await readDoctorGatewayOwnerLease(state.env, signal);
+        const legacyGatewayLock = servingOwner
+          ? undefined
+          : await readActiveGatewayLockIdentity({
+              env: inspection.serviceEnv ?? env,
+              requireInspection: true,
+            });
+        signal.throwIfAborted();
+        assertCallerCurrent?.();
+        try {
+          admitted?.assertCurrent();
+        } catch (admissionError) {
+          if (
+            !updateInProgress ||
+            !(admissionError instanceof StateDatabaseOfflineMaintenanceError)
+          ) {
+            onAuthorityRefused();
+          }
+          throw admissionError;
+        }
+        if (
+          !inspection.running ||
+          !(
+            (servingOwner?.state === "live" && servingOwner.mode === "supervised") ||
+            (inspection.servicePid !== undefined &&
+              legacyGatewayLock?.pid === inspection.servicePid)
+          )
+        ) {
+          return { error };
+        }
+      }
+      return undefined;
+    });
+    if (refusal) {
+      throw refusal.error;
+    }
+  };
+  return { readAdmission, acquireBeforeStop };
 }

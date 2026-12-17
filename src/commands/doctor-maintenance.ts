@@ -7,7 +7,6 @@ import { GatewayServiceAuthorityError } from "../daemon/service-update-authority
 import { acquireWithWait } from "../infra/acquire-with-wait.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { assertLegacyGatewayStoppedForMaintenance } from "../infra/gateway-lock-legacy.js";
-import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { GatewayStateOwnerContentionError } from "../infra/gateway-state-owner.js";
 import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
@@ -23,12 +22,14 @@ import {
   admitDoctorAgentLeases,
   preflightExternalDoctorAgentLease,
 } from "./doctor-agent-lease-refusal.js";
-import { resolveDoctorUpdateAdmission } from "./doctor-maintenance-admission.js";
+import {
+  createDoctorStartupAdmission,
+  resolveDoctorUpdateAdmission,
+} from "./doctor-maintenance-admission.js";
 import { formatDoctorRecoveryHint, holdDoctorMaintenanceExit } from "./doctor-maintenance-exit.js";
 import {
   assertDoctorMaintenanceInspection,
   createDoctorMaintenanceRefusal,
-  readDoctorGatewayOwnerLease,
   readOfflineAppOwnedDoctorInspection,
 } from "./doctor-maintenance-inspection.js";
 import {
@@ -69,7 +70,8 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
   const env = { ...sourceEnv, ...(params.runId ? { [UPDATE_RUN_ID_ENV]: params.runId } : {}) };
   // Ordinary activation remains with the parent. Stale-instance recovery below
   // retains custody through offline repair and verified restoration.
-  const updateRepair = isDoctorUpdateRepairMode(resolveDoctorRepairMode(params.options, env));
+  const repairMode = resolveDoctorRepairMode(params.options, env);
+  const updateRepair = isDoctorUpdateRepairMode(repairMode);
   const waitForMaintenance = updateRepair || params.waitForMaintenance === true;
   const parentActivation = updateRepair ? resolveUpdateParentGatewayActivation(env) : undefined;
   // Repair discovery can execute plugins and open writable state. Establish
@@ -461,15 +463,29 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
         }
         // An offline service is not proof that no update owns it: the package updater
         // replaces the live tree after its stop, outside the service operation lock.
-        if (inspection.serviceUpdateVerdict?.kind !== "absent") {
-          assertAuthority(() => {
-            const admitted = resolveDoctorUpdateAdmission(env, undefined, params.legacyPostCore);
-            // Storage guards can run inside a transaction; receipts belong to service admission.
-            assertUpdateAdmissionReadCurrent = () => assertAuthority(admitted.assertCurrent);
-            const checkAndRecord = () => assertAuthority(admitted.recordContinuation);
-            assertUpdateAdmissionCurrent = () =>
-              state.resources ? state.run(checkAndRecord) : checkAndRecord();
-          });
+        const startup = createDoctorStartupAdmission({
+          env,
+          inspection,
+          state,
+          updateInProgress: repairMode.updateInProgress,
+          signal: resolveCommandProcessSignal(exit.signal) ?? exit.signal,
+          remainingMs: remainingServiceInspectionMs,
+          onAuthorityRefused: () => {
+            authorityRefused = true;
+          },
+        });
+        const admitted =
+          inspection.serviceUpdateVerdict?.kind === "absent"
+            ? undefined
+            : await startup.readAdmission(() =>
+                resolveDoctorUpdateAdmission(env, undefined, params.legacyPostCore),
+              );
+        if (admitted) {
+          // Storage guards can run inside a transaction; receipts belong to service admission.
+          assertUpdateAdmissionReadCurrent = () => assertAuthority(admitted.assertCurrent);
+          const checkAndRecord = () => assertAuthority(admitted.recordContinuation);
+          assertUpdateAdmissionCurrent = () =>
+            state.resources ? state.run(checkAndRecord) : checkAndRecord();
         }
         if (inspection.serviceUpdateVerdict?.kind === "owned" && inspection.serviceEnv) {
           assertDoctorServiceSelection(env, inspection.serviceEnv);
@@ -478,7 +494,7 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
           root: params.root,
           env,
           before: inspection,
-          assertCurrent: assertUpdateAdmissionCurrent,
+          assertCurrent: admitted && (() => startup.readAdmission(admitted.recordContinuation)),
         });
         if (
           parentActivation !== undefined &&
@@ -491,36 +507,7 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
             { kind: "data-at-risk", reason: "gateway-state-unverified" },
           );
         }
-        try {
-          await state.acquire(assertDeadline);
-        } catch (error) {
-          if (hasCommandProcessCleanupError(error)) {
-            throw error;
-          }
-          // A running managed Gateway legitimately owns this state until its
-          // service is stopped. Any other holder is knowable before that mutation.
-          const observationSignal = resolveCommandProcessSignal(exit.signal) ?? exit.signal;
-          const servingOwner = await readDoctorGatewayOwnerLease(state.env, observationSignal);
-          const legacyGatewayLock = servingOwner
-            ? undefined
-            : await readActiveGatewayLockIdentity({
-                env: inspection.serviceEnv ?? env,
-                requireInspection: true,
-              });
-          observationSignal.throwIfAborted();
-          assertCallerCurrent?.();
-          assertUpdateAdmissionReadCurrent?.();
-          if (
-            !inspection.running ||
-            !(
-              (servingOwner?.state === "live" && servingOwner.mode === "supervised") ||
-              (inspection.servicePid !== undefined &&
-                legacyGatewayLock?.pid === inspection.servicePid)
-            )
-          ) {
-            throw error;
-          }
-        }
+        await startup.acquireBeforeStop({ assertDeadline, assertCallerCurrent, admitted });
         if (inspection.serviceUpdateVerdict?.kind === "owned") {
           inspectingActivation = false;
           if (inspection.serviceEnv) {
