@@ -34,7 +34,7 @@ import {
   withFileMutationQueueKeysResolution,
 } from "./sessions/tools/file-mutation-queue.js";
 import { ToolInputError } from "./tool-input-error.js";
-import { resolveHostRootAsync } from "./workspace-write-scope.js";
+import { assertNoGitPathSegment, resolveHostRootAsync } from "./workspace-write-scope.js";
 
 export type ApplyPatchSummary = {
   added: string[];
@@ -340,11 +340,13 @@ async function resolveOrderedPatchPath(
     target = await resolvePatchPath(rawFilePath, options, aliasPolicy);
   } catch (error) {
     const removed = findUnlinkedPath(unlinked, { lexical }, options);
-    const placeholder = { resolved: lexical, display: rawFilePath };
     if (removed) {
+      if (!options.sandbox && options.workspaceOnly !== false && options.strictWorkspaceRoot) {
+        assertNoGitPathSegment(lexical);
+      }
       const queueKey = removed.key;
       return {
-        target: { ...placeholder, queueKey },
+        target: { resolved: lexical, display: rawFilePath, queueKey },
         stage: removed.stage,
         keys: [queueKey],
         readmit: true,

@@ -350,6 +350,16 @@ function* isGitMetadata(
   );
 }
 
+function gitMetadataError(absolutePath: string): Error {
+  return new Error(`Git metadata is outside the writable workspace: ${absolutePath}`);
+}
+
+export function assertNoGitPathSegment(target: string, requestedPath = target): void {
+  if (target.split(path.sep).some((segment) => segment.toLowerCase() === ".git")) {
+    throw gitMetadataError(requestedPath);
+  }
+}
+
 function* selectHostWorkspaceRoot(
   root: string,
   absolutePath: string,
@@ -363,13 +373,15 @@ function* selectHostWorkspaceRoot(
   const canonicalRoot = yield* canonicalPath(resolvedRoot, synchronous);
   const repository = yield* findRepository(canonicalRoot, synchronous);
   const inConfiguredRoot = isPathInside(resolvedRoot, target);
+  assertNoGitPathSegment(target, absolutePath);
+  if (canonicalTarget !== target) {
+    assertNoGitPathSegment(canonicalTarget, absolutePath);
+  }
   if (
-    [target, canonicalTarget].some((entry) =>
-      entry.split(path.sep).some((segment) => segment.toLowerCase() === ".git"),
-    ) ||
-    (repository && (yield* isGitMetadata(repository, canonicalTarget, canonicalRoot, synchronous)))
+    repository &&
+    (yield* isGitMetadata(repository, canonicalTarget, canonicalRoot, synchronous))
   ) {
-    throw new Error(`Git metadata is outside the writable workspace: ${absolutePath}`);
+    throw gitMetadataError(absolutePath);
   }
   if (
     strictWorkspaceRoot ||
