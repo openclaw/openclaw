@@ -115,14 +115,29 @@ export function createSlackMessageHandler(params: {
     channel: "slack",
     serializeImmediate: true,
     resolveDebounceMs: (entry) => entry.debounceMs,
-    canAppend: (entry, [first]) =>
-      resolveSlackDebounceThreadTs(entry.message) ===
-        (first ? resolveSlackDebounceThreadTs(first.message) : undefined) &&
-      entry.agentViewRootTs === first?.agentViewRootTs &&
-      entry.replyRootSessionKey === first?.replyRootSessionKey &&
-      entry.buffered?.laneKey === first?.buffered?.laneKey &&
-      JSON.stringify(normalizeSlackAppContextEntities(entry.message.app_context)) ===
-        JSON.stringify(normalizeSlackAppContextEntities(first?.message.app_context)),
+    canAppend: (entry, pending) => {
+      const [first] = pending;
+      if (
+        resolveSlackDebounceThreadTs(entry.message) !==
+          (first ? resolveSlackDebounceThreadTs(first.message) : undefined) ||
+        entry.agentViewRootTs !== first?.agentViewRootTs ||
+        entry.buffered?.laneKey !== first?.buffered?.laneKey ||
+        JSON.stringify(normalizeSlackAppContextEntities(entry.message.app_context)) !==
+          JSON.stringify(normalizeSlackAppContextEntities(first?.message.app_context))
+      ) {
+        return false;
+      }
+      if (
+        first &&
+        first.replyRootSessionKey === undefined &&
+        entry.replyRootSessionKey !== undefined
+      ) {
+        for (const queued of pending) {
+          queued.replyRootSessionKey ??= entry.replyRootSessionKey;
+        }
+      }
+      return entry.replyRootSessionKey === first?.replyRootSessionKey;
+    },
     buildKey: (entry) =>
       buildSlackDebounceKey(entry.message, ctx.accountId, entry.opts.eventScope?.teamId),
     shouldDebounce: (entry) =>
@@ -255,6 +270,14 @@ export function createSlackMessageHandler(params: {
                 releaseClaims();
                 return false;
               }
+              const replyRootSessionKey =
+                last.replyRootSessionKey ??
+                resolveReplyRootSessionKey(runtimeContext, last.message, last.opts.eventScope);
+              if (last.replyRootSessionKey === undefined && replyRootSessionKey !== undefined) {
+                for (const entry of entries) {
+                  entry.replyRootSessionKey ??= replyRootSessionKey;
+                }
+              }
               const combinedText =
                 surviving.length === 1
                   ? (last.message.text ?? "")
@@ -273,9 +296,7 @@ export function createSlackMessageHandler(params: {
                   surviving.length === 1
                     ? last.message.attachments
                     : surviving.flatMap(({ message }) => message.attachments ?? []),
-                [draftReplySession]:
-                  last.replyRootSessionKey ??
-                  resolveReplyRootSessionKey(runtimeContext, last.message, last.opts.eventScope),
+                [draftReplySession]: replyRootSessionKey,
               };
               const sourceMessageIds = surviving.flatMap((entry) =>
                 entry.message.ts ? [entry.message.ts] : [],

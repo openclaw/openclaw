@@ -26,6 +26,7 @@ import {
 } from "./message-handler/prepare.test-helpers.js";
 import type { PreparedSlackMessage } from "./message-handler/types.js";
 import * as sessionRuns from "./session-run-targets.js";
+import { resolveSlackAgentRoute } from "./workspace-routing.js";
 
 type HandlerParams = Parameters<typeof createSlackMessageHandler>[0];
 type DispatchReplayGuard = ReturnType<typeof dedupe.createSlackMessageDispatchReplayGuard>;
@@ -699,6 +700,56 @@ describe("createSlackMessageHandler", () => {
       });
     },
   );
+
+  it("batches replies across root startup but separates replies after completion", async () => {
+    await withDurableDms(async ({ ctx, receiveDm, waitForBuffered, flush, ingress, queue }) => {
+      const thread = { channel: "C_TEST", channel_type: "channel", thread_ts: "0.9" } as const;
+      const route = resolveSlackAgentRoute({
+        cfg: ctx.cfg,
+        accountId: ctx.accountId,
+        peer: { kind: "channel", id: thread.channel },
+      });
+      prepareMock.mockResolvedValue({ ctxPayload: {}, route });
+      dispatchMock.mockImplementation(async ({ turnAdoptionLifecycle }) => {
+        turnAdoptionLifecycle?.onDeferred?.();
+      });
+      await receiveDm("first", "1.0", thread);
+      await waitForBuffered("1.0");
+      const finishRoot = sessionRuns.registerSlackSessionRun(
+        ctx,
+        { channelId: thread.channel, requestRootTs: thread.thread_ts },
+        route,
+      );
+      try {
+        await receiveDm("second", "1.1", thread);
+        await waitForBuffered("1.0", "1.1");
+        finishRoot();
+        await receiveDm("third", "1.2", thread);
+        await flush("1.0", "1.1", "1.2");
+        await ingress.waitForIdle();
+        expect(prepareMock.mock.calls).toMatchObject([
+          [
+            {
+              message: { text: "first\nsecond", [draftReplySession]: route.sessionKey },
+              opts: { sourceMessageIds: ["1.0", "1.1"] },
+            },
+          ],
+          [
+            {
+              message: { text: "third", [draftReplySession]: undefined },
+              opts: { sourceMessageIds: ["1.2"] },
+            },
+          ],
+        ]);
+        for (const [turn] of dispatchMock.mock.calls) {
+          await turn.turnAdoptionLifecycle!.onAdopted();
+        }
+        expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
+      } finally {
+        finishRoot();
+      }
+    });
+  });
 
   it("separates replies received before and after a group DM task finishes", async () => {
     useRealDebouncer = createRealDebouncer;
