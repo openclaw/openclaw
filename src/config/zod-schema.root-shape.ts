@@ -425,6 +425,11 @@ export const OpenClawSchemaShape = {
           enabled: z.boolean().optional(),
         })
         .optional(),
+      announce: z
+        .strictObject({
+          inspectLinks: z.enum(["always", "errors", "never"]).optional(),
+        })
+        .optional(),
       webhookToken: SecretInputSchema.optional().register(sensitive),
       webhookSsrfPolicy: SsrFPolicyConfigSchema.optional(),
       sessionRetention: z.union([z.string(), z.literal(false)]).optional(),
