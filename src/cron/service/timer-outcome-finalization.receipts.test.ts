@@ -12,6 +12,7 @@ import {
   runOpenClawStateWriteTransaction,
 } from "../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import * as stateWorkerStore from "../../state/openclaw-state-worker-store.js";
 import { advanceCronActiveJobGeneration, markCronJobActive } from "../active-jobs.js";
 import { readCronRunHistoryPageForTests } from "../run-history.test-support.js";
 import {
@@ -105,6 +106,58 @@ function completion(
 }
 
 describe("cron outcome receipt finalization", () => {
+  it("lets unrelated cron mutations proceed between receipt retries", async () => {
+    const { storePath } = fixtures.makeStorePath();
+    const startedAt = Date.now();
+    const job = dueJob("contended-receipt", startedAt);
+    job.failureAlert = false;
+    const sibling = dueJob("unrelated-job", startedAt, startedAt + 60_000);
+    await saveCronStore(storePath, { version: 1, jobs: [job, sibling] });
+    const receipt = claimReceipt(storePath, job, startedAt);
+    const state = createState(storePath, startedAt + 10);
+    const settled = createDeferred<{ hadPotentialSideEffects: boolean }>();
+    const rejected = createDeferred();
+    const settlements: Promise<unknown>[] = [];
+    const original = stateWorkerStore.executeOpenClawStateWorker;
+    let blockReceipts = false;
+    const write: typeof original = async (context, operation) => {
+      if (operation.type === "cron.finalizeRuns" && blockReceipts) {
+        rejected.resolve();
+        throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+      }
+      return await original(context, operation);
+    };
+    const spy = vi.spyOn(stateWorkerStore, "executeOpenClawStateWorker").mockImplementation(write);
+    let changed = false;
+    let mutation: Promise<unknown> | undefined;
+    try {
+      await finalizeCompletedCronRunOutcomes(
+        state,
+        [
+          completion(job, startedAt, startedAt + 10, receipt, {
+            status: "error",
+            error: "provider overloaded",
+            executionSettlement: settled.promise,
+          }),
+        ],
+        { onReceiptSettlement: (settlement) => settlements.push(settlement) },
+      );
+      blockReceipts = true;
+      settled.resolve({ hadPotentialSideEffects: false });
+      await rejected.promise;
+      mutation = update(state, sibling.id, { name: "updated during retry backoff" }).then(() => {
+        changed = true;
+        blockReceipts = false;
+      });
+      await vi.waitFor(() => expect(changed).toBe(true), { timeout: 5_000 });
+    } finally {
+      blockReceipts = false;
+      settled.resolve({ hadPotentialSideEffects: false });
+      await Promise.allSettled([...settlements, ...(mutation ? [mutation] : [])]);
+      spy.mockRestore();
+    }
+  });
+
   it.each([
     { effects: false, late: false },
     { effects: true, late: false },
@@ -252,6 +305,8 @@ describe("cron outcome receipt finalization", () => {
     "handover-global-route",
     "handover-global-off-effects",
     "handover-global-route-effects",
+    "handover-failed",
+    "handover-failed-effects",
   ] as const)("honors a changed repair policy before settlement (%s)", async (policy) => {
     const { storePath } = fixtures.makeStorePath();
     const startedAt = Date.now();
@@ -272,13 +327,25 @@ describe("cron outcome receipt finalization", () => {
         throw new Error("synthetic repair failure");
       }
     });
-    const send = vi.fn(async () => {});
+    const enqueue = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>(async () => ({
+      ok: true,
+    }));
+    const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(async (params) => {
+      if (policy.startsWith("handover-failed")) {
+        await params.onDeliverySettled({
+          delivered: false,
+          status: "not-delivered",
+          error: "synthetic alert delivery failure",
+        });
+      }
+    });
     let currentCronConfig: NonNullable<CronServiceDeps["cronConfig"]> = {
       failureAlert: { enabled: true, after: 1 },
     };
     const state = createState(storePath, startedAt + 10, {
       runCronFailureRepair: repair,
       sendCronFailureAlert: send,
+      enqueueSessionEvent: enqueue,
       cronConfig: currentCronConfig,
       resolveCronConfig: () => currentCronConfig,
     });
@@ -343,6 +410,14 @@ describe("cron outcome receipt finalization", () => {
     settled.resolve({ hadPotentialSideEffects: policy.endsWith("-effects") });
     await Promise.all(settlements);
     expect(repair).toHaveBeenCalledTimes(policy === "keep" || policy === "repair-route" ? 1 : 0);
+    if (policy.startsWith("handover-failed")) {
+      await vi.waitFor(() =>
+        expect(enqueue).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.objectContaining({ jobId: job.id, skipRepairAfterPost: true }),
+        ),
+      );
+    }
     if (policy === "handover-off" || policy.includes("global-off")) {
       expect(send).not.toHaveBeenCalled();
     } else if (policy === "direct") {

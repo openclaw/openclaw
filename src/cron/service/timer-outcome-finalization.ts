@@ -162,48 +162,48 @@ export async function finalizeCompletedCronRunOutcomes(
           const hadPotentialSideEffects =
             outcome.hadPotentialSideEffects === true ||
             (settled.status === "fulfilled" && settled.value?.hadPotentialSideEffects === true);
-          const notifications = await locked(state, async () => {
-            const settlementRevision = getCronJobsStoreRevision(storeKey);
-            const receiptInput = {
-              ...input,
-              snapshot: {
-                ...input.snapshot,
-                receiptOnly: true,
-                nowMs: state.deps.nowMs(),
-                deferredRepairNotificationId: heldRepairs.get(outcome.jobId),
-                cronConfig: state.deps.resolveCronConfig?.() ?? state.deps.cronConfig,
-                reconcileSideEffects:
-                  outcome.hadPotentialSideEffects !== true && hadPotentialSideEffects,
-                outcomes: [
-                  {
-                    ...input.snapshot.outcomes[index]!,
-                    executionPending: false,
-                    hadPotentialSideEffects,
-                    terminalOneShot: initiallyTerminal,
+          const notifications = await retryContendedFinalization(
+            () =>
+              locked(state, async () => {
+                const settlementRevision = getCronJobsStoreRevision(storeKey);
+                const receiptInput = {
+                  ...input,
+                  snapshot: {
+                    ...input.snapshot,
+                    receiptOnly: true,
+                    nowMs: state.deps.nowMs(),
+                    deferredRepairNotificationId: heldRepairs.get(outcome.jobId),
+                    cronConfig: state.deps.resolveCronConfig?.() ?? state.deps.cronConfig,
+                    reconcileSideEffects:
+                      outcome.hadPotentialSideEffects !== true && hadPotentialSideEffects,
+                    outcomes: [
+                      {
+                        ...input.snapshot.outcomes[index]!,
+                        executionPending: false,
+                        hadPotentialSideEffects,
+                        terminalOneShot: initiallyTerminal,
+                      },
+                    ],
                   },
-                ],
-              },
-            };
-            const { outcome: settledResult } = await retryContendedFinalization(
-              () =>
-                executeOpenClawStateWorker(context, {
+                };
+                const { outcome: settledResult } = await executeOpenClawStateWorker(context, {
                   type: "cron.finalizeRuns",
                   input: receiptInput,
-                }),
-              canRetry,
-            );
-            const current =
-              state.handedOver === true ||
-              (!state.stopped && state.lifecycleGeneration === lifecycleGeneration);
-            if (current && settledResult.changed) {
-              applyCronRuntimeRowsToState(state, settledResult.upsertedJobs, [], {
-                publish: false,
-              });
-              noteLoadedCronStoreCommit(state, settlementRevision);
-              publishDurableNextRunChanges({ state, storeJobs: state.store?.jobs ?? [] });
-            }
-            return current ? settledResult.notifications : [];
-          });
+                });
+                const current =
+                  state.handedOver === true ||
+                  (!state.stopped && state.lifecycleGeneration === lifecycleGeneration);
+                if (current && settledResult.changed) {
+                  applyCronRuntimeRowsToState(state, settledResult.upsertedJobs, [], {
+                    publish: false,
+                  });
+                  noteLoadedCronStoreCommit(state, settlementRevision);
+                  publishDurableNextRunChanges({ state, storeJobs: state.store?.jobs ?? [] });
+                }
+                return current ? settledResult.notifications : [];
+              }),
+            canRetry,
+          );
           wakeCronRunQueues(state);
           void runPostPersistCronNotifications(state, notifications).catch((error: unknown) => {
             state.deps.log.warn(
