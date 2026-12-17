@@ -99,6 +99,24 @@ export async function hasExecutableCommand(
         )
       : raw;
     const body = normalizeCommandBody(prepared, { ...options, preserveArguments: true });
+    if (cfg.session?.resetTriggers?.length) {
+      const { resolveSessionResetCommand } = await import("./reply/session-reset-command.js");
+      const reset = resolveSessionResetCommand({
+        ctx: { ...options.groupContext, BotUsername: options.botUsername },
+        cfg,
+        agentId:
+          options.agentId ??
+          (await import("../agents/agent-scope-config.js")).resolveDefaultAgentId(cfg),
+        isGroup: Boolean(options.groupContext),
+        commandText: body,
+        rawText: raw,
+        resetTriggers: cfg.session.resetTriggers,
+        resetAuthorized: true,
+      });
+      if (reset.matchedResetTriggerLower) {
+        return true;
+      }
+    }
     if (isAbortRequestText(body, options) || isBangCommandInput(body)) {
       return true;
     }

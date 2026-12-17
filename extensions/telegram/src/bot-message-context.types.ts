@@ -39,7 +39,6 @@ export type TelegramMessageContextOptions = {
   directUserMessage?: boolean;
   commandSource?: "text" | "native";
   preparedCommandSource?: ChannelCommandSource;
-  preparedCommandContext?: Pick<MsgContext, "CommandBody" | "CommandInterpretationSuppressed">;
   forceWasMentioned?: boolean;
   messageIdOverride?: string;
   receivedAtMs?: number;

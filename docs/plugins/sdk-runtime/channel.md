@@ -48,7 +48,7 @@ idempotent; progress does not establish completion.
     | `threadBindings` | Adjust idle-timeout/max-age for bound session threads. |
     | `runtimeContexts` | Register, read, and watch process-local per-channel/account/capability context. |
 
-    Async `api.runtime.channel.commands.hasExecutableCommand(text, cfg, options)` checks one or more text candidates with the command parsers and routed workspace skills. Pass the agent, session, channel skill filter, and group mention context. It requires an active or request-scoped plugin registry and does not authorize or execute commands. `shouldComputeCommandAuthorized` remains a broader authorization-preflight hint.
+    Optional async `api.runtime.channel.commands.hasExecutableCommand(text, cfg, options)` checks one or more text candidates with the command parsers and routed workspace skills. The host supplies and scopes it; channel plugins do not implement it. Pass the agent, session, channel skill filter, and group mention context. It does not authorize or execute commands. Older runtime implementations can omit it; Telegram then retains the original command-eligible batch instead of applying buffered edits. `shouldComputeCommandAuthorized` remains a broader authorization-preflight hint.
 
     `api.runtime.channel.media` is the preferred surface for channel media downloads and storage:
 

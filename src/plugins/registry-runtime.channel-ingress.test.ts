@@ -144,6 +144,19 @@ afterEach(async () => {
   audits.clear();
 });
 
+it("accepts a runtime without optional command recognition", () => {
+  const runtime: PluginRuntime = createPluginRuntime();
+  delete runtime.channel.commands.hasExecutableCommand;
+  const registryBuilder = createRegistry(runtime);
+  const record = createPluginRecord({ id: "older-runtime", origin: "bundled" });
+  const api = registryBuilder.createApi(record, { config: {} });
+  registryBuilder.registry.plugins.push(record);
+  markPluginRegistryActive(registryBuilder.registry);
+  cleanups.push(() => markPluginRegistryRetired(registryBuilder.registry));
+  expect(api.runtime.channel.commands.hasExecutableCommand).toBeUndefined();
+  expect(api.runtime.channel.commands.isControlCommandMessage("/status")).toBe(true);
+});
+
 it("keeps adopted channel operations usable after their captured registry is collected", async () => {
   const references: WeakRef<object>[] = [];
   class RetainedService {
@@ -181,6 +194,9 @@ it("keeps adopted channel operations usable after their captured registry is col
   markPluginRegistryActive(registryBuilder.registry);
   const capturedChannel = api.runtime.channel;
   const retainedRecognizer = capturedChannel.commands.hasExecutableCommand;
+  if (!retainedRecognizer) {
+    throw new Error("Host command recognizer is missing");
+  }
   const current = createEmptyPluginRegistry();
   current.plugins.push(record);
   current.channels.push(...registryBuilder.registry.channels);
@@ -211,7 +227,7 @@ it("keeps adopted channel operations usable after their captured registry is col
       await resource.runInAsyncScope(async () => {
         const channel = readChannel();
         expect(
-          await channel.commands.hasExecutableCommand(
+          await channel.commands.hasExecutableCommand?.(
             "/buffer-scope-probe",
             {},
             { channel: record.id },

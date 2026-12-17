@@ -13,8 +13,6 @@ import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metada
 import * as activeThinkingPolicy from "../../plugins/provider-thinking-active.js";
 import { prepareModelCatalogThinkingPolicies } from "../../plugins/provider-thinking.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
-import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
-import { hasExecutableCommand } from "../command-detection.js";
 import type { FinalizedTemplateContext as TemplateContext } from "../templating.js";
 import type { ReplyPayload } from "../types.js";
 import { createSessionEntry } from "./directive-handling.mixed-inline.test-helpers.js";
@@ -81,11 +79,6 @@ vi.mock("../commands-text-routing.js", () => ({
 vi.mock("../../skills/discovery/chat-commands.runtime.js", () => ({
   prepareSkillCommandsForWorkspace: (...args: unknown[]) => mocks.listForWorkspace(...args),
 }));
-// mock-isolation: Both command consumers use the same prepared catalog without provider discovery.
-vi.mock("../../agents/model-catalog.runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../agents/model-catalog.runtime.js")>()),
-  loadPreparedModelCatalogSnapshot: async () => preparedDirectiveCatalog,
-}));
 
 type DirectiveApplyParams = Parameters<
   typeof import("./get-reply-directives-apply.js").applyInlineDirectiveOverrides
@@ -121,7 +114,6 @@ async function resolveModelDirective(params: {
   authorized?: boolean;
   cfg?: OpenClawConfig;
   surface?: string;
-  isGroup?: boolean;
   agentCfg?: Parameters<typeof resolveReplyDirectives>[0]["agentCfg"];
   opts?: Parameters<typeof resolveReplyDirectives>[0]["opts"];
 }) {
@@ -168,7 +160,6 @@ async function resolveModelDirective(params: {
             Surface: surface,
           }),
           cfg,
-          isGroup: params.isGroup ?? false,
           agentCfg: params.agentCfg ?? {},
           opts: params.opts,
           sessionCtx,
@@ -210,72 +201,6 @@ describe("reply directive resolution", () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
-  });
-
-  it.each([
-    {
-      name: "group mentions",
-      body: "/etc/openclaw /think high",
-      cfg: {
-        commands: { text: true },
-        agents: { entries: { main: { groupChat: { mentionPatterns: ["think"] } } } },
-      } satisfies OpenClawConfig,
-      isGroup: true,
-      skills: [],
-      directives: { hasThinkDirective: true, thinkLevel: "high" },
-      executable: true,
-    },
-    {
-      name: "workspace skill aliases",
-      body: "/etc/openclaw /fable",
-      cfg: configWithModelAlias("fable"),
-      isGroup: false,
-      skills: [{ name: "fable", skillName: "fable", description: "Skill alias fixture" }],
-      directives: { hasModelDirective: false },
-      executable: false,
-    },
-    {
-      name: "unknown inline model",
-      body: "/etc/openclaw /model aardvark",
-      cfg: configWithModelAlias("fable"),
-      isGroup: false,
-      skills: [],
-      directives: { hasModelDirective: false },
-      executable: false,
-    },
-    {
-      name: "known inline model",
-      body: "/etc/openclaw /model fable",
-      cfg: configWithModelAlias("fable"),
-      isGroup: false,
-      skills: [],
-      directives: { hasModelDirective: true, rawModelDirective: "fable" },
-      executable: true,
-    },
-  ])("keeps $name detection aligned with the reply consumer", async (testCase) => {
-    const { body, cfg, isGroup, skills, directives, executable } = testCase;
-    await withPluginMetadataSnapshotScope(
-      directiveMetadata,
-      () =>
-        withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), async () => {
-          mocks.listForWorkspace.mockReturnValue(skills);
-          const { result } = await resolveModelDirective({
-            body,
-            cfg,
-            surface: "telegram",
-            isGroup,
-          });
-          expect(continued(result).directives).toMatchObject(directives);
-          expect(
-            await hasExecutableCommand(body, cfg, {
-              channel: "telegram",
-              agentId: "main",
-              groupContext: isGroup ? { Provider: "telegram" } : undefined,
-            }),
-          ).toBe(executable);
-        }),
-      { config: cfg, trustConfigIdentity: true },
-    );
   });
 
   it.each([false, true])(

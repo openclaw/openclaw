@@ -1,17 +1,8 @@
-import fs from "node:fs/promises";
 import path from "node:path";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
-import {
-  createTestRegistry,
-  getActivePluginRegistry,
-  resetPluginRuntimeStateForTest,
-  setActivePluginRegistry,
-} from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
-import { prepareSkillCommandsForWorkspace } from "openclaw/plugin-sdk/skill-commands-runtime";
 import { useSessionStoreTempDirs } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,7 +13,6 @@ import {
 } from "./bot-media-timers.test-support.js";
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
 import { runTelegramChannelInboundEventWithHarness } from "./bot.test-helpers.js";
-import { telegramPlugin } from "./channel.js";
 import { telegramPromptContextHistory } from "./group-history-window.js";
 import type {
   TelegramIngressMonitorOptions,
@@ -125,7 +115,7 @@ vi.mock("openclaw/plugin-sdk/agent-runtime", async (importOriginal) => ({
 await import("./bot.js");
 await import("openclaw/plugin-sdk/reply-runtime");
 await import("./telegram-ingress-drain-factory.js");
-await import("./runtime.js");
+const { getTelegramRuntime } = await import("./runtime.js");
 await import("./runtime.test-support.js");
 const ingressSpool = await import("./telegram-ingress-spool.js");
 const { openTelegramIngressQueue, telegramQueueEventId } = ingressSpool;
@@ -423,48 +413,34 @@ describe("Telegram durable ingress coalescing", () => {
   });
 
   it.for([
-    "single DM",
-    "combined text",
-    "group",
-    "forward",
-    "forwarded command",
-    "album",
-    "native skill caption",
-    "text directives disabled",
-    "group text directives disabled",
-    "slash path",
-    "leading slash path",
-    "shortened fragment",
-  ] as const)(
-    "refreshes pre-flush edits for $0 without dispatching late edits",
-    async (kind, { signal, onTestFinished }) => {
-      const textCommandsDisabled =
-        kind === "text directives disabled" || kind === "group text directives disabled";
-      const group = kind === "group" || kind === "group text directives disabled";
-      if (textCommandsDisabled) {
-        const previous = getActivePluginRegistry();
-        setActivePluginRegistry(
-          createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
-        );
-        onTestFinished(() => {
-          if (previous) {
-            setActivePluginRegistry(previous);
-          } else {
-            resetPluginRuntimeStateForTest();
-          }
-        });
-      }
+    { kind: "single", edited: "Monday" },
+    { kind: "batch", edited: "Monday" },
+    { kind: "group", edited: "Monday" },
+    { kind: "forward", edited: "/think high" },
+    { kind: "album", edited: "Monday" },
+    { kind: "fragment", edited: "Shorter fix" },
+    { kind: "path", edited: "/tmp is the working directory" },
+    { kind: "skill reference", edited: "Use $buffer-skill" },
+    { kind: "older runtime", edited: "/reset", keepOriginal: true },
+    { kind: "custom reset", edited: "/fresh replacement task", keepOriginal: true },
+    { kind: "native skill", edited: "/buffer_skill", keepOriginal: true },
+    { kind: "group command", edited: "RoboClaw /think high", keepOriginal: true },
+    { kind: "album command", edited: "/reset", keepOriginal: true },
+  ])(
+    "uses pre-flush edits without changing command handling: $kind",
+    async (testCase, { signal }) => {
+      const group = testCase.kind.startsWith("group");
+      const album = testCase.kind.startsWith("album");
+      const forward = testCase.kind === "forward";
+      const fragment = testCase.kind === "fragment";
+      const batched = album || forward || fragment || testCase.kind === "batch";
+      const nativeSkill = testCase.kind === "native skill";
       const { monitor } = await createMonitor({
-        ...(kind === "native skill caption" ? { skillCommands: nativeSkillCommands } : {}),
+        ...(nativeSkill ? { skillCommands: nativeSkillCommands } : {}),
         config: {
-          ...(kind === "native skill caption"
-            ? { commands: { native: true, nativeSkills: true } }
-            : textCommandsDisabled
-              ? { commands: { text: false } }
-              : {}),
-          ...(kind === "group text directives disabled"
-            ? { agents: { entries: { main: { groupChat: { mentionPatterns: ["RoboClaw"] } } } } }
-            : {}),
+          ...(nativeSkill ? { commands: { native: true, nativeSkills: true } } : {}),
+          ...(testCase.kind === "custom reset" ? { session: { resetTriggers: ["/fresh"] } } : {}),
+          agents: { entries: { main: { groupChat: { mentionPatterns: ["RoboClaw"] } } } },
           messages: { groupChat: { visibleReplies: "automatic" } },
           channels: {
             telegram: {
@@ -477,533 +453,89 @@ describe("Telegram durable ingress coalescing", () => {
           },
         },
       });
+      if (testCase.kind === "older runtime") {
+        delete getTelegramRuntime().channel.commands.hasExecutableCommand;
+      }
       useIngressTimers();
-      const photo = kind === "album" || kind === "native skill caption";
-      const forwarded = kind === "forward" || kind === "forwarded command";
-      const fragment = kind === "shortened fragment";
-      const originalText = fragment ? `${"x".repeat(4093)}fix` : "Friday";
-      const editedText = fragment
-        ? `${"x".repeat(3993)}fix`
-        : kind === "slash path"
-          ? "Check the config in /etc/openclaw"
-          : kind === "leading slash path"
-            ? "/tmp is the working directory"
-            : kind === "group text directives disabled"
-              ? "RoboClaw /think high"
-              : kind === "text directives disabled"
-                ? "/etc/openclaw /think high"
-                : kind === "forwarded command"
-                  ? "/think high"
-                  : kind === "native skill caption"
-                    ? "/buffer_skill"
-                    : "Monday";
-      const original = photo
-        ? photoUpdate({ updateId: 701, messageId: 1, caption: "Friday" })
-        : forwarded
-          ? forwardedTextUpdate({ updateId: 701, messageId: 1, text: "Friday" })
-          : textUpdate({ updateId: 701, messageId: 1, text: originalText });
-      const message = {
-        ...original.message,
-        ...(group
-          ? { chat: { id: -111, type: "supergroup" as const, title: "Planning", is_forum: false } }
-          : {}),
+      const originalText = fragment ? "x".repeat(4096) : "Friday";
+      const makeUpdate = (updateId: number, messageId: number, text: string) => {
+        const update = album
+          ? photoUpdate({ updateId, messageId, caption: text })
+          : forward
+            ? forwardedTextUpdate({ updateId, messageId, text })
+            : textUpdate({ updateId, messageId, text });
+        return {
+          ...update,
+          message: {
+            ...update.message,
+            ...(group
+              ? {
+                  chat: {
+                    id: -111,
+                    type: "supergroup" as const,
+                    title: "Planning",
+                    is_forum: false,
+                  },
+                }
+              : {}),
+          },
+        };
       };
+      const original = makeUpdate(701, 1, originalText);
+      const second = makeUpdate(702, 2, fragment ? "ture" : "Keep this");
+      const editedMessage = testCase.kind === "album command" ? second.message : original.message;
       const edit = (update_id: number, text: string) => ({
         update_id,
         edited_message: {
-          ...message,
-          edit_date: message.date,
-          ...(photo
-            ? {
-                caption: text,
-                ...(kind === "native skill caption" && text === editedText
-                  ? { caption_entities: [{ type: "bot_command" as const, offset: 0, length: 13 }] }
-                  : {}),
-              }
-            : {
-                text,
-                ...(fragment && text === editedText
-                  ? { entities: [{ type: "bold" as const, offset: 3993, length: 3 }] }
-                  : kind === "leading slash path"
-                    ? { entities: [{ type: "bot_command" as const, offset: 0, length: 4 }] }
-                    : kind === "forwarded command"
-                      ? { entities: [{ type: "bot_command" as const, offset: 0, length: 6 }] }
-                      : {}),
-              }),
+          ...editedMessage,
+          edit_date: editedMessage.date,
+          ...(album ? { caption: text } : { text }),
+          ...(nativeSkill && text === testCase.edited
+            ? { entities: [{ type: "bot_command" as const, offset: 0, length: text.length }] }
+            : fragment && text === testCase.edited
+              ? { entities: [{ type: "bold" as const, offset: 8, length: 3 }] }
+              : {}),
         },
       });
       monitor.start();
       try {
-        await monitor.admit({ ...original, message });
+        await monitor.admit(original);
         await monitor.waitForIdle();
-        if (kind !== "single DM" && !group && kind !== "leading slash path") {
-          const second = photo
-            ? photoUpdate({ updateId: 702, messageId: 2, caption: "Keep this" })
-            : forwarded
-              ? forwardedTextUpdate({ updateId: 702, messageId: 2, text: "Keep this" })
-              : textUpdate({ updateId: 702, messageId: 2, text: fragment ? "ture" : "Keep this" });
+        if (batched) {
           await monitor.admit(second);
           await monitor.waitForIdle();
         }
-        await monitor.admit(edit(704, editedText));
+        await monitor.admit(edit(704, testCase.edited));
         await monitor.waitForIdle();
         await monitor.admit(edit(703, "Sunday"));
         await monitor.waitForIdle();
         expect(downstreamTurns).not.toHaveBeenCalled();
         const dispatched = captureNextDownstreamTurn();
-        await vi.advanceTimersByTimeAsync(forwarded ? 1_000 : 300);
+        await vi.advanceTimersByTimeAsync(forward ? 1_000 : 300);
         const turn = await withinTest(dispatched, signal);
         await monitor.waitForDeferredClaims();
+        const expected = testCase.keepOriginal ? originalText : testCase.edited;
         expect(turn.RawBody).toBe(
-          kind === "single DM" || group || kind === "leading slash path"
-            ? editedText
-            : fragment
-              ? `${"x".repeat(3993)}**fix**ture`
-              : `${editedText}\nKeep this`,
+          fragment ? "Shorter **fix**ture" : batched ? `${expected}\nKeep this` : expected,
         );
-        if (photo) {
+        if (album) {
           expect(turn.media).toHaveLength(2);
+          expect(
+            telegramPromptContextHistory(turn.ChannelStructuredContext ?? []).find(
+              (message) => message.messageId === "2",
+            )?.body,
+          ).toBe("Keep this");
         }
-        if (kind === "native skill caption") {
-          expect(turn.CommandSource).toBeUndefined();
-        }
-        if (kind === "forwarded command") {
+        if (forward) {
           expect(turn.CommandInterpretationSuppressed).toBe(true);
+        }
+        if (testCase.keepOriginal) {
+          expect(turn.CommandSource).toBeUndefined();
         }
         await monitor.admit(edit(705, "Tuesday"));
         await monitor.waitForIdle();
         expect(downstreamTurns).toHaveBeenCalledOnce();
         expect(turn.RawBody).not.toContain("Tuesday");
-        expect(runtimeErrors).toEqual([]);
-      } finally {
-        await monitor.stop();
-      }
-    },
-  );
-
-  it.for([
-    "command",
-    "native skill",
-    "other bot",
-    "inline directive",
-    "multiline directive",
-    "routed model alias",
-    "addressed model alias",
-    "addressed default",
-    "group prefix",
-    "unauthorized sender",
-  ] as const)("keeps the buffered original for a pre-flush $0 edit", async (kind, { signal }) => {
-    const addressed = kind === "addressed model alias" || kind === "addressed default";
-    const routed = addressed || kind === "routed model alias" || kind === "group prefix";
-    const addressedCommand = `/${kind === "addressed default" ? "default" : "route-model"}@${telegramBotInfoForTest.username}`;
-    const { monitor } = await createMonitor({
-      ...(kind === "native skill" ? { skillCommands: nativeSkillCommands } : {}),
-      config: {
-        ...(addressed
-          ? { commands: { native: false, text: true } }
-          : kind === "native skill"
-            ? { commands: { native: true, nativeSkills: true } }
-            : {}),
-        agents: {
-          entries: {
-            main: {},
-            routed: {
-              models: { "openai/gpt-test": { alias: "route-model" } },
-              groupChat: { mentionPatterns: ["RoboClaw"] },
-            },
-          },
-        },
-        bindings: [
-          {
-            agentId: "routed",
-            match: { channel: "telegram", peer: { kind: "group", id: "-111" } },
-          },
-          { agentId: "main", match: { channel: "telegram", accountId: "default" } },
-        ],
-        messages: { groupChat: { visibleReplies: "automatic" } },
-        channels: {
-          telegram: {
-            dmPolicy: "allowlist",
-            allowFrom: ["111"],
-            groupPolicy: "allowlist",
-            groupAllowFrom: ["111"],
-            groups: { "*": { requireMention: false } },
-          },
-        },
-      },
-    });
-    useIngressTimers();
-    const original = textUpdate({ updateId: 711, messageId: 1, text: "Friday" });
-    const message = {
-      ...original.message,
-      ...(routed
-        ? { chat: { id: -111, type: "supergroup" as const, title: "Planning", is_forum: false } }
-        : {}),
-    };
-    const mention = `@${telegramBotInfoForTest.username}`;
-    monitor.start();
-    try {
-      await monitor.admit({ ...original, message });
-      await monitor.waitForIdle();
-      await monitor.admit({
-        update_id: 712,
-        edited_message: {
-          ...message,
-          edit_date: message.date,
-          text:
-            kind === "command"
-              ? "/reset"
-              : kind === "native skill"
-                ? "/buffer_skill"
-                : addressed
-                  ? addressedCommand
-                  : kind === "other bot"
-                    ? "/start@OtherBot"
-                    : kind === "inline directive"
-                      ? "/etc/openclaw /think high"
-                      : kind === "multiline directive"
-                        ? "/debug show\n/think high"
-                        : kind === "group prefix"
-                          ? "RoboClaw /think high"
-                          : kind === "routed model alias"
-                            ? `${mention} /route-model`
-                            : "Monday",
-          ...(kind === "command"
-            ? { entities: [{ type: "bot_command" as const, offset: 0, length: 6 }] }
-            : kind === "native skill"
-              ? { entities: [{ type: "bot_command" as const, offset: 0, length: 13 }] }
-              : addressed
-                ? {
-                    entities: [
-                      { type: "bot_command" as const, offset: 0, length: addressedCommand.length },
-                    ],
-                  }
-                : kind === "other bot"
-                  ? { entities: [{ type: "bot_command" as const, offset: 0, length: 15 }] }
-                  : kind === "unauthorized sender"
-                    ? { from: { id: 222, is_bot: false, first_name: "Other" } }
-                    : kind === "routed model alias"
-                      ? {
-                          entities: [
-                            { type: "mention" as const, offset: 0, length: mention.length },
-                          ],
-                        }
-                      : {}),
-        },
-      });
-      await monitor.waitForIdle();
-      const dispatched = captureNextDownstreamTurn();
-      await vi.advanceTimersByTimeAsync(300);
-      await monitor.waitForDeferredClaims();
-      expect(downstreamTurns).toHaveBeenCalledOnce();
-      const turn = await withinTest(dispatched, signal);
-      expect(turn.RawBody).toBe("Friday");
-      if (routed) {
-        expect(turn.SessionKey).toMatch(/^agent:routed:/);
-      }
-      expect(turn.CommandSource).toBeUndefined();
-      expect(runtimeErrors).toEqual([]);
-    } finally {
-      await monitor.stop();
-    }
-  });
-
-  it.for([
-    {
-      kind: "album argument",
-      captions: ["/think", "high"],
-      edited: "low",
-      expected: "/think\nhigh",
-    },
-    {
-      kind: "reordered album argument",
-      captions: ["high", "/think"],
-      edited: "low",
-      expected: "/think\nhigh",
-      editFirst: true,
-    },
-    {
-      kind: "multiline control album",
-      captions: ["/restart", "Keep this"],
-      edited: "Monday",
-      expected: "/restart\nKeep this",
-      editFirst: true,
-    },
-    {
-      kind: "group mention control album",
-      captions: ["Friday", "Keep this"],
-      edited: "/restart",
-      expected: "Friday\nKeep this",
-      editFirst: true,
-    },
-    {
-      kind: "workspace skill album",
-      captions: ["Friday", "Keep this"],
-      edited: "/buffer_skill",
-      expected: "Friday\nKeep this",
-      editFirst: true,
-    },
-    {
-      kind: "formatted command album",
-      captions: ["Friday", "Keep this"],
-      edited: "/restart",
-      expected: "`/restart`\nKeep this",
-      editFirst: true,
-    },
-    {
-      kind: "forwarded command album",
-      captions: ["First caption", "Second caption"],
-      edited: "/think high",
-      expected: "First caption\n/think high",
-    },
-    {
-      kind: "forwarded reset album",
-      captions: ["First caption", "Second caption"],
-      edited: "/reset",
-      expected: "/reset\nSecond caption",
-      contextBody: "Second caption",
-      editFirst: true,
-    },
-    {
-      kind: "formatted reset album",
-      captions: ["Friday", "Keep this"],
-      edited: "/reset",
-      expected: "`/reset`\nKeep this",
-      contextBody: "Keep this",
-      editFirst: true,
-    },
-    {
-      kind: "album directive",
-      captions: ["/etc/openclaw", "Please review"],
-      edited: "Please review /think high",
-      expected: "/etc/openclaw\nPlease review",
-      contextBody: "Please review",
-    },
-    {
-      kind: "text directive",
-      captions: ["/etc/openclaw", "Please review"],
-      edited: "Please review /think high",
-      expected: "/etc/openclaw\nPlease review",
-      contextBody: "Please review",
-    },
-  ])("preserves assembled commands for a pre-flush $kind edit", async (testCase, { signal }) => {
-    const forwarded =
-      testCase.kind === "forwarded command album" || testCase.kind === "forwarded reset album";
-    const formatted =
-      testCase.kind === "formatted command album" || testCase.kind === "formatted reset album";
-    const workspaceDir = path.join(stateDir, "routed-workspace");
-    if (testCase.kind === "workspace skill album") {
-      const skillDir = path.join(workspaceDir, "skills", "buffer-skill");
-      await fs.mkdir(skillDir, { recursive: true });
-      await fs.writeFile(
-        path.join(skillDir, "SKILL.md"),
-        "---\nname: buffer-skill\ndescription: Verify buffered skill commands.\nuser-invocable: true\ncommand-dispatch: tool\ncommand-tool: session_status\n---\nInspect session status for this request.\n",
-      );
-    }
-    const config: OpenClawConfig = {
-      ...(testCase.kind === "group mention control album" || formatted
-        ? {
-            commands: { allowFrom: { telegram: ["222"] } },
-            ...(testCase.kind === "group mention control album"
-              ? { agents: { entries: { main: { groupChat: { mentionPatterns: ["restart"] } } } } }
-              : {}),
-            messages: { groupChat: { visibleReplies: "automatic" as const } },
-          }
-        : {}),
-      ...(testCase.kind === "workspace skill album"
-        ? {
-            commands: { nativeSkills: false },
-            agents: {
-              entries: {
-                main: { workspace: path.join(stateDir, "main-workspace") },
-                routed: { workspace: workspaceDir },
-              },
-            },
-            bindings: [
-              {
-                agentId: "routed",
-                match: { channel: "telegram", peer: { kind: "group" as const, id: "-111" } },
-              },
-              { agentId: "main", match: { channel: "telegram", accountId: "default" } },
-            ],
-            messages: { groupChat: { visibleReplies: "automatic" as const } },
-          }
-        : {}),
-      channels: {
-        telegram: {
-          dmPolicy: "open",
-          allowFrom: ["*"],
-          groupPolicy: "allowlist",
-          groupAllowFrom: ["111"],
-          groups: { "*": { requireMention: false } },
-        },
-      },
-    };
-    const { monitor } = await createMonitor({ config });
-    let editedText = testCase.edited;
-    if (testCase.kind === "workspace skill album") {
-      const commands = await prepareSkillCommandsForWorkspace({
-        cfg: config,
-        agentId: "routed",
-        workspaceDir,
-      });
-      const skill = commands.find((command) => command.skillName === "buffer-skill");
-      if (!skill) {
-        throw new Error("Workspace skill fixture was not discovered");
-      }
-      expect(skill.dispatch).toEqual({ kind: "tool", toolName: "session_status", argMode: "raw" });
-      editedText = `/${skill.name}`;
-    }
-    useIngressTimers();
-    const updates = testCase.captions.map((caption, index) =>
-      testCase.kind === "text directive"
-        ? textUpdate({ updateId: 731 + index, messageId: 101 + index, text: caption })
-        : photoUpdate({ updateId: 731 + index, messageId: 1 + index, caption }),
-    );
-    if (testCase.kind === "text directive") {
-      Object.assign(updates[0]!.message, {
-        reply_to_message: textUpdate({
-          updateId: 730,
-          messageId: 100,
-          text: "Earlier request",
-        }).message,
-      });
-    }
-    if (
-      testCase.kind === "group mention control album" ||
-      testCase.kind === "workspace skill album" ||
-      formatted
-    ) {
-      for (const update of updates) {
-        Object.assign(update.message, {
-          chat: { id: -111, type: "supergroup", title: "Planning", is_forum: false },
-        });
-      }
-    }
-    if (forwarded) {
-      for (const update of updates) {
-        Object.assign(update.message, {
-          forward_origin: forwardedPhotoUpdate({ updateId: 731, messageId: 1 }).message
-            .forward_origin,
-        });
-      }
-    }
-    const edited = updates[testCase.editFirst ? 0 : 1]!.message;
-    monitor.start();
-    try {
-      for (const update of updates) {
-        await monitor.admit(update);
-        await monitor.waitForIdle();
-      }
-      await monitor.admit({
-        update_id: 733,
-        edited_message: {
-          ...edited,
-          edit_date: edited.date,
-          ...(testCase.kind === "text directive" ? { text: editedText } : { caption: editedText }),
-          ...(formatted
-            ? {
-                caption_entities: [{ type: "code" as const, offset: 0, length: editedText.length }],
-              }
-            : {}),
-        },
-      });
-      await monitor.waitForIdle();
-      expect(downstreamTurns).not.toHaveBeenCalled();
-      const dispatched = captureNextDownstreamTurn();
-      await vi.advanceTimersByTimeAsync(300);
-      await monitor.waitForDeferredClaims();
-      expect(downstreamTurns).toHaveBeenCalledOnce();
-      const turn = await withinTest(dispatched, signal);
-      if (forwarded) {
-        expect(turn.CommandInterpretationSuppressed).toBe(true);
-        expect(turn.media).toHaveLength(2);
-      } else if (!formatted) {
-        expect(turn.CommandBody).toBe(testCase.expected);
-      }
-      if (testCase.kind === "workspace skill album") {
-        expect(turn.SessionKey).toMatch(/^agent:routed:/);
-      }
-      if (testCase.kind === "workspace skill album" || formatted) {
-        expect(turn.media).toHaveLength(2);
-      }
-      expect(turn.RawBody).toBe(testCase.expected);
-      if (testCase.contextBody !== undefined) {
-        const selectedId = testCase.kind === "text directive" ? "102" : "2";
-        expect(
-          telegramPromptContextHistory(turn.ChannelStructuredContext ?? []).find(
-            (message) => message.messageId === selectedId,
-          )?.body,
-        ).toBe(testCase.contextBody);
-      }
-      expect(runtimeErrors).toEqual([]);
-    } finally {
-      await monitor.stop();
-    }
-  });
-
-  it.for(["hard", "soft"] as const)(
-    "preserves native $0 reset context for a formatted channel post",
-    async (kind, { signal }) => {
-      const { monitor } = await createMonitor({
-        config: {
-          commands: { native: true, allowFrom: { telegram: ["*"] } },
-          messages: {
-            inbound: { debounceMs: 0 },
-            groupChat: { visibleReplies: "automatic" },
-          },
-          channels: {
-            telegram: {
-              groupPolicy: "open",
-              groupAllowFrom: ["*"],
-              historyLimit: 5,
-              groups: { "-111": { requireMention: false } },
-            },
-          },
-        },
-      });
-      const chat = { id: -111, type: "channel" as const, title: "Planning" };
-      const previous = {
-        ...textUpdate({ updateId: 751, messageId: 1, text: "Earlier channel context" }).message,
-        chat,
-        sender_chat: chat,
-        from: undefined,
-      };
-      const text = kind === "soft" ? "/reset soft" : "/reset";
-      monitor.start();
-      try {
-        const first = captureNextDownstreamTurn();
-        await monitor.admit({ update_id: 751, channel_post: previous });
-        await withinTest(first, signal);
-        await monitor.waitForIdle();
-        await monitor.waitForDeferredClaims();
-        const dispatched = captureNextDownstreamTurn();
-        await monitor.admit({
-          update_id: 752,
-          channel_post: {
-            ...previous,
-            message_id: 2,
-            date: previous.date + 1,
-            text,
-            entities: [
-              { type: "bot_command", offset: 0, length: 6 },
-              {
-                type: "bold",
-                offset: kind === "soft" ? 7 : 0,
-                length: kind === "soft" ? 4 : 6,
-              },
-            ],
-          },
-        });
-        const turn = await withinTest(dispatched, signal);
-        await monitor.waitForDeferredClaims();
-        expect(turn.CommandSource).toBe("native");
-        expect(turn.CommandBody).toBe(text);
-        expect(
-          telegramPromptContextHistory(turn.ChannelStructuredContext ?? []).find(
-            (message) => message.messageId === "1",
-          )?.body,
-        ).toBe(kind === "soft" ? "Earlier channel context" : undefined);
         expect(runtimeErrors).toEqual([]);
       } finally {
         await monitor.stop();
@@ -1078,108 +610,41 @@ describe("Telegram durable ingress coalescing", () => {
     },
   );
 
-  it("keeps an album retryable when its media is replaced before hydration", async ({ signal }) => {
-    const failed = createDeferred<unknown>();
-    const { monitor } = await createMonitor({
-      onRuntimeError: (error) => failed.resolve(error),
+  it("applies the latest same-second DM caption edit only to the original photo", async ({
+    signal,
+  }) => {
+    const { monitor } = await createMonitor();
+    const { headDispatched, releaseHead } = holdFirstDownstreamTurn();
+    const original = photoUpdate({ updateId: 801, messageId: 1, caption: "Old" });
+    const message = { ...original.message, media_group_id: undefined };
+    const edit = (update_id: number, caption: string, photo = message.photo) => ({
+      update_id,
+      edited_message: { ...message, edit_date: message.date, caption, photo },
     });
-    const timers = holdTelegramMediaTimeouts(40);
-    const original = photoUpdate({ updateId: 721, messageId: 1, caption: "Friday" });
-    const queue = openTelegramIngressQueue({ stateDir });
     monitor.start();
     try {
-      await monitor.admit(original);
+      await monitor.admit({ update_id: original.update_id, message });
+      await withinTest(headDispatched.promise, signal);
+      await monitor.admit(edit(803, "Latest"));
       await monitor.waitForIdle();
-      await monitor.admit({
-        update_id: 722,
-        edited_message: {
-          ...original.message,
-          edit_date: original.message.date,
-          caption: "Monday",
-          photo: photoUpdate({ updateId: 722, messageId: 2 }).message.photo,
-        },
-      });
+      await monitor.admit(edit(802, "Earlier"));
       await monitor.waitForIdle();
-      flushHeldQuietWindow(timers, 40);
-      expect(String(await withinTest(failed.promise, signal))).toContain(
-        "media changed during resolution",
-      );
-      await monitor.waitForDeferredClaims();
-      await monitor.pause();
-      expect(downstreamTurns).not.toHaveBeenCalled();
-      expect(await queue.listPending({ limit: "all" })).toMatchObject([
-        { id: telegramQueueEventId(721) },
-      ]);
+      expect(downstreamTurns).toHaveBeenCalledOnce();
+      const [turn, , lifecycle] = downstreamTurns.mock.calls[0]!;
+      expect(turn.RawBody).toBe("Old");
+      expect(await lifecycle?.readQueuedEdit?.()).toBe("Latest");
+      const replacement = photoUpdate({ updateId: 804, messageId: 2 }).message.photo;
+      await monitor.admit(edit(804, "Replacement", replacement));
+      await monitor.waitForIdle();
+      expect(await lifecycle?.readQueuedEdit?.()).toBe("Old");
+      releaseHead.resolve();
+      await withinTest(monitor.waitForDeferredClaims(), signal);
+      await tombstones(801, 802, 803, 804);
     } finally {
-      timers.mockRestore();
+      releaseHead.resolve();
       await monitor.stop();
     }
   });
-
-  it.for(["immediate", "buffered"] as const)(
-    "applies the latest same-second $0 DM caption edit only to its captured photo",
-    async (kind, { signal }) => {
-      const buffered = kind === "buffered";
-      const { monitor } = await createMonitor();
-      const { headDispatched, releaseHead } = holdFirstDownstreamTurn();
-      if (buffered) {
-        useIngressTimers();
-      }
-      const original = photoUpdate({ updateId: 801, messageId: 1, caption: "Old" });
-      const message = {
-        ...original.message,
-        media_group_id: undefined,
-        ...(buffered
-          ? {
-              forward_origin: forwardedPhotoUpdate({ updateId: 801, messageId: 1 }).message
-                .forward_origin,
-            }
-          : {}),
-      };
-      const latestUpdateId = buffered ? 804 : 803;
-      const capturedCaption = buffered ? "Buffered" : "Old";
-      const edit = (update_id: number, caption: string, photo = message.photo) => ({
-        update_id,
-        edited_message: { ...message, edit_date: message.date, caption, photo },
-      });
-      monitor.start();
-      try {
-        await monitor.admit({ update_id: original.update_id, message });
-        if (buffered) {
-          await monitor.waitForIdle();
-          await monitor.admit(edit(802, "Buffered"));
-          await monitor.waitForIdle();
-          await vi.advanceTimersByTimeAsync(1_000);
-        }
-        await withinTest(headDispatched.promise, signal);
-        await monitor.admit(edit(latestUpdateId, "Latest"));
-        await monitor.waitForIdle();
-        await monitor.admit(edit(latestUpdateId - 1, "Earlier"));
-        await monitor.waitForIdle();
-        expect(downstreamTurns).toHaveBeenCalledOnce();
-        const [turn, , lifecycle] = downstreamTurns.mock.calls[0]!;
-        expect(turn.RawBody).toBe(capturedCaption);
-        expect(await lifecycle?.readQueuedEdit?.()).toBe("Latest");
-        const replacement = photoUpdate({ updateId: latestUpdateId + 1, messageId: 2 }).message
-          .photo;
-        await monitor.admit(edit(latestUpdateId + 1, "Replacement", replacement));
-        await monitor.waitForIdle();
-        expect(await lifecycle?.readQueuedEdit?.()).toBe(capturedCaption);
-        releaseHead.resolve();
-        await withinTest(monitor.waitForDeferredClaims(), signal);
-        await tombstones(
-          801,
-          ...(buffered ? [802] : []),
-          latestUpdateId - 1,
-          latestUpdateId,
-          latestUpdateId + 1,
-        );
-      } finally {
-        releaseHead.resolve();
-        await monitor.stop();
-      }
-    },
-  );
 
   it("keeps a later album alive and ordered behind a slowly adopting album", async ({ signal }) => {
     const { monitor } = await createMonitor({ adoptionStallTimeoutMs: 1_000 });

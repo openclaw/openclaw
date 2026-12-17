@@ -114,7 +114,7 @@ function resolveRetainedTelegramMedia(params: {
 }
 
 export type TelegramBufferedCommandContext = Pick<
-  Parameters<TelegramRuntime["channel"]["commands"]["hasExecutableCommand"]>[2],
+  Parameters<NonNullable<TelegramRuntime["channel"]["commands"]["hasExecutableCommand"]>>[2],
   "agentId" | "skillContext"
 >;
 
@@ -179,7 +179,6 @@ export function createTelegramMessagePipeline({
     buildPromptContextForMessage,
   } = createTelegramMessageContextRuntime({
     cfg,
-    nativeCommandNames,
     accountId,
     ownerAgentId,
     opts,
@@ -226,6 +225,10 @@ export function createTelegramMessagePipeline({
     if (entries.some(({ msg }) => msg.forward_origin)) {
       return refreshed;
     }
+    const hasExecutableCommand = getTelegramRuntime().channel.commands.hasExecutableCommand;
+    if (!hasExecutableCommand) {
+      return entries;
+    }
     const botUsername = entries[0]?.ctx.me?.username;
     const commandOptions = {
       botUsername,
@@ -257,11 +260,7 @@ export function createTelegramMessagePipeline({
         return entries;
       }
     }
-    return (await getTelegramRuntime().channel.commands.hasExecutableCommand(
-      commandTexts,
-      readConfig(),
-      commandOptions,
-    ))
+    return (await hasExecutableCommand(commandTexts, readConfig(), commandOptions))
       ? entries
       : refreshed;
   };

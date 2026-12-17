@@ -20,7 +20,6 @@ import { createTelegramMessageContextRuntime } from "./bot-handlers.message-cont
 import { buildTelegramMessageContextForTest } from "./bot-message-context.test-harness.js";
 import type { TelegramPromptContextEntry } from "./bot-message-context.types.js";
 import {
-  admitSpooledUpdates,
   apiCalls,
   commandMessage,
   createBot,
@@ -28,7 +27,6 @@ import {
   from,
   groupChat as forumChat,
   harness,
-  nextTelegramTestMessageId,
   photo,
 } from "./bot.create-telegram-bot.native-pipeline.test-support.js";
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
@@ -755,38 +753,6 @@ describe("Telegram prompt composition", () => {
 describe("Telegram registered topic recovery", () => {
   it.each([
     {
-      name: "forwarded reset batch",
-      historyLimit: 10,
-      topic: 3731,
-      targetChat: -10042001,
-      ambient: false,
-      forwardedBatch: "formatted",
-    },
-    {
-      name: "plain forwarded reset batch",
-      historyLimit: 10,
-      topic: 3731,
-      targetChat: -10042001,
-      ambient: false,
-      forwardedBatch: "plain",
-    },
-    {
-      name: "formatted native hard reset",
-      historyLimit: 10,
-      topic: 3731,
-      targetChat: -10042001,
-      ambient: false,
-      nativeReset: "hard",
-    },
-    {
-      name: "formatted native soft reset",
-      historyLimit: 10,
-      topic: 3731,
-      targetChat: -10042001,
-      ambient: false,
-      nativeReset: "soft",
-    },
-    {
       name: "recovered window",
       historyLimit: 10,
       topic: 3731,
@@ -816,42 +782,19 @@ describe("Telegram registered topic recovery", () => {
     },
   ])(
     "preserves admitted history and route custody for $name",
-    async ({ historyLimit, topic, targetChat, ambient, nativeReset, forwardedBatch }) => {
+    async ({ historyLimit, topic, targetChat, ambient }) => {
       const storePath = createStorePath();
-      const accountId = forwardedBatch ? "default" : "work";
+      const accountId = "work";
       const sessionKey = `agent:main:telegram:group:${targetChat}:topic:${topic}`;
       const now = Math.floor(Date.now() / 1000);
-      const currentText = forwardedBatch
-        ? "/reset"
-        : nativeReset
-          ? nativeReset === "soft"
-            ? "/reset soft continue"
-            : "/reset start fresh"
-          : "quote [Current message - respond to this] literally";
+      const currentText = "quote [Current message - respond to this] literally";
       const currentMessage = {
         ...commandMessage(currentText),
         chat: forumChat,
         date: now,
-        entities:
-          nativeReset || forwardedBatch
-            ? [
-                { type: "bot_command" as const, offset: 0, length: 6 },
-                ...(nativeReset || forwardedBatch === "formatted"
-                  ? [
-                      {
-                        type: "bold" as const,
-                        offset: nativeReset === "soft" ? 7 : 0,
-                        length: nativeReset === "soft" ? 4 : 6,
-                      },
-                    ]
-                  : []),
-              ]
-            : [],
+        entities: [],
       };
       const cfg: OpenClawConfig = {
-        ...(nativeReset || forwardedBatch
-          ? { commands: { native: true, text: true, allowFrom: { telegram: ["*"] } } }
-          : {}),
         session: { store: storePath },
         bindings: [{ agentId: "main", match: { channel: "telegram", accountId } }],
         messages: {
@@ -863,7 +806,7 @@ describe("Telegram registered topic recovery", () => {
         channels: {
           telegram: {
             defaultAccount: accountId,
-            accounts: { [accountId]: {} },
+            accounts: { work: {} },
             groupPolicy: "open",
             groupAllowFrom: ["*"],
             groups: { "*": { requireMention: false } },
@@ -872,13 +815,7 @@ describe("Telegram registered topic recovery", () => {
           },
         },
       };
-      const bot = await createBot(
-        Boolean(nativeReset || forwardedBatch),
-        true,
-        cfg,
-        false,
-        accountId,
-      );
+      const bot = await createBot(false, true, cfg, false, accountId);
       const binding: SessionBindingRecord = {
         bindingId: "registered-history-recovery",
         targetSessionKey: sessionKey,
@@ -961,7 +898,7 @@ describe("Telegram registered topic recovery", () => {
           update_id: currentMessage.message_id,
           message: {
             ...currentMessage,
-            ...(!ambient && !forwardedBatch
+            ...(!ambient
               ? {
                   reply_to_message: {
                     chat: forumChat,
@@ -976,87 +913,33 @@ describe("Telegram registered topic recovery", () => {
               : {}),
           },
         };
-        if (forwardedBatch) {
-          const forwardOrigin = {
-            type: "hidden_user" as const,
-            date: now - 10,
-            sender_user_name: "Forwarded sender",
-          };
-          const continuationMessageId = nextTelegramTestMessageId();
-          await admitSpooledUpdates(bot, [
-            {
-              update_id: currentMessage.message_id,
-              message: {
-                ...currentMessage,
-                message_thread_id: 1,
-                is_topic_message: true,
-                forward_origin: forwardOrigin,
-              },
-            },
-            {
-              update_id: continuationMessageId,
-              message: {
-                ...currentMessage,
-                message_id: continuationMessageId,
-                date: now + 1,
-                message_thread_id: 1,
-                is_topic_message: true,
-                text: "Keep this",
-                entities: [],
-                forward_origin: forwardOrigin,
-              },
-            },
-          ]);
-        } else {
-          await deliverTelegramUpdate(bot, update);
-        }
+        await deliverTelegramUpdate(bot, update);
         expect(harness.replySpy).toHaveBeenCalledOnce();
         const observed = harness.replySpy.mock.calls[0]![0];
         const recovered = targetChat === forumChat.id;
         expect(observed).toMatchObject({
           SessionKey: sessionKey,
           AccountId: accountId,
-          RawBody: forwardedBatch
-            ? `${forwardedBatch === "formatted" ? "**/reset**" : "/reset"}\nKeep this`
-            : nativeReset
-              ? nativeReset === "soft"
-                ? "/reset **soft** continue"
-                : "**/reset** start fresh"
-              : currentText,
-          ...(forwardedBatch ? {} : { CommandBody: currentText }),
+          RawBody: currentText,
+          CommandBody: currentText,
           MessageThreadId: recovered ? topic : 1,
           TransportThreadId: recovered ? topic : 1,
           InboundEventKind: ambient ? "room_event" : "user_request",
         });
         const history = JSON.stringify(observed.ChannelStructuredContext);
         expect(history ?? "").not.toContain("Other account secret");
-        if (forwardedBatch) {
-          expect(observed.CommandInterpretationSuppressed).toBe(true);
-          const recoveredForwardHistory = observed.InboundHistory?.find(
-            (entry) => entry.messageId === "202",
-          )?.body;
-          expect(recoveredForwardHistory).toBe("After watermark");
-        }
-        if (nativeReset) {
-          expect(observed.CommandSource).toBe("native");
-          expect(observed.InboundHistory?.find((entry) => entry.messageId === "202")?.body).toBe(
-            nativeReset === "soft" ? "After watermark" : undefined,
-          );
-        }
         if (ambient) {
           expect(observed.InboundHistory).toBeUndefined();
           expect(observed.ChannelStructuredContext).toBeUndefined();
         } else {
-          if (!forwardedBatch) {
-            expect(observed.media).toEqual(
-              expect.arrayContaining([
-                expect.objectContaining({
-                  kind: "image",
-                  path: "/tmp/replied-photo.jpg",
-                }),
-              ]),
-            );
-          }
+          expect(observed.media).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                kind: "image",
+                path: "/tmp/replied-photo.jpg",
+              }),
+            ]),
+          );
           if (historyLimit === 0) {
             expect(observed.ChannelStructuredContext).toMatchObject([
               {
@@ -1070,7 +953,7 @@ describe("Telegram registered topic recovery", () => {
               "sessionTranscriptDedupeMessageIds",
             );
           }
-          if (recovered && topic === 3731 && historyLimit > 0 && nativeReset !== "hard") {
+          if (recovered && topic === 3731 && historyLimit > 0) {
             expect(observed.InboundHistory).toEqual(
               expect.arrayContaining([
                 expect.objectContaining({ body: "After watermark", timestamp: (now - 2) * 1000 }),

@@ -121,6 +121,7 @@ export function createScopedPluginChannelRuntime(
   invokeSelectedRuntime: <T>(run: () => T) => T,
   assertRuntimeCurrent: () => void,
 ): PluginRuntime["channel"] {
+  const hasExecutableCommand = channel.commands?.hasExecutableCommand;
   const inbound = {
     ...channel.inbound,
     run: ((...args: Parameters<typeof channel.inbound.run>) =>
@@ -139,8 +140,12 @@ export function createScopedPluginChannelRuntime(
     turn: inbound,
     commands: {
       ...channel.commands,
-      hasExecutableCommand: (...args) =>
-        invokeSelectedRuntime(() => channel.commands.hasExecutableCommand(...args)),
+      ...(hasExecutableCommand
+        ? {
+            hasExecutableCommand: (...args: Parameters<typeof hasExecutableCommand>) =>
+              invokeSelectedRuntime(() => hasExecutableCommand(...args)),
+          }
+        : {}),
     },
     session: {
       ...channel.session,

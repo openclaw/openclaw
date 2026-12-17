@@ -18,7 +18,6 @@ import type {
   TelegramMessageContextOptions,
   TelegramPromptContextEntry,
 } from "./bot-message-context.types.js";
-import { projectTelegramCommandText } from "./bot/body-helpers.js";
 import {
   buildSenderName,
   getTelegramTextParts,
@@ -37,7 +36,6 @@ import {
   isTelegramSelfSenderName,
 } from "./group-history-window.js";
 import { isTelegramHistoryNodeAllowed, readTelegramHistoryWindow } from "./history-policy.js";
-import { resolveTelegramNativeCommandBody } from "./ingress.js";
 import {
   normalizeMessageNode,
   resolveProviderObservedTelegramThreadSpec,
@@ -232,15 +230,11 @@ export function createTelegramMessageSessionRuntime({
 
 export function createTelegramMessageContextRuntime({
   cfg,
-  nativeCommandNames,
   accountId,
   ownerAgentId,
   opts,
   telegramCfg,
-}: Pick<
-  RegisterTelegramHandlerParams,
-  "cfg" | "nativeCommandNames" | "accountId" | "ownerAgentId" | "telegramCfg"
-> & {
+}: Pick<RegisterTelegramHandlerParams, "cfg" | "accountId" | "ownerAgentId" | "telegramCfg"> & {
   opts: Pick<RegisterTelegramHandlerParams["opts"], "botInfo">;
 }) {
   const messageCache = createTelegramMessageCache({
@@ -373,31 +367,12 @@ export function createTelegramMessageContextRuntime({
     mediaByMessageId?: ReadonlyMap<string, TelegramMediaRef>,
     selectedMessageIds?: TelegramPromptContextMessageSelection,
   ): Promise<TelegramPromptContextEntry[]> => {
-    const isForwarded = Boolean(
-      msg.forward_origin || options?.bufferedMessages?.some((message) => message.forward_origin),
-    );
-    const preparedCommandContext = options?.preparedCommandContext;
-    if (!isForwarded && preparedCommandContext?.CommandInterpretationSuppressed !== true) {
-      const textParts = getTelegramTextParts(msg);
-      const body = (
-        preparedCommandContext?.CommandBody ??
-        resolveTelegramNativeCommandBody({
-          msg,
-          nativeCommandNames,
-          botUsername: ctx.me?.username ?? opts.botInfo?.username,
-        }) ??
-        projectTelegramCommandText(
-          options?.preparedCommandSource
-            ? { ...textParts, commandSource: options.preparedCommandSource }
-            : textParts,
-        )
-      ).trim();
-      if (
-        /^\/(?:new|reset)(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(body) &&
-        !/^\/reset(?:@[A-Za-z0-9_]+)?\s+soft(?:\s|$)/i.test(body)
-      ) {
-        return [];
-      }
+    const body = getTelegramTextParts(msg).text.trim();
+    if (
+      /^\/(?:new|reset)(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(body) &&
+      !/^\/reset(?:@[A-Za-z0-9_]+)?\s+soft(?:\s|$)/i.test(body)
+    ) {
+      return [];
     }
     const isGroup = msg.chat.type === "group" || msg.chat.type === "supergroup";
     const groupHistoryLimit = resolvePromptHistoryLimit(

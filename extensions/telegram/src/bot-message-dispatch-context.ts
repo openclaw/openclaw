@@ -166,7 +166,6 @@ export async function resolveDispatchTelegramContext(params: {
           { ...telegramCfg, historyLimit: params.context.historyLimit },
           {
             threadSpec,
-            preparedCommandContext: params.context.ctxPayload,
             promptContextMinTimestampMs:
               params.context.ctxPayload.SessionTranscriptContext?.minTimestampMs,
             promptContextAmbientWatermark: ambientWatermark,

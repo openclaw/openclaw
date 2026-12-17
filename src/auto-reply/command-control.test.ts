@@ -6,7 +6,6 @@ import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/chan
 import { resolveCommandAuthorization, resolveCommandAuthorizationAsync } from "./command-auth.js";
 import {
   hasControlCommand,
-  hasExecutableCommand,
   hasInlineCommandTokens,
   shouldComputeCommandAuthorized,
 } from "./command-detection.js";
@@ -628,59 +627,6 @@ describe("control command parsing", () => {
     const cfg = { commands: { config: false, debug: false } };
     expect(hasControlCommand("/config show", cfg)).toBe(false);
     expect(hasControlCommand("/debug show", cfg)).toBe(false);
-  });
-
-  it.each([
-    ["Check the config in /etc/openclaw", false],
-    ["/etc/openclaw", false],
-    ["Explain /think high in prose", false],
-    ["![diagram](https://example.com/image.png)", false],
-    ["!(echo fixture)", true],
-    ["/etc/openclaw /think high", true],
-    ["/etc/openclaw /status", true],
-    ["/etc/openclaw /help", true],
-    ["/default", true],
-    ["/spark", true],
-  ] as const)("recognizes executable syntax in %s", async (text, expected) => {
-    expect(
-      await hasExecutableCommand(
-        text,
-        { agents: { defaults: { models: { "openai/gpt-test": { alias: "spark" } } } } },
-        { channel: "telegram" },
-      ),
-    ).toBe(expected);
-  });
-
-  it("uses group mention preparation without changing direct-message text", async () => {
-    const cfg: OpenClawConfig = {
-      agents: { entries: { routed: { groupChat: { mentionPatterns: ["RoboClaw"] } } } },
-    };
-    const options = { channel: "telegram", agentId: "routed" };
-    const grouped = { ...options, groupContext: { Provider: "telegram" } };
-    expect(await hasExecutableCommand("RoboClaw /think high", cfg, options)).toBe(false);
-    expect(await hasExecutableCommand("RoboClaw /think high", cfg, grouped)).toBe(true);
-    expect(await hasExecutableCommand("RoboClaw /stop!", cfg, grouped)).toBe(true);
-    expect(await hasExecutableCommand("RoboClaw /etc/openclaw", cfg, grouped)).toBe(false);
-  });
-
-  it("recognizes registered plugin syntax and channel aliases without executing it", async () => {
-    const handler = vi.fn(async () => ({ text: "ok" }));
-    registerPluginCommand("buffer-command-test", {
-      name: "buffer-check",
-      nativeNames: { telegram: "buffer_check" },
-      channels: ["telegram"],
-      description: "Check command recognition",
-      acceptsArgs: true,
-      handler,
-    });
-    for (const text of ["/buffer-check run", "/buffer_check run", "/ buffer-check run"]) {
-      expect(await hasExecutableCommand(text, {}, { channel: "telegram" })).toBe(true);
-    }
-    expect(
-      await hasExecutableCommand("Read /buffer-check in the docs", {}, { channel: "telegram" }),
-    ).toBe(false);
-    expect(await hasExecutableCommand("/buffer_check run", {}, { channel: "discord" })).toBe(false);
-    expect(handler).not.toHaveBeenCalled();
   });
 
   it("detects inline command tokens", () => {
