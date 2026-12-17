@@ -513,6 +513,7 @@ def checkout_harness(sha):
         "scripts/lib/actions-artifact-archive.mjs",
         "scripts/lib/plain-gh.mjs",
         "scripts/lib/changed-path-facts.mjs",
+        "scripts/lib/ci-test-observation-paths.mts",
         "scripts/lib/ci-test-observations.mjs",
         "scripts/lib/ci-ios-smoke-plan.mjs",
         "scripts/lib/ci-node-test-capacity.mts",

@@ -41,7 +41,7 @@ import {
   materializeConfiguredProviderCatalogModels,
   normalizeProviderCatalogModelsForConfig,
 } from "./models-config.providers.catalog.js";
-import { servingContextDiscoveryModels } from "./models-config.providers.discovery-scope.js";
+import { customDiscoveryModels } from "./models-config.providers.discovery-scope.js";
 import {
   type DiscoveredCatalogs,
   resolveImplicitProviders,
@@ -316,11 +316,12 @@ function withCustomContextWindows(id: string, provider: ProviderConfig): Provide
   if (!windows.size) {
     return provider;
   }
-  const targets = new Set(servingContextDiscoveryModels(provider));
+  const targets = new Set(customDiscoveryModels(provider));
   return {
     ...provider,
     models: provider.models.map((model) => {
-      const contextWindow = targets.has(model) && windows.get(model.id);
+      const contextWindow =
+        model.contextWindow === undefined && targets.has(model) && windows.get(model.id);
       return contextWindow ? { ...model, contextWindow } : model;
     }),
   };
