@@ -1,3 +1,4 @@
+import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { Static } from "typebox";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
@@ -29,6 +30,7 @@ import {
 } from "./retrieval.js";
 import { ScribeCheckpointInput } from "./scribe-checkpoint-contract.js";
 import { scribeCheckpoint } from "./scribe-checkpoints.worker.js";
+import type { SemanticQuery, SemanticVector } from "./semantic-search.js";
 import {
   appendActivity,
   sessionActivity,
@@ -119,12 +121,61 @@ export class KnowledgeStorage extends StorageConversations {
       return vault.evidenceRead(input, withdrawn);
     });
   }
+  private readonly vectors = new Map<string, SemanticVector>();
+  private embeddingIdentity?: string;
+  async semanticDocuments(
+    input: { identity: string; after: string; limit: number; updates: SemanticVector[] },
+    access: VaultAccess,
+  ) {
+    if (access.scope.visibility !== "private") {
+      throw new Error("Semantic indexing requires the private partition.");
+    }
+    return this.run(access, async (vault) => {
+      const data = await vault.scan();
+      access.assertCurrent();
+      const records = this.store.withDatabase((db) =>
+        eligible(data, withdrawnIds(db, this.retrievalBinding(access)), false),
+      );
+      if (this.embeddingIdentity !== input.identity) {
+        this.embeddingIdentity = input.identity;
+        this.vectors.clear();
+      }
+      const current = new Map(records.map((r) => [r.id, r]));
+      for (const { id, hash, revision, vector } of input.updates) {
+        const record = current.get(id);
+        if (record && record.hash === hash && record.revision === revision) {
+          this.vectors.set(id, { id, hash, revision, vector });
+        }
+      }
+      for (const [id, entry] of this.vectors) {
+        const record = current.get(id);
+        if (!record || entry.hash !== record.hash || entry.revision !== record.revision) {
+          this.vectors.delete(id);
+        }
+      }
+      return records
+        .filter((r) => r.id > input.after && !this.vectors.has(r.id))
+        .toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+        .slice(0, input.limit)
+        .map(({ id, revision, hash, title, metadata, body }) => ({
+          id,
+          revision,
+          hash,
+          text: truncateUtf16Safe(
+            [...new Set([title, ...(metadata.aliases ?? []), body].filter(Boolean))].join("\n"),
+            2048,
+          ),
+        }));
+    });
+  }
   async search(
     input: SearchInput,
     access: VaultAccess,
     minScore?: number,
+    semantic?: SemanticQuery,
     includeMatchOffset = false,
   ) {
+    const binding = this.retrievalBinding(access);
     return this.run(access, async (vault) => {
       const data = await vault.scan();
       access.assertCurrent();
@@ -133,10 +184,19 @@ export class KnowledgeStorage extends StorageConversations {
           db,
           data,
           input,
-          this.retrievalBinding(access),
+          binding,
           this.config.vaultId,
-          withdrawnIds(db, this.retrievalBinding(access)),
+          withdrawnIds(db, binding),
           minScore,
+          access.scope.visibility === "private" && semantic?.vault === this.config.vaultId
+            ? {
+                ...semantic,
+                entries:
+                  this.embeddingIdentity === semantic.identity
+                    ? this.vectors
+                    : new Map<string, SemanticVector>(),
+              }
+            : undefined,
           includeMatchOffset,
         ),
       );

@@ -142,9 +142,10 @@ Knowledge is a `kind: "memory"` plugin. Only one plugin owns
 | [`memory-lancedb`](/plugins/memory-lancedb) | External memory provider with LanceDB vector search and auto-capture.                                                                            |
 | `knowledge`                                 | Memory provider with typed records, mandatory evidence on claims, keyword retrieval, journaled writes, local Git history, and a native explorer. |
 
-Knowledge does not use embeddings. Retrieval is keyword (SQLite FTS5) plus exact
-identity lookup and structured date queries. Selecting Knowledge does not migrate,
-change, or delete `memory-core` data. Switching back leaves the vault intact.
+Knowledge searches by keyword (SQLite FTS5) and supports exact identity
+lookup and structured date queries. [Semantic search](/plugins/knowledge/retrieval#semantic-search)
+is opt-in per store. Selecting Knowledge leaves `memory-core` data unchanged.
+Switching back leaves the vault intact.
 
 ## Enable Knowledge
 
@@ -416,7 +417,7 @@ See [Scribes](/plugins/knowledge/scribes).
 | Interrupted-write recovery and conflict retention        | Implemented; not a complete backup/restore protocol               |
 | Read-only Control UI                                     | Implemented; no direct write controls                             |
 | Scheduled claim relink                                   | Implemented, on by default                                        |
-| Embeddings / semantic search                             | Not implemented                                                   |
+| Embeddings / semantic search                             | Opt-in per store                                                  |
 | Media extraction, OCR, transcription                     | Not implemented; originals are retained and downloadable          |
 | Connectors, sync daemons, ingestion scheduler            | Not implemented; use `knowledge-automation` with host automations |
 | Git remotes, push, or sync                               | Not implemented                                                   |
