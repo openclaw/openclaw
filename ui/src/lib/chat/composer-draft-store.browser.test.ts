@@ -229,6 +229,8 @@ const pendingRecoveryCases = [
   "Cancel before attachment metadata",
   "ordinary selection before attachment metadata",
   "legacy lookup before callback reload",
+  "first file before callback reload",
+  "first file after a caption before callback reload",
   "waiting selection direct handoff",
   "Goal exit after removing an original waiting for metadata",
   "Goal exit after removing an original admitted after metadata",
@@ -270,30 +272,47 @@ it.each(pendingRecoveryCases)(
     const first = open();
     await first.persistence.restoring;
     const scope = first.persistence.durableScope!;
-    if (flow === "legacy lookup before callback reload") {
+    if (
+      flow === "legacy lookup before callback reload" ||
+      flow === "first file before callback reload" ||
+      flow === "first file after a caption before callback reload"
+    ) {
       first.persistence.stop();
-      const revision = first.persistence.draftRevision + 1;
-      expect(
-        await draftApi.writeDurableComposerDraft(
-          scope,
-          {
-            revision,
-            text: "Legacy draft",
-            attachments: [],
-          },
-          { expectedRevision: 0, writeId: "legacy" },
-        ),
-      ).toMatchObject({ status: "persisted" });
-      expect(
-        persistChatComposerState(first.state, first.state.sessionKey, {
-          draft: "Legacy draft",
-          draftRevision: revision,
-        }),
-      ).toBe(true);
+      const legacy = flow === "legacy lookup before callback reload";
+      const caption = legacy ? "Legacy draft with an attachment" : "Draft with an attachment";
+      if (legacy) {
+        const revision = first.persistence.draftRevision + 1;
+        expect(
+          await draftApi.writeDurableComposerDraft(
+            scope,
+            {
+              revision,
+              text: "Legacy draft",
+              attachments: [],
+            },
+            { expectedRevision: 0, writeId: "legacy" },
+          ),
+        ).toMatchObject({ status: "persisted" });
+        expect(
+          persistChatComposerState(first.state, first.state.sessionKey, {
+            draft: "Legacy draft",
+            draftRevision: revision,
+          }),
+        ).toBe(true);
+      } else {
+        expect(await draftApi.readDurableComposerDraft(scope)).toMatchObject({
+          status: "not-found",
+        });
+        expect(sessionStorage.getItem(storageTargetForComposer(first.state).key)).toBeNull();
+      }
       const lookup = holdComposerDraftLookup();
       const view = open();
       const releaseLookup = await lookup;
       try {
+        if (flow === "first file after a caption before callback reload") {
+          view.state.handleChatDraftChange(caption);
+          view.persistence.persistNow();
+        }
         expect(
           appendChatAttachmentFiles(
             [new File(["added bytes"], "added.png", { type: "image/png" })],
@@ -303,12 +322,12 @@ it.each(pendingRecoveryCases)(
         await expect
           .poll(() => view.state.chatAttachments.map(getChatAttachmentDataUrl))
           .toEqual([added]);
-        view.state.handleChatDraftChange("Legacy draft with an attachment");
+        view.state.handleChatDraftChange(caption);
         view.persistence.persistNow();
         view.persistence.stop();
         const reopened = open();
         await reopened.persistence.restoring;
-        expect(reopened.state.chatMessage).toBe("Legacy draft with an attachment");
+        expect(reopened.state.chatMessage).toBe(caption);
         expect(reopened.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([added]);
       } finally {
         releaseLookup();

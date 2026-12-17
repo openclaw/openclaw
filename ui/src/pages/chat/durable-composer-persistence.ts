@@ -32,6 +32,7 @@ export type DurableChatComposerSnapshot = Omit<
 type RestoreBaseline = {
   scope: DurableComposerDraftScope;
   latestRevision: number;
+  tabRevision: number;
   attachmentVersion?: string;
   attachmentManifest?: ComposerAttachmentManifest;
   unresolvedAttachments: boolean;
@@ -159,7 +160,9 @@ export async function writeDurableComposerSnapshot(snapshot: DurableChatComposer
       ...(snapshot.expectedWriteId ? { expectedWriteId: snapshot.expectedWriteId } : {}),
       ...(snapshot.expectedWriteIds?.length ? { expectedWriteIds: snapshot.expectedWriteIds } : {}),
       writeId: snapshot.writeId,
-      ...(snapshot.preserveAttachments ? { preserveAttachments: true } : {}),
+      ...(snapshot.preserveAttachments
+        ? { preserveAttachments: true, replaceAttachmentIds: snapshot.replaceAttachmentIds }
+        : {}),
       ...(snapshot.consumeDictation ? { consumeDictation: snapshot.consumeDictation } : {}),
     },
   );
@@ -171,6 +174,9 @@ export class DurableChatComposerPersistence {
     identity: string;
     pending: boolean;
     metadata: ReturnType<typeof Promise.withResolvers<boolean>>;
+    tabRevision: number;
+    earlyWrite?: Promise<boolean>;
+    earlyAttachmentIds?: string[];
     fence?: { expectedRevision: number; expectedWriteId: string };
   };
   restoring: Promise<"unavailable" | void> = Promise.resolve();
@@ -204,18 +210,53 @@ export class DurableChatComposerPersistence {
     return this.isRestoring(scope) ? this.restoreScope?.fence : undefined;
   }
 
-  async persist(snapshot: DurableChatComposerSnapshot) {
+  persistBeforeMetadata(snapshot: DurableChatComposerSnapshot): Promise<boolean> | undefined {
     const admission = this.restoreScope;
-    const fence = this.pendingRestoreFence(snapshot.scope);
+    if (
+      !admission ||
+      !this.isRestoring(snapshot.scope) ||
+      (!snapshot.storedAttachments?.length && !admission.earlyWrite)
+    ) {
+      return undefined;
+    }
+    const write = () => {
+      const fence = admission.fence ?? { expectedRevision: admission.tabRevision };
+      return this.persist(
+        {
+          ...snapshot,
+          ...fence,
+          preserveAttachments: true,
+          replaceAttachmentIds:
+            snapshot.storedAttachments === null ? undefined : admission.earlyAttachmentIds,
+        },
+        admission,
+      );
+    };
+    const writing = admission.earlyWrite ? admission.earlyWrite.then(write) : write();
+    admission.earlyWrite = writing;
+    return writing;
+  }
+
+  async persist(
+    snapshot: DurableChatComposerSnapshot,
+    earlyAdmission?: DurableChatComposerPersistence["restoreScope"],
+  ) {
+    const admission = earlyAdmission ?? this.restoreScope;
+    const fence = earlyAdmission ? earlyAdmission.fence : this.pendingRestoreFence(snapshot.scope);
     const { result, payloadUnavailable } = await writeDurableComposerSnapshot(snapshot);
     if (
       admission &&
-      this.restoreScope === admission &&
+      (earlyAdmission || (this.restoreScope === admission && fence !== undefined)) &&
       fence === admission.fence &&
       fence?.expectedWriteId === snapshot.expectedWriteId &&
       (result.status === "persisted" || result.status === "payload-too-large")
     ) {
       admission.fence = { expectedRevision: snapshot.revision, expectedWriteId: snapshot.writeId };
+      if (earlyAdmission && !payloadUnavailable && result.status === "persisted") {
+        admission.earlyAttachmentIds = snapshot.storedAttachments?.flatMap(
+          ({ draftId }) => draftId ?? [],
+        );
+      }
     }
     if (payloadUnavailable) {
       this.reportSaveError(snapshot.scope);
@@ -268,6 +309,7 @@ export class DurableChatComposerPersistence {
     const admission: NonNullable<DurableChatComposerPersistence["restoreScope"]> = {
       identity: scopeIdentity,
       pending: true,
+      tabRevision: baseline.tabRevision,
       metadata: Promise.withResolvers<boolean>(),
     };
     this.resetRestoreScope();
@@ -305,6 +347,7 @@ export class DurableChatComposerPersistence {
         restoreFailed();
         return "unavailable";
       }
+      await admission.earlyWrite;
       const revision = result.status === "found" ? result.draft.revision : result.revision;
       const draft = result.status === "found" ? result.draft : undefined;
       const observed = current();
@@ -331,7 +374,7 @@ export class DurableChatComposerPersistence {
           (baseline.unresolvedAttachments &&
             baseline.attachmentManifest === undefined &&
             baseline.attachmentVersion === undefined));
-      if (admitted && draft) {
+      if (admitted && draft && (admission.fence?.expectedRevision ?? 0) <= draft.revision) {
         admission.fence = { expectedRevision: draft.revision, expectedWriteId: draft.writeId };
       }
       const admittedInput =
@@ -371,7 +414,11 @@ export class DurableChatComposerPersistence {
               (baseline.unresolvedAttachments && baseline.attachmentVersion !== undefined))))
       ) {
         if (isCurrent(active)) {
-          onCurrentWins(revision ?? 0, writeId);
+          const fence = admission.fence;
+          onCurrentWins(
+            fence?.expectedRevision ?? revision ?? 0,
+            fence?.expectedWriteId ?? writeId,
+          );
           admission.metadata.resolve(true);
         }
         return undefined;

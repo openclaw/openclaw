@@ -692,13 +692,8 @@ export class ChatComposerPersistence {
     if (!unresolved) {
       return this.#durablePersistence.persist(snapshot);
     }
-    if (
-      !unresolved.manifest &&
-      unresolved.version === undefined &&
-      snapshot.expectedRevision > 0 &&
-      snapshot.storedAttachments?.length
-    ) {
-      return this.#durablePersistence.persist({ ...snapshot, preserveAttachments: true });
+    if (!unresolved.manifest && unresolved.version === undefined) {
+      return this.#durablePersistence.persistBeforeMetadata(snapshot);
     }
     if (snapshot.attachmentManifest) {
       const fence = this.#durablePersistence.pendingRestoreFence(snapshot.scope);
@@ -926,6 +921,7 @@ export class ChatComposerPersistence {
         const unresolved = this.#unresolvedFor(scope);
         return {
           latestRevision: this.#forceDurableOwnerRestore ? 0 : this.#latestDraftRevision,
+          tabRevision: baseline.expectedDraftRevision,
           attachmentVersion: baseline.durable?.attachmentVersion,
           attachmentManifest:
             unresolved?.manifest ??
@@ -996,6 +992,12 @@ export class ChatComposerPersistence {
               return;
             }
             const last = this.#lastPersisted;
+            if (
+              last?.durable?.writeId === storedWriteId &&
+              last?.draftRevision === storedRevision
+            ) {
+              return;
+            }
             const retryLocalEdit =
               last?.draftRevision === baseline.draftRevision &&
               last.draftRevision > last.expectedDraftRevision &&

@@ -555,6 +555,7 @@ export async function writeDurableComposerDraft(
     expectedWriteId?: string;
     expectedWriteIds?: readonly string[];
     preserveAttachments?: true;
+    replaceAttachmentIds?: readonly string[];
     writeId: string;
     consumeDictation?: { recordingId: string; isCurrent: () => boolean };
   },
@@ -608,17 +609,21 @@ export async function writeDurableComposerDraft(
       ) ??
       [];
     const previousOriginal = current?.attachmentManifest?.original ?? previousVisible;
+    const replaced = new Set(options.replaceAttachmentIds);
+    const retainedReference = (id: string) => !replaced.has(id) || incoming.has(id);
     const manifest = options.preserveAttachments
       ? {
           visible: [
             ...new Set([
               ...(draft.goalMode?.action === "edit"
-                ? previousVisible
-                : [...previousOriginal, ...previousVisible]),
+                ? previousVisible.filter(retainedReference)
+                : [...previousOriginal, ...previousVisible].filter(retainedReference)),
               ...[...incoming.keys()].filter((id): id is string => id !== undefined),
             ]),
           ],
-          ...(draft.goalMode?.action === "edit" ? { original: previousOriginal } : {}),
+          ...(draft.goalMode?.action === "edit"
+            ? { original: previousOriginal.filter(retainedReference) }
+            : {}),
         }
       : draft.attachmentManifest;
     const desired = manifest ? composerAttachmentIds(manifest) : [];
