@@ -397,3 +397,60 @@ it.each(["host", "module"] as const)(
     expect(() => instance.run(() => "late")).toThrow(PluginInstanceUnavailableError);
   },
 );
+
+it("cleans up orphaned cleanup lease on timeout to allow retried disposal", async () => {
+  const { instance } = createOwnedInstance("cleanup-lease-orphan");
+
+  // A cleanup hook that never resolves (simulating the raceWithTimeout bound observation bug)
+  instance.lifecycle.onDispose(() => new Promise<void>(() => {}));
+
+  // First disposal should timeout but not orphan the lease
+  const firstDisposal = instance.dispose();
+  const firstResult = await firstDisposal;
+  expect(firstResult.errors).toHaveLength(1);
+  expect(firstResult.errors[0]).toBeInstanceOf(Error);
+
+  // Internals check: the cleanup lease should have been cleaned up
+  const internals = instance as unknown as { calls: Map<object, unknown> };
+  expect(internals.calls.size).toBe(0);
+
+  // Retried disposal with waitForSettlement should succeed quickly
+  const retryStart = performance.now();
+  const retryResult = await Promise.race([
+    instance.dispose(undefined, { waitForSettlement: true }),
+    new Promise((resolve) => setTimeout(() => resolve("timeout"), 1000)),
+  ]);
+  const retryElapsed = performance.now() - retryStart;
+
+  expect(retryResult).not.toBe("timeout");
+  expect(retryElapsed).toBeLessThan(100); // Should settle almost instantly
+  expect(internals.calls.size).toBe(0); // Still clean
+});
+
+it("does not interfere with ordinary (non-cleanup) call blocking", async () => {
+  const { instance } = createOwnedInstance("ordinary-call-block");
+
+  // Start an ordinary call that never finishes
+  const stuckCall = instance.run(() => new Promise<void>(() => {}));
+
+  // Disposal should timeout
+  const disposal = instance.dispose();
+  const result = await disposal;
+  expect(result.errors).toHaveLength(1);
+
+  // The ordinary call should still be blocking
+  const internals = instance as unknown as { calls: Map<object, unknown> };
+  expect(internals.calls.size).toBe(1);
+
+  // Retry should still be blocked
+  const retryStart = performance.now();
+  const retryResult = await Promise.race([
+    instance.dispose(undefined, { waitForSettlement: true }),
+    new Promise((resolve) => setTimeout(() => resolve("timeout"), 1000)),
+  ]);
+  const retryElapsed = performance.now() - retryStart;
+
+  expect(retryResult).toBe("timeout"); // Should still be blocked
+  expect(retryElapsed).toBeGreaterThan(950); // Should wait nearly full timeout
+  expect(internals.calls.size).toBe(1); // Still blocked
+});
