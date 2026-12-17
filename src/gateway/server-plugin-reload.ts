@@ -141,6 +141,7 @@ export async function reloadGatewayPlugins(
     includeServiceStopFailure,
     assertResourceHandoff,
     selectResourceHandoff,
+    busyReloadGroups,
     drainInstances,
     drainMemory,
     drainRetainedWork,
@@ -240,18 +241,46 @@ export async function reloadGatewayPlugins(
           prepareRegistrationFailureCleanup: prepareRegistrationFailureCleanup(params.nextConfig),
           env: params.env,
         };
-        const preflight = await withPluginCache(cache, () =>
-          preparePlugins({ ...loadParams, loadModules: false }),
-        );
-        preflight.retireGatewayRuntimeBindings();
-        let nextRegistry = preflight.pluginRegistry;
-        resourceHandoffIds = selectResourceHandoff(nextRegistry, requestedIds);
-        channels.collectTargets(nextRegistry, changedPluginIds);
-        overlap =
-          canOverlap(nextRegistry, channelTargets.size > 0, params.restartServiceIds) &&
-          !params.changedPaths.some(
-            (key) => key === "transcripts" || key.startsWith("transcripts."),
+        const planReplacement = async () => {
+          const preflight = await withPluginCache(cache, () =>
+            preparePlugins({ ...loadParams, loadModules: false }),
           );
+          preflight.retireGatewayRuntimeBindings();
+          const registry = preflight.pluginRegistry;
+          resourceHandoffIds = selectResourceHandoff(registry, requestedIds);
+          channelTargets.clear();
+          channels.collectTargets(registry, changedPluginIds);
+          overlap =
+            canOverlap(registry, channelTargets.size > 0, params.restartServiceIds) &&
+            !params.changedPaths.some(
+              (key) => key === "transcripts" || key.startsWith("transcripts."),
+            );
+          return registry;
+        };
+        let nextRegistry = await planReplacement();
+        const request = params.pluginLifecycle;
+        if (
+          !overlap &&
+          request?.reason === "reload" &&
+          request.reloadGroups &&
+          !request.waitForDrain &&
+          !params.changedPaths.length &&
+          !params.reloadPluginIds?.size
+        ) {
+          const groups = request.reloadGroups;
+          const skipped = busyReloadGroups(groups);
+          if (skipped.length && skipped.length < groups.length) {
+            for (const id of skipped.flat()) {
+              requestedIds.delete(id);
+              replacePluginIds.delete(id);
+            }
+            loadParams.pluginLifecycle = {
+              ...request,
+              pluginIds: [...requestedIds],
+            };
+            nextRegistry = await planReplacement();
+          }
+        }
         for (const warning of await recovery.capture(changedPluginIds)) {
           log.warn(warning);
           recordWarning(warning);

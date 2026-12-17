@@ -14,10 +14,6 @@ import {
   metadataSnapshot,
   mockHostedOfficialCatalog,
 } from "./management-service.test-helpers.js";
-import { PluginInstance } from "./plugin-instance.js";
-import { createEmptyPluginRegistry } from "./registry-empty.js";
-import { withPluginRuntimeRegistryScope } from "./runtime/gateway-request-scope.js";
-import { createPluginRecord } from "./status.test-helpers.js";
 
 const mocks = vi.hoisted(() => ({
   applyUninstall: vi.fn(),
@@ -152,7 +148,7 @@ describe("plugin management service", () => {
     ]);
   });
 
-  it.each(["batch", "cross-owner", "busy", "wait", "all busy", "handover"] as const)(
+  it.each(["batch", "cross-owner", "busy", "wait"] as const)(
     "validates current package owners before targeted reload: %s",
     async (mode) => {
       const acceptedSurface = buildPluginCapabilitySummary({
@@ -194,19 +190,6 @@ describe("plugin management service", () => {
         plugins: [...first.plugins, ...second.plugins],
         byPluginId: new Map([...first.byPluginId, ...second.byPluginId]),
       });
-      const registry = createEmptyPluginRegistry();
-      await using cleanup = new AsyncDisposableStack();
-      for (const id of ["first", "second"]) {
-        const plugin = createPluginRecord({ id, turnHandover: mode === "handover" });
-        registry.plugins.push(plugin);
-        const instance = new PluginInstance(id, { record: plugin, registry });
-        cleanup.defer(async () => {
-          await instance.dispose();
-        });
-        if (id === "first" || mode === "all busy") {
-          cleanup.defer(instance.retainWork("prepared-generation-lease"));
-        }
-      }
       const pinned = mode === "batch" || mode === "cross-owner";
       const application = {
         operationId: "reload",
@@ -216,7 +199,8 @@ describe("plugin management service", () => {
       const applyRuntime = vi.fn<PluginLifecycleRuntimeApply>(async (request) => {
         request.assertInvokerOwned?.();
         expect(request.config).toEqual(config);
-        expect(request.pluginIds).toEqual(application.pluginIds);
+        expect(request.pluginIds).toEqual(["first", "second"]);
+        expect(request.reloadGroups).toEqual(mode === "busy" ? [["first"], ["second"]] : undefined);
         expect(request.expectedSourceDigests).toEqual(
           pinned
             ? {
@@ -245,9 +229,7 @@ describe("plugin management service", () => {
               },
             ],
       };
-      const pending = withPluginRuntimeRegistryScope(registry, () =>
-        reloadManagedPlugin({ ...request, applyRuntime, env: {} }),
-      );
+      const pending = reloadManagedPlugin({ ...request, applyRuntime, env: {} });
       if (mode === "cross-owner") {
         await expect(pending).rejects.toThrow("different package owner");
         expect(applyRuntime).not.toHaveBeenCalled();

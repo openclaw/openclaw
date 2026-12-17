@@ -488,6 +488,20 @@ export function createPluginReloadCleanup({
         throw error;
       }
     },
+    busyReloadGroups: (groups: readonly (readonly string[])[]) => {
+      const busy = new Set<string>();
+      for (const instance of previousInstances(changedPluginIds)) {
+        const record = instance.owner?.record;
+        if (
+          instance.ordinaryCallCount ||
+          (instance.retainedWorkCount && !pluginHandsOverTurns(record)) ||
+          (record?.generationOverlap && instance.hasRetainedConsumers)
+        ) {
+          busy.add(instance.pluginId);
+        }
+      }
+      return groups.filter((ids) => ids.some((id) => busy.has(id)));
+    },
     selectResourceHandoff: (nextRegistry: PluginRegistry, requestedIds: ReadonlySet<string>) => {
       const retainedRecords = new Set(nextRegistry.plugins);
       changedPluginIds.clear();

@@ -1057,6 +1057,7 @@ export function startGatewayConfigReloader(
                   ? { waitForDrain: true, drainSignal: params.drainSignal }
                   : {}),
                 expectedSourceDigests: params.expectedSourceDigests,
+                reloadGroups: params.reloadGroups,
               },
               onRuntimeCommitted: () => {
                 committed = true;
