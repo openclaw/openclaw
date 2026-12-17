@@ -411,13 +411,6 @@ export async function captureCronCreatorSession(
       });
     }
     const operatorAuthority = captured?.authority ?? inheritedAuthority;
-    if (
-      (directGatewayRequester || admittedToolCaller) &&
-      job.payload.kind === "agentTurn" &&
-      !operatorScopeSatisfied("operator.write", operatorAuthority?.scopes ?? [])
-    ) {
-      throw new TypeError(operatorRefusalText("role-denies", "authorize this automation"));
-    }
     if (scriptCopy && !caller.retainExecutionSource) {
       const profileId = caller.client?.authenticatedUserProfile?.profileId;
       if (

@@ -43,7 +43,7 @@ import {
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
 import { cronDeviceSignInEnded, retainCronControlSource } from "../cron-operator-source.js";
-import { AutomationEditError } from "../operator-refusal.js";
+import { AutomationEditError, operatorRefusalText } from "../operator-refusal.js";
 import { cronAcknowledgeFailureHandler } from "./cron-acknowledge-failure.js";
 import { cronAddHandler } from "./cron-add.js";
 import { cronBindHandler } from "./cron-bind.js";
@@ -273,6 +273,7 @@ export const cronHandlers: GatewayRequestHandlers = {
     let operatorCapture:
       | (Awaited<ReturnType<typeof captureCronCreatorSession>> & {
           assertOperatorSourceCurrent?: () => void;
+          usesStandingAuthority?: true;
         })
       | undefined;
     let sourceConversation: CronStoredJob["sourceConversation"];
@@ -364,14 +365,18 @@ export const cronHandlers: GatewayRequestHandlers = {
       if (
         !callerScope &&
         nextJob.payload.kind === "agentTurn" &&
-        nextJob.ownerProfileId &&
         operatorCapture?.operatorSource &&
-        operatorCapture.operatorSource !== currentJob.operatorSource?.source &&
-        operatorCapture.operatorSource.snapshot.profileId !== nextJob.ownerProfileId
+        !operatorCapture.usesStandingAuthority
       ) {
-        throw new TypeError(
-          "Only the automation’s signed-in owner can authorize its execution source.",
-        );
+        const source = operatorCapture.operatorSource.snapshot;
+        if (!operatorScopeSatisfied("operator.write", source.scopes)) {
+          throw new TypeError(operatorRefusalText("role-denies", "authorize this automation"));
+        }
+        if (nextJob.ownerProfileId && source.profileId !== nextJob.ownerProfileId) {
+          throw new TypeError(
+            "Only the automation’s signed-in owner can authorize its execution source.",
+          );
+        }
       }
       if (
         callerScope?.manageAll &&

@@ -8,6 +8,35 @@ import { setCanonicalUserProfileRole } from "../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { loadCronJobsStore, saveCronJobsStore } from "./store.js";
 
+it("cron-only owners can control a standing source without authorizing new execution", async () => {
+  await using fixture = await createFixture("autoMerge", true, false, true);
+  const client = fixture.rpc("cron.update", {}).client;
+  client.connect.client.id = "cli";
+  client.connect.client.mode = "cli";
+  client.connect.scopes = ["operator.cron"];
+  delete client.internal?.authenticatedControlUi;
+  expect(
+    await fixture.requestFromUi("cron.update", {
+      id: fixture.selected.id,
+      patch: { enabled: true },
+    }),
+  ).toMatchObject({ ok: true });
+  const saved = expectDefined(
+    await fixture.execution.readJob(fixture.selected.id),
+    "controlled job",
+  );
+  expect(saved).toMatchObject({ enabled: true, ownerProfileId: fixture.profile?.id });
+  expect(saved.operatorSource?.source.snapshot.profileId).toBe(fixture.profile?.id);
+  expect(saved.operatorSource?.source.snapshot.scopes).toEqual(["operator.cron"]);
+  expect(
+    await fixture.requestFromUi("cron.update", {
+      id: fixture.selected.id,
+      patch: { payload: { kind: "agentTurn", message: "Unapproved execution" } },
+    }),
+  ).toMatchObject({ ok: false });
+  expect(await fixture.execution.readJob(fixture.selected.id)).toEqual(saved);
+});
+
 it("admin control edits retain the owner's standing source without authorizing executable changes", async () => {
   await using fixture = await createFixture("autoFix", true, false, true);
   const previous = expectDefined(
