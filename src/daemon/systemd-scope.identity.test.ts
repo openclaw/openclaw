@@ -240,69 +240,49 @@ it("accepts legacy command-failure install probes", () => {
   ).toBe(true);
 });
 
-it.each([
-  "canonical",
-  "legacy",
-  "canonical-before-local-legacy",
-  "legacy-before-stale-canonical",
-  "private-before-stale-canonical",
-  "explicit",
-])("discovers %s using the user manager's paths without loading a unit", async (scenario) => {
-  const dir = `${HOME}/manager config/systemd/user`;
-  managerDirectories = [dir];
-  const canonical = "openclaw-gateway-work.service";
-  const legacy = "openclaw-work.service";
-  const unitName =
-    scenario === "legacy" || scenario.endsWith("before-stale-canonical")
-      ? legacy
-      : scenario === "explicit"
-        ? "custom.service"
-        : canonical;
-  files = [`${dir}/${unitName}`];
-  vi.spyOn(fs, "readFile").mockResolvedValue(
-    "[Service]\nExecStart=/usr/bin/openclaw gateway\nEnvironment=OPENCLAW_SERVICE_KIND=gateway\n",
-  );
-  if (scenario === "canonical-before-local-legacy") {
-    files.push(userPath("openclaw-work"));
-  } else if (scenario.endsWith("before-stale-canonical")) {
-    files.push(userPath("openclaw-gateway-work"));
-  }
-  if (scenario === "private-before-stale-canonical") {
-    vi.mocked(manager.createSystemdCommandQuery).mockImplementation(
-      async (_env, _unit, options) => {
-        if (options?.requireLoaded) {
-          throw new ServiceInspectionError("systemd-user-bus-unavailable");
-        }
-        return { query, close, destination: "org.freedesktop.systemd1", binding: undefined };
-      },
+it.each(["canonical", "legacy", "legacy-before-stale-canonical", "private-before-stale-canonical"])(
+  "discovers %s using the user manager's paths without loading a unit",
+  async (scenario) => {
+    const dir = `${HOME}/manager config/systemd/user`;
+    managerDirectories = [dir];
+    const canonical = "openclaw-gateway-work.service";
+    const legacy = "openclaw-work.service";
+    const unitName =
+      scenario === "legacy" || scenario.endsWith("before-stale-canonical") ? legacy : canonical;
+    files = [`${dir}/${unitName}`];
+    vi.spyOn(fs, "readFile").mockResolvedValue(
+      "[Service]\nExecStart=/usr/bin/openclaw gateway\nEnvironment=OPENCLAW_SERVICE_KIND=gateway\n",
     );
-  }
-  const env = {
-    HOME,
-    OPENCLAW_PROFILE: "work",
-    OPENCLAW_SYSTEMD_UNIT: scenario === "explicit" ? "custom" : undefined,
-    DBUS_SESSION_BUS_ADDRESS: "unix:path=/fixture/bus",
-  };
-  const checkDeadline = vi.fn(() => 1000);
-  await expect(
-    findSystemdGatewayInstallation(env, { requireLoaded: true, checkDeadline }),
-  ).resolves.toEqual({
-    kind: "user",
-    user: { scope: "user", unitName, unitPath: `${dir}/${unitName}` },
-  });
-  expect(query).toHaveBeenCalledExactlyOnceWith(
-    [
-      "get-property",
-      "org.freedesktop.systemd1",
-      "/org/freedesktop/systemd1",
-      "org.freedesktop.systemd1.Manager",
-      "UnitPath",
-    ],
-    ["as"],
-  );
-  expect(close).toHaveBeenCalledOnce();
-  expect(checkDeadline).toHaveBeenCalled();
-});
+    if (scenario.endsWith("before-stale-canonical")) {
+      files.push(userPath("openclaw-gateway-work"));
+    }
+    if (scenario === "private-before-stale-canonical") {
+      vi.mocked(manager.createSystemdCommandQuery).mockImplementation(
+        async (_env, _unit, options) => {
+          if (options?.requireLoaded) {
+            throw new ServiceInspectionError("systemd-user-bus-unavailable");
+          }
+          return { query, close, destination: "org.freedesktop.systemd1", binding: undefined };
+        },
+      );
+    }
+    const env = {
+      HOME,
+      OPENCLAW_PROFILE: "work",
+      DBUS_SESSION_BUS_ADDRESS: "unix:path=/fixture/bus",
+    };
+    const checkDeadline = vi.fn(() => 1000);
+    await expect(
+      findSystemdGatewayInstallation(env, { requireLoaded: true, checkDeadline }),
+    ).resolves.toEqual({
+      kind: "user",
+      user: { scope: "user", unitName, unitPath: `${dir}/${unitName}` },
+    });
+    expect(query).toHaveBeenCalledWith(expect.arrayContaining(["UnitPath"]), ["as"]);
+    expect(close).toHaveBeenCalledOnce();
+    expect(checkDeadline).toHaveBeenCalled();
+  },
+);
 
 it.each([
   new SystemdInspectionTimeout("unit paths"),

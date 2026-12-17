@@ -9,7 +9,7 @@ import { getUpdateRun } from "../infra/update-run-ledger.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { makeTempWorkspace } from "../test-helpers/workspace.js";
-import { captureEnv } from "../test-utils/env.js";
+import { captureEnv, withEnvAsync } from "../test-utils/env.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { resolveNodeService } from "./node-service.js";
 import { ServiceOwnershipRefusalError } from "./service-inspection-error.js";
@@ -474,44 +474,40 @@ describe("startGatewayService", () => {
     ["OPENCLAW_SYSTEMD_UNIT", "openclaw-gateway-work.service", "named profiles cannot override"],
   ])("preserves installed %s admission before start", async (key, value, refusal) => {
     mockProcessPlatform("linux");
-    const keys = [
-      "OPENCLAW_HOME",
-      "OPENCLAW_STATE_DIR",
-      "OPENCLAW_CONFIG_PATH",
-      "OPENCLAW_PROFILE",
-      "OPENCLAW_SYSTEMD_UNIT",
-      "OPENCLAW_SUPERVISOR_MODE",
-    ];
-    const snapshot = captureEnv(keys);
-    try {
-      for (const name of keys) {
-        delete process.env[name];
-      }
-      const env = {
-        HOME: os.userInfo().homedir,
-        ...(key === "OPENCLAW_SYSTEMD_UNIT" ? { OPENCLAW_PROFILE: "work" } : {}),
-      };
-      const beforeMutation = vi.fn(async () => {
-        throw new Error("Unexpected mutation admission");
-      });
-      const service = startableService({
-        readCommand: vi.fn(async () => ({
-          ...gatewayCommand,
-          environment: {
-            [key]: value,
-            ...(key === "OPENCLAW_SYSTEMD_UNIT" ? { OPENCLAW_PROFILE: "other" } : {}),
-          },
-        })),
-        start: resolveGatewayService().start,
-      });
+    await withEnvAsync(
+      {
+        OPENCLAW_HOME: undefined,
+        OPENCLAW_STATE_DIR: undefined,
+        OPENCLAW_CONFIG_PATH: undefined,
+        OPENCLAW_PROFILE: undefined,
+        OPENCLAW_SYSTEMD_UNIT: undefined,
+        OPENCLAW_SUPERVISOR_MODE: undefined,
+      },
+      async () => {
+        const env = {
+          HOME: os.userInfo().homedir,
+          ...(key === "OPENCLAW_SYSTEMD_UNIT" ? { OPENCLAW_PROFILE: "work" } : {}),
+        };
+        const beforeMutation = vi.fn(async () => {
+          throw new Error("Unexpected mutation admission");
+        });
+        const service = startableService({
+          readCommand: vi.fn(async () => ({
+            ...gatewayCommand,
+            environment: {
+              [key]: value,
+              ...(key === "OPENCLAW_SYSTEMD_UNIT" ? { OPENCLAW_PROFILE: "other" } : {}),
+            },
+          })),
+          start: resolveGatewayService().start,
+        });
 
-      await expect(
-        startGatewayService(service, { ...startArgs, env, beforeMutation }),
-      ).rejects.toThrow(refusal);
-      expect(beforeMutation).not.toHaveBeenCalled();
-    } finally {
-      snapshot.restore();
-    }
+        await expect(
+          startGatewayService(service, { ...startArgs, env, beforeMutation }),
+        ).rejects.toThrow(refusal);
+        expect(beforeMutation).not.toHaveBeenCalled();
+      },
+    );
   });
 
   it("rejects an unknown post-start service inspection", async () => {

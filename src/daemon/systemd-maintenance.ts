@@ -60,15 +60,11 @@ export async function prepareSystemdGatewayMaintenance(params: {
             expectedCommand: command,
             warn: params.warn,
             install: async (definitionTransaction) => {
-              const systemdReadTarget =
-                state.systemdInstallation?.kind === "user"
-                  ? state.systemdInstallation.user
-                  : undefined;
-              const unitPath = systemdReadTarget?.unitPath ?? resolveSystemdUnitPath(state.env);
               await withSystemdDefinitionMutation(
                 state.env,
                 command.environment ?? state.env,
                 async (mutation) => {
+                  const unitPath = resolveSystemdUnitPath(state.env);
                   const previous = mutation.snapshots.get(unitPath);
                   if (!previous) {
                     throw new Error("The managed unit disappeared before its policy refresh.");
@@ -92,7 +88,7 @@ export async function prepareSystemdGatewayMaintenance(params: {
                   );
                   await definitionTransaction.beforeWrite();
                 },
-                { definitionTransaction, systemdReadTarget },
+                { definitionTransaction },
               );
             },
           });

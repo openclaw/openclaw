@@ -75,7 +75,7 @@ async function fixture(
     });
   }
   const sourcePath = resolveSourcePath(env);
-  native.paths = [path.dirname(sourcePath)];
+  native.paths = [path.dirname(sourcePath) + ".control", path.dirname(sourcePath)];
   const command: GatewayServiceCommandConfig = {
     programArguments: ["/usr/bin/node", "/old/index.js", "gateway"],
     sourcePath,

@@ -694,7 +694,13 @@ export async function resolveSystemdManagedDefinitionTarget(
     unitName: `${resolveSystemdServiceName(env)}.service`,
     unitPath: resolveSystemdUnitPath(env),
   };
-  if (!sourcePath || path.resolve(sourcePath) === path.resolve(expected.unitPath)) {
+  if (
+    !sourcePath ||
+    path.resolve(sourcePath) === path.resolve(expected.unitPath) ||
+    !resolveInstalledSystemdServiceNameCandidates(env).some(
+      (name) => path.basename(sourcePath) === name + ".service",
+    )
+  ) {
     return expected;
   }
   const selected = await inspectSystemdInstallUnit(env, options);
@@ -759,24 +765,20 @@ async function inspectSystemdInstallUnit(
   }
   const selectedEnv = { ...env, OPENCLAW_SYSTEMD_UNIT: target.unitName };
   if (path.resolve(target.unitPath) !== path.resolve(resolveSystemdUnitPath(selectedEnv))) {
-    const manager = await execSystemctlUser(
-      env,
-      ["show-environment"],
-      remaining(),
-      options?.loadForInspection?.assertReadCurrent ?? options?.loadForInspection?.assertCurrent,
-    );
-    remaining();
-    if (manager.code !== 0 || manager.termination !== "exit") {
-      throw new Error("The user service manager configuration could not be inspected.");
-    }
-    const value = manager.stdout.match(/^XDG_CONFIG_HOME=(.*)$/mu)?.[1];
-    const managedPath = resolveSystemdUnitPath({
-      ...selectedEnv,
-      XDG_CONFIG_HOME: value ? decodeShellText(value, "ansi-c") : undefined,
+    const directories = await readSystemdUserUnitDirectories(env, {
+      ...options,
+      checkDeadline: remaining,
     });
-    if (path.resolve(target.unitPath) !== path.resolve(managedPath)) {
-      return { target, managed: false };
-    }
+    const control = directories?.[0];
+    const config = control?.endsWith("/systemd/user.control") ? control.slice(0, -8) : undefined;
+    return {
+      target,
+      managed: Boolean(
+        config &&
+        directories?.includes(config) &&
+        path.resolve(target.unitPath) === path.resolve(config, target.unitName),
+      ),
+    };
   }
   return { target, managed: true };
 }

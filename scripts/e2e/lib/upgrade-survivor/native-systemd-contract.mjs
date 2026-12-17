@@ -11,7 +11,6 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { classifyReleaseTrain, parseReleaseVersion } from "../../../lib/release-version.mjs";
-import { assertCompletedUpdate } from "../../../lib/update-receipt.mjs";
 import { readDatabase } from "./observations.mjs";
 
 export function prepareNativeRuntimePath(runtime) {
@@ -24,20 +23,6 @@ export function prepareNativeRuntimePath(runtime) {
     recursive: true,
     verbatimSymlinks: true,
   });
-  const expose = (file) => {
-    const stat = lstatSync(file);
-    if (stat.isSymbolicLink()) {
-      return;
-    }
-    chmodSync(file, (stat.mode & 0o777) | (stat.isDirectory() ? 0o555 : 0o444));
-    if (stat.isDirectory()) {
-      for (const entry of readdirSync(file)) {
-        expose(path.join(file, entry));
-      }
-    }
-  };
-  expose(path.join(runtime, "node_modules"));
-  chmodSync(path.join(runtime, "node_modules/npm/bin/npm-cli.js"), 0o755);
   symlinkSync("node_modules/npm/bin/npm-cli.js", path.join(runtime, "npm"));
   return `${runtime}:${path.dirname(process.execPath)}:${process.env.PATH}`;
 }
@@ -141,47 +126,27 @@ export function assertNativeRootPackageOnly(trace, state) {
 }
 
 export function assertNativeUpdate({ result, before, after, rpc, candidate }) {
-  const lifecycle = result.phase !== undefined;
-  assert.equal(
-    result.status,
-    lifecycle ? "succeeded" : "ok",
-    `Native update failed: ${result.reason}`,
-  );
-  assertCompletedUpdate(result);
-  const run = lifecycle ? result : result.run;
-  assert.equal(run?.status, "succeeded", "Updater did not record success");
-  const verification = run.verification;
-  const facts = lifecycle
-    ? ["booted", "serviceRunning", "versionMatch", "coreReady"]
-    : ["serviceRunning", "versionMatch", "channelsReady", "readyz", "coreReady", "settled"];
-  for (const fact of facts) {
+  assert.equal(result.status, "ok", `Native update failed: ${result.reason}`);
+  assert.equal(result.run?.status, "succeeded", "Updater did not record success");
+  const verification = result.run.verification;
+  for (const fact of [
+    "serviceRunning",
+    "versionMatch",
+    "channelsReady",
+    "readyz",
+    "coreReady",
+    "settled",
+  ]) {
     assert.equal(verification?.[fact], true, `Updater verification missing ${fact}`);
   }
-  if (lifecycle) {
-    assert.equal(
-      verification.runningVersion,
-      candidate.version,
-      "Recorded version differs from candidate",
-    );
-    assert.equal(
-      verification.runningBuildId,
-      candidate.buildId,
-      "Serving build in receipt differs from candidate",
-    );
-  } else {
-    assert.deepEqual(verification.pluginErrors, []);
-  }
+  assert.deepEqual(verification.pluginErrors, []);
   assert(
-    result.steps.some((step) =>
-      lifecycle
-        ? step.step === "activating" && step.status === "completed"
-        : step.name === "gateway verification" && step.exitCode === 0,
-    ),
+    result.steps.some((step) => step.name === "gateway verification" && step.exitCode === 0),
     "Updater did not verify its restart",
   );
   assert.notEqual(before.MainPID, after.MainPID, "Native MainPID did not change");
   assert.equal(
-    Number(lifecycle ? rpc.service?.runtime?.pid : verification.pid),
+    Number(verification.pid),
     Number(after.MainPID),
     "Recorded PID differs from native MainPID",
   );

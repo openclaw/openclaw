@@ -514,7 +514,7 @@ export async function auditGatewayServiceConfig(params: {
         { timeoutMs: params.timeoutMs },
       );
       definitionDriftError = await auditSystemdUnit(
-        params.env,
+        { ...params.env, OPENCLAW_SYSTEMD_UNIT: target.unitName },
         issues,
         params.timeoutMs,
         params.command,

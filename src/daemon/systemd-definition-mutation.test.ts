@@ -960,19 +960,21 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
     await expect(activate()).rejects.toThrow("system-owned");
   });
 
-  it.each(["mutation", "loaded", "metadata"])(
-    "%s retains its budget across a wall-clock step",
-    async (kind) => {
-      const reloadUserManager = vi
-        .spyOn(systemdExec, "reloadSystemdUserManager")
-        .mockResolvedValue(undefined);
+  it.each([{ kind: "mutation" }, { kind: "loaded" }, { kind: "metadata" }])(
+    "$kind retains its budget across a wall-clock step",
+    async ({ kind }) => {
+      vi.spyOn(systemdExec, "reloadSystemdUserManager").mockImplementation(async (_env, timeout) =>
+        checkBudget(timeout),
+      );
       const realNow = Date.now;
       let offset = 0;
       let monotonicNow = 0;
-      const observed: Array<{ timeout: number | undefined; elapsed: number }> = [];
-      reloadUserManager.mockImplementation(async (_env, timeout) => {
-        observed.push({ timeout, elapsed: monotonicNow });
-      });
+      let checked = 0;
+      const checkBudget = (timeout: number | undefined) => {
+        checked++;
+        expect(timeout).toBeGreaterThan(0);
+        expect(timeout).toBeLessThanOrEqual(5_000 - monotonicNow);
+      };
       const stepClock = () => {
         offset = 60_000;
         monotonicNow += 100;
@@ -984,7 +986,7 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
       }
       const readManager = busctl.getMockImplementation()!;
       busctl.mockImplementation(async (...args) => {
-        observed.push({ timeout: args[2], elapsed: monotonicNow });
+        checkBudget(args[2]);
         if (kind !== "metadata") {
           stepClock();
         }
@@ -997,7 +999,7 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
           0o600,
         );
         assertNoSystemOwnership.mockImplementation(async (_unit, timeout) => {
-          observed.push({ timeout, elapsed: monotonicNow });
+          checkBudget(timeout);
           stepClock();
         });
         await expect(refreshLegacySystemdServiceMetadata(env, 5_000)).resolves.toBe(true);
@@ -1010,11 +1012,7 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
           timeoutMs: 5_000,
         });
       }
-      expect(observed.length).toBeGreaterThan(1);
-      for (const { timeout, elapsed } of observed) {
-        expect(timeout).toBeGreaterThan(0);
-        expect(timeout).toBeLessThanOrEqual(5_000 - elapsed);
-      }
+      expect(checked).toBeGreaterThan(1);
     },
   );
 });

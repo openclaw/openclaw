@@ -72,7 +72,7 @@ async function createInstallFixture() {
     OPENCLAW_SYSTEMD_UNIT: "openclaw-rollback",
   };
   const unit = path.join(root, ".config/systemd/user/openclaw-rollback.service");
-  native.paths = [path.dirname(unit)];
+  native.paths = [path.dirname(unit) + ".control", path.dirname(unit)];
   const environment = path.join(env.OPENCLAW_STATE_DIR, "gateway.systemd.env");
   const originals = new Map([
     [unit, "[Service]\nExecStart=/usr/bin/node /prefix-a/openclaw/dist/index.js gateway\n"],
@@ -163,6 +163,9 @@ it.skipIf(process.platform !== "linux").each(["legacy", "canonical"])(
     native.active.mockResolvedValue({ ok: true, value: true });
     let refuseRestart = true;
     native.exec.mockImplementation(async (_, args) => {
+      if (kind === "canonical" && args[0] === "show-environment") {
+        return nativeExit("XDG_CONFIG_HOME=" + env.XDG_CONFIG_HOME + "\n");
+      }
       if (args[0] === "restart" && refuseRestart) {
         refuseRestart = false;
         return { ...nativeExit(), code: 1, stderr: "start refused" };
@@ -201,17 +204,28 @@ it.skipIf(process.platform !== "linux").each(["legacy", "canonical"])(
       sourcePath: legacy,
       definitionPaths: [legacy],
     };
+    const writeEnv = kind === "legacy" ? { ...env, OPENCLAW_SYSTEMD_UNIT: name } : env;
+    if (kind === "legacy") {
+      await expect(
+        captureGatewayServiceDefinitionBackup({ env, command: observed, assertCurrent: () => {} }),
+      ).rejects.toThrow("Installed service definition is unavailable for backup");
+    }
+    const audit = await auditGatewayServiceConfig({ env, command: observed, platform: "linux" });
+    expect(audit.definitionUnmanaged).toBeUndefined();
+    expect(audit.definitionDriftError).toBeUndefined();
+    expect(
+      native.exec.mock.calls.some(([, args]) => args.includes("show") && args.includes(name)),
+      "audit must query the selected unit",
+    ).toBe(true);
     const capture = await captureGatewayServiceDefinitionBackup({
-      env,
+      env: writeEnv,
       command: observed,
       assertCurrent: () => {},
     });
     expect(capture.receipt.files.map((file) => file.sourcePath)).toEqual([legacy, environment]);
-    const audit = await auditGatewayServiceConfig({ env, command: observed, platform: "linux" });
-    expect(audit.definitionUnmanaged).toBeUndefined();
-    expect(audit.definitionDriftError).toBeUndefined();
     await stageSystemdService({
       ...input,
+      env: writeEnv,
       description: "transactional replacement",
       environment: { ...input.environment, SERVICE_VALUE: "transaction" },
       definitionTransaction: capture.hooks,
@@ -231,7 +245,7 @@ it.skipIf(process.platform !== "linux")(
     const target = path.join(profile.HOME, ".local/share/systemd/user", name);
     await fs.mkdir(path.dirname(target), { recursive: true });
     await fs.rename(legacy, target);
-    native.paths = [path.dirname(target)];
+    native.paths.push(path.dirname(target));
     native.read.mockResolvedValue({
       programArguments,
       environment: profile,
