@@ -644,6 +644,10 @@ suite.define(() => {
         expect(proof).toMatchObject({ measuredPaint: true, visualChanges: 0 });
         expect(Math.abs(proof.heightDelta ?? Infinity)).toBeLessThanOrEqual(0.5);
         expect(proof.maximumHeightChange).toBeLessThanOrEqual(0.5);
+        expect(proof.firstFrame.images).toHaveLength(2);
+        for (const frame of proof.firstFrame.images) {
+          expect(JSON.parse(frame)[2]).toEqual([[expect.stringMatching(/^blob:/), true, 480, 240]]);
+        }
         for (const kind of ["links", "images", "notices", "avatars"]) {
           expect(proof.firstFrame[kind].length).toBeGreaterThan(0);
         }
