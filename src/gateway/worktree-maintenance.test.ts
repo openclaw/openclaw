@@ -8,7 +8,7 @@ import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/pr
 import { WorktreeGcProgress } from "../agents/worktrees/gc-progress.js";
 import { formatWorktreeGcResult } from "../agents/worktrees/gc-result.js";
 import { managedWorktrees } from "../agents/worktrees/service.js";
-import type { WorktreeWarmPoolRequest } from "../agents/worktrees/template-registry.js";
+import * as templatePrewarm from "../agents/worktrees/template-prewarm.js";
 import type { ManagedWorktreeGcResult, ManagedWorktreeRecord } from "../agents/worktrees/types.js";
 import {
   getRuntimeConfigSnapshot,
@@ -304,35 +304,14 @@ function awaitCleanup<T>(entered: Promise<T>, running: Promise<void> | void) {
   return awaitGateBeforeSettlement(entered, Promise.resolve(running), "cleanup never started");
 }
 
-function warmPoolDemand() {
-  let notify: (request: WorktreeWarmPoolRequest) => void = () => {};
+function templateUse() {
+  let notify: (repoRoot: string) => void = () => {};
   const unregister = vi.fn();
-  vi.spyOn(managedWorktrees, "onWarmPoolNeeded").mockImplementation((listener) => {
+  vi.spyOn(managedWorktrees, "onTemplateUsed").mockImplementation((listener) => {
     notify = listener;
     return unregister;
   });
-  return {
-    unregister,
-    notify(cacheKey: string, sourceCommit = cacheKey) {
-      notify({
-        sourceOnly: true,
-        template: {
-          cacheKey,
-          sourceCommit,
-          id: cacheKey,
-          repoRoot: "/synthetic/repo",
-          commonDir: "/synthetic/repo/.git",
-          worktreeRoot: "/synthetic/worktrees",
-          path: `/synthetic/worktrees/.templates/${cacheKey}`,
-          backend: "btrfs",
-          contentKey: sourceCommit,
-          status: "ready",
-          createdAt: 1,
-          lastUsedAt: 1,
-        },
-      });
-    },
-  };
+  return { unregister, notify: (repoRoot: string) => notify(repoRoot) };
 }
 
 beforeEach(() => {
@@ -437,87 +416,69 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("refills serially in maintenance context, coalescing bounded latest repository demand", async () => {
+it("refreshes used repositories serially in maintenance context, once per pending repository", async () => {
   await using fixture = maintenanceFixture();
-  const demand = warmPoolDemand();
+  const used = templateUse();
   const context = new AsyncLocalStorage<string>();
-  const observed: Array<[string, string | undefined]> = [];
+  const observed: Array<[string | undefined, string | undefined]> = [];
   const entered = createDeferred();
   const release = createDeferred();
-  vi.spyOn(managedWorktrees, "prewarm").mockImplementation(async (request) => {
-    observed.push([request.template.sourceCommit, context.getStore()]);
-    if (observed.length === 1) {
-      entered.resolve();
-      await release.promise;
-    }
-    return true;
-  });
+  vi.spyOn(templatePrewarm, "prewarmRecentManagedTemplates").mockImplementation(
+    async ({ repoRoot }) => {
+      observed.push([repoRoot, context.getStore()]);
+      if (observed.length === 1) {
+        entered.resolve();
+        await release.promise;
+      }
+      return new Map();
+    },
+  );
   context.run("maintenance", () => fixture.start());
   context.run("request", () => {
-    for (let index = 0; index < 33; index++) {
-      demand.notify(String(index));
+    for (const repoRoot of ["/a", "/a", "/b", "/a"]) {
+      used.notify(repoRoot);
     }
-    demand.notify("0", "latest");
   });
   const running = fixture.run();
   try {
     await awaitCleanup(entered.promise, running);
-    expect(observed).toEqual([["latest", "maintenance"]]);
-    demand.notify("0", "consumed-again");
+    used.notify("/a");
   } finally {
     release.resolve();
   }
   await running;
   expect(observed).toEqual([
-    ["latest", "maintenance"],
-    ...Array.from({ length: 31 }, (_, index) => [String(index + 1), "maintenance"]),
-    ["consumed-again", "maintenance"],
+    ["/a", "maintenance"],
+    ["/b", "maintenance"],
+    ["/a", "maintenance"],
   ]);
-  expect(fixture.onError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("queue is full"));
 });
 
-it.each(["stop", "configuration"])("withdraws refill authority on %s", async (change) => {
-  const config: OpenClawConfig = {};
-  await using fixture = maintenanceFixture(config);
-  const demand = warmPoolDemand();
-  const entered = createDeferred<Parameters<typeof managedWorktrees.prewarm>[1]>();
+it("aborts the template refresh and stops listening on stop", async () => {
+  await using fixture = maintenanceFixture();
+  const used = templateUse();
+  const entered = createDeferred<AbortSignal>();
   const release = createDeferred();
-  const prewarm = vi
-    .spyOn(managedWorktrees, "prewarm")
-    .mockImplementation(async (_request, guard) => {
-      entered.resolve(guard);
+  const refresh = vi
+    .spyOn(templatePrewarm, "prewarmRecentManagedTemplates")
+    .mockImplementation(async ({ signal }) => {
+      entered.resolve(signal);
       await release.promise;
-      guard.commitGuard?.();
-      return true;
+      return new Map();
     });
   const owner = fixture.start();
-  demand.notify("first");
+  used.notify("/a");
   const running = fixture.run();
-  const guard = await awaitCleanup(entered.promise, running);
-  let stopped = false;
-  let stopping: Promise<void> | undefined;
-  try {
-    if (change === "stop") {
-      stopping = owner.stop().then(() => {
-        stopped = true;
-      });
-      fixture.track(stopping);
-      expect(guard.signal?.aborted).toBe(true);
-      expect(demand.unregister).toHaveBeenCalledOnce();
-    } else {
-      config.worktreeAcceleration = false;
-    }
-    demand.notify("second");
-    expect(() => guard.commitGuard?.()).toThrow(/stopping|configuration changed/);
-    await Promise.resolve();
-    expect(stopped).toBe(false);
-  } finally {
-    release.resolve();
-  }
+  const signal = await awaitCleanup(entered.promise, running);
+  const stopping = owner.stop();
+  fixture.track(stopping);
+  expect(signal.aborted).toBe(true);
+  expect(used.unregister).toHaveBeenCalledOnce();
+  used.notify("/b");
+  release.resolve();
   await running;
   await stopping;
-  expect(prewarm).toHaveBeenCalledOnce();
-  expect(fixture.onError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("refill failed"));
+  expect(refresh).toHaveBeenCalledOnce();
 });
 
 it("only wakes for automatic archives routed to this runtime's store", async () => {

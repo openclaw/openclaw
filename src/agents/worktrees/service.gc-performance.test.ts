@@ -623,6 +623,8 @@ describe("worktree Git maintenance", () => {
       expect.objectContaining({ stage: "git-maintenance", outcome: "deferred" }),
     ]);
     now = real - WORKTREE_GC_INTERVAL_MS;
+    using clock = vi.spyOn(performance, "now");
+    clock.mockReturnValue(0);
     const resumed = await maintenancePass(maintain);
     expect(resumed.gitMaintenance?.stage).toBe("completed");
     expect(await packNames(repo)).toHaveLength(1);
