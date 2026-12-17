@@ -1,5 +1,4 @@
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { compileConfigRegex } from "../security/config-regex.js";
 import * as loggingConfig from "./config.js";
@@ -14,7 +13,7 @@ import {
 
 describe("default pattern table", () => {
   it("bounds comparison checks across padded input", () => {
-    const loaderPath = fileURLToPath(new URL("../../scripts/tsx.mjs", import.meta.url));
+    const loaderUrl = new URL("../../scripts/tsx.mjs", import.meta.url).href;
     const sourceUrl = new URL("./redact.ts", import.meta.url).href;
     const script = `
       import { redactSensitiveText } from ${JSON.stringify(sourceUrl)};
@@ -24,7 +23,7 @@ describe("default pattern table", () => {
     `;
     const result = spawnSync(
       process.execPath,
-      ["--import", loaderPath, "--input-type=module", "-e", script],
+      ["--import", loaderUrl, "--input-type=module", "-e", script],
       {
         encoding: "utf8",
         timeout: 5_000,

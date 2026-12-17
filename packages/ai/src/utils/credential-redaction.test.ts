@@ -1,5 +1,4 @@
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import { expect, it, vi } from "vitest";
 import {
   projectPreparedDiagnosticValue as projectPrepared,
@@ -8,7 +7,7 @@ import {
 } from "./credential-redaction.js";
 
 it("bounds rejection of a padded unsupported annotation", () => {
-  const loaderPath = fileURLToPath(new URL("../../../../scripts/tsx.mjs", import.meta.url));
+  const loaderUrl = new URL("../../../../scripts/tsx.mjs", import.meta.url).href;
   const sourceUrl = new URL("./credential-redaction.ts", import.meta.url).href;
   const script = `
     import { projectDiagnosticValue } from ${JSON.stringify(sourceUrl)};
@@ -18,7 +17,7 @@ it("bounds rejection of a padded unsupported annotation", () => {
   `;
   const result = spawnSync(
     process.execPath,
-    ["--import", loaderPath, "--input-type=module", "-e", script],
+    ["--import", loaderUrl, "--input-type=module", "-e", script],
     {
       encoding: "utf8",
       timeout: 5_000,
