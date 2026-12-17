@@ -119,6 +119,8 @@ reference for commands rather than redispatching the release parent.
 - roles: `<one operator | one transition watcher | zero or one current-failure investigator>`
 - retry budget: `<declared automatic wave used: n/1 | diagnosis/fix/narrow retry, then reassess>`
 - wall-clock objectives: `<seal by cut time + 20m, publish by + 1h | actual elapsed h:mm | blockers and next action>`
+- explicit publication target, if set: `<milestone; target and outer limit UTC; forecast as of UTC; margin or slip>`
+- remaining gates: `<gate, dependency, time left or unknown, evidence link; next checkpoint>`
 
 ## Failure policy
 
