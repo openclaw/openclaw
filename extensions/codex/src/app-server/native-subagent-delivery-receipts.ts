@@ -61,6 +61,8 @@ type ReceiptPosition = {
   runId: string;
   paths: Set<string>;
   canonicalRunId?: string;
+  recorded?: boolean;
+  verifiedOrder?: readonly string[];
   unboundChild?: string;
   outcome?: Outcome;
 };
@@ -69,6 +71,7 @@ export type SavedReceiptAssignment = {
   childThreadId: string;
   agentPaths?: ReadonlySet<string>;
   nativeTurnId?: string;
+  recorded?: boolean;
 };
 
 export class CodexNativeSubagentDeliveryReceipts {
@@ -164,39 +167,27 @@ export class CodexNativeSubagentDeliveryReceipts {
         previous.set(canonical, position);
       }
     }
-    if (verifiedRunIds && this.pending.length) {
-      const ranks = new Map(verifiedRunIds.map((id, i) => [id, i]));
-      const rank = (p: ReceiptPosition) =>
-        ranks.get(p.runId) ?? (p.canonicalRunId ? ranks.get(p.canonicalRunId) : undefined);
-      for (const receipt of this.pending) {
-        const candidates = receipt.candidates;
-        if (candidates) {
-          const ranked = candidates
-            .filter((p) => rank(p) !== undefined)
-            .toSorted((a, b) => rank(a)! - rank(b)!);
-          let i = 0;
-          receipt.candidates = candidates.map((p) => (rank(p) !== undefined ? ranked[i++]! : p));
-        }
-      }
-    }
     const order = new Map<ReceiptPosition, number>();
-    const saved = assignments.map(({ runId, childThreadId, agentPaths, nativeTurnId }, index) => {
-      const position: ReceiptPosition = previous.get(runId) ?? {
-        runId,
-        paths: new Set([childThreadId]),
-      };
-      if (nativeTurnId) {
-        position.canonicalRunId = codexNativeSubagentRunId(childThreadId, nativeTurnId);
-        position.unboundChild = undefined;
-      } else if (runId === codexNativeSubagentRunId(childThreadId)) {
-        position.unboundChild = childThreadId;
-      }
-      for (const path of agentPaths ?? []) {
-        position.paths.add(path);
-      }
-      order.set(position, index);
-      return { runId, position };
-    });
+    const saved = assignments.map(
+      ({ runId, childThreadId, agentPaths, nativeTurnId, recorded }, index) => {
+        const position: ReceiptPosition = previous.get(runId) ?? {
+          runId,
+          paths: new Set([childThreadId]),
+        };
+        if (nativeTurnId) {
+          position.recorded ||= recorded;
+          position.canonicalRunId = codexNativeSubagentRunId(childThreadId, nativeTurnId);
+          position.unboundChild = undefined;
+        } else if (runId === codexNativeSubagentRunId(childThreadId)) {
+          position.unboundChild = childThreadId;
+        }
+        for (const path of agentPaths ?? []) {
+          position.paths.add(path);
+        }
+        order.set(position, index);
+        return { runId, position };
+      },
+    );
 
     const next = new Map<string, ReceiptPosition>();
     let cursor = 0;
@@ -215,6 +206,30 @@ export class CodexNativeSubagentDeliveryReceipts {
       }
     }
     appendThrough(saved.length - 1);
+    if (verifiedRunIds?.length) {
+      const ranks = new Map(verifiedRunIds.map((id, i) => [id, i]));
+      const rank = (p: ReceiptPosition) =>
+        ranks.get(p.runId) ?? (p.canonicalRunId ? ranks.get(p.canonicalRunId) : undefined);
+      const positions = new Set(next.values());
+      for (const receipt of this.pending) {
+        const candidates = receipt.candidates;
+        if (candidates) {
+          const ranked = candidates
+            .filter((p) => rank(p) !== undefined)
+            .toSorted((a, b) => rank(a)! - rank(b)!);
+          for (const position of ranked) {
+            positions.add(position);
+          }
+          let i = 0;
+          receipt.candidates = candidates.map((p) => (rank(p) !== undefined ? ranked[i++]! : p));
+        }
+      }
+      for (const position of positions) {
+        if (rank(position) !== undefined) {
+          position.verifiedOrder = verifiedRunIds;
+        }
+      }
+    }
     this.positions = next;
     return this.match();
   }
@@ -323,8 +338,21 @@ export class CodexNativeSubagentDeliveryReceipts {
       receipt.requiresResult ||= Boolean(
         (match && !match.outcome) || (canSettleEarly && (!id || !canSettleEarly(id))),
       );
-      if (match && match.outcome?.result === undefined) {
+      if (match && (match.outcome?.result === undefined || eligible.length > 1)) {
         receipt.candidates ??= eligible;
+      }
+      if (
+        match?.canonicalRunId &&
+        eligible.some((entry) => entry.recorded) &&
+        eligible.some(
+          (entry) =>
+            entry !== match &&
+            entry.canonicalRunId &&
+            (!match.verifiedOrder || entry.verifiedOrder !== match.verifiedOrder),
+        )
+      ) {
+        index++;
+        continue;
       }
       if (
         !id &&

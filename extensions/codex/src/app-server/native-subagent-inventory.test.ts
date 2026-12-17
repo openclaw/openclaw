@@ -1829,50 +1829,146 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
-  it.each(["initial first", "recorded first", "wait after registration", "retired before retry"])(
-    "uses turn history for an ambiguous recorded result (%s)",
-    async (order) => {
+  it.each([
+    ["before", "unbound", "ordered"],
+    ["before", "unbound", "reversed"],
+    ["after", "unbound", "reversed"],
+    ["retired", "unbound", "reversed"],
+    ["before", "linked", "reversed"],
+    ["after", "linked", "ordered"],
+    ["before", "same", "reversed"],
+    ["before", "same", "ordered"],
+    ["after", "same", "reversed"],
+    ["after", "same", "ordered"],
+    ["before", "different", "reversed"],
+    ["after", "different", "ordered"],
+    ["before", "both recorded", "reversed"],
+    ["after", "both recorded", "ordered"],
+    ["before", "earlier recorded", "reversed"],
+    ["after", "earlier recorded", "ordered"],
+    ["none", "same", "reversed"],
+    ["none", "same", "ordered"],
+  ])(
+    "orders a saved reply and a named peer (wait %s metadata, %s, rows %s)",
+    async (timing, result, position) => {
       const f = await fixture();
-      const { first, recorded } = initialAndRecorded(f);
-      const rows = order === "initial first" ? [first, recorded] : [recorded, first];
+      const { first: initial, second, recorded } = initialAndRecorded(f);
+      const message = recorded.recordedCompletion.result;
+      const first =
+        result === "unbound"
+          ? initial
+          : {
+              ...second,
+              nativeTurnId: "first-turn",
+              runId: "codex-thread:child-thread:turn:first-turn",
+              ...(result.endsWith("recorded")
+                ? { recordedCompletion: recorded.recordedCompletion }
+                : {}),
+            };
+      const later =
+        result === "earlier recorded"
+          ? second
+          : result === "linked"
+            ? {
+                ...recorded,
+                submission: {
+                  parentTurnId: "parent-turn",
+                  callId: "send-input",
+                  childThreadId: first.childThreadId,
+                  submissionId: second.nativeTurnId,
+                  predecessorRunId: first.runId,
+                  predecessorNativeTurnId: "first-turn",
+                },
+              }
+            : recorded;
+      const rows = position === "reversed" ? [later, first] : [first, later];
       for (const row of rows) {
         await f.record(row);
       }
       const { client, parent, history } = await pauseRecovery(f);
-      const message = recorded.recordedCompletion.result;
+      const full = prependHistory(
+        finalHistory(second.nativeTurnId, message),
+        finalHistory("first-turn", result === "different" ? "Other" : message),
+      );
       try {
         parent.bindTurn("parent-turn");
         const wait = () => observeWait(client, "wait", { status: "completed", message });
-        const late = order === "wait after registration" || order === "retired before retry";
-        if (!late) {
+        if (timing === "before") {
           await wait();
         }
-        const empty = emptyHistory();
-        client.setThreadRead("child-thread", empty);
-        history.resolve(empty);
+        client.setThreadRead("child-thread", emptyHistory());
+        history.resolve(emptyHistory());
         await parent.ready;
-        if (late) {
+        if (timing === "after" || timing === "retired") {
           await wait();
         }
-        if (order === "retired before retry") {
+        if (timing === "retired") {
           await consumeAssignment(f, first, f.newBindingStore());
           expect(await f.assignments()).toEqual([recorded]);
         }
-        client.setThreadRead(
-          "child-thread",
-          prependHistory(
-            finalHistory(recorded.nativeTurnId, message),
-            finalHistory("first-turn", message),
-          ),
-        );
+        client.setThreadRead("child-thread", full);
         await vi.advanceTimersByTimeAsync(2_000);
         await parent.unregister();
-        expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey)).toEqual([
-          recorded.runId,
-        ]);
+        const expected =
+          timing === "none" ? [first, second] : result === "different" ? [first] : [second];
+        expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey)).toEqual(
+          expected.map((entry) => entry.runId),
+        );
         expect(await f.assignments()).toEqual([]);
+        const restart = createClient();
+        try {
+          restart.setThreadRead("child-thread", full);
+          await f.settle(restart);
+          expect(f.deliver).toHaveBeenCalledTimes(expected.length);
+          expect(await f.assignments()).toEqual([]);
+        } finally {
+          restart.close();
+        }
       } finally {
         history.resolve(emptyHistory());
+        await closeAssignment(parent, client);
+      }
+    },
+  );
+
+  it.each(["absent", "different", "matching"])(
+    "keeps a recorded reply independently deliverable with %s evidence for a named peer",
+    async (evidence) => {
+      const f = await fixture();
+      const { second, recorded } = initialAndRecorded(f);
+      const first = {
+        ...second,
+        runId: "codex-thread:child-thread:turn:first-turn",
+        nativeTurnId: "first-turn",
+      };
+      await f.record(recorded);
+      await f.record(first);
+      const client = createClient();
+      const missing = evidence === "absent";
+      const distinct = evidence === "different";
+      const message = recorded.recordedCompletion.result;
+      client.setThreadRead(
+        "child-thread",
+        missing ? emptyHistory() : finalHistory(first.nativeTurnId, distinct ? "Other" : message),
+      );
+      const parent = await f.register(client);
+      try {
+        await parent.ready;
+        if (distinct) {
+          parent.bindTurn("parent-turn");
+          await observeWait(client, "wait", { status: "completed", message });
+        }
+        await parent.unregister();
+        const expected = missing
+          ? [recorded.runId]
+          : distinct
+            ? [first.runId]
+            : [first.runId, recorded.runId];
+        expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey).toSorted()).toEqual(
+          expected,
+        );
+        expect(await f.assignments()).toEqual(missing ? [first] : []);
+      } finally {
         await closeAssignment(parent, client);
       }
     },

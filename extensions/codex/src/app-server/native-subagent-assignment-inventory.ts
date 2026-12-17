@@ -125,7 +125,7 @@ function sameWorker(entry: Pending, assignment: Pending): boolean {
 }
 
 function needsTurnOrder(entry: Pending, recovery: ThreadRecovery): boolean {
-  if (!entry.nativeTurnId || entry.recordedCompletion) {
+  if (!entry.nativeTurnId) {
     return false;
   }
   const prior = entry.submission?.predecessorNativeTurnId;
@@ -147,7 +147,7 @@ function recoveryConflict(
   row: Pending,
   recovery: ThreadRecovery,
   order: readonly Pending[] | undefined,
-): "assignment" | "worker" | undefined {
+): "assignment" | "worker" | "order" | undefined {
   const first = recovery.initialTurnId;
   const peers = pending.filter((other) => other !== row && sameWorker(other, row));
   const unbound = (entry: Pending) => !entry.nativeTurnId && !entry.recordedCompletion;
@@ -166,26 +166,30 @@ function recoveryConflict(
 
   if (
     !row.nativeTurnId ||
-    row.recordedCompletion ||
     (row.nativeTurnId === first && row.runId === codexNativeSubagentRunId(row.childThreadId))
   ) {
     return undefined;
   }
   const confirmed = (entry: Pending) => order && findPendingAssignment(order, entry);
   const known = confirmed(row);
-  if (
-    [...waitPeers, ...peers].some(
-      (other) =>
-        sameWorker(other, row) &&
-        other.runId !== row.runId &&
-        other.nativeTurnId !== row.nativeTurnId &&
-        needsTurnOrder(other, recovery) &&
-        (!known || !confirmed(other)),
-    )
-  ) {
-    return "worker";
+  const unordered = [...waitPeers, ...peers].filter(
+    (other) =>
+      sameWorker(other, row) &&
+      other.runId !== row.runId &&
+      other.nativeTurnId !== row.nativeTurnId &&
+      needsTurnOrder(other, recovery) &&
+      (!known || !confirmed(other)),
+  );
+  if (!unordered.length) {
+    return undefined;
   }
-  return undefined;
+  if (
+    row.recordedCompletion ||
+    (recovery.nativeTurnId && unordered.every((other) => other.recordedCompletion))
+  ) {
+    return "order";
+  }
+  return "worker";
 }
 
 function findPendingAssignment(
@@ -634,7 +638,9 @@ export class CodexNativeSubagentAssignmentInventory {
             );
           if (conflict) {
             defer(assignment, conflict === "worker");
-            continue;
+            if (conflict !== "order") {
+              continue;
+            }
           }
           if (
             !assignment.nativeTurnId &&

@@ -373,6 +373,7 @@ class Monitor {
               runId,
               childThreadId,
               nativeTurnId,
+              recorded: Boolean(entry.recordedCompletion),
               agentPaths: known?.parent === state ? known.agentPaths : undefined,
             });
           }
