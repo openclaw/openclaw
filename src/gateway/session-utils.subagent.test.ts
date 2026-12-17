@@ -27,7 +27,10 @@ import { withStateDirEnv as withRawStateDirEnv } from "../test-helpers/state-dir
 import { withEnvAsync } from "../test-utils/env.js";
 import { listSessionFixture } from "./session-list.test-support.js";
 import { createResidentSessionRowReader } from "./session-row-projection.test-support.js";
-import { sessionEntryChildOwnersChanged } from "./session-utils-core.js";
+import {
+  sessionEntryChildOwnersChanged,
+  shouldPropagateChildActivity,
+} from "./session-utils-core.js";
 import { registerSubagentSessionStatusTests } from "./session-utils.subagent-status.test-harness.js";
 import { useSessionStoreFixture } from "./session-utils.test-support.js";
 const rowReader = createResidentSessionRowReader();
@@ -392,6 +395,41 @@ describe("session list subagent metadata", () => {
       expect(changed(before, after)).toBe(false);
       expect(changed(after, { ...after, spawnedBy: "agent:main:other" })).toBe(endedAt !== old);
     }
+  });
+
+  test("propagates moved chat activity to the displayed parent and a live controller, not a displaced origin", () => {
+    const key = "agent:main:dashboard:moved",
+      origin = "agent:main:dashboard:origin",
+      parent = "agent:main:dashboard:parent";
+    const now = Date.now();
+    const childSessionIdentity = { sessionId: "moved", lifecycleRevision: "moved-life" };
+    const entry = {
+      ...childSessionIdentity,
+      updatedAt: now,
+      parentSessionKey: origin,
+      sidebarParentKey: parent,
+    };
+    expect(shouldPropagateChildActivity(key, entry, parent)).toBe(true);
+    expect(shouldPropagateChildActivity(key, entry, origin)).toBe(false);
+    const runId = "controlled-move";
+    seedSubagentRunForReadTest({
+      runId,
+      childSessionKey: key,
+      controllerSessionKey: origin,
+      childSessionIdentity,
+      createdAt: now,
+      startedAt: now,
+    });
+    const claim = expectDefined(
+      claimAgentRunContext(runId, { sessionKey: key }, { trackOwner: true, ownsContext: true }),
+      "controller claim",
+    );
+    try {
+      expect(shouldPropagateChildActivity(key, entry, origin)).toBe(true);
+    } finally {
+      releaseAgentRunContext(runId, claim);
+    }
+    expect(shouldPropagateChildActivity(key, entry, origin)).toBe(false);
   });
 
   test("compares explicit and spawner-only lineage under the current controller", () => {

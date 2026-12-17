@@ -246,7 +246,7 @@ export function shouldPropagateChildActivity(
   ownerSessionKey: string,
 ): boolean {
   return (
-    entry.sidebarRoot !== true ||
+    sidebarChildPlacement(entry, ownerSessionKey) !== false ||
     parseAgentSessionKey(key)?.rest.startsWith("subagent:") === true ||
     resolveSessionChildController(key, entry) === ownerSessionKey
   );
