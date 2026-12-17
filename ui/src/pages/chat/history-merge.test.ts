@@ -306,6 +306,46 @@ it("uses one canonical identity for an explicitly unbranched pane", () => {
   });
 });
 
+function sendPendingCorrections(owner: Parameters<typeof reduceChat>[0]) {
+  return ["A", "B"].map((runId) => {
+    const edit = message("user", runId, {
+      idempotencyKey: runId + ":user",
+      steerTargetRunId: "original",
+      kind: "pending-send",
+      state: "sending",
+    });
+    reduceChat(owner, { type: "sendPending", runId, message: edit });
+    return edit;
+  });
+}
+
+it.each(["prompt", "reply"])(
+  "keeps visible corrections in order when only the %s remains in history",
+  (anchor) => {
+    const owner = emptyPane();
+    const prompt = message("user", "Prompt", { idempotencyKey: "original:user", seq: 1 });
+    const reply = message("assistant", "Reply", { runId: "original", id: "answer", seq: 2 });
+    const next = message("user", "Next", { idempotencyKey: "next:user", seq: 4 });
+    snapshot(owner, [prompt]);
+    const edits = sendPendingCorrections(owner);
+    const retained = anchor === "prompt" ? prompt : reply;
+    snapshot(owner, [retained, next]);
+    expect(owner.chatMessages).toEqual([retained, ...edits, next]);
+  },
+);
+
+it("preserves the order of corrections when a snapshot confirms the later one first", () => {
+  const owner = emptyPane();
+  const edits = sendPendingCorrections(owner);
+  const saved = message("user", "B", {
+    idempotencyKey: "B:user",
+    steerTargetRunId: "original",
+    seq: 3,
+  });
+  snapshot(owner, [saved]);
+  expect(owner.chatMessages).toEqual([edits[0], saved]);
+});
+
 it("does not revive a consumed delivered copy from the cache or consume foreign provenance", () => {
   const { owner, sessionKey, initial, deliver } = initialFixture(false);
   const delivered = deliver();

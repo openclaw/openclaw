@@ -10,6 +10,7 @@ import {
 } from "../infra/package-update-utils.js";
 import { resolveUserPath } from "../utils.js";
 import { resolveCompatibilityHostVersion } from "../version.js";
+import { detectBundleManifestFormat, loadBundleManifest } from "./bundle-manifest.js";
 import {
   resolveBundledPluginSources,
   resolveSourceCheckoutBundledPluginIds,
@@ -23,17 +24,14 @@ import {
   NpmChannelResolutionError,
   resolveNpmInstallSpecsForUpdateChannel,
 } from "./install-channel-specs.js";
-import { resolveDefaultPluginExtensionsDir } from "./install-paths.js";
+import { resolveDefaultPluginExtensionsDir, resolvePluginInstallDir } from "./install-paths.js";
 import {
   copyPluginInstallTransactionRequest,
   retainPluginInstallTransaction,
   withPluginInstallTransactions,
 } from "./install-transaction.js";
-import {
-  installPluginFromNpmSpec,
-  PLUGIN_INSTALL_ERROR_CODE,
-  resolvePluginInstallDir,
-} from "./install.js";
+import { PLUGIN_INSTALL_ERROR_CODE } from "./install-types.js";
+import type { installPluginFromNpmSpec } from "./install.js";
 import { buildNpmResolutionInstallFields, artifactKey, recordPluginInstall } from "./installs.js";
 import { resolveRetainedManagedNpmInstallPackageInfo } from "./managed-npm-retention.js";
 import { ManagedPluginLifecycleError } from "./management-lifecycle-error.js";
@@ -347,6 +345,17 @@ async function runInstalledPluginUpdate(
       installedManifest = readInstalledPackageManifest(installPath) as PackageManifest | undefined;
       currentVersion =
         typeof installedManifest?.version === "string" ? installedManifest.version : undefined;
+      if (
+        !currentVersion &&
+        record.source === "clawhub" &&
+        record.clawhubFamily === "bundle-plugin"
+      ) {
+        const bundleFormat = detectBundleManifestFormat(installPath);
+        const bundle = bundleFormat && loadBundleManifest({ rootDir: installPath, bundleFormat });
+        if (bundle?.ok && bundle.manifest.id === pluginId) {
+          currentVersion = bundle.manifest.version;
+        }
+      }
     } catch (err) {
       recordFailure(
         pluginId,

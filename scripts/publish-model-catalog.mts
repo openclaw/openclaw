@@ -367,6 +367,9 @@ export async function assembleModelCatalogBundle(options: {
     return validated;
   }
   for (const { manifest } of options.manifests) {
+    if (manifest.providerCatalogEntry === undefined) {
+      continue;
+    }
     for (const providerId of Object.keys(manifest.modelCatalog?.providers ?? {})) {
       const provider = validated.providers[providerId];
       if (provider) {

@@ -103,14 +103,10 @@ async function promptLitellmModel(ctx: ProviderAuthContext, apiKey: string): Pro
       discoverRuntimeContext: false,
     });
     if (result.kind === "success") {
-      modelIds = [
-        ...new Set(
-          result.rows.flatMap(({ model }) =>
-            typeof model.id === "string" && model.id.trim() ? [model.id.trim()] : [],
-          ),
-        ),
-      ];
-      reason = "the proxy returned an empty model list";
+      modelIds = result.catalogRows.filter(({ chat }) => chat !== false).map(({ id }) => id);
+      reason = result.rows.length
+        ? "the proxy returned no eligible chat models"
+        : "the proxy returned an empty model list";
     } else if (result.kind === "http-error") {
       reason = `the proxy returned HTTP ${result.status}`;
     } else if (result.kind === "invalid-response") {

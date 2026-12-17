@@ -1499,6 +1499,49 @@ describe("subagent roster pages and selected membership", () => {
     },
   );
 
+  it("skips unchanged ancestor references for an off-page selection", async () => {
+    const selected = child("off-page", { childOwnerSessionKeys: [parentKey] });
+    const listed = child("listed");
+    const readSelected = vi.fn(() => ({ session: selected }));
+    const f = fixture(
+      ({ subagentView }) =>
+        subagentView === "finished" ? page([listed], { hasMore: true, nextOffset: 1 }) : page([]),
+      () => history(selected),
+      ({ key }) => (key === selected.key ? readSelected() : { session: null }),
+    );
+    await ready(f);
+    f.data.selection.select(selected.key, selected.agentId);
+    await vi.waitFor(() => expect(readSelected).toHaveBeenCalledOnce());
+
+    let reads = 0;
+    const reference = {
+      get key() {
+        reads += 1;
+        return selected.key;
+      },
+      sessionId: selected.sessionId,
+      revision: "unchanged",
+      snapshotAt: 2,
+    };
+    const deliver = (changed: boolean) =>
+      f.data.selection.handleEvent({
+        type: "event",
+        event: "sessions.changed",
+        payload: {
+          session: listed,
+          ancestorSessions: changed ? [selected] : [],
+          ancestorSessionRefs: changed ? [] : [reference],
+        },
+      });
+    deliver(false);
+    expect(reads).toBe(0);
+    expect(readSelected).toHaveBeenCalledOnce();
+    expect(f.data.selection.target?.key).toBe(selected.key);
+
+    deliver(true);
+    await vi.waitFor(() => expect(readSelected).toHaveBeenCalledTimes(2));
+  });
+
   it("confirms hidden exact-read failures through scoped discovery while retaining inconclusive detail", async () => {
     const selected = child("private", { childOwnerSessionKeys: [parentKey] });
     let accessible = true;

@@ -69,11 +69,15 @@ const EXT_BY_MIME: Record<string, string> = {
   "application/xml": ".xml",
 };
 
-const MIME_BY_EXT: Record<string, string> = {};
-for (const [mime, ext] of Object.entries(EXT_BY_MIME)) {
-  MIME_BY_EXT[ext] ??= mime;
+function buildMimeByExtension(overrides: Record<string, string>): Record<string, string> {
+  const byExtension: Record<string, string> = {};
+  for (const [mime, ext] of Object.entries(EXT_BY_MIME)) {
+    byExtension[ext] ??= mime;
+  }
+  return Object.assign(byExtension, overrides);
 }
-Object.assign(MIME_BY_EXT, {
+
+const MIME_BY_EXT = /* @__PURE__ */ buildMimeByExtension({
   ".jpg": "image/jpeg",
   ".m2a": "audio/mpeg",
   ".m4b": "audio/mp4",

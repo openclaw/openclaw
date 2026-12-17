@@ -39,10 +39,10 @@ store's reset custody; ordinary archive expiry and disk-budget pruning do not
 remove them.
 
 If an archive file export fails after deletion commits, its stored archive
-remains in SQLite for retry. Creating an unrelated new session does not retry
-that export or fail because of it. Retry the deletion after resolving the file
-error to publish the retained archive, even if the deleted session is already
-absent.
+remains in SQLite for retry. Starting a new session or continuing an existing
+conversation does not retry another session's failed export. After resolving
+the file error, retry the deletion to publish the retained archive, even if
+the deleted session is already absent.
 
 Archive admission allows at most 128 outstanding claims. Archive and transcript
 reconciliation tasks request retirement after three minutes. Their FIFO slots,
@@ -267,18 +267,18 @@ metadata. A failed or interrupted preparation leaves the SQLite transcript
 intact. A file published before an uncommitted transaction may remain as an
 unreferenced archive.
 
-Cold archives live under the agent's session artifact directory in `cold/`.
-They are authoritative history, not disposable caches. Reset/deletion archive
-retention and ordinary disk-budget pruning do not delete them. Files remain
-after a transcript is restored so an in-progress backup can still capture its
-original snapshot. Consequently, cold storage reduces the working database;
-it does not guarantee that total disk usage shrinks on every pass. Background
-maintenance checkpoints SQLite and reclaims free pages in bounded worker
-passes, including later passes with no new archive candidates. Physical
-database size therefore shrinks gradually; readers can delay reclamation.
-Archive-pruning free-page passes wait for queued foreground writes before
-reserving the writer. A pass that has already started finishes before the next
-write; slow storage commits and checkpoints can still delay that write.
+Cold archives in the agent's `cold/` session artifact directory are authoritative
+history. Reset and deletion retention rules and ordinary disk-budget pruning
+leave them intact. Files remain after restore so a backup can finish capturing
+its original snapshot. Total disk use may grow even as the working database shrinks.
+
+Cold maintenance reclaims free SQLite pages even when no transcripts need archiving.
+When the host reports I/O pressure, a scheduled sweep leaves otherwise idle stores'
+free pages for a later sweep. A new manual run still attempts reclamation.
+After one second per store it stops starting new reclamation units. Later sweeps
+resume the work. Queued foreground writes take priority between units. A commit
+or checkpoint already in progress can still delay a write, and readers can delay
+reclamation.
 Use Doctor's offline `compact` operation when a full rewrite is needed.
 
 If any archive chunk is missing or its recorded size or hash does not match, reading

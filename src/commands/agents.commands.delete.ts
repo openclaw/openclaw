@@ -14,6 +14,7 @@ import {
   formatSharedAuthStoreOwnerDeleteError,
   isInheritedAuthStoreOwner,
   isSharedAuthStoreOwner,
+  resolveAgentIdForDeletion,
 } from "../agents/agent-delete-safety.js";
 import { normalizeAgentDirRegistryPath } from "../agents/agent-dir-registry.js";
 import {
@@ -57,7 +58,6 @@ import {
 import { formatErrorMessage } from "../infra/errors.js";
 import { withAgentExecApprovalsRemoved } from "../infra/exec-approvals.js";
 import { isPathInside } from "../infra/path-guards.js";
-import { normalizeAgentIdStrict } from "../routing/session-key.js";
 import { defaultRuntime as runtime, writeRuntimeJson } from "../runtime.js";
 import { readAgentDeletionJournalAsync } from "../state/agent-deletion-journal.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
@@ -112,14 +112,13 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
     return;
   }
 
-  const normalized = normalizeAgentIdStrict(input);
-  if (!normalized.ok) {
+  const agentId = resolveAgentIdForDeletion(input);
+  if (!agentId) {
     failAgentsDelete(
       `Agent "${input}" not found. Run ${formatCliCommand("openclaw agents list")} to see configured agents.`,
     );
     return;
   }
-  const agentId = normalized.value;
   if (!opts.json && agentId !== input) {
     runtime.log(`Normalized agent id to "${agentId}".`);
   }
@@ -276,6 +275,7 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
       config: cfg,
       expectUrl: url,
       method: "agents.delete",
+      timeoutMs: null,
       params: { agentId, deleteFiles: true },
       mode: GATEWAY_CLIENT_MODES.CLI,
       clientName: GATEWAY_CLIENT_NAMES.CLI,

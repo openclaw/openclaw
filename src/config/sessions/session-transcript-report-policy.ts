@@ -1,5 +1,7 @@
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { CustomMessageEntry } from "../../agents/sessions/session-manager-types.js";
 import {
+  readSessionTranscriptFailureRunId,
   readSessionTranscriptRunId,
   resolveTerminalAssistantTranscriptRunId,
 } from "../../sessions/transcript-events.js";
@@ -17,6 +19,17 @@ import type {
 } from "./session-accessor.sqlite-transcript-reports.types.js";
 import { SessionEntryNavigation, type SessionNavigationEntry } from "./session-entry-navigation.js";
 import type { SessionTranscriptReportFacts } from "./session-transcript-report-facts.js";
+
+export function isContextExcludedForeignFailureReceipt(
+  entry: CustomMessageEntry,
+  runId: string,
+): boolean {
+  const failedRunId =
+    entry.excludeFromContext === true
+      ? readSessionTranscriptFailureRunId(entry, { exact: true })
+      : undefined;
+  return failedRunId !== undefined && failedRunId !== runId;
+}
 
 export function assistantReportUpdate(
   append: TranscriptMessageAppendResult<unknown> | undefined,

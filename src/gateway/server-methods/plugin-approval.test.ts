@@ -98,10 +98,10 @@ function expectResponseOk(source: unknown, index = 0) {
   return requireRecord(call.result, `response result ${index}`);
 }
 
-function expectResponseRejected(source: unknown, index = 0) {
-  const call = responseCall(source, index);
+function expectResponseRejected(source: unknown) {
+  const call = responseCall(source);
   expect(call.ok).toBe(false);
-  return requireRecord(call.error, `response error ${index}`);
+  return requireRecord(call.error, "response error 0");
 }
 
 function createOwnedClient(owner: "owner" | "other" = "owner", scopes?: string[]) {
@@ -143,8 +143,8 @@ async function registerOwnedApproval(
   return record;
 }
 
-function broadcastCall(opts: GatewayRequestHandlerOptions, index = 0) {
-  const call = mockCall(opts.context.broadcast, index, "broadcast call");
+function broadcastCall(opts: GatewayRequestHandlerOptions) {
+  const call = mockCall(opts.context.broadcast, 0, "broadcast call");
   return {
     event: call?.[0],
     payload: requireRecord(call?.[1], "broadcast payload"),
@@ -323,7 +323,8 @@ describe("createPluginApprovalHandlers", () => {
     it.each([
       { kind: "untyped", target: "email" },
       { kind: "external-post", target: "github", visibility: "public", extra: true },
-    ])("rejects malformed or non-closed owner-declared scope %j", async (scope) => {
+      { kind: "participant-session-grant", participant: "Carol", tool: "write" },
+    ])("rejects malformed, non-closed or reserved owner-declared scope %j", async (scope) => {
       const opts = createMockOptions("plugin.approval.request", {
         title: "Sensitive action",
         description: "Review the action",

@@ -322,7 +322,12 @@ async function executeLocale(
   );
   for (const match of baseSource.matchAll(/import\("(virtual:[^"]+)"\)/g)) {
     const specifier = match[1]!;
-    const source = await loadLocaleSource(load, `\0${specifier}`);
+    let source = await loadLocaleSource(load, `\0${specifier}`);
+    const shared = /from "(virtual:[^"]+)"/.exec(source)?.[1];
+    if (shared) {
+      const sharedSource = await loadLocaleSource(load, `\0${shared}`);
+      source = source.replace(JSON.stringify(shared), JSON.stringify(dataModuleUrl(sharedSource)));
+    }
     executableSource = executableSource.replace(
       JSON.stringify(specifier),
       JSON.stringify(dataModuleUrl(source)),
@@ -476,6 +481,7 @@ it("precompresses small chat boot chunks without adding sidecars for optional ch
     throw new Error("Expected one fixture build");
   }
   const files = readdirSync(path.join(outDir, "assets"));
+  const lazy = readFileSync(path.join(outDir, "assets/gzip.list"), "utf8").split("\n");
   for (const [moduleId, compressed] of [
     [chatEntry, true],
     ["/optional.js", false],
@@ -487,6 +493,7 @@ it("precompresses small chat boot chunks without adding sidecars for optional ch
       throw new Error(`Expected fixture chunk for ${moduleId}`);
     }
     expect(Buffer.byteLength(chunk.code)).toBeLessThan(4096);
+    expect(lazy.includes(chunk.fileName)).toBe(compressed);
     for (const suffix of ["br", "gz"]) {
       expect(files.includes(`${path.basename(chunk.fileName)}.${suffix}`)).toBe(compressed);
     }

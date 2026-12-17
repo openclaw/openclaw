@@ -106,18 +106,16 @@ async function selectProvider(container: HTMLElement, provider: string) {
 }
 
 async function reopen(view: Awaited<ReturnType<typeof mount>>) {
+  const waitForExpanded = (expanded: string) =>
+    waitForSolid(() =>
+      expect(
+        view.container.querySelector("[data-chat-model-search]")?.getAttribute("aria-expanded"),
+      ).toBe(expanded),
+    );
   view.update({ ...view.params, open: false });
-  await waitForSolid(() =>
-    expect(
-      view.container.querySelector("[data-chat-model-search]")?.getAttribute("aria-expanded"),
-    ).toBe("false"),
-  );
+  await waitForExpanded("false");
   view.update(view.params);
-  await waitForSolid(() =>
-    expect(
-      view.container.querySelector("[data-chat-model-search]")?.getAttribute("aria-expanded"),
-    ).toBe("true"),
-  );
+  await waitForExpanded("true");
 }
 
 function rowValues(container: HTMLElement) {
@@ -151,18 +149,15 @@ it("normalizes legacy runtime entries without writing on read, and keeps the raw
 
 it("uses the same favorite across runtimes while retaining distinct row identities", async () => {
   const view = await mount({}, undefined, {
-    modelOptions: ["openclaw", "codex"].flatMap((runtime) => [
-      modelOption("openai", "large", {
-        agentRuntime: runtime,
-        agentRuntimeId: runtime,
-        runtimeOverride: runtime,
-      }),
-      modelOption("openai", "small", {
-        agentRuntime: runtime,
-        agentRuntimeId: runtime,
-        runtimeOverride: runtime,
-      }),
-    ]),
+    modelOptions: ["openclaw", "codex"].flatMap((runtime) =>
+      ["large", "small"].map((id) =>
+        modelOption("openai", id, {
+          agentRuntime: runtime,
+          agentRuntimeId: runtime,
+          runtimeOverride: runtime,
+        }),
+      ),
+    ),
     selectedAgentRuntime: "openclaw",
   });
   view.params.onModelSelect = vi.fn(async (value, _session, runtime) => {

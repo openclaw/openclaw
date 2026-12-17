@@ -63,8 +63,7 @@ it("shows why a queued input behind a stuck turn has not run", () => {
   expect(buildPendingInputQueueItems([stuck, input("waiting", message)])).toMatchObject([
     {
       id: "pending-input:stuck",
-      sendError:
-        "The earlier turn is stuck and could not be stopped. This message runs only if that turn is cleared. Start a new session to continue now.",
+      sendError: "The last reply is stuck. Start a new session.",
     },
     { id: "pending-input:waiting", sendError: undefined },
   ]);
