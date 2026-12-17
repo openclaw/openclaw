@@ -562,7 +562,13 @@ export function refreshPreparedModelRuntimeSnapshots(
     }
     replacement.resolve();
     notifyPreparedModelRuntimePublication({ phase: "published" });
-    refreshCommittedProviderCatalogs(owners.values());
+    // Auth mutations adopted into this replacement were rebuilt by it as well.
+    refreshCommittedProviderCatalogs(
+      owners.values(),
+      publicationAgentIds && adoptedAuthTransaction
+        ? new Set([...publicationAgentIds, ...adoptedAuthTransaction.rebuiltAgentIds])
+        : publicationAgentIds,
+    );
   };
   const publication = publicationQueue
     .enqueue(async () => {
@@ -681,7 +687,8 @@ function invalidateForAuthMutation(event: PreparedModelRuntimeAuthMutation): voi
       }
       if (pendingModelRuntimeReplacement?.degraded || configuredOwnersAreRequestVisible(owners)) {
         notifyPreparedModelRuntimePublication({ phase: "published" });
-        refreshCommittedProviderCatalogs(owners.values());
+        // Coalesced mutations share this transaction but queue only its first publisher.
+        refreshCommittedProviderCatalogs(owners.values(), transaction.rebuiltAgentIds);
       }
     });
   };
