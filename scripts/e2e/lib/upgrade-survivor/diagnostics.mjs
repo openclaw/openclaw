@@ -1611,6 +1611,94 @@ function capturePackageIntegrity(observationRoot) {
   }
 }
 
+const known = (value, values) => (values.includes(value) ? value : null);
+const matching = (value, pattern) =>
+  typeof value === "string" && pattern.test(value) ? value : null;
+const activationId = (value) => matching(value, /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/iu);
+
+const activationVersion = String.raw`\d{4}\.\d{1,2}\.\d{1,3}(?:-(?:(?:alpha|beta)\.)?\d{1,4})?`;
+const versionPattern = new RegExp(`^${activationVersion}$`, "u");
+const buildPattern = new RegExp(
+  String.raw`^${activationVersion}(?:-release)?-[a-f0-9]{12}-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.\d{3}Z$`,
+  "u",
+);
+const capturesActivation = (phase) => phase === "status" || phase === "gateway-status";
+
+function activationBuild(value) {
+  if (!value) {
+    return null;
+  }
+  return {
+    version: matching(value.version, versionPattern),
+    buildId: matching(value.buildId, buildPattern),
+  };
+}
+
+function activationSnapshot({ candidate, serving, rpcOk, trial }) {
+  return {
+    candidate: activationBuild(candidate),
+    serving: activationBuild(serving),
+    rpcOk: known(rpcOk, [true, false]),
+    trial: trial
+      ? {
+          ...activationBuild(trial),
+          runId: activationId(trial.runId),
+          phase: known(trial.phase, ["pending", "trial", "restoring", "rolled-back", "committed"]),
+          outcome: known(trial.outcome, ["succeeded", "rolled-back"]),
+        }
+      : null,
+  };
+}
+
+function activationReceipt(text) {
+  try {
+    const result = JSON.parse(text.slice(text.indexOf("{")));
+    const wrapped = Object.hasOwn(result, "run");
+    const run = wrapped ? result.run : result;
+    if (
+      (!wrapped && (typeof run.phase !== "string" || !activationId(run.runId))) ||
+      (wrapped && boundedList(result.steps).some((entry) => typeof entry?.name !== "string")) ||
+      boundedList(run.steps).some((entry) => typeof entry?.step !== "string")
+    ) {
+      return { availability: "unknown" };
+    }
+    const identities = (value) => ({
+      runId: activationId(value.runId),
+      before: activationBuild(value.before),
+      after: activationBuild(value.after),
+    });
+    const lifecycle = {
+      ...identities(run),
+      phase: known(run.phase, ["finished", "activating", "restarting", "verifying"]),
+      status: known(run.status, ["succeeded", "failed", "running", "skipped", "rolled-back"]),
+      steps: run.steps
+        .filter(({ step }) => ["activating", "restart", "restarting", "verifying"].includes(step))
+        .map(({ step, status }) => ({
+          step,
+          status: known(status, ["pending", "in_progress", "completed", "skipped", "failed"]),
+        })),
+    };
+    if (!wrapped) {
+      return { run: lifecycle };
+    }
+    return {
+      ...identities(result),
+      status: known(result.status, ["ok", "skipped", "error"]),
+      mode: known(result.mode, ["npm"]),
+      pluginsChanged: known(result.postUpdate?.plugins?.changed, [true, false]),
+      swaps: result.steps
+        .filter(({ name }) => name === "package-swap" || name === "global install swap")
+        .map(({ name, exitCode }) => ({
+          name,
+          exitCode: Number.isSafeInteger(exitCode) ? exitCode : null,
+        })),
+      run: lifecycle,
+    };
+  } catch {
+    return { availability: "unknown" };
+  }
+}
+
 async function capture(artifactRoot, phase, exitStatus, signal = "", observationRoot = "") {
   const report = {
     ...phaseResult(phase, Number(exitStatus), signal || null),
@@ -1626,6 +1714,29 @@ async function capture(artifactRoot, phase, exitStatus, signal = "", observation
         : readOwned(artifactRoot, name, name);
   }
   const stateRoot = process.env.OPENCLAW_STATE_DIR;
+  if (capturesActivation(phase)) {
+    const observe = (root, file) => {
+      try {
+        return JSON.parse(readOwned(root, file, file));
+      } catch {
+        return null;
+      }
+    };
+    const rpc = observe(artifactRoot, "status.json")?.rpc;
+    const trial = observe(stateRoot, "git-install/releases/.trial");
+    const directory = path.relative(artifactRoot, observationRoot);
+    report.activation = activationSnapshot({
+      candidate:
+        phase === "status"
+          ? observe(artifactRoot, "candidate-build.json")
+          : /^update-observation\.[A-Za-z0-9]+$/u.test(directory)
+            ? observe(artifactRoot, path.join(directory, "candidate-build.json"))
+            : null,
+      serving: rpc?.server,
+      rpcOk: rpc?.ok,
+      trial: trial && { ...trial, outcome: trial.outcome?.status },
+    });
+  }
   report.installedRecovery = captureInstalledRecovery(artifactRoot, observationRoot);
   report.packageIntegrity = capturePackageIntegrity(observationRoot);
   report.pluginIdentity = await pluginIdentities(stateRoot, artifactRoot);
@@ -2270,6 +2381,12 @@ export function publishDiagnostics(
       omissions[label] = snapshot.omissions[label];
     }
   }
+  if (capturesActivation(report.phase)) {
+    report.activation = {
+      ...activationSnapshot(snapshot.activation ?? {}),
+      receipt: activationReceipt(snapshot.logs?.["update.json"]),
+    };
+  }
   for (const name of logNames) {
     report.logs[name] = sanitize(snapshot.logs?.[name], name);
   }
@@ -2368,6 +2485,9 @@ export function publishDiagnostics(
     }
     return value;
   }, sanitize);
+  if (report.activation && Buffer.byteLength(JSON.stringify(report, null, 2)) + 1 > publicLimit) {
+    delete report.activation;
+  }
   writeReport(artifactRoot, destination, "failure.json", report, publicLimit);
   if (Object.keys(omissions).length) {
     process.stderr.write(
