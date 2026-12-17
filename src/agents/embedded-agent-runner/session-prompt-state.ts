@@ -119,9 +119,9 @@ export function buildSystemPromptRouteKey(
   );
 }
 
-export function parseSystemPromptRouteKey(
-  routeKey: unknown,
-): Partial<Record<SystemPromptRoutePart, unknown>> | undefined {
+type SystemPromptRoute = Partial<Record<SystemPromptRoutePart, unknown>>;
+
+export function parseSystemPromptRouteKey(routeKey: unknown): SystemPromptRoute | undefined {
   if (typeof routeKey !== "string") {
     return undefined;
   }
@@ -134,13 +134,31 @@ export function parseSystemPromptRouteKey(
   if (!Array.isArray(parts)) {
     return undefined;
   }
-  const route: Partial<Record<SystemPromptRoutePart, unknown>> = {};
+  const route: SystemPromptRoute = {};
   SYSTEM_PROMPT_ROUTE_PARTS.forEach((part, index) => {
     if (part !== null) {
       route[part] = parts[index];
     }
   });
   return route;
+}
+
+type ActivePromptModel = {
+  provider: string;
+  modelId: string;
+  model: { api: string; baseUrl?: string };
+};
+
+export function matchesSystemPromptModel(
+  route: SystemPromptRoute,
+  active: ActivePromptModel,
+): boolean {
+  return (
+    route.provider === active.provider &&
+    route.model === active.modelId &&
+    route.api === active.model.api &&
+    route.baseUrl === (active.model.baseUrl ?? null)
+  );
 }
 
 function sameSystemPromptRoute(previous: unknown, current: string): boolean {
@@ -735,8 +753,20 @@ function refusePinnedTool(tool: ToolDefinition): AnyAgentTool {
   );
 }
 
-export function readSessionSentTools(entries: SessionEntry[]): AnyAgentTool[] | undefined {
-  return readToolSurfaceCheckpoint(entries)?.tools.map(refusePinnedTool);
+export function readSessionSentTools(
+  entries: SessionEntry[],
+  active?: ActivePromptModel,
+): AnyAgentTool[] | undefined {
+  const pin = readToolSurfaceCheckpoint(entries);
+  // A failed preparation can leave a checkpoint before the fallback records
+  // a model change. Only reuse routed definitions on the original transport.
+  if (active && pin?.routeKey !== undefined) {
+    const route = parseSystemPromptRouteKey(pin.routeKey);
+    if (!route || !matchesSystemPromptModel(route, active)) {
+      return undefined;
+    }
+  }
+  return pin?.tools.map(refusePinnedTool);
 }
 
 export function beginSessionSystemPrompt(state: EmbeddedSessionPromptState): void {

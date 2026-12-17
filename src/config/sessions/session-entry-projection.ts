@@ -137,12 +137,13 @@ export function projectPublicSessionEntryPatch(
   return stripPrivateSessionEntryFields(patch, "public");
 }
 
-export const COMPACTION_RUN_USAGE_CLEAR_PATCH = {
+export const SESSION_RUN_USAGE_CLEAR_PATCH = {
   usageReport: undefined,
   inputTokens: undefined,
   outputTokens: undefined,
   cacheRead: undefined,
   cacheWrite: undefined,
+  cacheUnmeasuredInput: undefined,
   estimatedCostUsd: undefined,
   promptCacheExpiresAt: undefined,
 } satisfies Partial<InternalSessionEntry>;
@@ -170,7 +171,7 @@ export function projectCompactionAccountingPatch(
     ...(params.transcriptByteCompactionLatch !== undefined
       ? { transcriptByteCompactionLatch: params.transcriptByteCompactionLatch ?? undefined }
       : {}),
-    ...(incrementBy > 0 || tokensAfter !== undefined ? COMPACTION_RUN_USAGE_CLEAR_PATCH : {}),
+    ...(incrementBy > 0 || tokensAfter !== undefined ? SESSION_RUN_USAGE_CLEAR_PATCH : {}),
     ...(incrementBy > 0 ? { contextBudgetStatus: undefined } : {}),
   };
   if (params.compactionKind === "context-engine") {

@@ -46,6 +46,7 @@ const repositoryScriptEntries = [
   "scripts/e2e/heartbeat-installer-upgrade.mjs!",
   "scripts/perf/ci-adaptive-scoring-measure.mjs!",
   "scripts/perf/cron-run-history-sort-measure.mjs!",
+  "scripts/perf/postgres-recovery-update-measure.mjs!",
   "scripts/perf/ui-e2e-worker-affinity-measure.mts",
   "scripts/perf/worker-launch-build.ts!",
   "scripts/perf/worker-boot-measure.mts!",
@@ -947,6 +948,7 @@ const rootEntries = [
   "src/config/doc-baseline.ts!",
   "src/plugins/runtime-sidecar-paths-baseline.ts!",
   // The runtime-script asset generator bundles these sources into checked-in production modules.
+  "src/agents/sandbox-relay-admission.ts!",
   "src/gateway/mcp-app-standalone-host.ts!",
   "src/gateway/worker-environments/repository-node-requirement.ts!",
   "src/shared/keyboard-shortcuts.ts!",
