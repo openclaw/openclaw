@@ -264,7 +264,10 @@ describe("runMessageAction plugin dispatch", () => {
                 botToken: "123457:builds-fixture",
                 actions: { manageForumTopics: true, deleteForumTopic: true },
               },
-              releases: { botToken: "123458:releases-fixture", actions: { manageForumTopics: true } },
+              releases: {
+                botToken: "123458:releases-fixture",
+                actions: { manageForumTopics: true },
+              },
             },
           },
         },
@@ -305,9 +308,12 @@ describe("runMessageAction plugin dispatch", () => {
             params: {},
             dryRun: true,
             conversationReadOrigin: source === "direct-operator" ? source : undefined,
-            messageActionAuthorization: source === "scheduled"
-              ? { scheduled: { policy: { version: 1, mode: "trusted" }, assertCurrent: () => {} } }
-              : undefined,
+            messageActionAuthorization:
+              source === "scheduled"
+                ? {
+                    scheduled: { policy: { version: 1, mode: "trusted" }, assertCurrent: () => {} },
+                  }
+                : undefined,
             toolContext: currentThreadTs
               ? {
                   currentChannelProvider: "telegram",
@@ -496,7 +502,11 @@ describe("runMessageAction plugin dispatch", () => {
       const native = { message_thread_id: 77 };
       await expect(select("thread-delete", "-1001", native)).rejects.toThrow(/unavailable/);
       await expect(select("thread-close", "-1001", 88, "parent")).rejects.toThrow(/unavailable/);
-      expect.soft(await select("thread-delete", "-1001", native, undefined, undefined, "direct-operator")).toBe("builds");
+      expect
+        .soft(
+          await select("thread-delete", "-1001", native, undefined, undefined, "direct-operator"),
+        )
+        .toBe("builds");
       expect.soft(await select("topic-edit", "-1001", { messageThreadId: 88 })).toBe("releases");
       expect.soft(await select("topic-create", "-1001", { chatId: -1002 })).toBe("builds");
       for (const nativeChat of [{ chatId: "-1002" }, { chat_id: -1002 }]) {

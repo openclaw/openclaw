@@ -341,7 +341,9 @@ type ChannelThreadDirectoryParams = {
 };
 
 export type ChannelDirectoryAdapter = {
-  prepareThreadListing?: (params: ChannelThreadDirectoryParams & { agentId: string }) => Promise<ChannelThreadListing>;
+  prepareThreadListing?: (
+    params: ChannelThreadDirectoryParams & { agentId: string },
+  ) => Promise<ChannelThreadListing>;
   acknowledgeThreadNotice?: (
     params: ChannelThreadDirectoryParams & { operatorId: string },
   ) => Promise<void>;

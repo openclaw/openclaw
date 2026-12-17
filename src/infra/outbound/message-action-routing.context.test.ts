@@ -52,12 +52,14 @@ describe("runMessageAction context isolation", () => {
   });
 
   it("refuses a thread reply preview when the workspace only advertises reads", async () => {
-    await expect(runDryAction({
-      cfg: workspaceConfig,
-      action: "thread-reply",
-      actionParams: { channel: "workspace", target: "C99999999", message: "hi" },
-      toolContext: workspaceContext,
-    })).rejects.toThrow(/thread-reply is unavailable/);
+    await expect(
+      runDryAction({
+        cfg: workspaceConfig,
+        action: "thread-reply",
+        actionParams: { channel: "workspace", target: "C99999999", message: "hi" },
+        toolContext: workspaceContext,
+      }),
+    ).rejects.toThrow(/thread-reply is unavailable/);
     expect(handleWorkspaceAction).not.toHaveBeenCalled();
   });
 
