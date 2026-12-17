@@ -38,6 +38,7 @@ import {
   pendingBindingValue,
   getThreadBindingsState,
   listBindingsForAccount,
+  selectActiveTelegramBinding,
 } from "./thread-bindings-state.js";
 import {
   normalizeMetadataForStore,
@@ -155,28 +156,26 @@ async function initializeThreadBindingManager(
       if (!conversationId) {
         return undefined;
       }
-      return getThreadBindingsState().bindingsByAccountConversation.get(
-        resolveBindingKey({
-          accountId,
-          conversationId,
-        }),
+      const binding = getThreadBindingsState().bindingsByAccountConversation.get(
+        resolveBindingKey({ accountId, conversationId }),
       );
+      return selectActiveTelegramBinding(params.cfg, binding);
     },
     listBySessionKey: (targetSessionKeyRaw) => {
       const targetSessionKey = targetSessionKeyRaw.trim();
       if (!targetSessionKey) {
         return [];
       }
-      return listBindingsForAccount(accountId).filter(
+      return listBindingsForAccount(accountId, params.cfg).filter(
         (entry) => entry.targetSessionKey === targetSessionKey,
       );
     },
-    listBindings: () => listBindingsForAccount(accountId),
+    listBindings: () => listBindingsForAccount(accountId, params.cfg),
     touchConversation: (conversationIdRaw, at) => {
       const activityAt = at ?? Date.now();
       return mutate(async () => {
         const mutation = captureConversationMutation(conversationIdRaw);
-        if (!mutation?.previous) {
+        if (!mutation?.previous || !selectActiveTelegramBinding(params.cfg, mutation.previous)) {
           return null;
         }
         const existingLocal = mutation.previous;
@@ -198,6 +197,7 @@ async function initializeThreadBindingManager(
         // A queued touch replaces the object without replacing the binding.
         if (
           !mutation?.previous ||
+          (!expected && !selectActiveTelegramBinding(params.cfg, mutation.previous)) ||
           (expected &&
             telegramBindingRevision(mutation.previous) !== telegramBindingRevision(expected))
         ) {
@@ -401,7 +401,7 @@ async function initializeThreadBindingManager(
         const mutation = captureBindingMutation(manager, runtime, conversationId);
         const record = fromSessionBindingInput({
           accountId,
-          existing: mutation.previous,
+          existing: selectActiveTelegramBinding(params.cfg, mutation.previous),
           input: {
             targetSessionKey,
             targetKind,
@@ -505,7 +505,7 @@ async function initializeThreadBindingManager(
       sweeping = true;
       void mutate(async () => {
         const now = Date.now();
-        for (const candidate of listBindingsForAccount(accountId)) {
+        for (const candidate of manager.listBindings()) {
           const mutation = captureBindingMutation(manager, runtime, candidate.conversationId);
           const record = mutation.previous;
           if (!record) {
@@ -551,7 +551,7 @@ async function topicBindingsAt(accountId: string, conversationId: string) {
   const runtime = getTelegramRuntime();
   const manager = getTelegramThreadBindingManager(accountId);
   const stored = await selectStoredTelegramBindings(runtime, accountId, matches);
-  const live = manager?.listBindings().filter(matches) ?? [];
+  const live = manager ? listBindingsForAccount(accountId).filter(matches) : [];
   return { runtime, manager, stored, live };
 }
 
@@ -623,13 +623,7 @@ async function updateTelegramBindingsBySessionKey(params: {
   }
   const now = params.update ? Date.now() : 0;
   const updated: TelegramThreadBindingRecord[] = [];
-  const candidates = params.update
-    ? params.manager.listBySessionKey(targetSessionKey)
-    : listBindingsForAccount(params.manager.accountId);
-  for (const entry of candidates) {
-    if (!params.update && entry.targetSessionKey !== targetSessionKey) {
-      continue;
-    }
+  for (const entry of params.manager.listBySessionKey(targetSessionKey)) {
     const mutation = captureBindingMutation(params.manager, params.runtime, entry.conversationId);
     const current = mutation.previous;
     if (!current || current.targetSessionKey !== targetSessionKey) {

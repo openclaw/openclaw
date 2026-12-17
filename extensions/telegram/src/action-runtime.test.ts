@@ -40,6 +40,7 @@ import {
 } from "./send.telegram-http.test-support.js";
 import { telegramThreadBindingSupport } from "./thread-bindings-channel.js";
 import { loadBindingsFromStore, persistBindingMutation } from "./thread-bindings-persistence.js";
+import { listBindingsForAccount } from "./thread-bindings-state.js";
 import {
   createTelegramThreadBindingManager,
   getTelegramThreadBindingManager,
@@ -860,7 +861,12 @@ describe("Telegram registered action authority and input contracts", () => {
           expect.soft(saved).not.toHaveProperty("botUserId");
           expect.soft(await getTopicMetadata(456, 77, scope)).toBeUndefined();
         }
-        expect.soft(manager.getByConversationId(conversationId)).toMatchObject(row);
+        expect.soft(listBindingsForAccount(accountId)).toMatchObject([row]);
+        if (origin === "previous bot") {
+          expect.soft(manager.getByConversationId(conversationId)).toBeUndefined();
+        } else {
+          expect.soft(manager.getByConversationId(conversationId)).toMatchObject(row);
+        }
         expect.soft(await loadBindingsFromStore(runtime, accountId)).toMatchObject([row]);
       } finally {
         await manager.stop();
@@ -1084,7 +1090,8 @@ describe("Telegram registered action authority and input contracts", () => {
       const replacement = await list();
       expect(replacement.entries).toEqual([]);
       expect(replacement.resolve({ target: conversationId })?.source).toBeUndefined();
-      expect(manager.getByConversationId(conversationId)?.botUserId).toBe(123456);
+      expect(manager.getByConversationId(conversationId)).toBeUndefined();
+      expect(listBindingsForAccount(accountId)).toMatchObject([{ conversationId, botUserId: 123456 }]);
       await updateTopicMetadata(
         456,
         77,

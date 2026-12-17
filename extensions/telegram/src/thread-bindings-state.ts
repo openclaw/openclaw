@@ -11,6 +11,8 @@ import type {
   TelegramThreadBindingRecord,
 } from "./thread-bindings-store.js";
 
+import { resolveTelegramAccountBotId } from "./token.js";
+
 type PendingBindingMutation = { preparedValueJson?: string | null };
 
 type TelegramThreadBindingsState = {
@@ -64,9 +66,21 @@ export function* configuredBindingPeersForAccount(cfg: OpenClawConfig, accountId
   }
 }
 
-export function listBindingsForAccount(accountId: string): TelegramThreadBindingRecord[] {
+// Keep the account inventory intact for deletion receipts and shutdown. Only
+// the bot that captured an attributed private record can select it for routing.
+export function selectActiveTelegramBinding(
+  cfg: OpenClawConfig,
+  binding: TelegramThreadBindingRecord | undefined,
+) {
+  return binding?.botUserId !== undefined &&
+    binding.botUserId !== resolveTelegramAccountBotId(cfg, binding.accountId, "inspect")
+    ? undefined
+    : binding;
+}
+
+export function listBindingsForAccount(accountId: string, cfg?: OpenClawConfig): TelegramThreadBindingRecord[] {
   return [...getThreadBindingsState().bindingsByAccountConversation.values()].filter(
-    (entry) => entry.accountId === accountId,
+    (entry) => entry.accountId === accountId && (!cfg || selectActiveTelegramBinding(cfg, entry)),
   );
 }
 

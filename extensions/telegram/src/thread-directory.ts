@@ -125,11 +125,7 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
       includeBoundTopic(peer.id);
     }
   }
-  for (const binding of listBindingsForAccount(accountId)) {
-    // Retain the original binding for cleanup, but never present it as another bot's topic.
-    if (direct && binding.botUserId !== undefined && binding.botUserId !== scope.botUserId) {
-      continue;
-    }
+  for (const binding of listBindingsForAccount(accountId, cfg)) {
     includeBoundTopic(binding.conversationId);
   }
   const legacy: number[] = [];
