@@ -263,6 +263,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/config/settings-section-header.tsx":
     case "ui/src/lib/reactive/live-checked.ts":
     case "ui/src/lib/reactive/observe-state.ts":
+    case "ui/src/lib/config-setting-id.ts":
       return "settings-controls-runtime";
     case "ui/src/lib/gateway-page-binding.ts":
     case "ui/src/lib/reactive/gateway-page.ts":
@@ -394,6 +395,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/skills-grouping.ts":
     case "ui/src/lib/skills/index.ts":
     case "ui/src/i18n/locales/en-skill-library.ts":
+    case "ui/src/i18n/locales/en-session-skill-library.ts":
     case "ui/src/i18n/locales/en-skills-browser.ts":
     case "ui/src/pages/skills/skill-status.tsx":
       return "skills-shared";
