@@ -114,10 +114,17 @@ describe("google video generation provider", () => {
     expect(calls).toEqual([]);
   });
 
-  it("declares Omni as the only Google video model", () => {
+  it("requires an explicit choice before sending a stored interaction", async () => {
+    await expect(generateVideo({ model: " " })).rejects.toThrow("Select Google video explicitly");
+  });
+
+  it("lists Omni without making it an automatic fallback", () => {
     const provider = googleVideoGenerationProvider;
     expectExplicitVideoGenerationCapabilities(provider);
-    expect(provider.defaultModel).toBe("gemini-omni-1.2-flash");
+    expect(provider.defaultModel).toBeUndefined();
+    expect(provider.capabilities.imageToVideo).toMatchObject({
+      supportedImageRoles: ["first_frame", "reference_image"],
+    });
     expect(provider.models).toEqual(["gemini-omni-1.2-flash"]);
     expect(provider.capabilities.generate).toMatchObject({
       maxDurationSeconds: 15,

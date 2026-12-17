@@ -26,6 +26,7 @@ export const DEFAULT_GOOGLE_MUSIC_MODEL = "lyria-3-clip-preview";
 export const GOOGLE_PRO_MUSIC_MODEL = "lyria-3-pro-preview";
 export const GOOGLE_MAX_INPUT_IMAGES = 10;
 
+export const GOOGLE_VIDEO_IMAGE_ROLES: readonly string[] = ["first_frame", "reference_image"];
 export const DEFAULT_GOOGLE_VIDEO_MODEL = "gemini-omni-1.2-flash";
 export const GOOGLE_VIDEO_ALLOWED_DURATION_SECONDS = Array.from({ length: 13 }, (_, i) => i + 3);
 
@@ -160,10 +161,16 @@ export function createGoogleVideoGenerationProviderMetadata(): Omit<
   VideoGenerationProvider,
   "generateVideo"
 > {
+  const imageToVideo = {
+    enabled: true,
+    maxVideos: 1,
+    maxInputImages: 1,
+    supportedImageRoles: GOOGLE_VIDEO_IMAGE_ROLES,
+    ...createGoogleVideoCommonCapabilities(),
+  };
   return {
     id: "google",
     label: "Google",
-    defaultModel: DEFAULT_GOOGLE_VIDEO_MODEL,
     models: [DEFAULT_GOOGLE_VIDEO_MODEL],
     isConfiguredAsync: (ctx) => isGoogleProviderConfiguredAsync(ctx, "video-generation"),
     capabilities: {
@@ -171,12 +178,7 @@ export function createGoogleVideoGenerationProviderMetadata(): Omit<
         maxVideos: 1,
         ...createGoogleVideoCommonCapabilities(),
       },
-      imageToVideo: {
-        enabled: true,
-        maxVideos: 1,
-        maxInputImages: 1,
-        ...createGoogleVideoCommonCapabilities(),
-      },
+      imageToVideo,
       videoToVideo: {
         enabled: false,
       },

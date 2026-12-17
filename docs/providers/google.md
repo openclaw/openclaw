@@ -381,7 +381,7 @@ See [Image Generation](/tools/image-generation) for shared tool parameters, prov
 The bundled `google` plugin also registers video generation through the shared
 `video_generate` tool.
 
-- Default video model: `google/gemini-omni-1.2-flash` (Gemini Omni Flash through the Interactions API)
+- Select `google/gemini-omni-1.2-flash` to use Gemini Omni Flash through the Interactions API.
 - Requires a Gemini API key on a paid-tier project. Google doesn't offer
   Omni on the free tier ([pricing](https://aistudio.google.com/docs/pricing#gemini-omni-1.2-flash));
   without paid access, choose another video provider.
@@ -401,15 +401,9 @@ The bundled `google` plugin also registers video generation through the shared
   for its [interaction retention period](https://aistudio.google.com/docs/interactions-overview#data-storage-retention),
   which you can shorten or delete in AI Studio. If that doesn't work for you,
   use another video provider.
-- Google can handle video even if you never chose it. When
-  `agents.defaults.mediaModels.video` isn't set, OpenClaw picks a video
-  provider from those with credentials (your default chat model's provider
-  first, then alphabetically) and tries the others as fallbacks. After
-  upgrading, a configured Gemini API key can therefore send video prompts and
-  reference images into stored Google interactions. To prevent that, set
-  `agents.defaults.mediaModels.video.primary` (and `fallbacks` if you want
-  them) to models from other providers. OpenClaw then tries only the models
-  you list.
+- A Gemini key alone does not enable automatic video generation. Select Omni
+  for a single request or add it to `agents.defaults.mediaModels.video` as
+  the primary model or a fallback.
 - A custom `models.providers.google.baseUrl` must serve both the Gemini
   Interactions API and the Files API (file status and download). Endpoints
   that only serve the retired Veo `predictLongRunning` API don't work; use one

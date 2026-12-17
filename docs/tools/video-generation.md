@@ -414,10 +414,9 @@ OpenClaw does not append auto-detected providers.
     `google/veo-*` models fail before any request is sent. Google stores each
     request, including the prompt and any reference image, as an interaction
     for its [retention period](https://aistudio.google.com/docs/interactions-overview#data-storage-retention).
-    Without `agents.defaults.mediaModels.video`, Google can be picked
-    automatically or as a fallback whenever a Gemini API key is configured; to
-    keep video away from Google, list only other providers' models in
-    `agents.defaults.mediaModels.video.primary` and `fallbacks`.
+    Choose `google/gemini-omni-1.2-flash` explicitly per request or in
+    `agents.defaults.mediaModels.video`. A Gemini API key alone leaves
+    Google out of automatic video selection.
     A custom Google base URL must serve both the Interactions API and the
     Files API; Veo-only endpoints don't work.
   </Accordion>

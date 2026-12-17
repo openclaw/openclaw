@@ -30,6 +30,7 @@ import {
   createGoogleVideoGenerationProviderMetadata,
   DEFAULT_GOOGLE_VIDEO_MODEL,
   GOOGLE_VIDEO_ALLOWED_DURATION_SECONDS,
+  GOOGLE_VIDEO_IMAGE_ROLES,
 } from "./generation-provider-metadata.js";
 import { resolveGoogleApiClientHeaders } from "./google-api-client-header.js";
 import { createGoogleGenAI } from "./google-genai-runtime.js";
@@ -181,7 +182,12 @@ async function requestGoogleVideoJson(params: {
 export const googleVideoGenerationProvider: VideoGenerationProvider = {
   ...createGoogleVideoGenerationProviderMetadata(),
   async generateVideo(req) {
-    const model = normalizeOptionalString(req.model) || DEFAULT_GOOGLE_VIDEO_MODEL;
+    const model = normalizeOptionalString(req.model);
+    if (!model) {
+      throw new Error(
+        "Select Google video explicitly. Google stores the prompt and any reference image.",
+      );
+    }
     const modelId = stripGoogleProviderPrefix(model).replace(/^models\//u, "");
     if (modelId.startsWith("veo-")) {
       throw new Error(
@@ -201,7 +207,7 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
         "Google video generation can't use an image URL. Attach the image or pass a local image file instead.",
       );
     }
-    if (inputImage?.role && !["first_frame", "reference_image"].includes(inputImage.role)) {
+    if (inputImage?.role && !GOOGLE_VIDEO_IMAGE_ROLES.includes(inputImage.role)) {
       throw new Error(
         `Google video generation does not support the ${inputImage.role} image role; use first_frame or reference_image.`,
       );
