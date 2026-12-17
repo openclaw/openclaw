@@ -4,6 +4,7 @@ import { AsyncWorkScope, getAsyncWorkSignal } from "openclaw/plugin-sdk/concurre
 import { createPluginStateKeyedStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { mergeTelegramAccountConfig } from "./account-config.js";
 import {
   appendAssistantMirrorMessageByIdentity,
   createBot,
@@ -132,12 +133,51 @@ describeTelegramDispatch("Forum topic labels", () => {
       enabled: false,
       expected: false,
     },
+    {
+      intent: "inherited disabled edits",
+      configured: true,
+      implicit: true,
+      id: 12,
+      enabled: false,
+      accountActions: { reactions: false },
+      expected: false,
+    },
+    {
+      intent: "account enables edits",
+      configured: true,
+      implicit: true,
+      id: 12,
+      enabled: false,
+      accountActions: { editForumTopic: true },
+      expected: true,
+    },
+    {
+      intent: "account disables edits",
+      configured: true,
+      implicit: true,
+      id: 12,
+      enabled: true,
+      accountActions: { editForumTopic: false },
+      expected: false,
+    },
   ])(
     "honors $intent naming on the first message",
-    async ({ intent, configured, implicit, id, enabled, expected }) => {
+    async (row) => {
+      const { intent, configured, implicit, id, enabled, expected } = row;
+      const accountActions = "accountActions" in row ? row.accountActions : undefined;
+      const accountId = accountActions ? "work" : "default";
+      const cfg = {
+        channels: {
+          telegram: {
+            autoTopicLabel: true,
+            actions: { editForumTopic: enabled },
+            ...(accountActions ? { accounts: { work: { actions: accountActions } } } : {}),
+          },
+        },
+      };
       replyWith("Done");
       const chatId = -10042;
-      const scope = resolveTelegramTopicNameCacheScope({ cfg: {}, accountId: "default" });
+      const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId });
       const title = "Existing";
       const body = "Review the build";
       const chat = {
@@ -178,6 +218,8 @@ describeTelegramDispatch("Forum topic labels", () => {
       const bot = createBot();
       const edit = vi.spyOn(bot.api, "editForumTopic");
       const context = createContext({
+        accountId,
+        route: { ...createContext().route, accountId },
         isGroup: true,
         chatId,
         topicName: title,
@@ -206,7 +248,8 @@ describeTelegramDispatch("Forum topic labels", () => {
         context,
         bot,
         streamMode: "off",
-        telegramCfg: { autoTopicLabel: true, actions: { editForumTopic: enabled } },
+        cfg,
+        telegramCfg: mergeTelegramAccountConfig(cfg, accountId),
       });
       if (!expected) {
         if (renamed) {
@@ -224,7 +267,7 @@ describeTelegramDispatch("Forum topic labels", () => {
         keepDeliveryRoute: true,
         ctx: {
           Provider: "telegram",
-          AccountId: "default",
+          AccountId: accountId,
           ChatType: "group",
           From: `telegram:group:${chatId}:topic:${id}`,
           MessageThreadId: id,

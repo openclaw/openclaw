@@ -16,6 +16,7 @@ import { readReplyInputLane } from "openclaw/plugin-sdk/reply-reference";
 import { createSubsystemLogger, danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { runAuthorizedTelegramRequest } from "./account-throttler.js";
+import { createTelegramActionGate } from "./accounts.js";
 import { resolveAutoTopicLabelConfig } from "./auto-topic-label-config.js";
 import type { TelegramMessageContext } from "./bot-message-context.js";
 import { resolveDispatchTelegramContext } from "./bot-message-dispatch-context.js";
@@ -348,7 +349,7 @@ export const dispatchTelegramMessage = async (
         dispatchContext.threadSpec.id != null &&
         dispatchContext.threadSpec.id !== TELEGRAM_GENERAL_TOPIC_ID &&
         dispatchContext.topicNameSource === "automatic" &&
-        telegramCfg.actions?.editForumTopic !== false
+        createTelegramActionGate({ cfg, accountId: dispatchContext.accountId })("editForumTopic")
       ? resolveAutoTopicLabelConfig(dispatchContext.groupConfig?.autoTopicLabel, false)
       : null;
   await prepareTelegramSticker({ cfg, context: dispatchContext });
