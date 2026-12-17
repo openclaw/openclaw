@@ -2,6 +2,7 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.AndroidScreenshotFixture
 import ai.openclaw.app.AndroidScreenshotScene
+import ai.openclaw.app.BuildConfig
 import ai.openclaw.app.ChatDraft
 import ai.openclaw.app.ChatDraftPlacement
 import ai.openclaw.app.GatewayConnectionDisplay
@@ -221,6 +222,61 @@ class SetupQrSelectionTest {
         assertEquals("A successful scan must be delivered only once", listOf(valid), accepted)
       }
     }
+  }
+
+  @Test
+  fun remoteEntryIsOptInAndDoesNotRetainFilesOrChangeGatewaySettings() {
+    val saved = prefs.gatewayRegistry.entries.value
+    val handoff = model.gatewayConnectionHandoff.value
+    model.openGatewayAddition()
+    composeRule.setContent {
+      activity = requireNotNull(LocalActivity.current) as ComponentActivity
+      if (mounted.value) {
+        ClawDesignTheme(dark = true) {
+          val request by model.gatewayAdditionRequest.collectAsState()
+          request?.let { GatewayAdditionDialog(model, it) }
+        }
+      }
+    }
+    val entry = composeRule.onNodeWithText("OpenClaw ID v2 remote access")
+    if (!BuildConfig.OPENCLAW_ID_V2) {
+      entry.assertDoesNotExist()
+      composeRule.onNodeWithText("Set up manually").performScrollTo().assertIsEnabled()
+      capture("remote-entry-off")
+      return
+    }
+    entry.performScrollTo().performClick()
+    composeRule.onNodeWithText("Open enrolled device").assertIsEnabled()
+    composeRule.onNodeWithText("Enroll and open").assertIsNotEnabled()
+    capture("remote-test-setup")
+    for (label in listOf("trusted approval", "v2 recovery kit", "synthetic ID token")) {
+      composeRule.onNodeWithText("Choose $label").performScrollTo().performClick()
+      composeRule.runOnIdle {
+        val request = checkNotNull(shadowOf(activity).nextStartedActivityForResult)
+        assertEquals(Intent.ACTION_GET_CONTENT, request.intent.action)
+        assertTrue(request.intent.getBooleanExtra(Intent.EXTRA_LOCAL_ONLY, false))
+        assertTrue(
+          activity.activityResultRegistry.dispatchResult(
+            request.requestCode,
+            Activity.RESULT_OK,
+            Intent().setData(Uri.parse("content://ai.openclaw.fixture/v2")),
+          ),
+        )
+      }
+      composeRule.onNodeWithText("Replace $label").assertIsEnabled()
+    }
+    composeRule.onNodeWithText("Enroll and open").assertIsEnabled()
+    composeRule.onNodeWithText("Close").performClick()
+    composeRule.runOnIdle {
+      assertEquals(null, model.gatewayAdditionRequest.value)
+      model.openGatewayAddition()
+    }
+    entry.performScrollTo().performClick()
+    composeRule.onNodeWithText("Enroll and open").assertIsNotEnabled()
+    composeRule.onNodeWithText("Choose synthetic ID token").assertIsEnabled()
+    assertEquals(saved, prefs.gatewayRegistry.entries.value)
+    assertEquals(handoff, model.gatewayConnectionHandoff.value)
+    assertFalse(tlsAttempt.isCompleted)
   }
 
   @Test

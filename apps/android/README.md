@@ -273,6 +273,33 @@ cd apps/android
 ./gradlew :wear:testDebugUnitTest :wear:assembleDebug :wear:lintDebug :wear:ktlintCheck
 ```
 
+## OpenClaw ID v2 isolated debug client
+
+This is an operator client for the isolated v2 test rig, not the Android node
+pairing flow. Only use synthetic accounts. There is no registered Android ID
+callback in this integration: provide a fresh synthetic ID token from the
+rig's authorization-code sign-in, not a device-grant token or Discovery session.
+Release builds and default debug builds do not offer this entry.
+
+1. Build [the native iroh library](../../crates/openclaw-iroh-ffi/PACKAGING.md#android)
+   for the device ABI. From `apps/android` run
+   `./gradlew -PopenclawIrohNative=true :app:installPlayDebug`.
+2. Run the isolated Discovery and relay on loopback. Use `adb reverse tcp:17440 tcp:17440`
+   for Discovery and `adb reverse tcp:17337 tcp:17337` for the iroh relay.
+   The client never takes a Discovery origin from an imported file.
+3. In **Add Gateway → OpenClaw ID v2 remote access**, show the public transport
+   key and supply it to the test rig's next-device peer mapping. The enrollment
+   relay carries the two signing keys, not the iroh endpoint.
+4. Select the independently verified, compact browser enrollment target
+   (`binding`, `grant`, `routeText`, `previousRoute`, `relayUrl`), the matching
+   v2 recovery kit, and the fresh synthetic ID token. Use the complete approved
+   grant and `http://127.0.0.1:17337/` for `relayUrl`. Select **Enroll and open**.
+5. Disconnect and use **Open enrolled device** to repeat the channel proof.
+   This debug client keeps one enrollment. It requires Android Keystore Ed25519
+   and Bouncy Castle ML-DSA-87 together. A missing key, changed pin, or rejected
+   tunnel requires explicit recovery; there is no v1 fallback. Remove the local
+   test files and reverse mappings when done.
+
 ## Build / Run
 
 Install the repository's Node.js and pnpm dependencies before building. Gradle

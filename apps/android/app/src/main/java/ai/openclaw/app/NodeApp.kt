@@ -7,6 +7,7 @@ import ai.openclaw.app.wear.GoogleWearMessageSender
 import ai.openclaw.app.wear.GoogleWearPeerResolver
 import ai.openclaw.app.wear.WearProxyBridge
 import ai.openclaw.app.wear.WearRealtimeChannelRegistry
+import ai.openclaw.iroh.OpenClawIrohAndroid
 import android.app.Application
 import android.content.res.Configuration
 import android.os.StrictMode
@@ -133,8 +134,22 @@ class NodeApp : Application() {
     return runtime.resetGatewaySetupAuth(stableId)
   }
 
+  internal var idV2TransportReady = false
+    private set
+
   override fun onCreate() {
     super.onCreate()
+    if (BuildConfig.OPENCLAW_ID_V2) {
+      idV2TransportReady =
+        try {
+          OpenClawIrohAndroid.install(this)
+          true
+        } catch (_: LinkageError) {
+          false
+        } catch (_: RuntimeException) {
+          false
+        }
+    }
     NativeStringResources.install(this)
     if (BuildConfig.DEBUG) {
       StrictMode.setThreadPolicy(

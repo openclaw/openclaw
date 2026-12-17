@@ -335,6 +335,8 @@ ksp {
   arg("room.schemaLocation", "$projectDir/schemas")
 }
 
+val idV2Native = providers.gradleProperty("openclawIrohNative").map(String::toBooleanStrict).orElse(false).get()
+
 android {
   sourceSets
     .getByName("androidTest")
@@ -377,6 +379,7 @@ android {
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     versionCode = openClawAndroidVersionCode
     versionName = openClawAndroidVersionName
+    buildConfigField("boolean", "OPENCLAW_ID_V2", "false")
     buildConfigField("String", "GIT_COMMIT", "\"$openClawBuildCommit\"")
     buildConfigField("String", "BUILD_TIMESTAMP", "\"$openClawBuildTimestamp\"")
     ndk {
@@ -420,6 +423,14 @@ android {
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
     debug {
+      if (idV2Native) {
+        val nativeDirectory = rootProject.file("../../crates/openclaw-iroh-ffi/dist/android/jniLibs")
+        check(nativeDirectory.walkTopDown().any { it.name == "libopenclaw_iroh_ffi.so" }) {
+          "Build crates/openclaw-iroh-ffi with scripts/build-android.sh before enabling OpenClaw ID."
+        }
+        sourceSets.getByName("debug").jniLibs.directories.add(nativeDirectory.path)
+        buildConfigField("boolean", "OPENCLAW_ID_V2", "true")
+      }
       applicationIdSuffix = ".debug"
       versionNameSuffix = "-debug"
       isMinifyEnabled = false
@@ -562,6 +573,7 @@ dependencies {
   implementation(composeBom)
   androidTestImplementation(composeBom)
 
+  implementation(project(":openclaw-iroh"))
   implementation(project(":wear-shared"))
   implementation(libs.play.services.wearable)
 

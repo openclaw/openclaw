@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.BuildConfig
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.MainViewModel.GatewayAdditionRequest
 import ai.openclaw.app.gateway.GatewayEndpoint
@@ -75,6 +76,11 @@ internal fun GatewayAdditionDialog(
   viewModel: MainViewModel,
   request: GatewayAdditionRequest,
 ) {
+  var remote by remember(request) { mutableStateOf(false) }
+  if (BuildConfig.OPENCLAW_ID_V2 && remote) {
+    V2RemoteDialog(onClose = { viewModel.dismissGatewayAddition(request) })
+    return
+  }
   val context = LocalContext.current
   val active = remember(request) { AtomicBoolean(true) }
   var step by remember(request) { mutableStateOf<GatewayAdditionStep>(GatewayAdditionStep.Scan) }
@@ -227,6 +233,9 @@ internal fun GatewayAdditionDialog(
               gallery.launch("image/*")
             }, modifier = Modifier.fillMaxWidth())
             TextButton(onClick = { step = GatewayAdditionStep.Manual() }) { Text(nativeString("Set up manually")) }
+            if (BuildConfig.OPENCLAW_ID_V2) {
+              TextButton(onClick = { remote = true }) { Text(nativeString("OpenClaw ID v2 remote access")) }
+            }
           }
 
           is GatewayAdditionStep.ReadingImage -> {
