@@ -1,3 +1,4 @@
+export { hasRuntimeAvailableProviderAuth } from "./model-auth-runtime.js";
 export {
   resolveAuthProfileEligibility,
   resolveAuthProfileOrder,

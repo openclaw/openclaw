@@ -3795,9 +3795,19 @@ describe("runReplyAgent typing", () => {
     ["opted-in channels", "channel", "whatsapp", true, "on", undefined, "all"],
     ["opted-in members", "group", "whatsapp", true, "on", "member", "all"],
     ["disabled direct notices", "direct", "whatsapp", false, "on", "owner", "off"],
+    ["synthetic turns", "direct", "whatsapp", false, "on", undefined, "all", true],
   ] as const)(
     "controls fallback notices for %s without changing state or lifecycle",
-    async (_label, chatType, messageProvider, noticeVisible, verbose, audience, noticeMode) => {
+    async (
+      _label,
+      chatType,
+      messageProvider,
+      noticeVisible,
+      verbose,
+      audience,
+      noticeMode,
+      synthetic,
+    ) => {
       const { sessionStore, storePath } = await makeSessionFixture();
       let callCount = 0;
 
@@ -3853,6 +3863,7 @@ describe("runReplyAgent typing", () => {
             runOverrides: {
               messageProvider,
               config: { messages: { modelFallbackNotices: noticeMode } },
+              inputProvenance: synthetic ? { kind: "internal_system" } : undefined,
             },
           });
           minimal.followupRun.providerFailureAudience = audience;

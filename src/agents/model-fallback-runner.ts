@@ -330,8 +330,11 @@ async function runWithModelFallbackInternal<T>(
           });
       let profileIds = profileOrder?.profileIds ?? [];
       candidateAuthProfileReason =
-        !eligiblePin && !candidateHarnessAuth.skipsProviderAuthCooldown
-          ? profileOrder?.unavailableReason
+        profileOrder?.unavailableReason &&
+        !eligiblePin &&
+        !candidateHarnessAuth.skipsProviderAuthCooldown &&
+        !authRuntime.hasRuntimeAvailableProviderAuth(authSelection)
+          ? profileOrder.unavailableReason
           : undefined;
       if (eligiblePin) {
         profileIds = [...new Set([eligiblePin, ...profileIds])];

@@ -71,7 +71,8 @@ vi.mock("../infra/file-lock.js", () => ({
   withFileLock: async <T>(_filePath: string, _options: unknown, run: () => Promise<T>) => run(),
 }));
 
-vi.mock("../plugins/provider-runtime.js", () => ({
+vi.mock("../plugins/provider-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/provider-runtime.js")>()),
   buildProviderMissingAuthMessageWithPlugin: () => undefined,
 }));
 
@@ -117,6 +118,8 @@ vi.mock("./auth-profiles.runtime.js", async () => {
     ...authRuntimeMock.runtime,
     resolveAuthProfileOrderWithMetadata: (await import("./auth-profiles/order.js"))
       .resolveAuthProfileOrderWithMetadata,
+    hasRuntimeAvailableProviderAuth: (await import("./model-auth-runtime.js"))
+      .hasRuntimeAvailableProviderAuth,
     getSoonestCooldownExpiry: usage.getSoonestCooldownExpiry,
     isProfileInCooldown: usage.isProfileInCooldown,
     resolveProfilesUnavailableReason: usage.resolveProfilesUnavailableReason,
@@ -1065,9 +1068,13 @@ describe("runWithModelFallback", () => {
     },
   );
 
-  it.each([false, true])(
-    "carries expired-only evidence without overriding a valid pin: %s",
-    async (pinned) => {
+  it.each(["expired", "pinned", "environment"])(
+    "carries expired-only evidence without overriding another credential: %s",
+    async (credential) => {
+      if (credential === "environment") {
+        vi.stubEnv("GEMINI_API_KEY", "test-key");
+        vi.stubEnv("GOOGLE_API_KEY", "test-key");
+      }
       const provider = "google";
       const store = apiKeyStore(["fallback"]);
       store.profiles["google:expired"] = { ...oauthCredential(provider), refreshExpiresAt: 1 };
@@ -1076,7 +1083,7 @@ describe("runWithModelFallback", () => {
       const result = await runWithStoredAuth({
         store,
         provider,
-        userLockedAuthProfileId: pinned ? "google:ready" : undefined,
+        userLockedAuthProfileId: credential === "pinned" ? "google:ready" : undefined,
         run: recoverAfter(
           new FailoverError("401 auth canary", { reason: "auth", code: "raw_auth" }),
         ),
@@ -1086,7 +1093,9 @@ describe("runWithModelFallback", () => {
         reason: "auth",
         code: "raw_auth",
       });
-      expect(result.attempts[0]?.authProfileReason).toBe(pinned ? undefined : "expired");
+      expect(result.attempts[0]?.authProfileReason).toBe(
+        credential === "expired" ? "expired" : undefined,
+      );
       expect(result.result).toBe("ok");
     },
   );

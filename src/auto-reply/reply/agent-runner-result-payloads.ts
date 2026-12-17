@@ -411,10 +411,7 @@ export async function prepareReplyAgentPayloads(state: {
   const providerPolicyRetry = runResult.meta?.executionTrace?.providerPolicyRetry;
   const successfulProviderPolicyRetry =
     followupRun.currentInboundEventKind !== "room_event" &&
-    !isSyntheticSourceReplyTurn({
-      inputProvenance: followupRun.run.inputProvenance,
-      scheduledAutomation: followupRun.run.scheduledAutomation !== undefined,
-    }) &&
+    !isSyntheticSourceReplyTurn(replyPolicy) &&
     context.execution.status === "ok" &&
     runResult.meta?.aborted !== true &&
     providerPolicyRetry?.category === "cyber"
@@ -425,8 +422,12 @@ export async function prepareReplyAgentPayloads(state: {
   const groupAudience = chatType === "group" || chatType === "channel";
   const noticeMode = cfg.messages?.modelFallbackNotices ?? "direct";
   const noticeAudience =
-    noticeMode === "all" ||
-    (noticeMode === "direct" && !groupAudience && followupRun.providerFailureAudience !== "member");
+    followupRun.currentInboundEventKind !== "room_event" &&
+    !isSyntheticSourceReplyTurn(replyPolicy) &&
+    (noticeMode === "all" ||
+      (noticeMode === "direct" &&
+        !groupAudience &&
+        followupRun.providerFailureAudience !== "member"));
   const fallbackNoticeChanged =
     !fallbackExhausted &&
     !preserveUserFacingSessionState &&
