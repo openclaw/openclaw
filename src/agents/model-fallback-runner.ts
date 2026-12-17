@@ -238,6 +238,7 @@ async function runWithModelFallbackInternal<T>(
       authRuntime,
       authStore,
       userLockedAuthProfileId,
+      readinessMode: "read-only",
     });
     if (
       hasPendingWhamProfilePreparation({ store: authStore, profileIds, forModel: candidate.model })

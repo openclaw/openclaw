@@ -85,6 +85,7 @@ export function resolveModelFallbackAuthProfiles(params: {
   authStore: AuthProfileStore;
   userLockedAuthProfileId?: string;
   workspaceDir?: string;
+  readinessMode?: "execution" | "read-only";
   resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;
 }) {
   const { candidate, authRuntime } = params;
@@ -114,6 +115,7 @@ export function resolveModelFallbackAuthProfiles(params: {
     : authRuntime.resolveAuthProfileOrderWithMetadata({
         ...authSelection,
         forModel: candidate.model,
+        readinessMode: params.readinessMode,
         includePendingOAuthRefresh: true,
       });
   let profileIds = profileOrder?.profileIds ?? [];

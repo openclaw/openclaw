@@ -148,6 +148,7 @@ it.each([
     };
   }
   if (state === "quota") {
+    delete cfg.models!.providers![backupProvider].auth;
     for (const suffix of ["one", "two"]) {
       const id = `${backupProvider}:${suffix}`;
       auth.store.profiles[id] = createOAuthRefreshCredential({
