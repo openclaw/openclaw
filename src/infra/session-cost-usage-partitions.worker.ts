@@ -959,6 +959,41 @@ export function readSessionUsageSourceFactsInDatabase(
   );
 }
 
+// A replacement file can predate the requested range even when its previous
+// contents contributed usage there. Only reopen files with overlapping quarters.
+export function readUsageFileKeysInRange(
+  db: EngineConnection,
+  keys: string[],
+  startMs: number,
+  checkProgress: () => void,
+): Set<string> {
+  const overlapping = new Set<string>();
+  if (!keys.length || isPostgresSqlConnection(db) || !hasSessionUsageTables(db)) {
+    return overlapping;
+  }
+  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
+  for (const batch of chunkItems(keys, 200)) {
+    checkProgress();
+    const query = kysely
+      .selectFrom("session_usage_sources as s")
+      .select("s.rollup_key")
+      .where("s.rollup_key", "in", batch)
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom("session_usage_quarters as q")
+            .select("q.source_id")
+            .whereRef("q.source_id", "=", "s.source_id")
+            .where("q.quarter_time", ">", startMs - QUARTER_MS),
+        ),
+      );
+    for (const row of iterateSqliteQuerySync(db, query)) {
+      overlapping.add(row.rollup_key);
+    }
+  }
+  return overlapping;
+}
+
 export function readSessionUsageArchiveUpdatesInDatabase(
   db: EngineConnection,
   currentKey: (key: string) => string | undefined,

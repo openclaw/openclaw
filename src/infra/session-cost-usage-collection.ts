@@ -305,18 +305,16 @@ export async function listUsageCountedTranscriptFiles(
   });
   // An older restored primary can displace an in-range archive. Keep its identity
   // for SQL exclusions even though it does not belong on the requested page.
-  return files
-    .filter((file) => file.mtimeMs >= params.minMtimeMs || file.aliases?.length)
-    .map((file) => {
-      const observed = usageCostTranscriptSourceFile(file);
-      return {
-        rollupKey: observed.filePath,
-        sessionFile: observed.sourcePath,
-        sessionId: observed.sessionId,
-        mtimeMs: observed.mtimeMs,
-        observed,
-      };
-    });
+  return files.map((file) => {
+    const observed = usageCostTranscriptSourceFile(file);
+    return {
+      rollupKey: observed.filePath,
+      sessionFile: observed.sourcePath,
+      sessionId: observed.sessionId,
+      mtimeMs: observed.mtimeMs,
+      observed,
+    };
+  });
 }
 
 export async function listUsageCountedTranscriptSources(

@@ -14,6 +14,7 @@ import { formatErrorMessage } from "./errors.js";
 import {
   readSessionCostUsageRollupPageInDatabase,
   readSessionCostUsageRollupBodyInDatabase,
+  visitLegacyUsageFileRollups,
   type SessionCostUsageRollupRow,
   type UsageCostRollupPageScope,
 } from "./session-cost-usage-cache.kernel.js";
@@ -46,6 +47,7 @@ import {
   readSessionUsageSourceFactsInDatabase,
   readSessionUsageSourceRowsInDatabase,
   readSessionUsageSourceUpdatesInDatabase,
+  readUsageFileKeysInRange,
   type SessionUsageRowsWrite,
 } from "./session-cost-usage-partitions.worker.js";
 import {
@@ -151,17 +153,6 @@ export async function executeUsageCostWorker(
     const database = target(agentId, storePath);
     return control.runNativeSection(() => readDatabase(database, read));
   };
-  if (operation.kind === "logs" || operation.kind === "timeseries") {
-    const { readUsageDetailInWorker } = await import("./session-cost-usage-details.worker.js");
-    return readUsageDetailInWorker({
-      operation,
-      target,
-      readDatabase,
-      env,
-      control,
-      resolveCosts: createUsageCostWorkerPriceResolver((pairs) => host("pricing", pairs), 4096),
-    });
-  }
   const { yieldRead, readRows, settleReadPacing } = createUsageCostTranscriptReader({
     target,
     readStore,
@@ -193,6 +184,27 @@ export async function executeUsageCostWorker(
       return undefined;
     },
   });
+  if (operation.kind === "logs" || operation.kind === "timeseries") {
+    const { readUsageDetailInWorker } = await import("./session-cost-usage-details.worker.js");
+    let sessionFile = operation.sessionFile;
+    if (!parseSqliteSessionFileMarker(sessionFile)) {
+      const [selected] = await resolveUsageCostTranscriptFiles([sessionFile], access);
+      if (!selected) {
+        return operation.kind === "logs"
+          ? { kind: "logs", logs: [] }
+          : { kind: "timeseries", timeseries: { sessionId: operation.sessionId, points: [] } };
+      }
+      sessionFile = selected.sourcePath;
+    }
+    return readUsageDetailInWorker({
+      operation: { ...operation, sessionFile },
+      target,
+      readDatabase,
+      env,
+      control,
+      resolveCosts: createUsageCostWorkerPriceResolver((pairs) => host("pricing", pairs), 4096),
+    });
+  }
   if (operation.kind === "inventory") {
     const files = await listUsageCountedTranscriptSources(location.agentId, {
       ...access,
@@ -577,20 +589,22 @@ export async function executeUsageCostWorker(
         : [],
     ),
   );
-  const needsArchiveCheck = (key: string) => {
-    if (!archiveIndex) {
-      return false;
-    }
-    if (archiveIndex.hasPrior(key)) {
-      return true;
-    }
-    const source = sourcesByPath.get(key);
-    return (
-      source?.kind === "jsonl" &&
-      Boolean(source.aliases?.length) &&
-      sourceUpdates?.has(key) === true
-    );
-  };
+  const oldFiles = [...sourcesByPath].flatMap(([key, source]) =>
+    minMtimeMs !== undefined &&
+    source.kind === "jsonl" &&
+    source.mtimeMs < minMtimeMs &&
+    sourceUpdates?.has(key)
+      ? [key]
+      : [],
+  );
+  const overlapping =
+    oldFiles.length && minMtimeMs !== undefined
+      ? await readCacheOrEmpty(
+          (db) => readUsageFileKeysInRange(db, oldFiles, minMtimeMs, checkProgress),
+          () => new Set<string>(),
+        )
+      : undefined;
+  const needsArchiveCheck = (key: string) => archiveIndex?.hasPrior(key) || overlapping?.has(key);
   const selectedSources = [...sourcesByPath]
     .filter(
       ([key, source]) =>
@@ -725,6 +739,7 @@ export async function executeUsageCostWorker(
     pendingBytes = 0;
     flushAt = performance.now() + 1_000;
   };
+  let checkedLegacy = false;
   const recounted = new Set<string>();
   for (const file of ordered) {
     const { filePath, sourcePath } = file;
@@ -981,6 +996,22 @@ export async function executeUsageCostWorker(
         throw error;
       }
       unreadable.set(file.sourcePath, error);
+      if (!checkedLegacy && archiveIndex && sqliteCheckpoints !== undefined) {
+        await readCacheOrEmpty(
+          (db) =>
+            visitLegacyUsageFileRollups(
+              db,
+              (key, updatedAt) => {
+                if (!archiveUpdates?.has(key)) {
+                  archiveIndex.remember(key, updatedAt);
+                }
+              },
+              checkProgress,
+            ),
+          () => undefined,
+        );
+        checkedLegacy = true;
+      }
       let carriedEntry: UsageCostRollupEntry | undefined;
       for (const key of archiveIndex?.recoveryKeys(filePath) ?? [filePath]) {
         checkProgress();

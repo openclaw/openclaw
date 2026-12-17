@@ -169,6 +169,29 @@ export function readSessionCostUsageRollupRowsInDatabase(
   return result;
 }
 
+// Only consult pre-migration file rollups on decode failure. The cache root
+// may have changed, so a range on the current temporary directory is insufficient.
+export function visitLegacyUsageFileRollups(
+  db: EngineConnection,
+  visit: (key: string, updatedAt: number) => void,
+  checkProgress: () => void,
+) {
+  const query = getNodeSqliteKysely<AgentCacheDatabase>(db)
+    .selectFrom("cache_entries")
+    .select(["key", "updated_at"])
+    .where("scope", "=", ROLLUP_SCOPE)
+    .where("value_json", "is not", null);
+  for (const range of [query.where("key", "<", "sqlite:"), query.where("key", ">=", "sqlite;")]) {
+    let scanned = 0;
+    for (const row of iterateSqliteQuerySync(db, range)) {
+      if (scanned++ % 256 === 0) {
+        checkProgress();
+      }
+      visit(row.key, row.updated_at);
+    }
+  }
+}
+
 export type UsageCostRollupPageScope = {
   key?: string;
   after?: string;

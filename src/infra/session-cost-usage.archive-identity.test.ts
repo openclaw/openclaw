@@ -47,17 +47,27 @@ import { racePromiseWithAbortSignal } from "./abort-signal.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
 import { refreshCostUsageCacheForAgent } from "./session-cost-usage-aggregation.js";
 import { loadUsageOverviewSqlFromCache } from "./session-cost-usage-cache-runtime.js";
+import { createUsageCacheWrite } from "./session-cost-usage-cache.fixtures.test-support.js";
+import { writeSessionCostUsageRollupsInDatabase } from "./session-cost-usage-cache.kernel.js";
 import { readSessionCostUsageRollupRows as readRollups } from "./session-cost-usage-cache.test-support.js";
 import {
   listUsageCountedTranscriptStats as listTranscripts,
   resolveUsageCostTranscriptFile as resolveTranscript,
 } from "./session-cost-usage-collection.test-support.js";
+import { createUsageRollupEntry } from "./session-cost-usage-fixtures.test-support.js";
 import { readForkRecountCompleteInDatabase } from "./session-cost-usage-fork-recount.worker.js";
 import { readUsageOverviewBatch } from "./session-cost-usage-overview-batch.js";
 import { usageCostPartitionKey } from "./session-cost-usage-partitions.js";
 import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing-context.js";
 import { QUARTER_MS } from "./session-cost-usage-quarters.js";
-import { decodeUsageCostRollupFacts } from "./session-cost-usage-rollup-codec.js";
+import {
+  decodeUsageCostRollupFacts,
+  encodeUsageCostRollup,
+} from "./session-cost-usage-rollup-codec.js";
+import {
+  appendSessionUsageRollupContribution,
+  createSessionUsageRollupData,
+} from "./session-cost-usage-rollup.js";
 import {
   discoverAllSessions,
   loadCostUsageSummary,
@@ -727,23 +737,68 @@ describe("usage archive identity", () => {
     expect(readRollups("main").map((row) => row.key)).toEqual([file]);
   });
 
-  it("excludes in-range archive charges after restoring an older empty primary", async () => {
-    const { manager, sessionId } = await archiveFixture();
-    await expectTotal("main", 17);
-    const primary = path.join(state.sessionsDir(), sessionId + ".jsonl");
-    await fs.writeFile(primary, JSON.stringify(manager.getHeader()) + "\n");
-    const restored = new Date(archiveTime - QUARTER_MS);
-    await fs.utimes(primary, restored, restored);
-    const result = await overview();
-    expect(result).toMatchObject({ report: { tableTotals: { tokens: 0 } } });
-    expect(result).not.toHaveProperty("aggregate");
-    await refreshCostUsageCacheForAgent({ ...main, startMs: archiveTime });
+  it("recovers a legacy-only rollup after the archive cache directory changes", async () => {
+    const { sessionFile, sessionId } = await archiveFixture();
+    const key = resolveSessionArchiveReadPath(
+      sessionFile,
+      await fs.stat(sessionFile),
+      state.statePath("old", "session-archive-read-cache"),
+    );
+    const { db } = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
+    const pricingFingerprint = await resolveUsageCostPricingFingerprint(config, state.agentDir());
+    const rollup = createSessionUsageRollupData();
+    appendSessionUsageRollupContribution(rollup, {
+      timestamp: archiveTime,
+      role: "assistant",
+      provider: "test",
+      model: "fixture",
+      toolNames: [],
+      toolResultCounts: { total: 0, errors: 0 },
+      usageTotals: { ...rollup.untimestamped.totals, totalTokens: 17, totalCost: 0.017 },
+    });
+    const encoded = encodeUsageCostRollup(
+      createUsageRollupEntry(rollup, { pricingFingerprint, scannedAt: archiveTime }),
+    );
+    writeSessionCostUsageRollupsInDatabase(db, [
+      createUsageCacheWrite(key, encoded.valueJson, archiveTime, encoded.blob),
+    ]);
+    const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
+    const keys = () =>
+      executeSqliteQuerySync(db, kysely.selectFrom("session_usage_sources").select("rollup_key"))
+        .rows;
+    expect(keys()).toEqual([]);
+    expect(readRollups("main").map((row) => row.key)).toEqual([key]);
+    await fs.writeFile(sessionFile, "not a zstd frame");
+    await refreshCostUsageCacheForAgent({ ...main, sessionFiles: [sessionFile] });
+    expect(keys()).toEqual([{ rollup_key: path.join(state.sessionsDir(), sessionId + ".jsonl") }]);
     expect(
       await loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),
-    ).toMatchObject({
-      totals: { totalTokens: 0 },
-    });
+    ).toMatchObject({ totals: { totalTokens: 17, totalCost: 0.017 } });
   });
+
+  it.each([true, false])(
+    "excludes charges after restoring an old empty primary (archive kept: %s)",
+    async (keepArchive) => {
+      const { manager, sessionId, sessionFile } = await archiveFixture();
+      await expectTotal("main", 17);
+      if (!keepArchive) {
+        await fs.unlink(sessionFile);
+      }
+      const primary = path.join(state.sessionsDir(), sessionId + ".jsonl");
+      await fs.writeFile(primary, JSON.stringify(manager.getHeader()) + "\n");
+      const restored = new Date(archiveTime - QUARTER_MS);
+      await fs.utimes(primary, restored, restored);
+      const result = await overview();
+      expect(result).toMatchObject({ report: { tableTotals: { tokens: 0 } } });
+      expect(result).not.toHaveProperty("aggregate");
+      await refreshCostUsageCacheForAgent({ ...main, startMs: archiveTime });
+      expect(
+        await loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),
+      ).toMatchObject({
+        totals: { totalTokens: 0 },
+      });
+    },
+  );
 
   it.each([
     "readable",
@@ -936,7 +991,15 @@ describe("usage archive identity", () => {
       summaries: [{ totalTokens: 46, totalCost: 0.046 }],
       cacheStatus: { status: "fresh", cachedFiles: 1, pendingFiles: 0 },
     });
-    expect(await sessionSummary(usageLookup(olderArchive))).toMatchObject({ totalTokens: 46 });
+    const lookup = { ...usageLookup(olderArchive), sessionId };
+    expect(await sessionSummary(lookup)).toMatchObject({ totalTokens: 46 });
+    expect(await timeSeries(lookup)).toMatchObject({
+      points: [
+        expect.objectContaining({ totalTokens: 17 }),
+        expect.objectContaining({ totalTokens: 29, cumulativeTokens: 46 }),
+      ],
+    });
+    expect(await loadSessionLogs(lookup)).toHaveLength(3);
     const primary = path.join(state.sessionsDir(), `${sessionId}.jsonl`);
     await fs.writeFile(primary, serialize(manager));
     await fs.utimes(primary, new Date(archiveTime - 1000), new Date(archiveTime - 1000));

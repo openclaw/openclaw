@@ -526,7 +526,9 @@ function readUsageOverviewSqlInDatabase(
     { startMs: usageFrom, endMs: params.endMs },
     params.isCacheStore,
   );
-  const fileIds = params.files.flatMap((file) => (file.sessionId ? [file.sessionId] : []));
+  const fileIds = params.files.flatMap((file) =>
+    file.mtimeMs >= params.startMs && file.sessionId ? [file.sessionId] : [],
+  );
   const windowMtimes = new Map<string, number>();
   for (const row of iterateSqliteQuerySync(db, windowRows)) {
     windowMtimes.set(row.session_id, row.mtime_ms);
