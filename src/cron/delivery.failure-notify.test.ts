@@ -138,7 +138,7 @@ describe("sendCronAnnouncePayloadStrict", () => {
     "omits the isolated-delivery Inspect link for completions when mode is %s",
     async (inspectLinks) => {
       await send({
-        cfg: { cron: { announce: { inspectLinks } } },
+        cfg: { cron: { labelResults: true, announce: { inspectLinks } } },
         inspectionUrl: "https://gateway.example/inspect/run-1",
       });
 
@@ -161,7 +161,7 @@ describe("sendCronAnnouncePayloadStrict", () => {
     async ({ inspectLinks, includesLink }) => {
       const inspectionUrl = "https://gateway.example/inspect/run-1";
       await send({
-        cfg: { cron: { announce: { inspectLinks } } },
+        cfg: { cron: { labelResults: true, announce: { inspectLinks } } },
         inspectionUrl,
         inspectionLinkKind: "error",
       });
