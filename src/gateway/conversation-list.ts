@@ -325,6 +325,7 @@ export async function runGatewayConversationList(params: {
           if (!target || (listing && !expected)) {
             continue;
           }
+          const threadOwnerId = listing ? listing.threadOwnerId : entry.threadOwnerId;
           const display = entry.name?.trim() || entry.handle?.trim() || undefined;
           const route = await resolveOutboundSessionRoute({
             cfg: params.config,
@@ -356,11 +357,11 @@ export async function runGatewayConversationList(params: {
               ? { nativeDirectUserId: route.peer.id }
               : { nativeChannelId: route.peer.id }),
             ...(display && (!listing || batch) ? { label: display } : {}),
-            ...(batch || listing?.threadOwnerId
+            ...(batch || threadOwnerId
               ? {
                   metadata: {
                     ...(batch ? { threadSource: "imported" } : {}),
-                    ...(listing?.threadOwnerId ? { threadOwnerId: listing.threadOwnerId } : {}),
+                    ...(threadOwnerId ? { threadOwnerId } : {}),
                   },
                 }
               : {}),

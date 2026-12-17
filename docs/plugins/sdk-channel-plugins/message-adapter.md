@@ -124,7 +124,7 @@ Use `directory.prepareThreadListing` when the channel can identify threads from 
 
 The Gateway resolves each route and inserts authorized missing addresses into the conversation registry without creating sessions. It checks access before pagination. An operator can request a scoped page with `conversations.list` and `threads: { accountId, parent, pageToken? }` alongside `agentId` and `channel`. A partial result may have no more pages.
 
-When a replacement account identity can reuse private thread IDs, return `threadOwnerId` from `prepareThreadListing`. Use a stable, non-secret ID that survives credential rotation. The Gateway uses it to scope saved thread names and duplicate checks. The channel must check the same ID when resolving saved routes for general conversation searches.
+When a replacement account identity can reuse private thread IDs, return `threadOwnerId` from `prepareThreadListing`. If `listPeers` or `listGroups` also returns these threads, include the same ID on each thread entry. Use a stable, non-secret ID that survives credential rotation. The Gateway uses it to scope saved thread names and duplicate checks. The channel must check the same ID when resolving saved routes for general conversation searches.
 
 For a malformed parent or a disabled chat, throw `params.inputError(message)` from either directory callback. The Gateway returns `INVALID_REQUEST`. Let provider and storage failures propagate so callers receive `UNAVAILABLE` and can retry.
 
