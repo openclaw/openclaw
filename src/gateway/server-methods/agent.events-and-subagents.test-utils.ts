@@ -42,6 +42,7 @@ import {
   operatorWriteCliClient,
   waitForAgentCommandCall,
   invokeAgent,
+  mainAgentParams,
   describe0AfterEach0,
 } from "./agent.test-harness.js";
 import { getAgentTestStorePath } from "./agent.user-turn-recorder.test-support.js";
@@ -181,16 +182,7 @@ describe("gateway agent handler", () => {
           message: "peer task",
         },
       },
-      () =>
-        invokeAgent(
-          {
-            message: "peer task",
-            agentId: "main",
-            sessionKey: "agent:main:main",
-            idempotencyKey: runId,
-          },
-          { reqId: runId },
-        ),
+      () => invokeAgent(mainAgentParams("peer task", runId), { reqId: runId }),
     );
     await waitForAgentCommandCall();
     expect(mocks.registerAgentRunContext).toHaveBeenCalledWith(
@@ -238,12 +230,7 @@ describe("gateway agent handler", () => {
     mocks.agentCommand.mockClear();
 
     await invokeAgent(
-      {
-        message: "plugin runtime check",
-        agentId: "main",
-        sessionKey: "agent:main:main",
-        idempotencyKey: "test-gateway-plugin-runtime-binding",
-      },
+      mainAgentParams("plugin runtime check", "test-gateway-plugin-runtime-binding"),
       {
         reqId: "gateway-plugin-runtime-binding",
         client: backendGatewayClient(),

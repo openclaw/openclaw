@@ -195,7 +195,19 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL cold transcript selection", (
     using observation = observeStatementEvents();
     const cleanup = admit(() => selectSessionColdBatch({ ...input, beforeMs: 0 }));
     assert(cleanup.found);
-    expect(cleanup.value.cleanupSessionIds).toEqual([]);
+    expect(cleanup.value).toMatchObject({
+      cleanupSessionIds: [],
+      cleanupMarkVerdicts: [],
+      installCleanupMarks: false,
+    });
+    expect(
+      observation.events.some(
+        (event) =>
+          isRecord(event) &&
+          typeof event.sql === "string" &&
+          event.sql.includes("session_transcript_cold_cleanup_marks"),
+      ),
+    ).toBe(false);
     const eventReads = observation.events.flatMap((event) => {
       if (
         !isRecord(event) ||

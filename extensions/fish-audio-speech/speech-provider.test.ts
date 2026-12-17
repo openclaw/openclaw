@@ -4,6 +4,18 @@ import { afterAll, afterEach, assert, expect, it, vi } from "vitest";
 import { createSpeechDirectivePolicy } from "../test-support/speech-directive-policy.test-support.js";
 import { buildFishAudioSpeechProvider } from "./speech-provider.js";
 
+const profileFormat = vi.hoisted(() => vi.fn<() => "wav" | undefined>());
+vi.mock("./model-profiles/speech.generated.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./model-profiles/speech.generated.js")>();
+  return {
+    ...actual,
+    get FISH_AUDIO_SPEECH_DEFAULTS() {
+      const defaults = actual.FISH_AUDIO_SPEECH_DEFAULTS;
+      return { ...defaults, outputFormat: profileFormat() ?? defaults.outputFormat };
+    },
+  };
+});
+
 const fetchMock = vi.hoisted(() => vi.fn());
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>()),
@@ -25,6 +37,7 @@ afterAll(() => {
 });
 afterEach(() => {
   fetchMock.mockReset();
+  profileFormat.mockReset();
   vi.unstubAllEnvs();
 });
 
@@ -123,6 +136,30 @@ it.each([
   if ("release" in result) {
     await result.release?.();
   }
+});
+
+it("uses the profile format for buffered and streamed playback without requiring a voice", async () => {
+  profileFormat.mockReturnValue("wav");
+  respond((_url, init) => {
+    expect(init?.body).toBe(
+      '{"text":"hi","format":"wav","sample_rate":44100,"latency":"balanced"}',
+    );
+    return new Response("audio", { headers: { "content-type": "audio/wav" } });
+  });
+  for (const method of ["synthesize", "streamSynthesize"] as const) {
+    const result = await provider[method]?.({ ...request, target: "audio-file" });
+    assert(result);
+    expect(result).toMatchObject({
+      outputFormat: "wav",
+      fileExtension: ".wav",
+      voiceCompatible: false,
+    });
+    if ("audioStream" in result) {
+      expect(await new Response(result.audioStream).text()).toBe("audio");
+      await result.release?.();
+    }
+  }
+  expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
 it("lists all owned pages then one public page with deduplication", async () => {

@@ -180,6 +180,7 @@ export function createGoogleVideoGenerationProviderMetadata(): Omit<
         enabled: true,
         maxVideos: 1,
         maxInputImages: 1,
+        supportedImageRoles: ["first_frame"],
         ...createGoogleVideoCommonCapabilities(),
       },
       videoToVideo: {

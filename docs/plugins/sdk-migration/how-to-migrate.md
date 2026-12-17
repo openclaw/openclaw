@@ -79,7 +79,7 @@ The same Gateway context exposes personal connection operations through
 The arguments are unchanged. The legacy methods retain their synchronous
 `boolean` and `void` results and commit before returning; the async methods
 resolve after the worker commits and installs the connection facts. They share
-the publication family's deprecation warning and removal window below.
+the publication family's warning policy and removal window below.
 
 The V2 request methods require the host's `GitHubPublicationRequesterV2`;
 personal methods require `PersonalGitHubSessionActionV2`. Prepare them through
@@ -161,13 +161,15 @@ without source reservations. A checkpoint becoming available or a session being
 restored after the check may require a new publication request; the original
 content and recorded GitHub effects remain intact.
 
-Deprecated publication methods retain their TypeScript signatures to make the
-migration discoverable, but fail explicitly at invocation. Actual legacy use emits
-one warning per plugin and the `github-publication` family per Gateway process,
-through the shared SDK warning helper. The warning states that the method no
-longer performs publication work and names its replacement. Unknown direct SDK consumers share one
-bounded family warning. These methods will be **removed in an announced later stable release**. Personal OAuth compatibility methods described above retain their existing
-completion behavior. No schema, stored-data, retention, or update migration is required.
+Deprecated publication methods keep their TypeScript signatures but fail when
+called. Each method in the `github-publication` family emits one warning per
+plugin per Gateway process. Unscoped callers share one warning per method.
+The warning names the replacement and explains that the old publication method
+no longer performs work.
+
+The OAuth compatibility methods above still complete synchronously.
+See the [SQLite compatibility timeline](/plugins/sdk-migration/removal-timeline)
+for the removal policy. No stored data or schema changes are required.
 
 ## Replace native SQLite runtime writes
 
@@ -418,6 +420,11 @@ to propagate. No schema, retention, durability, or update migration is required.
 
 ## Await Mention Inbox operations
 
+Replace `validateRecipients(client, input, profileIds)` with
+`await mentionInbox.validateRecipientsAsync(client, input, profileIds)`.
+Check `result.ok` before using the returned profile IDs. The older method still
+validates synchronously and can succeed.
+
 Replace synchronous `context.mentionInbox.list(client)` and
 `context.mentionInbox.dismiss(client, ids)` calls with
 `listAsync(client, publish)` and `dismissAsync(client, ids, publish)`.
@@ -441,14 +448,17 @@ depending on refreshed connected views. Recording also awaits the collaboration
 writer's session involvement update before saving Inbox items. Both writes retain
 their existing owners and settle before Gateway worker shutdown.
 
-The shipped synchronous signatures remain deprecated until their separately
-announced ordinary stable removal release, but their native persistence adapters have been retired. `list` and
-`dismiss` return `UNAVAILABLE` with the awaited replacement in the message;
-`invalidate` throws a migration-directed error. Legacy `recordCommittedInput`
-queues the worker operation after any enclosing transaction commits; rollback
-discards it. Await `recordCommittedInputAsync` for completion. Each
-emits a `DEP_SESSION_PERSISTENCE` warning once per plugin and capability family
-per process; unscoped calls share one SDK-level family warning. Rejected reads, dismissals, and invalidations do not schedule background work.
+The synchronous signatures remain deprecated until a separately announced
+ordinary stable release. `list` and `dismiss` return `UNAVAILABLE` with the
+awaited replacement in the message. `invalidate` throws a migration error.
+These three methods do not schedule background work. Legacy
+`recordCommittedInput` defers work only during a managed transaction on
+the Inbox database connection. A rollback there discards the request.
+Otherwise the Inbox queues accepted work immediately, even inside a
+transaction on another connection.
+
+The five methods share one `DEP_SESSION_PERSISTENCE` warning per plugin per
+process. Unscoped calls share one SDK-level family warning.
 Queued legacy recording drains on orderly shutdown; an abrupt process exit can
 lose a queued submission.
 
@@ -647,6 +657,10 @@ release after stable deprecation. Bundled harnesses use the asynchronous factory
 
 ## Prepare session catalog identities
 
+This section covers bundled integrations using the private-local transcript helpers.
+For raw events in an external plugin, await `loadTranscriptEvents` from
+`openclaw/plugin-sdk/session-store-runtime`.
+
 Await `readSessionTranscriptCatalogTitleAsync({ agentId, sessionKey, storePath, entry })`
 from `openclaw/plugin-sdk/session-transcript-runtime` when deriving a catalog title.
 It preserves metadata precedence and reads the bounded first-message fallback through
@@ -705,13 +719,13 @@ storage effect; it does not move arbitrary database callbacks to a worker.
 Use `wrapNativeSessionDeletionMutation` when adding live-authority or settlement
 hooks to either participant, so the wrapper preserves its worker ownership.
 
-During durable Gateway deletion, direct unbound callbacks run only after the
-worker acknowledges the session commit; their rollback callback is not used.
-Cleanup failures warn without undoing deletion, and a process exit can leave
-cleanup unfinished. Stopped-owner maintenance and process-local incognito
-deletion retain their native transaction contract. Legacy callbacks warn once
-per plugin and callback family and will be **removed in an announced later stable release**. Factory-produced participants and the two harness hooks remain
-supported. See [deletion companions](/plugins/sdk-migration/compatibility-policy#harness-deletion-companions).
+For durable deletion and context resets, the Gateway runs unbound `commit`
+after worker acknowledgement and skips `rollback`. A cleanup failure emits a
+warning, and a process exit can leave cleanup unfinished. Offline maintenance,
+incognito deletion and incognito resets can still roll back. Each hook warns
+once per plugin per process. Worker adaptation warns separately. Unbound
+callbacks will be **removed in an announced later stable release**.
+Factory-produced participants and both harness hooks remain supported. See [deletion companions](/plugins/sdk-migration/compatibility-policy#harness-deletion-companions).
 This migration changes no schema, stored format, retention, or update behavior.
 
 ## Await session upstream links
@@ -895,9 +909,14 @@ compatibility route never retries a failed worker mutation.
 
 ## Await locked transcript preparation
 
-Replace `withSessionTranscriptWriteLock` with `withSessionTranscriptWrite` from
-`openclaw/plugin-sdk/session-transcript-runtime`. Pass message preparation and
-the host's prepared source authority in `preparation`.
+The write scope below is for bundled integrations. External plugins can use
+[background session notices](/plugins/sdk-runtime#background-session-notices)
+to post a notice through the host.
+
+In bundled code, replace `withSessionTranscriptWriteLock` with
+`withSessionTranscriptWrite` from the private-local
+`openclaw/plugin-sdk/session-transcript-runtime` subpath. Pass message preparation
+and the host's prepared source authority in `preparation`.
 
 The legacy form runs opaque preparation inside the native transaction:
 

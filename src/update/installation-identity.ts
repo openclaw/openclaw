@@ -10,7 +10,7 @@ import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
 import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
 import { resolveServiceManagerEnv } from "../daemon/service-process-env.js";
 import { resolveGatewayService } from "../daemon/service.js";
-import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { readGatewayLockProcessCmdline } from "../infra/gateway-lock-process.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
@@ -18,8 +18,13 @@ import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { readPackageVersion } from "../infra/package-json.js";
-import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
+import {
+  readPackageReleaseSlotSync,
+  resolvePackageReleaseSlotForRootSync,
+} from "../infra/package-release-slot-path.js";
 import { sameFsObject } from "../infra/path-case.js";
+import { realpathOrResolve } from "../infra/path-existence.js";
+import { readInstalledPackageTarget } from "../infra/update-check-package-target.js";
 import { resolveUpdateInstallKind } from "../infra/update-check.js";
 import { resolveUpdateSqlitePath } from "../infra/update-database-path.js";
 import { readBuiltGatewayBuildId, readServingBuildVersion } from "../infra/update-git-runtime.js";
@@ -89,12 +94,9 @@ export async function resolveUpdateInstallationIdentity(
     return { gitCommonDir: await fs.realpath(dir) };
   }
   const canonicalRoot = await fs.realpath(root);
-  const prefix = await fs.realpath(resolvePrefix(env)).catch((error: unknown) => {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      throw error;
-    }
-    return path.resolve(resolvePrefix(env));
-  });
+  const prefix =
+    (await fs.realpath(resolvePrefix(env)).catch(ignoreMissingPath)) ??
+    path.resolve(resolvePrefix(env));
   const launcher = await readPackageForwardingLauncher(root);
   const release = path.relative(path.join(prefix, "releases"), canonicalRoot).split(path.sep);
   const managed =
@@ -267,10 +269,8 @@ export async function checkUpdateInstallationSlot(
     try {
       observed = store.read(key);
     } catch (error) {
-      if (hasErrnoCode(error, "ENOENT")) {
-        continue;
-      }
-      throw error;
+      ignoreMissingPath(error); // A missing lease database holds no lease.
+      continue;
     }
     if (observed.kind === "absent") {
       continue;
@@ -292,12 +292,7 @@ async function inspectInstallationOwner(root: string, env: NodeJS.ProcessEnv, fo
   const prefix = resolvePrefix(env);
   const target = await fs
     .realpath(forPin ? servingGitReleaseSlot(prefix) : path.join(prefix, "openclaw"))
-    .catch((error: unknown) => {
-      if (!hasErrnoCode(error, "ENOENT")) {
-        throw error;
-      }
-      return undefined;
-    });
+    .catch(ignoreMissingPath);
   const installedRoots: string[] = [];
   let owner: Awaited<ReturnType<typeof readActiveGatewayLockIdentity>>;
   if (target) {
@@ -380,18 +375,21 @@ export async function readGitPinInstallation(root: string, env: NodeJS.ProcessEn
   return { root: installation.root, version: hello?.gatewayVersion ?? null };
 }
 
-export async function resolveInstalledPackageFrontend(root: string) {
+export async function resolveInstalledPackageFrontend(
+  root: string,
+  opts: { serviceRoot?: string; tag?: string; channel?: string; sha?: string } = {},
+  action?: "start" | "restart",
+) {
   const prefix = resolvePrefix();
-  const selected = await fs.realpath(path.join(prefix, "openclaw")).catch((error: unknown) => {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      throw error;
-    }
-    return undefined;
-  });
-  if (!selected) {
+  const selected = await fs.realpath(path.join(prefix, "openclaw")).catch(ignoreMissingPath);
+  if (!selected || !(await fs.stat(root)).isDirectory()) {
     return undefined;
   }
-  if (!(await fs.stat(root)).isDirectory()) {
+  if (
+    opts.serviceRoot &&
+    (selected !== (await realpathOrResolve(opts.serviceRoot)) ||
+      !resolvePackageReleaseSlotForRootSync(selected))
+  ) {
     return undefined;
   }
   const [frontend, resident] = await Promise.all([
@@ -411,13 +409,19 @@ export async function resolveInstalledPackageFrontend(root: string) {
   if (manager !== "npm" && manager !== "bun") {
     return undefined;
   }
-  const [version, selectedVersion, buildId, selectedBuildId] = await Promise.all([
-    readPackageVersion(root),
+  const [target, selectedVersion, buildId, selectedBuildId] = await Promise.all([
+    readInstalledPackageTarget(root),
     readPackageVersion(selected),
     readBuiltGatewayBuildId(root),
     readBuiltGatewayBuildId(selected),
   ]);
-  return version && selectedVersion
-    ? { root, selected, version, selectedVersion, buildId, selectedBuildId }
-    : undefined;
+  if (!target || !selectedVersion) {
+    return undefined;
+  }
+  const order = compareSemverStrings(target.version, selectedVersion);
+  const sameBuild = order === 0 && Boolean(buildId) && buildId === selectedBuildId;
+  const explicit = opts.tag || opts.channel || opts.sha;
+  const useInstalled = order === 1 || (order === 0 && !sameBuild && !action);
+  const installedTarget = !explicit && useInstalled ? `file:${path.resolve(root)}` : undefined;
+  return { root, ...target, selectedVersion, buildId, order, sameBuild, installedTarget };
 }

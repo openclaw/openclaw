@@ -112,6 +112,10 @@ Direct generation example:
 /tool music_generate prompt="Dreamy lo-fi hip hop with vinyl texture and gentle rain" instrumental=true
 ```
 
+Exact retries reuse active or recently completed tasks. Reference images are
+loaded before duplicate detection, so replacing an image at the same path starts
+new work.
+
 ## Supported providers
 
 <!-- openclaw-plugin-inventory:music-start -->

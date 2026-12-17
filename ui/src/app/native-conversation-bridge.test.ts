@@ -224,13 +224,15 @@ describe("native conversation contract", () => {
     "waits for rendered session actions without opening a stale menu (%s)",
     async (owner) => {
       const f = fixture(["session-actions-v1"]);
+      await f.send("presentation", { visible: true, active: true }, { requestId: "present" });
+      const shown = result(true, "present");
       const pane = f.mountPane();
       pane.sessionKey = f.data.sessionKey;
       pane.classList.add("chat-pane-cache__pane--active");
       await f.send("open-session-actions", target(f.data.sessionKey));
       await vi.dynamicImportSettled();
       await flush();
-      f.expectResults();
+      f.expectResults(shown);
 
       if (owner === "superseded") {
         f.select("agent:main:other");
@@ -244,7 +246,7 @@ describe("native conversation contract", () => {
       await flush();
       const unavailable = [result(false, "request-1", "unavailable")];
       const early = owner === "superseded" || owner === "detached" ? unavailable : [];
-      f.expectResults(...early);
+      f.expectResults(shown, ...early);
       const menu = document.createElement("openclaw-chat-header-session-menu");
       const rendered = createDeferred<boolean>();
       const openMenu = vi.fn(() => true);
@@ -254,11 +256,11 @@ describe("native conversation contract", () => {
       f.elements.push(menu);
       await flush();
       expect(openMenu).not.toHaveBeenCalled();
-      f.expectResults(...early);
+      f.expectResults(shown, ...early);
       rendered.resolve(true);
       await flush();
       expect(openMenu).toHaveBeenCalledTimes(owner === "current" ? 1 : 0);
-      f.expectResults(...(owner === "current" ? [result(true)] : early));
+      f.expectResults(shown, ...(owner === "current" ? [result(true)] : early));
     },
   );
 
@@ -651,6 +653,7 @@ describe("native conversation contract", () => {
 
   it("applies presentation and focuses the existing composer", async () => {
     const f = fixture();
+    expect(f.bridge.presentation).toEqual({ visible: false, active: false });
     const pane = f.mountPane();
     const composer = document.createElement("textarea");
     pane.focusComposerInput = () => {

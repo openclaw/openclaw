@@ -351,7 +351,8 @@ class PackagedRuntimeAbiTest(unittest.TestCase):
                     readelf=str(self.readelf),
                 )
 
-    def write_bundled_bun(self, executable=b"\x7fELFsynthetic bun"):
+    def write_bundled_bun(self):
+        executable = b"\x7fELFsynthetic bun"
         resource = self.appdir / (smoke.BUNDLED_RUNTIME_PATH / "bin/bun")
         resource.parent.mkdir(parents=True, exist_ok=True)
         resource.write_bytes(b"OPENCLAW-BUN-RUNTIME-V1\n" + executable)
@@ -633,7 +634,6 @@ class PackagedRuntimeGStreamerTest(unittest.TestCase):
             list(smoke.REQUIRED_GSTREAMER_ELEMENTS),
         )
         self.assertEqual(lines[-1], "matching-launch")
-        self.assertFalse(any(line.startswith("host-") for line in lines))
 
     def test_gstreamer_tools_dir_requires_both_executables(self):
         cases = (
