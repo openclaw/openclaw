@@ -413,5 +413,5 @@ const EXTENSION_LANGUAGES: Record<string, string> = Object.fromEntries(
 
 export function getLanguageFromPath(filePath: string): string | undefined {
   const ext = filePath.split(".").pop()?.toLowerCase();
-  return ext ? EXTENSION_LANGUAGES[ext] : undefined;
+  return ext && Object.hasOwn(EXTENSION_LANGUAGES, ext) ? EXTENSION_LANGUAGES[ext] : undefined;
 }

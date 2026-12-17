@@ -1082,6 +1082,8 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
         bundle.chunks.filter((file) => file.type === "chunk"),
       );
       expect(chunks.map((chunk) => chunk.fileName)).toEqual(["voice-call.js"]);
+      const files = bundles.flatMap((bundle) => bundle.chunks.map((file) => file.fileName));
+      expect(files.filter((file) => file.includes("sqlite-schema"))).toEqual([]);
       const preflight = Object.entries(chunks[0]!.modules).find(
         ([id]) => path.normalize(id) === path.resolve("src/state/openclaw-database-preflight.ts"),
       );
@@ -1135,6 +1137,7 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
       for (const chunk of chunks.values()) {
         expect(chunk.code, chunk.fileName).not.toContain("src/gateway/operator-session-run.ts");
       }
+      expect(fs.existsSync(path.join(root, "assets/sqlite-schema"))).toBe(false);
       const queue = Object.keys(entries).map((entry) => `${entry}.js`);
       const visited = new Set<string>();
       const dependencies = JSON.parse(fs.readFileSync("package.json", "utf8")).dependencies;

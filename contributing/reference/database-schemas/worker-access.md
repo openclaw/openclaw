@@ -7168,6 +7168,8 @@ their separate native adapter.
 The hydration owner freezes shared bounded transcript snapshots, including navigation
 maps. Actor seeding consumes row sizes and sequences before publishing the shared
 read. Actor replicas and identical in-flight readers share sealed event payloads.
+Omitted cache-TTL replay rows are borrowed read-only. Their prefix containers are
+sealed, and the public projection getter detaches the rows before returning them.
 Full exports and compaction reads each own their decoded events. Public SessionManager
 getters detach shared hydrated entries before exposing them, and extension context
 hooks retain writable copies. Rewrite preparation, publication,

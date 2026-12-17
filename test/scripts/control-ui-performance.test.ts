@@ -699,9 +699,11 @@ describe("Control UI performance budgets", () => {
     const fixture = createCliFixture();
     const assetsDir = path.join(fixture.distDir, "assets");
     fixture.writeAsset("ru-a.js", 100_000, 100_000, 100);
-    fixture.writeAsset("locale-config-hints-ru-a.js", 207_200, 207_200, 100);
+    fixture.writeAsset("locale-config-hints-ru-a.js", 200_000, 200_000, 100);
     fixture.writeAsset("de-a.js", 130_000, 130_000, 100);
-    fixture.writeAsset("locale-config-hints-de-a.js", 177_200, 177_200, 100);
+    fixture.writeAsset("locale-config-hints-de-a.js", 170_000, 170_000, 100);
+    // Every locale downloads the shared keys, so they count toward each cap.
+    fixture.writeAsset("locale-config-hints-keys-a.js", 7_200, 7_200, 100);
     const actions = { GITHUB_ACTIONS: "true" };
     const passing = jsonCli(fixture, [], 0, actions);
     expect(passing.violations).toEqual([]);

@@ -322,7 +322,12 @@ async function executeLocale(
   );
   for (const match of baseSource.matchAll(/import\("(virtual:[^"]+)"\)/g)) {
     const specifier = match[1]!;
-    const source = await loadLocaleSource(load, `\0${specifier}`);
+    let source = await loadLocaleSource(load, `\0${specifier}`);
+    const shared = /from "(virtual:[^"]+)"/.exec(source)?.[1];
+    if (shared) {
+      const sharedSource = await loadLocaleSource(load, `\0${shared}`);
+      source = source.replace(JSON.stringify(shared), JSON.stringify(dataModuleUrl(sharedSource)));
+    }
     executableSource = executableSource.replace(
       JSON.stringify(specifier),
       JSON.stringify(dataModuleUrl(source)),

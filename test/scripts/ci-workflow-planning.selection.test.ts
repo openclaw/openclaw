@@ -28,6 +28,7 @@ const {
   tempDirs,
   runCiManifestFixture,
   runBundledManifest,
+  planningContext,
   readJsonOutput,
   installCollectChecks,
   successfulNativeSetup,
@@ -1007,12 +1008,9 @@ describe("ci workflow guards", () => {
         });
         const workflow = readCiWorkflow();
         const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-          eventName: "pull_request" as const,
-          repository: "openclaw/openclaw",
-          runAttempt: 1,
+          ...planningContext("pull_request", manifest.outputs),
           runnerProfile: "hybrid",
           runnerBackend: "blacksmith",
-          preflightOutputs: manifest.outputs,
           additionalNeeds: {
             "check-plan": { outputs: manifest.checkPlanOutputs, result: "success" },
           },
@@ -1176,11 +1174,8 @@ describe("ci workflow guards", () => {
         }
         const plannerResult = manifest.status === 0 ? "success" : "failure";
         const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-          eventName: "pull_request",
-          repository: "openclaw/openclaw",
-          runAttempt: 1,
+          ...planningContext("pull_request", manifest.outputs),
           runnerProfile: "hybrid",
-          preflightOutputs: manifest.outputs,
           additionalNeeds: {
             "check-plan": { outputs: manifest.checkPlanOutputs, result: plannerResult },
           },
@@ -1241,11 +1236,8 @@ describe("ci workflow guards", () => {
           owner === "check-plan",
         );
         const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-          eventName: "pull_request",
-          repository: "openclaw/openclaw",
-          runAttempt: 1,
+          ...planningContext("pull_request", manifest.outputs),
           runnerProfile: "hybrid",
-          preflightOutputs: manifest.outputs,
           additionalNeeds: {
             "check-plan": { outputs: manifest.checkPlanOutputs, result: "success" },
           },
@@ -1270,10 +1262,7 @@ describe("ci workflow guards", () => {
         });
         const workflow = readCiWorkflow();
         const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-          eventName,
-          repository: "openclaw/openclaw",
-          runAttempt: 1,
-          preflightOutputs: manifest.outputs,
+          ...planningContext(eventName, manifest.outputs),
           runnerProfile: "hybrid",
         };
         expect(
@@ -1334,11 +1323,8 @@ describe("ci workflow guards", () => {
       const workflow = readCiWorkflow();
       for (const result of ["success", "failure", "cancelled", "skipped"] as const) {
         const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-          eventName: "pull_request",
-          repository: "openclaw/openclaw",
-          runAttempt: 1,
+          ...planningContext("pull_request", manifest.outputs),
           runnerProfile: "hybrid",
-          preflightOutputs: manifest.outputs,
           additionalNeeds: {
             "check-plan": {
               outputs: result === "success" ? manifest.checkPlanOutputs : {},
@@ -1378,12 +1364,9 @@ describe("ci workflow guards", () => {
         expect(preflightOutputs.run_check_plan).toBe("false");
         for (const cancelled of [false, true]) {
           const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-            eventName: "push",
-            repository: "openclaw/openclaw",
-            runAttempt: 1,
+            ...planningContext("push", preflightOutputs),
             failed: true,
             cancelled,
-            preflightOutputs,
             additionalNeeds: { "check-plan": { outputs: {}, result: "skipped" } },
           };
           expect(evaluateWorkflowExpression(workflow.jobs[job].if, context), job).toBe(!cancelled);
@@ -1407,10 +1390,7 @@ describe("ci workflow guards", () => {
       expect(manifest.outputs.run_check_plan).toBe("false");
       const workflow = readCiWorkflow();
       const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-        eventName,
-        repository: "openclaw/openclaw",
-        runAttempt: 1,
-        preflightOutputs: manifest.outputs,
+        ...planningContext(eventName, manifest.outputs),
         additionalNeeds: {
           "check-plan": { outputs: manifest.checkPlanOutputs, result: "success" },
         },
@@ -1500,10 +1480,7 @@ describe("ci workflow guards", () => {
         expect(readJsonOutput(manifest.outputs, "changed_root_test_paths_json")).toEqual(roots);
         const workflow = readCiWorkflow();
         const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-          eventName,
-          repository: "openclaw/openclaw",
-          runAttempt: 1,
-          preflightOutputs: manifest.outputs,
+          ...planningContext(eventName, manifest.outputs),
           additionalNeeds: {
             "check-plan": { outputs: manifest.checkPlanOutputs, result: "success" },
           },
@@ -1567,9 +1544,7 @@ describe("ci workflow guards", () => {
       );
       for (const central of ["", '{"central":true}']) {
         const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-          eventName: "pull_request",
-          repository: "openclaw/openclaw",
-          runAttempt: 1,
+          ...planningContext("pull_request"),
           matrix: { task: "lint" },
           preflightOutputs: {
             changed_root_test_paths_json: central ? '["test/scripts/simslim.test.ts"]' : "[]",
@@ -1630,11 +1605,8 @@ describe("ci workflow guards", () => {
         expect(manifest.outputs.type_graph_boundary_owner).toBe("check-plan");
         const workflow = readCiWorkflow();
         const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-          eventName: "pull_request" as const,
-          repository: "openclaw/openclaw",
-          runAttempt: 1,
+          ...planningContext("pull_request", manifest.outputs),
           runnerProfile: profile,
-          preflightOutputs: manifest.outputs,
           additionalNeeds: {
             "check-plan": { outputs: manifest.checkPlanOutputs, result: "success" },
           },
@@ -1745,12 +1717,7 @@ describe("ci workflow guards", () => {
       `,
     });
     const workflow = readCiWorkflow();
-    const context = {
-      eventName: "pull_request" as const,
-      repository: "openclaw/openclaw",
-      runAttempt: 1,
-      preflightOutputs: manifest.outputs,
-    };
+    const context = planningContext("pull_request", manifest.outputs);
     for (const name of ["checks-ui", "control-ui-performance"]) {
       expect(evaluateWorkflowCondition(workflow.jobs[name].if, context)).toBe(true);
     }
@@ -1863,9 +1830,7 @@ describe("ci workflow guards", () => {
             key,
             String(
               evaluateWorkflowExpression(value, {
-                eventName,
-                repository: "openclaw/openclaw",
-                runAttempt: 1,
+                ...planningContext(eventName),
                 workflowSha: sha,
                 sha,
                 targetRef: sha,
@@ -2052,10 +2017,7 @@ describe("ci workflow guards", () => {
       expect(dockerLanes[0]).toBe("published-upgrade-survivor");
       const workflow = readCiWorkflow();
       const context = {
-        eventName,
-        repository: "openclaw/openclaw",
-        runAttempt: 1,
-        preflightOutputs: manifest.outputs,
+        ...planningContext(eventName, manifest.outputs),
         steps: { shared_package: { outputs: {} } },
       };
       for (const job of ["checks-node-compat"]) {
@@ -2177,10 +2139,8 @@ describe("ci workflow guards", () => {
       const workflow = readCiWorkflow();
       const job = workflow.jobs[jobName];
       const context = {
-        eventName,
+        ...planningContext(eventName),
         releaseGate,
-        repository: "openclaw/openclaw",
-        runAttempt: 1,
         env: { HISTORICAL_TARGET: String(historical), MACOS_PRIMARY_PHASE: "release" },
         steps: successfulNativeSetup(),
         fileHashes: { "apps/shared/OpenClawWatchRTC/Cargo.toml": "present" },
@@ -2310,11 +2270,9 @@ describe("ci workflow guards", () => {
       expect(manifest.outputs.release_scope).toBe("full");
       expect(manifest.outputs.run_macos_swift).toBe(String(eventName !== "pull_request"));
       const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-        eventName,
+        ...planningContext(eventName),
         releaseGate,
         releaseScope: "",
-        repository: "openclaw/openclaw",
-        runAttempt: 1,
         preflightOutputs: {
           ...manifest.outputs,
           cache_write_allowed: "true",
@@ -2470,16 +2428,14 @@ describe("ci workflow guards", () => {
     };
     const guardedJobs = ["preflight", "security-fast", "ci-gate"];
     const event = (runId: number, overrides: Partial<EventContext> = {}): EventContext => ({
-      eventName: "pull_request",
+      ...planningContext("pull_request"),
       action: "ready_for_review",
       draft: false,
       pullRequestNumber: 7,
       headSha: "a".repeat(40),
       sha: "b".repeat(40),
       ref: "refs/pull/7/merge",
-      repository: "openclaw/openclaw",
       workflow: "CI",
-      runAttempt: 1,
       runId,
       runNumber: runId,
       ...overrides,
@@ -2949,9 +2905,7 @@ describe("ci workflow guards", () => {
     for (const eventName of ["push", "pull_request"] as const) {
       expect(
         evaluateWorkflowCondition(compatibilityJob.if, {
-          eventName,
-          repository: "openclaw/openclaw",
-          runAttempt: 1,
+          ...planningContext(eventName),
           preflightOutputs: { run_build_artifacts: "true" },
         }),
       ).toBe(false);
@@ -3029,10 +2983,8 @@ describe("ci workflow guards", () => {
       const gate = readCiWorkflow().jobs["ci-gate"];
       const step = requiredWorkflowStep(gate.steps, "Verify selected CI lanes");
       const context = {
-        eventName,
-        repository: "openclaw/openclaw",
+        ...planningContext(eventName),
         ref: "refs/heads/main",
-        runAttempt: 1,
       };
       const outcome = runCiGateFixture(`preflight=success|true\n${job}=${result}|${selected}`, {
         ALLOW_COALESCED_IOS: String(
@@ -3070,10 +3022,8 @@ describe("ci workflow guards", () => {
     const sha = "a".repeat(40);
     expect(
       evaluateWorkflowCondition(receipt.if, {
-        eventName: "workflow_dispatch",
+        ...planningContext("workflow_dispatch"),
         dispatchId,
-        repository: "openclaw/openclaw",
-        runAttempt: 1,
         sha,
         includeAndroid: true,
         preflightOutputs: { validation_tier: "full", checkout_revision: sha },
@@ -3232,11 +3182,9 @@ describe("ci workflow guards", () => {
       "${{ fromJson(needs.preflight.outputs.qa_smoke_ci_matrix) }}",
     );
     const smokeRunnerContext = {
-      eventName: "schedule" as const,
-      repository: "openclaw/openclaw",
+      ...planningContext("schedule"),
       ref: "refs/heads/main",
       runnerBackend: "hybrid" as const,
-      runAttempt: 1,
       matrix: { part_count: 4 },
       preflightOutputs: { compatibility_target: "false" },
     };

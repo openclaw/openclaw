@@ -5,7 +5,7 @@ import path from "node:path";
 import type { OpenClawConfig } from "../../config/config.js";
 import { createDedupeCache, type DedupeCache } from "../../infra/dedupe.js";
 import { materializeErrorStack } from "../../infra/error-graph-internal.js";
-import { hasErrnoCode, isMissingPathError } from "../../infra/errors.js";
+import { formatErrorMessage, hasErrnoCode, isMissingPathError } from "../../infra/errors.js";
 import { lstatIfExists } from "../../infra/path-existence.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -25,6 +25,7 @@ import {
 import {
   createOrphanPathProtection,
   defaultWorktreeRootKey,
+  isOwnedScratchRepository,
   retiredCheckoutName,
   retiredCheckoutProtectionReason,
   retiredCheckoutRecordId,
@@ -184,6 +185,9 @@ export async function collectRetiredWorktreeArtifacts({
   }
   const repositories = new Set<string>();
   for (const repoRoot of new Set(branchOwners.map((record) => record.repoRoot))) {
+    if (isOwnedScratchRepository(repoRoot)) {
+      continue;
+    }
     try {
       if (!(await worktreePathExists(repoRoot))) {
         continue;
@@ -207,7 +211,7 @@ export async function collectRetiredWorktreeArtifacts({
       }
     } catch (error) {
       context.admission.assertCurrent();
-      progress.error("orphans", error, repoRoot);
+      log.warn(`managed branch scan skipped for ${repoRoot}: ${formatErrorMessage(error)}`);
     }
   }
   if (hasOrphanCandidates || expired.length > 0 || pending.length > 0 || repositories.size > 0) {
@@ -269,12 +273,14 @@ export async function collectRetiredWorktreeArtifacts({
             }
             for (const branch of cleanup.branches) {
               if (branch.outcome === "failed") {
-                progress.error("orphans", branch.reason, branch.branch);
+                log.warn(`managed branch cleanup skipped for ${branch.branch}: ${branch.reason}`);
               }
             }
           } catch (error) {
             guard.commitGuard();
-            progress.error("orphans", error, repoRoot);
+            log.warn(
+              `managed branch cleanup skipped for ${repoRoot}: ${formatErrorMessage(error)}`,
+            );
           }
         }
         const reportedPaths = new Set(progress.result.retiredCheckoutPaths);
