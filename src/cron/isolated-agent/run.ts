@@ -662,6 +662,8 @@ async function runCronIsolatedAgentTurnInTrace(
             } finally {
               await promptAdmission?.finish();
               const retainForRestart =
+                params.trigger === "cron" &&
+                !params.manualRun &&
                 (interruptedByRestart ||
                   resolveAgentRunErrorLifecycleFields(undefined, abortSignal).stopReason ===
                     "restart") &&
