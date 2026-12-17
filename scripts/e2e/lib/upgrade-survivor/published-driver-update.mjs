@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,16 +17,68 @@ const extended = (version) => {
 export function publishedDriverFixtureVersion(candidateVersion, driverVersion) {
   const comparison = compareReleaseVersions(candidateVersion, driverVersion);
   if (comparison <= 0 && extended(driverVersion)) {
-    // Selector updates skip an already-installed version. Keep this synthetic
-    // relabel on the same release train while forcing an actual byte replacement.
     const driver = parseReleaseVersion(driverVersion);
     return `${driver.year}.${driver.month}.${driver.patch + 1}`;
   }
   return comparison < 0 ? driverVersion : candidateVersion;
 }
 
-// Keep the published updater's channel policy intact. Only its registry I/O is
-// replaced, through the shipped loopback seam, with the exact candidate archive.
+/**
+ * @param {{booted?: boolean, serviceRunning?: boolean, coreReady?: boolean, versionMatch?: boolean, runningVersion?: string, runningBuildId?: string} | undefined} verification
+ * @param {{version: string, buildId?: string}} build
+ */
+export function assertPublishedDriverResidentVerification(verification, build) {
+  assert(
+    verification?.booted === true &&
+      verification.serviceRunning === true &&
+      verification.coreReady === true &&
+      verification.versionMatch === true,
+    "Resident update did not verify the managed Gateway",
+  );
+  assert.equal(
+    verification.runningVersion,
+    build.version,
+    "Resident update verified the wrong version",
+  );
+  assert(
+    build.buildId && verification.runningBuildId === build.buildId,
+    "Resident update did not verify the candidate serving build",
+  );
+}
+
+const candidateDoctorWorker = /(?:^|\/)update-migrated-finalize\.worker\.js\s+--doctor(?:\s|$)/u;
+
+/**
+ * @param {{updateSteps?: Array<{command?: string, exitCode?: number}>, recordedSteps?: Array<{step?: string}>, selectedRelease?: {leased?: boolean}}} update
+ * @returns {"candidate-doctor" | "resident"}
+ */
+export function publishedDriverActivationPath({
+  updateSteps = [],
+  recordedSteps = [],
+  selectedRelease,
+}) {
+  const candidateDoctor = updateSteps.some(
+    (step) => step.exitCode === 0 && candidateDoctorWorker.test(step.command ?? ""),
+  );
+  const resident =
+    selectedRelease?.leased === true &&
+    !recordedSteps.some((step) => /doctor/iu.test(step.step ?? ""));
+  assert.notEqual(candidateDoctor, resident, "Ambiguous update activation path");
+  return candidateDoctor ? "candidate-doctor" : "resident";
+}
+
+export function readPublishedDriverConfigBackup({ configPath, packageRoot, reportsRun }) {
+  let backupPath = configPath + ".pre-update";
+  if (reportsRun) {
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(path.dirname(packageRoot), ".restore"), "utf8"),
+    );
+    backupPath = manifest.files.find((entry) => entry.live === configPath)?.preimage;
+    assert(backupPath, "Update restore manifest lost the original config backup");
+  }
+  return JSON.parse(fs.readFileSync(backupPath, "utf8"));
+}
+
 /**
  * @template T
  * @param {{ fromVersion: string, toVersion: string, tarball: string, env: NodeJS.ProcessEnv, runtime: string, signal?: AbortSignal, timeoutMs: number, extra?: string[], run: (args: string[], env: NodeJS.ProcessEnv) => T | Promise<T> }} options

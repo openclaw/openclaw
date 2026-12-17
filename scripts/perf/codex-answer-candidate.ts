@@ -1,6 +1,3 @@
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/codex-answer-candidate.ts
-// Run identical baseline A/A controls and candidate B in separate processes.
-// This text projection has no database, session inventory, or workspace I/O.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import os from "node:os";
@@ -29,7 +26,6 @@ async function run() {
         candidateEvents++;
         const text = String(event.data.progressText);
         candidateBytes += Buffer.byteLength(text);
-        // Model one subscriber serializing the actual event, without retaining copies.
         JSON.stringify(event);
         if (event.data.status === "selected") {
           selectedText = text;
@@ -69,7 +65,6 @@ for (let index = 0; index < rounds; index++) {
   const used = process.cpuUsage(cpu);
   samples.push({ elapsedMs, cpuMs: (used.user + used.system) / 1_000, ...counts });
 }
-// Allocation sampling is a separate pass so profiling overhead cannot skew timings.
 await inspector.post("HeapProfiler.startSampling", {
   samplingInterval: 4096,
   includeObjectsCollectedByMajorGC: true,

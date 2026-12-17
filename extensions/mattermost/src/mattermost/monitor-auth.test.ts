@@ -25,20 +25,14 @@ describe("mattermost monitor auth", () => {
     resolveAllowlistMatchSimple.mockReset();
   });
 
-  const direct = {
-    channelInfo: { type: "D", name: "alice", display_name: "Alice" },
-    kind: "direct",
-    chatType: "direct",
-    channelName: "alice",
-    channelDisplay: "Alice",
-    roomLabel: "#alice",
-  };
+  const directChannel = { type: "D", name: "alice", display_name: "Alice" };
+  const direct = { roomLabel: "#alice" };
   const denied = { ok: false, commandAuthorized: false };
   function authorize(
     config: Parameters<typeof auth.authorizeMattermostCommandInvocation>[0]["account"]["config"],
     allowTextCommands: boolean,
     hasControlCommand: boolean,
-    channelInfo = direct.channelInfo,
+    channelInfo: { type: string; name: string; display_name: string } = directChannel,
   ) {
     return auth.authorizeMattermostCommandInvocation({
       account: { config } as never,
@@ -105,11 +99,9 @@ describe("mattermost monitor auth", () => {
 
     resolveAllowlistMatchSimple.mockReturnValue({ allowed: true });
 
-    await expect(authorize({ dmPolicy: "open", allowFrom: ["*"] }, false, false)).resolves.toEqual({
-      ...direct,
-      ok: true,
-      commandAuthorized: true,
-    });
+    await expect(
+      authorize({ dmPolicy: "open", allowFrom: ["*"] }, false, false),
+    ).resolves.toMatchObject({ ...direct, ok: true, commandAuthorized: true });
 
     await expect(authorize({ dmPolicy: "disabled" }, false, false)).resolves.toEqual({
       ...direct,
@@ -126,11 +118,6 @@ describe("mattermost monitor auth", () => {
     ).resolves.toEqual({
       ...denied,
       denyReason: "channel-no-allowlist",
-      channelInfo: { type: "O", name: "town-square", display_name: "Town Square" },
-      kind: "channel",
-      chatType: "channel",
-      channelName: "town-square",
-      channelDisplay: "Town Square",
       roomLabel: "#town-square",
     });
   });

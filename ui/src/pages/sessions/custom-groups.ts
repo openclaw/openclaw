@@ -9,7 +9,6 @@ import type { createSessionsDialog } from "./page-dialog.ts";
 import type { SessionsPageRequestScope } from "./request-scope.ts";
 import type { SessionsPageState } from "./sessions-page-state.types.ts";
 
-/** Group writes and assignments share one captured page scope; the roster stays with the page. */
 export function createSessionGroups(host: {
   state: Pick<SessionsPageState, "result" | "error">;
   customGroups: () => readonly string[];
@@ -45,11 +44,7 @@ export function createSessionGroups(host: {
       return "completed";
     }
     try {
-      const written = await scope.sessions.groupsPut([
-        ...(scope.sessions.state.groups ?? []),
-        name,
-      ]);
-      // Both the catalog and page must still own this write before a row can move.
+      const written = await scope.sessions.groupsCreate(name);
       return written === "completed" && host.isCurrent(scope) ? "completed" : "stale";
     } catch (error) {
       if (!host.isCurrent(scope)) {
@@ -70,7 +65,6 @@ export function createSessionGroups(host: {
   }
 
   async function assign(key: string, category: string | null) {
-    // A dropped key must already belong to the roster; patch can otherwise create a store entry.
     const session = state.result?.sessions.find((row) => row.key === key);
     if (!session) {
       return undefined;
@@ -83,7 +77,7 @@ export function createSessionGroups(host: {
     if (!scope) {
       return undefined;
     }
-    if (category) {
+    if (category && !known().includes(category)) {
       const remembered = await remember(category, scope);
       if (remembered !== "completed") {
         return remembered;
@@ -93,7 +87,6 @@ export function createSessionGroups(host: {
   }
 
   async function create(sessionKey?: string) {
-    // Capture the durable row before loading the dialog, not when its submit callback runs.
     const session = state.result?.sessions.find((row) => row.key === sessionKey);
     if (sessionKey && !session?.sessionId) {
       state.error = t("common.refresh");

@@ -1,4 +1,3 @@
-// Resolves SecretRefs before applying Gateway credential precedence rules.
 import {
   cloneConfigWithResolutionFacts,
   resolveConfigSecretRef,
@@ -9,7 +8,11 @@ import {
   withDatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
 import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
-import { isSecretResolutionError } from "../secrets/resolve-errors.js";
+import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
+import {
+  isProviderScopedSecretResolutionError,
+  isSecretResolutionError,
+} from "../secrets/resolve-errors.js";
 import { materializeSecretInput } from "../secrets/resolve-secret-input-string.js";
 import {
   GatewaySecretRefUnavailableError,
@@ -56,11 +59,19 @@ async function resolveConfiguredGatewaySecretInput(params: {
         if (isSecretResolutionError(error) && error.code === "SECRET_REF_REDACTED_VALUE") {
           throw error;
         }
+        const maintenanceError = findStartupMaintenanceRequiredError(error);
+        if (maintenanceError) {
+          throw maintenanceError;
+        }
+        if (
+          isProviderScopedSecretResolutionError(error) ||
+          (isSecretResolutionError(error) && error.code === "SECRET_REF_PROVIDER_ERROR")
+        ) {
+          throw new GatewaySecretRefUnavailableError(params.path, "provider-unavailable");
+        }
         throw new GatewaySecretRefUnavailableError(params.path);
       },
     });
-  // CLI RPC paths defer storage selection, so read store refs from a PostgreSQL state family
-  // instead of the default SQLite store. SQLite state and selected processes keep their path.
   const value =
     ref?.source === "store" &&
     !getDatabaseEngineSelection() &&
@@ -85,7 +96,7 @@ async function resolveConfiguredDatabaseEngineSelection(params: {
   try {
     return await resolveDatabaseEngineSelection(params.config, params.env);
   } catch {
-    throw new GatewaySecretRefUnavailableError(params.path);
+    throw new GatewaySecretRefUnavailableError(params.path, "provider-unavailable");
   }
 }
 
@@ -155,8 +166,6 @@ function canGatewaySecretInputPathWin(params: {
       value: undefined,
     });
   }
-  // Inject one path at a time so normal credential precedence decides whether
-  // that secret ref is on the active auth path without resolving real secrets.
   assignResolvedGatewaySecretInput({
     config: probeConfig,
     path: params.path,
@@ -182,7 +191,6 @@ function canGatewaySecretInputPathWin(params: {
   }
 }
 
-/** Test whether resolving a configured secret-ref path could affect selected credentials. */
 export function gatewaySecretInputPathCanWin(
   params: GatewayCredentialSecretInputOptions & { path: SupportedGatewaySecretInputPath },
 ): boolean {
@@ -198,7 +206,6 @@ export function gatewaySecretInputPathCanWin(
   });
 }
 
-/** Resolve only secret refs that can win, then select Gateway credentials. */
 export async function resolveGatewayCredentialsWithSecretInputs(
   params: GatewayCredentialSecretInputOptions,
 ): Promise<{ token?: string; password?: string }> {
@@ -227,8 +234,6 @@ export async function resolveGatewayCredentialsWithSecretInputs(
       if (isSecretResolutionError(error) && error.code === "SECRET_REF_REDACTED_VALUE") {
         throw error;
       }
-      // Keep scanning candidate paths so unresolved higher-priority refs do not
-      // prevent valid fallback refs from being considered.
     }
   }
   const resolvedPaths = new Set<SupportedGatewaySecretInputPath>();
@@ -246,8 +251,6 @@ export async function resolveGatewayCredentialsWithSecretInputs(
       if (resolvedConfig === config) {
         resolvedConfig = cloneConfigWithResolutionFacts(config);
       }
-      // Resolve refs lazily on demand as a backstop for precedence cases the
-      // optimistic scan skipped, but stop if the same path loops.
       await resolvePath(path);
       resolvedPaths.add(path);
     }

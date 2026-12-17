@@ -80,7 +80,6 @@ it("delivers configured-store child approvals to the parent session without rout
       )?.parentSessionKey,
     ).toBe(parent);
 
-    // Equal authenticated reviewer authority isolates routing from access-policy differences.
     const url = `ws://127.0.0.1:${gateway.port}`;
     const identity = loadOrCreateDeviceIdentity({
       path: path.join(home.tempHome, "reviewer", "client", "credentials.sqlite"),

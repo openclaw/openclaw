@@ -42,6 +42,24 @@ const GOOGLE_VIDEO_OPERATION_RESPONSE_MAX_BYTES = 16 * 1024 * 1024;
 const GOOGLE_VIDEO_EMPTY_RESULT_MESSAGE =
   "Google video generation response missing generated videos";
 
+function exceedsGoogleVideoByteLimit(base64: string, maxBytes: number): boolean {
+  if (estimateBase64DecodedBytes(base64) <= maxBytes) {
+    return false;
+  }
+  let dataLength = 0;
+  for (let index = 0; index < base64.length; index += 1) {
+    const code = base64.charCodeAt(index);
+    if (code <= 0x20 || code === 0x3d) {
+      continue;
+    }
+    dataLength += 1;
+    if (Math.floor((dataLength * 3) / 4) > maxBytes) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function resolveGoogleVideoRestBaseUrl(configuredBaseUrl?: string): string {
   const { baseUrl, apiVersion } = resolveGoogleGenerativeAiSdkHttpOptions(configuredBaseUrl);
   return `${baseUrl ?? "https://generativelanguage.googleapis.com"}${apiVersion ? `/${apiVersion}` : ""}`;
@@ -108,7 +126,6 @@ function extractGeneratedVideos(operation: unknown): Array<{ video?: unknown }> 
 }
 
 function redactGoogleVideoSdkError(error: unknown, headers: Record<string, string>): Error {
-  // Preserve diagnostic metadata without retaining credential-bearing SDK causes or responses.
   const safeError = new Error(redactProviderResponseErrorText(formatErrorMessage(error), headers));
   safeError.name = redactProviderResponseErrorText(readErrorName(error) || "Error", headers);
   const code = extractErrorCode(error);
@@ -203,7 +220,7 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
     if ((req.inputImages?.length ?? 0) > 0 && (req.inputVideos?.length ?? 0) > 0) {
       throw new Error("Google video generation does not support image and video inputs together.");
     }
-    const apiKey = await resolveGoogleGenerationApiKey(req);
+    const apiKey = await resolveGoogleGenerationApiKey(req, "video-generation");
 
     const configuredUrl = normalizeOptionalString(req.cfg?.models?.providers?.google?.baseUrl);
     const httpOptions = resolveGoogleGenerativeAiSdkHttpOptions(configuredUrl);
@@ -370,7 +387,7 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
           | { videoBytes?: string; uri?: string; mimeType?: string }
           | undefined;
         if (inline?.videoBytes) {
-          if (estimateBase64DecodedBytes(inline.videoBytes) > maxVideoBytes) {
+          if (exceedsGoogleVideoByteLimit(inline.videoBytes, maxVideoBytes)) {
             throw new Error(`Google generated video download exceeds ${maxVideoBytes} bytes`);
           }
           const canonicalVideo = canonicalizeGoogleProviderBase64(inline.videoBytes);
@@ -422,8 +439,6 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
               });
               try {
                 if (!response.ok) {
-                  // A debug-capture clone can keep the tee open, so waiting for cancel
-                  // would hang before the HTTP error and dispatcher can be released.
                   void response.body?.cancel().catch(() => undefined);
                   throw new Error(
                     redactProviderResponseErrorText(

@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { vi } from "vitest";
 
-/** Keep synthetic Claude logins independent of the test host's managed policy. */
 export function mockClaudeManagedSettings(directory: string) {
   const roots = [
     "/etc/claude-code",
@@ -33,7 +32,6 @@ export function mockClaudeManagedSettings(directory: string) {
     const settings =
       typeof options === "string" ? { encoding: options, withFileTypes: false } : options;
     const encoding = settings?.encoding;
-    // Preserve encoding and entry types while enforcing nonrecursive reads in the shared spy.
     if (settings?.withFileTypes) {
       return encoding === "buffer"
         ? readdirSync(directoryPath, { encoding: "buffer", withFileTypes: true, recursive: false })

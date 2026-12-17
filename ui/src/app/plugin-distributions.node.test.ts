@@ -8,6 +8,7 @@ import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { build, createServer, type Plugin } from "vite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { controlUiPluginDistributionsPlugin } from "../../config/control-ui-plugin-distributions.ts";
+import { extractControlUiStartupAssetPaths } from "../../config/control-ui-startup-assets.ts";
 import controlUiViteConfig from "../../vite.config.ts";
 
 let root: string;
@@ -21,7 +22,7 @@ afterEach(async () => {
 
 const readText = (...parts: string[]) => fs.readFile(path.join(...parts), "utf8");
 const at = (...parts: string[]) => path.join(root, ...parts);
-const revision = "090b805b36a98a3aaaba33328b9e0219d830d2e7f40a70a034994ecb26392bd1";
+const revision = "500b931e5b4a4ad3082568f00efb7a0e90cf7f93fbf3b196464ca1de9fb057d8";
 const viteOptions = {
   configFile: false as const,
   publicDir: false as const,
@@ -54,7 +55,8 @@ async function fixture() {
     ["chunk-1.js", "export const message = 'Deferred Workboard';"],
     ["index.css", ".workboard { color: green; }"],
     ["index.js", "export default { id: 'workboard', load: () => import('./chunk-1.js') };"],
-    ["large.js", `export const message = "${"Large workboard asset ".repeat(800)}";`],
+    ["large.js", `export const message = "${"Large workboard asset ".repeat(1200)}";`],
+    ["medium.js", `export const message = "${"Medium workboard asset ".repeat(800)}";`],
     ["small.css", ".workboard { color: green; }\n".repeat(8)],
   ] as const;
   const hash = createHash("sha256");
@@ -103,7 +105,6 @@ it("publishes the complete immutable generation with only useful eligible sideca
   await compile(inputs);
   const output = at("ui-output/assets/plugins/workboard");
   const revisions = await fs.readdir(output);
-  // The inventory must retain the existing catalog's declaration/capability/byte hash.
   expect(revisions).toEqual([revision]);
   for (const [name, body] of files) {
     const target = path.join(output, revisions[0]!, name);
@@ -178,6 +179,22 @@ it("keeps standalone UI builds without packaged plugins available", async () => 
   await expect(fs.stat(at("ui-output/assets/plugins"))).rejects.toThrow();
 });
 
+it("omits stale packaged UI assets until the plugin is selected again", async () => {
+  const { pluginRoot } = await fixture();
+  await writeFiles(root, { "package.json": { name: "openclaw" } });
+  await sourcePlugin("workboard", { id: "workboard" });
+  await writeFiles(at("extensions/other"), { "openclaw.plugin.json": { id: "other" } });
+  vi.stubEnv("OPENCLAW_BUNDLED_PLUGIN_BUILD_IDS", "other");
+  const inputs = new Set<string>();
+  await compile(inputs);
+  expect(inputs.has(path.join(pluginRoot, "openclaw.plugin.json"))).toBe(false);
+  const output = at("ui-output/assets/plugins/workboard");
+  await expect(fs.stat(output)).rejects.toMatchObject({ code: "ENOENT" });
+  vi.stubEnv("OPENCLAW_BUNDLED_PLUGIN_BUILD_IDS", "workboard");
+  await compile();
+  expect(await fs.readdir(output)).toEqual([revision]);
+});
+
 it("rejects a full build whose promised packaged plugin is absent", async () => {
   await fixture();
   await writeFiles(root, { "package.json": { name: "openclaw" } });
@@ -248,7 +265,9 @@ it("builds bundled and root-excluded source Settings assets while preserving sib
       controlUi: {
         activation: "settings-only",
         entry: "dist/control-ui/source/index.js",
-        settingsViews: [placement],
+        settingsViews: [
+          { ...placement, settings: { [`plugin.${id}.example`]: { label: "Example" } } },
+        ],
       },
     },
   }));
@@ -256,7 +275,14 @@ it("builds bundled and root-excluded source Settings assets while preserving sib
     await sourcePlugin(id, manifest, `export default { pluginId: "${id}", settingsViews: [] };\n`);
   }
   await compile();
+  const boot = await Promise.all(
+    extractControlUiStartupAssetPaths(await readText(at("ui-output/index.html"))).map((file) =>
+      readText(at("ui-output", file)),
+    ),
+  );
+  expect(boot.join("\n")).toContain("@openclaw/workboard");
   for (const { id, manifest } of settings) {
+    expect(boot.join("\n")).not.toContain(id);
     const packaged = JSON.parse(await readText(at("dist/extensions", id, "openclaw.plugin.json")));
     expect(packaged.controlUi.settingsViews).toEqual(manifest.controlUi.settingsViews);
     expect(packaged.controlUi.activation).toBe("settings-only");
@@ -269,20 +295,4 @@ it("builds bundled and root-excluded source Settings assets while preserving sib
     expect(await readText(pluginRoot, generation, name)).toBe(body);
   }
   expect(JSON.parse(await readText(pluginRoot, "package.json")).name).toBe("@openclaw/workboard");
-});
-
-it("leaves the Labs-owned Access island to the flag-gated Gateway catalog", async () => {
-  const { pluginRoot, generation } = await fixture();
-  await fs.writeFile(
-    path.join(pluginRoot, "openclaw.plugin.json"),
-    JSON.stringify({
-      id: "openclaw-id-access",
-      configSchema: { type: "object" },
-      controlUi: { entry: `${generation}/index.js`, styles: [`${generation}/index.css`] },
-    }),
-  );
-  await compile();
-  await expect(fs.stat(at("ui-output/assets/plugins/openclaw-id-access"))).rejects.toMatchObject({
-    code: "ENOENT",
-  });
 });

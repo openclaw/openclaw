@@ -2,6 +2,7 @@ import type { AgentRunTerminalDeliverySnapshot } from "../../agents/agent-run-te
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import type { AgentRunTerminalReceipt } from "../../agents/agent-run-terminal-receipt.js";
 import type { AgentRunTerminalReplySnapshot } from "../../agents/agent-run-terminal-reply.types.js";
+import type { ModelOutputDeltaKind } from "../../agents/model-run-output-observers.js";
 import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
 import type {
   GatewayClient,
@@ -17,10 +18,9 @@ export type AgentTurnFrame = readonly [
 
 export type AgentTurnIo = {
   emitAcceptance: (acceptance: AgentTurnFrame, meta?: Parameters<RespondFn>[3]) => void;
-  /** Publishes the exact controller before asynchronous runtime preparation. */
   emitStartOwner?: (runId: string, entry: RpcSourceRef) => void;
-  /** Internal lifecycle observer; public transports do not expose this callback. */
   emitExecutionStarted?: () => void;
+  emitModelOutput?: (kind: ModelOutputDeltaKind) => void;
   emitFinal: (final: AgentTurnFrame, meta?: Parameters<RespondFn>[3]) => void;
 };
 
@@ -51,6 +51,7 @@ export type AgentTurnContext = Pick<
   | "getSessionEventSubscriberConnIds"
   | "loadGatewayModelCatalog"
   | "loadGatewayModelCatalogSnapshot"
+  | "loadReplyDispatchRuntime"
   | "logGateway"
   | "nodeSendToSession"
   | "removeChatRun"
@@ -65,6 +66,7 @@ export type AgentJobTerminalSnapshot = Omit<AgentRunTerminalOutcome, "reason"> &
   pendingError?: boolean;
   terminalDelivery?: AgentRunTerminalDeliverySnapshot;
   terminalReceipt?: AgentRunTerminalReceipt;
+  payloads?: unknown[];
   terminalReply?: AgentRunTerminalReplySnapshot;
 };
 

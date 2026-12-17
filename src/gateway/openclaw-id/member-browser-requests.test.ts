@@ -7,7 +7,6 @@ import {
 import { applyMailboxMessage, createMailboxSink } from "./mailbox-reader.js";
 import { linkedClaw, memoryStore, nowSeconds, serviceFor } from "./openclaw-id.test-support.js";
 
-// The real mailbox dispatcher, serialized metadata owner and owner People projection; no network.
 afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -36,7 +35,7 @@ async function setup() {
     email: "member@example.test",
   });
   const sink = {
-    ...createMailboxSink(claw.authority),
+    ...createMailboxSink(claw.authority, claw.clawId),
     submit: vi.fn((statement: unknown) => claw.authority.submit(statement, "mailbox")),
   };
   const mail = (id = "a".repeat(32)): MailboxMessage => ({

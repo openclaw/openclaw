@@ -21,6 +21,9 @@ import { MeetingSessionCleanupTracker } from "./session-cleanup-tracker.js";
 import { MeetingSessionDurableTranscripts } from "./session-durable-transcripts.js";
 import {
   inheritMeetingBrowserTabOwnership,
+  leaveTrackedMeetingBrowserTab,
+  type MeetingBrowserTabRelease,
+  releasedMeetingBrowserHealth,
   settleMeetingRetainedBrowserTabs,
   settleMeetingRetainedBrowserTabsAfterFailure,
 } from "./session-runtime-browser-tabs.js";
@@ -48,7 +51,6 @@ export type {
 
 const nowIso = () => new Date().toISOString();
 
-/** Shared lifecycle owner; platform strategies perform transport-specific I/O only. */
 export class MeetingSessionRuntime<
   TSession extends MeetingSessionRecord<TTransport, TMode>,
   TRequest,
@@ -60,6 +62,7 @@ export class MeetingSessionRuntime<
   TSpeechBlockedReason extends string,
 > {
   readonly #sessions = new Map<string, TSession>();
+  readonly #requesterSessionKeys = new WeakMap<TSession, string>();
   readonly #participation?: MeetingParticipation<TSession>;
   readonly #sessionCleanup = new MeetingSessionCleanupTracker();
   readonly #meetingLock = new KeyedAsyncQueue();
@@ -240,10 +243,15 @@ export class MeetingSessionRuntime<
     );
   }
 
+  protected forgetMeetingRequesterSessionKey(sessionId: string): void {
+    const session = this.#sessions.get(sessionId);
+    if (session) {
+      this.#requesterSessionKeys.delete(session);
+    }
+  }
+
   async join(request: TRequest): Promise<{ session: TSession; spoken?: boolean }> {
     const resolved = this.options.resolveJoin(request);
-    // Session publication follows async transport setup. Serialize every transport so
-    // concurrent identical joins cannot both create an external participant.
     return await this.#meetingLock.enqueue(
       this.#meetingKey(resolved.transport, resolved.url),
       async () => await this.#joinUnlocked(request, resolved),
@@ -259,11 +267,35 @@ export class MeetingSessionRuntime<
       return { found: false };
     }
     this.#participation?.close(sessionId);
-    // Joins and leaves share one queue through terminal transcript work and cleanup.
     return await this.#meetingLock.enqueue(
       this.#meetingKey(session.transport, session.url),
       async () => await this.#leaveUnlocked(sessionId, options),
     );
+  }
+
+  protected async releaseTrackedBrowserTab(
+    session: TSession,
+    release: MeetingBrowserTabRelease<TTab>,
+  ): Promise<boolean | undefined> {
+    if (!this.options.isBrowserTransport(session.transport)) {
+      return undefined;
+    }
+    const { left, note } = await leaveTrackedMeetingBrowserTab(
+      this.#sessions.values(),
+      this.options,
+      session,
+      release,
+    );
+    this.#noteSession(session, note);
+    session.browserLeft = left;
+    if (left) {
+      this.options.setBrowserTab(session, undefined);
+      const health = this.options.getBrowser(session)?.health;
+      if (health) {
+        this.options.setBrowserHealth(session, { ...health, ...releasedMeetingBrowserHealth });
+      }
+    }
+    return left;
   }
 
   async speak(
@@ -292,7 +324,10 @@ export class MeetingSessionRuntime<
       if (session.state !== "active") {
         return;
       }
-      const handles = await this.options.ensureRealtimeBridge(session);
+      const handles = await this.options.ensureRealtimeBridge(
+        session,
+        this.#requesterSessionKeys.get(session),
+      );
       if (handles) {
         this.#attachRuntimeHandles(session, handles);
       }
@@ -366,24 +401,28 @@ export class MeetingSessionRuntime<
     }
   }
 
+  protected canObserveBrowser(session: TSession): boolean {
+    return session.state !== "ended" || session.browserLeft !== true;
+  }
+
   async refreshBrowserHealth(
     session: TSession,
     options: { force?: boolean; readOnly?: boolean } = {},
   ): Promise<void> {
-    if (!this.#isManagedBrowserSession(session)) {
-      this.refreshSpeechReadiness(session);
+    if (!this.canObserveBrowser(session)) {
       return;
     }
     if (
-      !options.force &&
-      this.options.isTalkBackMode(session.mode) &&
-      this.#evaluateSpeechReadiness(session).ready
+      this.#isManagedBrowserSession(session) &&
+      (options.force ||
+        !this.options.isTalkBackMode(session.mode) ||
+        !this.#evaluateSpeechReadiness(session).ready)
     ) {
-      this.refreshSpeechReadiness(session);
-      return;
+      await this.options.refreshBrowserHealth(session, options);
     }
-    await this.options.refreshBrowserHealth(session, options);
-    this.refreshSpeechReadiness(session);
+    if (this.canObserveBrowser(session)) {
+      this.refreshSpeechReadiness(session);
+    }
   }
 
   async refreshCaptionHealth(session: TSession): Promise<void> {
@@ -419,7 +458,7 @@ export class MeetingSessionRuntime<
     this.#participation?.close(session.id);
     session.state = "ended";
     session.updatedAt = nowIso();
-    this.#dropRuntimeHandles(session.id);
+    this.#dropRuntimeHandles(session);
     this.#noteSession(session, reason);
   }
 
@@ -430,7 +469,6 @@ export class MeetingSessionRuntime<
     const browser = this.options.getBrowser(session);
     const targetId = browser?.tab?.targetId;
     const nodeId = browser?.nodeId;
-    // Transcript finalization can capture an ended session; preserve the state at capture.
     const { url, transport, state } = session;
     return (sessionId) => {
       const latest = this.options.getBrowser(session);
@@ -467,8 +505,6 @@ export class MeetingSessionRuntime<
     );
     const retained: Array<{ session: TSession; tab: TTab }> = [];
     if (this.options.isBrowserTransport(resolved.transport)) {
-      // A reused browser tab has one lifecycle owner. End every incompatible record
-      // before adoption so leaving an older session cannot tear down the new one.
       for (const session of activeSessions) {
         if (this.isReusableSession(session, resolved)) {
           continue;
@@ -498,8 +534,6 @@ export class MeetingSessionRuntime<
     if (reusable) {
       const refreshResult = await this.options.refreshReusableSession(reusable, request, resolved);
       if (reusable.state !== "active") {
-        // The refresh hook runs inside the join lock, so it marks stale sessions
-        // ended and lets this owner perform cleanup without recursive lock entry.
         await this.#leaveSession(reusable, {
           keepBrowserTab: refreshResult?.keepBrowserTab ?? true,
         });
@@ -520,6 +554,10 @@ export class MeetingSessionRuntime<
     }
 
     const session = this.options.createSession({ request, resolved, createdAt: nowIso() });
+    const requester = this.options.getRequesterSessionKey?.(request);
+    if (requester) {
+      this.#requesterSessionKeys.set(session, requester);
+    }
     let delegatedSpoken: boolean;
     try {
       const result = await this.options.joinTransport({
@@ -544,7 +582,6 @@ export class MeetingSessionRuntime<
         throw new Error(this.options.messages.replacementBrowserLeaveFailed);
       }
     } catch (error) {
-      // Attempt cleanup once; retain unfinished work for an explicit leave retry.
       try {
         await this.#leaveSession(session);
       } catch (cleanupError) {
@@ -587,6 +624,7 @@ export class MeetingSessionRuntime<
       !this.#sessionCleanup.isPending(sessionId) &&
       !this.#sessionCleanup.hasRuntime(sessionId)
     ) {
+      this.#requesterSessionKeys.delete(session);
       return {
         found: true,
         session,
@@ -602,10 +640,9 @@ export class MeetingSessionRuntime<
   ): Promise<MeetingSessionLeaveResult<TSession>> {
     this.#participation?.close(session.id);
     const firstAttempt = this.#sessionCleanup.begin(session.id, session.browserLeft);
-    // Ending fences new live reads; the capture queue drains already admitted reads.
     session.state = "ended";
     session.updatedAt = nowIso();
-    this.#dropRuntimeHandles(session.id);
+    this.#dropRuntimeHandles(session);
     let transcriptStopped = false;
     try {
       transcriptStopped = await this.#durableTranscripts.stop(session, {
@@ -622,6 +659,7 @@ export class MeetingSessionRuntime<
       if (cleanup.browserLeft === true && browser?.health) {
         this.options.setBrowserHealth(session, {
           ...browser.health,
+          ...releasedMeetingBrowserHealth,
           inCall: false,
           micMuted: undefined,
           manualAction: undefined,
@@ -631,7 +669,7 @@ export class MeetingSessionRuntime<
         } as THealth);
       }
       if (cleanup.complete) {
-        this.#dropRuntimeHandles(session.id);
+        this.#dropRuntimeHandles(session);
         if (cleanup.unpublished) {
           this.#sessions.delete(session.id);
         }
@@ -668,9 +706,10 @@ export class MeetingSessionRuntime<
     }
   }
 
-  #dropRuntimeHandles(sessionId: string): void {
-    this.#sessionSpeakers.delete(sessionId);
-    this.#sessionHealth.delete(sessionId);
+  #dropRuntimeHandles(session: TSession): void {
+    this.#requesterSessionKeys.delete(session);
+    this.#sessionSpeakers.delete(session.id);
+    this.#sessionHealth.delete(session.id);
   }
 
   #isManagedBrowserSession(session: TSession): boolean {

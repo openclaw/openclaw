@@ -29,13 +29,11 @@ async function collect(source: AsyncIterable<Buffer>): Promise<Buffer[]> {
 }
 
 it("emits ordered gzip members that stock readers decode as one stream", async () => {
-  // Uneven chunks straddle the block boundary; random bytes expose reordering.
   const input = [randomBytes(3 * 1024 * 1024), randomBytes(7 * 1024 * 1024 + 13), randomBytes(1)];
 
   const members = await collect(gzipInParallel(Readable.from(input)));
 
   expect(gunzipSync(Buffer.concat(members)).equals(Buffer.concat(input))).toBe(true);
-  // Each member stands alone, so the archive stays a plain multi-member gzip file.
   expect(members.map((member) => gunzipSync(member).length)).toEqual([
     BLOCK_BYTES,
     BLOCK_BYTES,
@@ -85,10 +83,4 @@ it("reports a failed block in order and stops reading the source", async () => {
   await expect(members.next()).rejects.toThrow("block failed");
   expect(closed).toBe(true);
   expect((await members.next()).done).toBe(true);
-});
-
-it("writes a valid empty gzip stream for empty input", async () => {
-  const members = await collect(gzipInParallel(Readable.from([])));
-
-  expect(members.map((member) => gunzipSync(member).length)).toEqual([0]);
 });

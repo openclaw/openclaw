@@ -299,7 +299,6 @@ describe("ClawHub skill uninstall lifecycle", () => {
             : {
                 authorizeMutation: async (phase) => {
                   phases.push(phase);
-                  // Revoke after untracking, immediately before deleting the staged tree.
                   if (
                     phase === "apply" &&
                     phases.filter((entry) => entry === "apply").length === 4

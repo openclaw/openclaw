@@ -1,4 +1,3 @@
-/** Transport callers retain the public handoff shape without cron receipt custody. */
 export function captureEffectAuthority() {
   return {
     active: false,
@@ -11,7 +10,6 @@ export function captureEffectAuthority() {
   };
 }
 
-/** Independent owners, such as transport crypto maintenance, restore their own scope explicitly. */
 export function withEffectAuthority<T>(
   authority: ReturnType<typeof captureEffectAuthority> | undefined,
   run: () => T,

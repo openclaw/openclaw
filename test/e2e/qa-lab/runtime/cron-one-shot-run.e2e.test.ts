@@ -27,13 +27,11 @@ describe("one-shot cron run background work", () => {
       name: `Cron one-shot ${mode}`,
       agentId: "qa",
       enabled: true,
-      // Keep the run session: deleting it stops the commands it still runs.
       deleteAfterRun: false,
       schedule: { kind: "at", at: new Date(Date.now() + 3_600_000).toISOString() },
       sessionTarget: "isolated",
       wakeMode: "now",
       payload: { kind: "agentTurn", message: `Cron one-shot QA mode=${mode}` },
-      // Delivery mode none turns off exit wakes entirely; announce keeps them on.
       delivery: { mode: "announce", channel: "qa-channel", to: "channel:qa-one-shot" },
     })) as { id: string };
     const logMark = gateway.markLogs();
@@ -53,10 +51,8 @@ describe("one-shot cron run background work", () => {
     const logs = () => gateway.readLogsSince(logMark);
     expect(run, logs()).toMatchObject({ status: "ok" });
     const endCursor = Math.max(0, ...(await readMockRequests(mock.baseUrl)).map((r) => r.cursor));
-    // Nothing reaches the model on the run's behalf after it ended.
     const laterRequests = () => readMockRequests(mock.baseUrl, endCursor);
     expect(run.sessionKey).toMatch(/:cron:[^:]+:run:/);
-    // The ended run admits no later turn on its key.
     await expect(
       gateway.call("agent", {
         sessionKey: run.sessionKey,
@@ -86,11 +82,16 @@ describe("one-shot cron run background work", () => {
         message: expect.stringContaining("Background commands still running after the run ended"),
       }),
     );
-    // The command exits after the run ended: refused once, and no turn reaches the model.
     await waitFor(() => {
-      expect(logs()).toContain("completion was not admitted (cron run has ended");
+      const failures = logs()
+        .split("\n")
+        .filter((line) => line.includes("[exec] completion delivery failed"));
+      expect(failures).toEqual([
+        expect.stringContaining(
+          "normal session; cron run has ended; inspect the result in its run record",
+        ),
+      ]);
     }, 60_000);
-    expect(logs().split("completion was not admitted").length - 1).toBe(1);
     expect(await laterRequests()).toEqual([]);
   }, 240_000);
 

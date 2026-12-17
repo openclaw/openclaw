@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory(prefix="security-harness-measure-") as scratch:
             metadata, name = entry.split(b"\t", 1)
             filename = os.fsdecode(name)
             expected.append((filename, metadata.split()[0], git(workspace, "show", f"{revision}:{filename}")))
-    for sample in range(-1, args.samples):  # One excluded warm-up per arm; then ABAB.
+    for sample in range(-1, args.samples):
         for variant in ("checkout-action", "index-export"):
             harness = workspace / ".ci-harness"
             if harness.exists():
@@ -57,7 +57,6 @@ with tempfile.TemporaryDirectory(prefix="security-harness-measure-") as scratch:
                 config = run / "gitconfig"
                 config.write_text(f'[url "{source.as_uri()}"]\n\tinsteadOf = https://github.com/fixture/harness\n'
                                   '[uploadpack]\n\tallowFilter = true\n')
-                # No operator configuration, credential or external Git transport enters this fixture.
                 env = {"PATH": os.environ["PATH"], "HOME": str(run), "LANG": "C.UTF-8",
                        "GIT_CONFIG_GLOBAL": str(config), "GIT_CONFIG_NOSYSTEM": "1",
                        "GIT_CONFIG_COUNT": "0", "GIT_ALLOW_PROTOCOL": "file",

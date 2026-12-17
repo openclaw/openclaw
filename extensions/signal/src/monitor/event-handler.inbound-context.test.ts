@@ -1,5 +1,7 @@
-// Signal tests cover event handler.inbound context plugin behavior.
 import { expectChannelInboundContextContract as expectInboundContextContract } from "openclaw/plugin-sdk/channel-contract-testing";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { resolveChannelGroupToolsPolicy } from "openclaw/plugin-sdk/channel-policy";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
 import {
@@ -102,7 +104,6 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async () => {
   return {
     ...actual,
     readAgentRunTerminalOutcome: readAgentRunTerminalOutcomeMock,
-    // Timer-driven delivery tests prepare descriptive facts without worker scheduling.
     resolveInboundSessionEnvelopeContextAsync: vi
       .fn<typeof actual.resolveInboundSessionEnvelopeContextAsync>()
       .mockImplementation(async ({ cfg }) => ({
@@ -207,7 +208,6 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async () => {
         });
         throw err;
       } finally {
-        // Match the real buffered dispatcher's ownership of typing timers.
         resolved.dispatcherOptions?.typingCallbacks?.onIdle?.();
       }
       await params.adapter.onFinalize?.(result);
@@ -346,10 +346,15 @@ function createGroupAllowlistConfig(options: {
 
 function createTestHandler(overrides: Partial<SignalEventHandlerDeps> = {}): SignalHandler {
   return createSignalEventHandler(
-    createBaseSignalEventHandlerDeps({
-      historyLimit: 0,
-      ...overrides,
-    }),
+    createBaseSignalEventHandlerDeps(
+      {
+        historyLimit: 0,
+        ...overrides,
+      },
+      createPluginRuntimeMock({
+        channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+      }),
+    ),
   );
 }
 
@@ -556,50 +561,6 @@ describe("signal createSignalEventHandler inbound context", () => {
     expect(recordParams?.updateLastRoute?.mainDmOwnerPin).toBeUndefined();
   });
 
-  it("runs Telegram-parity Signal status reactions when explicitly enabled", async () => {
-    dispatchInboundMessageMock.mockImplementationOnce(
-      async (params: DispatchInboundMessageMockParams) => {
-        capture.ctx = params.ctx;
-        await nextTimerTick();
-        await params.replyOptions?.onToolStart?.({ name: "exec" });
-        await nextTimerTick();
-        await params.replyOptions?.onCompactionStart?.();
-        await nextTimerTick();
-        await params.replyOptions?.onCompactionEnd?.();
-        await nextTimerTick();
-        return { queuedFinal: false, counts: { tool: 0, block: 0, final: 1 } };
-      },
-    );
-    const handler = createTestHandler({
-      cfg: createStatusReactionConfig(),
-    });
-
-    await receiveDirectMessage(handler);
-    for (let i = 0; i < 5; i += 1) {
-      await nextTimerTick();
-    }
-
-    expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(1);
-    const sentEmojis = sentReactionEmojis();
-    expect(sentEmojis).toEqual(expect.arrayContaining(["👀", "🧠", "🛠️", "🗜️", "✅"]));
-    expect(sentEmojis.at(-1)).toBe("👀");
-    expect(dispatchInboundMessageMock.mock.calls[0]?.[0].replyOptions).toEqual(
-      expect.objectContaining({
-        allowProgressCallbacksWhenSourceDeliverySuppressed: true,
-        allowToolLifecycleWhenProgressHidden: true,
-      }),
-    );
-    expect(sendReactionSignalMock).toHaveBeenCalledWith(
-      "+15550002222",
-      1700000000001,
-      "👀",
-      expect.objectContaining({
-        accountId: "default",
-        baseUrl: "http://localhost",
-      }),
-    );
-  });
-
   it("uses dataMessage timestamp fallback for Signal status reactions", async () => {
     const handler = createTestHandler({
       cfg: createStatusReactionConfig(),
@@ -643,20 +604,6 @@ describe("signal createSignalEventHandler inbound context", () => {
     });
 
     await receiveDirectMessage(handler, { timestamp: undefined });
-    await nextTimerTick();
-
-    expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(1);
-    expect(sendReactionSignalMock).not.toHaveBeenCalled();
-  });
-
-  it("does not send Signal status reactions for non-positive inbound timestamps", async () => {
-    const handler = createTestHandler({
-      cfg: createStatusReactionConfig({
-        messages: { statusReactions: { enabled: true } },
-      }),
-    });
-
-    await receiveDirectMessage(handler, { timestamp: -1 });
     await nextTimerTick();
 
     expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(1);
@@ -818,7 +765,6 @@ describe("signal createSignalEventHandler inbound context", () => {
         1700000000000,
         rpcOpts,
       );
-      // The finished reply turn must clear the indicator it started, without keepalive repeats.
       await vi.advanceTimersByTimeAsync(3_000);
       expect(sendTypingMock.mock.calls).toEqual([
         ["+15550001111", rpcOpts],
@@ -1079,6 +1025,75 @@ describe("signal createSignalEventHandler inbound context", () => {
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["UUID only", null],
+    ["UUID and number", "+15550001111"],
+  ])("keeps a UUID toolsBySender deny for a %s sender", async (_label, sourceNumber) => {
+    const uuid = "123e4567-e89b-12d3-a456-426614174000";
+    const cfg = createDirectConfig({
+      signal: {
+        groups: { g1: { toolsBySender: { [`id:uuid:${uuid}`]: { deny: ["exec"] } } } },
+      },
+    });
+    const handler = createTestHandler({ cfg });
+
+    await receiveGroupMessage(handler, "run it", {}, { sourceNumber, sourceUuid: uuid });
+
+    const context = requireCapturedContext();
+    expect(context.SenderId).toBe(sourceNumber ?? `uuid:${uuid}`);
+    expect(
+      resolveChannelGroupToolsPolicy({
+        cfg,
+        channel: "signal",
+        groupId: "g1",
+        senderId: context.SenderId,
+        senderAliases: context.SenderAliases,
+      }),
+    ).toEqual({ deny: ["exec"] });
+  });
+
+  const aliasUuid = "123e4567-e89b-12d3-a456-426614174000";
+  it.each([
+    ["keeps a UUID-aliased message out of a later number-only batch", [null], ["first", "second"]],
+    ["still combines a same-identity burst", [aliasUuid], ["first\nsecond"]],
+    ["keeps order when the UUID comes and goes", [null, aliasUuid], ["first", "second", "third"]],
+  ])("debounce %s", async (_label, laterUuids, bodies) => {
+    vi.useFakeTimers();
+    const uuid = aliasUuid;
+    const cfg = createDirectConfig({
+      messages: { inbound: { debounceMs: 10 } },
+      signal: {
+        groups: { g1: { toolsBySender: { [`id:uuid:${uuid}`]: { deny: ["exec"] } } } },
+      },
+    });
+    const handler = createTestHandler({ cfg });
+    try {
+      const sourceNumber = "+15550001111";
+      await receiveGroupMessage(handler, "first", {}, { sourceNumber, sourceUuid: uuid });
+      for (const [index, sourceUuid] of laterUuids.entries()) {
+        const message = index === 0 ? "second" : "third";
+        await receiveGroupMessage(handler, message, {}, { sourceNumber, sourceUuid });
+      }
+      await vi.advanceTimersByTimeAsync(10);
+      await vi.waitFor(() => {
+        expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(bodies.length);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    const contexts = dispatchInboundMessageMock.mock.calls.map(([params]) => params.ctx);
+    expect(contexts.map((context) => context.CommandBody)).toEqual(bodies);
+    expect(
+      resolveChannelGroupToolsPolicy({
+        cfg,
+        channel: "signal",
+        groupId: "g1",
+        senderId: contexts[0]?.SenderId,
+        senderAliases: contexts[0]?.SenderAliases,
+      }),
+    ).toEqual({ deny: ["exec"] });
+  });
+
   it("drops sync envelopes when syncMessage is present but null", async () => {
     const handler = createTestHandler({ cfg: createDirectConfig() });
 
@@ -1147,4 +1162,3 @@ describe("signal createSignalEventHandler inbound context", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

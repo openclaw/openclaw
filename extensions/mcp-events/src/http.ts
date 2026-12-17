@@ -52,7 +52,6 @@ export function createCallbackHandler(
       return true;
     }
     try {
-      // Preserve invalid UTF-8: replacement decoding must not change the authenticated bytes.
       const raw = await readRequestBodyWithLimit(req, {
         maxBytes: MAX_EVENT_BYTES,
         timeoutMs: 5_000,
@@ -89,7 +88,6 @@ export function createCallbackHandler(
   };
 }
 
-/** Called only after bounded raw-body admission by the registered HTTP route. */
 async function receiveCallback(
   service: McpEventsService,
   bindingId: string,
@@ -122,8 +120,8 @@ async function receiveCallback(
       ? [binding.facts.previousSecret.value]
       : []),
   ];
-  const webhookId = verifyWebhook({ headers, body, secrets, now: service.now });
-  const parsed = parseCallback(body, webhookId, binding.facts.definition);
+  verifyWebhook({ headers, body, secrets, now: service.now });
+  const parsed = parseCallback(body, binding.facts.definition);
   if (parsed.kind === "verification") {
     guard();
     return { challenge: parsed.challenge };
@@ -132,7 +130,11 @@ async function receiveCallback(
     throw new CallbackError(503, "Subscription activation is pending");
   }
   if (!binding.facts.refreshBefore || binding.facts.refreshBefore <= service.now) {
-    if (binding.pending || binding.facts.pendingSecret) {
+    if (
+      binding.pending ||
+      binding.facts.pendingSecret ||
+      binding.facts.lastError === "subscribe_failed"
+    ) {
       throw new CallbackError(503, "Subscription renewal is pending");
     }
     throw new CallbackError(410, "Subscription expired");
@@ -167,7 +169,6 @@ async function receiveCallback(
     if (result.kind === "failed") {
       throw new CallbackError(503, "Event is retained for recovery; inspect ingress diagnostics");
     }
-    // Persist only after durable ingress. Cursors are opaque upstream watermarks, not event sequence IDs.
     if (result.kind === "accepted" || result.kind === "pending" || result.kind === "claimed") {
       const cursor = result.record.payload.payload.event.cursor;
       await service.mutate(binding, (facts) => {
@@ -181,7 +182,6 @@ async function receiveCallback(
   try {
     await service.track(admission);
   } finally {
-    // A cursor write can fail after durable enqueue; committed work must still be woken.
     service.requestDrain();
   }
   return {};

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -59,7 +60,9 @@ describe("handleQaInbound", () => {
   let runtime: ReturnType<typeof createPluginRuntimeMock>;
   beforeEach(() => {
     vi.clearAllMocks();
-    runtime = createPluginRuntimeMock();
+    runtime = createPluginRuntimeMock({
+      channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+    });
     setQaChannelRuntime(runtime);
   });
   afterEach(() => vi.restoreAllMocks());
@@ -305,7 +308,6 @@ describe("QA preview terminal ownership", () => {
     if (preview) {
       turn.error("later dispatch failure");
     }
-    // Drain the cleanup lock as well as testing late-partial admission.
     await turn.partial("late draft");
     expect(sendQaBusMessage).toHaveBeenCalledOnce();
     expect(editQaBusMessage).toHaveBeenCalledTimes(Number(preview));

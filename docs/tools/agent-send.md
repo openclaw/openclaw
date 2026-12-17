@@ -88,7 +88,7 @@ output projection, and process status, use [`openclaw agent exec`](/cli/agent#ag
 | `--reply-account <id>`      | Delivery account id override                                         |
 | `--thinking <level>`        | Set thinking level for the selected model profile                    |
 | `--verbose <on\|full\|off>` | Persist verbose level for the session (`full` also logs tool output) |
-| `--timeout <seconds>`       | Override agent timeout (default 600, or config value)                |
+| `--timeout <seconds>`       | Per-attempt deadline (default `agents.defaults.timeoutSeconds`)      |
 | `--json`                    | Output structured JSON                                               |
 
 ## Behavior
@@ -118,6 +118,10 @@ output projection, and process status, use [`openclaw agent exec`](/cli/agent#ag
 - `--reply-channel` and `--reply-account` affect delivery only.
 - Thinking and verbose flags persist into the session store.
 - Output: plain text by default, or `--json` for structured payload + metadata.
+- When the agent yields to subagents (`sessions_yield`), the command returns
+  after the session resumes and the follow-up settles, in both output modes.
+  With `--json`, `followUpPayloads` carries the follow-up's final payloads. See
+  [JSON follow-up payloads](/cli/agent#json-follow-up-payloads).
 - With `--json --deliver`, the JSON includes delivery status for sent,
   suppressed, partial, and failed sends. See
   [JSON delivery status](/cli/agent#json-delivery-status).

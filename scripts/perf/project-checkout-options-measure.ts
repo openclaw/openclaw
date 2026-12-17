@@ -1,13 +1,3 @@
-/**
- * Real-Git checkout discovery, 40 synthetic repositories with 64 branches each.
- * node --import ./scripts/tsx.mjs scripts/perf/project-checkout-options-measure.ts
- *   <base-project-checkout.ts> <candidate-project-checkout.ts> [iterations=200]
- * Freeze base beside project-checkout.ts to preserve relative import resolution.
- * Five counterbalanced timing pairs, then five separate 4 KiB allocation pairs.
- * Acceptance: identical caller-visible roots, fewer Git commands, lower main-thread
- * CPU/allocation. p99 is context below 1,000 samples per arm. No network, credentials,
- * Gateway load, session registry, or external state; fixtures live under .local.
- */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";

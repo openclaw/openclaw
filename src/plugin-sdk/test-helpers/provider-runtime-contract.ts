@@ -1,10 +1,12 @@
-// Provider runtime contract helpers define reusable runtime tests for provider plugins.
 import { normalizeModelCatalog } from "@openclaw/model-catalog-core/model-catalog-normalize";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPluginMetadataSnapshot } from "../../config/plugin-auto-enable.test-helpers.js";
+import {
+  registerProviderPlugin,
+  requireRegisteredProvider,
+} from "../../test-utils/plugin-registration.js";
 import type { ProviderRuntimeModel } from "../plugin-entry.js";
-import { registerProviderPlugin, requireRegisteredProvider } from "../plugin-test-runtime.js";
 import { buildManifestModelProviderConfig } from "../provider-catalog-shared.js";
 import type { ProviderPlugin } from "../provider-model-shared.js";
 
@@ -125,7 +127,6 @@ export function describeAnthropicProviderRuntimeContract(
 
     it("owns anthropic 4.6 forward-compat resolution", () => {
       const provider = getProvider("anthropic");
-      // The dated 4.6 template has no owning manifest row; keep its remap fixture literal.
       const model = resolveFromTemplate(
         provider,
         "claude-sonnet-4.6-20260219",
@@ -276,7 +277,6 @@ export function describeGithubCopilotProviderRuntimeContract(
             modelId,
           }),
         ).toBe(true);
-        // A missing prepared live row also occurs when enabled discovery is unavailable.
         expect(
           provider.resolveDynamicModel?.({
             config,
@@ -374,11 +374,23 @@ export function describeGoogleProviderRuntimeContract(load: ProviderRuntimeContr
       "google-gemini-cli",
     ]);
 
+    it("does not promote a body code above HTTP authentication", async () => {
+      const { classifyFailoverReason } = await import("../../agents/failover/classify.js");
+      expect(
+        classifyFailoverReason(
+          '403 {"error":{"code":"UNAVAILABLE","message":"Permission denied"}}',
+          {
+            provider: "google",
+            providerPlugin: getProvider("google"),
+          },
+        ),
+      ).toBe("auth");
+    });
+
     it.each([
       ["google", "google-generative-ai", "https://generativelanguage.googleapis.com"],
       ["google-gemini-cli", "google-gemini-cli", "https://cloudcode-pa.googleapis.com"],
     ] as const)("owns %s gemini 3.1 forward-compat resolution", (providerId, api, baseUrl) => {
-      // Runtime-discovered catalogs no longer contain the retired 3.0 template.
       const model = resolveFromTemplate(
         getProvider(providerId),
         "gemini-3.1-pro-preview",
@@ -396,7 +408,6 @@ export function describeGoogleProviderRuntimeContract(load: ProviderRuntimeContr
         id: "gemini-3.1-pro-preview",
         provider: providerId,
         reasoning: true,
-        // AI Studio Gemini text models default to Interactions regardless of the template.
         ...(providerId === "google" ? { api: "google-interactions", baseUrl } : {}),
       });
     });
@@ -415,7 +426,6 @@ export function describeOpenAIProviderRuntimeContract(
     } as const;
     const getProvider = installRuntimeHooks(load, "openai", "OpenAI");
 
-    // Literal retired templates keep family patches independent of the current manifest.
     it.each([
       ["gpt-5.4-pro", "gpt-5.2-pro", {}, { contextWindow: 1_050_000, maxTokens: 128_000 }],
       ["gpt-5.5", "gpt-5.4", {}, createManifestModel("gpt-5.5", { name: "gpt-5.5" })],
@@ -451,7 +461,6 @@ export function describeOpenAIProviderRuntimeContract(
 
     it("owns direct openai transport normalization", () => {
       const provider = getProvider("openai");
-      // The normalized gpt-5.4 input is intentionally outside the current OpenAI manifest.
       expectFields(
         provider.normalizeResolvedModel?.({
           provider: "openai",
@@ -503,7 +512,6 @@ export function describeOpenAIProviderRuntimeContract(
           }),
         },
       });
-      // Startup publishes the shared Platform manifest before account discovery.
       expect(registry.find("openai", "gpt-6.1-sol")).toMatchObject({
         api: "openai-responses",
         contextTokens: 272_000,
@@ -560,9 +568,18 @@ export function describeOpenRouterProviderRuntimeContract(
   describe("openrouter provider runtime contract", { timeout: CONTRACT_SETUP_TIMEOUT_MS }, () => {
     const getProvider = installRuntimeHooks(load, "openrouter", "OpenRouter");
 
+    it("does not invoke legacy provider policy for a message-only HTTP 400 body", async () => {
+      const { classifyFailoverReason } = await import("../../agents/failover/classify.js");
+      expect(
+        classifyFailoverReason('400 {"error":{"code":400,"message":"Provider returned error"}}', {
+          provider: "openrouter",
+          providerPlugin: getProvider("openrouter"),
+        }),
+      ).toBe("format");
+    });
+
     it("owns dynamic OpenRouter model defaults", () => {
       const provider = getProvider("openrouter");
-      // OpenRouter owns a runtime-discovered catalog, so these synthetic defaults stay literal.
       const model = resolveFromTemplate(provider, "x-ai/grok-4-1-fast", null);
 
       expectFields(model, {
@@ -588,6 +605,108 @@ export function describeZAIProviderRuntimeContract(load: ProviderRuntimeContract
         ["code 1210: invalid request parameters", false],
       ] as const) {
         expect(provider.matchesContextOverflowError?.({ errorMessage })).toBe(expected);
+      }
+    });
+
+    it("routes only the Z.AI overflow envelope to context recovery", async () => {
+      const { APIError } = await import("openai/core/error");
+      const { classifyFailoverReason } = await import("../../agents/failover/classify.js");
+      const { classifyAssistantFailoverReason } =
+        await import("../../agents/embedded-agent-helpers/assistant-message-failures.js");
+      const { makeAssistantMessageFixture } =
+        await import("../../agents/test-helpers/assistant-message-fixtures.js");
+      const { projectProviderError } =
+        await import("../../../packages/ai/src/utils/provider-error.js");
+      const provider = getProvider("zai");
+      for (const [status, error, expected, retryAfter, retryAfterMs] of [
+        [400, { code: "1261", message: "输入超长" }, "context_overflow"],
+        [400, { code: 1261, message: "输入超长" }, "context_overflow"],
+        [400, { code: "1261", message: "输入超长" }, "context_overflow", "1", 1_000],
+        [400, { code: "1261", message: "输入超长" }, "context_overflow", "9007199254740992", null],
+        [401, { message: "Invalid API key", details: { code: 1261 } }, "auth"],
+        [401, { code: "1261", message: "Invalid API key" }, "auth"],
+        [400, { code: "1210", message: "Invalid parameter", details: { code: 1261 } }, "format"],
+        [
+          400,
+          {
+            code: "1210",
+            message: "Invalid parameter",
+            attempts: [{ details: { error: { code: "1261", message: "输入超长" } } }],
+          },
+          "format",
+        ],
+      ] as const) {
+        const body = JSON.stringify({ error });
+        const headers = new Headers(retryAfter ? { "retry-after": retryAfter } : undefined);
+        const sdkError = new APIError(status, undefined, body, headers);
+        const errorMessage = sdkError.message;
+        expect(
+          classifyFailoverReason(errorMessage, { provider: "zai", providerPlugin: provider }),
+          errorMessage,
+        ).toBe(expected);
+        const projected = projectProviderError(sdkError);
+        expect(projected.errorCode).toBe(String(status));
+        if (retryAfter) {
+          expect(projected.retryAfterMs).toBe(retryAfterMs);
+          expect(projected.errorMessage).toContain(
+            retryAfterMs === null ? "; Retry-After: Infinity seconds" : "; Retry-After: 1 seconds",
+          );
+        }
+        expect(
+          classifyAssistantFailoverReason(
+            makeAssistantMessageFixture({ provider: "zai", ...projected }),
+            { providerOwner: provider },
+          ),
+          projected.errorMessage,
+        ).toBe(expected);
+      }
+      expect(
+        classifyFailoverReason(
+          'HTTP status: 403, message: {"error":{"code":1261,"message":"Permission denied"}}',
+          { provider: "zai", providerPlugin: provider },
+        ),
+      ).toBe("auth");
+      const nestedParam = projectProviderError(
+        new APIError(
+          400,
+          { message: "Invalid parameter", param: '{"error":{"code":1261}}' },
+          undefined,
+          new Headers(),
+        ),
+      );
+      expect(nestedParam.errorBody).toContain("1261");
+      expect(
+        classifyAssistantFailoverReason(
+          makeAssistantMessageFixture({ provider: "zai", ...nestedParam }),
+          { providerOwner: provider },
+        ),
+      ).toBe("format");
+    });
+
+    it("classifies 1261 on loaded Z.AI aliases but not unowned routes", async () => {
+      const { classifyFailoverReason } = await import("../../agents/failover/classify.js");
+      const { createEmptyPluginRegistry } = await import("../../plugins/registry-empty.js");
+      const { createPluginRecord } = await import("../../plugins/status.test-helpers.js");
+      const {
+        captureActivePluginRegistrySnapshot,
+        restoreActivePluginRegistrySnapshot,
+        setActivePluginRegistry,
+      } = await import("../../plugins/runtime.js");
+      const previous = captureActivePluginRegistrySnapshot();
+      const registry = createEmptyPluginRegistry();
+      const provider = getProvider("zai");
+      registry.plugins.push(createPluginRecord({ id: "zai", status: "loaded" }));
+      registry.providers.push({ pluginId: "zai", source: "test", provider });
+      try {
+        setActivePluginRegistry(registry);
+        const error = '400 {"error":{"code":"1261","message":"输入超长"}}';
+        for (const alias of ["zai", "z-ai", "z.ai"]) {
+          expect(classifyFailoverReason(error, { provider: alias })).toBe("context_overflow");
+        }
+        expect(classifyFailoverReason(error, { provider: "unowned" })).toBe("format");
+        expect(classifyFailoverReason(error)).toBe("format");
+      } finally {
+        restoreActivePluginRegistrySnapshot(previous);
       }
     });
 

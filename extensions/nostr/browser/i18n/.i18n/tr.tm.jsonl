@@ -1,2 +1,12 @@
-{"cache_key":"72c8377f3ec62c681f02aad602f51ca241d8b50f7dec6cb982fbfbd12f8eb5a4","segment_id":"channels.nostr.readOnlyProfile","source_path":"extensions/nostr/browser/i18n/locales/en.ts","src_lang":"en","text":"You need administrator access to edit this profile.","text_hash":"11979d8ec9bfda11739f7a82380309ebef3dc5b5865a8d17403e759f2494ba19","tgt_lang":"tr","translated":"Bu profili düzenlemek için yönetici erişimine ihtiyacınız var.","updated_at":"2026-11-15T22:12:54.319Z"}
-{"cache_key":"74bc98e3fec7693cf5f71c003d4119cb8a301cfed44e64ea5fdde8541f4c8474","segment_id":"channels.nostr.setupProfile","source_path":"extensions/nostr/browser/i18n/locales/en.ts","src_lang":"en","text":"Set up Nostr to add or edit a profile.","text_hash":"2ad4257d0f7e42fb3bc080b515d8fb5b32d259764508a62104d49b9397c8b434","tgt_lang":"tr","translated":"Profil eklemek veya düzenlemek için Nostr'ı yapılandırın.","updated_at":"2026-11-15T22:12:54.319Z"}
+{"source_path":"extensions/nostr/browser/i18n/locales/en.ts","src_lang":"en","tgt_lang":"tr"}
+["channels.nostr.hideAdvanced","Hide advanced","Gelişmiş seçenekleri gizle","2026-11-29T03:07:33.308Z"]
+["channels.nostr.importFromRelays","Import from relays","Aktarıcılardan içe aktar","2026-11-29T03:07:33.308Z"]
+["channels.nostr.nip05","NIP-05","NIP-05","2026-11-29T03:07:33.308Z"]
+["channels.nostr.notices.importTimedOut","Couldn’t confirm whether OpenClaw imported the profile.","OpenClaw'un profili içe aktarıp aktarmadığı doğrulanamadı.","2026-11-29T03:07:33.308Z"]
+["channels.nostr.notices.rateLimited","Too many profile updates. Wait a minute before you try again.","Çok fazla profil güncellemesi yapıldı. Tekrar denemeden önce bir dakika bekleyin.","2026-11-29T03:07:33.308Z"]
+["channels.nostr.notices.saveTimedOut","Couldn’t confirm whether OpenClaw saved the profile.","OpenClaw'un profili kaydedip kaydetmediği doğrulanamadı.","2026-11-29T03:07:33.308Z"]
+["channels.nostr.notices.validationFailed","Couldn’t save the profile. Check the profile fields.","Profil kaydedilemedi. Profil alanlarını kontrol edin.","2026-11-29T03:07:33.308Z"]
+["channels.nostr.publicKey","Public key","Açık anahtar","2026-11-29T03:07:33.308Z"]
+["channels.nostr.saveAndPublish","Save and publish","Kaydet ve yayınla","2026-11-29T03:07:33.308Z"]
+["channels.nostr.setupProfile","Set up Nostr to add or edit a profile.","Profil eklemek veya düzenlemek için Nostr'ı yapılandırın.","2026-11-15T22:12:54.319Z"]
+["channels.nostr.showAdvanced","Show advanced","Gelişmiş seçenekleri göster","2026-11-29T03:07:33.308Z"]

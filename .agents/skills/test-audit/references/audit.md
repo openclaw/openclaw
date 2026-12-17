@@ -43,13 +43,7 @@ mock-fidelity analyzer let unsupported factories and other test roots escape com
 
 ## Retention bar
 
-- Keep independent public API, SDK, protocol, config, migration, storage,
-  security, platform, default, prompt-byte, generated cross-language, package,
-  release, architecture contracts. Keep observable ordering + credible regressions.
-- Source inspection valid when cheapest independent guard of user-facing key,
-  byte, path, and survives identifier-only refactoring.
-- Static/slow ≠ deletion reason. Baseline failure may be product bug:
-  reproduce + repair owner; never delete test for it.
+Apply the [retention bar](../SKILL.md#retention-bar). Keep source checks only as the cheapest independent guard of user-facing keys, bytes or paths. Reproduce baseline failures and repair the owner rather than deleting the test.
 
 ## Candidate evidence
 
@@ -67,7 +61,7 @@ mock-fidelity analyzer let unsupported factories and other test roots escape com
   owners.
 - Delete obsolete seams/dead paths; move retained regressions to owner;
   consolidate generic package/dependency contracts.
-- Prefer net-negative production LOC. Never add replacement implementation tests
+- Never add replacement implementation tests
   or turn uncertainty into cleanup.
 
 ## Validation and handoff
@@ -86,7 +80,7 @@ mock-fidelity analyzer let unsupported factories and other test roots escape com
   can classify a transient failure. If it recurs, investigate within bounds and record
   the remaining uncertainty under the normal CI and review gates; never blanket-retry
   (#161798: one zero-retry lane hit a local-server socket reset).
-- Inspect `git diff --numstat`; get final autoreview.
+- Inspect `git diff --numstat`.
 - Report causes, removed categories/seams, retained false positives, proof/cost,
   production versus test/support LOC, PR state, follow-ups.
 - Commit/push/land only when authorized through native maintainer workflow.

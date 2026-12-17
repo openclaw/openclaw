@@ -1,3 +1,4 @@
+import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import {
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
@@ -31,10 +32,10 @@ import {
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { assertSessionTranscriptHot } from "./session-cold-storage-state.js";
 import { reconcileSessionTranscriptIndexInTransaction } from "./session-transcript-index.js";
+import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
 import type { SessionEntry } from "./types.js";
 
-/** Internal doctor/migration import target for one legacy session row. */
 type SqliteSessionImportRowsParams = Pick<
   SessionAccessScope,
   "agentId" | "defaultAgentId" | "env" | "sessionKey" | "storePath"
@@ -42,7 +43,6 @@ type SqliteSessionImportRowsParams = Pick<
   beforePersistentApply?: () => void;
   allowMalformedRowRepair?: boolean;
   repairLegacyTranscript?: boolean;
-  /** Doctor-discovered history cannot replace the current logical session or window owner. */
   historicalOnly?: boolean;
   preserveExactStoredKey?: boolean;
   entry: SessionEntry;
@@ -51,7 +51,6 @@ type SqliteSessionImportRowsParams = Pick<
   transcriptMtimeMs?: number;
 };
 
-/** Summary of rows written by an internal doctor/migration import. */
 type SqliteSessionImportRowsResult = {
   sessionId: string;
   sessionKey: string;
@@ -61,7 +60,6 @@ type SqliteSessionImportRowsResult = {
 
 function resolveSqliteSessionImport(params: SqliteSessionImportRowsParams) {
   const resolvedScope = resolveSqliteScope(params);
-  // Doctor can stage the exact legacy key so canonical repair compares every alias candidate.
   const resolved = params.preserveExactStoredKey
     ? { ...resolvedScope, sessionKey: params.sessionKey }
     : resolvedScope;
@@ -77,8 +75,6 @@ function importSqliteSessionRowsInTransaction(
 ): SqliteSessionImportRowsResult {
   const { params, resolved } = prepared;
   let transcriptEvents = 0;
-  // Doctor may have staged another legacy alias in this database already. Inspect only this
-  // exact import target; runtime-wide canonical validation runs after the import phase.
   const currentEntry = readExactSessionEntryRowForCanonicalRepair(database, resolved.sessionKey, {
     allowMalformedRowRepair: params.allowMalformedRowRepair === true,
   })?.entry;
@@ -89,8 +85,6 @@ function importSqliteSessionRowsInTransaction(
     currentEntry.lifecycleRevision === params.entry.lifecycleRevision
       ? currentEntry.agentHarnessId?.trim()
       : undefined;
-  // Plugin doctor migrations can claim a legacy session before the full
-  // session import runs. Preserve that same-generation canonical owner.
   const importedEntry = {
     ...params.entry,
     ...(preservedHarnessId ? { agentHarnessId: preservedHarnessId } : {}),
@@ -121,7 +115,6 @@ function importSqliteSessionRowsInTransaction(
       ),
     );
   }
-  // Historical generations append under their existing node without changing its current pointer.
   if (!preserveHistoricalNode) {
     invalidateSessionEntryMaintenanceAgeFact(database.db);
     writeSessionEntry(database, resolved.sessionKey, importedEntry, {
@@ -155,7 +148,6 @@ function importSqliteSessionRowsInTransaction(
       stage.iterateUnseenEvents(source),
       { allowStoredAlias: true, scheduleProjectionReconcile: false, touchMutation: false },
     );
-    // Doctor imports run outside gateway requests and must finish with a complete projection.
     reconcileSessionTranscriptIndexInTransaction(database.db, params.entry.sessionId);
     publishSessionEntryCacheInvalidation(database, { sessionKey: resolved.sessionKey });
   }
@@ -185,7 +177,46 @@ function importSqliteSessionRowsInTransaction(
   };
 }
 
-/** Imports legacy session rows that share one SQLite store in one durable transaction. */
+export async function restoreColdSessionTranscriptsForImport(params: {
+  agentId: string;
+  assertCurrent?: () => void;
+  env?: NodeJS.ProcessEnv;
+  sessionIds: readonly string[];
+  storePath: string;
+}): Promise<void> {
+  const sessionIds = uniqueStrings(params.sessionIds);
+  if (sessionIds.length === 0) {
+    return;
+  }
+  const {
+    restoreSessionColdTranscript,
+    SessionColdSourceReboundError,
+    SessionColdTurnReboundError,
+  } = await import("./session-cold-storage.js");
+  for (const sessionId of sessionIds) {
+    try {
+      await restoreSessionColdTranscript(
+        {
+          agentId: params.agentId,
+          env: params.env,
+          sessionId,
+          storePath: params.storePath,
+        },
+        params.assertCurrent,
+      );
+    } catch (error) {
+      if (
+        error instanceof SessionColdTurnReboundError ||
+        error instanceof SessionColdSourceReboundError ||
+        error instanceof SessionTranscriptWriterClaimReboundError
+      ) {
+        throw error;
+      }
+      params.assertCurrent?.();
+    }
+  }
+}
+
 export async function importSqliteSessionRowsBatch(
   params: readonly SqliteSessionImportRowsParams[],
 ): Promise<SqliteSessionImportRowsResult[]> {
@@ -223,8 +254,6 @@ export async function importSqliteSessionRowsBatch(
             repairs.set(source, stage.repairLegacyTranscript(source));
           }
         }
-        // Recheck every source after the last reader, before any canonical transaction.
-        // No filesystem readers or callbacks cross the synchronous SQLite commit boundary.
         for (const validate of validators) {
           validate();
         }

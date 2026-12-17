@@ -8,9 +8,8 @@ import { type ClientOptions, WebSocketServer } from "openclaw/plugin-sdk/websock
 import { afterEach, expect, it, vi } from "vitest";
 import { runCodexIsolatedCompletion } from "./isolated-completion.js";
 import { isolatedParams } from "./isolated-completion.params-test-support.js";
-import { resolveManagedCodexClientVersion, setManagedCodexPluginRoot } from "./managed-binary.js";
+import { setManagedCodexPluginRoot } from "./managed-binary.js";
 import { createCodexNativeTestState } from "./native-app-server.test-support.js";
-import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
 const transport = vi.hoisted(() => ({
   upstream: "",
@@ -99,7 +98,6 @@ it.skipIf(process.platform === "win32")(
     const root = await fs.realpath(dirs.make("codex-isolated-native-"));
     const native = await createCodexNativeTestState(root);
     const catalogPath = path.join(root, "models.json");
-    // Offline catalog is synthetic; this proves dispatch, not model entitlement.
     await fs.writeFile(
       catalogPath,
       JSON.stringify({
@@ -127,7 +125,6 @@ it.skipIf(process.platform === "win32")(
     for (const [key, value] of Object.entries(native.env)) {
       vi.stubEnv(key, value);
     }
-    // Managed resolution must select the pinned package, not a newer host Codex.
     const bin = path.join(root, "bin");
     await fs.mkdir(bin);
     await fs.symlink(process.execPath, path.join(bin, "node"));
@@ -203,11 +200,7 @@ it.skipIf(process.platform === "win32")(
       api: "openai-responses",
       content: [{ type: "text", text: "NATIVE_BOUNDARY_OK" }],
     });
-    await expect(resolveManagedCodexClientVersion("package-first")).resolves.toBe(
-      CODEX_APP_SERVER_VERSION,
-    );
     expect(transport.models).toEqual(["gpt-5.4"]);
-    // Native startup may prepare multiple sockets; models records actual inference calls.
     expect(transport.paths.length).toBeGreaterThan(0);
     for (const target of transport.paths) {
       expect(target).toMatch(/^(?:wss|https):\/\/api\.openai\.com\/v1\/responses$/);

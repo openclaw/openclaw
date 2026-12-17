@@ -1,14 +1,10 @@
-/** Tests the attested native Claude login owner used to authorize saved history. */
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockClaudeManagedSettings } from "../../test/helpers/claude-managed-settings.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import {
-  attestClaudeNativeLoginOwner,
-  readClaudeNativeLoginOwner,
-} from "./provider-auth-claude-compat.js";
+import { attestClaudeNativeLoginOwner } from "./provider-auth-claude-compat.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const writeJson = (file: string, value: unknown) =>
@@ -31,8 +27,6 @@ function makeHome(files: {
   return home;
 }
 
-// Each synthetic token names the account a stub profile endpoint returns for it, so an
-// owner shows exactly which credential was read. Unique per call: attestations are cached.
 const tokenFor = (accountUuid: string) => `token-${accountUuid}-${randomUUID()}`;
 const credentials = (extra: Record<string, unknown> = {}) => ({
   accessToken: tokenFor("uuid-a"),
@@ -51,7 +45,6 @@ function profileFetch() {
   });
 }
 
-/** Attests with a stub endpoint and returns the owner, as the history boundary would. */
 async function attest(
   options: Parameters<typeof attestClaudeNativeLoginOwner>[0] = {},
   fetchFn: typeof fetch = profileFetch() as never,
@@ -80,7 +73,6 @@ describe("attestClaudeNativeLoginOwner", () => {
       credentials: credentials({ accessToken: tokenFor("uuid-b") }),
     });
     expect(await attest({ homeDir, platform: "linux" })).toBe("uuid:uuid-b");
-    expect(readClaudeNativeLoginOwner({ homeDir, platform: "linux" })).toBe("uuid:uuid-b");
   });
 
   it("sends only the access token, only to the Anthropic profile endpoint, bounded", async () => {
@@ -119,23 +111,19 @@ describe("attestClaudeNativeLoginOwner", () => {
       fetchFn: vi.fn(response) as never,
     });
     expect(result.owner).toBeUndefined();
-    expect(readClaudeNativeLoginOwner({ homeDir, platform: "linux" })).toBeUndefined();
     expect(await attest({ homeDir, platform: "linux" })).toBe("uuid:uuid-a");
   });
 
   describe("attestation cache", () => {
-    it("answers the synchronous check only for a token this process attested", async () => {
+    it("asks the network once per token", async () => {
       const homeDir = makeHome({ credentials: credentials() });
       const fetchFn = profileFetch();
-      expect(readClaudeNativeLoginOwner({ homeDir, platform: "linux" })).toBeUndefined();
       expect(await attest({ homeDir, platform: "linux" }, fetchFn as never)).toBe("uuid:uuid-a");
-      expect(readClaudeNativeLoginOwner({ homeDir, platform: "linux" })).toBe("uuid:uuid-a");
       expect(await attest({ homeDir, platform: "linux" }, fetchFn as never)).toBe("uuid:uuid-a");
       expect(fetchFn).toHaveBeenCalledTimes(1);
-      // A rotated token has no owner until it is attested itself.
       writeCredentials(path.join(homeDir, ".claude"));
-      expect(readClaudeNativeLoginOwner({ homeDir, platform: "linux" })).toBeUndefined();
-      expect(fetchFn).toHaveBeenCalledTimes(1);
+      expect(await attest({ homeDir, platform: "linux" }, fetchFn as never)).toBe("uuid:uuid-a");
+      expect(fetchFn).toHaveBeenCalledTimes(2);
     });
 
     it("never asks the network for an expired token, but keeps an owner attested before", async () => {
@@ -147,7 +135,6 @@ describe("attestClaudeNativeLoginOwner", () => {
       const fetchFn = profileFetch();
       expect(await attest({ homeDir, platform: "linux" }, fetchFn as never)).toBeUndefined();
       expect(fetchFn).not.toHaveBeenCalled();
-      // The same token, attested while it was still valid, keeps its owner after expiry.
       const write = (expiresAt: number) =>
         writeCredentials(path.join(homeDir, ".claude"), { accessToken: token, expiresAt });
       write(Date.parse("2030-01-01T00:00:00Z"));
@@ -158,7 +145,7 @@ describe("attestClaudeNativeLoginOwner", () => {
         platform: "linux",
         fetchFn: fetchFn as never,
       });
-      expect(later).toEqual({ owner: "uuid:uuid-a", refreshDueAt: expired - 10 * 60_000 });
+      expect(later).toEqual({ owner: "uuid:uuid-a" });
       expect(fetchFn).toHaveBeenCalledTimes(1);
     });
 
@@ -172,7 +159,8 @@ describe("attestClaudeNativeLoginOwner", () => {
         await attest({ homeDir, platform: "linux" }, fetchFn as never);
       }
       fs.writeFileSync(path.join(homeDir, ".claude", ".credentials.json"), first);
-      expect(readClaudeNativeLoginOwner({ homeDir, platform: "linux" })).toBeUndefined();
+      await attest({ homeDir, platform: "linux" }, fetchFn as never);
+      expect(fetchFn).toHaveBeenCalledTimes(66);
     });
   });
 
@@ -247,13 +235,11 @@ describe("attestClaudeNativeLoginOwner", () => {
         fs.mkdirSync(path.dirname(path.join(managedSettingsDir, file)), { recursive: true });
         writeJson(path.join(managedSettingsDir, file), value);
       };
-      // Claude skips hidden and non-JSON drop-ins.
       writeManaged("managed-settings.json", { env: { DISABLE_TELEMETRY: "1" } });
       writeManaged("managed-settings.d/.10-auth.json", { apiKeyHelper: "echo synthetic" });
       writeManaged("managed-settings.d/10-auth.txt", { env: { ANTHROPIC_API_KEY: "synthetic" } });
       expect(await attest(options)).toBe("uuid:uuid-a");
       writeManaged("managed-settings.json", { apiKeyHelper: "echo synthetic" });
-      expect(readClaudeNativeLoginOwner(options)).toBeUndefined();
       expect(await attest(options)).toBeUndefined();
       writeManaged("managed-settings.json", {});
       writeManaged("managed-settings.d/20-auth.json", { env: { ANTHROPIC_API_KEY: "synthetic" } });
@@ -270,7 +256,6 @@ describe("attestClaudeNativeLoginOwner", () => {
         }
         return realpathSync(target);
       }) as typeof fs.realpathSync);
-      expect(readClaudeNativeLoginOwner(options)).toBe("uuid:uuid-a");
       expect(await attest(options)).toBe("uuid:uuid-a");
     });
 

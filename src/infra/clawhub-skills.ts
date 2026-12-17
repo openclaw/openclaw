@@ -1,8 +1,11 @@
 import type { SkillsDetailResult } from "@openclaw/gateway-protocol";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SchemaContract } from "../../packages/gateway-protocol/src/schema-contract.js";
-import type { SkillsSearchResult } from "../../packages/gateway-protocol/src/schema/skills-search.js";
+import type {
+  SkillsSearchParams,
+  SkillsSearchResult,
+} from "../../packages/gateway-protocol/src/schema/skills-search.js";
 import {
   ClawHubRequestError,
   createClawHubError,
@@ -19,29 +22,23 @@ import {
   resolveClawHubImageUrl,
   type ClawHubFetchOptions,
 } from "./clawhub-client.js";
+import { fetchClawHubSkillCategories } from "./clawhub-skill-categories.js";
 import { reportClawHubInstallTelemetry } from "./clawhub-telemetry.js";
 
 const SKILL_CARD_MAX_BYTES = 256 * 1024;
-// Full scanner evidence can exceed the metadata reader's 16 MiB cap.
 const SKILL_VERIFICATION_MAX_BYTES = 64 * 1024 * 1024;
 
 export const CLAWHUB_SKILLS_SH_TRUST_STATE = "not-scanned-by-clawhub" as const;
 export const CLAWHUB_SKILLS_SH_TRUST_LABEL = "Not scanned by ClawHub" as const;
-/** Marks a reference ClawHub resolves from an external source it never scanned. */
 export const CLAWHUB_SKILLS_SH_REF_PREFIX = "skills-sh:" as const;
 export type ClawHubSkillsShTrustState = typeof CLAWHUB_SKILLS_SH_TRUST_STATE;
 
 export type ClawHubSkillSearchResult = SchemaContract<SkillsSearchResult["results"][number]>;
 
-/** Source variants ClawHub resolves search results from. Anything else is unidentifiable. */
 const CLAWHUB_NATIVE_SOURCE_KIND = "clawhub";
 const CLAWHUB_SKILLS_SH_SOURCE_KIND = "skills-sh";
 const CLAWHUB_SUPPORTED_INSTALL_KINDS = new Set(["clawhub", "github", "skills-sh"]);
 
-/**
- * Wire shape of one `/api/v1/search` row. ClawHub reports each result's origin under `install`,
- * never as a flat `installRef`, so the mapping below is what keeps search identity honest.
- */
 type ClawHubSkillSearchWireEntry = Omit<
   ClawHubSkillSearchResult,
   "registry" | "installRef" | "installOnly" | "trustState"
@@ -52,7 +49,7 @@ type ClawHubSkillSearchWireEntry = Omit<
 
 type ClawHubSkillTrendingWireEntry = Pick<
   ClawHubSkillSearchWireEntry,
-  "slug" | "displayName" | "source" | "install" | "official"
+  "slug" | "displayName" | "source" | "install" | "official" | "categories"
 > & {
   summary?: string | null;
   publisher?: { handle?: string | null } | null;
@@ -84,7 +81,6 @@ export type ClawHubSkillInstallResolutionResponse =
       trust?: {
         state: ClawHubSkillsShTrustState;
       };
-      /** Commit-pinned source approved by ClawHub's install resolver policy. */
       github: {
         repo: string;
         path: string;
@@ -174,36 +170,88 @@ function buildVersionOrTagSearch(params: {
 }
 
 export async function searchClawHubSkills(
-  params: ClawHubFetchOptions & {
-    query: string;
-    limit?: number;
-  },
+  params: ClawHubFetchOptions & { query: string; limit?: number },
 ): Promise<ClawHubSkillSearchResult[]> {
-  const registry = resolveClawHubBaseUrl(params.baseUrl);
-  const query = params.query.trim();
-  const request = {
-    ...params,
-    baseUrl: registry,
-  };
+  return (await searchClawHubSkillsPage(params)).results;
+}
+
+export async function searchClawHubSkillsPage(
+  params: ClawHubFetchOptions & SkillsSearchParams,
+): Promise<{ results: ClawHubSkillSearchResult[]; nextCursor?: string }> {
+  const query = params.query?.trim();
+  const request = { ...params, baseUrl: resolveClawHubBaseUrl(params.baseUrl) };
+  if (params.category) {
+    const { categories } = await fetchClawHubSkillCategories(request);
+    if (!categories.some(({ slug }) => slug === params.category)) {
+      throw new Error(`ClawHub does not advertise skill category "${params.category}".`);
+    }
+  }
   let entries: ClawHubSkillSearchWireEntry[];
+  let nextCursor: string | null | undefined;
   if (query) {
     const result = await fetchClawHubJson<{ results: ClawHubSkillSearchWireEntry[] }>({
       ...request,
       path: "/api/v1/search",
-      search: { q: query, limit: params.limit ? String(params.limit) : undefined },
+      search: {
+        q: query,
+        category: params.category,
+        limit: params.limit ? String(params.limit) : undefined,
+      },
     });
     entries = result.results ?? [];
+  } else if (params.category) {
+    const result = await fetchClawHubJson<unknown>({
+      ...request,
+      path: "/api/v1/skills",
+      search: {
+        category: params.category,
+        cursor: params.cursor,
+        limit: String(params.limit ?? 20),
+      },
+    });
+    if (!isRecord(result) || !Array.isArray(result.items)) {
+      throw new Error("Malformed ClawHub skill category page: expected an item array.");
+    }
+    nextCursor = readClawHubStringField(result, "nextCursor", "skill category page");
+    entries = result.items.map((row): ClawHubSkillSearchWireEntry => {
+      const context = "skill category listing";
+      if (!isRecord(row) || (row.latestVersion != null && !isRecord(row.latestVersion))) {
+        throw new Error(
+          "Malformed ClawHub skill category listing: invalid item or latest version.",
+        );
+      }
+      return {
+        source: CLAWHUB_NATIVE_SOURCE_KIND,
+        score: 0,
+        slug: readRequiredClawHubStringField(row, "slug", context),
+        ownerHandle: readClawHubStringField(row, "ownerHandle", context),
+        displayName: readRequiredClawHubStringField(row, "displayName", context),
+        summary: readClawHubStringField(row, "summary", context) ?? undefined,
+        icon: readClawHubStringField(row, "icon", context),
+        updatedAt: readRequiredClawHubNumberField(row, "updatedAt", context),
+        version: row.latestVersion
+          ? readRequiredClawHubStringField(row.latestVersion, "version", context)
+          : undefined,
+      };
+    });
   } else {
-    const result = await fetchClawHubJson<{ items: ClawHubSkillTrendingWireEntry[] }>({
+    const result = await fetchClawHubJson<{
+      items: ClawHubSkillTrendingWireEntry[];
+      nextCursor?: string | null;
+    }>({
       ...request,
       path: "/api/v1/trending",
-      search: { kind: "skills", limit: String(Math.min(params.limit ?? 20, 100)) },
+      search: {
+        kind: "skills",
+        cursor: params.cursor,
+        limit: String(Math.min(params.limit ?? 20, 100)),
+      },
     });
-    // Trending owns ordering and publisher identity; the plain skills list has no publisher.
-    // Both feeds enter the same source-qualified mapping before detail or install is offered.
+    nextCursor = result.nextCursor;
     entries = (result.items ?? []).map((entry) => ({
       score: 0,
       slug: entry.slug,
+      categories: entry.categories,
       displayName: entry.displayName,
       summary: entry.summary ?? undefined,
       source: entry.source,
@@ -213,7 +261,8 @@ export async function searchClawHubSkills(
       updatedAt: entry.metrics?.updatedAt ?? undefined,
     }));
   }
-  return entries.flatMap((entry) => mapClawHubSkillSearchEntry(entry, registry));
+  const results = entries.flatMap((entry) => mapClawHubSkillSearchEntry(entry, request.baseUrl));
+  return { results, ...(nextCursor ? { nextCursor } : {}) };
 }
 
 export async function fetchClawHubSkillCatalog(
@@ -303,8 +352,6 @@ export async function fetchClawHubSkillCatalog(
   });
   const items = entries.flatMap((entry) => mapClawHubSkillSearchEntry(entry, registry));
   if (trending) {
-    // Canonical trending combines publisher and listing official status. Bulk discovery
-    // needs the listing flag, which only the package metadata endpoint exposes.
     for (let offset = 0; offset < items.length; offset += 4) {
       await Promise.all(
         items.slice(offset, offset + 4).map(async (item) => {
@@ -321,7 +368,6 @@ export async function fetchClawHubSkillCatalog(
           if (!isRecord(detail) || !isRecord(detail.package)) {
             throw new Error("Malformed ClawHub skill listing: expected a package object.");
           }
-          // This route resolves packages before skills, even with family=skill.
           const listing = detail.package;
           item.official =
             listing.family === "skill" &&
@@ -336,29 +382,24 @@ export async function fetchClawHubSkillCatalog(
   return { items, ...(nextCursor ? { nextCursor } : {}) };
 }
 
-/**
- * Records each result's own source once, here, so no consumer rebuilds it. A row whose source is
- * unknown, or whose external reference is missing, is dropped rather than published under
- * `@owner/slug`: that spelling would point install at a different publisher's skill.
- */
 function mapClawHubSkillSearchEntry(
   entry: ClawHubSkillSearchWireEntry,
   registry: string,
 ): ClawHubSkillSearchResult | [] {
-  const { install: _install, source: _source, ...rest } = entry;
-  const base = { ...rest, registry, icon: resolveClawHubImageUrl(entry.icon, registry) };
-  const source = normalizeOptionalString(entry.source);
-  const installKind = normalizeOptionalString(entry.install?.kind);
-  const reference = normalizeOptionalString(entry.install?.reference);
-  // Source identifies the catalog row. Install kind only describes how ClawHub will deliver it:
-  // native ClawHub rows may legitimately be GitHub-backed.
+  const { install, source, categories, ...rest } = entry;
+  const base = {
+    ...rest,
+    ...(isStringArray(categories) ? { categories } : {}),
+    registry,
+    icon: resolveClawHubImageUrl(entry.icon, registry),
+  };
+  const installKind = normalizeOptionalString(install?.kind);
+  const reference = normalizeOptionalString(install?.reference);
   if (installKind && !CLAWHUB_SUPPORTED_INSTALL_KINDS.has(installKind)) {
     return [];
   }
-  switch (source) {
+  switch (normalizeOptionalString(source)) {
     case CLAWHUB_SKILLS_SH_SOURCE_KIND: {
-      // An external row is only installable as itself. Without its own reference there is no
-      // identity to install, so the row cannot be offered at all.
       if (!reference?.startsWith(CLAWHUB_SKILLS_SH_REF_PREFIX)) {
         return [];
       }
@@ -370,8 +411,6 @@ function mapClawHubSkillSearchEntry(
       };
     }
     case CLAWHUB_NATIVE_SOURCE_KIND: {
-      // Native rows report `owner/slug`; this repo's reference grammar is `@owner/slug`. Without
-      // a publisher the bare slug answers 409 AMBIGUOUS_SKILL_SLUG for every action.
       const ownerHandle = normalizeOptionalString(entry.ownerHandle);
       return ownerHandle ? { ...base, installRef: `@${ownerHandle}/${entry.slug}` } : [];
     }
@@ -401,7 +440,6 @@ export async function fetchClawHubSkillDetail(
     slug: string;
     ownerHandle?: string;
     version?: string;
-    /** Interactive detail reads include card and release scans; install resolution needs metadata only. */
     includeInspection?: boolean;
   },
 ): Promise<ClawHubSkillDetail> {
@@ -430,8 +468,6 @@ export async function fetchClawHubSkillDetail(
   const version = normalizeOptionalString(params.version) ?? detail.latestVersion?.version;
   const request = { ...params, baseUrl: registry, ownerHandle, version };
   const warnings: string[] = [];
-  // The version endpoint is the owner of release-specific security. Base metadata only
-  // describes latest, so it must never be relabeled as requirements for an older release.
   const [release, card] = version
     ? await Promise.allSettled([
         fetchClawHubJson<ClawHubSkillVersionDetail>({
@@ -484,8 +520,6 @@ export async function fetchClawHubSkillDetail(
             : {}),
         }
       : null,
-    // Neither listing visibility, successful card reads, nor scan verdicts assert that
-    // this exact release has a downloadable artifact. ClawHub's install resolver picks latest.
     downloadability: !version
       ? {
           status: "unknown",

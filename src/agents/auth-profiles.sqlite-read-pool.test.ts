@@ -11,9 +11,11 @@ import { captureSqliteAuthSchema as captureSchema } from "../infra/sqlite-readon
 import { admitSqliteSchema } from "../infra/sqlite-schema-facts.js";
 import { openSqliteReadOnlyDatabase as openReadonly } from "../infra/sqlite-snapshot-source.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
+import { writeSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { registerOpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
+import { persistAgentSchemaMetadata } from "../state/openclaw-agent-db-metadata-write.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { loadPersistedAuthProfileStore as loadStore } from "./auth-profiles/persisted.js";
 import {
@@ -168,7 +170,6 @@ it("reuses admitted auth table facts across readers and refreshes them after own
     reads.queries.length = 0;
     expect(inspectStore(dbPath)).toEqual(store);
     expect(readRows(dbPath)).toMatchObject({ store, state });
-    // Both readers borrow the same admitted facts after each committed write.
     expect(inspectStore(dbPath)).toEqual(store);
     expect(reads.matching(/\b(?:sqlite_master|sqlite_schema)\b/iu)).toEqual([]);
   };
@@ -222,6 +223,46 @@ it("reuses sealed format after final pool close and rejects a replacement file",
   });
 });
 
+it.each([
+  { raised: false, projected: false },
+  { raised: false, projected: true },
+  { raised: true, projected: false },
+  { raised: true, projected: true },
+])(
+  "checks the reader floor for newer auth stores ($raised, $projected)",
+  async ({ raised, projected }) => {
+    await withReaders((agentDir) => {
+      const pathname = databasePath(agentDir);
+      const version = OPENCLAW_AGENT_SCHEMA_VERSION + 1;
+      {
+        using writer = nodeSqlite.openNodeSqliteDatabase(pathname);
+        runSqliteImmediateTransactionSync(writer, () => {
+          writeSqliteUserVersion(writer, version);
+          persistAgentSchemaMetadata(
+            writer,
+            "main",
+            version,
+            raised ? version : OPENCLAW_AGENT_SCHEMA_VERSION,
+          );
+        });
+      }
+      const schema = projected
+        ? { userVersion: version, store: "table" as const, state: "table" as const }
+        : undefined;
+      expect(acquireAuthProfileReadDatabase(pathname, openReadonly, schema).status).toBe(
+        raised ? "unreadable" : "readable",
+      );
+      if (!raised) {
+        using reads = observeReads();
+        expect(acquireAuthProfileReadDatabase(pathname, openReadonly, schema).status).toBe(
+          "readable",
+        );
+        expect(reads.queries).toEqual([]);
+      }
+    });
+  },
+);
+
 it("observes foreign commits through cached readers and retains them on snapshot replacement", async () => {
   await withReaders((agentDir, open) => {
     expect(loadStore(agentDir)).toMatchObject(apiKeyStore("qa-main"));
@@ -270,7 +311,6 @@ it("closes each idle reader after thirty minutes and refreshes only reused reade
     expect(first.isOpen).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
     expect(loadStore(agentDir)).toMatchObject(apiKeyStore("qa-main"));
-    // A previously queued expiry must not close the replacement at the same path.
     staleCallback();
     expect(loadStore(agentDir)).toMatchObject(apiKeyStore("qa-main"));
     expect(open).toHaveBeenCalledTimes(3);

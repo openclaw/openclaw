@@ -16,8 +16,6 @@ export class RegistrationTestChildProcess extends ChildProcess {
     const stdout = new PassThrough();
     const stderr = new PassThrough();
     const stdio: RegistrationTestChildProcess["stdio"] = [stdin, stdout, stderr, null, null];
-    // Bun inherits getter-only stdio properties. Define the fixture's own mutable
-    // fields instead of assigning through those accessors.
     for (const [key, value] of Object.entries({
       pid,
       stdin,

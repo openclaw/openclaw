@@ -9,7 +9,6 @@ import type {
 } from "./ingress-queue-read-contract.js";
 import { DEFAULT_INGRESS_RETRY_MAX_ATTEMPTS } from "./ingress-retry-policy.js";
 
-/** Count failed channel ingress events per channel account for operator health surfaces. */
 export function countFailedChannelIngressQueueEntriesInDatabase(
   db: EngineConnection,
 ): ChannelIngressFailedHealth[] {
@@ -41,7 +40,6 @@ export function countFailedChannelIngressQueueEntriesInDatabase(
   );
 }
 
-/** Aggregate active lanes whose retry or claim state can block later ingress. */
 export function countChannelIngressQueuePressureInDatabase(
   db: EngineConnection,
   now: number,
@@ -91,19 +89,28 @@ export function countChannelIngressQueuePressureInDatabase(
         "lanes.channel_id as channelId",
         "lanes.account_id as accountId",
         eb.fn.countAll<number>().filterWhere("lanes.pressuredCount", ">", 0).as("laneCount"),
-        eb.fn
-          .sum<number>("lanes.pendingCount")
-          .filterWhere("lanes.pressuredCount", ">", 0)
+        eb
+          .cast<number>(
+            eb.fn.sum("lanes.pendingCount").filterWhere("lanes.pressuredCount", ">", 0),
+            "bigint",
+          )
           .as("pendingCount"),
-        eb.fn
-          .sum<number>("lanes.claimedCount")
-          .filterWhere("lanes.pressuredCount", ">", 0)
+        eb
+          .cast<number>(
+            eb.fn.sum("lanes.claimedCount").filterWhere("lanes.pressuredCount", ">", 0),
+            "bigint",
+          )
           .as("claimedCount"),
-        eb(
-          eb.fn.sum<number>("lanes.activeCount").filterWhere("lanes.pressuredCount", ">", 0),
-          "-",
-          eb.fn.countAll<number>().filterWhere("lanes.pressuredCount", ">", 0),
-        ).as("blockedCount"),
+        eb
+          .cast<number>(
+            eb(
+              eb.fn.sum<number>("lanes.activeCount").filterWhere("lanes.pressuredCount", ">", 0),
+              "-",
+              eb.fn.countAll<number>().filterWhere("lanes.pressuredCount", ">", 0),
+            ),
+            "bigint",
+          )
+          .as("blockedCount"),
         eb.fn
           .min<number>("lanes.oldestReceivedAt")
           .filterWhere("lanes.pressuredCount", ">", 0)

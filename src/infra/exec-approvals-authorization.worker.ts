@@ -61,7 +61,7 @@ function applyAuthorizationBatch(
         current = snapshotFromExecApprovalsRow({ path: current.path, row: { raw_json: raw } });
       }
     }
-    return { ok: true, file: current.file };
+    return { ok: true };
   });
   return { snapshot: current, outcomes };
 }

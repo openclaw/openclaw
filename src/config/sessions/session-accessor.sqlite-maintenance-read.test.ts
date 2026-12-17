@@ -155,7 +155,7 @@ it.for(["transcript backfill", "usage rollup", "new entry", "protection removal"
                   ...transcriptScope,
                   sessionEntry: { sessionId: sessionKey, updatedAt },
                 }),
-              ).resolves.toEqual({ lastMessagePreview: preview });
+              ).resolves.toEqual({ hasMessages: true, lastMessagePreview: preview });
             } else if (overlap === "usage rollup") {
               await expect(
                 usage!.writeRollup([
@@ -207,7 +207,6 @@ it.for(["transcript backfill", "usage rollup", "new entry", "protection removal"
         vi.spyOn(globalThis, "setTimeout").mockImplementation((...args) => {
           const timer = setTimer(...args);
           const delay = args[1];
-          // Observe the maintenance retry/deadline, excluding worker deadlines and idle timers.
           if (
             (completedPlans >= 1 || failedPlans > 0) &&
             typeof delay === "number" &&

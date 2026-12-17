@@ -1,7 +1,11 @@
 import type { Static } from "typebox";
 import { Type } from "typebox";
-import { MAX_TEMPLATE_UPLOAD_BASE64_LENGTH } from "../template-source-limits.js";
+import {
+  MAX_TEMPLATE_INLINE_PERSONALITY_BYTES,
+  MAX_TEMPLATE_UPLOAD_BASE64_LENGTH,
+} from "../template-source-limits.js";
 import { closedObject } from "./closed-object.js";
+import { ErrorShapeSchema } from "./error-shape.js";
 import { PluginDeclaredSurfaceSchema, PluginOperatorGrantsSchema } from "./plugins.js";
 import { NonEmptyString } from "./primitives.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
@@ -18,6 +22,7 @@ export const TemplateCatalogCoordinateSchema = closedObject({
 
 export const TemplatesCatalogSearchParamsSchema = closedObject({
   overview: Type.Optional(Type.Boolean()),
+  includeCategoryEntries: Type.Optional(Type.Boolean()),
   query: Type.Optional(Type.String({ maxLength: 200 })),
   category: Type.Optional(Type.String({ maxLength: 40 })),
   featured: Type.Optional(Type.Boolean()),
@@ -48,6 +53,7 @@ export const TemplatesCatalogSearchResultSchema = closedObject({
         closedObject({
           category: NonEmptyString,
           entries: Type.Array(TemplatesCatalogEntrySchema),
+          additionalEntries: Type.Optional(Type.Array(TemplatesCatalogEntrySchema)),
         }),
       ),
     }),
@@ -55,6 +61,10 @@ export const TemplatesCatalogSearchResultSchema = closedObject({
 });
 
 const TemplatesCatalogContentsSchema = closedObject({
+  scripts: Type.Optional(Type.Array(NonEmptyString)),
+  personalityMarkdown: Type.Optional(
+    Type.String({ maxLength: MAX_TEMPLATE_INLINE_PERSONALITY_BYTES }),
+  ),
   instructions: Type.Array(
     closedObject({
       name: NonEmptyString,
@@ -103,6 +113,7 @@ const TemplatesCatalogContentsSchema = closedObject({
       enabled: Type.Boolean(),
       schedule: NonEmptyString,
       timezone: NonEmptyString,
+      message: NonEmptyString,
     }),
   ),
 });
@@ -125,7 +136,6 @@ export const TemplatesCatalogDetailSchema = closedObject({
   contents: Type.Optional(TemplatesCatalogContentsSchema),
   createdAtMs: Type.Optional(Type.Number({ minimum: 0 })),
   categories: Type.Optional(Type.Array(NonEmptyString)),
-  /** The exact release's ClawHub audit; absent when no report describes this release. */
   security: Type.Optional(
     closedObject({
       verdict: Type.Optional(NonEmptyString),
@@ -319,17 +329,78 @@ export const TemplatesAddReviewedApplyParamsSchema = closedObject({
 
 export const TemplatesAddApplyParamsSchema = Type.Union([
   TemplatesAddReviewedApplyParamsSchema,
-  // Chat-based Add has no reviewed plan: the Gateway creates the agent and the
-  // agent's own conversation continues setup. agentId is the preferred id; the
-  // Gateway answers with the unused id it chose.
   closedObject({
     mode: Type.Literal("chat"),
     source: TemplateCatalogCoordinateSchema,
     agentId: NonEmptyString,
-    // Retry targets this admitted agent, even if the setup receipt was consumed.
     resume: Type.Optional(Type.Literal(true)),
     acknowledgeClawHubRisk: Type.Optional(Type.Boolean()),
   }),
+]);
+
+export const TemplatesScriptsReviewParamsSchema = closedObject({
+  agentId: NonEmptyString,
+  path: NonEmptyString,
+});
+export const TemplatesScriptsEnableParamsSchema = closedObject({
+  ...TemplatesScriptsReviewParamsSchema.properties,
+  reviewToken: TemplateBundledDigest,
+});
+
+export const TemplatesAddStatusParamsSchema = closedObject({
+  requestId: NonEmptyString,
+  agentId: NonEmptyString,
+});
+
+export const TemplatesAddApplyResultSchema = closedObject({
+  agentId: NonEmptyString,
+  workspace: Type.Optional(NonEmptyString),
+  outcomes: Type.Optional(
+    closedObject({
+      packages: Type.Array(
+        closedObject({
+          kind: NonEmptyString,
+          id: NonEmptyString,
+          status: NonEmptyString,
+          relationship: NonEmptyString,
+          origin: NonEmptyString,
+        }),
+      ),
+      mcpServers: Type.Array(
+        closedObject({
+          name: NonEmptyString,
+          status: NonEmptyString,
+          relationship: NonEmptyString,
+          origin: NonEmptyString,
+        }),
+      ),
+      automations: Type.Array(
+        closedObject({
+          declarationId: NonEmptyString,
+          schedulerJobId: Type.Optional(NonEmptyString),
+          status: NonEmptyString,
+          enabled: Type.Optional(Type.Boolean()),
+        }),
+      ),
+    }),
+  ),
+  status: stringLiteralUnion(["complete", "partial"]),
+  agentRetained: Type.Optional(Type.Literal(true)),
+  greetingPending: Type.Optional(Type.Literal(true)),
+  initializationPending: Type.Optional(Type.Literal(true)),
+  sessionKey: Type.Optional(NonEmptyString),
+  readiness: closedObject({
+    ready: Type.Boolean(),
+    requirements: Type.Array(closedObject({ kind: NonEmptyString, owner: NonEmptyString })),
+  }),
+  error: Type.Optional(closedObject({ code: NonEmptyString, message: NonEmptyString })),
+});
+
+export const TemplatesAddStatusResultSchema = Type.Union([
+  closedObject({ status: Type.Literal("unknown") }),
+  closedObject({ status: Type.Literal("running") }),
+  closedObject({ status: Type.Literal("settled"), result: TemplatesAddApplyResultSchema }),
+  closedObject({ status: Type.Literal("rejected"), error: ErrorShapeSchema }),
 ]);
 
 export const TemplatesUpdatePlanParamsSchema = closedObject({
@@ -473,6 +544,7 @@ const TemplateMcpDeclarationSchema = closedObject({
   url: Type.Optional(NonEmptyString),
   urlDigest: Type.Optional(NonEmptyString),
   queryParameterNames: Type.Optional(Type.Array(NonEmptyString)),
+  headerInputs: Type.Optional(Type.Array(NonEmptyString)),
   environment: Type.Optional(
     Type.Array(closedObject({ name: NonEmptyString, sourceName: NonEmptyString })),
   ),
@@ -565,7 +637,6 @@ export const TemplateLifecyclePlanResultSchema = closedObject({
   ),
   trustWarning: Type.Optional(NonEmptyString),
   manifestDisclosure: Type.Optional(TemplateManifestDisclosureSchema),
-  // Local-source review text read from the same verified archive as this plan.
   reviewFiles: Type.Optional(
     Type.Array(
       closedObject({
@@ -583,7 +654,7 @@ export const TemplateLifecyclePlanResultSchema = closedObject({
       ready: Type.Boolean(),
       requirements: Type.Array(
         closedObject({
-          kind: stringLiteralUnion(["environment", "oauth", "plugin-setup"]),
+          kind: stringLiteralUnion(["environment", "oauth", "plugin-setup", "mcp-header"]),
           owner: NonEmptyString,
         }),
       ),
@@ -602,6 +673,9 @@ export type TemplatesStatusParams = Static<typeof TemplatesStatusParamsSchema>;
 export type TemplateResourceStatus = Static<typeof TemplateResourceStatusSchema>;
 export type TemplateStatusEntry = Static<typeof TemplateStatusEntrySchema>;
 export type TemplatesStatusResult = Static<typeof TemplatesStatusResultSchema>;
+export type TemplatesAddApplyResult = Static<typeof TemplatesAddApplyResultSchema>;
+export type TemplatesAddStatusResult = Static<typeof TemplatesAddStatusResultSchema>;
+export type TemplatesAddStatusParams = Static<typeof TemplatesAddStatusParamsSchema>;
 export type TemplatesAddApplyParams = Static<typeof TemplatesAddApplyParamsSchema>;
 export type TemplatesAddReviewedApplyParams = Static<typeof TemplatesAddReviewedApplyParamsSchema>;
 export type TemplatesAddPlanParams = Static<typeof TemplatesAddPlanParamsSchema>;

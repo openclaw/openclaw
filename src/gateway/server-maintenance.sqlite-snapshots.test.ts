@@ -42,8 +42,6 @@ it("reclaims the installation's abandoned snapshots after startup reconnects", a
       fs.utimesSync(orphan.directory, old, old);
       const orphans = [orphan.directory];
       const unknown: string[] = [];
-      // More eligible copies than the former scan limit proves progress without
-      // depending on directory enumeration order; missing tokens must stay put.
       const prefix = path.join(root, "openclaw-sqlite-readonly-v2-");
       for (let index = 0; index < 256; index++) {
         const copy = fs.mkdtempSync(prefix);

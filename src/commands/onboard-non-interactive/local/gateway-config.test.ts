@@ -28,7 +28,7 @@ function applyGatewayConfig({
   nextConfig?: OpenClawConfig;
   opts?: OnboardOptions;
   env?: Record<string, string | undefined>;
-} = {}) {
+}) {
   return withEnvAsync(
     {
       OPENCLAW_GATEWAY_TOKEN: undefined,

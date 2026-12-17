@@ -32,8 +32,6 @@ export function validateUrbitBaseUrl(
     return { ok: false, error: "Invalid hostname" };
   }
 
-  // Normalize to origin so callers can't smuggle paths/query fragments into the base URL,
-  // and strip a trailing dot from the hostname (DNS root label).
   parsed.hostname = hostname;
   return { ok: true, baseUrl: parsed.origin, hostname };
 }

@@ -1,21 +1,4 @@
-import type { NormalizedUsage } from "../../agents/usage.js";
-
-export type CapabilityTransport = "local" | "gateway";
-
-export type CapabilityEnvelope = {
-  ok: boolean;
-  capability: string;
-  transport: CapabilityTransport;
-  provider?: string;
-  model?: string;
-  usage?: NormalizedUsage;
-  lastCallUsage?: NormalizedUsage;
-  attempts: Array<Record<string, unknown>>;
-  inputs?: Array<Record<string, unknown>>;
-  outputs: Array<Record<string, unknown>>;
-  ignoredOverrides?: Array<Record<string, unknown>>;
-  error?: string;
-};
+import type { CapabilityTransport } from "./result-types.js";
 
 const IMAGE_GENERATION_FLAGS = [
   "--prompt",
@@ -254,6 +237,13 @@ export const CAPABILITY_METADATA: {
   {
     id: "video.providers",
     description: "List video generation and description providers.",
+    transports: ["local"],
+    flags: ["--agent", "--json"],
+    resultShape: "provider ids and defaults",
+  },
+  {
+    id: "music.providers",
+    description: "List music generation providers.",
     transports: ["local"],
     flags: ["--agent", "--json"],
     resultShape: "provider ids and defaults",

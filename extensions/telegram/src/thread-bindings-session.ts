@@ -50,7 +50,6 @@ export function fromSessionBindingInput(params: {
   const metadata = params.input.metadata ?? {};
   const existing = params.existing;
   const targetKind = params.input.targetKind;
-  // Runtime metadata follows the target; conversation lifecycle settings still carry forward below.
   const previous =
     existing?.targetSessionKey === params.input.targetSessionKey &&
     (existing.targetKind === "subagent") === (targetKind === "subagent")
