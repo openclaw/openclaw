@@ -76,6 +76,36 @@ it("reads the primary snapshot once per list check and rechecks later events", (
   expect(canApplySessionListSnapshot(result, payload, {})).toBe(false);
 });
 
+it("shares ancestor parses only within a single list check", () => {
+  const child = row("child");
+  const parent = row("parent", { childSessions: [child.key] });
+  const root = row("root", { childSessions: [parent.key] });
+  const result = sessionsResult([child, parent, root]);
+  const reads: string[] = [];
+  let rootTime = 2;
+  const incoming = (held: GatewaySessionRow) => ({
+    ...held,
+    get updatedAt() {
+      reads.push(held.key);
+      return held === root ? rootTime : 2;
+    },
+  });
+  const payload = {
+    session: incoming(child),
+    ancestorSessions: [incoming(parent), incoming(root)],
+  };
+  expect(canApplySessionListSnapshot(result, payload, {})).toBe(true);
+  expect(reads).toEqual([child.key, parent.key, root.key]);
+  expect(canApplySessionListSnapshot(result, { ...payload, ancestorSessions: [parent] }, {})).toBe(
+    false,
+  );
+  rootTime = 0;
+  expect(canApplySessionListSnapshot(result, payload, {})).toBe(false);
+  reads.length = 0;
+  expect(canApplySessionListSnapshot(result, payload, { spawnedBy: child.key })).toBe(false);
+  expect(reads).toEqual([child.key]);
+});
+
 it("checks complete child membership in one pass on a parent update", () => {
   const parent = row("parent", { childOwnerSessionKeys: [] });
   const held = [row("main"), row("matrix:channel:!Room:example.org"), row("subagent:worker")];
