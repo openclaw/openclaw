@@ -151,6 +151,10 @@ export function resolveChannelMessageActionFacts(
   return typeof action === "string" ? CHANNEL_MESSAGE_ACTION_FACTS.get(action) : undefined;
 }
 
+export function isBoundThreadControl(action: string): action is ChannelMessageActionName {
+  return resolveChannelMessageActionFacts(action)?.threadTarget === "explicit";
+}
+
 export function isMessageToolSendActionName(action: unknown): boolean {
   const normalized = normalizeOptionalString(action) ?? "";
   return resolveChannelMessageActionFacts(normalized)?.sendsContent === true;
