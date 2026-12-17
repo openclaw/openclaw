@@ -520,6 +520,12 @@ describe("sidebar session feedback", () => {
     },
   );
 
+  const busy = new GatewayRequestError({
+    code: "UNAVAILABLE",
+    message: "Busy",
+    retryable: true,
+    retryAfterMs: 7_000,
+  });
   const parent = "agent:main:project";
   const worker = { key: "agent:main:subagent:review", kind: "direct", spawnedBy: parent } as const;
   const child = {
@@ -597,7 +603,7 @@ describe("sidebar session feedback", () => {
     harness.publishList({ result: initial });
     const direct = { key: "agent:main:direct", kind: "direct" as const };
     const paged = { ...child, spawnedBy: rows[0]!.spawnedBy };
-    const older = { ...direct, key: "agent:main:older" };
+    const older = { ...child, key: "agent:main:older" };
     list
       .mockResolvedValueOnce(initial)
       .mockResolvedValueOnce(page([direct, paged], 202))
@@ -605,24 +611,26 @@ describe("sidebar session feedback", () => {
     vi.useFakeTimers();
     await sidebar.loadMoreSidebarSessions();
     await vi.advanceTimersByTimeAsync(0);
-    expect(describeWorker).toHaveBeenCalledTimes(SIDEBAR_SESSION_PAGE_SIZE);
     expect(sidebar.findSidebarMenuSessionByKey(direct.key)).toBeDefined();
-    const pending = createDeferred<{ session: GatewaySessionRow }>();
-    describeWorker.mockReturnValueOnce(pending.promise);
+    describeWorker.mockResolvedValueOnce({ session: { ...worker, archived: true } });
+    describeWorker.mockRejectedValueOnce(busy);
     await sidebar.loadMoreSidebarSessions();
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(6999);
     expect(sidebar.findSidebarMenuSessionByKey(older.key)).toBeDefined();
     expect(sidebar.sessionData.sessionsResult?.hasMore).toBe(false);
-    expect(describeWorker).toHaveBeenCalledTimes(SIDEBAR_SESSION_PAGE_SIZE + 1);
+    expect(describeWorker.mock.calls).toEqual([
+      [paged.spawnedBy],
+      [older.spawnedBy],
+      [rows[1]!.spawnedBy],
+    ]);
     expect(children()).toContain(paged.key);
     const undo = harness.sessions.beginArchive(paged.key, undefined);
     await vi.advanceTimersByTimeAsync(0);
     expect(children()).not.toContain(paged.key);
     undo!();
-    pending.resolve({ session: { ...worker, key: rows[SIDEBAR_SESSION_PAGE_SIZE]!.spawnedBy } });
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(1);
     expect(children()).toContain(paged.key);
-    expect(describeWorker).toHaveBeenCalledTimes(rows.length);
+    expect(describeWorker).toHaveBeenCalledTimes(rows.length + 2);
     expect(children()).toContain(rows.at(-1)!.key);
     expect(list).toHaveBeenCalledTimes(3);
   });
@@ -789,12 +797,6 @@ describe("sidebar session feedback", () => {
       rows[1] = existing;
       harness.publishList({ result: page(rows, count) });
       list.mockResolvedValue(page([...rows, { ...child, updatedAt: 1 }]));
-      const busy = new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "Busy",
-        retryable: true,
-        retryAfterMs: 7_000,
-      });
       describeWorker.mockRejectedValueOnce(busy).mockRejectedValueOnce(busy);
       expect(visible()).toHaveLength(count);
       vi.useFakeTimers();

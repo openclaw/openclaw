@@ -153,6 +153,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
   let backgroundBatch: Promise<void> | undefined;
   let resumeScan: (() => void) | undefined;
   let parentLimit = SIDEBAR_SESSION_PAGE_SIZE;
+  let backgroundLimit = 0;
   const admittedParents = new Set<string>();
   const deferred = new Set<string>();
   type WorkerLookup = {
@@ -249,7 +250,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
           }
           const rows = projectWorkers(base.sessions, continuation?.sessions ?? []);
           const hasMore = page.hasMore || [...deferred].some((key) => !placed.has(key));
-          const batch = !hasMore && deferred.size ? queue : undefined;
+          const batch = !hasMore && !pendingLineage.size && deferred.size ? queue : undefined;
           if (batch && batch !== backgroundBatch) {
             const connection = sessions.captureConnectionScope();
             void batch.then(() => {
@@ -259,7 +260,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
                 connection &&
                 sessions.isConnectionScopeCurrent(connection)
               ) {
-                advanceParents();
+                advanceParents(true);
               }
             });
           }
@@ -283,7 +284,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
         return undefined;
       }
       const active = observation;
-      if (!disclose || !advanceParents()) {
+      if (!disclose || !advanceParents(false)) {
         await sessions.refreshList({ ...scope, append: true });
       }
       return sessions.isConnectionScopeCurrent(connection) ? hasNextPage(active) : undefined;
@@ -312,8 +313,9 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       observation = undefined;
     },
   };
-  function advanceParents() {
+  function advanceParents(background: boolean) {
     parentLimit = admittedParents.size + SIDEBAR_SESSION_PAGE_SIZE;
+    backgroundLimit = background ? parentLimit : 0;
     if (!deferred.size) {
       return false;
     }
@@ -352,6 +354,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       current,
       row: listed?.archived ? undefined : listed,
     };
+    let retry: Promise<void> | undefined;
     let attempt = 0;
     let outdated = false;
     const read = async () => {
@@ -375,7 +378,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
             lineageRevision += 1;
             entry.publish();
           }
-          void sleepWithAbort(resolveGatewayReadRetryDelayMs(error, attempt++), signal).then(
+          retry = sleepWithAbort(resolveGatewayReadRetryDelayMs(error, attempt++), signal).then(
             enqueue,
             () => undefined,
           );
@@ -400,9 +403,12 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     };
     function enqueue() {
       lookup.refresh = undefined;
-      queue = queue.then(() =>
-        current() ? connectionBootstrap.run(entry, read, { background: true }) : undefined,
-      );
+      queue = queue.then(async () => {
+        if (current()) {
+          await connectionBootstrap.run(entry, read, { background: true });
+          await retry;
+        }
+      });
     }
     workers.set(key, lookup);
     enqueue();
@@ -440,7 +446,8 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
         }
         const known = baseRows.get(key);
         if (!known) {
-          if (!admittedParents.has(key) && admittedParents.size >= parentLimit) {
+          const limit = shown && !previousWorker?.(key) ? backgroundLimit : parentLimit;
+          if (!admittedParents.has(key) && admittedParents.size >= limit) {
             deferred.add(row.key);
             break;
           }
