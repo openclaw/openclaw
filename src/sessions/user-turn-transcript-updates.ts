@@ -1,4 +1,3 @@
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { publishTranscriptUpdate } from "../config/sessions/session-accessor.sqlite-events.js";
 import {
   capturePreparedTranscriptModelPromptProjection,
@@ -28,10 +27,7 @@ export async function annotateStoppedUserTurn(
       if (!isUserMessage(message) || message.excludeFromContext === true) {
         return undefined;
       }
-      const stopped = asOptionalRecord(asOptionalRecord(message)?.openclawAbort);
-      return stopped?.aborted === true && stopped.runId === runId
-        ? undefined
-        : { ...message, openclawAbort: { aborted: true, runId } };
+      return { ...message, openclawAbort: { aborted: true, runId } };
     },
     { active: "sequence" },
   );
