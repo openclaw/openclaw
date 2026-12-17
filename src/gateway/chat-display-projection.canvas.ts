@@ -49,6 +49,14 @@ export function projectToolResultDetails(
   }
   const projected: Record<string, unknown> = {};
   const name = invocation.toolName ?? invocation.name;
+  if (
+    name === "exec" &&
+    record.host === "gateway" &&
+    (record.status === "running" || record.status === "completed" || record.status === "failed")
+  ) {
+    projected.host = record.host;
+    projected.status = record.status;
+  }
   if (name === "browser" && (record.browserDownload === true || readRecord(record.download))) {
     projected.browserDownload = true;
   }

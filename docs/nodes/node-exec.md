@@ -68,7 +68,7 @@ It does not copy your workspace or keep a shell open between calls.
 3. As an admin, open **Settings → Devices → Connect a device → Use SSH**. Enter a name such as `Lab`, the address, port, and SSH username. Select **Verify and save**. OpenClaw checks the connection before saving the entry in `tools.exec.machines`.
 4. Start a new chat and ask "How much disk space is left on Lab?" Check the SSH machine name in the command row. Expand a saved machine under **SSH machines** to edit or remove it.
 
-The corresponding `exec` call is `{ "machine": "Lab", "command": "df -h" }`. Use automatic routing without a sandbox or a device binding. An unknown name never falls back to local execution. Omit environment overrides, elevation, terminal, and background options.
+The corresponding `exec` call is `{ "machine": "Lab", "command": "df -h" }`. Use automatic routing without a sandbox or a device binding. An unknown name never falls back to local execution. When saved machines are available, a command without a machine or node runs locally. Check the command row for **Local** or **SSH** and the selected name. Omit environment overrides, elevation, terminal, and background options.
 
 Saving a machine makes it available to eligible agents. Command rules still apply. Full access can run commands directly. When approval is required, it applies to one call. A paired device's saved approvals do not authorize SSH commands. If SSH times out, check the remote machine before retrying because the command may still be running.
 

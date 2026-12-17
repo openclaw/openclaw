@@ -317,7 +317,7 @@ export async function dispatchNodeSystemRun(params: {
       : "";
   const output = [stdout, stderr, errorText, outcomeNote].filter(Boolean).join("\n");
   const label = params.request.machine
-    ? `Machine: ${params.request.machine.name}`
+    ? `Execution host: SSH machine ${params.request.machine.name}\nCommand output:`
     : `Node: ${params.target.nodeId}`;
   return {
     content: [

@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { EXEC_WAIT_RECIPE } from "./bash-tools.exec-output.js";
 
 export const EXEC_AUTO_REVIEW_GUIDANCE =
@@ -7,7 +8,10 @@ export function describeExecTool(params?: {
   hasCronTool?: boolean;
   hasProcessTool?: boolean;
   autoReview?: boolean;
+  parameters?: unknown;
 }): string {
+  const properties = asOptionalRecord(asOptionalRecord(params?.parameters)?.properties);
+  const machines = asOptionalRecord(properties?.machine)?.enum;
   const continuation =
     params?.hasProcessTool === false
       ? ["Run shell and wait for completion."]
@@ -22,7 +26,9 @@ export function describeExecTool(params?: {
       ? "For continuous monitoring with future alerts, check automations for supported saved watchers. Ordinary background output cannot wake you to report new events."
       : undefined,
     ...continuation,
-    "Omit host/node to use the session's configured host.",
+    Array.isArray(machines) && machines.length
+      ? `Saved SSH machines (complete list, no lookup needed): ${JSON.stringify(machines)}. For SSH, set machine to the exact name, even for one machine. Omitting machine and node runs locally on the Gateway. Use the returned execution host and output when reporting results.`
+      : "Omit host/node to use the session's configured host.",
     params?.hasCronTool
       ? "A one-time wait in this conversation is one background command; saved, recurring or cross-session follow-ups use automations."
       : undefined,

@@ -582,6 +582,19 @@ it.each([
   );
 });
 
+it("keeps the local exec destination through history projection but not for pending approval", () => {
+  const row = (status: string) => ({
+    role: "toolResult",
+    toolName: "exec",
+    toolCallId: status,
+    content: [text("output")],
+    details: { status, host: "gateway" },
+  });
+  const [failed, pending] = projectStable([row("failed"), row("approval-pending")]);
+  expect(failed?.details).toMatchObject({ host: "gateway" });
+  expect(pending?.details).toBeUndefined();
+});
+
 const execStatus = { exitCode: 7, durationMs: 12.5, cwd: "/workspace", ok: false };
 it.each([
   ["exec", { ...execStatus, sessionKey: "agent:helper:main" }, {}],

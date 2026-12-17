@@ -40,6 +40,12 @@ it.each([
   expect(resolve(name, args).kind).toBe(kind);
 });
 
+it("uses the reported exec host ahead of the requested SSH name", () => {
+  const args = { command: "hostname", machine: "Lab" };
+  expect(resolve("exec", args).target).toBe("SSH · Lab");
+  expect(resolve("exec", args, { host: "gateway" }).target).toBe("Local");
+});
+
 it("unwraps shell commands", () => {
   expect(resolve("bash", { command: "sh -lc 'echo hi'" }).command).toBe("echo hi");
 });

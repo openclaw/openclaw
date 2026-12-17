@@ -1,12 +1,8 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
-import {
-  execMachineLabel,
-  unwrapToolCallForDisplay,
-} from "../../../../src/agents/tool-display-call.js";
+import { unwrapToolCallForDisplay } from "../../../../src/agents/tool-display-call.js";
 import { resolveExecCode, resolveExecTitle } from "../../../../src/agents/tool-display-exec.js";
 import { t } from "../../i18n/index.ts";
-import { registerChatToolLabelsEnglish } from "../../i18n/locales/en-chat-tool-labels.ts";
 import {
   MAX_DIFF_RENDER_LINES,
   buildWriteDiffLines,
@@ -21,6 +17,7 @@ import {
 } from "./tool-call-diff.ts";
 import {
   COMMAND_TOOL_NAMES,
+  execTargetLabel,
   PATCH_TOOL_NAMES,
   resolveToolCallInput,
   type ToolCallKind,
@@ -144,7 +141,6 @@ function appendHunk(
 }
 
 function sectionLabel(section: PatchSection): string {
-  registerChatToolLabelsEnglish();
   if (section.operation === "update" && section.path !== section.sourcePath) {
     return t("chat.toolCards.patch.move", { source: section.sourcePath, path: section.path });
   }
@@ -495,7 +491,7 @@ function buildToolCallView(
       kind,
       title: COMMAND_TOOL_NAMES.has(key) ? resolveExecTitle(args) : undefined,
       command: shellWrapper?.[2] ?? command,
-      target: key === "exec" ? execMachineLabel(args) : undefined,
+      target: key === "exec" ? execTargetLabel(args, source.details) : undefined,
       code: resolveExecCode(args),
     };
   }

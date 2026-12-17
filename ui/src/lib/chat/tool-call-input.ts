@@ -1,4 +1,16 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
+import { execMachineLabel } from "../../../../src/agents/tool-display-call.js";
+import { registerChatToolLabelsEnglish } from "../../i18n/locales/en-chat-tool-labels.ts";
+import { registerEnglishCatalog, t } from "../reactive/i18n.ts";
+
+registerEnglishCatalog(registerChatToolLabelsEnglish);
+
+export function execTargetLabel(args: unknown, details: unknown) {
+  return asOptionalRecord(details)?.host === "gateway"
+    ? t("chat.toolCards.localExecution")
+    : execMachineLabel(args);
+}
 
 export type ToolCallKind = "command" | "read" | "edit" | "write" | "search" | "fetch" | "generic";
 

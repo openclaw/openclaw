@@ -13,6 +13,20 @@ const processTool = createProcessTool();
 afterEach(() => vi.restoreAllMocks());
 
 describe("tool descriptions", () => {
+  it("shows only eligible SSH names in the model's exec description", () => {
+    const machines = { Cedar: { host: "lab.example", user: "operator", port: 22 } };
+    const config = { tools: { exec: { machines } } };
+    const [exec] = finalizeAgentTools({
+      tools: [createLazyExecTool({ config })],
+      hookContext: {},
+      wrapBeforeToolCallHook: false,
+    });
+    const description = expectDefined(exec, "finalized exec").description;
+    expect(description).toContain("Cedar");
+    expect(description).not.toContain("lab.example");
+    expect(createExecTool({ config, node: "desk" }).description).not.toContain("Cedar");
+  });
+
   it("describes workdir as the command's working directory", () => {
     expect(execTool.parameters.properties.workdir).toMatchObject({
       description: expect.stringMatching(/working directory/i),

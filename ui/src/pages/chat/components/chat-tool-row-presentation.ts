@@ -2,13 +2,15 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion"
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
-  execMachineLabel,
   unwrapToolCallForDisplay,
   unwrapToolResultTextForDisplay,
 } from "../../../../../src/agents/tool-display-call.js";
-import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
-import { PATCH_TOOL_NAMES, resolveToolCallInput } from "../../../lib/chat/tool-call-input.ts";
+import {
+  execTargetLabel,
+  PATCH_TOOL_NAMES,
+  resolveToolCallInput,
+} from "../../../lib/chat/tool-call-input.ts";
 import type { ToolCallView } from "../../../lib/chat/tool-call-view.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { pathDisplayName } from "../../../lib/path-display.ts";
@@ -17,8 +19,6 @@ import {
   readSubagentCancellation,
   resolveSessionLaunchPresentation,
 } from "../chat-spawned-subagent.ts";
-
-registerChatToolLabelsEnglish();
 
 const TOOL_ROW_VERB_KEYS = {
   read: ["reading", "read", "readFailed", "read"],
@@ -111,7 +111,7 @@ export function toolOperationLabel(
   if (input.kind === "command") {
     const command = typeof args?.command === "string" ? args.command : undefined;
     if (command?.trim()) {
-      const machine = call.name === "exec" ? execMachineLabel(args) : undefined;
+      const machine = call.name === "exec" ? execTargetLabel(args, card.details) : undefined;
       const label =
         outcome === "running"
           ? t("chat.toolCards.runningCommand", { command: commandPreview(command) })

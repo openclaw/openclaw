@@ -168,6 +168,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
     displaySummary: EXEC_TOOL_DISPLAY_SUMMARY,
     get description() {
       return describeExecTool({
+        parameters: tool.parameters,
         hasCronTool: defaults?.hasCronTool === true,
         autoReview: defaults?.mode === "auto",
       });
@@ -219,9 +220,9 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       }
       let params = requestPreparation.normalizeParams(args);
       const host = resolveExecHost(params, defaults);
+      const machines = availableExecMachines(defaults);
       let machine;
       if (params.machine !== undefined) {
-        const machines = availableExecMachines(defaults);
         const name = params.machine;
         const settings =
           machines && typeof name === "string" && Object.hasOwn(machines, name)
@@ -752,7 +753,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         if (toolAborted) {
           throw createAbortError("Tool execution was aborted", { cause: signal?.reason });
         }
-        return finish(
+        const toolResult =
           completed.status === "settled"
             ? buildExecForegroundResult({
                 outcome: completed.outcome,
@@ -760,9 +761,15 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
                 warningText: getWarningText(),
                 session: run.session,
               })
-            : buildExecRunningResult(run, requestedYieldMs, warnings),
-          run.session,
-        );
+            : buildExecRunningResult(run, requestedYieldMs, warnings);
+        if (host === "gateway" && machines && Object.keys(machines).length) {
+          toolResult.details.host = host;
+          const output = toolResult.content[0];
+          if (output?.type === "text") {
+            output.text = `Execution host: local (Gateway). No saved SSH machine was used.\n${output.text}`;
+          }
+        }
+        return finish(toolResult, run.session);
       } catch (error) {
         if (toolAborted) {
           throw createAbortError("Tool execution was aborted", { cause: signal?.reason });
