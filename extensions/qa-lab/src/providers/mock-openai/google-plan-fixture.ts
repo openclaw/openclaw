@@ -1,5 +1,5 @@
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
-import * as crabline from "@openclaw/crabline";
+import { startGooglePlanServer } from "@openclaw/crabline";
 import {
   fetchWithSsrFGuard,
   ssrfPolicyFromHttpBaseUrlAllowedOrigin,
@@ -10,23 +10,9 @@ import { GOOGLE_PLAN_QA_CLIENT, GOOGLE_PLAN_TOKEN_URL } from "./google-plan-wire
 const PLAN_SCOPE = "https://www.googleapis.com/auth/generative-language.peruserquota";
 const hash = (value: string) => createHash("sha256").update(value).digest("base64url");
 const jsonPart = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
-type PlanFixture = {
-  manifest: {
-    baseUrl: string;
-    authorizeUrl: string;
-    tokenUrl: string;
-    tokenAudience: string;
-    interactionsUrl: string;
-  };
-  close(): Promise<void>;
-};
 
-export async function startGooglePlanFixture(responseText: string): Promise<PlanFixture> {
-  const start = Reflect.get(crabline, "startGooglePlanServer");
-  if (typeof start !== "function") {
-    throw new Error("The pinned Crabline package does not yet export startGooglePlanServer");
-  }
-  return await start({ tokenAudience: "google", responseText });
+export function startGooglePlanFixture(responseText: string) {
+  return startGooglePlanServer({ tokenAudience: "google", responseText });
 }
 
 export async function seedGooglePlanGrant({
@@ -35,7 +21,7 @@ export async function seedGooglePlanGrant({
   tokenUrl,
   tokenAudience,
   interactionsUrl,
-}: PlanFixture["manifest"]) {
+}: Awaited<ReturnType<typeof startGooglePlanFixture>>["manifest"]) {
   const local = new URL(baseUrl);
   if (
     local.protocol !== "http:" ||
