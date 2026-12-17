@@ -183,15 +183,19 @@ it("keeps hosted timing changes out of native command partitions", async () => {
 });
 
 it.each(["hybrid", "blacksmith", "github"])(
-  "plans measured and fallback command allocations on %s",
+  "keeps command timing keys within backend worker policies on %s",
   (runnerBackend) => {
     const commands = createNodeTestShardBundles({ ...planOptions, runnerBackend }).flatMap(
       commandGroups,
     );
     expect(commands.length).toBeGreaterThan(0);
-    const measured = commands.filter((group) => group.timing_key?.includes("#file-parallel-8"));
-    expect(measured.length > 0).toBe(runnerBackend !== "github");
-    expect(commands.some((group) => group.timing_key?.includes("#file-parallel-2"))).toBe(true);
+    const policy =
+      runnerBackend === "github"
+        ? /#file-parallel-2(?:#|$)/u
+        : /#file-parallel-(?:2|8)(?:#|$)/u;
+    for (const group of commands) {
+      expect(group.timing_key).toMatch(policy);
+    }
   },
 );
 
