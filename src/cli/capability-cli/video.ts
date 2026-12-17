@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { extensionForMime, normalizeMimeType } from "@openclaw/media-core/mime";
+import { detectMime, extensionForMime, normalizeMimeType } from "@openclaw/media-core/mime";
 import {
   parseStrictFiniteNumber,
   parseStrictPositiveInteger,
@@ -19,6 +19,81 @@ import { registerLocalProvidersCommand, runCapabilityCommand } from "./providers
 import type { CapabilityEnvelope } from "./result-types.js";
 
 const GENERATED_VIDEO_DOWNLOAD_TIMEOUT_MS = 120_000;
+
+async function resolveVideoOutputTarget(params: {
+  output: string;
+  buffer?: Buffer;
+  mimeType?: string;
+  fileName?: string;
+  index: number;
+  count: number;
+}): Promise<{
+  filePath: string;
+  mimeType: string | undefined;
+  isDerivedTarget: boolean;
+}> {
+  const resolvedOutput = resolveFilesystemPath(params.output);
+  const parsed = path.parse(resolvedOutput);
+  const detectedMime = params.buffer
+    ? ((await detectMime({ buffer: params.buffer, headerMime: params.mimeType })) ??
+      params.mimeType)
+    : params.mimeType;
+  const normalizedMime = normalizeMimeType(detectedMime);
+  const requestedMime = normalizeMimeType(await detectMime({ filePath: resolvedOutput }));
+  const ext =
+    parsed.ext && requestedMime === normalizedMime
+      ? parsed.ext
+      : extensionForMime(normalizedMime) || path.extname(params.fileName ?? "") || parsed.ext;
+  const filePath =
+    params.count <= 1
+      ? path.join(parsed.dir, `${parsed.name}${ext}`)
+      : path.join(parsed.dir, `${parsed.name}-${String(params.index + 1)}${ext}`);
+  return {
+    filePath,
+    mimeType: normalizedMime ?? params.mimeType,
+    isDerivedTarget: params.count > 1 || (Boolean(parsed.ext) && filePath !== resolvedOutput),
+  };
+}
+
+async function publishVideoOutputFile<T>(params: {
+  publishOutputFileAtomically: typeof import("../media-output.js").publishOutputFileAtomically;
+  output: string;
+  filePath: string;
+  isDerivedTarget: boolean;
+  writeTemp: (tempPath: string) => Promise<T>;
+}): Promise<T> {
+  const existingDerivedError = () =>
+    new Error(
+      `Refusing to overwrite existing file at derived output path ${params.filePath} (requested --output ${params.output}).`,
+    );
+  if (
+    params.isDerivedTarget &&
+    (await fs
+      .lstat(params.filePath)
+      .then(() => true)
+      .catch(() => false))
+  ) {
+    throw existingDerivedError();
+  }
+  try {
+    return await params.publishOutputFileAtomically({
+      filePath: params.filePath,
+      noClobber: params.isDerivedTarget,
+      writeTemp: params.writeTemp,
+    });
+  } catch (error) {
+    if (
+      params.isDerivedTarget &&
+      error &&
+      typeof error === "object" &&
+      "code" in error &&
+      error.code === "EEXIST"
+    ) {
+      throw existingDerivedError();
+    }
+    throw error;
+  }
+}
 
 const parseVideoOption = createEnumOptionParser();
 const VIDEO_RESOLUTIONS = ["360P", "480P", "540P", "720P", "768P", "1080P"] as const;
@@ -147,19 +222,18 @@ export function registerVideoCapabilityCommands(capability: Command): void {
                 );
                 const response = download.response;
                 if (output && response.body) {
-                  const mimeType = normalizeMimeType(video.mimeType);
-                  const ext =
-                    extensionForMime(mimeType) ||
-                    path.extname(video.fileName ?? "") ||
-                    path.extname(output);
-                  const resolvedOutput = resolveFilesystemPath(output);
-                  const parsed = path.parse(resolvedOutput);
-                  const filePath =
-                    result.videos.length <= 1
-                      ? path.join(parsed.dir, `${parsed.name}${ext}`)
-                      : path.join(parsed.dir, `${parsed.name}-${String(index + 1)}${ext}`);
-                  const size = await publishOutputFileAtomically({
-                    filePath,
+                  const target = await resolveVideoOutputTarget({
+                    output,
+                    mimeType: video.mimeType,
+                    fileName: video.fileName,
+                    index,
+                    count: result.videos.length,
+                  });
+                  const size = await publishVideoOutputFile({
+                    publishOutputFileAtomically,
+                    output,
+                    filePath: target.filePath,
+                    isDerivedTarget: target.isDerivedTarget,
                     writeTemp: async (tempPath) => {
                       await pipeline(
                         Readable.fromWeb(
@@ -176,7 +250,7 @@ export function registerVideoCapabilityCommands(capability: Command): void {
                       return writtenSize;
                     },
                   });
-                  return { path: filePath, mimeType: video.mimeType, size };
+                  return { path: target.filePath, mimeType: video.mimeType, size };
                 }
                 const videoMaxBytes = resolveGeneratedMediaMaxBytes(cfg, "video");
                 videoBuffer = await readResponseWithLimit(response, videoMaxBytes, {
@@ -194,6 +268,30 @@ export function registerVideoCapabilityCommands(capability: Command): void {
             }
 
             signal?.throwIfAborted();
+            if (output) {
+              const target = await resolveVideoOutputTarget({
+                output,
+                buffer: videoBuffer!,
+                mimeType: video.mimeType,
+                fileName: video.fileName,
+                index,
+                count: result.videos.length,
+              });
+              await publishVideoOutputFile({
+                publishOutputFileAtomically,
+                output,
+                filePath: target.filePath,
+                isDerivedTarget: target.isDerivedTarget,
+                writeTemp: async (tempPath) => {
+                  await fs.writeFile(tempPath, videoBuffer!, { flag: "wx" });
+                },
+              });
+              return {
+                path: target.filePath,
+                mimeType: target.mimeType,
+                size: videoBuffer!.byteLength,
+              };
+            }
             return await writeOutputAsset({
               buffer: videoBuffer!,
               mimeType: video.mimeType,
