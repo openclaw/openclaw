@@ -132,6 +132,33 @@ it.each(["regular", "symlinked"])(
   },
 );
 
+it("keeps a checkout beneath relocated private storage editable while registered", async () => {
+  const root = tempDirs.make("openclaw-private-worktree-");
+  const storage = path.join(root, "storage");
+  const admin = path.join(storage, "admin");
+  const checkout = path.join(admin, "topic");
+  const marker = path.join(checkout, ".git");
+  const readme = path.join(checkout, "README.md");
+  const registration = path.join(storage, "worktrees", "topic");
+  await fs.mkdir(checkout, { recursive: true });
+  await fs.mkdir(path.dirname(registration));
+  await fs.symlink(admin, registration, process.platform === "win32" ? "junction" : "dir");
+  await fs.writeFile(path.join(root, ".git"), "gitdir: storage\n");
+  await fs.writeFile(path.join(storage, "HEAD"), "ref: refs/heads/main\n");
+  await fs.writeFile(marker, "gitdir: ..\n");
+  await fs.writeFile(path.join(admin, "commondir"), "..\n");
+  await fs.writeFile(path.join(admin, "gitdir"), `${marker}\n`);
+  for (const workspace of [root, checkout]) {
+    await expectRoot(workspace, readme, workspace);
+    await expectRoot(workspace, readme, workspace, true);
+    await expectProtected(workspace, marker);
+    await expectProtected(workspace, path.join(admin, "HEAD"));
+    await expectProtected(workspace, path.join(storage, "HEAD"));
+  }
+  await fs.unlink(registration);
+  await expectProtected(root, readme);
+});
+
 it("keeps separate and symlinked markers out of sibling worktree admission", async () => {
   const root = tempDirs.make("openclaw-workspace-registration-");
   const common = path.join(root, "storage");

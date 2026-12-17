@@ -376,29 +376,37 @@ it.each([
   "regular worktree marker",
   "symlinked worktree marker",
   "relocated administration directory",
+  "private directory above the checkout",
   "nested empty marker",
 ])("edits a nested checkout README and protects Git storage with a %s", async (layout) => {
   const parent = await fs.realpath(tempDirs.make("openclaw-workspace-enclosing-storage-"));
   const fixture = path.join(parent, "workspace");
   await fs.mkdir(fixture);
   const storage = path.join(fixture, "repo.git");
-  const root = path.join(storage, "checkout");
+  const checkout = path.join(storage, "checkout");
+  const adminAboveCheckout = layout === "private directory above the checkout";
+  const relocateAdmin = adminAboveCheckout || layout === "relocated administration directory";
+  const relocated = path.join(adminAboveCheckout ? storage : checkout, "administration");
+  const root = adminAboveCheckout ? path.join(relocated, "topic") : checkout;
   const project = layout === "nested empty marker" ? path.join(root, "docs") : root;
-  const relocated = path.join(root, "administration");
   if (layout === "separate directory") {
     await git(fixture, "init", "--template=", `--separate-git-dir=${storage}`, root);
   } else {
     const source = await repository(fixture, "source");
     await git(source, "clone", "--quiet", "--bare", "--template=", source, storage);
-    await git(storage, "worktree", "add", "--quiet", "--detach", root);
+    await git(storage, "worktree", "add", "--quiet", "--detach", checkout);
     if (layout === "symlinked worktree marker") {
       const marker = path.join(root, ".git");
       const pointer = path.join(root, "pointer");
       await fs.rename(marker, pointer);
       await fs.symlink(pointer, marker, "file");
-    } else if (layout === "relocated administration directory") {
-      const admin = await git(root, "rev-parse", "--absolute-git-dir");
+    } else if (relocateAdmin) {
+      const admin = await git(checkout, "rev-parse", "--absolute-git-dir");
       await fs.rename(admin, relocated);
+      if (adminAboveCheckout) {
+        await fs.rename(checkout, root);
+        await fs.writeFile(path.join(relocated, "gitdir"), `${path.join(root, ".git")}\n`);
+      }
       await fs.symlink(relocated, admin, process.platform === "win32" ? "junction" : "dir");
       await fs.writeFile(path.join(relocated, "commondir"), `${storage}\n`);
       await fs.writeFile(path.join(root, ".git"), `gitdir: ${relocated}\n`);
@@ -428,7 +436,7 @@ it.each([
     await expect(fs.readFile(readme, "utf8")).resolves.toBe("ready\n");
     const description = path.join(workspace === root ? alias : storage, "description");
     await expectMutationsDenied(execute, description, /Git metadata/);
-    if (layout === "relocated administration directory") {
+    if (relocateAdmin) {
       await expectMutationsDenied(execute, path.join(relocated, "description"), /Git metadata/);
     }
   }

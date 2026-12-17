@@ -317,16 +317,16 @@ function* isGitMetadata(
   synchronous: boolean,
 ): WorkspaceReads<boolean> {
   const { directory, gitFile, gitDir, commonDir } = repository;
-  function inStorage(root: string): boolean {
+  function inStorage(root: string, checkout: string): boolean {
     return (
       isPathInside(root, target) &&
-      !(isPathStrictlyInside(root, directory) && isPathInside(directory, target))
+      !(isPathStrictlyInside(root, checkout) && isPathInside(checkout, target))
     );
   }
-  if (target === gitFile || (gitDir !== commonDir && inStorage(gitDir))) {
+  if (target === gitFile || (gitDir !== commonDir && inStorage(gitDir, directory))) {
     return true;
   }
-  if (!inStorage(commonDir)) {
+  if (!inStorage(commonDir, directory)) {
     return false;
   }
   if (!workspace || !isPathInside(workspace, target)) {
@@ -337,7 +337,7 @@ function* isGitMetadata(
     !nested ||
     !isPathStrictlyInside(commonDir, nested.directory) ||
     target === nested.gitFile ||
-    isPathInside(nested.gitDir, target)
+    inStorage(nested.gitDir, nested.directory)
   );
 }
 
