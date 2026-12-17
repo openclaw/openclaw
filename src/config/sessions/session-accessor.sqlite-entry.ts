@@ -416,7 +416,7 @@ async function patchSqliteSessionEntrySnapshot(
           expectedCreationIdentity: targetIdentity,
         })
       : undefined;
-  let cancellation = params.cancellation;
+  const cancellation = params.cancellation;
   type Scoped = {
     execution: NonNullable<typeof options.retainedExecution>;
     sessionWrite: NonNullable<AgentDatabaseRequestExecutionSource["sessionWrite"]>;
@@ -499,10 +499,10 @@ async function patchSqliteSessionEntrySnapshot(
       return exclusive();
     }
     const ordinary = async () => {
-      cancellation = undefined;
       if (typeof params.update !== "function" && params.update.kind === "lifecycle") {
         params.update.lifecycle.visibleActivityAt = await terminal.readOriginalActivity();
       }
+      terminal.assertCurrent();
       return exclusive();
     };
     terminal.assertCurrent();
@@ -585,6 +585,7 @@ async function patchSqliteSessionEntrySnapshot(
   const pendingCommit = runAdmittedPatch(
     resolved,
     async () => {
+      cancellation?.assertCurrent();
       if (useWorker) {
         const source = await prepareSessionSourceAuthority(sourceAssertion);
         const locality: "same-store" | "cross-store" =
@@ -625,6 +626,7 @@ async function patchSqliteSessionEntrySnapshot(
             const publish = await runOpenClawAgentWriteWithYieldingAdmission(
               (writeDatabase) => {
                 assertCapturedSource(writeDatabase);
+                cancellation?.assertCurrent();
                 options.workerGuard?.assertCurrent?.();
                 if (options.shouldCommit?.() === false) {
                   return undefined;

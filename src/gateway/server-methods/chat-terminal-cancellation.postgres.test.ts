@@ -9,8 +9,13 @@ import { getEnvironmentData } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Client } from "pg";
 import { expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../../test/helpers/promise.js";
 import * as entryOwner from "../../config/sessions/session-accessor.sqlite-entry.js";
+import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import * as cancellationHandoff from "../../config/sessions/terminal-cancellation-handoff.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { resetDatabaseEngineSelectionForTest } from "../../infra/database-engine/context.test-support.js";
@@ -41,6 +46,12 @@ const connectionString = typeof configured === "string" ? configured : undefined
 it
   .skipIf(!connectionString)
   .for([
+    "fallback-current",
+    "fallback-activity",
+    "fallback-queue",
+    "fallback-unconfirmed",
+    "fallback-owner-activity",
+    "fallback-owner-queue",
     "disjoint",
     "trajectory",
     "trajectory-nested",
@@ -66,6 +77,9 @@ it
       mode === "trajectory-nested" ||
       mode === "trajectory-same-session" ||
       mode === "trajectory-maintenance";
+    const fallbackMode = mode.startsWith("fallback-");
+    const fallbackOwnerMode = mode === "fallback-owner-activity" || mode === "fallback-owner-queue";
+    const unconfirmed = mode === "unconfirmed" || mode === "fallback-unconfirmed";
     await using cleanup = new AsyncDisposableStack();
     const prefix = "terminal_" + randomUUID().replaceAll("-", "").slice(0, 12);
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "oc-stop-"));
@@ -151,6 +165,12 @@ it
       };
       failedRunEffect: boolean;
     }> = [];
+    let fallbackOwnerCurrent = true;
+    let fallbackOwnerRefusals = 0;
+    let fallbackActivityReads = 0;
+    let fallbackSourceChecks = 0;
+    let fallbackQueueTask: object | undefined;
+    const fallbackRead = createDeferred();
     let armPreviewFailure: (() => Promise<void>) | undefined;
     let previewFaultArmed = false;
     const terminalScope = new AsyncLocalStorage<boolean>();
@@ -197,6 +217,15 @@ it
           for (const task of params.queues.get(params.storePath)?.pending ?? []) {
             if (!before.has(task)) {
               queueTasks.set(task, { label: params.label, callers });
+              if (
+                (mode === "fallback-queue" || mode === "fallback-owner-queue") &&
+                terminalScope.getStore() &&
+                params.timing &&
+                "operationLabel" in params.timing &&
+                params.timing.operationLabel === "session-entry-target.patch"
+              ) {
+                fallbackQueueTask = task;
+              }
               const fifo = fifoScope.getStore();
               if (fifoMode && fifo && params.resource) {
                 expect(fifoTasks[fifo]).toBeUndefined();
@@ -285,7 +314,39 @@ it
       vi
         .spyOn(cancellationHandoff, "bindTerminalCancellationTarget")
         .mockImplementation((op, owner) => {
-          bindCancellation(op, owner);
+          bindCancellation(
+            op,
+            fallbackMode && owner.runId === runId && owner.sessionKey === target
+              ? {
+                  ...owner,
+                  assertCurrent() {
+                    owner.assertCurrent();
+                    if (!fallbackOwnerCurrent) {
+                      fallbackOwnerRefusals++;
+                      throw new Error("Captured cancellation owner expired before commit");
+                    }
+                  },
+                  async readOriginalActivity() {
+                    await annotate(JSON.stringify({ mode, phase: "fallback-activity-starting" }));
+                    const activity = await owner.readOriginalActivity();
+                    await annotate(JSON.stringify({ mode, phase: "fallback-activity-read" }));
+                    fallbackActivityReads++;
+                    if (mode === "fallback-activity") {
+                      rotateAgentEventLifecycleGeneration();
+                    }
+                    if (mode === "fallback-owner-activity") {
+                      fallbackOwnerCurrent = false;
+                    }
+                    if (mode === "fallback-queue" || mode === "fallback-owner-queue") {
+                      expect(holdFallback).toBeTypeOf("function");
+                      await holdFallback!();
+                    }
+                    fallbackRead.resolve();
+                    return activity;
+                  },
+                }
+              : owner,
+          );
           if (owner.runId === runId && owner.sessionKey === target) {
             cancellationOperations.add(op);
           }
@@ -328,6 +389,21 @@ it
         return terminalScope.run(phase === "end", () =>
           initial(nextScope, op, {
             ...opts,
+            ...(fallbackMode && cancellation
+              ? {
+                  workerGuard: {
+                    ...opts?.workerGuard,
+                    source: composeSessionSourceAssertion(
+                      [opts?.workerGuard?.source],
+                      (assertSources) => {
+                        assertSources();
+                        fallbackSourceChecks++;
+                      },
+                      { hasOpaqueCheck: true },
+                    ),
+                  },
+                }
+              : {}),
             onCommitted(entry, ...rest) {
               appliedCounts.set(operationId, (appliedCounts.get(operationId) ?? 0) + 1);
               if (cancellation) {
@@ -380,7 +456,7 @@ it
           work,
           state,
           assertCurrent,
-          mode === "unconfirmed" && terminalScope.getStore() && factory
+          unconfirmed && terminalScope.getStore() && factory
             ? (retained) => {
                 const bound: { admission?: SqliteWorkerOperationAdmission } = {};
                 const result = factory({
@@ -411,6 +487,9 @@ it
       );
     void entryProbe;
     void settlementProbe;
+    if (fallbackMode) {
+      await annotate(JSON.stringify({ mode, phase: "fallback-gateway-starting" }));
+    }
     const gw = await startGatewayWithClient({
       token: randomUUID(),
       scopes: ["operator.read", "operator.write", "operator.admin"],
@@ -464,6 +543,9 @@ it
       }
     });
     await gw.server.startupSettled;
+    if (fallbackMode) {
+      await annotate(JSON.stringify({ mode, phase: "fallback-gateway-ready" }));
+    }
     const rpc = <T>(method: string, params: object) =>
       gw.client.request<T>(method, params, { timeoutMs: 30_000 });
     const a = (
@@ -551,6 +633,9 @@ it
       .toMatchObject({ id: a, writer: runId, status: null });
     const prior = await row();
     expect(prior).toMatchObject({ id: a, writer: runId, status: null });
+    if (fallbackMode) {
+      await annotate(JSON.stringify({ mode, phase: "fallback-run-ready", runId }));
+    }
     const assertCommittedCancellation = () => {
       expect(cancellationOperations.size).toBe(1);
       expect(committed).toEqual([runId]);
@@ -692,6 +777,18 @@ it
     let holder: Promise<unknown> | undefined,
       holderPid: number | undefined,
       waiter: number | undefined;
+    const holdFallback = async () => {
+      const active = createDeferred();
+      holder = watch(
+        detachedOwner.runInDetachedAsyncContext(() =>
+          runOpenClawAgentWriteAdmission({ agentId: "main", path: file }, async () => {
+            active.resolve();
+            await release.promise;
+          }),
+        ),
+      );
+      await withinTest(active.promise, signal);
+    };
     if (
       mode === "same-session" ||
       mode === "disjoint" ||
@@ -877,6 +974,9 @@ it
       }
     }
     let replied = false;
+    if (fallbackMode) {
+      await annotate(JSON.stringify({ mode, phase: "fallback-stop-requested" }));
+    }
     const stop = watch(
       rpc("chat.abort", { sessionKey: target, runId, userInitiated: true })
         .then((result) => {
@@ -896,15 +996,55 @@ it
           throw error;
         }),
     );
+    if (fallbackMode) {
+      await withinTest(
+        awaitGateBeforeSettlement(
+          fallbackRead.promise,
+          stop,
+          "Stop settled without entering the required exclusive fallback",
+        ),
+        signal,
+      );
+    }
     await withinTest(Promise.all([abort.promise, closed.promise, entered.promise]), signal);
+    if (fallbackMode) {
+      await annotate(JSON.stringify({ mode, phase: "fallback-read-observed" }));
+      expect(fallbackActivityReads).toBe(1);
+      if (mode === "fallback-queue" || mode === "fallback-owner-queue") {
+        await expect
+          .poll(
+            () =>
+              Boolean(
+                fallbackQueueTask &&
+                agentDatabaseWriteAdmissionState.queues
+                  .get(file)
+                  ?.pending.some((task) => task === fallbackQueueTask),
+              ),
+            { timeout: 8_000 },
+          )
+          .toBe(true);
+        expect(committed).toEqual([]);
+        expect(replied).toBe(false);
+        if (mode === "fallback-owner-queue") {
+          fallbackOwnerCurrent = false;
+        } else {
+          rotateAgentEventLifecycleGeneration();
+        }
+        release.resolve();
+        await holder;
+      }
+    }
     if (
+      fallbackOwnerMode ||
+      mode === "fallback-activity" ||
+      mode === "fallback-queue" ||
       mode === "rollback" ||
       mode === "stale-run" ||
       mode === "stale-generation" ||
       mode === "stale-source" ||
-      mode === "unconfirmed"
+      unconfirmed
     ) {
-      if (mode === "unconfirmed") {
+      if (unconfirmed) {
         await withinTest(lost.promise, signal);
         const sus = await rpc<{ suspensionId: string }>("gateway.suspend.prepare", {
           requestId: suspensionRequestId,
@@ -922,15 +1062,19 @@ it
         expect(replied).toBe(false);
         reportLoss.resolve();
       }
-      await expect(stop).rejects.toThrow();
+      await expect(stop).rejects.toMatchObject({ code: "UNAVAILABLE", gatewayCode: "UNAVAILABLE" });
       expect(replied).toBe(false);
       expect(committed).toEqual([]);
+      if (fallbackOwnerMode) {
+        expect(fallbackOwnerCurrent).toBe(false);
+        expect(fallbackOwnerRefusals).toBeGreaterThan(0);
+      }
       const saved = await row();
       expect(events.filter((phase) => phase === "end")).toHaveLength(1);
       if (mode === "stale-run") {
         expect(saved.writer).toBe("successor");
       }
-      if (mode !== "unconfirmed") {
+      if (!unconfirmed) {
         expect(saved.run).not.toBe(runId);
         expect(saved.status).not.toBe("killed");
       } else {
@@ -1062,6 +1206,9 @@ it
       }
     }
     expect(await stop).toMatchObject({ aborted: true, runIds: [runId] });
+    if (fallbackMode) {
+      expect(fallbackSourceChecks).toBeGreaterThan(0);
+    }
     await annotate(
       JSON.stringify({ phase: "terminal-callback-count", runId, committedEvents, events }),
     );

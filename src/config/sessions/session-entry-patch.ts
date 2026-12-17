@@ -111,6 +111,7 @@ export async function patchSessionEntryInWorker(params: {
     readCustody: source?.readCustody,
     releaseSource,
     candidateKind: "session-entry-patch",
+    requireConfirmedCommit: Boolean(params.reduction?.terminalCancellation),
     decodeCandidate(candidate) {
       const delta = candidate.entryDelta;
       if (!delta) {
@@ -428,6 +429,7 @@ export async function runSessionEntryWorkerOperation<
   decodeCandidate?: (candidate: Candidate) => void;
   releaseSource?: () => void | Promise<void>;
   candidateKind: Candidate["kind"];
+  requireConfirmedCommit?: boolean;
   sessionWrite?: AgentDatabaseRequestExecutionSource["sessionWrite"];
   retainedExecution?: OpenClawAgentDatabaseExecution;
   prepareWorker?: SessionEntryWorkerPreparation;
@@ -533,14 +535,12 @@ export async function runSessionEntryWorkerOperation<
               }
               acknowledged ||= matchesReceipt(settlement.admitted.admission.committed?.facts);
               unknown =
-                (params.sessionWrite?.kind === "terminal-cancellation" &&
-                  nativeSettlement.kind !== "completed") ||
+                (params.requireConfirmedCommit && nativeSettlement.kind !== "completed") ||
                 settlement.admitted.admission.settlement?.kind !== "completed" ||
                 (unknown && !acknowledged);
             }
             const commitKnown =
-              params.sessionWrite?.kind !== "terminal-cancellation" ||
-              (settlement.admitted !== undefined && !unknown);
+              !params.requireConfirmedCommit || (settlement.admitted !== undefined && !unknown);
             const committed = acknowledged && commitKnown ? settlement.candidate : undefined;
             if (committed) {
               params.onAgentCommitReceipt?.(committed);
