@@ -21,6 +21,10 @@ export type DirectThreadTitleOwner = {
   threadId: string | number;
 };
 
+export function supportsPrivateThreadTitles(channel?: string) {
+  return channel === "telegram";
+}
+
 export function directThreadTitleRef(owner: Partial<DirectThreadTitleOwner>) {
   const channel = normalizeOptionalLowercaseString(owner.channel);
   const accountId = normalizeOptionalAccountId(owner.accountId);
@@ -65,6 +69,9 @@ export function sessionThreadTitleRoute(
 ) {
   if (entry?.topicNameRoute !== undefined) {
     return entry.topicNameRoute ?? undefined;
+  }
+  if(!entry?.topicName && !supportsPrivateThreadTitles(deliveryContextFromSession(entry)?.channel)){
+    return undefined;
   }
   const origin = sessionDeliveryOrigin(entry);
   if (entry?.topicName && origin?.threadId != null) {

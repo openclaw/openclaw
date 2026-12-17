@@ -341,7 +341,7 @@ describe("Telegram recorded session destinations", () => {
     expectDelivery("agent:ops:acp:bound", deliveryContext("telegram:555", "7"));
   });
 
-  async function seedLegacyPrivateTitle(topicName: string) {
+  async function seedLegacyPrivateTitle(topicName: string | undefined) {
     await upsertSessionEntry({
       storePath,
       sessionKey: privateTopicKey,
@@ -441,9 +441,9 @@ describe("Telegram recorded session destinations", () => {
     expect(serviceCalls).not.toContain("sendChatAction");
   });
 
-  it("keeps delivery on the active account when a previous account renames its private topic", async () => {
+  it.each(["Original",undefined])("keeps delivery on the active account when a previous account renames its private topic (%s)", async (previous) => {
     const bot = await createBot(false, true, cfg, true);
-    await seedLegacyPrivateTitle("Original");
+    await seedLegacyPrivateTitle(previous);
     await recordSessionMetaFromInbound({
       storePath,
       sessionKey: privateTopicKey,
@@ -464,7 +464,7 @@ describe("Telegram recorded session destinations", () => {
       });
     const moved = entry(privateTopicKey);
     expect(moved?.topicName).toBeUndefined();
-    expect((await read("default"))?.topicName).toBe("Original");
+    expect((await read("default"))?.topicName).toBe(previous);
     expect(moved?.delivery).toMatchObject({
       context: { accountId: "work" },
       origin: { accountId: "work" },
@@ -476,6 +476,7 @@ describe("Telegram recorded session destinations", () => {
         forum_topic_edited: { name: "Personal" },
       }),
     );
+    await evictPrivateTopic("default");
     const updated = entry(privateTopicKey);
     expect(updated?.topicName).toBeUndefined();
     expect(updated?.displayName).toBe("New Chat");

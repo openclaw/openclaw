@@ -435,15 +435,22 @@ describe("session-store-runtime", () => {
     ).toBeUndefined();
   });
 
-  it("keeps a rename from the previous bot out of the active Gateway session", async () => {
+  it.each(["mirrored","untitled","route"])("keeps a rename from the previous bot out of the active Gateway session (%s)", async (previous) => {
     const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
-    await seedMirroredTopic(scope.sessionKey);
     const ctx = {
       Provider: "telegram",
       From: "telegram:direct:456",
       To: "telegram:456",
       MessageThreadId: 77,
     };
+    if(previous==="mirrored"){
+      await seedMirroredTopic(scope.sessionKey);
+    }else{
+      await recordSessionMetaFromInbound({...scope,ctx:{...ctx, ChatType:"direct", AccountId:"alerts"}});
+      if(previous==="route"){
+        await updateLastRoute({...scope,channel:"telegram", to:ctx.To, accountId:"work",threadId:77});
+      }
+    }
     await recordSessionMetaFromInbound({
       ...scope,
       ctx: { ...ctx, AccountId: "work", ConversationLabel: "Taylor" },
@@ -452,18 +459,22 @@ describe("session-store-runtime", () => {
     const before = await active();
     expect.soft(before?.delivery).toMatchObject({ context: { accountId: "work" } });
     expect.soft(resolveGatewaySessionDisplayName(scope.sessionKey, before)).toBe("Taylor");
+    for (const AccountId of ["unseen","alerts"]) {
     await recordSessionMetaFromInbound({
       ...scope,
       keepDeliveryRoute: true,
       createIfMissing: false,
       ctx: {
         ...ctx,
-        AccountId: "alerts",
+        AccountId,
         ChatType: "direct",
         ThreadLabel: "Invoices",
         ThreadLabelSource: "explicit",
       },
     });
+    }
+    const unseen=await getSessionEntryAsync({...scope, readConsistency:"latest",threadTitleFor:{channel:"telegram",accountId:"unseen",peerId:"456",threadId:77}});
+    expect(unseen?.topicName).toBeUndefined();
     const after = await active();
     expect.soft(resolveGatewaySessionDisplayName(scope.sessionKey, after)).toBe("Taylor");
     expect.soft(after).toEqual(before);
