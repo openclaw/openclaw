@@ -1,6 +1,8 @@
-import { TOOL_NAME_SEPARATOR } from "../../agents/agent-bundle-mcp-names.js";
 import { runWithSessionMcpRequestSignal } from "../../agents/agent-bundle-mcp-request-context.js";
-import { loadSessionMcpConfig } from "../../agents/agent-bundle-mcp-runtime-config.js";
+import {
+  listSessionMcpNamespaces,
+  loadSessionMcpConfig,
+} from "../../agents/agent-bundle-mcp-runtime-config.js";
 import {
   acquireSessionMcpRuntime,
   materializeBundleMcpToolsForRun,
@@ -99,15 +101,8 @@ export async function loadWorkerConfiguredMcpTools(params: {
   const allowed = shouldCreateBundleMcpRuntimeForAttempt({
     toolsEnabled: true,
     toolsAllow: params.fixedListing ? undefined : params.toolsAllow,
-    resolveConfiguredMcpNamespaces: () => {
-      const { loaded, safeServerNamesByServer } = resolveMcp();
-      return configuredServerNames(config).flatMap((name) => {
-        const safeName = Object.hasOwn(loaded.mcpServers, name)
-          ? safeServerNamesByServer.get(name)
-          : undefined;
-        return safeName ? [`${safeName}${TOOL_NAME_SEPARATOR}`] : [];
-      });
-    },
+    resolveConfiguredMcpNamespaces: () =>
+      listSessionMcpNamespaces(resolveMcp(), configuredServerNames(config)),
   });
   if (!allowed || Object.keys(resolveMcp().loaded.mcpServers).length === 0) {
     return undefined;

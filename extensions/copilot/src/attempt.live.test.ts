@@ -1,8 +1,8 @@
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CopilotClient } from "@github/copilot-sdk";
-import type { SessionConfig } from "@github/copilot-sdk";
+import { CopilotClient } from "@microsoft/copilot-sdk";
+import type { CreateSessionOptions } from "@microsoft/copilot-sdk";
 import { createOpenClawCodingTools } from "openclaw/plugin-sdk/agent-harness";
 import type {
   AgentMessage,
@@ -19,6 +19,7 @@ import { createCopilotTestHostCapabilities } from "./host-capability.test-suppor
 type SettledTurnFinalizationAttemptParams = Parameters<
   NonNullable<AgentHarnessV2["finalizeSettledTurn"]>
 >[0]["attempt"];
+import { buildCopilotClientOptions } from "./client-options.js";
 import type { CopilotClientPool } from "./runtime.js";
 
 const liveToolState = vi.hoisted(() => ({
@@ -174,24 +175,30 @@ function resolveLiveAuthMode(): LiveAuthMode | undefined {
     : undefined;
 }
 
-function wrapLiveSessionConfig(config: SessionConfig): SessionConfig {
-  const onPermissionRequest = config.onPermissionRequest;
-  const onUserInputRequest = config.onUserInputRequest;
+function wrapLiveSessionConfig(config: CreateSessionOptions): CreateSessionOptions {
+  const onPermissionRequest = config.permissions?.onRequest;
+  const onUserInputRequest = config.interaction?.onUserInputRequest;
   return {
     ...config,
     ...(onPermissionRequest
       ? {
-          onPermissionRequest: async (...args: Parameters<typeof onPermissionRequest>) => {
-            liveToolState.permissionRequests += 1;
-            return onPermissionRequest(...args);
+          permissions: {
+            ...config.permissions,
+            onRequest: async (...args: Parameters<typeof onPermissionRequest>) => {
+              liveToolState.permissionRequests += 1;
+              return onPermissionRequest(...args);
+            },
           },
         }
       : {}),
     ...(onUserInputRequest
       ? {
-          onUserInputRequest: async (...args: Parameters<typeof onUserInputRequest>) => {
-            liveToolState.userInputRequests += 1;
-            return onUserInputRequest(...args);
+          interaction: {
+            ...config.interaction,
+            onUserInputRequest: async (...args: Parameters<typeof onUserInputRequest>) => {
+              liveToolState.userInputRequests += 1;
+              return onUserInputRequest(...args);
+            },
           },
         }
       : {}),
@@ -203,8 +210,7 @@ function createLivePool(): CopilotClientPool {
 
   return {
     async acquire(key, options) {
-      const { copilotHome, ...clientOptions } = options;
-      const client = new CopilotClient({ ...clientOptions, baseDirectory: copilotHome });
+      const client = new CopilotClient(buildCopilotClientOptions(options));
       activeClients.add(client);
       return {
         key,
@@ -257,10 +263,13 @@ async function resolveLiveAttemptFacts(
     };
   }
 
-  const client = new CopilotClient({
-    baseDirectory: copilotHome,
-    gitHubToken: authMode.gitHubToken,
-  });
+  const client = new CopilotClient(
+    buildCopilotClientOptions({
+      copilotHome,
+      gitHubToken: authMode.gitHubToken,
+      useLoggedInUser: false,
+    }),
+  );
   try {
     await client.start();
     const catalog = await client.rpc.models.list({});

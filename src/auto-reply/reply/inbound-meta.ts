@@ -731,19 +731,12 @@ export function buildInboundUserContext(
       blocks.push(historyText);
       if (pendingGroupHistory?.retainQueuedRows) {
         pendingGroupHistory.ownBlock = historyText;
-        const replyEntry = replyTarget?.entry;
-        if (
-          replyEntry &&
-          pendingGroupHistory.own.some((row) => row.editable?.entry === replyEntry)
-        ) {
-          pendingGroupHistory.replyTarget = replyTarget;
-        }
       }
       hasHistory = true;
     }
   }
 
-  if (pendingGroupHistory?.retainQueuedRows && replyTarget?.retainedEntry) {
+  if (pendingGroupHistory?.retainQueuedRows) {
     pendingGroupHistory.replyTarget = replyTarget;
   }
 
