@@ -28,11 +28,13 @@ the saved steps visible. A failed refresh keeps the last update and offers a ret
 
 ## OpenClaw system care
 
-Open **Settings → Ask OpenClaw** to talk to the system setup and repair agent. To open it alongside your current page, use the **Ask OpenClaw** command-palette action. The full page and dockable panel share one machine-wide conversation whose durable history lives on the Gateway. Closing the UI never cancels a turn; reopening Ask OpenClaw shows the completed conversation. The panel opens only on the right and hides itself while the full page is open. It starts at 400 pixels wide and remembers its own width between 360 and 480 pixels. On phones it opens as a full-width sheet without changing the saved desktop width.
+Open **Settings → Ask OpenClaw** for setup and repair, or choose **Ask OpenClaw** from the command palette to open the right panel. Both share one machine-wide conversation stored on the Gateway. Closing the UI lets the turn finish. Reopen it to see the reply. The panel hides while the full page is open. It starts at 400 pixels and remembers widths from 360 to 480 pixels. On phones it opens full width and preserves the desktop width.
 
-If no AI provider is configured, Ask OpenClaw offers **Connect an AI provider**. If a configured runtime fails to start or verify, the conversation stays visible with the actual error and **Retry**. Sending stays disabled until verification succeeds. Retry checks the runtime without resending your earlier message or clearing your draft.
+If no provider is configured, choose **Connect an AI provider**. If runtime verification fails, the conversation shows the error. **Retry** checks the runtime again and preserves your draft and earlier messages. Sending resumes after verification succeeds.
 
 Ask OpenClaw has its own identity. Greetings and command planning use the configured owner's model and runtime policy without loading that owner's workspace persona files, such as `SOUL.md` and `IDENTITY.md`.
+
+With a [required native worker](/gateway/cloud-workers/native-inference), the worker answers setup questions. To inspect or change the Gateway, use Settings or type an exact command such as `config get gateway.port`. The Gateway asks for confirmation before applying changes.
 
 Onboarding suggestions can focus the recommended answer when nothing else has focus. If you have already focused the composer or another control, arriving suggestions leave your keyboard focus there.
 

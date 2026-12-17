@@ -111,10 +111,9 @@ documentation when a proxy owns identity.
 A working Control UI shell with a blank widget usually points to layers 3–6,
 not board storage.
 
-Documentation:
+Further reading:
 
-- https://docs.openclaw.ai/web/control-ui
-- https://docs.openclaw.ai/web/dashboards
-- https://docs.openclaw.ai/web/dashboard-architecture
-- https://docs.openclaw.ai/gateway/tailscale
-- https://docs.openclaw.ai/cli/mcp/apps (MCP Apps sandbox listener)
+- [Control UI](https://docs.openclaw.ai/web/control-ui)
+- [Session Dashboards](https://docs.openclaw.ai/web/dashboards)
+- [Tailscale](https://docs.openclaw.ai/gateway/tailscale)
+- [MCP Apps](https://docs.openclaw.ai/cli/mcp/apps) (MCP Apps sandbox listener)

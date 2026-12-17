@@ -90,11 +90,7 @@ type EnglishCatalog = TranslationMap & {
       sessionSharing: TranslationMap & Record<"draft", string>;
       workspaceFiles: TranslationMap & Record<"copyPath", string>;
       toolCards: TranslationMap & Record<"activity" | "review" | "verbs", TranslationMap>;
-      systemNotice: TranslationMap &
-        Record<
-          "guardian" | "automationRecovery" | "gatewayRestarted" | "claudeCliTaskNotification",
-          TranslationMap
-        >;
+      systemNotice: TranslationMap & { guardian: TranslationMap };
       mermaid: TranslationMap;
       questions: TranslationMap;
       imageLightbox: TranslationMap;
@@ -1368,7 +1364,6 @@ const startupEnglish = {
     attachmentPrompt: "What would you like to do with these files?",
     categories: { navigation: "Navigation" },
   },
-  dreaming: {},
   modelProviders: {},
   searchPage: {},
   usage: {
@@ -1543,7 +1538,7 @@ const startupEnglish = {
       startingModel: "Waiting for a response",
       waitingForLocalModel: "Waiting for the local model to respond",
       waitingForModelSlot: "Waiting for a free model slot",
-      waitingForState: "Temporarily busy—retrying",
+      waitingForState: "Temporarily busy—waiting",
     },
     archivedSessionDisabled: "This session is archived. Unarchive it to continue the conversation.",
     subagentViewOnly: "View-only subagent",
@@ -1663,9 +1658,6 @@ const startupEnglish = {
     newIncognitoSession: "New Incognito session",
     systemNotice: {
       guardian: {},
-      automationRecovery: {},
-      gatewayRestarted: {},
-      claudeCliTaskNotification: {},
     },
     skillLearned: {},
     progressLabels: {},

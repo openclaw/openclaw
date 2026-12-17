@@ -587,8 +587,9 @@ export async function restoreSubagentRunsFromDisk(params: {
   assertCurrent?: () => void;
 }) {
   const context = params.context ?? captureOpenClawStateWorkerContext();
+  const mode = params.mergeOnly ? "resident" : "full";
   return withSubagentRegistryRestore(context, () =>
-    consumeFreshSubagentRegistryRows(context, (restored) => {
+    consumeFreshSubagentRegistryRows(context, mode, (restored) => {
       params.assertCurrent?.();
       if (!params.mergeOnly) {
         reconcileRetiredSubagentRegistryWrites(params.runs, restored);

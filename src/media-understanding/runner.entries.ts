@@ -58,6 +58,7 @@ import {
   assertMediaExecutionCurrent,
   executeProviderRequest,
   resolveAudioModelBearerEntry,
+  resolveMediaRequestHeaders,
   type ResolveModelBearerToken,
   resolveProviderExecutionAuth,
   resolveProviderRequestContext,
@@ -236,16 +237,21 @@ export async function runProviderEntry(params: {
     const entryHeaders = new Set(
       Object.keys(entry.request?.headers ?? {}).map((name) => name.toLowerCase()),
     );
-    const headerNames = Object.keys(sectionRequest.headers ?? {}).filter(
-      (name) => !entryHeaders.has(name.toLowerCase()),
-    );
+    const headerNames = Object.keys(
+      resolveMediaRequestHeaders(
+        entry.request?.auth ?? sectionRequest.auth,
+        sectionRequest.headers,
+      ) ?? {},
+    ).filter((name) => !entryHeaders.has(name.toLowerCase()));
     const useBearer = !entry.request?.auth && sectionRequest.auth?.mode === "authorization-bearer";
+    const useHeader = !entry.request?.auth && sectionRequest.auth?.mode === "header";
     return {
       ...params.config,
       request: await params.request.resolveModelRequest(
         { request: sectionRequest },
         headerNames,
         useBearer,
+        useHeader,
       ),
     };
   };
@@ -340,8 +346,14 @@ export async function runProviderEntry(params: {
           ...entry,
           request: await params.request.resolveModelRequest(
             entry,
-            Object.keys(entry.request.headers ?? {}),
+            Object.keys(
+              resolveMediaRequestHeaders(
+                entry.request.auth ?? sectionRequest?.auth,
+                entry.request.headers,
+              ) ?? {},
+            ),
             capability !== "audio" && entry.request.auth?.mode === "authorization-bearer",
+            entry.request.auth?.mode === "header",
           ),
         }
       : entry;
