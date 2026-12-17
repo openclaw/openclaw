@@ -96,6 +96,30 @@ it("derives the beta header after the payload hook removes clearing", async () =
   }
 });
 
+it.each(["none", "long"] as const)(
+  "keeps server tool clearing independent of %s profile retention",
+  async (cacheRetentionDefault) => {
+    vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);
+    for await (const { payload, headers } of capturePaths({
+      cacheRetentionDefault,
+      cacheTtlPruning: { tools: { deny: ["lookup"] } },
+    })) {
+      expect(payload.context_management).toEqual({
+        edits: [clearingEdit(60_000, 12_500, ["lookup"])],
+      });
+      expect(headers.get("anthropic-beta")).toContain(contextBeta);
+      if (cacheRetentionDefault === "none") {
+        expect(payload).not.toHaveProperty("system.0.cache_control");
+      } else {
+        expect(payload).toHaveProperty("system.0.cache_control", {
+          type: "ephemeral",
+          ttl: "1h",
+        });
+      }
+    }
+  },
+);
+
 it("derives thresholds and tool exclusions", async () => {
   const tools = context.tools.flatMap((tool) =>
     ["lookup", "read", "write", "exec", "search", "special+tool"].map((name) =>

@@ -314,8 +314,8 @@ it("prepares and reuses an exact repository commit without a Gateway workspace",
       resident.exec({ ...identity, ...command, argv: [...command.argv] }),
     );
   }
-  const bind = (sourceIdentity = binding, workspace = preparedWorkspace) =>
-    bindingRepository.bindPreparedRepository(sourceIdentity, workspace);
+  const bind = (sourceIdentity = binding) =>
+    bindingRepository.bindPreparedRepository(sourceIdentity, preparedWorkspace);
   for (const [sourceIdentity, workspace] of [
     [binding, { ...preparedWorkspace, workspaceDir: origin }],
     [{ ...binding, origin: `${source.origin}-different` }, preparedWorkspace],

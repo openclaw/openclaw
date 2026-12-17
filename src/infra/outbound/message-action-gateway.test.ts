@@ -21,7 +21,7 @@ function runGatewayAction(
   params: Record<string, unknown>,
   input: Omit<Partial<ActionInput>, "gateway"> & {
     gateway?: Partial<NonNullable<ActionInput["gateway"]>>;
-  } = {},
+  },
 ) {
   return runMessageAction({
     cfg: createEnabledMessageActionConfig("gatewaychat"),

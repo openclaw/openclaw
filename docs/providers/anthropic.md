@@ -329,7 +329,8 @@ them as normal replies and sends the signed block back unchanged.
 These models bind retained thinking to the preceding system prompt, tools, and
 history. OpenClaw keeps that prefix stable: it pins the system prompt, and
 tool loops, retries, and later turns append to history. Workspace instructions,
-skills, and permission changes arrive as appended updates. Changing provider,
+skills, and permission changes replace the system prompt on the next request:
+one cache miss per real change. Changing provider,
 model, transport, or selected personal profile, or compacting, starts a new
 prefix. The deprecated `appendOnlyRuntimeContext` and `inHistorySystemUpdates`
 replay-policy fields are ignored. See
@@ -383,9 +384,9 @@ price). The serving model does not need to be in your OpenClaw fallback chain.
 
 - Only safety-classifier declines trigger it. Rate limits, overloads, and server errors use normal [model failover](/concepts/model-failover).
 - A mid-stream decline keeps the partial text as the prefix the fallback model continues from; the declined model's reasoning and tool calls are discarded.
-- If the fallback model also declines, the turn fails with the refusal. OpenClaw does not retry or advance to another model.
+- If the fallback model also declines, OpenClaw continues with the next configured fallback through [safety refusal failover](/concepts/model-failover#safety-refusal-failover) (every category except `reasoning_extraction`), with a bounded history handoff. Without one, or when all decline, the turn fails with the refusal.
 - The assistant message records a `provider_fallback` diagnostic with `fromModel` and `toModel`, and `responseModel` names the model that answered. OpenClaw prices Opus 4.8 fallback turns at Opus 4.8 rates. The billed partial from a mid-stream decline is not included in OpenClaw's estimate.
-- OAuth (including Claude CLI), proxy base URLs, Bedrock, Vertex, and Foundry requests surface refusals as errors.
+- OAuth (including Claude CLI), proxy base URLs, Bedrock, Vertex, and Foundry requests skip the in-request fallback and go straight to [safety refusal failover](/concepts/model-failover#safety-refusal-failover).
 
 See Anthropic's [refusals and fallback guide](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback).
 

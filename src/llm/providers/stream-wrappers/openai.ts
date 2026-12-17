@@ -6,6 +6,7 @@ import {
   resolveOpenAIReasoningEffortForModel,
   supportsOpenAIReasoningEffort,
 } from "@openclaw/ai/internal/openai";
+import { clearOpenAICompletionsToolFields } from "@openclaw/ai/internal/openai-completions-compat";
 import {
   filterCodeModePayloadTools,
   isCodeModeModelVisibleToolName,
@@ -334,11 +335,13 @@ export function createOpenAICompletionsToolsCompatWrapper(
     if (readOpenAICompletionsCompat(model)?.supportsTools !== false) {
       return underlying(model, context, options);
     }
-    return streamWithPayloadPatch(underlying, model, context, options, (payloadObj) => {
-      delete payloadObj.tools;
-      delete payloadObj.tool_choice;
-      delete payloadObj.parallel_tool_calls;
-    });
+    return streamWithPayloadPatch(
+      underlying,
+      model,
+      context,
+      options,
+      clearOpenAICompletionsToolFields,
+    );
   };
 }
 

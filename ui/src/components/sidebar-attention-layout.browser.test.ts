@@ -414,7 +414,9 @@ describe.runIf("__vitest_browser__" in globalThis)("Inbox panel layout", () => {
     const { page } = await import("vitest/browser");
     const shell = shellFor();
     const timed = { ...authWarning, arrivedAtMs: Date.now() - 300_000 };
-    mountPanel(panelParams(inboxEntries([timed], [])), shell);
+    const params = panelParams(inboxEntries([timed], []));
+    params.onNavigate = vi.fn();
+    mountPanel(params, shell);
     const row = part(shell, "summary");
     const age = part(shell, "age");
     const dismiss = part(shell, "dismiss");
@@ -428,6 +430,14 @@ describe.runIf("__vitest_browser__" in globalThis)("Inbox panel layout", () => {
     expect(bounds(dismiss).right).toBe(bounds(part(shell, "mobile-close")).right);
     expect(style(age).visibility).toBe("hidden");
     expect({ row: bounds(row).height, title: bounds(part(shell, "entity")).width }).toEqual(before);
+
+    await page.elementLocator(part(shell, "header")).hover();
+    await page.elementLocator(dismiss).click();
+    expect(params.onDismiss).toHaveBeenCalledExactlyOnceWith(timed.dismissal);
+    expect(params.onNavigate).not.toHaveBeenCalled();
+    await page.elementLocator(part(shell, "navigation-link")).click();
+    expect(params.onNavigate).toHaveBeenCalledExactlyOnceWith("config", undefined);
+    expect(params.onDismiss).toHaveBeenCalledTimes(1);
   });
 
   it("keeps mobile controls touch-sized and the sheet header visually continuous", () => {

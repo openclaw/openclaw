@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import * as timers from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
@@ -6,6 +7,7 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import { expectCollected } from "../../test-utils/retention.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read.js";
 import { resolveSqliteTranscriptScope } from "./session-accessor.sqlite-scope.js";
@@ -259,20 +261,41 @@ it.each([
             inspected.resolve();
             return pending;
           });
-        const controller = new AbortController();
-        const waiting = waitForSessionTranscriptProjection(scope, controller.signal);
-        await inspected.promise;
         if (boundary === "publication-cancel") {
-          const reason = new Error("cancel projection publication wait");
-          controller.abort(reason);
-          await expect(waiting).rejects.toMatchObject({ name: "AbortError", cause: reason });
+          const requestContext = new AsyncLocalStorage<object>();
+          const cancelReader = async () => {
+            const context = {};
+            const controller = new AbortController();
+            const waiting = requestContext.run(context, () =>
+              waitForSessionTranscriptProjection(scope, controller.signal),
+            );
+            await inspected.promise;
+            await timers.setImmediate();
+            const reason = new Error("cancel projection publication wait");
+            controller.abort(reason);
+            let aborted = false;
+            try {
+              await waiting;
+            } catch (error) {
+              aborted =
+                error instanceof Error && error.name === "AbortError" && error.cause === reason;
+            }
+            return { cancelled: new WeakRef(context), aborted };
+          };
+          const { cancelled, aborted } = await cancelReader();
+          expect(aborted).toBe(true);
+          expect(status).toHaveBeenCalledTimes(1);
+          status.mockClear();
+          await expectCollected(cancelled);
           expect(isSessionTranscriptIndexReconcileRunning(options)).toBe(true);
         } else {
+          const waiting = waitForSessionTranscriptProjection(scope);
+          await inspected.promise;
           const closing = retire();
           await expect(waiting).resolves.toBeUndefined();
           await closing;
+          expect(status).toHaveBeenCalledTimes(1);
         }
-        expect(status).toHaveBeenCalledTimes(1);
       }
     } finally {
       resume?.();

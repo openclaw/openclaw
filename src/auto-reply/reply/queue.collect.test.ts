@@ -17,6 +17,7 @@ import {
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import { captureGatewayRootWorkReleaseObserver } from "../../process/gateway-work-admission.js";
+import { resolveFollowupSessionTarget } from "../../sessions/session-controller.mailbox.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
@@ -733,7 +734,10 @@ describe("followup queue collect routing", () => {
       enqueueFollowupRun(q.key, source, q.settings, "none", runFollowup, false);
     }
     controller.abort();
-    refreshQueuedFollowupSession({ key: q.key, nextModel: "current-model" });
+    refreshQueuedFollowupSession({
+      target: resolveFollowupSessionTarget(q.key, liveBase.run),
+      nextModel: "current-model",
+    });
     await q.drain(runFollowup);
     expect(canceled).toEqual(["private direct content"]);
     expect(q.calls).toHaveLength(1);
@@ -1837,7 +1841,7 @@ describe("followup queue collect routing", () => {
       await admitFollowupRunLifecycle(run);
       queuedSourcesAfterAdmission = getExistingFollowupQueue(q.key)?.items.length;
       refreshQueuedFollowupSession({
-        key: q.key,
+        target: resolveFollowupSessionTarget(q.key, run.run),
         previousSessionId: run.run.sessionId,
         nextSessionId: "after-preflight-compaction",
       });

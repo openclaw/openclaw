@@ -15,7 +15,7 @@ and web search via Gemini Grounding.
 | Provider         | `google`                                                                                    |
 | Auth             | Google AI Ultra plan sign-in, or `GEMINI_API_KEY` / `GOOGLE_API_KEY`                        |
 | API              | Google Gemini API                                                                           |
-| Default model    | `google/gemini-4-argon`                                                                     |
+| Default model    | `google/gemini-4-carbon`                                                                    |
 | Utility model    | `google/gemini-3.5-flash-lite` unless you set [`utilityModel`](/concepts/models)            |
 | Managed cloud    | `google-vertex` with Application Default Credentials ([setup](/providers/google-vertex))    |
 | Optional runtime | `agentRuntime.id: "google-gemini-cli"` runs a configured model through the local Gemini CLI |
@@ -26,7 +26,7 @@ and web search via Gemini Grounding.
   <Tab title="Gemini API key">
     <Steps>
       <Step title="Get an API key">
-        Create a key in [Google AI Studio](https://aistudio.google.com/apikey).
+        Create a key in [Google AI Studio](https://aistudio.google.com/apikey). Carbon requires a paid API project.
       </Step>
       <Step title="Run onboarding">
         ```bash
@@ -47,7 +47,7 @@ and web search via Gemini Grounding.
         {
           agents: {
             defaults: {
-              model: { primary: "google/gemini-4-argon" },
+              model: { primary: "google/gemini-4-carbon" },
             },
           },
         }
@@ -111,10 +111,10 @@ and web search via Gemini Grounding.
   </Tab>
 </Tabs>
 
-`google/gemini-3-pro-preview` is retired; use `google/gemini-4-argon`. Re-running
+`google/gemini-3-pro-preview` is retired; use `google/gemini-4-carbon`. Re-running
 API key setup (`openclaw onboard --auth-choice gemini-api-key` or
 `openclaw models auth login --provider google --method api-key`) sets the
-primary model to `google/gemini-4-argon`.
+primary model to `google/gemini-4-carbon`.
 
 ## Google AI Ultra plan
 
@@ -137,14 +137,18 @@ models, allowance, and troubleshooting.
 
 ## Models
 
-### Gemini 4 Argon
+<a id="gemini-4-argon"></a>
 
-`google/gemini-4-argon` (shorthand `google/gemini-4`, also on `google-vertex`)
-is the default. It has a 1,048,576-token context window, up to 65,536 output
-tokens, and accepts text, image, audio, video, and PDF input. It supports
-function calling, structured outputs, and search grounding, and uses implicit
-context caching only (no `cachedContents` handles or Live API). See
-[Google's model documentation](https://ai.google.dev/gemini-api/docs/models/gemini-4-argon).
+### Gemini 4 Carbon
+
+API key setup selects `google/gemini-4-carbon`; the `gemini` alias and
+`google/gemini-4` shorthand also select it. On Vertex AI, use
+`google-vertex/gemini-4-carbon` or `google-vertex/gemini-4`.
+
+[Google deprecated Argon](https://ai.google.dev/gemini-api/docs/changelog#12-15-2026)
+on December 15, 2026. New projects cannot call it, and existing projects'
+Argon requests are served by Carbon at Carbon rates. If you pinned
+`google/gemini-4-argon`, select Carbon explicitly.
 
 ### Other models
 
@@ -191,7 +195,7 @@ position on later requests.
   Gemini 2.5 uses `thinkingBudget`.
 - `/think adaptive` lets Google choose: Gemini 3 and 4 omit `thinkingLevel`;
   Gemini 2.5 sends `thinkingBudget: -1`.
-- Gemini 4 Argon supports `low`, `medium`, and `high`; `minimal` and `off` map
+- Gemini 4 Carbon supports `low`, `medium`, and `high`; `minimal` and `off` map
   to `low` because thinking cannot be disabled.
 - Gemma 4 models (for example `gemma-4-26b-a4b-it`) map budgets to a supported
   `thinkingLevel`; `off` keeps thinking disabled.
@@ -206,25 +210,28 @@ See [Thinking](/tools/thinking).
 
 ## Decision models
 
-The `google` plugin serves `google/gemini-decision-1` through the Gemini
-Decisions API as a [Decision model](/concepts/decision-models). With a Gemini
-API key configured, select it in the Decision picker or set:
+With a Gemini API key, choose Gemini Decision 1 or 2 in the
+[Decision picker](/concepts/decision-models) or set `decisionModel`:
 
 ```json5
 {
-  agents: { defaults: { decisionModel: "google/gemini-decision-1" } },
+  agents: { defaults: { decisionModel: "google/gemini-decision-2" } },
 }
 ```
 
-It stays out of chat model pickers and runs only on the Gemini Developer API,
-not Vertex AI.
+Switching from `google/gemini-decision-1`? [Recheck thresholds](https://ai.google.dev/gemini-api/docs/decisions-api#calibration-migration)
+on representative batches: Decision 2 uses the full 0–1 Boolean probability
+range and accounts for rating spread in Score confidence.
+
+Both models stay out of chat model pickers and run only on the Gemini Developer
+API, not Vertex AI.
 
 | Rule          | Value                                                                         |
 | ------------- | ----------------------------------------------------------------------------- |
 | Input         | Text, JSON (sent as text), or one inline PNG, JPEG, or WebP image up to 4 MiB |
 | Questions     | Boolean, Choice, and Score with 2 to 255 options                              |
 | Question keys | `[A-Za-z0-9_-]`, up to 64 characters                                          |
-| Instructions  | Boolean questions need instructions or true/false criteria                    |
+| Instructions  | Boolean needs instructions or true/false criteria; Choice and Score default to asking which option fits best |
 | Rejections    | HTTP 400 limit and safety rejections return `unsupported-input`               |
 | Price         | $0.10 per million input tokens; no output charge                              |
 
@@ -258,10 +265,10 @@ Key precedence: `webSearch.apiKey`, then `GEMINI_API_KEY`, then
 | Setting  | Value                                                                                                                       |
 | -------- | --------------------------------------------------------------------------------------------------------------------------- |
 | Default  | `google/gemini-nano-banana-2.1`                                                                                             |
-| Also     | `google/gemini-3.1-flash-image`, `google/gemini-3-pro-image`                                                                |
+| Also     | `google/gemini-nano-banana-3`, `google/gemini-3.1-flash-image`, `google/gemini-3-pro-image`                                 |
 | Generate | Up to 4 images per request                                                                                                  |
-| Edit     | Up to 5 input images (14 on `google/gemini-nano-banana-2.1`)                                                                |
-| Geometry | `size`, `aspectRatio` (plus `1:4`, `4:1`, `1:8`, `8:1` on `google/gemini-nano-banana-2.1`), `resolution` (`1K`, `2K`, `4K`) |
+| Edit     | Up to 5 input images (14 on Nano Banana 2.1 and 3)                                                                          |
+| Geometry | `size`, `aspectRatio` (plus `1:4`, `4:1`, `1:8`, `8:1` on Nano Banana 2.1 and 3), `resolution` (`1K`, `2K`, `4K`) |
 
 ```json5
 {
@@ -309,10 +316,10 @@ See [Video generation](/tools/video-generation).
 | Setting    | Value                                                    |
 | ---------- | -------------------------------------------------------- |
 | Default    | `google/lyria-3-clip-preview`                            |
-| Also       | `google/lyria-3-pro-preview`                             |
+| Also       | `google/lyria-3-pro-preview`, `google/lyria-4`           |
 | Prompt     | `lyrics`, `instrumental`                                 |
 | Format     | `mp3` by default; `wav` on `google/lyria-3-pro-preview`  |
-| References | Up to 10 images                                          |
+| References | Up to 10 images on Lyria 3; Lyria 4 takes a text prompt  |
 | Status     | Session-backed runs detach; poll with `action: "status"` |
 
 ```json5
@@ -446,7 +453,7 @@ keeps Google's default.
 | `gemini-3.1-flash-live-preview`     | Default. Sequential function calling                                                                                                             |
 | `gemini-3.8-live`                   | Rejects thinking config, so none is sent                                                                                                         |
 | `gemini-3.8-live-extended-thinking` | `thinkingLevel` `low`, `medium`, or `high` (`minimal` → `low`). Stop or barge-in interrupts the current reply, but the model may resume speaking |
-| `gemini-4-live`                     | Optional proactive video; for fast replies leave `thinkingLevel` unset or `minimal`. No `thinkingBudget`                                         |
+| `gemini-live-1`, `gemini-4-live`    | Optional proactive video; for fast replies leave `thinkingLevel` unset or `minimal`. Both ignore `thinkingBudget`                                |
 | `gemini-4-live-translate`           | Audio interpreter                                                                                                                                |
 
 In Control UI Video Talk, the browser sends up to one JPEG frame per second

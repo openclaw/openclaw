@@ -96,13 +96,11 @@ managed provider such as `brave`, or `tools.web.search.enabled: false` (see
 
 ## Daybreak alias retirement
 
-OpenAI retires `openai/gpt-daybreak-blue-latest` and
-`openai/gpt-daybreak-red-latest` on **October 28, 2026**. The underlying models
-remain available to approved accounts. OpenClaw marks the aliases deprecated
-and no longer chooses Blue as an implicit cyber failover target; explicit alias
-references are not switched automatically.
-
-Before the deadline:
+OpenAI [deprecated the Blue and Red aliases](https://developers.openai.com/api/reference/resources/responses/methods/retrieve).
+The December 14, 2026 retirement date applied to organizations with an approved
+exception. Check your project's current model access before replacing
+`openai/gpt-daybreak-blue-latest` or `openai/gpt-daybreak-red-latest`.
+OpenClaw preserves explicit references and never picks a successor from an alias.
 
 1. Check your Daybreak settings and the specific model IDs your approved access
    covers. Listing a model is not proof of Daybreak entitlement.
@@ -200,9 +198,11 @@ the [Daybreak guide](https://developers.openai.com/api/docs/guides/daybreak).
 The model and account must independently support the requested
 [Fast](https://developers.openai.com/api/docs/guides/fast-mode) or
 [Ultrafast](https://developers.openai.com/api/docs/guides/ultrafast-mode) tier.
-Until retirement, the Blue alias supports Standard/Fast with reasoning on; Red
-also supports reasoning off and uses Standard. Neither supports Ultrafast, and
-their unknown cost estimates do not mean requests are free.
+OpenClaw keeps the deprecated aliases' Responses metadata only to interpret
+saved selections: Blue specifies reasoning and Standard/Fast; Red also allows
+reasoning off and specifies Standard. Neither lists Ultrafast, unknown cost
+estimates do not mean requests are free, and these rows say nothing about
+current availability. Their speed limits are not applied to specific model IDs.
 
 ## GPT-6 Astra
 

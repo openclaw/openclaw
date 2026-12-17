@@ -35,6 +35,8 @@ For review or validation only, inspect the existing contract and resources, run 
    - Run `python {baseDir}/scripts/quick_validate.py <skill-directory>` and execute every touched helper's focused test.
    - **Done when:** frontmatter passes, resource pointers resolve, and every touched helper passes its focused test.
 
+For a requested distributable archive, run `python "{baseDir}/scripts/package_skill.py" <skill-directory> [output-directory]` and check the resulting `.skill` file.
+
 ## Frontmatter
 
 Required: `name`, `description`.
