@@ -29,6 +29,7 @@ import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-supp
 import { getTelegramRuntime } from "./runtime.js";
 import {
   clearTelegramRuntimeForTest,
+  resetTelegramAccountThrottlersForTest,
   resetTelegramMessageCacheForTest,
   resetTelegramTopicNameCacheForTest,
 } from "./runtime.test-support.js";
@@ -106,6 +107,9 @@ describe("Telegram registered action authority and input contracts", () => {
   });
   afterEach(async () => {
     clearTelegramRuntimeForTest();
+    // The fixture reuses a bot token. A prior scenario's group calls must
+    // not consume a directory read in the next scenario.
+    resetTelegramAccountThrottlersForTest();
     resetTelegramMessageCacheForTest();
     env.restore();
     await state.cleanup();
