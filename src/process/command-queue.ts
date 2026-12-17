@@ -15,6 +15,7 @@ import {
 } from "../logging/diagnostic-runtime.js";
 import { readSessionWatchdogFailure } from "../sessions/session-controller.watchdog-error.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import {
   applyCommandLaneCapacity,
   canAdmitInGroup,
@@ -112,8 +113,23 @@ function isQuietProbeLane(lane: string): boolean {
 
 const MAX_PENDING_WAIT_TIMER_MS = 2_147_483_647;
 
+function isIncognitoWaitDiagnostic(
+  lane: string,
+  taskIdentity?: QueueEntry["taskIdentity"],
+): boolean {
+  return (
+    isIncognitoSessionKey(taskIdentity?.sessionKey) ||
+    isIncognitoSessionKey(taskIdentity?.requesterSessionKey) ||
+    isIncognitoSessionKey(lane.replace(/^(?:session|subagent):/, ""))
+  );
+}
+
 function schedulePendingWaitWarning(state: LaneState, entry: QueueEntry): void {
-  if (!Number.isFinite(entry.warnAfterMs) || entry.warnAfterMs > MAX_PENDING_WAIT_TIMER_MS) {
+  if (
+    !Number.isFinite(entry.warnAfterMs) ||
+    entry.warnAfterMs > MAX_PENDING_WAIT_TIMER_MS ||
+    isIncognitoWaitDiagnostic(state.lane, entry.taskIdentity)
+  ) {
     return;
   }
   const delayMs = Math.max(0, entry.warnAfterMs);
@@ -216,11 +232,13 @@ function drainLane(
             } catch (err) {
               diag.error(`lane onWait callback failed: lane=${lane} error="${String(err)}"`);
             }
-            diag.warn(
-              `lane wait exceeded: lane=${lane} waitedMs=${waitedMs} queueAhead=${entry.queuedAheadAtEnqueue} ` +
-                `activeAhead=${entry.activeAheadAtEnqueue} activeNow=${activeBeforeStart} queueBehind=${state.queue.length}`,
-              entry.taskIdentity,
-            );
+            if (!isIncognitoWaitDiagnostic(lane, entry.taskIdentity)) {
+              diag.warn(
+                `lane wait exceeded: lane=${lane} waitedMs=${waitedMs} queueAhead=${entry.queuedAheadAtEnqueue} ` +
+                  `activeAhead=${entry.activeAheadAtEnqueue} activeNow=${activeBeforeStart} queueBehind=${state.queue.length}`,
+                entry.taskIdentity,
+              );
+            }
           }
           logLaneDequeue(lane, waitedMs, state.queue.length);
           return await Promise.resolve().then(() => entry.task());

@@ -720,5 +720,24 @@ describe("command queue", () => {
       await expect(Promise.all([first.task, second])).resolves.toEqual(["first", "second"]);
       queue.publishLaneConfiguration({ clearGroups: [group] });
     });
+
+    it("suppresses wait warnings for incognito sessions", async () => {
+      vi.useFakeTimers();
+      const lane = "pending-incognito";
+      queue.setCommandLaneConcurrency(lane, 1);
+      const first = park(lane, "first");
+      const second = queue.enqueueCommandInLane(lane, async () => "second", {
+        warnAfterMs: 1_500,
+        taskIdentity: {
+          taskKind: "turn",
+          sessionKey: "agent:main:dashboard:incognito-secret-1",
+          runId: "run-incognito",
+        },
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      first.release();
+      await expect(Promise.all([first.task, second])).resolves.toEqual(["first", "second"]);
+      expect(diagnosticMocks.diag.warn).not.toHaveBeenCalled();
+    });
   });
 });
