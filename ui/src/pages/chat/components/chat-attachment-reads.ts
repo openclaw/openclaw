@@ -92,6 +92,7 @@ export class ChatAttachmentReadLifecycle {
   stagedBytes(
     attachments: readonly ChatAttachment[],
     limits: ChatAttachmentLimits | undefined,
+    replacingId?: string,
   ): number {
     const goal = this.readGoalMode?.();
     const ready = new Map(attachments.map((attachment) => [attachment.id, attachment]));
@@ -102,7 +103,13 @@ export class ChatAttachmentReadLifecycle {
         }
       }
     }
+    if (replacingId !== undefined) {
+      ready.delete(replacingId);
+    }
     const admitted = new Set(ready.keys());
+    if (replacingId !== undefined) {
+      admitted.add(replacingId);
+    }
     let bytes = chatAttachmentBatchBytes([...ready.values()]);
     for (const { attachment, state, reservedBytes } of this.entries) {
       if (state === "reading" && !admitted.has(attachment.id)) {
@@ -328,7 +335,7 @@ export class ChatAttachmentReadLifecycle {
     if (!destination || !this.entries.includes(entry) || entry.state !== "error") {
       return false;
     }
-    const stagedBytes = this.stagedBytes(destination.getAttachments(), limits);
+    const stagedBytes = this.stagedBytes(destination.getAttachments(), limits, entry.attachment.id);
     if (admitAttachmentFiles([file], limits, stagedBytes, { compressVideos: true }).length === 0) {
       return false;
     }
