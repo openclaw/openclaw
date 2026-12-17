@@ -11,7 +11,6 @@ import { WorktreeGcProgress } from "../agents/worktrees/gc-progress.js";
 import { createWorktreeGcStallMonitor } from "../agents/worktrees/gc-result.js";
 import { createManagedWorktreeOwnerPolicy } from "../agents/worktrees/owner-protection.js";
 import { managedWorktrees, WORKTREE_GC_INTERVAL_MS } from "../agents/worktrees/service.js";
-import type { WorktreeWarmPoolRequest } from "../agents/worktrees/template-registry.js";
 import type {
   ManagedWorktreeGcReceipt,
   ManagedWorktreeGcResult,
@@ -154,82 +153,60 @@ export function startWorktreeMaintenance(params: {
       }
     }
   };
-  const warmPending = new Map<
-    string,
-    { request: WorktreeWarmPoolRequest; inputs: ReturnType<typeof captureCleanupInputs> }
-  >();
-  let warmScheduled = false;
-  const scheduleWarmPool = () => {
-    if (warmScheduled) {
+  const refreshPending = new Set<string>();
+  let refreshScheduled = false;
+  const scheduleTemplateRefresh = () => {
+    if (refreshScheduled) {
       return;
     }
-    warmScheduled = true;
+    refreshScheduled = true;
     inOwnerContext(() =>
       scheduler.schedule({
-        id: "maintenance:worktrees:warm-pool",
+        id: "maintenance:worktrees:template-refresh",
         delayMs: 0,
         run: () =>
           runWithGatewayIndependentRootWorkAdmission(
             async () => {
               await previousDrain;
-              while (warmPending.size && isActive()) {
-                const [key, next] = warmPending.entries().next().value!;
-                warmPending.delete(key);
-                let checkedConfig: OpenClawConfig | undefined;
-                let checkedPublication = getRuntimeConfigSnapshotMetadata();
-                const commitGuard = () => {
-                  assertActive();
-                  const config = params.getRuntimeConfig();
-                  const publication = getRuntimeConfigSnapshotMetadata();
-                  if (
-                    config !== checkedConfig ||
-                    publication !== checkedPublication ||
-                    config.worktreeAcceleration === false
-                  ) {
-                    if (
-                      config.worktreeAcceleration === false ||
-                      !isDeepStrictEqual(captureCleanupInputs(config), next.inputs)
-                    ) {
-                      throw new Error("Worktree warm pool configuration changed");
-                    }
-                    checkedConfig = config;
-                    checkedPublication = publication;
-                  }
-                };
+              const { prewarmRecentManagedTemplates } =
+                await import("../agents/worktrees/template-prewarm.js");
+              for (const repoRoot of refreshPending) {
+                refreshPending.delete(repoRoot);
+                if (!isActive()) {
+                  break;
+                }
                 try {
-                  commitGuard();
-                  await managedWorktrees.prewarm(next.request, {
+                  await prewarmRecentManagedTemplates({
+                    getConfig: params.getRuntimeConfig,
                     signal: scheduler.signal,
-                    commitGuard,
+                    repoRoot,
                   });
                 } catch (error) {
-                  params.onError(`Worktree warm pool refill failed: ${String(error)}`);
+                  params.onError(`Worktree template refresh failed: ${String(error)}`);
                 }
               }
             },
-            "runtime:worktree-warm-pool",
+            "runtime:worktree-template-refresh",
             scheduler.signal,
           ).finally(() => {
-            warmScheduled = false;
-            if (warmPending.size && isActive()) {
-              scheduleWarmPool();
+            refreshScheduled = false;
+            if (refreshPending.size && isActive()) {
+              scheduleTemplateRefresh();
             }
           }),
       }),
     );
   };
-  const stopWarmPool = managedWorktrees.onWarmPoolNeeded((request) => {
-    const config = params.getRuntimeConfig();
-    if (!isActive() || config.worktreeAcceleration === false) {
+  const stopTemplateRefresh = managedWorktrees.onTemplateUsed((repoRoot) => {
+    if (!isActive() || params.getRuntimeConfig().worktreeAcceleration === false) {
       return;
     }
-    const key = request.template.cacheKey;
-    if (!warmPending.has(key) && warmPending.size >= 32) {
-      params.onError("Worktree warm pool refill skipped: maintenance queue is full");
+    // Bounded like the recent-recipe map it refreshes from.
+    if (!refreshPending.has(repoRoot) && refreshPending.size >= 32) {
       return;
     }
-    warmPending.set(key, { request, inputs: captureCleanupInputs(config) });
-    scheduleWarmPool();
+    refreshPending.add(repoRoot);
+    scheduleTemplateRefresh();
   });
   const owner: MaintenanceOwner = {
     request: (options = {}) => {
@@ -439,8 +416,8 @@ export function startWorktreeMaintenance(params: {
     },
     stop: async () => {
       stopStoreArchives();
-      stopWarmPool();
-      warmPending.clear();
+      stopTemplateRefresh();
+      refreshPending.clear();
       await scheduler.stop();
       await closeScratchCleanupCursor(scratchCursor);
       await previousDrain;

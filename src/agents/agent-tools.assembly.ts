@@ -59,12 +59,10 @@ import {
 import { isMemoryScribeSelection } from "./knowledge-scribe-scope.js";
 import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { resolveLocalModelLeanPreserveToolNames } from "./local-model-lean.js";
-import { createMemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
 import { gateToolsByClientCaps } from "./openclaw-tools.client-caps.js";
 import { holdParticipationTool } from "./participation-access-hold.js";
 import { filterParticipationTools } from "./participation-ceiling.js";
 import { prepareCoreToolPolicy } from "./prepared-tool-surface.js";
-import { resolveSandboxHostFileIdentity } from "./sandbox/file-mutation-identity.js";
 import { createEmbeddedMessageInvocationPolicy } from "./scheduled-message-invocation.js";
 import { resolveScheduledToolCallerContext } from "./scheduled-tool-policy.js";
 import { resolveSessionPlacementComputer } from "./session-placement-computer.js";
@@ -177,48 +175,6 @@ export function* assembleOpenClawCodingTools(
   const codingRoot = sandboxRoot ?? runtimeRoot;
   const permissionRoot = participationCeiling?.source?.root ?? sessionPermissionPolicy?.root;
   const containmentRoot = sandboxRoot ?? permissionRoot ?? codingRoot;
-  const memoryWriteProvenance = createMemoryWriteProvenanceObserver({
-    mutationRoot: sandboxRoot ?? workspaceRoot,
-    workspaceDir: sandboxRoot ?? workspaceRoot,
-    resolveHostPath: sandboxFsBridge
-      ? (filePath) =>
-          resolveSandboxHostFileIdentity({
-            bridge: sandboxFsBridge,
-            filePath,
-            cwd: sandboxRoot,
-            signal: options?.abortSignal,
-          })
-      : undefined,
-    resolveMemoryResource: sandboxFsBridge?.resolveMemoryResource
-      ? (filePath) =>
-          sandboxFsBridge.resolveMemoryResource!({
-            filePath,
-            cwd: sandboxRoot,
-            signal: options?.abortSignal,
-          })
-      : undefined,
-    withMutation: sandboxFsBridge?.withMemoryMutation
-      ? (operation) => sandboxFsBridge.withMemoryMutation!(operation, options?.abortSignal)
-      : undefined,
-    readMutationContent: sandboxFsBridge
-      ? (filePath) => {
-          const request = {
-            filePath,
-            cwd: sandboxRoot,
-            signal: options?.abortSignal,
-          };
-          return sandboxFsBridge.readMemoryResource
-            ? sandboxFsBridge.readMemoryResource(request)
-            : sandboxFsBridge.readFile(request);
-        }
-      : undefined,
-    resolveOriginClass: () =>
-      options?.senderIsOwner === false || options?.isTurnTainted?.() === true
-        ? "untrusted"
-        : "agent",
-    sessionId: options?.sessionId,
-    sessionKey: options?.runSessionKey ?? options?.sessionKey,
-  });
   const includeCoreTools = options?.includeCoreTools !== false;
   const toolConstructionPlan = options?.toolConstructionPlan ?? {
     includeBaseCodingTools: includeCoreTools,
@@ -277,7 +233,6 @@ export function* assembleOpenClawCodingTools(
             skillReadResources,
             skillInstructionPaths: options?.skillUsagePaths?.map((entry) => entry.readPath),
             skillInstructionDeliveryCache: options?.skillInstructionDeliveryCache,
-            memoryWriteProvenance,
             execDefaults: {
               ...options?.exec,
               ...effectiveExecPolicy,
@@ -595,7 +550,6 @@ export function* assembleOpenClawCodingTools(
       ? {
           root: sandboxRoot ?? workspaceRoot,
           relativePath: memoryFlushWritePath,
-          memoryWriteProvenance,
           containerWorkdir: sandbox?.containerWorkdir,
           sandbox:
             sandboxRoot && sandboxFsBridge

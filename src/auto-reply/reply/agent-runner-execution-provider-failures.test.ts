@@ -1524,6 +1524,40 @@ describe("executeAgentTurn: provider failures", () => {
     }
   });
 
+  it("filters already-appended native timeout details for direct and group delivery", async () => {
+    const detail =
+      "Execution time limit reached; elapsed: 1200.004s; limit: 1200s; pending stage: saving conversation progress.";
+    for (const shared of [false, true]) {
+      for (const enabled of [false, true]) {
+        const text = "The request timed out.\n\nError details: " + detail;
+        const payload: ReplyPayload = { text, isError: true };
+        setReplyPayloadMetadata(payload, {
+          providerFailure: { reason: "timeout", rawError: detail },
+        });
+        state.runEmbeddedAgentMock.mockResolvedValueOnce({
+          payloads: [payload],
+          meta: { durationMs: 1 },
+        });
+        const followupRun = createFollowupRun({
+          config: { messages: { providerErrorDetails: { direct: enabled, group: enabled } } },
+        });
+        const result = await executeTestTurn({
+          followupRun,
+          ...(shared
+            ? { sessionCtx: createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0]) }
+            : {}),
+        });
+        expect(result.kind).toBe("success");
+        if (result.kind !== "success") {
+          throw new Error("Expected returned native timeout payload");
+        }
+        expect(result.runResult.payloads?.[0]?.text).toBe(
+          enabled ? text : "The request timed out.",
+        );
+      }
+    }
+  });
+
   it("strips personal details from the opted-in group reason", async () => {
     const error = () =>
       new FailoverError("LLM request failed.", {
