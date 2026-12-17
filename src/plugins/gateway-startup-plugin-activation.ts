@@ -257,8 +257,6 @@ function manifestOwnsConfiguredContractGroup(
 export function canStartGatewayStartupPlugin(params: GatewayStartupActivationParams): boolean {
   const { manifest, plugin, activationSource, config } = params;
   const declaresHooks = manifest?.activation?.onCapabilities?.includes("hook") === true;
-  // Setup can start a login before a provider is configured, but only the live
-  // Gateway's hooks can consume its reply before it becomes a chat message.
   const needsChannelLoginHooks =
     declaresHooks &&
     params.hasConfiguredChannels &&
