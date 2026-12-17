@@ -79,6 +79,7 @@ export async function patchSessionEntryInWorker(params: {
   selection: SessionEntryPatchSelection;
   assertCurrent: () => void;
   assertCommitAllowed?: () => void;
+  signal?: AbortSignal;
   shouldCommit?: () => boolean;
   guard?: SessionEntryPatchGuard;
   preparedSource?: PreparedSessionSourceAuthority;
@@ -95,7 +96,10 @@ export async function patchSessionEntryInWorker(params: {
     source = undefined;
     return held?.release?.();
   };
-  let input: SessionEntryPatchCommit | SessionEntryPatchReduction | undefined = params.reduction;
+  let input: SessionEntryPatchCommit | SessionEntryPatchReduction | undefined = params.reduction
+    ?.terminalCancellation
+    ? { ...params.reduction, returnEntry: undefined }
+    : params.reduction;
   const ensureIdentitySource = params.guard?.ensureIdentitySource;
   let transactionFacts: SessionPendingInputAuthorityFacts | undefined;
   let commitRefusal: Error | undefined;
@@ -390,7 +394,7 @@ export async function patchSessionEntryInWorker(params: {
       }
       await releaseSource();
       return {
-        entry: committed.entry ?? null,
+        entry: params.reduction?.returnEntry === false ? null : (committed.entry ?? null),
         writtenSource: committed.publication ? fileIdentity : undefined,
       };
     },
@@ -430,6 +434,7 @@ export async function runSessionEntryWorkerOperation<
   releaseSource?: () => void | Promise<void>;
   candidateKind: Candidate["kind"];
   requireConfirmedCommit?: boolean;
+  signal?: AbortSignal;
   sessionWrite?: AgentDatabaseRequestExecutionSource["sessionWrite"];
   retainedExecution?: OpenClawAgentDatabaseExecution;
   prepareWorker?: SessionEntryWorkerPreparation;
@@ -654,7 +659,7 @@ export async function runSessionEntryWorkerOperation<
       }
     },
     params.retainedExecution,
-    undefined,
+    params.signal,
     params.prepareWorker,
     (facts) => {
       if (!isRecord(facts)) {

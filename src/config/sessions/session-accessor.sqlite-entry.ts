@@ -1,5 +1,7 @@
 import { normalizeInternalTurnContext } from "../../auto-reply/internal-turn-source.js";
+import { createSqliteLifecycleAggregateError } from "../../infra/sqlite-lifecycle-errors.js";
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
+import { retainSqliteWorkerErrorCode } from "../../infra/sqlite-worker-contract.js";
 import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import { runOpenClawAgentWriteWithYieldingAdmission } from "../../state/openclaw-agent-db-transaction.js";
@@ -434,7 +436,9 @@ async function patchSqliteSessionEntrySnapshot(
         typeof captured?.databaseIdentity === "string" ? captured.databaseIdentity : undefined,
       agentId: resolved.agentId,
       selection: params.selection,
+      signal: options.signal,
       assertCurrent: () => {
+        options.signal?.throwIfAborted();
         assertCurrent?.();
         cancellation?.assertCurrent();
         scoped?.assertCurrent();
@@ -539,7 +543,7 @@ async function patchSqliteSessionEntrySnapshot(
         nativeLocation: databasePath,
       },
     });
-    try {
+    const runPatch = async () => {
       const generation = execution.capturePreparedGenerationClaim();
       if (!generation) {
         return await ordinary();
@@ -578,9 +582,27 @@ async function patchSqliteSessionEntrySnapshot(
           sessionKey: terminal.sessionKey,
         },
       });
-    } finally {
-      await execution.release();
+    };
+    let result: SessionEntry | null;
+    try {
+      result = await runPatch();
+    } catch (operationError) {
+      try {
+        await execution.release();
+      } catch (cleanupError) {
+        throw retainSqliteWorkerErrorCode(
+          createSqliteLifecycleAggregateError(
+            [operationError, cleanupError],
+            "Session cancellation patch and executor cleanup failed",
+            operationError,
+          ),
+          operationError,
+        );
+      }
+      throw operationError;
     }
+    await execution.release();
+    return result;
   }
   const pendingCommit = runAdmittedPatch(
     resolved,

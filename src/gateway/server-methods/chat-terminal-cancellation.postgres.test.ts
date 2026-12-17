@@ -20,6 +20,7 @@ import * as cancellationHandoff from "../../config/sessions/terminal-cancellatio
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { resetDatabaseEngineSelectionForTest } from "../../infra/database-engine/context.test-support.js";
 import { dropPostgresTestSchemas } from "../../infra/postgres-sync/schema-cleanup.test-support.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import type { SqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
 import * as workerStore from "../../infra/sqlite-worker-store.js";
 import * as detachedOwner from "../../shared/detached-async-context.js";
@@ -27,6 +28,7 @@ import * as queueOwner from "../../shared/store-writer-queue.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { isAgentDatabaseClosing } from "../../state/openclaw-agent-db-resources.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
+import * as agentExecution from "../../state/openclaw-agent-execution.js";
 import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
 import { agentDatabaseWriteAdmissionState } from "../../state/openclaw-agent-write-admission-state.js";
 import * as agentWriteOwner from "../../state/openclaw-agent-write-admission.js";
@@ -46,6 +48,9 @@ const connectionString = typeof configured === "string" ? configured : undefined
 it
   .skipIf(!connectionString)
   .for([
+    "scoped-aborted",
+    "scoped-no-result",
+    "scoped-release-error",
     "fallback-current",
     "fallback-activity",
     "fallback-queue",
@@ -79,7 +84,8 @@ it
       mode === "trajectory-maintenance";
     const fallbackMode = mode.startsWith("fallback-");
     const fallbackOwnerMode = mode === "fallback-owner-activity" || mode === "fallback-owner-queue";
-    const unconfirmed = mode === "unconfirmed" || mode === "fallback-unconfirmed";
+    const unconfirmed =
+      mode === "unconfirmed" || mode === "fallback-unconfirmed" || mode === "scoped-release-error";
     await using cleanup = new AsyncDisposableStack();
     const prefix = "terminal_" + randomUUID().replaceAll("-", "").slice(0, 12);
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "oc-stop-"));
@@ -171,6 +177,13 @@ it
     let fallbackSourceChecks = 0;
     let fallbackQueueTask: object | undefined;
     const fallbackRead = createDeferred();
+    const patchAbort = new AbortController();
+    const patchAbortError = new Error("test: explicit patch cancellation");
+    const releaseFailure = new Error("test: scoped executor release failed");
+    let releaseFailures = 0;
+    let patchFailure: unknown;
+    let noResult: unknown = "not settled";
+    let noResultTiming: { startedAt: number; endedAt: number; runtimeMs: number } | undefined;
     let armPreviewFailure: (() => Promise<void>) | undefined;
     let previewFaultArmed = false;
     const terminalScope = new AsyncLocalStorage<boolean>();
@@ -352,6 +365,25 @@ it
           }
         }),
     );
+    const captureExecution = agentExecution.captureOpenClawAgentDatabaseExecution;
+    cleanup.use(
+      vi
+        .spyOn(agentExecution, "captureOpenClawAgentDatabaseExecution")
+        .mockImplementation((...args) => {
+          const execution = captureExecution(...args);
+          if (mode === "scoped-release-error" && terminalScope.getStore()) {
+            const releaseExecution = execution.release.bind(execution);
+            cleanup.use(
+              vi.spyOn(execution, "release").mockImplementation(async () => {
+                await releaseExecution();
+                releaseFailures++;
+                throw releaseFailure;
+              }),
+            );
+          }
+          return execution;
+        }),
+    );
     const initial = entryOwner.applySessionEntryTargetOperation;
     using entryProbe = vi
       .spyOn(entryOwner, "applySessionEntryTargetOperation")
@@ -386,63 +418,88 @@ it
             () => ({ lifecycleRunId: "successor", activeWriterRunId: "successor" }),
           );
         }
-        return terminalScope.run(phase === "end", () =>
-          initial(nextScope, op, {
-            ...opts,
-            ...(fallbackMode && cancellation
-              ? {
-                  workerGuard: {
-                    ...opts?.workerGuard,
-                    source: composeSessionSourceAssertion(
-                      [opts?.workerGuard?.source],
-                      (assertSources) => {
-                        assertSources();
-                        fallbackSourceChecks++;
-                      },
-                      { hasOpaqueCheck: true },
-                    ),
-                  },
-                }
-              : {}),
-            onCommitted(entry, ...rest) {
-              appliedCounts.set(operationId, (appliedCounts.get(operationId) ?? 0) + 1);
-              if (cancellation) {
-                if (fifoMode) {
-                  expect(commitOrder).toEqual(["trajectory"]);
-                  commitOrder.push("terminal");
-                }
-                committed.push(entry.lastRunId ?? "");
+        if (cancellation && mode === "scoped-aborted") {
+          patchAbort.abort(patchAbortError);
+        }
+        return terminalScope
+          .run(phase === "end", async () => {
+            if (cancellation && mode === "scoped-no-result") {
+              const { startedAt, endedAt } = op.lifecycle.event.data ?? {};
+              if (typeof startedAt !== "number" || typeof endedAt !== "number") {
+                throw new Error("No-result cancellation omitted its timing facts");
               }
-              committedEvents.push({
-                phase,
-                cancellation,
-                operationId,
-                status: entry.status,
-                run: entry.lastRunId,
-                event: {
-                  ts: op.lifecycle.event.ts,
-                  startedAt: op.lifecycle.event.data?.startedAt,
-                  endedAt: op.lifecycle.event.data?.endedAt,
-                  stopReason: op.lifecycle.event.data?.stopReason,
-                  status: op.lifecycle.event.data?.status,
-                  aborted: op.lifecycle.event.data?.aborted,
-                  executionStarted: op.lifecycle.event.data?.executionStarted,
-                },
-                post: {
-                  sessionId: entry.sessionId,
-                  updatedAt: entry.updatedAt,
-                  startedAt: entry.startedAt,
-                  endedAt: entry.endedAt,
-                  runtimeMs: entry.runtimeMs,
-                  lastActivityAt: entry.lastActivityAt,
-                  lastRunErrorPresent: entry.lastRunError !== undefined,
-                },
-                failedRunEffect: rest[1]?.failedRun !== undefined,
+              noResultTiming = { startedAt, endedAt, runtimeMs: Math.max(0, endedAt - startedAt) };
+              noResult = await initial(nextScope, op, {
+                ...opts,
+                result: "none",
+                onCommitted: undefined,
+                onCommittedSource: undefined,
               });
-              opts?.onCommitted?.(entry, ...rest);
-            },
-          }),
-        );
+              return null;
+            }
+            return initial(nextScope, op, {
+              ...opts,
+              ...(cancellation && mode === "scoped-aborted" ? { signal: patchAbort.signal } : {}),
+              ...(fallbackMode && cancellation
+                ? {
+                    workerGuard: {
+                      ...opts?.workerGuard,
+                      source: composeSessionSourceAssertion(
+                        [opts?.workerGuard?.source],
+                        (assertSources) => {
+                          assertSources();
+                          fallbackSourceChecks++;
+                        },
+                        { hasOpaqueCheck: true },
+                      ),
+                    },
+                  }
+                : {}),
+              onCommitted(entry, ...rest) {
+                appliedCounts.set(operationId, (appliedCounts.get(operationId) ?? 0) + 1);
+                if (cancellation) {
+                  if (fifoMode) {
+                    expect(commitOrder).toEqual(["trajectory"]);
+                    commitOrder.push("terminal");
+                  }
+                  committed.push(entry.lastRunId ?? "");
+                }
+                committedEvents.push({
+                  phase,
+                  cancellation,
+                  operationId,
+                  status: entry.status,
+                  run: entry.lastRunId,
+                  event: {
+                    ts: op.lifecycle.event.ts,
+                    startedAt: op.lifecycle.event.data?.startedAt,
+                    endedAt: op.lifecycle.event.data?.endedAt,
+                    stopReason: op.lifecycle.event.data?.stopReason,
+                    status: op.lifecycle.event.data?.status,
+                    aborted: op.lifecycle.event.data?.aborted,
+                    executionStarted: op.lifecycle.event.data?.executionStarted,
+                  },
+                  post: {
+                    sessionId: entry.sessionId,
+                    updatedAt: entry.updatedAt,
+                    startedAt: entry.startedAt,
+                    endedAt: entry.endedAt,
+                    runtimeMs: entry.runtimeMs,
+                    lastActivityAt: entry.lastActivityAt,
+                    lastRunErrorPresent: entry.lastRunError !== undefined,
+                  },
+                  failedRunEffect: rest[1]?.failedRun !== undefined,
+                });
+                opts?.onCommitted?.(entry, ...rest);
+              },
+            });
+          })
+          .catch((error: unknown) => {
+            if (cancellation) {
+              patchFailure = error;
+            }
+            throw error;
+          });
       });
     let unknowns = 0;
     const lost = createDeferred(),
@@ -638,6 +695,11 @@ it
     }
     const assertCommittedCancellation = () => {
       expect(cancellationOperations.size).toBe(1);
+      if (mode === "scoped-no-result") {
+        expect(committed).toEqual([]);
+        expect(noResult).toBeUndefined();
+        return;
+      }
       expect(committed).toEqual([runId]);
       expect(committedEvents.filter((fact) => fact.cancellation)).toHaveLength(1);
       expect(appliedCounts.size).toBeGreaterThan(0);
@@ -1035,6 +1097,7 @@ it
       }
     }
     if (
+      mode === "scoped-aborted" ||
       fallbackOwnerMode ||
       mode === "fallback-activity" ||
       mode === "fallback-queue" ||
@@ -1068,6 +1131,20 @@ it
       if (fallbackOwnerMode) {
         expect(fallbackOwnerCurrent).toBe(false);
         expect(fallbackOwnerRefusals).toBeGreaterThan(0);
+      }
+      if (mode === "scoped-aborted") {
+        expect(patchAbort.signal.aborted).toBe(true);
+        expect(patchFailure).toBeDefined();
+      }
+      if (mode === "scoped-release-error") {
+        expect(releaseFailures).toBe(1);
+        expect(hasSqliteWorkerOutcomeUnknown(patchFailure)).toBe(true);
+        expect(patchFailure).toBeInstanceOf(AggregateError);
+        if (!(patchFailure instanceof AggregateError)) {
+          throw new Error("Patch and cleanup did not retain both failures");
+        }
+        expect(patchFailure.errors).toContain(releaseFailure);
+        expect(hasSqliteWorkerOutcomeUnknown(patchFailure.cause)).toBe(true);
       }
       const saved = await row();
       expect(events.filter((phase) => phase === "end")).toHaveLength(1);
@@ -1338,11 +1415,16 @@ it
           )
         ).rows[0],
     );
-    const lastApplied = committedEvents.at(-1)!;
+    const lastApplied = committedEvents.at(-1)?.post;
+    if (!lastApplied) {
+      expect(mode).toBe("scoped-no-result");
+      expect(noResultTiming).toBeDefined();
+    }
+    const expectedTiming = lastApplied ?? noResultTiming!;
     expect(finalTiming).toEqual({
-      startedAt: lastApplied.post.startedAt,
-      endedAt: lastApplied.post.endedAt,
-      runtimeMs: lastApplied.post.runtimeMs,
+      startedAt: expectedTiming.startedAt,
+      endedAt: expectedTiming.endedAt,
+      runtimeMs: expectedTiming.runtimeMs,
     });
     await annotate(
       JSON.stringify({ phase: "terminal-callback-count", runId, committedEvents, events }),
