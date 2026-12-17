@@ -429,7 +429,10 @@ export async function runGatewayConversationList(params: {
                 "An imported thread is unavailable to this agent. Check its account and routing.",
               );
             }
-            if (eligibility.length !== plan.saved.length + discoveredIdentities.length || eligibility.includes("unavailable")) {
+            if (
+              eligibility.length !== plan.saved.length + discoveredIdentities.length ||
+              eligibility.includes("unavailable")
+            ) {
               throw new Error("Conversation route ownership is temporarily unavailable");
             }
           };

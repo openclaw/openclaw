@@ -136,7 +136,13 @@ export function buildConversationIdentity(params: {
   // topic number never reassigns existing session links to another owner.
   const owner = normalizeText(params.metadata?.threadOwnerId);
   const parentConversationRef = owner
-    ? buildConversationRef({ channel, accountId, kind: params.kind, peerId: owner, parentConversationRef: parent })
+    ? buildConversationRef({
+        channel,
+        accountId,
+        kind: params.kind,
+        peerId: owner,
+        parentConversationRef: parent,
+      })
     : parent;
   const general = canonicalTelegramGeneralTopicAddress({
     channel,
@@ -202,7 +208,9 @@ export function conversationIdentityFromSessionEntry(
     peerId: routeContext?.peerId ?? pairedOriginPeerId ?? deliveryTarget,
     deliveryTarget,
     threadId: routeOwnsTarget ? deliveryContext?.threadId : origin?.threadId,
-    ...(routeContext?.threadOwnerId ? { metadata: { threadOwnerId: routeContext.threadOwnerId } } : {}),
+    ...(routeContext?.threadOwnerId
+      ? { metadata: { threadOwnerId: routeContext.threadOwnerId } }
+      : {}),
     nativeChannelId: origin?.nativeChannelId,
     nativeDirectUserId: origin?.nativeDirectUserId,
     label: entry.displayName ?? entry.label,

@@ -183,7 +183,10 @@ describe("memory conversation registry", () => {
       lastSeenAt: 300,
     });
     expect((await read(ownedThread("third").conversationRef))?.label).toBeUndefined();
-    expect(await read(ownedThread("first").conversationRef)).toMatchObject({ label: "Invoices", firstSeenAt: 100 });
+    expect(await read(ownedThread("first").conversationRef)).toMatchObject({
+      label: "Invoices",
+      firstSeenAt: 100,
+    });
   });
 
   it("keeps a linked session with the original private thread owner in memory", async () => {
@@ -208,17 +211,30 @@ describe("memory conversation registry", () => {
     await createMemoryConversation(sessionKey, { entry: message, routeContext });
     const original = await read(first.conversationRef);
     expect(original).toMatchObject({
-      sessionKey, sessionId: "original", role: "primary", routeContext,
-      observedFromSession: true, threadOwnerId: "first", label: "Invoices",
+      sessionKey,
+      sessionId: "original",
+      role: "primary",
+      routeContext,
+      observedFromSession: true,
+      threadOwnerId: "first",
+      label: "Invoices",
     });
     await add(second, 200);
     expect(await read(first.conversationRef)).toEqual(original);
     expect(await primary("original")).toEqual(original);
     const replacement = await read(second.conversationRef);
     expect(replacement).toMatchObject({
-      label: "Orders", threadOwnerId: "second", firstSeenAt: 200, lastSeenAt: 200,
+      label: "Orders",
+      threadOwnerId: "second",
+      firstSeenAt: 200,
+      lastSeenAt: 200,
     });
-    expect([replacement?.sessionKey, replacement?.sessionId, replacement?.role, replacement?.observedFromSession]).toEqual([undefined, undefined, undefined, undefined]);
+    expect([
+      replacement?.sessionKey,
+      replacement?.sessionId,
+      replacement?.role,
+      replacement?.observedFromSession,
+    ]).toEqual([undefined, undefined, undefined, undefined]);
     expect(second.conversationRef).not.toBe(first.conversationRef);
   });
 

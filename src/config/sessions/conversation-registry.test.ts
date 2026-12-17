@@ -205,15 +205,9 @@ describe("conversation registry", () => {
   it("isolates imported thread titles and first-seen times when the owner changes across restart", async () => {
     const save = async (at: number, threadOwnerId: string, label?: string) => {
       const identity = ownedThread(threadOwnerId, label);
-      await registerConversationAddresses(
-        registryScope(),
-        [identity],
-        at,
-        undefined,
-        {
-          preserveExisting: Boolean(label),
-        },
-      );
+      await registerConversationAddresses(registryScope(), [identity], at, undefined, {
+        preserveExisting: Boolean(label),
+      });
       await closeOpenClawAgentDatabasesAsync(tempDir);
       return read(identity.conversationRef);
     };
@@ -242,14 +236,19 @@ describe("conversation registry", () => {
       lastSeenAt: 300,
     });
     expect((await read(ownedThread("third").conversationRef))?.label).toBeUndefined();
-    expect(await read(ownedThread("first").conversationRef)).toMatchObject({ label: "Invoices", firstSeenAt: 100 });
+    expect(await read(ownedThread("first").conversationRef)).toMatchObject({
+      label: "Invoices",
+      firstSeenAt: 100,
+    });
   });
 
   it("keeps a linked session with the original private thread owner across a database restart", async () => {
     const first = ownedThread("first", "Invoices");
     const second = ownedThread("second", "Orders");
     const add = (identity: typeof first, at: number) =>
-      registerConversationAddresses(registryScope(), [identity], at, undefined, { preserveExisting: true });
+      registerConversationAddresses(registryScope(), [identity], at, undefined, {
+        preserveExisting: true,
+      });
     await add(first, 100);
     const to = first.deliveryTarget;
     const message: SessionEntry = {
@@ -270,8 +269,13 @@ describe("conversation registry", () => {
     await commitInitialization(session, { entry: message, routeContext });
     const original = await read(first.conversationRef);
     expect(original).toMatchObject({
-      sessionKey, sessionId: "original", role: "primary", routeContext,
-      observedFromSession: true, threadOwnerId: "first", label: "Invoices",
+      sessionKey,
+      sessionId: "original",
+      role: "primary",
+      routeContext,
+      observedFromSession: true,
+      threadOwnerId: "first",
+      label: "Invoices",
     });
     await add(second, 200);
     await closeOpenClawAgentDatabasesAsync(tempDir);
@@ -279,9 +283,17 @@ describe("conversation registry", () => {
     expect(await primary(session, "original")).toEqual(original);
     const replacement = await read(second.conversationRef);
     expect(replacement).toMatchObject({
-      label: "Orders", threadOwnerId: "second", firstSeenAt: 200, lastSeenAt: 200,
+      label: "Orders",
+      threadOwnerId: "second",
+      firstSeenAt: 200,
+      lastSeenAt: 200,
     });
-    expect([replacement?.sessionKey, replacement?.sessionId, replacement?.role, replacement?.observedFromSession]).toEqual([undefined, undefined, undefined, undefined]);
+    expect([
+      replacement?.sessionKey,
+      replacement?.sessionId,
+      replacement?.role,
+      replacement?.observedFromSession,
+    ]).toEqual([undefined, undefined, undefined, undefined]);
     expect(second.conversationRef).not.toBe(first.conversationRef);
   });
 

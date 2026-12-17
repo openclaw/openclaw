@@ -27,7 +27,6 @@ import * as historyWorker from "../config/sessions/session-transcript-worker-run
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as channelResolution from "../infra/outbound/channel-resolution.js";
 import * as outboundSession from "../infra/outbound/outbound-session.js";
-import * as routeOwnership from "./conversation-route-ownership.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
@@ -37,6 +36,7 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { runGatewayConversationList } from "./conversation-list.js";
+import * as routeOwnership from "./conversation-route-ownership.js";
 import { conversationHandlers } from "./server-methods/conversations.js";
 import { callGatewayHandler } from "./server-methods/skills.test-helpers.js";
 
@@ -982,9 +982,11 @@ describe("runGatewayConversationList", () => {
       read: () => [outcome],
       dispose,
     });
-    await expect(listThreads({
-      threads: { ...threadScope, import: { entries: [{ id: "12" }], apply: true } },
-    })).resolves.toMatchObject({ ok: false, error: { code } });
+    await expect(
+      listThreads({
+        threads: { ...threadScope, import: { entries: [{ id: "12" }], apply: true } },
+      }),
+    ).resolves.toMatchObject({ ok: false, error: { code } });
     expect(dispose).toHaveBeenCalledOnce();
     expect(conversationRegistry.registerConversationAddresses).not.toHaveBeenCalled();
   });
