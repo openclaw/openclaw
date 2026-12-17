@@ -3,7 +3,6 @@ import { GrammyError } from "grammy";
 import { AsyncWorkScope, getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
 import { createPluginStateKeyedStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
-import * as sessionRuntime from "openclaw/plugin-sdk/session-store-runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   appendAssistantMirrorMessageByIdentity,
@@ -45,7 +44,11 @@ const replyWith = (text: string) =>
   });
 
 describeTelegramDispatch("DM topic label recovery", () => {
-  beforeEach(() => {
+  let sessionRuntime: typeof import("openclaw/plugin-sdk/session-store-runtime");
+  beforeEach(async () => {
+    // Dispatch loads the harness's session store. Observe that same module
+    // after its mocks are installed so the assertion sees the confirmed write.
+    sessionRuntime = await import("openclaw/plugin-sdk/session-store-runtime");
     vi.spyOn(sessionRuntime, "recordSessionMetaFromInbound").mockResolvedValue(null);
   });
   afterEach(() => vi.restoreAllMocks());

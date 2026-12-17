@@ -114,14 +114,14 @@ function projectTitleFields(
   const delivery = writesDelivery ? publicPatch.delivery : persistedEntry.delivery;
   const writesTitle = !scopedSnapshot && Object.hasOwn(publicPatch, "topicName");
   const route = writesTitle ? sessionThreadTitleRoute({ delivery }) : undefined;
+  // A private session can receive its first deliberate title before delivery
+  // exists. Leave its owner unknown until the caller selects a conversation.
   const editScopedTitle =
     writesTitle &&
-    Boolean(
-      topicNameRoute !== undefined ||
-      otherThreadTitles ||
-      route ||
-      (writesDelivery && sessionThreadTitleRoute({ delivery: persistedEntry.delivery })),
-    );
+    mayHavePrivateThreadTitle({
+      chatType: publicPatch.chatType ?? persistedEntry.chatType,
+      delivery: delivery ?? persistedEntry.delivery,
+    });
   const copiedTitle =
     scopedSnapshot && publicPatch.topicName && publicPatch.displayName === publicPatch.topicName;
   const presentation =
