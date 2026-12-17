@@ -1200,11 +1200,12 @@ it("settles a lean boot trial while a turn defers plugin maintenance", async ({ 
   const actualWatcher = await vi.importActual<typeof watcherModule>(
     "../gateway/update-run-watcher.js",
   );
+  const admitted = vi.fn((maintenance: () => Promise<void>) => maintenance());
   const completed = Promise.withResolvers<void>();
   vi.spyOn(watcherModule, "wakeUpdateRunWatcher").mockImplementation((runId, maintenance) =>
     actualWatcher.wakeUpdateRunWatcher(
       runId,
-      maintenance && (() => maintenance().finally(completed.resolve)),
+      maintenance && (() => admitted(maintenance).finally(completed.resolve)),
     ),
   );
   const clock = createGatewaySchedulerClock();
@@ -1230,9 +1231,10 @@ it("settles a lean boot trial while a turn defers plugin maintenance", async ({ 
       phase: "finished",
     });
     await clock.advanceBy(2_000);
-    expect(runCommandWithTimeout).not.toHaveBeenCalled();
+    expect(admitted).not.toHaveBeenCalled();
     turn!.release();
     await clock.advanceBy(1_000);
+    expect(admitted).toHaveBeenCalledOnce();
     await withinTest(completed.promise, signal);
     expect(runCommandWithTimeout).toHaveBeenCalledOnce();
     expect(vi.mocked(runCommandWithTimeout).mock.calls[0]?.[0]).toEqual(

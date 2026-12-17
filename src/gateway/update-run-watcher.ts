@@ -255,7 +255,6 @@ export function startUpdateRunWatcher(params: {
   };
   const wake = (runId?: string, advisoryWork?: () => Promise<void>): void => {
     if (advisoryWork) {
-      // A readiness retry must not postpone the original deadline or launch a second plugin child.
       if (leanMaintenancePending) {
         return;
       }
