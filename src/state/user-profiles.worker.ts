@@ -104,11 +104,25 @@ function accountWrite<Input extends { profileId: string }, Output>(
   };
 }
 
+function createProfileDisplayWriteOperation<Input, Profile>(
+  type: string,
+  write: (input: Input, owned: Parameters<typeof linkEmail>[2]) => Profile,
+  targetProfileId: (input: Input) => string,
+) {
+  return createUserProfileWriteOperation(
+    type,
+    (input: Input, owned, display) => ({
+      profile: write(input, owned),
+      display: display(),
+    }),
+    targetProfileId,
+  );
+}
+
 const userProfileWriteOperations = {
   "userProfiles.ensureDelegated": createUserProfileWriteOperation(
     "userProfiles.ensureDelegated",
-    (input: Parameters<typeof ensureDelegatedUserProfile>[0], owned) =>
-      ensureDelegatedUserProfile(input, owned),
+    ensureDelegatedUserProfile,
   ),
   "userProfiles.setRole": createUserProfileWriteOperation(
     "userProfiles.setRole",
@@ -148,12 +162,10 @@ const userProfileWriteOperations = {
     undefined,
     (input) => input.replacement,
   ),
-  "userProfiles.linkEmail": createUserProfileWriteOperation(
+  "userProfiles.linkEmail": createProfileDisplayWriteOperation(
     "userProfiles.linkEmail",
-    (input: { email: string; targetProfileId: string }, owned, display) => ({
-      profile: linkEmail(input.email, input.targetProfileId, owned),
-      display: display(),
-    }),
+    (input: { email: string; targetProfileId: string }, owned) =>
+      linkEmail(input.email, input.targetProfileId, owned),
     (input) => input.targetProfileId,
   ),
   "userProfiles.merge": createUserProfileWriteOperation(
@@ -185,37 +197,32 @@ const userProfileWriteOperations = {
   ),
   "userProfiles.ensureTailscale": createUserProfileWriteOperation(
     "userProfiles.ensureTailscale",
-    (input: Parameters<typeof ensureProfileForTailscaleIdentity>[0], owned) =>
-      ensureProfileForTailscaleIdentity(input, owned),
+    ensureProfileForTailscaleIdentity,
   ),
   "userProfiles.ensureOpenClawId": createUserProfileWriteOperation(
     "userProfiles.ensureOpenClawId",
-    (input: Parameters<typeof ensureOpenClawIdUserProfile>[0], owned) =>
-      ensureOpenClawIdUserProfile(input, owned),
+    ensureOpenClawIdUserProfile,
   ),
   "userProfiles.ensureOpenClawIdInvitePlaceholder": createUserProfileWriteOperation(
     "userProfiles.ensureOpenClawIdInvitePlaceholder",
-    (input: Parameters<typeof ensureOpenClawIdInvitePlaceholder>[0], owned) =>
-      ensureOpenClawIdInvitePlaceholder(input, owned),
+    ensureOpenClawIdInvitePlaceholder,
   ),
   "userProfiles.deleteOpenClawIdInvitePlaceholders": createUserProfileWriteOperation(
     "userProfiles.deleteOpenClawIdInvitePlaceholders",
-    (input: Parameters<typeof deleteOpenClawIdInvitePlaceholders>[0], owned) =>
-      deleteOpenClawIdInvitePlaceholders(input, owned),
+    deleteOpenClawIdInvitePlaceholders,
   ),
   "userProfiles.linkOpenClawId": createUserProfileWriteOperation(
     "userProfiles.linkOpenClawId",
-    (input: Parameters<typeof linkOpenClawIdUserProfile>[0], owned) =>
-      linkOpenClawIdUserProfile(input, owned),
+    linkOpenClawIdUserProfile,
   ),
   "userProfiles.unlinkOpenClawId": createUserProfileWriteOperation(
     "userProfiles.unlinkOpenClawId",
-    (input: Parameters<typeof unlinkOpenClawIdUserProfile>[0], owned) =>
-      unlinkOpenClawIdUserProfile(input, owned),
+    unlinkOpenClawIdUserProfile,
     (input) => input.profileId,
   ),
   "userProfiles.syncGitHub": createUserProfileWriteOperation(
     "userProfiles.syncGitHub",
+    // Keep a direct call so personal-credential-writer-guard verifies the writer boundary.
     (input: Parameters<typeof syncGitHubIdentity>[0], owned) => syncGitHubIdentity(input, owned),
   ),
   "userProfiles.ensureOwner": createUserProfileWriteOperation(
@@ -223,12 +230,10 @@ const userProfileWriteOperations = {
     (input: { displayName: string | null }, owned) =>
       ensureGatewayOwnerProfile(input.displayName, owned),
   ),
-  "userProfiles.setDisplayName": createUserProfileWriteOperation(
+  "userProfiles.setDisplayName": createProfileDisplayWriteOperation(
     "userProfiles.setDisplayName",
-    (input: { profileId: string; name: string | null }, owned, display) => ({
-      profile: setDisplayName(input.profileId, input.name, owned),
-      display: display(),
-    }),
+    (input: { profileId: string; name: string | null }, owned) =>
+      setDisplayName(input.profileId, input.name, owned),
     (input) => input.profileId,
   ),
   "userProfiles.setAvatar": createUserProfileWriteOperation(

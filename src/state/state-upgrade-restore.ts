@@ -13,6 +13,7 @@ import { clonePostgresUpgrade, retirePostgresUpgrade } from "../snapshot/databas
 import { readTrial, resolvePrefix, type Trial } from "../update/store.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
 import type { DatabaseTarget } from "./state-upgrade-databases.js";
+import { fsyncPath } from "./state-upgrade-receipts.js";
 
 type RestoreFile = { readonly live: string; readonly preimage: string | null };
 type RestoreManifest = {
@@ -298,24 +299,7 @@ export async function publishStateUpgradeRestore(
   return completeProspectiveFiles(restore, manifest, prospective);
 }
 
-function fsyncPath(pathname: string, directory = false): void {
-  let fd: number | undefined;
-  try {
-    fd = fs.openSync(pathname, directory ? "r" : "r+");
-    fs.fsyncSync(fd);
-  } catch (error) {
-    // SAFETY: node:fs reports filesystem failures as NodeJS.ErrnoException.
-    const code = (error as NodeJS.ErrnoException).code;
-    if (!(directory && (code === "EISDIR" || code === "EPERM" || code === "EACCES"))) {
-      throw error;
-    }
-  } finally {
-    if (fd !== undefined) {
-      fs.closeSync(fd);
-    }
-  }
-}
-
+/** Existing generation retention: only inventoried images, never operator backups. */
 export async function pruneGenerations(
   root: string,
   keepVersion: string,
