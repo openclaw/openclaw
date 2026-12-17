@@ -116,7 +116,6 @@ type FileLogBlock = {
   file: string;
   payload: Uint8Array;
   create: boolean;
-  flush: boolean;
 };
 
 export function* fileLogBlocks(
@@ -124,34 +123,26 @@ export function* fileLogBlocks(
   chunks: Iterable<Uint8Array>,
 ): Generator<FileLogBlock> {
   let create = true;
-  let previous: Uint8Array | undefined;
   for (const payload of chunks) {
-    if (previous) {
-      yield { type: "append", file, payload: previous, create, flush: false };
-      create = false;
-    }
-    previous = payload;
+    yield { type: "append", file, payload, create };
+    create = false;
   }
-  if (!previous) {
+  if (create) {
     throw new Error("Missing file log data");
   }
-  yield { type: "append", file, payload: previous, create, flush: true };
 }
 
-function writeFileLogBlock({ file, create, payload, flush }: FileLogBlock) {
+function writeFileLogBlock({ file, create, payload }: FileLogBlock) {
   if (create) {
     ensureLogDirectorySync(path.dirname(file), true, 0o700);
     fs.rmSync(file, { force: true });
   }
   const fd = fs.openSync(file, create ? "wx" : "r+", 0o600);
   try {
-    const { size } = fs.fstatSync(fd);
+    const size = create ? 0 : fs.fstatSync(fd).size;
     try {
       if (fs.writeSync(fd, payload, 0, payload.byteLength, size) !== payload.byteLength) {
         throw new Error("Incomplete file log write");
-      }
-      if (flush) {
-        fs.fsyncSync(fd);
       }
     } catch (error) {
       fs.ftruncateSync(fd, size);
@@ -167,6 +158,12 @@ export function installFileLogSync(file: string, chunks: Iterable<Uint8Array>) {
   try {
     for (const block of fileLogBlocks(temp, chunks)) {
       writeFileLogBlock(block);
+    }
+    const fd = fs.openSync(temp, "r+");
+    try {
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
     }
     fs.linkSync(temp, file);
   } finally {

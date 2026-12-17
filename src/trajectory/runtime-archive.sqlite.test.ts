@@ -422,6 +422,22 @@ it("hides partially published archive cursors and resumes without reusing a curs
   }
   expect((await listTrajectoryArchiveRuns(options)).runs).toEqual([]);
   expect(await readTrajectoryArchiveRun({ ...options, sessionId: "a", cursor: 3 })).toBeNull();
+  {
+    const sync = logs.syncTrajectoryLog;
+    using failedSync = vi.spyOn(logs, "syncTrajectoryLog");
+    failedSync.mockImplementation(async (file) => {
+      if (file === logs.trajectoryLogPath(options.path, "a")) {
+        throw new Error("Archive file sync failed");
+      }
+      await sync(file);
+    });
+    expect(await call("status", { agentId: "main" })).toMatchObject([
+      false,
+      undefined,
+      { message: expect.stringContaining("Archive file sync failed") },
+    ]);
+    expect((await listTrajectoryArchiveRuns(options)).runs).toEqual([]);
+  }
   expect((await call("status", { agentId: "main" }))?.[0]).toBe(true);
   const page = await listTrajectoryArchiveRuns(options);
   expect(page.runs.map((run) => run.runId).toSorted()).toEqual(["first", "second", "third"]);

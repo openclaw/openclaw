@@ -141,7 +141,7 @@ async function writeBatch(batch: FileLogBatch) {
   const { file, assertCurrent } = batch;
   if ("append" in batch) {
     assertCurrent();
-    await runFileLogIO({ type: "append", file, payload: batch.append, create: false, flush: true });
+    await runFileLogIO({ type: "append", file, payload: batch.append, create: false });
     return;
   }
   const temp = file + ".tmp";

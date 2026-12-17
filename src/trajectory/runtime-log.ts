@@ -273,6 +273,11 @@ function encodeRecords(records: LogRecord[], prefix: string, suffix: string) {
   return Buffer.concat(chunks);
 }
 
+export async function syncTrajectoryLog(file: string) {
+  await using handle = await open(file, "r+");
+  await handle.sync();
+}
+
 export async function readRollingSuffix(file: string, excess: number) {
   await using handle = await open(file, "r").catch(ignoreMissingPath);
   if (!handle) {
@@ -287,17 +292,20 @@ export async function readRollingSuffix(file: string, excess: number) {
   if (bytesRead !== size || bytes.at(-1) !== 10) {
     return undefined;
   }
-  const lines = bytes.toString("latin1").replaceAll("\n", "\x1e");
-  const header = lines.indexOf("\x1e");
-  if (header < 0) {
-    throw new Error("Incomplete trajectory log");
+  function recordEnd(start: number) {
+    let end = start;
+    while (bytes[end] !== 10 && bytes[end] !== 30) {
+      end++;
+    }
+    return end;
   }
+  const header = recordEnd(0);
   decodeHeader(file, bytes.toString("utf8", 0, header));
   let start = header + 1;
   let removed = 0;
   while (start < size) {
-    const end = lines.indexOf("\x1e", start);
-    removed += decodeRecord(lines.slice(start, end)).bytes;
+    const end = recordEnd(start);
+    removed += decodeRecord(bytes.toString("latin1", start, end)).bytes;
     start = end + 1;
     if (removed >= excess) {
       return { header: bytes.subarray(0, header + 1), suffix: bytes.subarray(start), removed };
@@ -350,10 +358,16 @@ export function publishTrajectoryLog(
   assertCurrent: () => void,
   retained?: Awaited<ReturnType<typeof readRollingSuffix>>,
 ) {
-  const replace = retained
-    ? [Buffer.concat([retained.header, retained.suffix, encodeRecords(log.records, "", "\n")])]
-    : encodeLog(log);
-  return fileLogTransport.writeBatch({ file, replace, assertCurrent });
+  if (!retained) {
+    return fileLogTransport.writeBatch({ file, replace: encodeLog(log), assertCurrent });
+  }
+  const { header, suffix } = retained;
+  const next = encodeRecords(log.records, "", "\n");
+  const block = new Uint8Array(new SharedArrayBuffer(header.length + suffix.length + next.length));
+  block.set(header);
+  block.set(suffix, header.length);
+  block.set(next, header.length + suffix.length);
+  return fileLogTransport.writeBatch({ file, replace: [block], assertCurrent });
 }
 
 export function deferTrajectoryLogRemoval(database: OpenClawAgentDatabase, sessionId: string) {

@@ -181,8 +181,9 @@ to a fresh location for the older installation. It will only show history
 through the time of that backup. Do not open a newer database with an older
 build unless that build supports its schema.
 
-A normal turn flushes at cleanup. Long turns also flush after 32 pending events
-or when the queue exceeds the rolling limit. A crash can lose an unfinished batch.
+OpenClaw writes trajectory events at turn cleanup, after 32 pending events,
+or when the queue exceeds the rolling limit. A crash can lose recent events
+even after a turn finishes.
 
 Each session keeps the most recent 10 MiB of runtime events. Global cleanup runs
 on first use and hourly thereafter. It removes whole runs older than 14 days,

@@ -20,6 +20,7 @@ import {
   readLogRecord,
   readRollingSuffix,
   readTrajectoryLog,
+  syncTrajectoryLog,
   visitTrajectoryLog,
   MIGRATION_SESSION_BATCH,
   trajectoryLogFiles,
@@ -413,6 +414,7 @@ async function maintainLogs(
         if (!existing) {
           await publishTrajectoryLog(file, legacy.log, session.assertCurrent);
         }
+        await syncTrajectoryLog(file);
         requireDirectorySync(
           await syncDirectory(database + ".trajectories"),
           "Trajectory log upgrade",
@@ -504,6 +506,15 @@ async function maintainLogs(
       });
     }
     if (cursor > registeredThrough) {
+      const files = new Set<string>();
+      for (const run of runs) {
+        if (run.cursor !== undefined && run.cursor > registeredThrough) {
+          files.add(trajectoryLogPath(database, run.sessionId));
+        }
+      }
+      for (const file of files) {
+        await trajectoryLogQueue.enqueue(file, () => syncTrajectoryLog(file));
+      }
       requireDirectorySync(
         await syncDirectory(database + ".trajectories"),
         "Trajectory archive registration",

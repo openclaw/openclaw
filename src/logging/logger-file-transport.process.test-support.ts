@@ -238,6 +238,15 @@ await runWithWorkerStartObserver(
       assert.equal(lateWriterImport, undefined, "Worker logging must not load the writer pool");
       if (!workerData.interruptAppend) {
         await proveInFlightRescue();
+        const { mock } = await import("node:test");
+        const sync = mock.method(fs, "fsyncSync");
+        const file = path.join(directory, "buffered.log");
+        const batch = { file, assertCurrent() {} };
+        await fileLogTransport.writeBatch({ ...batch, replace: [Buffer.from("first")] });
+        await fileLogTransport.writeBatch({ ...batch, append: Buffer.from("second") });
+        assert.equal(fs.readFileSync(file, "utf8"), "firstsecond");
+        assert.equal(sync.mock.callCount(), 0, "Log saves must not force a disk sync");
+        sync.mock.restore();
       }
       assert.deepEqual(starts, [], "Worker logging must not start another logging worker");
       await drainGlobalSingletonLifecycleState();
