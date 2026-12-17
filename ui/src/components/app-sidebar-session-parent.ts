@@ -3,6 +3,7 @@ import {
   isSystemCreatedSessionRow,
 } from "../../../src/shared/session-list-visibility.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
+import type { ApplicationContext } from "../app/context.ts";
 import { activeSessionAgentStatus } from "../lib/session-attention.ts";
 import {
   sessionMatchesArchivedFilter,
@@ -10,10 +11,13 @@ import {
 } from "../lib/sessions/navigation.ts";
 import {
   areUiSessionKeysEquivalent,
+  parseAgentSessionKey,
+  resolveUiConversationIdentity,
   isSubagentSessionKey,
   normalizeDefaultMainSessionAliasForUi,
 } from "../lib/sessions/session-key.ts";
 import {
+  canPromoteSidebarSession,
   resolveUiSessionPlacementParentKey,
   sidebarChildren,
 } from "../lib/sessions/sidebar-placement.ts";
@@ -48,6 +52,18 @@ export function resolveSidebarSessionParentKey(
     return undefined;
   }
   return parentKey;
+}
+
+export function isSidebarSessionChild(row: GatewaySessionRow, context: ApplicationContext) {
+  const main = resolveUiConversationIdentity(
+    { agentsList: context.agents.state.agentsList, hello: context.gateway.snapshot.hello },
+    "main",
+    parseAgentSessionKey(row.key)?.agentId ?? row.agentId,
+  );
+  return canPromoteSidebarSession(
+    row,
+    Boolean(resolveSidebarSessionParentKey(row, new Set([main.sessionKey]))),
+  );
 }
 
 export function collectSidebarSessionChildKeys(

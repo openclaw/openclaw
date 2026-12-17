@@ -7,7 +7,7 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import { serializeSidebarEntry } from "../../app-navigation.ts";
 import { togglePinnedSession } from "../../app/bootstrap-navigation-preferences.ts";
 import { hasOperatorWriteAccess } from "../../app/operator-access.ts";
-import { resolveSidebarSessionParentKey } from "../../components/app-sidebar-session-parent.ts";
+import { isSidebarSessionChild } from "../../components/app-sidebar-session-parent.ts";
 import type {
   SidebarSessionMutationScope,
   SidebarSessionMutationResult,
@@ -26,7 +26,6 @@ import {
   isNativeCatalogAdoptionSessionKey,
 } from "../../lib/sessions/session-key.ts";
 import { runSessionNavigationAction } from "../../lib/sessions/session-menu-navigation.ts";
-import { canPromoteSidebarSession } from "../../lib/sessions/sidebar-placement.ts";
 import { showToast } from "../../lib/toast.ts";
 import { runControlUiPluginAction } from "../../plugins/control-ui-actions.ts";
 import type {
@@ -371,10 +370,7 @@ export async function runHeaderSessionMutation(
         sidebarParentKey: actionRow.sidebarParentKey,
         sidebarParentHidden: actionRow.sidebarParentHidden,
         updatedAt: actionRow.updatedAt,
-        isChild: canPromoteSidebarSession(
-          actionRow,
-          Boolean(resolveSidebarSessionParentKey(actionRow, new Set())),
-        ),
+        isChild: isSidebarSessionChild(actionRow, owner.context),
         active: true,
         hasActiveRun: actionRow.hasActiveRun ?? actionRow.status === "running",
         gatewayHasActiveRun: actionRow.hasActiveRun,

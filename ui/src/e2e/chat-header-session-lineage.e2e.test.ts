@@ -68,9 +68,11 @@ suite.define(() => {
           await page.getByText("Retained conversation.", { exact: true }).waitFor();
         };
         const expectPatch = async (field: "sidebarRoot" | "category", value: boolean | string) => {
-          expect(
-            (await waitForPatch(gateway, (params) => params[field] === value)).params,
-          ).toMatchObject({
+          const { params } = await waitForPatch(gateway, (patch) => patch[field] === value);
+          if (field === "category") {
+            expect(params).not.toHaveProperty("sidebarRoot");
+          }
+          expect(params).toMatchObject({
             key: sessionKey,
             expectedSessionId: session.sessionId,
             [field]: value,
