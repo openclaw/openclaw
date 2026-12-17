@@ -427,17 +427,22 @@ export function planCronJobUpdatePatch(params: {
   const existingPayloadRecord = isRecord(existing) ? existing : undefined;
   const existingPayloadKind = readCronPayloadKind(existing);
   const payloadKind = explicitPayloadKind ?? existingPayloadKind;
+  const wasExact =
+    existingPayloadKind === "agentTurn" && existingPayloadRecord?.toolsAllowExact === true;
+  if (wasExact && payload?.toolsAllow === null) {
+    throw new Error("Changing toolsAllowExact requires toolsAllow. Include the complete tool list.");
+  }
   if (
     payload &&
     payload.toolsAllowExact === undefined &&
     (explicitPayloadKind === undefined || explicitPayloadKind === "agentTurn") &&
-    payload.toolsAllow !== undefined &&
-    (!Array.isArray(payload.toolsAllow) || payload.toolsAllow.length > 0)
+    Array.isArray(payload.toolsAllow) &&
+    payload.toolsAllow.length > 0
   ) {
     if (!params.currentJob) {
       return { kind: "needs-current-job" };
     }
-    if (payloadKind === "agentTurn" && existingPayloadRecord?.toolsAllowExact === true) {
+    if (wasExact) {
       payload.toolsAllowExact = true;
     }
   }
@@ -494,7 +499,7 @@ export function planCronJobUpdatePatch(params: {
   const reusesDefaultAuthority =
     explicitToolsAllow === "absent" &&
     (startsToolPayload || startsToolTrigger) &&
-    !(existingPayloadKind === "agentTurn" && existingPayloadRecord?.toolsAllowExact === true) &&
+    !wasExact &&
     (existingPayloadRecord?.toolsAllowIsDefault === true ||
       !Array.isArray(existingPayloadRecord?.toolsAllow) ||
       (existingPayloadRecord.toolsAllow.includes("*") &&

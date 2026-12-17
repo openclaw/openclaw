@@ -158,3 +158,21 @@ it("keeps exact creates free of defaults and policy expansion", async () => {
     payload: { toolsAllow: ["write"], toolsAllowExact: true },
   });
 });
+
+it("requires a replacement list when leaving exact mode through the cron tool", async () => {
+  callGatewayMock.mockResolvedValueOnce({
+    configRevision: "saved",
+    payload: { kind: "agentTurn", toolsAllowExact: true, toolsAllow: ["read"] },
+  });
+  await expect(
+    executeCron(
+      {
+        action: "update",
+        id: "routine",
+        job: { payload: { kind: "agentTurn", toolsAllow: null, toolsAllowExact: false } },
+      },
+      creator,
+    ),
+  ).rejects.toThrow(/requires toolsAllow/);
+  expect(callGatewayMock).toHaveBeenCalledTimes(1);
+});
