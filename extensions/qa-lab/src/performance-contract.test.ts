@@ -541,3 +541,22 @@ it("enforces the status CLI root budget independently of the command-tree budget
   status.metrics.rootCpuPercentMax = 250;
   expect(evaluateQaPerformanceReport(report).regression.status).toBe("fail");
 });
+
+it("accepts honest unavailable CPU percentages for a successful sub-window command", () => {
+  const report = makeReport({ gate: true });
+  const status = phase(report, "status", "fresh-install");
+  status.durationMs = 100;
+  status.resources[1]!.atMs = 100;
+  status.sampling.observedMaxGapMs = 100;
+  status.metrics.cpuPercentMax = null;
+  status.metrics.rootCpuPercentMax = null;
+  expect(evaluateQaPerformanceReport(report).status).toBe("pass");
+});
+
+it("still rejects unavailable CPU percentages for a full measurement window", () => {
+  const report = makeReport();
+  const status = phase(report, "status", "fresh-install");
+  status.metrics.cpuPercentMax = null;
+  status.metrics.rootCpuPercentMax = null;
+  expect(evaluateQaPerformanceReport(report).correctness.status).toBe("fail");
+});

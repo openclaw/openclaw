@@ -245,7 +245,9 @@ it(
         reject(new Error(`fixture Gateway exited ${code}`));
       });
     });
-    await new Promise((resolve) => setTimeout(resolve, 120));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 120);
+    });
     expect(child.exitCode).toBeNull();
     expect(diagnostics).toBe("");
     expect((await lifetime.stop()).process).toBe("confirmed-stopped");

@@ -597,7 +597,11 @@ export function validateQaPerformanceSampleMeasurements(
       ...requiredMetrics(phase.name),
       ...Object.keys(phase.metrics),
     ])) {
-      if (!validMeasurement(phase.metrics[metric])) {
+      const shortCpuWindow =
+        (metric === "cpuPercentMax" || metric === "rootCpuPercentMax") &&
+        phase.metrics[metric] === null &&
+        phase.durationMs < phase.sampling.requestedIntervalMs;
+      if (!shortCpuWindow && !validMeasurement(phase.metrics[metric])) {
         reasons.push(`missing measurement ${phaseKey}/${metric}`);
       }
     }

@@ -693,8 +693,10 @@ export async function runQaPerformanceCell(
         if (cell.scenario !== "fresh-install") {
           await measure("warm-start", "gateway-tree", async () => {
             await gateway.restart();
+            if (!candidateTransport) {
+              gatewayPid = gateway.pid;
+            }
             currentPid = gatewayPid;
-            gatewayPid = gateway.pid;
           });
           assertion("warm-restart-ready", (await fetch(`${gateway.baseUrl}/readyz`)).ok);
         }
