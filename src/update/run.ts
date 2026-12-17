@@ -55,7 +55,7 @@ import {
   resolveInstalledPackageFrontend,
 } from "./installation-identity.js";
 import { canWriteUpdatePackage } from "./package-write-access.js";
-import { checkNodeNpm, preflight } from "./preflight.js";
+import { checkGatewayReleasePin, checkNodeNpm, preflight } from "./preflight.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
 import { runCheckRelease, runPluginMaintenance } from "./release-commands.js";
@@ -356,6 +356,10 @@ export async function prepareUpdate(params: {
       }
       if (pin && Date.now() >= deadline) {
         return await timedOut();
+      }
+      const pinRefusal = await checkGatewayReleasePin(prefix, env);
+      if (pinRefusal) {
+        return await fail(pinRefusal.reason, pinRefusal.message);
       }
       staging = await allocateStaging({}, prefix);
       if (firstSwitch) {
