@@ -1745,7 +1745,7 @@ describe("capability cli", () => {
         }
         await writeFile(...args);
       });
-      const requested = `${fixture.outputBase}.mp3`;
+      const requested = fixture.outputBase;
       const running = scope.track(() =>
         convertTts("--gateway", "--voice", "alloy", "--output", requested),
       );
@@ -1776,6 +1776,73 @@ describe("capability cli", () => {
       await scope.drain();
     },
   );
+
+  it("refuses to overwrite existing files when TTS output rewrites an explicit extension", async () => {
+    const fixture = await outputFixture(".wav", "existing-speech");
+    const sourcePath = path.join(tempDirs.make("tts-source-"), "source.wav");
+    const wav = Buffer.alloc(64);
+    wav.write("RIFF", 0, "ascii");
+    wav.writeUInt32LE(56, 4);
+    wav.write("WAVEfmt ", 8, "ascii");
+    await fs.writeFile(sourcePath, wav);
+
+    const primeGatewayTts = () =>
+      mocks.callGateway.mockResolvedValueOnce({
+        audioPath: sourcePath,
+        provider: "google",
+        outputFormat: "wav",
+        voiceCompatible: false,
+      });
+
+    primeGatewayTts();
+    const requestedMp3 = `${fixture.outputBase}.mp3`;
+    await expect(convertTts("--gateway", "--output", requestedMp3)).rejects.toThrow("exit 1");
+    expectRuntimeErrorContains("Refusing to overwrite existing file at derived output path");
+    expect(mocks.runtime.writeJson).not.toHaveBeenCalled();
+    await expectOutputFile(fixture, "existing-speech");
+
+    vi.clearAllMocks();
+    primeGatewayTts();
+    const freshMp3 = path.join(fixture.dir, "fresh.mp3");
+    const freshWav = path.join(fixture.dir, "fresh.wav");
+    await convertTts("--gateway", "--output", freshMp3);
+    expect(await fs.readFile(freshWav)).toEqual(wav);
+
+    vi.clearAllMocks();
+    primeGatewayTts();
+    await convertTts("--gateway", "--output", fixture.outputPath);
+    expect(await fs.readFile(fixture.outputPath)).toEqual(wav);
+  });
+
+  it("uses the selected agent's configured embedding width only with its memory provider", async () => {
+    vi.mocked(mocks.resolveMemorySearchConfig, { partial: true }).mockReturnValueOnce({
+      provider: "gemini",
+      model: "gemini-embedding-2",
+      outputDimensionality: 768,
+    });
+    await runCapability("embedding", "create", "--text", "hello", "--json");
+    expect(firstEmbeddingProviderCall()).toMatchObject({
+      provider: "gemini",
+      model: "gemini-embedding-2",
+      outputDimensionality: 768,
+    });
+    mocks.createEmbeddingProvider.mockClear();
+    await runCapability(
+      "embedding",
+      "create",
+      "--model",
+      "openai/text-embedding-3-small",
+      "--text",
+      "hello",
+      "--json",
+    );
+    expect(firstEmbeddingProviderCall()).toMatchObject({
+      provider: "openai",
+      model: "text-embedding-3-small",
+    });
+    expect(firstEmbeddingProviderCall()).not.toHaveProperty("outputDimensionality");
+    expect(mocks.resolveMemorySearchConfig).toHaveBeenCalledTimes(1);
+  });
 
   registerEmbeddingCapabilityCliTests({
     embedBatch: mocks.embedBatch,

@@ -11,6 +11,7 @@ import {
   bindPreparedSessionEntryPublication,
   readPreparedSessionEntryChange,
 } from "../config/sessions/session-accessor.sqlite-entry-cache-publication.js";
+import { projectSessionSharingEntry } from "../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import {
   addSessionMember,
   removeSessionMember,
@@ -209,14 +210,14 @@ it("prepares a sidebar page's linked child from another agent before disclosure"
           return;
         }
         const prepared = readPreparedSessionEntryChange(change, child.sessionKey);
-        if (prepared?.sharing?.spawnedBy === parent.sessionKey) {
+        if (prepared?.entry?.spawnedBy === parent.sessionKey) {
           bindPreparedSessionEntryPublication(change, {
             kind: "metadata",
             sharingChange: "changed",
             prepared: {
               source: prepared.source,
               entries: new Map(),
-              sharing: new Map([[child.sessionKey, prepared.sharing]]),
+              sharing: new Map([[child.sessionKey, projectSessionSharingEntry(prepared.entry)]]),
             },
           });
         }

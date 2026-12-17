@@ -674,10 +674,35 @@ final class TranscriptImageShareTests: XCTestCase {
         await fulfillment(of: [handled], timeout: 2)
         let page = try XCTUnwrap(viewer.pager.viewControllers?.first)
         XCTAssertTrue(
-            page.view.subviews.compactMap { $0 as? UILabel }
-                .contains { $0.text == String(localized: "Couldn’t load image.") },
+            page.view.subviews.contains { $0.accessibilityIdentifier == "chat-image-viewer-load-failure" },
             "Undecodable original must show an error")
         XCTAssertNil(viewer.chrome.shareImage)
+    }
+
+    func testFailedPreviewKeepsTheCanvasAvailableToDismissAnEmptyComment() async throws {
+        let handled = expectation(description: "Original failed")
+        let preview = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 3)).image { _ in }
+        let viewer = ChatImageViewerController(
+            items: [.init(artifactId: "preview", label: "Photo", title: nil, pixelSize: nil)],
+            index: 0,
+            thumbnail: preview,
+            usesReducedThumbnails: true,
+            display: { _, _, receive in
+                await receive(.unavailable)
+                handled.fulfill()
+                return true
+            },
+            load: { _ in nil })
+        viewer.loadViewIfNeeded()
+        viewer.chrome.commentOpen = true
+        await fulfillment(of: [handled], timeout: 2)
+        let page = try XCTUnwrap(viewer.pager.viewControllers?.first as? ChatImageViewerPageController)
+        let canvas = try XCTUnwrap(page.scrollView)
+        XCTAssertFalse(canvas.isHidden)
+        XCTAssertTrue(canvas.imageView.isHidden)
+        XCTAssertTrue(page.view.subviews.contains { $0.accessibilityIdentifier == "chat-image-viewer-load-failure" })
+        viewer.pageDidTap(page)
+        XCTAssertFalse(viewer.chrome.commentOpen)
     }
 
     func testRemovalAfterLateThumbnailShowsMessage() async throws {

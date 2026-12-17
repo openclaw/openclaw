@@ -20,7 +20,6 @@ import {
   getAgentToolNodeInvocation,
 } from "../agent-tool-metadata.js";
 import type { ClientToolDefinition } from "../command/shared-types.js";
-import { getOpenClawSystemUpdateKind } from "../internal-runtime-context.js";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
 import { shareSystemPromptPrefix } from "../sessions/system-prompt-pool.js";
 import {
@@ -35,11 +34,15 @@ import {
   type CacheTtlProjectionInput,
 } from "./cache-ttl-checkpoint.js";
 import { log } from "./logger.js";
-import { extractAttemptPermissionNotice } from "./run/attempt-system-prompt.js";
 import { buildSystemUpdateMessage } from "./run/runtime-context-prompt.js";
 import { promptDelta } from "./session-prompt-delta.js";
 import { resolvePromptHistoryId } from "./session-prompt-history-id.js";
-import { SYSTEM_PROMPT_UPDATE_HEADER } from "./session-prompt-update.js";
+import {
+  promptUpdateKeeps,
+  sentPromptUpdates,
+  SYSTEM_PROMPT_UPDATE_HEADER,
+  reconcilePromptUpdate,
+} from "./session-prompt-update.js";
 import {
   readToolCheckpointSource,
   readToolSurfaceCheckpoint,
@@ -116,9 +119,9 @@ export function buildSystemPromptRouteKey(
   );
 }
 
-export function parseSystemPromptRouteKey(
-  routeKey: unknown,
-): Partial<Record<SystemPromptRoutePart, unknown>> | undefined {
+type SystemPromptRoute = Partial<Record<SystemPromptRoutePart, unknown>>;
+
+export function parseSystemPromptRouteKey(routeKey: unknown): SystemPromptRoute | undefined {
   if (typeof routeKey !== "string") {
     return undefined;
   }
@@ -131,13 +134,31 @@ export function parseSystemPromptRouteKey(
   if (!Array.isArray(parts)) {
     return undefined;
   }
-  const route: Partial<Record<SystemPromptRoutePart, unknown>> = {};
+  const route: SystemPromptRoute = {};
   SYSTEM_PROMPT_ROUTE_PARTS.forEach((part, index) => {
     if (part !== null) {
       route[part] = parts[index];
     }
   });
   return route;
+}
+
+type ActivePromptModel = {
+  provider: string;
+  modelId: string;
+  model: { api: string; baseUrl?: string };
+};
+
+export function matchesSystemPromptModel(
+  route: SystemPromptRoute,
+  active: ActivePromptModel,
+): boolean {
+  return (
+    route.provider === active.provider &&
+    route.model === active.modelId &&
+    route.api === active.model.api &&
+    route.baseUrl === (active.model.baseUrl ?? null)
+  );
 }
 
 function sameSystemPromptRoute(previous: unknown, current: string): boolean {
@@ -230,14 +251,11 @@ export async function prepareSessionToolUsageRanking(params: {
         params.catalogIds.map((id) => [id, usage.firstSeen?.[id] ?? params.now]),
       ),
     };
-  } else if (
-    frozen &&
-    (params.catalogIds.some((id) => frozen.newcomers?.[id] === undefined) ||
-      frozen.orderedToolIds.some((id) => !params.catalogIds.includes(id)))
-  ) {
+  } else if (frozen && params.catalogIds.some((id) => frozen.newcomers?.[id] === undefined)) {
+    // A tool missing from this turn's catalog (an MCP server reconnecting) keeps its learned
+    // rank: rendering skips absent rows, and the frozen order returns intact with the tool.
     snapshot = {
       ...frozen,
-      orderedToolIds: frozen.orderedToolIds.filter((id) => params.catalogIds.includes(id)),
       newcomers: {
         ...frozen.newcomers,
         ...Object.fromEntries(
@@ -735,8 +753,20 @@ function refusePinnedTool(tool: ToolDefinition): AnyAgentTool {
   );
 }
 
-export function readSessionSentTools(entries: SessionEntry[]): AnyAgentTool[] | undefined {
-  return readToolSurfaceCheckpoint(entries)?.tools.map(refusePinnedTool);
+export function readSessionSentTools(
+  entries: SessionEntry[],
+  active?: ActivePromptModel,
+): AnyAgentTool[] | undefined {
+  const pin = readToolSurfaceCheckpoint(entries);
+  // A failed preparation can leave a checkpoint before the fallback records
+  // a model change. Only reuse routed definitions on the original transport.
+  if (active && pin?.routeKey !== undefined) {
+    const route = parseSystemPromptRouteKey(pin.routeKey);
+    if (!route || !matchesSystemPromptModel(route, active)) {
+      return undefined;
+    }
+  }
+  return pin?.tools.map(refusePinnedTool);
 }
 
 export function beginSessionSystemPrompt(state: EmbeddedSessionPromptState): void {
@@ -760,9 +790,15 @@ export function resolveSessionSystemPromptSeries(params: SessionPromptSeriesInpu
   const afterCheckpoint = params.entries.slice(markerIndex + 1);
   const checkpoint = params.entries[markerIndex];
   const data = checkpoint?.type === "custom" ? checkpoint.data : undefined;
+  const checkpointed =
+    isRecord(data) && typeof data.renderedPrefix === "string"
+      ? stripSystemPromptCacheBoundary(data.renderedPrefix)
+      : undefined;
   const orphanedUpdate =
     !params.state.pendingSystemPrompt &&
-    afterCheckpoint.some((entry) => getOpenClawSystemUpdateKind(entry) === "prompt-update");
+    sentPromptUpdates(afterCheckpoint).some(
+      (text) => checkpointed === undefined || !promptUpdateKeeps(checkpointed, text),
+    );
   if (orphanedUpdate) {
     params.state.systemPrompt = undefined;
   }
@@ -825,11 +861,22 @@ export function resolveSessionSystemPromptSeries(params: SessionPromptSeriesInpu
   return { series, historyId, restart, seriesStatus };
 }
 
+export function composeSessionPermissionNotice(
+  systemPrompt: string,
+  permissionNotice?: string,
+): string {
+  return permissionNotice && !systemPrompt.endsWith(`\n\n${permissionNotice}`)
+    ? `${systemPrompt}\n\n${permissionNotice}`
+    : systemPrompt;
+}
+
 export function prepareSessionSystemPrompt(
-  params: SessionPromptSeriesInput & { systemPrompt: string },
+  params: SessionPromptSeriesInput & { systemPrompt: string; permissionNotice?: string },
 ) {
-  const { permissionNotice, systemPrompt } = extractAttemptPermissionNotice(params.systemPrompt);
   const { series, historyId, restart, seriesStatus } = resolveSessionSystemPromptSeries(params);
+  const permissionNotice =
+    params.permissionNotice ?? (restart ? undefined : series?.permissionNotice);
+  const systemPrompt = composeSessionPermissionNotice(params.systemPrompt, permissionNotice);
   const renderedPrefix =
     series?.renderedPrefix === systemPrompt
       ? series.renderedPrefix
@@ -841,9 +888,6 @@ export function prepareSessionSystemPrompt(
           stripSystemPromptCacheBoundary(renderedPrefix),
         )
       : [];
-  if (permissionNotice && (restart || permissionNotice !== series?.permissionNotice)) {
-    sections.push(permissionNotice);
-  }
   const next: SystemPromptSeries = restart
     ? {
         prefix: renderedPrefix,
@@ -866,17 +910,31 @@ export function prepareSessionSystemPrompt(
       };
   const { state, routeKey } = params;
   let committed = false;
+  const update = sections.length
+    ? `${SYSTEM_PROMPT_UPDATE_HEADER}\n\n${sections.join("\n\n")}`
+    : undefined;
+  const updateMessage = update
+    ? buildSystemUpdateMessage(update, "prompt-update", false)
+    : undefined;
   return {
     systemPrompt: next.prefix,
-    update: sections.length
-      ? buildSystemUpdateMessage(
-          restart
-            ? sections.join("\n\n")
-            : `${SYSTEM_PROMPT_UPDATE_HEADER}\n\n${sections.join("\n\n")}`,
-          "prompt-update",
-          false,
-        )
-      : undefined,
+    update: updateMessage,
+    updateFor: (history: readonly unknown[]) => {
+      if (restart || !series) {
+        return updateMessage;
+      }
+      const reconciled = reconcilePromptUpdate({
+        prefix: stripSystemPromptCacheBoundary(series.prefix),
+        renderedPrefix: stripSystemPromptCacheBoundary(renderedPrefix),
+        history,
+        fresh: update,
+      });
+      return reconciled === update
+        ? updateMessage
+        : reconciled
+          ? buildSystemUpdateMessage(reconciled, "prompt-update", false)
+          : undefined;
+    },
     restart,
     seriesStatus,
     commit: (restartRecorded = false) => {

@@ -225,15 +225,82 @@ describe("model fallback transcript dividers", () => {
           kind: "notice",
           key: expect.stringContaining("notice:context-handoff:"),
           icon: "arrowLeftRight",
-          label: "Earlier messages omitted: 20 · Full history still saved",
+          label: "Idle compacted",
         }),
       ]);
       expect(items[0]).not.toHaveProperty("modelChange");
     });
 
+    it("shows the prompt shrinking from the last reply to the cold return", () => {
+      const prompt = (message: object, tokens: number) => ({
+        ...message,
+        usage: { contextUsage: { state: "available", promptTokens: tokens } },
+      });
+      const items = transitions([
+        prompt(reply("a", 1000), 182_400),
+        userTurn(2000),
+        prompt(reply("a", 3000, { omitted: 135, idle: true }), 24_100),
+      ]);
+      expect(items).toEqual([
+        expect.objectContaining({ label: "Idle compacted · 182.4k → 24.1k tokens" }),
+      ]);
+    });
+
+    it("drops the sizes when the reply before the return reports no usable prompt size", () => {
+      const prompt = (message: object, tokens: number) => ({
+        ...message,
+        usage: { contextUsage: { state: "available", promptTokens: tokens } },
+      });
+      const items = transitions([
+        prompt(reply("a", 1000), 182_400),
+        userTurn(1500),
+        { ...reply("a", 1800), usage: { contextUsage: { state: "unavailable" } } },
+        userTurn(2000),
+        prompt(reply("a", 3000, { omitted: 135, idle: true }), 24_100),
+      ]);
+      expect(items).toEqual([expect.objectContaining({ label: "Idle compacted" })]);
+    });
+
+    it("shows the prompt shrinking across a handoff inline and on hover", () => {
+      const prompt = (message: object, tokens: number) => ({
+        ...message,
+        usage: { contextUsage: { state: "available", promptTokens: tokens } },
+      });
+      const items = transitions([
+        prompt(reply("a", 1000), 182_400),
+        switchTo("b", "a", 2000),
+        prompt(reply("b", 3000, { previousModel: "fixture/a", omitted: 12 }), 24_100),
+        userTurn(4000),
+      ]);
+      expect(items).toEqual([
+        expect.objectContaining({
+          label: "Context handoff fixture/a → fixture/b",
+          handoffMetric: "182.4k → 24.1k tokens",
+        }),
+      ]);
+      expect(items[0]).not.toHaveProperty("handoffDetail");
+    });
+
+    it("compares the prompt sizes without implying a share when the prompt grows", () => {
+      const prompt = (message: object, tokens: number) => ({
+        ...message,
+        usage: { contextUsage: { state: "available", promptTokens: tokens } },
+      });
+      // A bounded view after a short chat plus a long new request can be larger than before.
+      const items = transitions([
+        prompt(reply("a", 1000), 20_000),
+        switchTo("b", "a", 2000),
+        prompt(reply("b", 3000, { previousModel: "fixture/a", omitted: 2 }), 30_000),
+      ]);
+      expect(items).toEqual([
+        expect.objectContaining({
+          handoffMetric: "20k → 30k tokens",
+        }),
+      ]);
+    });
+
     it("labels the change into the model whose request was served a recorded view", () => {
-      const detail = (omitted: number) =>
-        `Earlier messages omitted: ${omitted} · Full history still saved`;
+      const detail = (_omitted: number) => "Context handoff done";
       const handoff = (from: string, to: string, omitted: number, extra = {}) =>
         expect.objectContaining({
           ...extra,
@@ -287,6 +354,8 @@ describe("model fallback transcript dividers", () => {
         handoff("c", "d", 4),
         handoff("d", "c", 5),
       ]);
+      // Without prompt sizes on both sides there is no inline size.
+      expect(items.some((item) => "handoffMetric" in item)).toBe(false);
     });
   });
 

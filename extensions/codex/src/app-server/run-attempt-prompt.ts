@@ -14,6 +14,7 @@ import {
 import { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   buildCodexSystemPromptReport,
+  buildCodexThreadModelReport,
   prependCodexOpenClawPromptContext,
   resolveCodexDeliveryHintPreservedInputRange,
 } from "./attempt-context.js";
@@ -45,6 +46,7 @@ import {
 } from "./run-attempt-prompt-ranges.js";
 import { prependCurrentInboundContext } from "./run-attempt-state.js";
 import { rotateOversizedCodexAppServerStartupBinding } from "./startup-binding.js";
+import type { PreparedCodexThreadPrompt } from "./thread-configuration-options.js";
 import type { CodexAppServerThreadLifecycleBinding } from "./thread-lifecycle-types.js";
 import { hasAuthoredCodexBaseInstructions } from "./thread-prompt.js";
 import { resolveCodexProjectionStartupBinding } from "./thread-restricted-resume.js";
@@ -695,6 +697,8 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
   let instructionSources: CodexAppServerThreadLifecycleBinding["preparedInstructionSources"];
   let instructionWorkspace = appServer.remoteWorkspaceRoot;
   let nativeModelContext: CodexNativeModelContext | undefined;
+  let preparedProfile: PreparedCodexThreadPrompt["modelProfile"];
+  let threadModel: ReturnType<typeof buildCodexThreadModelReport> | undefined;
   const buildSystemPromptReport = (omitWorkspaceReferences = false) =>
     buildCodexSystemPromptReport({
       attempt: params,
@@ -708,6 +712,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       tools: toolBridge.availableSpecs,
       sourceTools: toolBridge.availableTools,
       nativeModelContext,
+      threadModel,
       instructionSources,
       remoteWorkspace: instructionWorkspace
         ? {
@@ -735,7 +740,12 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
         workspaceReferencesIncluded = include;
       }
     },
-    setThreadDeveloperInstructions: (instructions: string) => {
+    setThreadDeveloperInstructions: (
+      instructions: string,
+      modelProfile: PreparedCodexThreadPrompt["modelProfile"],
+    ) => {
+      preparedProfile = modelProfile;
+      threadModel = undefined;
       threadDeveloperInstructions = instructions;
       Object.assign(systemPromptReport, buildSystemPromptReport(!workspaceReferencesIncluded));
     },
@@ -745,6 +755,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       Object.assign(systemPromptReport, buildSystemPromptReport(!workspaceReferencesIncluded));
     },
     adoptThreadBaseInstructions: (thread: CodexAppServerThreadLifecycleBinding) => {
+      threadModel = buildCodexThreadModelReport(thread, preparedProfile);
       reportedOpenClawBaseInstructions = thread.preparedOpenClawBaseInstructions;
       instructionSources = thread.preparedInstructionSources;
       instructionWorkspace = sandbox?.enabled ? thread.cwd : appServer.remoteWorkspaceRoot;

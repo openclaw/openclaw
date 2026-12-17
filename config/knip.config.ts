@@ -8,6 +8,7 @@ import { createManagedHandoffBuildConfigs } from "../scripts/lib/managed-handoff
 import { createNativeTypeScriptParser } from "../scripts/lib/native-typescript.mts";
 import { runtimeProcessBuildEntries } from "../scripts/lib/runtime-process-build-entries.mts";
 import {
+  isExternalUpdateCompatibilityExport,
   isInlineUpdateCompatibilityExport,
   readUpdateCompatibilityInventory,
   resolveUpdateCompatibilityOrigin,
@@ -36,12 +37,16 @@ function bundledPluginFile(pluginId: string, relativePath: string, suffix = ""):
 // Package scripts, workflows, Docker scenarios, and documented maintainer commands invoke these
 // files by path. They are executable roots rather than importable library modules.
 const repositoryScriptEntries = [
+  "scripts/lib/npm-packlist-worker.mjs!",
   "scripts/ci-qa-runtime.mts!",
+  "scripts/ci-vitest-worker-seed.mts!",
   "scripts/install.sh!",
   "scripts/bench-control-ui-http-auth.mts!",
+  "scripts/bench-workspace-manifest.mts!",
   "scripts/e2e/heartbeat-installer-upgrade.mjs!",
   "scripts/perf/ci-adaptive-scoring-measure.mjs!",
   "scripts/perf/cron-run-history-sort-measure.mjs!",
+  "scripts/perf/postgres-recovery-update-measure.mjs!",
   "scripts/perf/ui-e2e-worker-affinity-measure.mts",
   "scripts/perf/worker-launch-build.ts!",
   "scripts/perf/worker-boot-measure.mts!",
@@ -274,9 +279,9 @@ const repositoryScriptEntries = [
   "scripts/perf/session-lifecycle-delete-sql-measure.ts!",
   // The source header documents this opt-in transcript assertion benchmark.
   "scripts/perf/session-source-assertion-measure.ts!",
-  // docs/reference/test/performance.md invokes the Decision transport comparison driver.
+  // contributing/reference/test/performance.md invokes the Decision transport comparison driver.
   "scripts/bench-decision-transport.mts!",
-  // docs/reference/test/performance.md invokes the frozen-revision benchmark builder.
+  // contributing/reference/test/performance.md invokes the frozen-revision benchmark builder.
   "scripts/build-decision-transport-bench.mts!",
   // scripts/perf/README.md invokes this shared-writer benchmark by path.
   "scripts/bench-channel-ingress-writer.ts!",
@@ -544,6 +549,7 @@ const repositoryScriptEntries = [
   "scripts/ios-screenshot-evidence.mjs!",
   "scripts/ios-release-cut.ts!",
   "scripts/ios-release-plan.ts!",
+  "scripts/ios-simulator-capabilities.ts!",
   // Android Fastlane invokes this planner and its pre-upload validation by path.
   "scripts/android-release-plan.ts!",
   "scripts/ios-release-signing.mts!",
@@ -591,6 +597,7 @@ const repositoryScriptEntries = [
   "scripts/pr-lib/correction-continuation.mjs!",
   // worktree.sh executes the selected-task inventory and artifact closeout helper.
   "scripts/pr-lib/finalized-task.mjs!",
+  "scripts/pr-lib/orphan-refs.mjs!",
   "scripts/pr-lib/gh-api-preflight.mjs!",
   "scripts/pr-lib/materialize-dependencies.mjs!",
   "scripts/pr-lib/merge-body.mjs!",
@@ -897,12 +904,12 @@ const rootEntries = [
   "scripts/bench-agent-concurrency-worker.ts!",
   "scripts/bench-sqlite-reliability.ts!",
   "scripts/bench-cron-session-reaper.ts!",
-  // docs/reference/test/performance.md invokes this standalone comparison harness.
+  // contributing/reference/test/performance.md invokes this standalone comparison harness.
   "scripts/bench-workspace-computation.ts!",
   // packages/worker-runtime/README.md invokes the benchmark; its worker is loaded by URL.
   "scripts/bench-worker-runtime.ts!",
   "scripts/bench-worker-runtime.worker.ts!",
-  // docs/help/testing/control-ui-load.md invokes this opt-in Linux process/protocol proof.
+  // contributing/help/testing/control-ui-load.md invokes this opt-in Linux process/protocol proof.
   "scripts/bench-gateway-control-ui-proof.ts!",
   // Docker/manual E2E executables and their nested assertion/probe entrypoints.
   "scripts/e2e/*.{js,mjs,ts}!",
@@ -941,6 +948,7 @@ const rootEntries = [
   "src/config/doc-baseline.ts!",
   "src/plugins/runtime-sidecar-paths-baseline.ts!",
   // The runtime-script asset generator bundles these sources into checked-in production modules.
+  "src/agents/sandbox-relay-admission.ts!",
   "src/gateway/mcp-app-standalone-host.ts!",
   "src/gateway/worker-environments/repository-node-requirement.ts!",
   "src/shared/keyboard-shortcuts.ts!",
@@ -1150,10 +1158,22 @@ function compileUpdateCompatibilityConsumers(rootDir: string): string[] {
     if (isInlineUpdateCompatibilityExport(origin)) {
       continue;
     }
-    const sourceFile = path.join(rootDir, origin.module);
-    if (graph.names(sourceFile).includes(origin.symbol)) {
+    if (isExternalUpdateCompatibilityExport(origin)) {
       imports.push(
-        `import { ${origin.symbol} as __updateCompatibilityConsumer${index} } from ${JSON.stringify(`./${origin.module}`)};`,
+        `import { ${origin.symbol} as __updateCompatibilityConsumer${index} } from ${JSON.stringify(origin.module)};`,
+      );
+      continue;
+    }
+    const sourceFile = path.join(rootDir, origin.module);
+    // The bundle renames the local wrapper to distinguish it from the imported fs-safe function.
+    const sourceSymbol =
+      origin.module === "src/infra/boundary-path.ts" &&
+      origin.symbol === "resolvePathViaExistingAncestorSync$1"
+        ? "resolvePathViaExistingAncestorSync"
+        : origin.symbol;
+    if (graph.names(sourceFile).includes(sourceSymbol)) {
+      imports.push(
+        `import { ${sourceSymbol} as __updateCompatibilityConsumer${index} } from ${JSON.stringify(`./${origin.module}`)};`,
       );
       continue;
     }

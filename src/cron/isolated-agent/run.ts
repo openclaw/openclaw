@@ -20,7 +20,6 @@ import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
   getAgentEventLifecycleGeneration,
-  onAgentEventForRun,
   withAgentRunLifecycleGeneration,
 } from "../../infra/agent-events.js";
 import { consumeCronNextCheckProposal } from "../../infra/agent-run-registry.automation.js";
@@ -61,7 +60,6 @@ import {
   resolveCronAgentErrorClassification,
   resolveCronAgentTerminalOutcome,
 } from "../run-error-reason.js";
-import { createCronScriptEvidenceCollector, scriptEvidenceDefinition } from "../script-offer.js";
 import {
   normalizeCronRunErrorText,
   resolveCronAbortReasonText,
@@ -479,25 +477,9 @@ async function runCronIsolatedAgentTurnInTrace(
                   executionIdentity: params.executionIdentity,
                   admissionSource: params.admissionSource,
                 });
-              const evidence =
-                params.job.payload.kind === "agentTurn"
-                  ? createCronScriptEvidenceCollector(scriptEvidenceDefinition(params.job.payload))
-                  : undefined;
-              const stopEvidence = onAgentEventForRun(runId, ({ stream, data }) => {
-                if (stream !== "tool" || typeof data.toolCallId !== "string") {
-                  return;
-                }
-                if (data.phase === "start" && typeof data.name === "string") {
-                  evidence?.started(data.toolCallId, data.name, data.args);
-                } else if (data.phase === "result" && data.isError !== true) {
-                  evidence?.finished(data.toolCallId, data.result);
-                }
-              });
-              const execution = await prepared.context.sessionPreparationEffect
-                .run(() =>
-                  withAgentRunLifecycleGeneration(runLifecycleGeneration, executeAdmittedCronRun),
-                )
-                .finally(stopEvidence);
+              const execution = await prepared.context.sessionPreparationEffect.run(() =>
+                withAgentRunLifecycleGeneration(runLifecycleGeneration, executeAdmittedCronRun),
+              );
               if (ownReplyOperation) {
                 finishReplyOperationBackend(ownReplyOperation);
               }
@@ -557,10 +539,25 @@ async function runCronIsolatedAgentTurnInTrace(
                 }
               }
               const delayMs = consumeCronNextCheckProposal(runId, params.job.id);
-              const withEvidence = { ...finalized, scriptEvidence: evidence?.evidence() };
+              if (finalized.status === "ok" && params.onRunCompleted) {
+                const { operatorAuthority } = prepared.context;
+                try {
+                  params.onRunCompleted({
+                    job: params.job,
+                    cfg: prepared.context.cfgWithAgentDefaults,
+                    agentId: prepared.context.agentId,
+                    agentSessionKey: prepared.context.agentSessionKey,
+                    runSessionKey: prepared.context.runSessionKey,
+                    operatorAuthority,
+                    release: operatorAuthority?.retain?.() ?? (() => {}),
+                  });
+                } catch (error) {
+                  logWarn(`[cron:${params.job.id}] automation review skipped: ${String(error)}`);
+                }
+              }
               return finalized.status !== "ok" || delayMs === undefined
-                ? withEvidence
-                : { ...withEvidence, nextCheck: { delayMs } };
+                ? finalized
+                : { ...finalized, nextCheck: { delayMs } };
             } catch (err) {
               terminalOutcome ??= resolveCronAgentTerminalOutcome({
                 phase: "error",

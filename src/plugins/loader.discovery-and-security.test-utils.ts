@@ -18,6 +18,8 @@ import {
   writePlugin,
 } from "./loader.test-fixtures.js";
 import {
+  writeSimplePlugin,
+  loadAllowedPlugin,
   simplePluginBody,
   updatePluginManifest,
   memoryPluginBody,
@@ -121,7 +123,6 @@ describe("loadOpenClawPlugins", () => {
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "hook-unknown",
-      filename: "hook-unknown.cjs",
       registration: `api.on("totally_unknown_hook_name", () => ({ foo: "bar" }));
       api.on(123, () => ({ foo: "baz" }));
       api.on("before_model_resolve", () => ({ providerOverride: "demo-provider" }));`,
@@ -651,10 +652,7 @@ describe("loadOpenClawPlugins", () => {
             contracts: { agentToolResultMiddleware: ["codex"] },
           });
 
-          const override = writePlugin({
-            id: "shadow",
-            body: simplePluginBody("shadow"),
-          });
+          const override = writeSimplePlugin("shadow");
 
           return loadOpenClawPlugins({
             cache: false,
@@ -857,10 +855,7 @@ describe("loadOpenClawPlugins", () => {
         loads: 1,
         expectedWarnings: 0,
         loadRegistry: (warnings: string[]) => {
-          const plugin = writePlugin({
-            id: "warn-open-allow-config",
-            body: simplePluginBody("warn-open-allow-config"),
-          });
+          const plugin = writeSimplePlugin("warn-open-allow-config");
           return loadOpenClawPlugins({
             cache: false,
             logger: createWarningLogger(warnings),
@@ -1606,7 +1601,6 @@ describe("loadOpenClawPlugins", () => {
     const stateDir = makePluginLoaderTempDir();
     const plugin = writePlugin({
       id: "runtime-introspection",
-      filename: "runtime-introspection.cjs",
       registration: `const runtime = api.runtime ?? {};
       const keys = Object.keys(runtime);
       for (const key of ["channel", "mediaUnderstanding", "llm"]) {
@@ -1623,14 +1617,8 @@ describe("loadOpenClawPlugins", () => {
     });
 
     const registry = withEnv({ OPENCLAW_STATE_DIR: stateDir }, () =>
-      loadRegistryFromSinglePlugin({
-        plugin,
-        pluginConfig: {
-          allow: ["runtime-introspection"],
-        },
-        options: {
-          onlyPluginIds: ["runtime-introspection"],
-        },
+      loadAllowedPlugin(plugin, {
+        onlyPluginIds: ["runtime-introspection"],
       }),
     );
 

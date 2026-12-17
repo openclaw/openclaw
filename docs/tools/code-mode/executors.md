@@ -59,10 +59,26 @@ Node executor, a cell from a sandboxed session, including one created by a
 still runs in the Gateway process. Use QuickJS on Gateways where untrusted
 people can start sessions on the built-in runtime.
 
+Invited [session participants](/gateway/operator-scopes) use Code Mode only
+under QuickJS. Their cells reach tools only through the bridge, which refuses
+any call outside the participant's tool list. Under Node, or when the selected
+QuickJS executor is unavailable, participant turns run without Code Mode, and
+the session owner's turns keep it.
+
+The **Remote access** page warns when guests of a role can't use Code Mode with
+an agent, either because the agent uses the Node executor or because QuickJS
+can't load on this Gateway. The loader's reason is under **Details**.
+Administrators can choose **Turn on for guests…** to set
+`agents.entries.<agent>.tools.codeMode.executor` to `quickjs` for the listed
+agents; **Show config change** in the dialog lists the exact change. The switch
+leaves Code Mode activation unchanged. It isn't offered, and saves nothing, when
+QuickJS can't load. After the change the page checks again.
+
 ## Set the executor
 
 In the web interface, open **Settings → Agents & Tools → Labs** and use
 **Code Mode executor** to choose **Node.js (default)** or **QuickJS (isolated)**.
+QuickJS also lets invited guests use Code Mode.
 Activation and executor selection are separate:
 choosing an executor does not enable Code Mode.
 
