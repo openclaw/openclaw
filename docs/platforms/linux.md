@@ -17,9 +17,8 @@ installation.
 
 The OpenClaw Linux companion is a Tauri desktop app for local and remote
 Gateways. On Windows, the native [Windows Hub](/platforms/windows#recommended-windows-hub)
-is recommended; this cross-platform [Tauri app](/platforms/windows#backup-tauri-desktop-app)
-is the backup, available in regular OpenClaw releases with bundled Bun for a local
-Windows Gateway. On Linux, it:
+is recommended; stable Windows downloads for this cross-platform
+[Tauri app](/platforms/windows#backup-tauri-desktop-app) are paused. On Linux, it:
 
 - automatically sets up a local Gateway for fresh installs, with manual local,
   discovered remote, direct URL, and SSH choices available if setup fails
@@ -155,8 +154,8 @@ streaming only. Other device commands belong to the [CLI node host](/cli/node) a
 [Linux Node plugin](/platforms/linux#node-capabilities).
 
 The [native macOS app](/platforms/macos) and [Windows Hub](/platforms/windows)
-are separate applications. Windows Hub is the recommended Windows app; this
-Tauri shell is the backup. The macOS Tauri build remains an opt-in test bundle.
+are separate applications. Windows Hub is the recommended Windows app; stable
+Windows Tauri downloads are paused. The macOS Tauri build remains an opt-in test bundle.
 See the platform pages for requirements and capabilities.
 
 ### Gateway selection
@@ -522,6 +521,7 @@ draft. If the queued message was canceled in another window, press Send after
 reconnecting to send it again without editing it. Reconnecting alone does not resend it.
 If the message had already started and was then stopped, pressing Send recovers
 the stopped reply and clears the draft without starting another turn.
+After a confirmed failure, press **Send** again to retry without editing the draft.
 
 To stop a streaming reply, type `/stop` and press Return. Quick Chat clears the
 composer once the Gateway acknowledges the command, including when there was
@@ -612,14 +612,6 @@ A node can be connected and device-paired while its effective `caps` and `comman
 Camera devices must be readable by the service user, commonly through the `video` group. Camera clips use the default PulseAudio or PipeWire source when `includeAudio` is true; microphone audio exists only as that clip track, not as a standalone command. Location requires the node-service user to be permitted by the host's GeoClue policy.
 
 `camera.snap` and `camera.clip` also require explicit Gateway arming through `gateway.nodes.commands.allow`. See [Camera capture](/nodes/camera) and [Location command](/nodes/location-command) for payloads, limits, and errors.
-
-## Retired Linux Canvas
-
-The bundled Linux Canvas bridge and its desktop Canvas window have been removed.
-For inline widgets in the Control UI, use [`show_widget`](/tools/show-widget).
-The separate [macOS widget panel](/platforms/mac/canvas) requires a connected
-Mac and is render-only. These widget surfaces do not restore the former Linux
-Canvas bridge.
 
 ## Install
 
@@ -905,7 +897,8 @@ cat /proc/<child-pid>/oom_score_adj
 
 When the write succeeds, the expected value for covered children is `1000`.
 If `/proc` is unavailable or unwritable, the child still runs without the OOM
-bias. The Gateway process itself keeps its normal score (usually `0`).
+bias, and the shim discards the error from the failed write. The Gateway
+process itself keeps its normal score (usually `0`).
 
 The systemd unit's `OOMPolicy=continue` keeps the Gateway service alive when
 a transient child is selected by the OOM killer instead of marking the whole

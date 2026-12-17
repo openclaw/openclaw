@@ -11,20 +11,10 @@ struct ChatSideChatExchange: Decodable, Equatable, Identifiable {
     }
 }
 
-struct ChatSideChatOwner: Hashable {
-    let gatewayID: String
-    let profileID: String?
-}
-
 struct ChatSideChatVisit: Identifiable {
     let id = UUID()
-    let owner: ChatSideChatOwner
     let client: ChatSideChatClient
     let transcript: ChatSideChatTranscript
-
-    @MainActor var isUnfinished: Bool {
-        self.transcript.pending != nil || self.transcript.failed != nil
-    }
 }
 
 struct ChatSideChatClient {
@@ -149,9 +139,14 @@ final class ChatSideChatTranscript {
     var history = History.loading
     private(set) var exchanges: [ChatSideChatExchange] = []
 
+    var draft = ""
     private(set) var pending: String?
     private var retryBaseline: Int?
     private(set) var failed: (question: String, message: String, after: Int?)?
+
+    var isUnfinished: Bool {
+        !self.draft.isEmpty || self.pending != nil || self.failed != nil
+    }
 
     var canSend: Bool {
         self.pending == nil && self.history == .loaded
@@ -172,11 +167,11 @@ final class ChatSideChatTranscript {
         self.retryBaseline = nil
         self.pending = nil
         self.failed = (question, ChatSideChatClient.failure(error), after)
-        self.refreshFailedQuestion()
+        self.history = .loading
     }
 
-    func refreshFailedQuestion() {
-        if self.failed != nil { self.history = .loading }
+    func refreshHistory() {
+        if self.pending == nil { self.history = .loading }
     }
 
     @discardableResult
@@ -225,9 +220,8 @@ final class ChatSideChatTranscript {
 
 struct ChatSideChatSheet: View {
     let client: ChatSideChatClient
-    let transcript: ChatSideChatTranscript
+    @Bindable var transcript: ChatSideChatTranscript
     @Environment(\.dismiss) private var dismiss
-    @State private var draft = ""
     @State private var replacement: String?
 
     var body: some View {
@@ -344,14 +338,14 @@ struct ChatSideChatSheet: View {
     }
 
     private var composer: some View {
-        let draft = ChatSideChatDraft(self.draft)
+        let draft = ChatSideChatDraft(self.transcript.draft)
         return VStack(alignment: .leading) {
             if draft.isTooLong {
                 Text("Shorten your question to 400 characters or fewer.")
                     .font(OpenClawType.subhead).foregroundStyle(.secondary)
             }
             OpenClawChatQuestionComposer(
-                text: self.$draft,
+                text: self.$transcript.draft,
                 placeholder: String(localized: "Ask about this chat"),
                 canSend: self.transcript.canSend && draft.canSend)
             {
@@ -359,7 +353,7 @@ struct ChatSideChatSheet: View {
                     self.replacement = draft.question
                     return
                 }
-                self.draft = ""
+                self.transcript.draft = ""
                 self.transcript.send(draft.question, using: self.client)
             }
         }
@@ -372,7 +366,7 @@ struct ChatSideChatSheet: View {
             Button(role: .destructive) {
                 guard let question = self.replacement else { return }
                 self.replacement = nil
-                self.draft = ""
+                self.transcript.draft = ""
                 self.transcript.discardFailed()
                 self.transcript.send(question, using: self.client)
             } label: { Text("Discard and Send").font(OpenClawType.body) }

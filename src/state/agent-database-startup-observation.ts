@@ -17,7 +17,6 @@ import type { PendingAgentDatabaseRecovery } from "./agent-database-startup.type
 export function createAgentDatabaseStartupObservation(
   pendingAgents: ReadonlyMap<string, PendingAgentDatabaseRecovery>,
   lifetime: AbortSignal,
-  observePreparedIntegrity?: AgentDatabasePreparation["observePreparedIntegrity"],
 ): AgentDatabasePreparation {
   const inputs = new Map<string, AgentInputRecoveryAdmission>();
   const retireWhenComplete = (key: string, recovery: AgentInputRecoveryAdmission) => {
@@ -29,7 +28,6 @@ export function createAgentDatabaseStartupObservation(
     void recovery.completion.then(retire, retire);
   };
   return {
-    observePreparedIntegrity,
     get hasPendingAgents() {
       return pendingAgents.size > 0 || inputs.size > 0;
     },

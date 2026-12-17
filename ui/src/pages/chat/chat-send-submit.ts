@@ -550,7 +550,7 @@ export async function handleSendChat(
       return false;
     }
     const admissionHoldReason = () =>
-      connectionBound
+      rawParsedCommand || intent
         ? chatSendHoldReason(host, submittedSessionKey, false, submittedAgentId)
         : chatSendAdmissionHoldReason(host, submittedSessionKey, submittedAgentId);
     if (admissionHoldReason()) {
@@ -670,6 +670,14 @@ export async function handleSendChat(
       cancelChatDelivery(host, queued, recovery);
       setChatError(host, formatChatQueueAdmissionError(admissionResult, Boolean(inlineEdit)));
       return false;
+    }
+    if (!admittedDurably) {
+      queued = chatOutboxOwner(host).keep(
+        host,
+        admission.scope,
+        { ...queued, sessionId: queued.sessionId ?? submittedSessionId ?? undefined },
+        true,
+      );
     }
     retirePrivateChatFailure(host, admission.scope, supersededFailureRunId, inlineFailures);
     setChatError(host, null);

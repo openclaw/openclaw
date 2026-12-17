@@ -161,6 +161,36 @@ export function ownsThinkingProfile(
   return compat?.defaultThinkingLevel !== undefined || (compat?.thinkingLevels?.length ?? 0) > 0;
 }
 
+export function listDeclaredModelThinkingLevels(model: {
+  api?: string | null;
+  compat?: unknown;
+  thinkingLevelMap?: Partial<Record<string, string | null>> | null;
+}): ModelCatalogThinkingLevel[] {
+  const compat = asOptionalRecord(model.compat);
+  const format = compat?.thinkingFormat;
+  const efforts = compat?.supportedReasoningEfforts;
+  if (
+    format === "qwen" ||
+    format === "zai" ||
+    compat?.supportsReasoningEffort === false ||
+    (Array.isArray(efforts) ? efforts.length === 0 : format === "qwen-chat-template")
+  ) {
+    return [];
+  }
+  const declared = new Set<string>(listMappedModelThinkingLevels(model));
+  for (const [level, value] of Object.entries(model.thinkingLevelMap ?? {})) {
+    if (value != null) {
+      declared.add(level);
+    }
+  }
+  for (const effort of Array.isArray(efforts) ? efforts : []) {
+    if (typeof effort === "string") {
+      declared.add(effort.trim() === "none" ? "off" : effort.trim());
+    }
+  }
+  return MODEL_CATALOG_THINKING_LEVELS.filter((level) => declared.has(level));
+}
+
 export function listMappedModelThinkingLevels(model: {
   api?: string | null;
   compat?: unknown;

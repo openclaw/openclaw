@@ -86,7 +86,8 @@ export type CronExternalStateChange =
       error: string;
       statePatch: Partial<CronJob["state"]>;
       source?: CronExternalStreamSource;
-    };
+    }
+  | { kind: "review"; review: NonNullable<CronJob["state"]["review"]> };
 
 export type CronRuntimeMutationInputs = {
   "cron.importLegacyMemberSources": LegacyOpenClawIdMemberRoleImport;
@@ -150,7 +151,14 @@ export type CronRuntimeMutationInputs = {
   };
 };
 
+export type CronRunEventPlan = {
+  outcomeIndex: number;
+  job: CronJob;
+  nextOccurrenceAtMs?: number;
+};
+
 export type CronRunFinalizationOutcome = CronJobExecutionResult & {
+  remainingTimeoutMs?: number;
   errorReason: CronRunLogEntry["errorReason"];
   jobId: string;
   job: CronJob;
@@ -163,6 +171,7 @@ export type CronRunFinalizationOutcome = CronJobExecutionResult & {
   executionPending?: boolean;
   activeJobMarker?: { jobRemoved?: true; scheduleMutated?: true; triggerMutated?: true };
   onceIntervalChangeId?: string;
+  onceDisarmBlocked?: boolean;
   request?: {
     runId?: string;
     preserveCadence: boolean;
@@ -252,14 +261,13 @@ export type CronRuntimeMutationContracts = {
       nowMs: number;
       defaultAgentId?: string;
       cronConfig?: CronConfig;
-      hostExecutionDisabled?: boolean;
       outcomes: CronRunFinalizationOutcome[];
     };
     outcome: {
       changed: boolean;
       upsertedJobs: CronJob[];
       removedJobs: CronJob[];
-      eventPlans: Array<{ outcomeIndex: number; job: CronJob }>;
+      eventPlans: CronRunEventPlan[];
       notifications: CronNotificationIntent[];
       logs: CronRunRecoveryOutcome["logs"];
     };

@@ -677,6 +677,15 @@ export async function runAcpHarnessAttempt(params: {
         : undefined;
     try {
       await waitForSteerGate(options, deadline);
+      const inbound:
+        | (NonNullable<typeof options>["currentInboundContext"] & {
+            refreshQueuedMessage?: (prompt: string) => Promise<{ prompt: string } | undefined>;
+          })
+        | undefined = options?.currentInboundContext;
+      const edit =
+        canSteer() && inbound?.refreshQueuedMessage
+          ? await inbound.refreshQueuedMessage(steerText)
+          : undefined;
       await prepareCurrent?.();
       deadline?.throwIfAborted();
       if (!steerTurn || !canSteer()) {
@@ -687,10 +696,8 @@ export async function runAcpHarnessAttempt(params: {
         handle: steerTurn.handle,
         requestId: steerTurn.requestId,
         text: buildCurrentInboundPrompt({
-          context:
-            options?.currentInboundContext?.consumeForSubmission?.() ??
-            options?.currentInboundContext,
-          prompt: steerText,
+          context: inbound?.consumeForSubmission?.() ?? inbound,
+          prompt: edit?.prompt ?? steerText,
         }),
         signal,
         assertActive: () => {
@@ -1073,33 +1080,38 @@ export async function runAcpHarnessAttempt(params: {
     const toolNames = loopback?.toolNames ?? [];
     const targetToolNames = loopback?.targetToolNames ?? toolNames;
     const promptBudget = input.contextTokenBudget ?? input.model.contextWindow;
+    const developerInstructions = [
+      ...(bootstrap?.contextFiles.map((file) => `${file.path}\n${file.content}`) ?? []),
+      toolNames.length
+        ? buildHarnessVisibleReplyGuidance({
+            sourceReplyDeliveryMode: input.sourceReplyDeliveryMode,
+            messageToolAvailable: targetToolNames.includes("message"),
+            currentConversation: {
+              agentSessionKey: sessionKey,
+              currentChannelProvider: input.messageChannel ?? input.messageProvider,
+              currentChannelId: input.currentChannelId,
+              currentMessagingTarget: input.currentMessagingTarget,
+            },
+            requireExplicitMessageTarget:
+              input.requireExplicitMessageTarget ?? isSubagentSessionKey(sessionKey),
+            messageToolFinalByDefault: input.messageToolFinalByDefault,
+          })
+        : undefined,
+      contained ? buildAgyContainedToolGuidance(toolNames.length > 0) : undefined,
+      input.extraSystemPrompt,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
     const built = await resolveAgentHarnessBeforePromptBuildResult({
       currentUserMessage: recorder ? ((await recorder.resolveMessage()) ?? input.prompt) : "",
       prompt: input.prompt,
       currentInboundContext: input.currentInboundContext,
       messages,
-      developerInstructions: [
-        ...(bootstrap?.contextFiles.map((file) => `${file.path}\n${file.content}`) ?? []),
-        toolNames.length
-          ? buildHarnessVisibleReplyGuidance({
-              sourceReplyDeliveryMode: input.sourceReplyDeliveryMode,
-              messageToolAvailable: targetToolNames.includes("message"),
-              currentConversation: {
-                agentSessionKey: sessionKey,
-                currentChannelProvider: input.messageChannel ?? input.messageProvider,
-                currentChannelId: input.currentChannelId,
-                currentMessagingTarget: input.currentMessagingTarget,
-              },
-              requireExplicitMessageTarget:
-                input.requireExplicitMessageTarget ?? isSubagentSessionKey(sessionKey),
-              messageToolFinalByDefault: input.messageToolFinalByDefault,
-            })
-          : undefined,
-        contained ? buildAgyContainedToolGuidance(toolNames.length > 0) : undefined,
-        input.extraSystemPrompt,
-      ]
-        .filter(Boolean)
-        .join("\n\n"),
+      // Keep profile guidance in this turn's budgeted envelope. A prompt hook can
+      // replace it without changing a resumed agent's workspace bootstrap.
+      developerInstructions:
+        input.runtimePlan?.prompt.formatModelProfileInstructions?.(developerInstructions) ??
+        developerInstructions,
       ctx: { ...turnContext, contextTokenBudget: promptBudget },
       bootstrapContextRunKind: input.bootstrapContextRunKind,
     });
@@ -1853,6 +1865,20 @@ export async function runAcpHarnessAttempt(params: {
     const outputTokens = usage?.outputTokens ?? 0;
     const cacheReadTokens = usage?.cachedReadTokens ?? 0;
     const cacheWriteTokens = usage?.cachedWriteTokens ?? 0;
+    // The transcript requires numeric counters, but a missing read is not a
+    // measured miss. Keep the unmeasured part of a retry out of the hit rate.
+    const unmeasured = (request: typeof firstUsage) =>
+      request && request.cachedReadTokens === undefined
+        ? (request.inputTokens ?? 0) + (request.cachedWriteTokens ?? 0)
+        : 0;
+    const cacheGap = unmeasured(firstUsage) + unmeasured(retryUsage);
+    const cacheCoverage =
+      usage?.cachedReadTokens === undefined || cacheGap > 0
+        ? {
+            cacheTelemetry: { state: "unavailable" as const },
+            ...(usage?.cachedReadTokens !== undefined ? { cacheUnmeasuredInput: cacheGap } : {}),
+          }
+        : {};
     const totalTokens =
       usage?.totalTokens ?? inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens;
     const contextUsage =
@@ -1876,6 +1902,7 @@ export async function runAcpHarnessAttempt(params: {
                 ? { cacheWrite: usage.cachedWriteTokens }
                 : {}),
               total: totalTokens,
+              ...cacheCoverage,
               ...(usage.thoughtTokens !== undefined
                 ? { reasoningTokens: usage.thoughtTokens }
                 : {}),
@@ -1900,6 +1927,7 @@ export async function runAcpHarnessAttempt(params: {
         output: outputTokens,
         cacheRead: cacheReadTokens,
         cacheWrite: cacheWriteTokens,
+        ...cacheCoverage,
         totalTokens,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
         ...(contextUsage ? { contextUsage } : {}),

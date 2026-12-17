@@ -62,7 +62,7 @@ function revokePairedDevice(stateDir: string, device: ReturnType<typeof pairedOp
 type WokenAs = { profileId?: string; scopes?: readonly string[] };
 
 const MISSING_SOURCE_NOTICE =
-  "I did not deliver a background task's result. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.";
+  "OpenClaw did not deliver a background task's result. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.";
 
 it.each([
   { requester: "historical", ended: false, correction: false },
@@ -428,9 +428,8 @@ async function deliverOwedNoticeAfterRestart(params: {
   createdActor?: InternalSessionEntry["createdActor"];
   requesterOperatorSource?: QueuedOperatorRecoverySource;
   context: GatewayRequestContext;
-  sessionKey?: string;
 }): Promise<WokenAs | undefined> {
-  const { sessionKey = "agent:main:dashboard:settled-requester" } = params;
+  const sessionKey = "agent:main:dashboard:settled-requester";
   const target = {
     agentId: "main",
     physicalAgentId: "main",
@@ -470,9 +469,9 @@ async function deliverOwedNoticeAfterRestart(params: {
       log: { warn: vi.fn() },
     };
     restart.context.resolveGatewayContext ??= () => restart.context;
-    const recover = async () => {
+    const recover = async (owed: boolean) => {
       const stores = await prepareRestartStores(restart, [target]);
-      expect(stores?.[0]?.entries.map((row) => row.sessionKey)).toContain(sessionKey);
+      expect(stores?.[0]?.entries.some((row) => row.sessionKey === sessionKey)).toBe(owed);
       await prepareRestartCompletionCustody(restart, stores![0]!);
       expect(restart.log.warn.mock.calls).toEqual([]);
     };
@@ -516,7 +515,10 @@ async function deliverOwedNoticeAfterRestart(params: {
       }
     };
     expect(await settle()).toBe(false);
-    await recover();
+    await recover(true);
+    await settle();
+    expect(received).toHaveLength(1);
+    await recover(false);
     await settle();
     expect(received).toEqual([
       "The Gateway restarted without confirming this subagent's result. Remote work may still be running or may have finished. Check the original worker and its saved work before retrying.",
@@ -609,7 +611,7 @@ it.each([
   { requester: "owner", scopes: [ADMIN_SCOPE], admin: true },
   { requester: "writer", scopes: [READ_SCOPE, WRITE_SCOPE], admin: false },
 ])(
-  "wakes the parent with the saved $requester requester's scopes after a restart",
+  "wakes the parent once across two recoveries with the saved $requester requester's scopes",
   ({ scopes, admin }) =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       setRuntimeConfigSnapshot({});

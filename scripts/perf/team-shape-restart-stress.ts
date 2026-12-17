@@ -207,7 +207,6 @@ export async function runRestartStress(argv: string[]) {
           entries: {
             browser: { enabled: false },
             ...(values["audit-health"] ? { "diagnostics-prometheus": { enabled: true } } : {}),
-            "memory-core": { config: { dreaming: { enabled: false } } },
           },
         },
         models: {

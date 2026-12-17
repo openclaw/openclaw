@@ -83,11 +83,11 @@
   flex-shrink: 0;
   width: 16px;
   height: 16px;
-}
 
-.composer-context-strip__icon svg {
-  width: 100%;
-  height: 100%;
+  & svg {
+    width: 100%;
+    height: 100%;
+  }
 }
 
 .composer-context-strip__dismiss {

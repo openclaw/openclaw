@@ -30,6 +30,15 @@ async function seedMain(sessionId: string, entry: Partial<SessionEntry>, primary
 const resetMain = () =>
   directSessionReq<{ entry: SessionEntry }>("sessions.reset", { key: "main" });
 
+test("sessions.reset preserves unavailable sidebar placement only in storage", async () => {
+  const parent = "agent:main:missing";
+  const read = await seedMain("nested", { $sidebarParentKey: parent });
+  const reset = await resetMain();
+  expect(reset.ok).toBe(true);
+  expect(read()?.$sidebarParentKey).toBe(parent);
+  expect(reset.payload?.entry).not.toHaveProperty("$sidebarParentKey");
+});
+
 test("sessions.reset preserves a person-linked model account", async () => {
   const selection = {
     authProfileOverride: "openai:linked-person",

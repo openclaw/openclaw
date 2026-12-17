@@ -19,6 +19,7 @@ type CronJobMutationOptions = Pick<
   | "inferenceBinding"
   | "sourceConversation"
   | "operatorSource"
+  | "directGatewayCapture"
   | "operatorSourceExecutionRevision"
   | "skillLibrarySelections"
   | "toolsAllowProvenance"

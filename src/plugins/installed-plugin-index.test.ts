@@ -15,20 +15,12 @@ import {
 } from "./installed-plugin-index.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
-import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
+import { usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 import { seedInstalledPluginIndex } from "./test-helpers/installed-plugin-index.js";
 
 vi.unmock("../version.js");
 
-const tempDirs: string[] = [];
-
-afterEach(() => {
-  cleanupTrackedTempDirs(tempDirs);
-});
-
-function makeTempDir() {
-  return makeTrackedTempDir("openclaw-installed-plugin-index", tempDirs);
-}
+const makeTempDir = usePluginTempDir(afterEach, "openclaw-installed-plugin-index");
 
 function writePluginManifest(rootDir: string, manifest: Record<string, unknown>) {
   fs.writeFileSync(

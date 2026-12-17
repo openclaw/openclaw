@@ -26,6 +26,7 @@ it("generates identical executable assets across dependency store locations", as
   for (const [entry, exportName] of [
     ["src/shared/provider-rejection-text.ts", "plainTextProviderRejection"],
     ["src/shared/keyboard-shortcuts.ts", "createKeyboardShortcutMatcher"],
+    ["src/agents/sandbox-relay-admission.ts", "createRelayAdmission"],
     ["src/gateway/mcp-app-standalone-host.ts", "runStandaloneMcpAppHost"],
     [
       "src/gateway/worker-environments/repository-node-requirement.ts",

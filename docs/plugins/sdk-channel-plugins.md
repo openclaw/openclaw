@@ -637,6 +637,11 @@ when initialization must finish before the child runs.
     inferring a chat from the destination execution session key.
     Resolve through your plugin's existing account/config helpers.
 
+    When the turn runs in a thread, `groupParentId` carries the conversation the
+    thread belongs to (the inbound context's `ThreadParentId`). A channel whose
+    threads inherit the parent's configuration should prefer an explicit entry
+    for `groupId`, then fall back to the `groupParentId` entry.
+
     Preserve requester facts across delegation, not previously calculated policy.
     A new delegated execution resolves destination policy for the original
     requester; an already admitted execution keeps its prepared policy. Human

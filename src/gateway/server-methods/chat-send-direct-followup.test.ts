@@ -605,7 +605,7 @@ it("refuses a queued /followup when its requester loses operator.write and says 
             customType: "run-failed-before-reply",
             display: true,
             content: expect.stringContaining(
-              "I did not run your queued request. Your role on this Gateway does not allow it.",
+              "OpenClaw did not run your queued request. Your role on this Gateway does not allow it.",
             ),
           }),
         ),

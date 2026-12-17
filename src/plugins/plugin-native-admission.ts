@@ -242,10 +242,26 @@ export function createPluginNativeAdmission(
       selected.set(alias, namespace);
     }
   }
-  const namespaceFor = (source: string) =>
-    [...selected]
-      .toSorted(([left], [right]) => right.length - left.length)
-      .find(([alias]) => isPathInside(alias, source));
+  const namespaceFor = (source: string) => {
+    if (selected.size === 0) {
+      return undefined;
+    }
+    const resolved = process.platform === "win32" ? undefined : path.resolve(source);
+    let best: [string, PluginNativeNamespaceFact] | undefined;
+    for (const entry of selected) {
+      const [alias] = entry;
+      if (best && best[0].length >= alias.length) {
+        continue;
+      }
+      if (resolved !== undefined && !resolved.startsWith(path.resolve(alias))) {
+        continue;
+      }
+      if (isPathInside(alias, source)) {
+        best = entry;
+      }
+    }
+    return best;
+  };
   const resolvePreparedSource = (source: string) => {
     const file = files.get(path.resolve(source));
     if (file) {
@@ -545,7 +561,6 @@ export function createPluginNativeAdmission(
       logicalSource = sourceForPrepared(source) ?? source,
     ) {
       const recovered = recoveredFiles.get(source);
-      const resolvedSource = sourceForPrepared(source) ?? source;
       const known = files.get(logicalSource) ?? state.files.get(logicalSource) ?? recovered;
       const identity = known && pluginSourceStatIdentity(stat);
       if (
@@ -567,6 +582,7 @@ export function createPluginNativeAdmission(
       ) {
         return undefined;
       }
+      const resolvedSource = sourceForPrepared(source) ?? source;
       const found = namespaceFor(resolvedSource);
       let namespace = recovered
         ? namespaceById(recovered.namespace)
