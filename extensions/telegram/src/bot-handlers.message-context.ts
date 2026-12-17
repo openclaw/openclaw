@@ -18,6 +18,7 @@ import type {
   TelegramMessageContextOptions,
   TelegramPromptContextEntry,
 } from "./bot-message-context.types.js";
+import { projectTelegramCommandText } from "./bot/body-helpers.js";
 import {
   buildSenderName,
   getTelegramTextParts,
@@ -367,12 +368,22 @@ export function createTelegramMessageContextRuntime({
     mediaByMessageId?: ReadonlyMap<string, TelegramMediaRef>,
     selectedMessageIds?: TelegramPromptContextMessageSelection,
   ): Promise<TelegramPromptContextEntry[]> => {
-    const body = getTelegramTextParts(msg).text.trim();
-    if (
-      /^\/(?:new|reset)(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(body) &&
-      !/^\/reset(?:@[A-Za-z0-9_]+)?\s+soft(?:\s|$)/i.test(body)
-    ) {
-      return [];
+    const isForwarded = Boolean(
+      msg.forward_origin || options?.bufferedMessages?.some((message) => message.forward_origin),
+    );
+    if (!isForwarded) {
+      const textParts = getTelegramTextParts(msg);
+      const body = projectTelegramCommandText(
+        options?.preparedCommandSource
+          ? { ...textParts, commandSource: options.preparedCommandSource }
+          : textParts,
+      ).trim();
+      if (
+        /^\/(?:new|reset)(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(body) &&
+        !/^\/reset(?:@[A-Za-z0-9_]+)?\s+soft(?:\s|$)/i.test(body)
+      ) {
+        return [];
+      }
     }
     const isGroup = msg.chat.type === "group" || msg.chat.type === "supergroup";
     const groupHistoryLimit = resolvePromptHistoryLimit(

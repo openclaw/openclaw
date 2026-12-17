@@ -757,18 +757,40 @@ describe("Telegram durable ingress coalescing", () => {
       expected: "First caption\n/think high",
     },
     {
+      kind: "forwarded reset album",
+      captions: ["First caption", "Second caption"],
+      edited: "/reset",
+      expected: "/reset\nSecond caption",
+      contextBody: "Second caption",
+      editFirst: true,
+    },
+    {
+      kind: "formatted reset album",
+      captions: ["Friday", "Keep this"],
+      edited: "/reset",
+      expected: "`/reset`\nKeep this",
+      contextBody: "Keep this",
+      editFirst: true,
+    },
+    {
       kind: "album directive",
       captions: ["/etc/openclaw", "Please review"],
       edited: "Please review /think high",
       expected: "/etc/openclaw\nPlease review",
+      contextBody: "Please review",
     },
     {
       kind: "text directive",
       captions: ["/etc/openclaw", "Please review"],
       edited: "Please review /think high",
       expected: "/etc/openclaw\nPlease review",
+      contextBody: "Please review",
     },
   ])("preserves assembled commands for a pre-flush $kind edit", async (testCase, { signal }) => {
+    const forwarded =
+      testCase.kind === "forwarded command album" || testCase.kind === "forwarded reset album";
+    const formatted =
+      testCase.kind === "formatted command album" || testCase.kind === "formatted reset album";
     const workspaceDir = path.join(stateDir, "routed-workspace");
     if (testCase.kind === "workspace skill album") {
       const skillDir = path.join(workspaceDir, "skills", "buffer-skill");
@@ -779,8 +801,7 @@ describe("Telegram durable ingress coalescing", () => {
       );
     }
     const config: OpenClawConfig = {
-      ...(testCase.kind === "group mention control album" ||
-      testCase.kind === "formatted command album"
+      ...(testCase.kind === "group mention control album" || formatted
         ? {
             commands: { allowFrom: { telegram: ["222"] } },
             ...(testCase.kind === "group mention control album"
@@ -849,9 +870,9 @@ describe("Telegram durable ingress coalescing", () => {
       });
     }
     if (
-      ["group mention control album", "workspace skill album", "formatted command album"].includes(
-        testCase.kind,
-      )
+      testCase.kind === "group mention control album" ||
+      testCase.kind === "workspace skill album" ||
+      formatted
     ) {
       for (const update of updates) {
         Object.assign(update.message, {
@@ -859,7 +880,7 @@ describe("Telegram durable ingress coalescing", () => {
         });
       }
     }
-    if (testCase.kind === "forwarded command album") {
+    if (forwarded) {
       for (const update of updates) {
         Object.assign(update.message, {
           forward_origin: forwardedPhotoUpdate({ updateId: 731, messageId: 1 }).message
@@ -880,8 +901,10 @@ describe("Telegram durable ingress coalescing", () => {
           ...edited,
           edit_date: edited.date,
           ...(testCase.kind === "text directive" ? { text: editedText } : { caption: editedText }),
-          ...(testCase.kind === "formatted command album"
-            ? { caption_entities: [{ type: "code" as const, offset: 0, length: 8 }] }
+          ...(formatted
+            ? {
+                caption_entities: [{ type: "code" as const, offset: 0, length: editedText.length }],
+              }
             : {}),
         },
       });
@@ -892,26 +915,26 @@ describe("Telegram durable ingress coalescing", () => {
       await monitor.waitForDeferredClaims();
       expect(downstreamTurns).toHaveBeenCalledOnce();
       const turn = await withinTest(dispatched, signal);
-      if (testCase.kind === "forwarded command album") {
+      if (forwarded) {
         expect(turn.CommandInterpretationSuppressed).toBe(true);
         expect(turn.media).toHaveLength(2);
-      } else if (testCase.kind !== "formatted command album") {
+      } else if (!formatted) {
         expect(turn.CommandBody).toBe(testCase.expected);
       }
       if (testCase.kind === "workspace skill album") {
         expect(turn.SessionKey).toMatch(/^agent:routed:/);
       }
-      if (["workspace skill album", "formatted command album"].includes(testCase.kind)) {
+      if (testCase.kind === "workspace skill album" || formatted) {
         expect(turn.media).toHaveLength(2);
       }
       expect(turn.RawBody).toBe(testCase.expected);
-      if (testCase.kind === "album directive" || testCase.kind === "text directive") {
+      if (testCase.contextBody !== undefined) {
         const selectedId = testCase.kind === "text directive" ? "102" : "2";
         expect(
           telegramPromptContextHistory(turn.ChannelStructuredContext ?? []).find(
             (message) => message.messageId === selectedId,
           )?.body,
-        ).toBe("Please review");
+        ).toBe(testCase.contextBody);
       }
       expect(runtimeErrors).toEqual([]);
     } finally {
