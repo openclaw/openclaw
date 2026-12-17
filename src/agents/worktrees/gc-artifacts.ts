@@ -45,6 +45,7 @@ const ORPHAN_RETRY_DELAY_MS = 30 * 60_000;
 export type WorktreeOrphanCleanup = {
   failures: Map<string, { dev: number; ino: number; error: unknown; retryAt: number }>;
   nextRetirement?: string;
+  nextSnapshotId?: string;
 };
 
 function customRetirementParents(
@@ -273,7 +274,25 @@ export async function collectRetiredWorktreeArtifacts({
         }
         const reportedPaths = new Set(progress.result.retiredCheckoutPaths);
         const remaining = new Map<string, Map<string, string>>();
-        for (const record of expired) {
+        const nextSnapshotId = admitOrphanRemoval && orphanCleanup.nextSnapshotId;
+        const start = nextSnapshotId
+          ? Math.max(0, expired.findIndex((record) => record.id === nextSnapshotId))
+          : 0;
+        if (admitOrphanRemoval) {
+          orphanCleanup.nextSnapshotId = undefined;
+        }
+        for (let offset = 0; offset < expired.length; offset++) {
+          const record = expired[(start + offset) % expired.length]!;
+          if (admitOrphanRemoval && !(await admitOrphanRemoval(true))) {
+            orphanCleanup.nextSnapshotId = record.id;
+            progress.record(
+              "snapshots",
+              "deferred",
+              "Snapshot expiry reached the sweep time budget",
+              record.id,
+            );
+            break;
+          }
           beforeRemoval();
           try {
             const parent = worktreePathKey(path.dirname(record.path));

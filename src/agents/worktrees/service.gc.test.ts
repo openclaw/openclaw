@@ -1959,6 +1959,39 @@ describe("ManagedWorktreeService garbage collection", () => {
     expect(getRegistryWorktree(env, live.id)?.removedAt).toBeUndefined();
   });
 
+  it("resumes snapshot expiry past a protected checkout on the next sweep", async () => {
+    const held = await materializeRegisteredFixture("expiry-held");
+    const ready = await materializeRegisteredFixture("expiry-ready");
+    for (const record of [held, ready]) {
+      await removeForExpiry(service, record);
+      await updateRegistryWorktree(env, record.id, {
+        removedAt: Date.now() - SNAPSHOT_RETENTION_MS - 1,
+      });
+    }
+    await fs.mkdir(held.path, { recursive: true });
+    const file = path.join(held.path, "keep.txt");
+    await fs.writeFile(file, "unrecovered data");
+    const sweep = () => {
+      let remaining = 1;
+      return service.collectArtifacts({
+        admitOrphanRemoval: (retired) => retired && remaining-- > 0,
+      });
+    };
+
+    const first = await sweep();
+    expect(first.snapshotsPruned).toBe(0);
+    expect(first.retiredCheckoutPaths).toEqual([held.path]);
+    expect(first.issues).toContainEqual(
+      expect.objectContaining({ id: ready.id, stage: "snapshots", outcome: "deferred" }),
+    );
+    expect(getRegistryWorktree(env, ready.id)?.snapshotRef).toBeTruthy();
+
+    expect((await sweep()).snapshotsPruned).toBe(1);
+    expect(getRegistryWorktree(env, ready.id)).toBeUndefined();
+    expect(getRegistryWorktree(env, held.id)?.gcProtection).toBeTruthy();
+    expect(await fs.readFile(file, "utf8")).toBe("unrecovered data");
+  });
+
   it.each(["empty", "files", "symlink"] as const)(
     "finishes empty retired checkouts and remembers %s retention holds across restart",
     async (leftover) => {
