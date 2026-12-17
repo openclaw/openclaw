@@ -26,6 +26,8 @@ function mount(
     actions: Record<string, unknown>;
     page?: { sessions: unknown[]; hasMore: boolean };
     roster?: unknown[];
+    admin?: boolean;
+    jobs?: { id: string; effectiveAgentId: string; declarationKey: string; enabled: boolean }[];
   },
 ) {
   const calls: string[] = [];
@@ -33,14 +35,32 @@ function mount(
   const roster = vi.fn(() => fixture?.roster ?? []);
   const gates = new Map(held.map((name) => [name, Promise.withResolvers<void>()]));
   const request = vi.fn(
-    async (method: string, params?: { actionId?: string; payload?: unknown; search?: string }) => {
+    async (
+      method: string,
+      params?: {
+        actionId?: string;
+        payload?: unknown;
+        search?: string;
+        agentId?: string;
+        includeDisabled?: boolean;
+      },
+    ) => {
       const name = method === "cron.list" ? "scribes" : (params?.actionId ?? method);
       calls.push(name);
       await gates.get(name)?.promise;
       gates.delete(name);
       if (method !== "plugins.sessionAction") {
+        if (method === "sessions.create") {
+          return { key: "agent:main:dock:review" };
+        }
         return method === "cron.list"
-          ? { jobs: [] }
+          ? {
+              jobs: (fixture?.jobs ?? []).filter(
+                (job) =>
+                  (!params?.agentId || params.agentId === job.effectiveAgentId) &&
+                  (job.enabled || params?.includeDisabled),
+              ),
+            }
           : method === "sessions.list" && !params?.search && fixture
             ? (fixture.page ?? { sessions: [], hasMore: false })
             : { sessions: [] };
@@ -56,7 +76,12 @@ function mount(
   const host = {
     pluginId: "knowledge",
     signal: controller.signal,
-    connection: { connected: true, canRead: true, canWrite: false },
+    connection: {
+      connected: true,
+      canRead: true,
+      canWrite: fixture?.admin ?? false,
+      canAdmin: fixture?.admin ?? false,
+    },
     redact: (text: string) => text,
     request,
     onEvent: () => () => {},
@@ -66,7 +91,7 @@ function mount(
         return roster();
       },
     },
-    agents: { rows: [{ id: "main", name: "Main" }], selectedId: "main" },
+    agents: { rows: [{ id: "main", name: "Main" }], selectedId: "main", defaultId: "main" },
     navigation: { openPage: vi.fn() },
     ui: {
       registerPage,
@@ -102,6 +127,88 @@ const tab = (name: string) =>
   )!;
 const shows = (text: string) =>
   vi.waitFor(() => expect($(".knowledge-content")!.textContent).toContain(text));
+
+it("schedules only weekly consolidation for a new writable store without running it at setup", async () => {
+  const { request, calls } = mount(
+    [],
+    [],
+    {},
+    {
+      admin: true,
+      actions: {
+        stores_snapshot: {
+          defaultAgent: "main",
+          agents: [{ id: "main", name: "Main", supported: true, binding: "agent:main" }],
+          stores: [
+            {
+              binding: "agent:main",
+              kind: "isolated",
+              owner: "main",
+              members: ["main"],
+              state: "unprovisioned",
+            },
+          ],
+        },
+        status: { agent: "main", writesEnabled: true, store: "unprovisioned", vault: "" },
+        scribe_preflight: { missing: [] },
+      },
+    },
+  );
+  await vi.waitFor(() => expect(calls).toContain("cron.add"));
+  expect(request).toHaveBeenCalledWith(
+    "cron.add",
+    expect.objectContaining({
+      agentId: "main",
+      sessionKey: "agent:main:dock:review",
+      sessionTarget: "current",
+      enabled: true,
+      declarationKey: "knowledge:scribe:claim-consolidation",
+      schedule: expect.objectContaining({ expr: "45 3 * * 0" }),
+      payload: expect.objectContaining({ message: expect.stringContaining("review 6 pages") }),
+    }),
+  );
+  expect(calls.filter((name) => name.startsWith("cron."))).toEqual(["cron.add"]);
+});
+
+it.each([
+  { owner: "main", enabled: false },
+  { owner: "research", enabled: true },
+])(
+  "keeps the shared store's consolidation under $owner on reconnect",
+  async ({ owner, enabled }) => {
+    const members = ["main", "research"];
+    const { calls } = mount(
+      [],
+      [],
+      {},
+      {
+        admin: true,
+        actions: {
+          stores_snapshot: {
+            defaultAgent: "main",
+            agents: members.map((id) => ({ id, binding: "named:team", name: id, supported: true })),
+            stores: [
+              { binding: "named:team", kind: "named", label: "Team", members, state: "ready" },
+            ],
+          },
+          status: { agent: "main", writesEnabled: true, store: "ready", vault: "vault-1" },
+          scribe_preflight: { missing: [] },
+        },
+        jobs: [
+          {
+            id: "review",
+            effectiveAgentId: owner,
+            declarationKey: "knowledge:scribe:claim-consolidation",
+            enabled,
+          },
+        ],
+      },
+    );
+    await shows("No recent activity");
+    expect(calls.filter((name) => name.startsWith("cron."))).toEqual([]);
+    expect(calls).not.toContain("sessions.create");
+  },
+);
 
 it("imports into every agent’s own session and refuses a partial upgrade", async () => {
   const { host, registerAction } = mountView({});

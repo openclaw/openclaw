@@ -18,9 +18,9 @@ import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import {
   listMemoryArtifactResourceDescriptors,
   retainMemoryArtifactResourceIdentity,
+  resourceWorkspaceKey,
 } from "./memory-artifact-provenance-store.js";
 import {
-  clearMemoryArtifactProvenance as clear,
   listMemoryArtifactProvenance as list,
   normalizeMemoryArtifactRelativePath as normalizePath,
   prepareMemoryArtifactProvenanceRemoval as prepareRemoval,
@@ -57,6 +57,43 @@ const test = it.extend<{ tempRoot: string; address: Address }>({
 afterEach(() => {
   vi.restoreAllMocks();
   resetPluginStateStoreForTests();
+});
+
+test("defers legacy provenance snapshots until a local mutation", async ({ address }) => {
+  const legacy = "legacy quarantine";
+  const replacement = "later host-only quarantine";
+  await writeLegacy(address, "", legacy, 1, "untrusted");
+  await writeFile(path.join(address.workspaceDir, address.relativePath), legacy);
+  const snapshots = pluginState.createCorePluginStateKeyedStore<{ version: 1 }>({
+    ownerId: "core:memory-artifact-provenance",
+    namespace: "workspace-legacy-snapshots",
+    maxEntries: 50_000,
+    overflowPolicy: "reject-new",
+  });
+  const key = resourceWorkspaceKey(address.workspaceDir, null);
+  await expect(read(address)).resolves.toMatchObject({ originClass: "untrusted", observedAt: 1 });
+  await expect(list({ workspaceDir: address.workspaceDir })).resolves.toHaveLength(1);
+  await expect(snapshots.lookup(key)).resolves.toBeUndefined();
+
+  await write(address, legacy, replacement, 2, "untrusted");
+  await writeFile(path.join(address.workspaceDir, address.relativePath), replacement);
+  await expect(snapshots.lookup(key)).resolves.toEqual({ version: 1 });
+  let remoteContent = legacy;
+  const release = registerAgentWorkspaceAccess(address.workspaceDir, {
+    memoryResource: { version: 1, id: "test-node:mutation-owned-snapshot" },
+    bridge: {
+      readFile: async () => Buffer.from(remoteContent),
+      writeFile: async () => {},
+      stat: async () => null,
+    },
+  });
+  try {
+    await expect(read(address)).resolves.toMatchObject({ originClass: "untrusted", observedAt: 1 });
+    remoteContent = replacement;
+    await expect(read(address)).resolves.toBeUndefined();
+  } finally {
+    release();
+  }
 });
 
 test("uses a durable resource identity without restoring a workspace binding", async ({
@@ -801,8 +838,12 @@ test("inherits quarantine before a declared remote workspace loses its local cop
   await writeFile(path.join(tempRoot, "MEMORY.md"), "legacy quarantine");
   const memoryResource = { version: 1 as const, id: "test-node:declared-before-delete" };
   declareAgentWorkspaceAccess(tempRoot, memoryResource);
+  const remove = expectDefined(
+    await prepareRemoval({ ...address, resourceId: null, contentBefore: "legacy quarantine" }),
+    "memory removal",
+  );
   await unlink(path.join(tempRoot, "MEMORY.md"));
-  await clear({ ...address, resourceId: null, contentBefore: "legacy quarantine" });
+  await remove();
   const release = registerAgentWorkspaceAccess(tempRoot, {
     memoryResource,
     bridge: {
@@ -867,13 +908,17 @@ test.runIf(process.platform !== "win32")(
     await writeFile(path.join(real, "MEMORY.md"), "aliased quarantine");
     const memoryResource = { version: 1 as const, id: "test-node:workspace-alias" };
     declareAgentWorkspaceAccess(alias, memoryResource);
+    const remove = expectDefined(
+      await prepareRemoval({
+        workspaceDir: real,
+        relativePath: "MEMORY.md",
+        resourceId: null,
+        contentBefore: "aliased quarantine",
+      }),
+      "memory removal",
+    );
     await unlink(path.join(real, "MEMORY.md"));
-    await clear({
-      workspaceDir: real,
-      relativePath: "MEMORY.md",
-      resourceId: null,
-      contentBefore: "aliased quarantine",
-    });
+    await remove();
     const release = registerAgentWorkspaceAccess(alias, {
       memoryResource,
       bridge: {
@@ -964,8 +1009,12 @@ test("clears a restarted pending write when its original daily bytes are deleted
   });
   resetPluginStateStoreForTests();
   await expectOrigin(address, "agent", 1);
+  const remove = expectDefined(
+    await prepareRemoval({ ...address, contentBefore: "owner note" }),
+    "memory removal",
+  );
   await unlink(target);
-  await clear({ ...address, contentBefore: "owner note" });
+  await remove();
   await expect(read(address)).resolves.toBeUndefined();
   await write(address, "", "new owner note", 3);
   await writeFile(target, "new owner note");
@@ -982,7 +1031,10 @@ function write(
   return recordWrite({ ...address, contentBefore, contentAfter, observedAt, originClass });
 }
 
-function beforeNextPersist(before: () => Promise<void>) {
+function beforeNextPersist(
+  before: () => Promise<void>,
+  matches: (namespace: string, operation: string) => boolean = () => true,
+) {
   const next = vi.fn().mockImplementationOnce(before);
   const createStore = pluginState.createCorePluginStateKeyedStore;
   vi.spyOn(pluginState, "createCorePluginStateKeyedStore").mockImplementation((options) => {
@@ -990,7 +1042,9 @@ function beforeNextPersist(before: () => Promise<void>) {
     return {
       ...store,
       compareAndApply: async (...args) => {
-        await next();
+        if (matches(options.namespace, args[2].operation)) {
+          await next();
+        }
         return store.compareAndApply(...args);
       },
     };
@@ -1037,21 +1091,28 @@ test("lists one workspace in order and preserves corruption", async ({ tempRoot 
   await expect(list({ workspaceDir })).rejects.toMatchObject({ code: "PLUGIN_STATE_CORRUPT" });
 });
 
-test.for(["write", "restore", "remove", "clear"] as const)(
+test.for(["write", "restore", "remove", "removal"] as const)(
   "awaits %s persistence and propagates rejection",
   async (operation, { address }) => {
     const first = operation === "write" ? undefined : await write(address, "", "first", 1);
     const rollback = operation === "restore" ? await write(address, "first", "second", 2) : first;
     const error = new Error("synthetic persistence rejection");
-    beforeNextPersist(async () => {
-      throw error;
-    });
+    beforeNextPersist(
+      async () => {
+        throw error;
+      },
+      operation === "removal"
+        ? (namespace, mutation) => namespace === "workspace-files" && mutation === "delete"
+        : undefined,
+    );
+    const settle =
+      operation === "removal"
+        ? await prepareRemoval({ ...address, contentBefore: "first" })
+        : rollback;
     const pending =
       operation === "write"
         ? write(address, "", "first", 1)
-        : operation === "clear"
-          ? clear({ ...address, contentBefore: "first" })
-          : expectDefined(rollback, "provenance rollback")();
+        : expectDefined(settle, "provenance settlement")();
     await expect(pending).rejects.toBe(error);
   },
 );
@@ -1076,11 +1137,15 @@ test.for(["agent", "untrusted"] as const)(
   },
 );
 
-test.for(["write", "rollback", "clear"] as const)(
+test.for(["write", "rollback", "removal"] as const)(
   "preserves concurrent daily provenance when %s conflicts",
   async (operation, { tempRoot }) => {
     const address = { workspaceDir: tempRoot, relativePath: "memory/2026-08-20.md" };
     const firstRollback = expectDefined(await write(address, "", "first", 1), "first rollback");
+    const removal =
+      operation === "removal"
+        ? await prepareRemoval({ ...address, contentBefore: "first" })
+        : undefined;
     beforeNextPersist(async () => {
       await write(address, "first", "concurrent", 3, "untrusted");
     });
@@ -1091,7 +1156,7 @@ test.for(["write", "rollback", "clear"] as const)(
     } else if (operation === "rollback") {
       await firstRollback();
     } else {
-      await clear({ ...address, contentBefore: "first" });
+      await expectDefined(removal, "memory removal")();
     }
     await expectOrigin(address, "untrusted", 3);
   },
@@ -1168,15 +1233,6 @@ test.for(["local", "remote document", "remote memory maintenance"] as const)(
     }
   },
 );
-
-test("clears only matching deleted content", async ({ tempRoot }) => {
-  const address = { workspaceDir: tempRoot, relativePath: "users/person/USER.md" };
-  await write(address, "", "current", 1);
-  await clear({ ...address, contentBefore: "stale" });
-  await expect(read(address)).resolves.toBeDefined();
-  await clear({ ...address, contentBefore: "current" });
-  await expect(read(address)).resolves.toBeUndefined();
-});
 
 it("accepts only host-owned memory artifact paths", () => {
   for (const valid of ["memory/2026-08-20.md", "MEMORY.md", "USER.md", "users/person/USER.md"]) {

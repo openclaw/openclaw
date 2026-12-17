@@ -52,14 +52,17 @@ type ToolAuthorityAttempt = Pick<
   | "modelId"
   | "sandboxSessionKey"
   | "messageChannel"
-  | "toolsAllow"
   | "disableTools"
   | "runId"
   | "abortSignal"
   | "sessionTarget"
   | "toolAuthorityFingerprint"
   | "userTurnTranscriptRecorder"
-> & { hostCapabilities?: AgentHarnessAttemptParamsV2["hostCapabilities"] };
+> & {
+  exactToolGrant?: import("../../shared/tool-grant.js").ExactToolGrant;
+  toolsAllow?: ReplyToolAuthorityInput["toolsAllow"];
+  hostCapabilities?: AgentHarnessAttemptParamsV2["hostCapabilities"];
+};
 
 export async function withPreparedEmbeddedRunToolAuthority<T, Attempt extends ToolAuthorityAttempt>(
   internal: Pick<
@@ -178,7 +181,7 @@ async function withPreparedEmbeddedRunToolAuthorityOwned<T, Attempt extends Tool
     : prepareReplyToolAuthority(
         {
           originatingChannel: attempt.messageChannel,
-          toolsAllow: attempt.toolsAllow,
+          toolsAllow: attempt.exactToolGrant ?? attempt.toolsAllow,
           disableTools: attempt.disableTools,
           operatorAuthority,
           run: {

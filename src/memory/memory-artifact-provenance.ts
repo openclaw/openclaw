@@ -64,7 +64,6 @@ async function resolveResourceId(
       params.workspaceDir,
       params.relativePath ? path.join(params.workspaceDir, params.relativePath) : undefined,
     );
-    await prepareLegacyMemoryArtifactSnapshot(resourceWorkspaceKey(params.workspaceDir, null));
     return null;
   }
   if (params.resourceId !== undefined) {
@@ -80,7 +79,6 @@ async function resolveResourceId(
       params.workspaceDir,
       params.relativePath ? path.join(params.workspaceDir, params.relativePath) : undefined,
     );
-    await prepareLegacyMemoryArtifactSnapshot(resourceWorkspaceKey(params.workspaceDir, null));
   }
   return resource?.resourceId ?? null;
 }
@@ -115,6 +113,14 @@ async function resolveAddress(
   };
 }
 
+async function prepareMutationAddress(params: Parameters<typeof resolveAddress>[0]) {
+  const address = await resolveAddress(params);
+  if (address?.resourceId === null) {
+    await prepareLegacyMemoryArtifactSnapshot(address.workspaceKey);
+  }
+  return address;
+}
+
 const memoryArtifactMutations = new Map<string, Promise<void>>();
 const admittedMemoryArtifactMutations = new AsyncLocalStorage<{
   keys: ReadonlySet<string>;
@@ -124,7 +130,7 @@ const admittedMemoryArtifactMutations = new AsyncLocalStorage<{
 export async function prepareMemoryArtifactMutation(
   targets: ReadonlyArray<{ workspaceDir: string; relativePath: string } & MemoryArtifactResource>,
 ) {
-  const addresses = await Promise.all(targets.map(resolveAddress));
+  const addresses = await Promise.all(targets.map(prepareMutationAddress));
   const keys = [
     ...new Set(
       addresses.flatMap((address) => {
@@ -197,7 +203,7 @@ async function reserveMemoryArtifactWrite(
   params: MemoryArtifactWriteParams,
   preservePrevious: boolean,
 ) {
-  const address = await resolveAddress(params);
+  const address = await prepareMutationAddress(params);
   if (!address) {
     return undefined;
   }
@@ -469,7 +475,7 @@ export async function prepareMemoryArtifactProvenanceAbsence(
   params: Omit<MemoryArtifactRemovalParams, "contentBefore">,
   context = createMemoryArtifactRemovalContext(),
 ) {
-  const address = await resolveAddress(params);
+  const address = await prepareMutationAddress(params);
   if (!address) {
     return undefined;
   }
@@ -496,27 +502,11 @@ export async function prepareMemoryArtifactProvenanceAbsence(
   };
 }
 
-export async function clearMemoryArtifactProvenance(
-  params: MemoryArtifactRemovalParams,
-): Promise<void> {
-  await (
-    await captureMemoryArtifactRemoval(params, false)
-  )?.();
-}
-
 export async function prepareMemoryArtifactProvenanceRemoval(
   params: MemoryArtifactRemovalParams,
   context = createMemoryArtifactRemovalContext(),
-) {
-  return captureMemoryArtifactRemoval(params, true, context);
-}
-
-async function captureMemoryArtifactRemoval(
-  params: MemoryArtifactRemovalParams,
-  allowCertified: boolean,
-  context = createMemoryArtifactRemovalContext(),
 ): Promise<(() => Promise<void>) | undefined> {
-  const address = await resolveAddress(params);
+  const address = await prepareMutationAddress(params);
   if (!address) {
     return undefined;
   }
@@ -529,14 +519,12 @@ async function captureMemoryArtifactRemoval(
     stored &&
     (stored.fileHash === expectedHash ||
       stored.pendingWrite?.beforeHash === expectedHash ||
-      (allowCertified &&
-        provenanceForHash(stored, expectedHash, recoverySequence)?.originClass === "untrusted")),
+      provenanceForHash(stored, expectedHash, recoverySequence)?.originClass === "untrusted"),
   );
-  if (!matches && !(allowCertified && address.hostPath)) {
+  if (!matches && !address.hostPath) {
     return undefined;
   }
-  const retireHost =
-    allowCertified && address.hostPath ? await context.prepareHost(address.hostPath) : undefined;
+  const retireHost = address.hostPath ? await context.prepareHost(address.hostPath) : undefined;
   return async () => {
     await retireHost?.();
     if (!matches || !stored) {
