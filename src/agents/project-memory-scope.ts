@@ -18,6 +18,13 @@ function escapeProjectKeyForAnnotation(value: string): string {
     .replaceAll("\n", "%0a");
 }
 
+export function projectKeyFromOrigin(repoRoot: string, originUrl: string) {
+  const source = parseGitUrl(`git:${originUrl.trim()}`);
+  return source
+    ? escapeProjectKeyForAnnotation(`${source.host.toLowerCase()}/${source.path}`)
+    : `path:${escapeProjectKeyForAnnotation(repoRoot)}`;
+}
+
 async function resolveUncachedProjectKey(repoRoot: string): Promise<string> {
   try {
     const result = await runCommandWithTimeout(
@@ -25,10 +32,7 @@ async function resolveUncachedProjectKey(repoRoot: string): Promise<string> {
       { timeoutMs: GIT_CONFIG_TIMEOUT_MS, env: { GIT_NO_LAZY_FETCH: "1" } },
     );
     if (result.code === 0) {
-      const source = parseGitUrl(`git:${result.stdout.trim()}`);
-      if (source) {
-        return escapeProjectKeyForAnnotation(`${source.host.toLowerCase()}/${source.path}`);
-      }
+      return projectKeyFromOrigin(repoRoot, result.stdout);
     }
   } catch {}
   return `path:${escapeProjectKeyForAnnotation(repoRoot)}`;

@@ -8,6 +8,7 @@ export type AgentWorkspaceReadiness = Readonly<{
     CheckoutPreview,
     | "directory"
     | "canonicalWorkspaceDir"
+    | "projectKey"
     | "prepareRead"
     | "readDirectory"
     | "retainRead"

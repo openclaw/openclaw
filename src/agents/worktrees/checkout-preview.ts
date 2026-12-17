@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { getOrCreatePromise } from "../../shared/lazy-promise.js";
+import { projectKeyFromOrigin } from "../project-memory-scope.js";
 import { createCrustaceanSlug } from "../session-slug.js";
 import { resolveWorktreeBase } from "./base-ref.js";
 import { withWorktreeGitConfig } from "./checkout-git-config.js";
@@ -235,6 +236,7 @@ export async function prepareCheckoutPreview(params: {
     directory,
     name,
     canonicalWorkspaceDir: repository.sourceRoot,
+    projectKey: projectKeyFromOrigin(directory, repository.originUrl),
     defaultRef: repository.originUrl ? recordRef : undefined,
     localOnly: !repository.originUrl,
     get disposed() {
