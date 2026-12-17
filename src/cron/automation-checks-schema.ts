@@ -10,10 +10,6 @@ export const AutomationChecksSchema = Type.Array(
     ),
     Type.Object({ id: checkId, verified: Type.Literal(true) }, { additionalProperties: false }),
   ]),
-  {
-    maxItems: MAX_AUTOMATION_CHECKS,
-    description:
-      'Report all checks and the overall outcome in one record_result call. For partial success: {"action":"record_result","outcome":"done","summary":"Processed available items","checks":[{"id":"calendar","requestRepair":"Reader failed"}]}. Hold the broken check’s checkpoint. The creating conversation handles repair. After recovery use the same ID with verified:true. No match or waiting is normal.',
-  },
+  { maxItems: MAX_AUTOMATION_CHECKS },
 );
 export type AutomationChecks = Static<typeof AutomationChecksSchema>;
