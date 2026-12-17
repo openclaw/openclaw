@@ -42,12 +42,12 @@ can be rebased onto repository-relative identities. Global setup dependencies
 apply to every file. A cache shared across incompatible runtime or pool
 identities is treated as missing.
 
-Dependencies under `.artifacts/vitest-workers/` describe generated modules,
-not their complete source inputs. Any file that reaches one of these modules
-keeps its execution outcome but exports `null` dependencies. Historical graphs
-with these paths are also treated as unknown by selection and dependency-based
-model features. This keeps affected files in the shadow candidate set until a
-compiler-owned source projection is available.
+Generated `.artifacts/vitest-workers/` paths stay unknown until a compiler-owned
+source projection exists. Outcomes remain intact. `dependencyReason` distinguishes
+missing records, invalid data, compiled workers, ambiguous runtimes and export-size
+removal. Evaluation counts reasons in `dependencyCoverage`; older captures remain
+`unattributed`. Optional reasons yield to dependency and outcome evidence at the
+export limit. Selection and model features still reject historical generated paths.
 
 The export contains repository-relative source identities, counts, outcomes,
 durations, and dependencies. It does not copy test titles, errors, or log text.

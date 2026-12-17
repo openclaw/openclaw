@@ -399,11 +399,11 @@ export function prepareProjectedSessionPresentation(
       ),
     };
   };
-  const listView = (
+  const listViewKey = (
     opts: SessionsListParams,
-    kind: "rows" | "selection" | "activity-facets",
+    kind: "rows" | "selection" | "partitions" | "activity-facets",
     personalPins?: PersonalPinOrder,
-  ): SessionListView => {
+  ) => {
     const { source: _source, ifRowsRevision: _ifRowsRevision, ...query } = opts;
     if (kind !== "rows") {
       delete query.rowMode;
@@ -411,10 +411,14 @@ export function prepareProjectedSessionPresentation(
       delete query.includeLastMessage;
       delete query.includeActivitySummary;
     }
+    if (kind === "partitions") {
+      delete query.limit;
+      delete query.offset;
+    }
     if (kind === "activity-facets") {
       delete query.involvingProfileId;
     }
-    const key = JSON.stringify([
+    return JSON.stringify([
       client === undefined,
       sharing.getCacheKey(),
       personalPins === null ? false : personalPins && [...personalPins.keys()],
@@ -423,6 +427,13 @@ export function prepareProjectedSessionPresentation(
       Object.entries(query).sort(([left], [right]) => left.localeCompare(right)),
       ...(kind === "activity-facets" ? [kind] : []),
     ]);
+  };
+  const listView = (
+    opts: SessionsListParams,
+    kind: "rows" | "selection" | "activity-facets",
+    personalPins?: PersonalPinOrder,
+  ): SessionListView => {
+    const key = listViewKey(opts, kind, personalPins);
     return publicationState?.lists.get(key) ?? { key, refs: 0, bytes: 0, historyRefs: 0 };
   };
   const viewerFacts: Partial<GatewaySessionRow> = {};
@@ -801,6 +812,7 @@ export function prepareProjectedSessionPresentation(
       select: (retained?: SessionListPartitionStore, invited?: boolean) => SessionEntrySelection,
       personalPins?: PersonalPinOrder,
       activityFacetRevision?: object,
+      partitionsAvailable?: boolean,
     ) {
       if (
         (opts.search && !opts.searchTitlesOnly) ||
@@ -827,13 +839,31 @@ export function prepareProjectedSessionPresentation(
       ) {
         view.selection = undefined;
         view.invited = entryFilter !== undefined && sharing.sessionCap === "invited";
-        const partitionView = activityFacetRevision
-          ? listView(opts, "activity-facets", personalPins)
-          : view;
-        if (partitionView.selectedAt !== undefined && now < partitionView.selectedAt) {
+        const sharedPartitions =
+          partitionsAvailable &&
+          !opts.search &&
+          !activityFacetRevision &&
+          !opts.includeOwnerSessionCounts &&
+          publicationState !== undefined;
+        const partitionView = sharedPartitions
+          ? publicationState.lists.partitionOwner(
+              view,
+              listViewKey(opts, "partitions", personalPins),
+            )
+          : activityFacetRevision
+            ? listView(opts, "activity-facets", personalPins)
+            : view;
+        const partitionsAt = sharedPartitions
+          ? partitionView.partitionsAt
+          : partitionView.selectedAt;
+        if (partitionsAt !== undefined && now < partitionsAt) {
           partitionView.partitions = undefined;
         }
-        partitionView.selectedAt = now;
+        if (sharedPartitions) {
+          partitionView.partitionsAt = now;
+        } else {
+          partitionView.selectedAt = now;
+        }
         view.selectedAt = now;
         try {
           const { entries, ownerSessionProfiles, ...facets } = select(

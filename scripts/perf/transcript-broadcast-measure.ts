@@ -1836,7 +1836,7 @@ if (values["dashboard-rpc"]) {
   }
   writeFileSync(
     dashboardPreload,
-    `import { MockAgent } from ${JSON.stringify(import.meta.resolve("undici"))};
+    `import { MockAgent, fetch as transportFetch } from ${JSON.stringify(import.meta.resolve("undici"))};
 import { setTimeout as delay } from 'node:timers/promises';
 const transport = new MockAgent();
 transport.disableNetConnect();
@@ -1885,7 +1885,7 @@ globalThis.fetch = async (input, options) => {
     let status = 0;
     try {
       if (delayMs) await delay(delayMs, undefined, { signal: options?.signal ?? undefined });
-      const response = await nativeFetch(input, { ...options, dispatcher: transport });
+      const response = await transportFetch(url.href, { ...options, dispatcher: transport });
       status = response.status;
       return response;
     } finally {
