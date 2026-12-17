@@ -292,3 +292,62 @@ it.each([
     expect(provider.maxInputTokens).toBe(maxInputTokens);
   },
 );
+
+it.each([
+  ["amazon.titan-embed-text-v1:2:8k", 1536],
+  ["amazon.titan-embed-g1-text-02", 1536],
+  ["cohere.embed-english-v3", 1024],
+  ["us.cohere.embed-multilingual-v3", 1024],
+  ["twelvelabs.marengo-embed-2-7-v1:0", 1024],
+  ["twelvelabs.marengo-embed-3-0-v1:0", 512],
+] as const)("checks the fixed vector length for %s", async (model, dimensions) => {
+  const options = { config: {}, model };
+  await expect(createBedrockEmbeddingProvider({ ...options, dimensions: 256 })).rejects.toThrow(
+    `Invalid dimensions 256 for ${model}. Valid values: ${dimensions}`,
+  );
+  const { client } = await createBedrockEmbeddingProvider({ ...options, dimensions });
+  expect(client.dimensions).toBe(dimensions);
+});
+
+const titanImage = "amazon.titan-embed-image-v1";
+
+it.each([undefined, 1024, 256, 384])(
+  "sends Titan image embedding width %s for queries and documents",
+  async (dimensions) => {
+    const width = dimensions ?? 1024;
+    const embedding = Array.from({ length: width }, (_, i) => Number(i === 0));
+    const send = vi
+      .spyOn(bedrockRuntimeSdk.BedrockRuntimeClient.prototype, "send")
+      .mockResolvedValue({
+        body: new TextEncoder().encode(JSON.stringify({ embedding })),
+      } as never);
+    const { client, provider } = await createBedrockEmbeddingProvider({
+      config: {},
+      model: titanImage,
+      dimensions,
+    });
+    expect(client.dimensions).toBe(width);
+    expect(provider.dimensions).toBe(width);
+    await expect(provider.embed("query", { inputType: "query" })).resolves.toEqual(embedding);
+    await expect(provider.embedBatch(["document"], { inputType: "document" })).resolves.toEqual([
+      embedding,
+    ]);
+    expect(send).toHaveBeenCalledTimes(2);
+    for (const [i, inputText] of ["query", "document"].entries()) {
+      const input = send.mock.calls[i]?.[0]?.input;
+      if (!input || !("body" in input) || typeof input.body !== "string") {
+        throw new Error("Expected a JSON embedding request body");
+      }
+      expect(JSON.parse(input.body)).toEqual({
+        inputText,
+        ...(width === 1024 ? {} : { embeddingConfig: { outputEmbeddingLength: width } }),
+      });
+    }
+  },
+);
+
+it("rejects an unsupported Titan image embedding width", async () => {
+  await expect(
+    createBedrockEmbeddingProvider({ config: {}, model: titanImage, dimensions: 512 }),
+  ).rejects.toThrow("Valid values: 256, 384, 1024");
+});
