@@ -110,6 +110,10 @@ const cases = [
   "prefix-model",
   ...importedCases,
   "fence",
+  "fence-forward",
+  "fence-leaf",
+  "fence-order",
+  "fence-cycle",
   "anchor",
   "no-boundary",
 ] as const;
@@ -138,6 +142,26 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
             };
             const message = (id: string, value: Record<string, unknown>) =>
               add(id, { type: "message", message: value });
+            if (kind === "fence-cycle") {
+              parentId = "ancestor";
+              message("ancestor", { role: "user", content: "Cyclic ancestor", timestamp: 0 });
+              message("kept", { role: "user", content: "Keep this question", timestamp: 1 });
+              message("answer", {
+                role: "assistant",
+                provider: "openai",
+                model: "synthetic",
+                content: "Answer",
+                timestamp: 1,
+              });
+              add("boundary", {
+                type: "compaction",
+                firstKeptEntryId: "kept",
+                summary: "Earlier conversation",
+                tokensBefore: 10000,
+              });
+              message("latest", { role: "user", content: "Continue", timestamp: 2 });
+              return;
+            }
             if (imported) {
               if (kind === "unindexed-cycle" || kind === "side-cycle") {
                 if (kind === "side-cycle") {
@@ -268,6 +292,18 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                   message: { role: "user", content: "Abandoned branch", timestamp: 1 },
                 });
               }
+              if (turn === 77 && (kind === "fence-forward" || kind === "fence-leaf")) {
+                append({
+                  type: "message",
+                  id: "side-p",
+                  parentId: kind === "fence-leaf" ? "leaf-p" : "forward-p",
+                  appendMode: "side",
+                  timestamp,
+                  message: { role: "assistant", content: "Side note", timestamp: 77 },
+                });
+                message("ordinary-p", { role: "user", content: "Ordinary", timestamp: 77 });
+                parentId = "side-p";
+              }
               if (turn === 20 && kind === "prior-reset") {
                 add("old-reset", { type: "reset", reason: "new", firstKeptEntryId: "old-reset" });
               }
@@ -285,7 +321,32 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 });
               }
             }
-            if (kind !== "no-boundary") {
+            if (kind === "fence-order") {
+              append({
+                type: "compaction",
+                id: "c1",
+                parentId: "c2",
+                appendMode: "side",
+                timestamp,
+                summary: "Side summary",
+                firstKeptEntryId: "user-70",
+                tokensBefore: 10000,
+              });
+              add("c2", {
+                type: "compaction",
+                summary: "Later summary",
+                firstKeptEntryId: "user-78",
+                tokensBefore: 10000,
+              });
+              parentId = "c1";
+              message("after-c1", {
+                role: "assistant",
+                provider: "openai",
+                model: "synthetic",
+                content: "After summary",
+                timestamp: 99,
+              });
+            } else if (kind !== "no-boundary") {
               add("boundary", {
                 type: kind === "reset" ? "reset" : "compaction",
                 firstKeptEntryId: kind === "prefix-model" ? "boundary" : "user-78",
@@ -302,6 +363,28 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
               });
             }
             message("latest", { role: "user", content: "Continue", timestamp: 100 });
+            if (kind === "fence-forward") {
+              append({
+                type: "message",
+                id: "forward-p",
+                parentId: "result-77",
+                appendMode: "side",
+                timestamp,
+                message: { role: "assistant", content: "Forward parent", timestamp: 101 },
+              });
+            }
+            if (kind === "fence-leaf") {
+              append({
+                type: "leaf",
+                id: "leaf-p",
+                parentId: "latest",
+                targetId: "result-77",
+                timestamp,
+              });
+            }
+            if (kind === "fence" || kind === "fence-leaf") {
+              message("reply", { role: "assistant", content: "Working", timestamp: 101 });
+            }
           },
         },
       ]);
@@ -318,15 +401,16 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
         toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
       );
     }
+    const fenced = kind.startsWith("fence");
     const anchor =
-      kind === "fence" || kind === "anchor"
+      fenced || kind === "anchor"
         ? await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: "latest" })
         : undefined;
-    if (kind === "fence" || kind === "anchor") {
+    if (fenced || kind === "anchor") {
       assert(anchor);
     }
     const admission =
-      kind === "fence" && anchor
+      fenced && anchor
         ? { ...anchor, role: "user" as const, logicalTurnId: "synthetic-turn" }
         : undefined;
     const requests: CompactedContextWorkerInput["requests"] = [false, true].map((omit) => ({
@@ -356,6 +440,19 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
           ? readMessages(scope)
           : readSessionTranscriptModelContext(scope, request.through, request.limits);
       });
+    const appendStep = (content: string) =>
+      appendTranscriptMessage(scope, {
+        message: {
+          role: "assistant",
+          provider: "openai",
+          model: "synthetic",
+          content,
+          timestamp: 102,
+        },
+      });
+    if (kind === "fence") {
+      await appendStep("First tool step");
+    }
     const expected = requests.map(read);
     if (kind === "anchor") {
       const request = requests[0]!;
@@ -365,6 +462,10 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       if (kind === "prefix-rewrite" && index === 0) {
         rewritePrefix = true;
         await seed();
+        expected[1] = read(requests[1]!);
+      }
+      if (kind === "fence" && index === 0) {
+        await appendStep("Second tool step");
         expected[1] = read(requests[1]!);
       }
       if (kind === "anchor" && index === 1) {
@@ -395,9 +496,13 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       expect(actual[0]!.navigationRows).toBeLessThan(20);
       expect(actual[1]!.navigationRows).toBeGreaterThan(0);
     }
+    if (kind === "fence-forward" || kind === "fence-leaf" || kind === "fence-order") {
+      expect(actual[0]!.navigationRows).toBeGreaterThan(200);
+    }
     if (
       [
         "compaction",
+        "fence",
         "anchor",
         "branch",
         "prior-reset",

@@ -888,7 +888,7 @@ describe("buildAttemptSystemPrompt", () => {
           permissionNotice,
         });
         result.commit();
-        return result.systemPrompt;
+        return { pinned: result.systemPrompt, update: result.update?.content };
       };
       const fresh = async (permissionMode: EmbeddedRunAttemptParams["permissionMode"]) => {
         const fixture = await preparePermissionPrompt({ attemptOverrides: { permissionMode } });
@@ -929,26 +929,33 @@ describe("buildAttemptSystemPrompt", () => {
         return {
           fixture,
           effectiveTools,
-          systemPrompt: publish(systemPrompt, fixture.prepared.permissionNotice),
+          systemPrompt,
+          ...publish(systemPrompt, fixture.prepared.permissionNotice),
         };
       };
       const first = await fresh("workspace");
-      expect(first.systemPrompt).toContain("Hook instructions");
-      expect(first.systemPrompt).toContain("permission mode is workspace");
+      expect(first.pinned).toContain("Hook instructions");
+      expect(first.pinned).toContain("permission mode is workspace");
+      expect(first.update).toBeUndefined();
       const idle = await fresh("guarded");
-      expect(idle.systemPrompt).toContain("permission mode is guarded");
-      expect(idle.systemPrompt).not.toContain("permission mode is workspace");
+      expect(idle.pinned).toBe(first.pinned);
+      expect(idle.update).toContain("permission mode is guarded");
+      expect(idle.update).not.toContain("permission mode is workspace");
       idle.fixture.attempt.permissionMode = "workspace";
       const refresh = await idle.fixture.prepared.prepareToolPrompt!(idle.effectiveTools, {
         permissionChanged: true,
       });
-      const live = publish(refresh(idle.systemPrompt), refresh.permissionNotice);
-      expect(live.match(/## Workspace permissions/g)).toHaveLength(1);
-      expect((await fresh("workspace")).systemPrompt).toBe(live);
+      const rendered = refresh(idle.systemPrompt);
+      expect(rendered.match(/## Workspace permissions/g)).toHaveLength(1);
+      const live = publish(rendered, refresh.permissionNotice);
+      expect(live.pinned).toBe(first.pinned);
+      expect(live.update).toContain("permission mode is workspace");
+      expect((await fresh("workspace")).update).toBeUndefined();
       const defaults = await fresh(undefined);
-      expect(defaults.systemPrompt).toContain("permission mode is configured defaults");
-      expect(defaults.systemPrompt).not.toContain("permission mode is workspace");
-      expect((await fresh(undefined)).systemPrompt).toBe(defaults.systemPrompt);
+      expect(defaults.pinned).toBe(first.pinned);
+      expect(defaults.update).toContain("permission mode is configured defaults");
+      expect(defaults.update).not.toContain("permission mode is workspace");
+      expect((await fresh(undefined)).update).toBeUndefined();
     },
   );
 

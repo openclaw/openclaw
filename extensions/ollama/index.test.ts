@@ -1341,7 +1341,7 @@ describe("ollama plugin", () => {
     expect(resolve({ api: "ollama" })).toBeUndefined();
   });
 
-  it("wraps OpenAI-compatible payloads with num_ctx for Ollama compat routes", async () => {
+  it.each([undefined, 0.5])("wraps compatible chat with num_ctx=%s", async (numCtx) => {
     const provider = registerProvider();
     const payloadResult = Promise.resolve();
     const onPayload = vi.fn((payload: unknown) => {
@@ -1368,6 +1368,7 @@ describe("ollama plugin", () => {
         baseUrl: "http://127.0.0.1:11434/v1",
         contextWindow: 202_752,
         contextTokens: 32_768,
+        ...(numCtx === undefined ? {} : { params: { num_ctx: numCtx } }),
       },
       streamFn: baseStreamFn,
     });
@@ -1512,6 +1513,7 @@ describe("Ollama runtime context discovery", () => {
 
   it.each([
     { name: "only keep_alive", model: {}, expected: true },
+    { name: "subunit num_ctx", model: { params: { num_ctx: 0.5 } }, expected: true },
     { name: "explicit contextTokens", model: { contextTokens: 8_192 }, expected: false },
     { name: "explicit num_ctx", model: { params: { num_ctx: 6_144 } }, expected: false },
     {
