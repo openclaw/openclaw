@@ -106,7 +106,7 @@ jobs:
       contents: read
       packages: read
       pull-requests: read
-    uses: ./.github/workflows/openclaw-live-and-e2e-checks-reusable.yml
+    uses: ./.github/workflows/openclaw-qa-docker-suites.yml
     with:
       ref: ${{ github.sha }}
       include_release_path_suites: true
@@ -114,7 +114,6 @@ jobs:
       allow_unreleased_changelog: true
       enable_prepublish_plugin_registry: true
       shared_image_artifact_namespace: scheduled-live
-      shared_image_policy: no-push-artifact
     secrets:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
@@ -259,7 +258,7 @@ jobs:
       contents: read
       packages: read
       pull-requests: read
-    uses: ./.github/workflows/openclaw-live-and-e2e-checks-reusable.yml
+    uses: ./.github/workflows/openclaw-qa-docker-suites.yml
     with:
       ref: ${{ github.sha }}
       include_release_path_suites: false
@@ -270,4 +269,3 @@ jobs:
       published_upgrade_survivor_baselines: 2026.7.1 2026.8.1
       published_upgrade_survivor_scenarios: base mobile-pairing-reconnect watchos-direct-node
       shared_image_artifact_namespace: scheduled-upgrade-survivors
-      shared_image_policy: no-push-artifact

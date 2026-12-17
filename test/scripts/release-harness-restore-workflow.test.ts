@@ -158,7 +158,7 @@ describe.skipIf(process.platform === "win32").each([
   },
   {
     label: "candidate evidence binder",
-    file: ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml",
+    file: ".github/workflows/prepare-docker-candidate.yml",
     job: "bind_full_release_candidate_evidence",
   },
 ])("authenticated frozen harness: $label", ({ file, job }) => {

@@ -244,9 +244,8 @@ export function createReleaseWorkflowMatrixPlan(options = {}) {
   if (!["beta", "minimum", "stable", "full"].includes(releaseProfile)) {
     throw new Error("unknown release profile");
   }
-  const execution = !isEnabled(options.prepareOnly);
   const dockerE2eEnabled =
-    execution && isEnabled(options.includeReleasePathSuites) && isBlank(options.dockerLanes);
+    isEnabled(options.includeReleasePathSuites) && isBlank(options.dockerLanes);
   const baselines = parseUpgradeSurvivorBaselineSpecs(options.upgradeSurvivorBaselines);
   const dockerChunks = DOCKER_E2E_CHUNKS.flatMap((entry) => {
     if (entry.label !== "package-update-migrations" || baselines.length < 2) {
@@ -270,7 +269,6 @@ export function createReleaseWorkflowMatrixPlan(options = {}) {
     (entry) => entry.label,
   );
   if (
-    execution &&
     isEnabled(options.includeOpenWebUI) &&
     isBlank(options.dockerLanes) &&
     profileIncludes(OPEN_WEBUI_GROUP, releaseProfile)
@@ -310,9 +308,7 @@ function markdownForPlan(plan) {
 
 function writeOutputs(plan) {
   const outputs = {
-    docker_e2e_count: String(plan.dockerE2e.count),
     docker_e2e_groups: JSON.stringify(plan.dockerE2e.matrix.include),
-    docker_e2e_omitted_json: JSON.stringify(plan.dockerE2e.omitted),
   };
 
   for (const [key, value] of Object.entries(outputs)) {
@@ -322,10 +318,8 @@ function writeOutputs(plan) {
 
 if (isDirectRunUrl(process.argv[1], import.meta.url)) {
   const plan = createReleaseWorkflowMatrixPlan({
-    dockerLanes: process.env.DOCKER_LANES,
     includeOpenWebUI: process.env.INCLUDE_OPENWEBUI,
     includeReleasePathSuites: process.env.INCLUDE_RELEASE_PATH_SUITES,
-    prepareOnly: process.env.PREPARE_ONLY,
     releaseProfile: process.env.RELEASE_TEST_PROFILE || undefined,
     upgradeSurvivorBaselines: process.env.PUBLISHED_UPGRADE_SURVIVOR_BASELINES,
   });

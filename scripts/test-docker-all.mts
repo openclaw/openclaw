@@ -64,7 +64,7 @@ const SHELL_TIMEOUT_KILL_GRACE_MS = 10_000;
 const SHELL_POST_FORCE_KILL_WAIT_MS = 1_000;
 const CLEANUP_FAILURE_EXIT_CODE = 2;
 const DEFAULT_TIMINGS_FILE = path.join(ROOT_DIR, ".artifacts/docker-tests/lane-timings.json");
-const DEFAULT_GITHUB_WORKFLOW = "openclaw-live-and-e2e-checks-reusable.yml";
+const DEFAULT_GITHUB_WORKFLOW = "openclaw-qa-docker-suites.yml";
 const CANDIDATE_ENV_KEYS =
   "OPENCLAW_DOCKER_E2E_SELECTED_SHA OPENCLAW_CURRENT_PACKAGE_TGZ OPENCLAW_CURRENT_PACKAGE_VERSION OPENCLAW_CURRENT_PACKAGE_SHA256".split(
     " ",
@@ -455,10 +455,6 @@ function shellQuote(value: string) {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-function maybeGhcrImage(value: unknown) {
-  return typeof value === "string" && value.startsWith("ghcr.io/") ? value : "";
-}
-
 export function githubWorkflowRerunCommand(
   laneNames: readonly string[],
   ref: string,
@@ -467,8 +463,6 @@ export function githubWorkflowRerunCommand(
   const workflowRef = env.OPENCLAW_DOCKER_E2E_WORKFLOW_REF || undefined;
   const releasePath = env.OPENCLAW_DOCKER_ALL_PROFILE === RELEASE_PATH_PROFILE;
   const allowUnreleasedChangelog = env.OPENCLAW_DOCKER_E2E_ALLOW_UNRELEASED_CHANGELOG === "true";
-  const bareImage = maybeGhcrImage(env.OPENCLAW_DOCKER_E2E_BARE_IMAGE);
-  const functionalImage = maybeGhcrImage(env.OPENCLAW_DOCKER_E2E_FUNCTIONAL_IMAGE);
   const fields = [
     "gh workflow run",
     shellQuote(env.OPENCLAW_DOCKER_E2E_WORKFLOW || DEFAULT_GITHUB_WORKFLOW),
@@ -489,15 +483,10 @@ export function githubWorkflowRerunCommand(
     ["published_upgrade_survivor_baseline", env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC],
     ["published_upgrade_survivor_baselines", env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS],
     ["published_upgrade_survivor_scenarios", env.OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS],
-    ["docker_e2e_bare_image", bareImage],
-    ["docker_e2e_functional_image", functionalImage],
   ]) {
     if (value) {
       fields.push("-f", `${name}=${shellQuote(value)}`);
     }
-  }
-  if (bareImage || functionalImage) {
-    fields.push("-f", "shared_image_policy=existing-only");
   }
   return fields.join(" ");
 }
@@ -702,7 +691,7 @@ function failureIndexPayload(summary: RunSummary, env: NodeJS.ProcessEnv) {
         : undefined,
     generatedAt: new Date().toISOString(),
     lanes,
-    note: "Targeted GitHub reruns repack the exact selected ref and reuse only GHCR-backed shared images when the generated command includes docker_e2e_*_image inputs.",
+    note: "Targeted GitHub reruns repack the exact selected ref and rebuild its shared images.",
     images: summary.images,
     packageArtifactName: env.OPENCLAW_DOCKER_E2E_PACKAGE_ARTIFACT_NAME || undefined,
     ref,

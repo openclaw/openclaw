@@ -25,7 +25,7 @@ import { liveSuiteOptions } from "./live-suite-options.test-support.ts";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-function workflow(name = "openclaw-live-and-e2e-checks-reusable"): WorkflowDocument {
+function workflow(name = "openclaw-qa-docker-suites"): WorkflowDocument {
   return readWorkflow(`.github/workflows/${name}.yml`) as WorkflowDocument;
 }
 
@@ -89,16 +89,7 @@ function parseOutputs(text: string) {
 }
 
 const WORKFLOW_CALL_ONLY_INPUTS = new Set(
-  `runner_group package_sha256
-prepublish_plugin_registry_manifest_sha256 shared_image_archive_sha256
-published_upgrade_survivor_baseline_scope prepare_only package_only emit_candidate_evidence release_soak
-package_published package_artifact_name prepared_npm_bundle_json package_artifact_id
-package_artifact_digest package_artifact_run_id package_artifact_run_attempt package_file_name
-package_source_sha package_version enable_prepublish_plugin_registry
-prepublish_plugin_registry_artifact_name prepublish_plugin_registry_artifact_id
-prepublish_plugin_registry_artifact_digest prepublish_plugin_registry_artifact_run_id
-prepublish_plugin_registry_artifact_run_attempt shared_image_artifact_name shared_image_artifact_id
-shared_image_artifact_digest shared_image_artifact_run_id shared_image_artifact_run_attempt`.split(
+  `runner_group candidate_artifact_json enable_prepublish_plugin_registry published_upgrade_survivor_baseline_scope`.split(
     /\s+/u,
   ),
 );
@@ -154,8 +145,6 @@ describe("scripts/plan-release-workflow-matrix.mjs", () => {
       ...process.env,
       RELEASE_TEST_PROFILE: "",
       INCLUDE_RELEASE_PATH_SUITES: "true",
-      DOCKER_LANES: "",
-      PREPARE_ONLY: "false",
       GITHUB_STEP_SUMMARY: "",
     });
     const outputs = parseOutputs(stdout);
@@ -164,9 +153,7 @@ describe("scripts/plan-release-workflow-matrix.mjs", () => {
         (row: MatrixEntry) => row.label,
       ),
     ).toEqual(FULL_DOCKER_CHUNKS);
-    expect(outputs).toMatchObject({
-      docker_e2e_count: String(FULL_DOCKER_CHUNKS.length),
-    });
+    expect(Object.keys(outputs)).toEqual(["docker_e2e_groups"]);
   });
 
   it("keeps the API strict for an empty CLI profile value", () => {
@@ -192,37 +179,11 @@ describe("scripts/plan-release-workflow-matrix.mjs", () => {
         ...createPluginPrereleaseTestPlan().dockerLanes,
       ]),
     ]);
-    const jobs = workflow().jobs;
-    const running = Object.entries(jobs)
-      .filter(([name, job]) => {
-        if (!name.startsWith("validate_") || name === "validate_selected_ref") {
-          return false;
-        }
-        return runInNewContext(job.if ?? "true", {
-          inputs: {
-            prepare_only: true,
-            include_release_path_suites: true,
-            include_openwebui: true,
-            docker_lanes: "",
-            release_test_profile: "full",
-          },
-          needs: {
-            plan_docker_lane_groups: { outputs: { groups_json: "[{}]" } },
-            plan_release_workflow_matrices: {
-              outputs: {
-                docker_e2e_count: "1",
-              },
-            },
-          },
-          startsWith: (value: string, prefix: string) => value.startsWith(prefix),
-        });
-      })
-      .map(([name]) => name);
-    expect(running).toEqual([]);
     expect(
-      runInNewContext(requiredJob(workflow(), "prepare_docker_e2e_image").if ?? "", {
-        inputs: { prepare_only: true },
-      }),
+      runInNewContext(
+        requiredJob(workflow("prepare-docker-candidate"), "prepare_docker_e2e_image").if ?? "",
+        { inputs: { emit_candidate_evidence: true } },
+      ),
     ).toBe(true);
   });
 
@@ -416,7 +377,7 @@ describe("scripts/plan-release-workflow-matrix.mjs", () => {
       "${{ inputs.allow_unreleased_changelog }}",
     );
     const requiredPackageStep = requiredStep(
-      requiredJob(definition, "prepare_docker_e2e_image").steps,
+      requiredJob(workflow("prepare-docker-candidate"), "prepare_docker_e2e_image").steps,
       "Pack OpenClaw package for Docker E2E",
     );
     expect(requiredPackageStep.env?.ALLOW_UNRELEASED_CHANGELOG).toBe(

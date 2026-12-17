@@ -825,7 +825,7 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="install-smoke" />[Install smoke](/ci/release-validation#install-smoke)
 - <a id="local-docker-e2e" />[Local Docker E2E](/ci/release-validation#local-docker-e2e)
 - <a id="tunables" />[Tunables](/ci/release-validation#tunables)
-- <a id="reusable-livee2e-workflow" />[Reusable live/E2E workflow](/ci/release-validation#reusable-live/e2e-workflow)
+- <a id="reusable-livee2e-workflow" />[Repository E2E jobs](/ci/release-validation#reusable-live/e2e-workflow)
 - <a id="release-path-chunks" />[Release-path chunks](/ci/release-validation#release-path-chunks)
 - <a id="plugin-prerelease" />[Plugin Prerelease](/ci/release-validation#plugin-prerelease)
 - <a id="qa-lab" />[QA Lab](/ci/scheduled-workflows#qa-lab)

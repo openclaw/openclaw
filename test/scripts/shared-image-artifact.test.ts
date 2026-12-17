@@ -273,15 +273,14 @@ function expectRejectedLoad(
 
 describe("shared Docker image artifacts", () => {
   it("prevents shared image preparation from writing Actions caches", () => {
-    const job = readWorkflow(".github/workflows/openclaw-live-and-e2e-checks-reusable.yml").jobs
+    const job = readWorkflow(".github/workflows/prepare-docker-candidate.yml").jobs
       .prepare_docker_e2e_image;
     expect(job["cache-mode"]).toBe("read");
   });
 
   it("requires the browser image only for executing cron requester lanes", () => {
-    const steps: WorkflowStep[] = readWorkflow(
-      ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml",
-    ).jobs.prepare_docker_e2e_image.steps;
+    const steps: WorkflowStep[] = readWorkflow(".github/workflows/prepare-docker-candidate.yml")
+      .jobs.prepare_docker_e2e_image.steps;
     const command = expectDefined(
       requiredWorkflowStep(steps, "Plan Docker E2E images").run,
       "image planning command",
@@ -301,7 +300,7 @@ describe("shared Docker image artifacts", () => {
         env: {
           ...process.env,
           LANES: lanes,
-          PREPARE_ONLY: prepareOnly,
+          RELEASE_CANDIDATE: prepareOnly,
           INCLUDE_RELEASE_PATH_SUITES: "true",
           INCLUDE_OPENWEBUI: "false",
           RELEASE_TEST_PROFILE: "full",
@@ -317,26 +316,23 @@ describe("shared Docker image artifacts", () => {
   });
 
   it("rejects unsupported cron requester image sources before preparation", () => {
-    const steps: WorkflowStep[] = readWorkflow(
-      ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml",
-    ).jobs.prepare_docker_e2e_image.steps;
+    const steps: WorkflowStep[] = readWorkflow(".github/workflows/prepare-docker-candidate.yml")
+      .jobs.prepare_docker_e2e_image.steps;
     const refusal = requiredWorkflowStep(steps, "Validate cron requester image source");
     expect(steps.indexOf(refusal)).toBeLessThan(
       steps.indexOf(requiredWorkflowStep(steps, "Build full release candidate request")),
     );
-    for (const [selected, policy, artifact, prepareOnly, rejected] of [
-      ["1", "no-push-artifact", "", false, false],
-      ["1", "existing-only", "", false, true],
-      ["1", "no-push-artifact", "123", false, true],
-      ["1", "no-push-artifact", "", true, true],
-      ["0", "existing-only", "123", true, false],
+    for (const [selected, artifact, prepareOnly, rejected] of [
+      ["1", "", false, false],
+      ["1", "123", false, true],
+      ["1", "", true, true],
+      ["0", "123", true, false],
     ] as const) {
       expect(
         evaluateWorkflow(`\${{ ${refusal.if} }}`, {
           inputs: {
-            shared_image_policy: policy,
-            shared_image_artifact_id: artifact,
-            prepare_only: prepareOnly,
+            candidate_artifact_json: JSON.stringify({ imageArtifactId: artifact }),
+            emit_candidate_evidence: prepareOnly,
           },
           steps: { plan: { outputs: { needs_cron_requester_image: selected } } },
         }),
@@ -350,15 +346,13 @@ describe("shared Docker image artifacts", () => {
   });
 
   it("transports the selected cron requester image through the strict archive owner", () => {
-    const workflow = readFileSync(
-      resolve(".github/workflows/openclaw-live-and-e2e-checks-reusable.yml"),
-      "utf8",
-    );
     const expectedRefs = [...IMAGE_REFS, CRON_REQUESTER_IMAGE];
-    for (const marker of [
-      "run: &docker_e2e_image_load_run |",
-      "- name: Pack Docker E2E image artifact",
-    ]) {
+    for (const [file, marker] of [
+      ["openclaw-qa-docker-suites.yml", "- name: Verify and load Docker E2E image artifact"],
+      ["prepare-docker-candidate.yml", "- name: Pack Docker E2E image artifact"],
+    ] as const) {
+      const workflow = readFileSync(resolve(".github/workflows", file), "utf8");
+      expect(workflow).toContain(marker);
       const section = workflow.slice(workflow.indexOf(marker));
       const arrays = expectDefined(
         section.match(/ {10}images=\(\)[\s\S]*?(?= {10}OPENCLAW_SHARED_IMAGE_)/)?.[0],
@@ -398,7 +392,7 @@ describe("shared Docker image artifacts", () => {
     mkdirSync(harnessScripts, { recursive: true });
     copyFileSync(HELPER, join(harnessScripts, "shared-image-artifact.sh"));
     const workflow = readFileSync(
-      resolve(".github/workflows/openclaw-live-and-e2e-checks-reusable.yml"),
+      resolve(".github/workflows/prepare-docker-candidate.yml"),
       "utf8",
     );
     const expiry = expectDefined(

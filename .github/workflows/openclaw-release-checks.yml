@@ -910,7 +910,7 @@ jobs:
       artifact_name: ${{ steps.artifact.outputs.name || fromJSON(needs.resolve_target.outputs.candidate_artifact_json || '{}').packageArtifactName }}
       artifact_run_attempt: ${{ steps.artifact.outputs.run_attempt || fromJSON(needs.resolve_target.outputs.candidate_artifact_json || '{}').packageArtifactRunAttempt }}
       artifact_run_id: ${{ steps.artifact.outputs.run_id || fromJSON(needs.resolve_target.outputs.candidate_artifact_json || '{}').packageArtifactRunId }}
-      candidate_artifact_json: ${{ needs.resolve_target.outputs.candidate_artifact_json || format('{{"packagePublished":{0},"packageArtifactName":{1},"packageArtifactId":{2},"packageArtifactDigest":{3},"packageArtifactRunId":{4},"packageArtifactRunAttempt":{5},"packageFileName":{6},"packageSourceSha":{7},"packageSha256":{8},"packageVersion":{9}}}', needs.resolve_target.outputs.candidate_published, toJSON(steps.artifact.outputs.name), toJSON(steps.release_package_upload.outputs.artifact-id), toJSON(steps.release_package_upload.outputs.artifact-digest), toJSON(steps.artifact.outputs.run_id), toJSON(steps.artifact.outputs.run_attempt), toJSON(steps.artifact.outputs.file_name), toJSON(steps.package.outputs.source_sha), toJSON(steps.package.outputs.sha256), toJSON(steps.package.outputs.package_version)) }}
+      candidate_artifact_json: ${{ steps.registry_identity.outputs.candidate_artifact_json }}
       package_file_name: ${{ steps.artifact.outputs.file_name || fromJSON(needs.resolve_target.outputs.candidate_artifact_json || '{}').packageFileName }}
       package_sha256: ${{ steps.package.outputs.sha256 || fromJSON(needs.resolve_target.outputs.candidate_artifact_json || '{}').packageSha256 }}
       package_version: ${{ steps.package.outputs.package_version || fromJSON(needs.resolve_target.outputs.candidate_artifact_json || '{}').packageVersion }}
@@ -1297,47 +1297,42 @@ jobs:
             `baselines=${baselines}\nscenarios=${scenarios}\n`);
           NODE
 
-      - name: Prepare prerelease plugin registry identity
+      - name: Resolve candidate and prerelease plugin registry identity
         id: registry_identity
         env:
-          CANDIDATE_ARTIFACT_JSON: ${{ needs.resolve_target.outputs.candidate_artifact_json }}
+          CANDIDATE_ARTIFACT_JSON: ${{ needs.resolve_target.outputs.candidate_artifact_json || format('{{"packagePublished":{0},"packageArtifactName":{1},"packageArtifactId":{2},"packageArtifactDigest":{3},"packageArtifactRunId":{4},"packageArtifactRunAttempt":{5},"packageFileName":{6},"packageSourceSha":{7},"packageSha256":{8},"packageVersion":{9}}}', needs.resolve_target.outputs.candidate_published, toJSON(steps.artifact.outputs.name), toJSON(steps.release_package_upload.outputs.artifact-id), toJSON(steps.release_package_upload.outputs.artifact-digest), toJSON(steps.artifact.outputs.run_id), toJSON(steps.artifact.outputs.run_attempt), toJSON(steps.artifact.outputs.file_name), toJSON(steps.package.outputs.source_sha), toJSON(steps.package.outputs.sha256), toJSON(steps.package.outputs.package_version)) }}
           GENERATED_ARTIFACT_DIGEST: ${{ steps.prepublish_plugin_registry_upload.outputs.artifact-digest }}
           GENERATED_ARTIFACT_ID: ${{ steps.prepublish_plugin_registry_upload.outputs.artifact-id }}
           GENERATED_MANIFEST_SHA256: ${{ steps.package.outputs.plugin_registry_manifest_sha256 }}
         run: |
           set -euo pipefail
+          candidate="$CANDIDATE_ARTIFACT_JSON"
           if [[ -n "$GENERATED_ARTIFACT_ID" ]]; then
-            jq -cnr \
+            candidate="$(jq -ce \
               --arg digest "$GENERATED_ARTIFACT_DIGEST" \
               --arg id "$GENERATED_ARTIFACT_ID" \
               --arg manifest "$GENERATED_MANIFEST_SHA256" \
               --arg name "docker-e2e-prepublish-plugin-registry-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
               --arg attempt "$GITHUB_RUN_ATTEMPT" \
               --arg run "$GITHUB_RUN_ID" \
-              '{
+              '. + {
                 prepublishPluginRegistryArtifactName: $name,
                 prepublishPluginRegistryArtifactId: $id,
                 prepublishPluginRegistryArtifactDigest: $digest,
                 prepublishPluginRegistryArtifactRunId: $run,
                 prepublishPluginRegistryArtifactRunAttempt: $attempt,
                 prepublishPluginRegistryManifestSha256: $manifest
-              } | "json=\(.)"' >> "$GITHUB_OUTPUT"
-            exit 0
+              }' <<< "$candidate")"
           fi
-          if [[ -n "$CANDIDATE_ARTIFACT_JSON" ]] &&
-            jq -e 'has("prepublishPluginRegistryArtifactId")' \
-              <<< "$CANDIDATE_ARTIFACT_JSON" >/dev/null; then
-            jq -cr '{
-              prepublishPluginRegistryArtifactName,
-              prepublishPluginRegistryArtifactId,
-              prepublishPluginRegistryArtifactDigest,
-              prepublishPluginRegistryArtifactRunId,
-              prepublishPluginRegistryArtifactRunAttempt,
-              prepublishPluginRegistryManifestSha256
-            } | "json=\(.)"' <<< "$CANDIDATE_ARTIFACT_JSON" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "json=" >> "$GITHUB_OUTPUT"
+          registry="$(jq -cr 'if has("prepublishPluginRegistryArtifactId") then {
+            prepublishPluginRegistryArtifactName,
+            prepublishPluginRegistryArtifactId,
+            prepublishPluginRegistryArtifactDigest,
+            prepublishPluginRegistryArtifactRunId,
+            prepublishPluginRegistryArtifactRunAttempt,
+            prepublishPluginRegistryManifestSha256
+          } else "" end' <<< "$candidate")"
+          printf 'candidate_artifact_json=%s\njson=%s\n' "$candidate" "$registry" >> "$GITHUB_OUTPUT"
 
       - name: Download shared release package for Windows-node
         if: needs.resolve_target.outputs.windows_node_scheduled == 'true' && needs.resolve_target.outputs.package_mode == 'artifact'
@@ -1796,7 +1791,7 @@ jobs:
       contents: read
       packages: read
       pull-requests: read
-    uses: ./.github/workflows/openclaw-live-and-e2e-checks-reusable.yml
+    uses: ./.github/workflows/openclaw-qa-docker-suites.yml
     with:
       runner_group: ${{ vars.OPENCLAW_RELEASE_RUNNER_GROUP }}
       allow_frozen_target_scenario_omissions: ${{ inputs.allow_frozen_target_scenario_omissions }}
@@ -1805,33 +1800,12 @@ jobs:
       include_release_path_suites: true
       include_openwebui: ${{ needs.resolve_target.outputs.release_profile != 'beta' }}
       release_test_profile: ${{ needs.resolve_target.outputs.release_profile }}
-      package_artifact_digest: ${{ needs.prepare_release_package.outputs.artifact_digest }}
-      package_artifact_id: ${{ needs.prepare_release_package.outputs.artifact_id }}
-      package_artifact_name: ${{ needs.prepare_release_package.outputs.artifact_name }}
-      package_artifact_run_attempt: ${{ needs.prepare_release_package.outputs.artifact_run_attempt }}
-      package_artifact_run_id: ${{ needs.prepare_release_package.outputs.artifact_run_id }}
-      package_file_name: ${{ needs.prepare_release_package.outputs.package_file_name }}
-      package_sha256: ${{ needs.prepare_release_package.outputs.package_sha256 }}
-      package_source_sha: ${{ needs.prepare_release_package.outputs.source_sha }}
-      package_version: ${{ needs.prepare_release_package.outputs.package_version }}
       enable_prepublish_plugin_registry: ${{ fromJSON(needs.prepare_release_package.outputs.candidate_artifact_json).packagePublished != true }}
-      prepublish_plugin_registry_artifact_name: ${{ fromJSON(needs.prepare_release_package.outputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactName || '' }}
-      prepublish_plugin_registry_artifact_id: ${{ fromJSON(needs.prepare_release_package.outputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactId || '' }}
-      prepublish_plugin_registry_artifact_digest: ${{ fromJSON(needs.prepare_release_package.outputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactDigest || '' }}
-      prepublish_plugin_registry_artifact_run_id: ${{ fromJSON(needs.prepare_release_package.outputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactRunId || '' }}
-      prepublish_plugin_registry_artifact_run_attempt: ${{ fromJSON(needs.prepare_release_package.outputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactRunAttempt || '' }}
-      prepublish_plugin_registry_manifest_sha256: ${{ fromJSON(needs.prepare_release_package.outputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryManifestSha256 || '' }}
       codex_plugin_spec: ${{ needs.resolve_target.outputs.codex_plugin_spec }}
       published_upgrade_survivor_baseline: ${{ format('openclaw@{0}', needs.prepare_release_package.outputs.upgrade_baseline) }}
       published_upgrade_survivor_baselines: ${{ inputs.qualification_baselines_json != '' && join(fromJSON(inputs.qualification_baselines_json).upgradeSurvivorBaselines, ' ') || '' }}
       shared_image_artifact_namespace: release-docker
-      shared_image_artifact_name: ${{ fromJSON(needs.prepare_release_package.outputs.candidate_artifact_json).imageArtifactName || '' }}
-      shared_image_artifact_id: ${{ fromJSON(needs.prepare_release_package.outputs.candidate_artifact_json).imageArtifactId || '' }}
-      shared_image_artifact_digest: ${{ fromJSON(needs.prepare_release_package.outputs.candidate_artifact_json).imageArtifactDigest || '' }}
-      shared_image_artifact_run_id: ${{ fromJSON(needs.prepare_release_package.outputs.candidate_artifact_json).imageArtifactRunId || '' }}
-      shared_image_artifact_run_attempt: ${{ fromJSON(needs.prepare_release_package.outputs.candidate_artifact_json).imageArtifactRunAttempt || '' }}
-      shared_image_archive_sha256: ${{ fromJSON(needs.prepare_release_package.outputs.candidate_artifact_json).imageArchiveSha256 || '' }}
-      shared_image_policy: no-push-artifact
+      candidate_artifact_json: ${{ needs.prepare_release_package.outputs.candidate_artifact_json }}
     secrets:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
@@ -1917,7 +1891,6 @@ jobs:
       telegram_mode: ${{ needs.resolve_target.outputs.skip_package_telegram_e2e == 'true' && 'none' || 'mock-openai' }}
       shared_image_artifact_namespace: release-package
       candidate_artifact_json: ${{ needs.resolve_target.outputs.package_acceptance_package_spec == '' && needs.prepare_release_package.outputs.candidate_artifact_json || '' }}
-      shared_image_policy: no-push-artifact
     secrets:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}

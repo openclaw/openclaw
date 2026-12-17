@@ -1,24 +1,73 @@
-name: OpenClaw Live And E2E Checks (Reusable)
+name: Prepare Docker Candidate
 
 on:
-  workflow_dispatch:
+  workflow_call:
+    outputs:
+      candidate_artifact_json:
+        description: Immutable package, plugin registry and Docker image artifacts
+        value: ${{ jobs.prepare_docker_e2e_image.outputs.candidate_artifact_json }}
+      candidate_evidence_json:
+        description: Immutable full release candidate producer evidence binding
+        value: ${{ jobs.bind_full_release_candidate_evidence.outputs.candidate_evidence_json }}
+      bare_image:
+        description: Bare Docker image reference
+        value: ${{ jobs.prepare_docker_e2e_image.outputs.bare_image }}
+      functional_image:
+        description: Functional Docker image reference
+        value: ${{ jobs.prepare_docker_e2e_image.outputs.functional_image }}
+      cron_requester_image:
+        description: Cron requester browser image reference
+        value: ${{ jobs.prepare_docker_e2e_image.outputs.cron_requester_image }}
+      needs_e2e_image:
+        description: Whether the selected lanes use the Docker images
+        value: ${{ jobs.prepare_docker_e2e_image.outputs.needs_e2e_image }}
+      needs_bare_image:
+        description: Whether the image archive holds the bare image
+        value: ${{ jobs.prepare_docker_e2e_image.outputs.needs_bare_image }}
+      needs_functional_image:
+        description: Whether the image archive holds the functional image
+        value: ${{ jobs.prepare_docker_e2e_image.outputs.needs_functional_image }}
+      selected_sha:
+        description: Validated source commit
+        value: ${{ jobs.validate_selected_ref.outputs.selected_sha }}
+      workflow_repository:
+        description: Trusted tooling repository
+        value: ${{ jobs.validate_selected_ref.outputs.workflow_repository }}
+      workflow_sha:
+        description: Trusted tooling commit
+        value: ${{ jobs.validate_selected_ref.outputs.workflow_sha }}
+      execution_lanes:
+        description: Docker lanes admitted for the selected source
+        value: ${{ jobs.validate_selected_ref.outputs.execution_lanes }}
+      fs_safe_native_contract:
+        description: Native fs-safe contract mode of the selected source
+        value: ${{ jobs.validate_selected_ref.outputs.fs_safe_native_contract }}
+      upgrade_baseline:
+        description: Exact upgrade baseline
+        value: ${{ jobs.validate_selected_ref.outputs.upgrade_baseline }}
+      upgrade_baselines:
+        description: Exact upgrade baseline list
+        value: ${{ jobs.validate_selected_ref.outputs.upgrade_baselines }}
+      upgrade_baseline_scope:
+        description: Which survivor scenarios use every baseline
+        value: ${{ jobs.validate_selected_ref.outputs.upgrade_baseline_scope }}
     inputs:
       ref:
-        description: Ref, tag, or SHA to validate
+        description: Exact commit SHA to validate
         required: true
         type: string
       include_release_path_suites:
-        description: Whether to run the Docker release-path suites
+        description: Whether to run the Docker release-path scenarios
         required: false
-        default: true
+        default: false
         type: boolean
       include_openwebui:
-        description: Whether to run the Open WebUI Docker smoke
+        description: Whether to run the Open WebUI Docker scenario
         required: false
-        default: true
+        default: false
         type: boolean
       docker_lanes:
-        description: Comma/space separated Docker scheduler lane names to run against the prepared image
+        description: Comma or space separated Docker lanes to run against the prepared candidate
         required: false
         default: ""
         type: string
@@ -28,17 +77,17 @@ on:
         default: 1
         type: number
       published_upgrade_survivor_baseline:
-        description: Published OpenClaw package baseline for the published-upgrade-survivor/update-migration Docker lanes
+        description: Published OpenClaw package baseline for the published-upgrade-survivor and update-migration lanes
         required: false
         default: openclaw@latest
         type: string
       published_upgrade_survivor_baselines:
-        description: Optional exact baseline list for published-upgrade-survivor/update-migration lane expansion
+        description: Optional exact baseline list for published-upgrade-survivor and update-migration expansion
         required: false
         default: ""
         type: string
       published_upgrade_survivor_scenarios:
-        description: Optional scenario list for published-upgrade-survivor/update-migration lane expansion
+        description: Optional scenario list for published-upgrade-survivor and update-migration expansion
         required: false
         default: ""
         type: string
@@ -47,461 +96,71 @@ on:
         required: false
         default: false
         type: boolean
-      shared_image_policy:
-        description: Shared Docker image transport
-        required: true
-        default: no-push-artifact
-        type: choice
-        options:
-          - existing-only
-          - no-push-artifact
+      allow_unreleased_changelog:
+        description: Allow packaging with Unreleased notes when no exact version section exists
+        required: false
+        default: false
+        type: boolean
       shared_image_artifact_namespace:
-        description: Safe unique artifact namespace when shared_image_policy=no-push-artifact
+        description: Unique artifact namespace for the Docker images
         required: false
         default: direct
         type: string
-      docker_e2e_bare_image:
-        description: Existing bare Docker E2E image to reuse; blank derives from package SHA/ref
-        required: false
-        default: ""
-        type: string
-      docker_e2e_functional_image:
-        description: Existing functional Docker E2E image to reuse; blank derives from package SHA/ref
-        required: false
-        default: ""
-        type: string
-      codex_plugin_spec:
-        description: Optional Codex plugin install spec for the live package lane; blank packs extensions/codex from the selected ref
-        required: false
-        default: ""
-        type: string
       release_test_profile:
-        description: Release coverage profile for live/Docker/provider breadth
+        description: Release coverage profile
         required: false
         default: stable
-        type: choice
-        options:
-          - beta
-          - stable
-          - full
+        type: string
       use_github_hosted_runners:
-        description: Use GitHub-hosted runners where supported, including OpenWebUI
+        description: Use GitHub-hosted runners where supported
         required: false
-        default: false
+        default: true
         type: boolean
-      allow_unreleased_changelog:
-        description: Allow current-tree QA packaging to use Unreleased notes when no exact version section exists
+      published_upgrade_survivor_baseline_scope:
+        description: Which survivor scenarios use every baseline; all-scenarios or legacy-operator-state
         required: false
-        default: false
-        type: boolean
-  workflow_call:
-    outputs:
-      candidate_artifact_json:
-        description: Immutable package and Docker image artifact tuple
-        value: ${{ jobs.prepare_docker_e2e_image.outputs.candidate_artifact_json }}
-      candidate_request_json:
-        description: Canonical full release candidate request
-        value: ${{ jobs.prepare_docker_e2e_image.outputs.candidate_request_json }}
-      candidate_request_sha256:
-        description: Canonical full release candidate request SHA-256
-        value: ${{ jobs.prepare_docker_e2e_image.outputs.candidate_request_sha256 }}
-      candidate_evidence_json:
-        description: Immutable full release candidate producer evidence binding
-        value: ${{ jobs.bind_full_release_candidate_evidence.outputs.candidate_evidence_json }}
-      package_artifact_name:
-        description: Immutable package artifact name
-        value: ${{ jobs.prepare_docker_e2e_image.outputs.package_artifact_name }}
-      package_artifact_id:
-        description: Immutable package artifact id
-        value: ${{ jobs.prepare_docker_e2e_image.outputs.package_artifact_id }}
-      package_artifact_digest:
-        description: Package artifact service digest
-        value: ${{ jobs.prepare_docker_e2e_image.outputs.package_artifact_digest }}
-      package_artifact_run_id:
-        description: Package artifact producer run id
-        value: ${{ jobs.prepare_docker_e2e_image.outputs.package_artifact_run_id }}
-      package_artifact_run_attempt:
-        description: Package artifact producer run attempt
-        value: ${{ jobs.prepare_docker_e2e_image.outputs.package_artifact_run_attempt }}
-      package_file_name:
-        description: Package tarball filename
-        value: ${{ jobs.prepare_docker_e2e_image.outputs.package_file_name }}
-      package_source_sha:
-        description: Package source commit
-        value: ${{ jobs.prepare_docker_e2e_image.outputs.package_source_sha }}
-      package_sha256:
-        description: Package tarball SHA-256
-        value: ${{ jobs.prepare_docker_e2e_image.outputs.package_sha256 }}
-      package_version:
-        description: Package version
-        value: ${{ jobs.prepare_docker_e2e_image.outputs.package_version }}
-      prepublish_plugin_registry_artifact_name:
-        description: Immutable prerelease plugin registry artifact name
-        value: ${{ jobs.prepare_docker_e2e_image.outputs.prepublish_plugin_registry_artifact_name }}
-      prepublish_plugin_registry_artifact_id:
-        description: Immutable prerelease plugin registry artifact id
-        value: ${{ jobs.prepare_docker_e2e_image.outputs.prepublish_plugin_registry_artifact_id }}
-      prepublish_plugin_registry_artifact_digest:
-        description: Prerelease plugin registry artifact service digest
-        value: ${{ jobs.prepare_docker_e2e_image.outputs.prepublish_plugin_registry_artifact_digest }}
-      prepublish_plugin_registry_artifact_run_id:
-        description: Prerelease plugin registry artifact producer run id
-        value: ${{ jobs.prepare_docker_e2e_image.outputs.prepublish_plugin_registry_artifact_run_id }}
-      prepublish_plugin_registry_artifact_run_attempt:
-        description: Prerelease plugin registry artifact producer run attempt
-        value: ${{ jobs.prepare_docker_e2e_image.outputs.prepublish_plugin_registry_artifact_run_attempt }}
-      prepublish_plugin_registry_manifest_sha256:
-        description: Prerelease plugin registry manifest SHA-256
-        value: ${{ jobs.prepare_docker_e2e_image.outputs.prepublish_plugin_registry_manifest_sha256 }}
-      shared_image_artifact_name:
-        description: Immutable Docker image artifact name
-        value: ${{ jobs.prepare_docker_e2e_image.outputs.image_artifact_name }}
-      shared_image_artifact_id:
-        description: Immutable Docker image artifact id
-        value: ${{ jobs.prepare_docker_e2e_image.outputs.image_artifact_id }}
-      shared_image_artifact_digest:
-        description: Docker image artifact service digest
-        value: ${{ jobs.prepare_docker_e2e_image.outputs.image_artifact_digest }}
-      shared_image_artifact_run_id:
-        description: Docker image artifact producer run id
-        value: ${{ jobs.prepare_docker_e2e_image.outputs.image_artifact_run_id }}
-      shared_image_artifact_run_attempt:
-        description: Docker image artifact producer run attempt
-        value: ${{ jobs.prepare_docker_e2e_image.outputs.image_artifact_run_attempt }}
-      shared_image_archive_sha256:
-        description: Docker image archive SHA-256
-        value: ${{ jobs.prepare_docker_e2e_image.outputs.image_archive_sha256 }}
-    inputs:
+        default: all-scenarios
+        type: string
       runner_group:
         description: Optional dedicated release runner group; empty retains the current labels
         required: false
         default: ""
         type: string
-      allow_unreleased_changelog:
-        description: Allow current-tree QA packaging to use Unreleased notes when no exact version section exists
-        required: false
-        default: false
-        type: boolean
-      prepare_only:
-        description: Prepare immutable package and Docker image artifacts without running validation lanes
-        required: false
-        default: false
-        type: boolean
-      package_only:
-        description: Bind only the prepared npm package for build-only release evidence
-        type: boolean
-        default: false
-      emit_candidate_evidence:
-        description: Emit content-addressed full release candidate producer evidence
-        required: false
-        default: false
-        type: boolean
-      release_soak:
-        description: Effective release soak policy recorded in candidate evidence
-        required: false
-        default: false
-        type: boolean
-      package_published:
-        description: Whether the selected package candidate is already published
-        required: false
-        default: false
-        type: boolean
-      ref:
-        description: Ref, tag, or SHA to validate
-        required: true
-        type: string
-      include_release_path_suites:
-        description: Whether to run the Docker release-path suites
-        required: false
-        default: false
-        type: boolean
-      include_openwebui:
-        description: Whether to run the Open WebUI Docker smoke
-        required: false
-        default: true
-        type: boolean
-      docker_lanes:
-        description: Comma/space separated Docker scheduler lane names to run against the prepared image
-        required: false
-        default: ""
-        type: string
-      targeted_docker_lane_group_size:
-        description: Number of targeted Docker lanes to batch into one runner job
-        required: false
-        default: 1
-        type: number
-      published_upgrade_survivor_baseline:
-        description: Published OpenClaw package baseline for the published-upgrade-survivor/update-restart-auth/update-migration Docker lanes
-        required: false
-        default: openclaw@latest
-        type: string
-      published_upgrade_survivor_baselines:
-        description: Optional exact baseline list for published-upgrade-survivor/update-migration lane expansion
-        required: false
-        default: ""
-        type: string
-      published_upgrade_survivor_baseline_scope:
-        description: Internal baseline selector provenance from Package Acceptance
-        required: false
-        default: all-scenarios
-        type: string
-      published_upgrade_survivor_scenarios:
-        description: Optional scenario list for published-upgrade-survivor/update-migration lane expansion
-        required: false
-        default: ""
-        type: string
-      allow_frozen_target_scenario_omissions:
-        description: Trusted opt-in to omit survivor scenarios absent from a canonical frozen target
-        required: false
-        default: false
-        type: boolean
-      package_artifact_name:
-        description: Existing workflow artifact containing openclaw-current.tgz; blank packs the selected ref
-        required: false
-        default: ""
-        type: string
-      prepared_npm_bundle_json:
-        description: Immutable npm producer bundle; consumes its exact root and workspace package bytes
-        required: false
-        default: ""
-        type: string
-      package_artifact_id:
-        description: Immutable GitHub artifact id for package_artifact_name
-        required: false
-        default: ""
-        type: string
-      package_artifact_digest:
-        description: GitHub artifact service SHA-256 digest without the sha256 prefix
-        required: false
-        default: ""
-        type: string
-      package_artifact_run_id:
-        description: Producer run id containing package_artifact_name
-        required: false
-        default: ""
-        type: string
-      package_artifact_run_attempt:
-        description: Producer run attempt containing package_artifact_name
-        required: false
-        default: ""
-        type: string
-      package_file_name:
-        description: Exact package tarball filename inside package_artifact_name
-        required: false
-        default: ""
-        type: string
-      package_source_sha:
-        description: Exact source commit recorded in the package tarball
-        required: false
-        default: ""
-        type: string
-      package_sha256:
-        description: Exact root OpenClaw package SHA-256 for no-push image artifacts
-        required: false
-        default: ""
-        type: string
-      package_version:
-        description: Exact OpenClaw package version for no-push image artifacts
+      candidate_artifact_json:
+        description: Immutable package, plugin registry and Docker image artifacts to reuse; blank builds them from ref
         required: false
         default: ""
         type: string
       enable_prepublish_plugin_registry:
-        description: Build or reuse candidate-version official plugin packages for artifact/ref acceptance
+        description: Build the prerelease plugin registry when a selected lane needs it and none is supplied
         required: false
         default: false
         type: boolean
-      prepublish_plugin_registry_artifact_name:
-        description: Existing immutable prerelease plugin registry artifact name
+      emit_candidate_evidence:
+        description: Prepare the images every release consumer shares and emit full release candidate evidence
         required: false
-        default: ""
-        type: string
-      prepublish_plugin_registry_artifact_id:
-        description: Existing immutable prerelease plugin registry artifact id
-        required: false
-        default: ""
-        type: string
-      prepublish_plugin_registry_artifact_digest:
-        description: Existing prerelease plugin registry artifact service SHA-256 digest
-        required: false
-        default: ""
-        type: string
-      prepublish_plugin_registry_artifact_run_id:
-        description: Producer run id for the prerelease plugin registry artifact
-        required: false
-        default: ""
-        type: string
-      prepublish_plugin_registry_artifact_run_attempt:
-        description: Producer run attempt for the prerelease plugin registry artifact
-        required: false
-        default: ""
-        type: string
-      prepublish_plugin_registry_manifest_sha256:
-        description: SHA-256 of prepublish-plugin-registry.json
-        required: false
-        default: ""
-        type: string
-      shared_image_policy:
-        description: "Shared Docker image transport: existing-only or no-push-artifact"
-        required: false
-        default: no-push-artifact
-        type: string
-      shared_image_artifact_namespace:
-        description: Safe unique artifact namespace when shared_image_policy=no-push-artifact
-        required: false
-        default: direct
-        type: string
-      shared_image_artifact_name:
-        description: Existing immutable Docker image artifact name
-        required: false
-        default: ""
-        type: string
-      shared_image_artifact_id:
-        description: Existing immutable Docker image artifact id
-        required: false
-        default: ""
-        type: string
-      shared_image_artifact_digest:
-        description: Existing Docker image artifact service SHA-256 digest
-        required: false
-        default: ""
-        type: string
-      shared_image_artifact_run_id:
-        description: Producer run id for the Docker image artifact
-        required: false
-        default: ""
-        type: string
-      shared_image_artifact_run_attempt:
-        description: Producer run attempt for the Docker image artifact
-        required: false
-        default: ""
-        type: string
-      shared_image_archive_sha256:
-        description: SHA-256 of the Docker image archive inside the artifact
-        required: false
-        default: ""
-        type: string
-      docker_e2e_bare_image:
-        description: Existing bare Docker E2E image to reuse; blank derives from package SHA/ref
-        required: false
-        default: ""
-        type: string
-      docker_e2e_functional_image:
-        description: Existing functional Docker E2E image to reuse; blank derives from package SHA/ref
-        required: false
-        default: ""
-        type: string
-      codex_plugin_spec:
-        description: Optional Codex plugin install spec for the live package lane; blank packs extensions/codex from the selected ref
-        required: false
-        default: ""
-        type: string
-      release_test_profile:
-        description: Release coverage profile for live/Docker/provider breadth
-        required: false
-        default: stable
-        type: string
-      use_github_hosted_runners:
-        description: Use GitHub-hosted runners where supported, including OpenWebUI
-        required: false
-        default: true
+        default: false
         type: boolean
-    secrets:
-      OPENAI_API_KEY:
+      prepared_npm_bundle_json:
+        description: Prepared publishable npm bundle to bind as the candidate package
         required: false
-      OPENAI_BASE_URL:
+        default: ""
+        type: string
+      package_only:
+        description: Bind only the prepared npm package for build-only release evidence
         required: false
-      ANTHROPIC_API_KEY:
+        default: false
+        type: boolean
+      package_published:
+        description: Whether the candidate package is already published
         required: false
-      ANTHROPIC_API_KEY_OLD:
+        default: false
+        type: boolean
+      release_soak:
+        description: Release soak policy recorded in candidate evidence
         required: false
-      ANTHROPIC_API_TOKEN:
-        required: false
-      FACTORY_API_KEY:
-        required: false
-      BYTEPLUS_API_KEY:
-        required: false
-      CEREBRAS_API_KEY:
-        required: false
-      DEEPINFRA_API_KEY:
-        required: false
-      DEEPSEEK_API_KEY:
-        required: false
-      DASHSCOPE_API_KEY:
-        required: false
-      GROQ_API_KEY:
-        required: false
-      KIE_API_KEY:
-        required: false
-      KIMI_API_KEY:
-        required: false
-      MODELSTUDIO_API_KEY:
-        required: false
-      MOONSHOT_API_KEY:
-        required: false
-      MISTRAL_API_KEY:
-        required: false
-      MINIMAX_API_KEY:
-        required: false
-      OPENCODE_API_KEY:
-        required: false
-      OPENCODE_ZEN_API_KEY:
-        required: false
-      OPENCLAW_LIVE_BROWSER_CDP_URL:
-        required: false
-      OPENCLAW_LIVE_SETUP_TOKEN:
-        required: false
-      OPENCLAW_LIVE_SETUP_TOKEN_MODEL:
-        required: false
-      OPENCLAW_LIVE_SETUP_TOKEN_PROFILE:
-        required: false
-      OPENCLAW_LIVE_SETUP_TOKEN_VALUE:
-        required: false
-      GEMINI_API_KEY:
-        required: false
-      GOOGLE_API_KEY:
-        required: false
-      OPENROUTER_API_KEY:
-        required: false
-      QWEN_API_KEY:
-        required: false
-      FAL_KEY:
-        required: false
-      RUNWAY_API_KEY:
-        required: false
-      DEEPGRAM_API_KEY:
-        required: false
-      TOGETHER_API_KEY:
-        required: false
-      VYDRA_API_KEY:
-        required: false
-      XAI_API_KEY:
-        required: false
-      ZAI_API_KEY:
-        required: false
-      Z_AI_API_KEY:
-        required: false
-      BYTEPLUS_ACCESS_KEY_ID:
-        required: false
-      BYTEPLUS_SECRET_ACCESS_KEY:
-        required: false
-      CLAUDE_CODE_OAUTH_TOKEN:
-        required: false
-      OPENCLAW_CODEX_AUTH_JSON:
-        required: false
-      OPENCLAW_CODEX_CONFIG_TOML:
-        required: false
-      OPENCLAW_CLAUDE_JSON:
-        required: false
-      OPENCLAW_CLAUDE_CREDENTIALS_JSON:
-        required: false
-      OPENCLAW_CLAUDE_SETTINGS_JSON:
-        required: false
-      OPENCLAW_CLAUDE_SETTINGS_LOCAL_JSON:
-        required: false
-      OPENCLAW_GEMINI_SETTINGS_JSON:
-        required: false
-      FIREWORKS_API_KEY:
-        required: false
+        default: false
+        type: boolean
 
 permissions:
   actions: read
@@ -605,32 +264,29 @@ jobs:
         env:
           ALLOW_FROZEN_TARGET_SCENARIO_OMISSIONS: ${{ inputs.allow_frozen_target_scenario_omissions && '1' || '0' }}
           INPUT_REF: ${{ inputs.ref }}
-          PACKAGE_ARTIFACT_DIGEST: ${{ inputs.package_artifact_digest }}
-          PACKAGE_ARTIFACT_ID: ${{ inputs.package_artifact_id }}
-          PACKAGE_ARTIFACT_NAME: ${{ inputs.package_artifact_name }}
-          PACKAGE_ARTIFACT_RUN_ATTEMPT: ${{ inputs.package_artifact_run_attempt }}
-          PACKAGE_ARTIFACT_RUN_ID: ${{ inputs.package_artifact_run_id }}
-          PACKAGE_FILE_NAME: ${{ inputs.package_file_name }}
-          PACKAGE_SHA256: ${{ inputs.package_sha256 }}
-          PACKAGE_SOURCE_SHA: ${{ inputs.package_source_sha }}
-          PACKAGE_VERSION: ${{ inputs.package_version }}
+          PACKAGE_ARTIFACT_DIGEST: ${{ fromJSON(inputs.candidate_artifact_json || '{}').packageArtifactDigest }}
+          PACKAGE_ARTIFACT_ID: ${{ fromJSON(inputs.candidate_artifact_json || '{}').packageArtifactId }}
+          PACKAGE_ARTIFACT_NAME: ${{ fromJSON(inputs.candidate_artifact_json || '{}').packageArtifactName }}
+          PACKAGE_ARTIFACT_RUN_ATTEMPT: ${{ fromJSON(inputs.candidate_artifact_json || '{}').packageArtifactRunAttempt }}
+          PACKAGE_ARTIFACT_RUN_ID: ${{ fromJSON(inputs.candidate_artifact_json || '{}').packageArtifactRunId }}
+          PACKAGE_FILE_NAME: ${{ fromJSON(inputs.candidate_artifact_json || '{}').packageFileName }}
+          PACKAGE_SHA256: ${{ fromJSON(inputs.candidate_artifact_json || '{}').packageSha256 }}
+          PACKAGE_SOURCE_SHA: ${{ fromJSON(inputs.candidate_artifact_json || '{}').packageSourceSha }}
+          PACKAGE_VERSION: ${{ fromJSON(inputs.candidate_artifact_json || '{}').packageVersion }}
           PREPUBLISH_PLUGIN_REGISTRY_ENABLED: ${{ inputs.enable_prepublish_plugin_registry }}
-          PREPUBLISH_PLUGIN_REGISTRY_ARTIFACT_DIGEST: ${{ inputs.prepublish_plugin_registry_artifact_digest }}
-          PREPUBLISH_PLUGIN_REGISTRY_ARTIFACT_ID: ${{ inputs.prepublish_plugin_registry_artifact_id }}
-          PREPUBLISH_PLUGIN_REGISTRY_ARTIFACT_NAME: ${{ inputs.prepublish_plugin_registry_artifact_name }}
-          PREPUBLISH_PLUGIN_REGISTRY_ARTIFACT_RUN_ATTEMPT: ${{ inputs.prepublish_plugin_registry_artifact_run_attempt }}
-          PREPUBLISH_PLUGIN_REGISTRY_ARTIFACT_RUN_ID: ${{ inputs.prepublish_plugin_registry_artifact_run_id }}
-          PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256: ${{ inputs.prepublish_plugin_registry_manifest_sha256 }}
-          PROVIDED_BARE_IMAGE: ${{ inputs.docker_e2e_bare_image }}
-          PROVIDED_FUNCTIONAL_IMAGE: ${{ inputs.docker_e2e_functional_image }}
+          PREPUBLISH_PLUGIN_REGISTRY_ARTIFACT_DIGEST: ${{ fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactDigest }}
+          PREPUBLISH_PLUGIN_REGISTRY_ARTIFACT_ID: ${{ fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactId }}
+          PREPUBLISH_PLUGIN_REGISTRY_ARTIFACT_NAME: ${{ fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactName }}
+          PREPUBLISH_PLUGIN_REGISTRY_ARTIFACT_RUN_ATTEMPT: ${{ fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactRunAttempt }}
+          PREPUBLISH_PLUGIN_REGISTRY_ARTIFACT_RUN_ID: ${{ fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactRunId }}
+          PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256: ${{ fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryManifestSha256 }}
           SHARED_IMAGE_ARTIFACT_NAMESPACE: ${{ inputs.shared_image_artifact_namespace }}
-          SHARED_IMAGE_ARTIFACT_DIGEST: ${{ inputs.shared_image_artifact_digest }}
-          SHARED_IMAGE_ARTIFACT_ID: ${{ inputs.shared_image_artifact_id }}
-          SHARED_IMAGE_ARTIFACT_NAME: ${{ inputs.shared_image_artifact_name }}
-          SHARED_IMAGE_ARTIFACT_RUN_ATTEMPT: ${{ inputs.shared_image_artifact_run_attempt }}
-          SHARED_IMAGE_ARTIFACT_RUN_ID: ${{ inputs.shared_image_artifact_run_id }}
-          SHARED_IMAGE_ARCHIVE_SHA256: ${{ inputs.shared_image_archive_sha256 }}
-          SHARED_IMAGE_POLICY: ${{ inputs.shared_image_policy }}
+          SHARED_IMAGE_ARTIFACT_DIGEST: ${{ fromJSON(inputs.candidate_artifact_json || '{}').imageArtifactDigest }}
+          SHARED_IMAGE_ARTIFACT_ID: ${{ fromJSON(inputs.candidate_artifact_json || '{}').imageArtifactId }}
+          SHARED_IMAGE_ARTIFACT_NAME: ${{ fromJSON(inputs.candidate_artifact_json || '{}').imageArtifactName }}
+          SHARED_IMAGE_ARTIFACT_RUN_ATTEMPT: ${{ fromJSON(inputs.candidate_artifact_json || '{}').imageArtifactRunAttempt }}
+          SHARED_IMAGE_ARTIFACT_RUN_ID: ${{ fromJSON(inputs.candidate_artifact_json || '{}').imageArtifactRunId }}
+          SHARED_IMAGE_ARCHIVE_SHA256: ${{ fromJSON(inputs.candidate_artifact_json || '{}').imageArchiveSha256 }}
           TRUSTED_WORKFLOW_SHA: ${{ steps.workflow.outputs.workflow_sha }}
         shell: bash
         run: |
@@ -755,36 +411,18 @@ jobs:
             }
           fi
 
-          case "$SHARED_IMAGE_POLICY" in
-            existing-only)
-              if [[ -z "${PROVIDED_BARE_IMAGE// }" && -z "${PROVIDED_FUNCTIONAL_IMAGE// }" ]]; then
-                echo "shared_image_policy=existing-only requires explicit shared image refs." >&2
-                exit 1
-              fi
-              ;;
-            no-push-artifact)
-              [[ "$INPUT_REF" =~ ^[0-9a-f]{40}$ && "$INPUT_REF" == "$selected_sha" ]] || {
-                echo "shared_image_policy=no-push-artifact requires ref to be the exact lowercase target SHA." >&2
-                exit 1
-              }
-              [[ "$SHARED_IMAGE_ARTIFACT_NAMESPACE" =~ ^[a-z0-9][a-z0-9-]{0,47}$ ]] || {
-                echo "shared_image_artifact_namespace must be a lowercase slug up to 48 characters." >&2
-                exit 1
-              }
-              [[ -z "${PROVIDED_BARE_IMAGE// }" && -z "${PROVIDED_FUNCTIONAL_IMAGE// }" ]] || {
-                echo "shared_image_policy=no-push-artifact builds local image artifacts and rejects provided images." >&2
-                exit 1
-              }
-              if [[ "$image_tuple_present" == "1" && "$package_tuple_present" != "true" ]]; then
-                echo "Reusing a Docker image artifact requires its immutable package identity tuple." >&2
-                exit 1
-              fi
-              ;;
-            *)
-              echo "shared_image_policy must be existing-only or no-push-artifact." >&2
-              exit 1
-              ;;
-          esac
+          [[ "$INPUT_REF" =~ ^[0-9a-f]{40}$ && "$INPUT_REF" == "$selected_sha" ]] || {
+            echo "Docker candidate preparation requires ref to be the exact lowercase target SHA." >&2
+            exit 1
+          }
+          [[ "$SHARED_IMAGE_ARTIFACT_NAMESPACE" =~ ^[a-z0-9][a-z0-9-]{0,47}$ ]] || {
+            echo "shared_image_artifact_namespace must be a lowercase slug up to 48 characters." >&2
+            exit 1
+          }
+          if [[ "$image_tuple_present" == "1" && "$package_tuple_present" != "true" ]]; then
+            echo "Reusing a Docker image artifact requires its immutable package identity tuple." >&2
+            exit 1
+          fi
 
           echo "selected_sha=$selected_sha" >> "$GITHUB_OUTPUT"
           echo "trusted_reason=$trusted_reason" >> "$GITHUB_OUTPUT"
@@ -803,10 +441,10 @@ jobs:
           ADMISSION_SELECTED_SHA: ${{ steps.validate.outputs.selected_sha }}
           ADMISSION_TOOLING_ROOT: ${{ github.workspace }}/.release-harness
           ADMISSION_TOOLING_SHA: ${{ steps.workflow.outputs.workflow_sha }}
-          ADMISSION_WORKFLOW_REF: ${{ format('{0}/.github/workflows/openclaw-live-and-e2e-checks-reusable.yml@{1}', steps.workflow.outputs.workflow_repository, steps.workflow.outputs.workflow_sha) }}
-          ADMISSION_PACKAGE_SOURCE_SHA: ${{ inputs.package_source_sha }}
-          ADMISSION_PACKAGE_SHA256: ${{ inputs.package_sha256 }}
-          ADMISSION_PACKAGE_VERSION: ${{ inputs.package_version }}
+          ADMISSION_WORKFLOW_REF: ${{ format('{0}/.github/workflows/prepare-docker-candidate.yml@{1}', steps.workflow.outputs.workflow_repository, steps.workflow.outputs.workflow_sha) }}
+          ADMISSION_PACKAGE_SOURCE_SHA: ${{ fromJSON(inputs.candidate_artifact_json || '{}').packageSourceSha }}
+          ADMISSION_PACKAGE_SHA256: ${{ fromJSON(inputs.candidate_artifact_json || '{}').packageSha256 }}
+          ADMISSION_PACKAGE_VERSION: ${{ fromJSON(inputs.candidate_artifact_json || '{}').packageVersion }}
         run: |
           set -euo pipefail
           umask 077
@@ -923,480 +561,16 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  plan_release_workflow_matrices:
-    cache-mode: none
-    needs: validate_selected_ref
-    runs-on: ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(inputs.runner_group), toJSON('ubuntu-24.04'))) || ('ubuntu-24.04') }}
-    timeout-minutes: 10
-    outputs:
-      docker_e2e_count: ${{ steps.plan.outputs.docker_e2e_count }}
-      docker_e2e_groups: ${{ steps.plan.outputs.docker_e2e_groups }}
-      docker_e2e_omitted_json: ${{ steps.plan.outputs.docker_e2e_omitted_json }}
-    steps:
-      - name: Checkout trusted release harness
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          repository: ${{ needs.validate_selected_ref.outputs.workflow_repository }}
-          ref: ${{ needs.validate_selected_ref.outputs.workflow_sha }}
-          fetch-depth: 1
-
-      - name: Setup admission Node.js
-        env:
-          REQUESTED_NODE_VERSION: "24.22.1"
-        run: |
-          set -euo pipefail
-          source .github/actions/setup-pnpm-store-cache/ensure-node.sh
-          openclaw_ensure_node "$REQUESTED_NODE_VERSION"
-
-      - name: Plan release workflow matrices
-        id: plan
-        env:
-          DOCKER_LANES: ${{ inputs.docker_lanes }}
-          INCLUDE_OPENWEBUI: ${{ inputs.include_openwebui }}
-          INCLUDE_RELEASE_PATH_SUITES: ${{ inputs.include_release_path_suites }}
-          RELEASE_TEST_PROFILE: ${{ inputs.release_test_profile }}
-          PREPARE_ONLY: ${{ inputs.prepare_only }}
-          PUBLISHED_UPGRADE_SURVIVOR_BASELINES: ${{ needs.validate_selected_ref.outputs.upgrade_baselines }}
-        run: node scripts/plan-release-workflow-matrix.mjs >> "$GITHUB_OUTPUT"
-
-  plan_docker_lane_groups:
-    needs: [validate_selected_ref, plan_release_workflow_matrices]
-    if: (!inputs.prepare_only) && (inputs.docker_lanes != '' || needs.plan_release_workflow_matrices.outputs.docker_e2e_count != '0')
-    runs-on: ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(inputs.runner_group), toJSON(inputs.use_github_hosted_runners && 'ubuntu-24.04' || vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat' || 'blacksmith-2vcpu-ubuntu-2404'))) || (inputs.use_github_hosted_runners && 'ubuntu-24.04' || vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat' || 'blacksmith-2vcpu-ubuntu-2404') }}
-    timeout-minutes: 90
-    outputs:
-      groups_json: ${{ steps.groups.outputs.groups_json || needs.plan_release_workflow_matrices.outputs.docker_e2e_groups }}
-      max_parallel: ${{ steps.groups.outputs.max_parallel || '32' }}
-    steps:
-      - name: Checkout trusted release harness
-        if: inputs.docker_lanes != ''
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          repository: ${{ needs.validate_selected_ref.outputs.workflow_repository }}
-          ref: ${{ needs.validate_selected_ref.outputs.workflow_sha }}
-          fetch-depth: 1
-
-      - name: Set up baseline probe Node runtime
-        if: inputs.docker_lanes != ''
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          package-manager-cache: false
-
-      - name: Build targeted Docker lane groups
-        if: inputs.docker_lanes != ''
-        id: groups
-        shell: bash
-        env:
-          LANES: ${{ fromJSON(needs.validate_selected_ref.outputs.execution_lanes) }}
-          GROUP_SIZE: ${{ inputs.targeted_docker_lane_group_size }}
-          # Share the existing capacity decision with ordering and matrix admission.
-          MAX_PARALLEL: ${{ inputs.use_github_hosted_runners && inputs.runner_group == '' && needs.validate_selected_ref.outputs.package_artifact_present == 'true' && contains(inputs.docker_lanes, 'published-upgrade-survivor') && !contains(inputs.docker_lanes, 'update-migration') && inputs.published_upgrade_survivor_scenarios != '' && 64 || 32 }}
-          OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC: ${{ needs.validate_selected_ref.outputs.upgrade_baseline }}
-          OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SCOPE: ${{ needs.validate_selected_ref.outputs.upgrade_baseline_scope }}
-          OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS: ${{ needs.validate_selected_ref.outputs.upgrade_baselines }}
-          OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS: ${{ inputs.published_upgrade_survivor_scenarios }}
-        run: |
-          set -euo pipefail
-          echo "artifact_name=upgrade-baseline-checks-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$(node -p 'crypto.randomUUID()')" >> "$GITHUB_OUTPUT"
-          groups_json="$(node scripts/plan-targeted-docker-lane-groups.mjs --check-baselines .artifacts/upgrade-baseline-checks)"
-          echo "groups_json=${groups_json}" >> "$GITHUB_OUTPUT"
-          echo "max_parallel=${MAX_PARALLEL}" >> "$GITHUB_OUTPUT"
-
-      - name: Summarize published baseline checks
-        if: always() && inputs.docker_lanes != ''
-        run: cat .artifacts/upgrade-baseline-checks/summary.md >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload published baseline evidence
-        if: always() && inputs.docker_lanes != ''
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ steps.groups.outputs.artifact_name }}
-          path: .artifacts/upgrade-baseline-checks/
-          if-no-files-found: error
-
-  validate_docker_lanes:
-    needs: [validate_selected_ref, prepare_docker_e2e_image, plan_docker_lane_groups]
-    if: (!inputs.prepare_only) && needs.plan_docker_lane_groups.outputs.groups_json != '[]'
-    name: Docker E2E (${{ matrix.group.label }})
-    runs-on: &linux_runner_xlarge >-
-      ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
-      toJSON(inputs.runner_group), toJSON(inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
-      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-xlarge' || 'blacksmith-8vcpu-ubuntu-2404'))) || (inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
-      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-xlarge' || 'blacksmith-8vcpu-ubuntu-2404') }}
-    timeout-minutes: ${{ matrix.group.timeout_minutes || 60 }}
-    strategy:
-      fail-fast: false
-      max-parallel: ${{ fromJSON(needs.plan_docker_lane_groups.outputs.max_parallel) }}
-      matrix:
-        group: ${{ fromJson(needs.plan_docker_lane_groups.outputs.groups_json) }}
-    env:
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-      ANTHROPIC_API_TOKEN: ${{ secrets.ANTHROPIC_API_TOKEN }}
-      ANTHROPIC_API_KEY_OLD: ${{ secrets.ANTHROPIC_API_KEY_OLD }}
-      FACTORY_API_KEY: ${{ secrets.FACTORY_API_KEY }}
-      BYTEPLUS_API_KEY: ${{ secrets.BYTEPLUS_API_KEY }}
-      CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
-      DEEPINFRA_API_KEY: ${{ secrets.DEEPINFRA_API_KEY }}
-      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-      DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
-      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-      KIE_API_KEY: ${{ secrets.KIE_API_KEY }}
-      KIMI_API_KEY: ${{ secrets.KIMI_API_KEY }}
-      MODELSTUDIO_API_KEY: ${{ secrets.MODELSTUDIO_API_KEY }}
-      MOONSHOT_API_KEY: ${{ secrets.MOONSHOT_API_KEY }}
-      MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
-      MINIMAX_API_KEY: ${{ secrets.MINIMAX_API_KEY }}
-      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-      OPENCODE_ZEN_API_KEY: ${{ secrets.OPENCODE_ZEN_API_KEY }}
-      OPENCLAW_LIVE_BROWSER_CDP_URL: ${{ secrets.OPENCLAW_LIVE_BROWSER_CDP_URL }}
-      OPENCLAW_LIVE_SETUP_TOKEN: ${{ secrets.OPENCLAW_LIVE_SETUP_TOKEN }}
-      OPENCLAW_LIVE_SETUP_TOKEN_MODEL: ${{ secrets.OPENCLAW_LIVE_SETUP_TOKEN_MODEL }}
-      OPENCLAW_LIVE_SETUP_TOKEN_PROFILE: ${{ secrets.OPENCLAW_LIVE_SETUP_TOKEN_PROFILE }}
-      OPENCLAW_LIVE_SETUP_TOKEN_VALUE: ${{ secrets.OPENCLAW_LIVE_SETUP_TOKEN_VALUE }}
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
-      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-      QWEN_API_KEY: ${{ secrets.QWEN_API_KEY }}
-      FAL_KEY: ${{ secrets.FAL_KEY }}
-      RUNWAY_API_KEY: ${{ secrets.RUNWAY_API_KEY }}
-      DEEPGRAM_API_KEY: ${{ secrets.DEEPGRAM_API_KEY }}
-      TOGETHER_API_KEY: ${{ secrets.TOGETHER_API_KEY }}
-      VYDRA_API_KEY: ${{ secrets.VYDRA_API_KEY }}
-      XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
-      ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
-      Z_AI_API_KEY: ${{ secrets.Z_AI_API_KEY }}
-      BYTEPLUS_ACCESS_KEY_ID: ${{ secrets.BYTEPLUS_ACCESS_KEY_ID }}
-      BYTEPLUS_SECRET_ACCESS_KEY: ${{ secrets.BYTEPLUS_SECRET_ACCESS_KEY }}
-      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-      OPENCLAW_CODEX_AUTH_JSON: ${{ secrets.OPENCLAW_CODEX_AUTH_JSON }}
-      OPENCLAW_CODEX_CONFIG_TOML: ${{ secrets.OPENCLAW_CODEX_CONFIG_TOML }}
-      OPENCLAW_CLAUDE_JSON: ${{ secrets.OPENCLAW_CLAUDE_JSON }}
-      OPENCLAW_CLAUDE_CREDENTIALS_JSON: ${{ secrets.OPENCLAW_CLAUDE_CREDENTIALS_JSON }}
-      OPENCLAW_CLAUDE_SETTINGS_JSON: ${{ secrets.OPENCLAW_CLAUDE_SETTINGS_JSON }}
-      OPENCLAW_CLAUDE_SETTINGS_LOCAL_JSON: ${{ secrets.OPENCLAW_CLAUDE_SETTINGS_LOCAL_JSON }}
-      OPENCLAW_GEMINI_SETTINGS_JSON: ${{ secrets.OPENCLAW_GEMINI_SETTINGS_JSON }}
-      FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
-      OPENCLAW_DOCKER_E2E_BARE_IMAGE: ${{ needs.prepare_docker_e2e_image.outputs.bare_image }}
-      OPENCLAW_DOCKER_E2E_FUNCTIONAL_IMAGE: ${{ needs.prepare_docker_e2e_image.outputs.functional_image }}
-      OPENCLAW_FS_SAFE_NATIVE_CONTRACT: ${{ needs.validate_selected_ref.outputs.fs_safe_native_contract }}
-      OPENCLAW_DOCKER_E2E_PACKAGE_ARTIFACT_NAME: ${{ needs.prepare_docker_e2e_image.outputs.package_artifact_name || 'docker-e2e-package' }}
-      OPENCLAW_DOCKER_E2E_REPO_ROOT: ${{ github.workspace }}
-      OPENCLAW_DOCKER_E2E_SELECTED_SHA: ${{ needs.validate_selected_ref.outputs.selected_sha }}
-      OPENCLAW_SELECTED_SHA: ${{ needs.validate_selected_ref.outputs.selected_sha }}
-      OPENCLAW_CODEX_NPM_PLUGIN_SPEC: ${{ inputs.codex_plugin_spec }}
-      OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION: ${{ needs.prepare_docker_e2e_image.outputs.package_version }}
-      OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256: ${{ needs.prepare_docker_e2e_image.outputs.prepublish_plugin_registry_manifest_sha256 }}
-      OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC: ${{ needs.validate_selected_ref.outputs.upgrade_baseline }}
-      OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS: ${{ matrix.group.published_upgrade_survivor_baselines || needs.validate_selected_ref.outputs.upgrade_baselines }}
-      OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS: ${{ matrix.group.published_upgrade_survivor_scenarios || inputs.published_upgrade_survivor_scenarios }}
-      OPENCLAW_DOCKER_E2E_REQUIRE_LOCAL_IMAGE: ${{ inputs.shared_image_policy == 'no-push-artifact' && '1' || '0' }}
-      OPENCLAW_SKIP_DOCKER_BUILD: "1"
-      OPENCLAW_TOOLING_SHA: ${{ needs.validate_selected_ref.outputs.workflow_sha }}
-      INCLUDE_OPENWEBUI: ${{ inputs.include_openwebui }}
-      DOCKER_E2E_LANES: ${{ matrix.group.docker_lanes }}
-    steps:
-      - name: Checkout selected ref
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ needs.validate_selected_ref.outputs.selected_sha }}
-          fetch-depth: 1
-
-      # Hosted release workers have exhausted disk during dependency/image setup.
-      # Reclaim unused toolchains before the checkouts and installs grow further.
-      - name: Reclaim hosted runner disk
-        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
-          sudo docker image prune --all --force >/dev/null 2>&1 || true
-          df -h /
-
-      - name: Checkout trusted release harness
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          repository: ${{ needs.validate_selected_ref.outputs.workflow_repository }}
-          ref: ${{ needs.validate_selected_ref.outputs.workflow_sha }}
-          fetch-depth: 1
-          path: .release-harness
-
-      - name: Setup trusted release harness
-        uses: ./.release-harness/.github/actions/setup-release-harness
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
-      - name: Log in to GHCR for shared Docker E2E image
-        if: inputs.shared_image_policy != 'no-push-artifact'
-        run: bash .release-harness/scripts/ci-docker-login-ghcr.sh
-        env:
-          GHCR_USERNAME: ${{ github.actor }}
-          GITHUB_TOKEN: ${{ github.token }}
-
-      - name: Setup Node environment
-        uses: ./.github/actions/setup-node-env
-        with:
-          cache-mode: restore
-          node-version: ${{ env.NODE_VERSION }}
-          install-bun: "true"
-
-      - name: Hydrate live auth/profile inputs
-        run: bash scripts/ci-hydrate-live-auth.sh
-
-      - name: Plan Docker E2E lanes
-        id: plan
-        shell: bash
-        env:
-          LANES: ${{ matrix.group.docker_lanes }}
-          GROUP_LABEL: ${{ matrix.group.label }}
-          INCLUDE_OPENWEBUI: ${{ inputs.include_openwebui }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$LANES" ]]; then
-            echo "lanes input is required for Docker E2E targeted planning." >&2
-            exit 1
-          fi
-
-          mkdir -p .artifacts/docker-tests
-          export OPENCLAW_DOCKER_ALL_LANES="$LANES"
-          export OPENCLAW_DOCKER_ALL_INCLUDE_OPENWEBUI="$INCLUDE_OPENWEBUI"
-
-          plan_path=".artifacts/docker-tests/targeted-plan.json"
-          node .release-harness/scripts/test-docker-all.mjs --plan-json > "$plan_path"
-          node .release-harness/scripts/docker-e2e.mjs github-outputs "$plan_path" >> "$GITHUB_OUTPUT"
-          suffix="$(printf '%s' "${GROUP_LABEL:-$LANES}" | tr ',[:space:]' '-' | tr -cd 'A-Za-z0-9._-' | sed -E 's/-+/-/g; s/^-//; s/-$//')"
-          echo "artifact_suffix=${suffix:-targeted}" >> "$GITHUB_OUTPUT"
-          echo "plan_json=$plan_path" >> "$GITHUB_OUTPUT"
-
-      - name: Download OpenClaw Docker E2E package
-        if: steps.plan.outputs.needs_package == '1'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.prepare_docker_e2e_image.outputs.package_artifact_id }}
-          path: .artifacts/docker-e2e-package
-          run-id: ${{ needs.prepare_docker_e2e_image.outputs.package_artifact_run_id }}
-          github-token: ${{ github.token }}
-
-      - name: Validate prerelease plugin registry artifact binding
-        if: steps.plan.outputs.needs_package == '1' && needs.prepare_docker_e2e_image.outputs.prepublish_plugin_registry_artifact_id != ''
-        env:
-          ARTIFACT_DIGEST: ${{ needs.prepare_docker_e2e_image.outputs.prepublish_plugin_registry_artifact_digest }}
-          ARTIFACT_ID: ${{ needs.prepare_docker_e2e_image.outputs.prepublish_plugin_registry_artifact_id }}
-          ARTIFACT_NAME: ${{ needs.prepare_docker_e2e_image.outputs.prepublish_plugin_registry_artifact_name }}
-          ARTIFACT_RUN_ATTEMPT: ${{ needs.prepare_docker_e2e_image.outputs.prepublish_plugin_registry_artifact_run_attempt }}
-          ARTIFACT_RUN_ID: ${{ needs.prepare_docker_e2e_image.outputs.prepublish_plugin_registry_artifact_run_id }}
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash .release-harness/scripts/docker/shared-image-artifact.sh \
-            verify-upload "Prerelease plugin registry" \
-            "$ARTIFACT_ID" "$ARTIFACT_NAME" "$ARTIFACT_DIGEST" \
-            "$ARTIFACT_RUN_ID" "$ARTIFACT_RUN_ATTEMPT"
-
-      - name: Download prerelease plugin registry artifact
-        if: steps.plan.outputs.needs_package == '1' && needs.prepare_docker_e2e_image.outputs.prepublish_plugin_registry_artifact_id != ''
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.prepare_docker_e2e_image.outputs.prepublish_plugin_registry_artifact_id }}
-          path: .artifacts/prepublish-plugin-registry
-          run-id: ${{ needs.prepare_docker_e2e_image.outputs.prepublish_plugin_registry_artifact_run_id }}
-          github-token: ${{ github.token }}
-
-      - name: Validate prerelease plugin registry contents
-        if: steps.plan.outputs.needs_package == '1' && needs.prepare_docker_e2e_image.outputs.prepublish_plugin_registry_artifact_id != ''
-        env:
-          CANDIDATE_VERSION: ${{ needs.prepare_docker_e2e_image.outputs.package_version }}
-          EXPECTED_MANIFEST_SHA256: ${{ needs.prepare_docker_e2e_image.outputs.prepublish_plugin_registry_manifest_sha256 }}
-          REQUIRED_PACKAGES_JSON: ${{ steps.plan.outputs.required_prepublish_plugin_packages }}
-          SELECTED_SHA: ${{ needs.validate_selected_ref.outputs.selected_sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          node .release-harness/scripts/prepublish-plugin-registry-artifact.mjs verify \
-            --artifact-dir .artifacts/prepublish-plugin-registry \
-            --source-sha "$SELECTED_SHA" \
-            --candidate-version "$CANDIDATE_VERSION" \
-            --manifest-sha256 "$EXPECTED_MANIFEST_SHA256" \
-            --required-packages-json "$REQUIRED_PACKAGES_JSON"
-
-      - name: Validate Docker E2E image artifact binding
-        if: inputs.shared_image_policy == 'no-push-artifact' && needs.prepare_docker_e2e_image.outputs.needs_e2e_image == '1'
-        env:
-          ARTIFACT_DIGEST: ${{ needs.prepare_docker_e2e_image.outputs.image_artifact_digest }}
-          ARTIFACT_ID: ${{ needs.prepare_docker_e2e_image.outputs.image_artifact_id }}
-          ARTIFACT_NAME: ${{ needs.prepare_docker_e2e_image.outputs.image_artifact_name }}
-          ARTIFACT_RUN_ATTEMPT: ${{ needs.prepare_docker_e2e_image.outputs.image_artifact_run_attempt }}
-          ARTIFACT_RUN_ID: ${{ needs.prepare_docker_e2e_image.outputs.image_artifact_run_id }}
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash .release-harness/scripts/docker/shared-image-artifact.sh \
-            verify-upload "Docker E2E image" \
-            "$ARTIFACT_ID" "$ARTIFACT_NAME" "$ARTIFACT_DIGEST" \
-            "$ARTIFACT_RUN_ID" "$ARTIFACT_RUN_ATTEMPT"
-
-      - name: Download Docker E2E image artifact
-        if: inputs.shared_image_policy == 'no-push-artifact' && needs.prepare_docker_e2e_image.outputs.needs_e2e_image == '1'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.prepare_docker_e2e_image.outputs.image_artifact_id }}
-          path: .artifacts/docker-e2e-images
-          run-id: ${{ needs.prepare_docker_e2e_image.outputs.image_artifact_run_id }}
-          github-token: ${{ github.token }}
-
-      - name: Verify and load Docker E2E image artifact
-        if: inputs.shared_image_policy == 'no-push-artifact' && needs.prepare_docker_e2e_image.outputs.needs_e2e_image == '1'
-        env:
-          BARE_IMAGE: ${{ needs.prepare_docker_e2e_image.outputs.bare_image }}
-          FUNCTIONAL_IMAGE: ${{ needs.prepare_docker_e2e_image.outputs.functional_image }}
-          CRON_REQUESTER_IMAGE: ${{ needs.prepare_docker_e2e_image.outputs.cron_requester_image }}
-          NEEDS_BARE_IMAGE: ${{ needs.prepare_docker_e2e_image.outputs.needs_bare_image }}
-          NEEDS_FUNCTIONAL_IMAGE: ${{ needs.prepare_docker_e2e_image.outputs.needs_functional_image }}
-          PACKAGE_SHA256: ${{ needs.prepare_docker_e2e_image.outputs.package_sha256 }}
-          ARCHIVE_SHA256: ${{ needs.prepare_docker_e2e_image.outputs.image_archive_sha256 }}
-          OPENCLAW_SHARED_IMAGE_RUN_ATTEMPT: ${{ needs.prepare_docker_e2e_image.outputs.image_artifact_run_attempt }}
-          OPENCLAW_SHARED_IMAGE_RUN_ID: ${{ needs.prepare_docker_e2e_image.outputs.image_artifact_run_id }}
-          TARGET_SHA: ${{ needs.validate_selected_ref.outputs.selected_sha }}
-          WORKFLOW_SHA: ${{ needs.validate_selected_ref.outputs.workflow_sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          images=()
-          if [[ "$NEEDS_BARE_IMAGE" == "1" ]]; then
-            images+=("$BARE_IMAGE")
-          fi
-          if [[ "$NEEDS_FUNCTIONAL_IMAGE" == "1" ]]; then
-            images+=("$FUNCTIONAL_IMAGE")
-          fi
-          if [[ -n "$CRON_REQUESTER_IMAGE" ]]; then
-            images+=("$CRON_REQUESTER_IMAGE")
-          fi
-          OPENCLAW_SHARED_IMAGE_ARCHIVE_SHA256="$ARCHIVE_SHA256" \
-            OPENCLAW_SHARED_IMAGE_PACKAGE_SHA256="$PACKAGE_SHA256" \
-            bash .release-harness/scripts/docker/shared-image-artifact.sh \
-            load .artifacts/docker-e2e-images docker-e2e "$TARGET_SHA" "$WORKFLOW_SHA" "${images[@]}"
-
-      - name: Pull shared bare Docker E2E image
-        if: inputs.shared_image_policy != 'no-push-artifact' && steps.plan.outputs.needs_bare_image == '1'
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash .release-harness/scripts/ci-docker-pull-retry.sh "${OPENCLAW_DOCKER_E2E_BARE_IMAGE}"
-
-      - name: Pull shared functional Docker E2E image
-        if: inputs.shared_image_policy != 'no-push-artifact' && steps.plan.outputs.needs_functional_image == '1'
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash .release-harness/scripts/ci-docker-pull-retry.sh "${OPENCLAW_DOCKER_E2E_FUNCTIONAL_IMAGE}"
-
-      - name: Validate Docker E2E credentials
-        id: validate_credentials
-        shell: bash
-        env:
-          CREDENTIALS: ${{ steps.plan.outputs.credentials }}
-        run: |
-          set -euo pipefail
-          credentials=",$CREDENTIALS,"
-          require_any() {
-            local label="$1"
-            shift
-            local key
-            for key in "$@"; do
-              if [[ -n "${!key:-}" ]]; then
-                return 0
-              fi
-            done
-            echo "Missing credential for ${label}: expected one of $*" >&2
-            exit 1
-          }
-          if [[ "$credentials" == *",openai,"* ]]; then
-            require_any OpenAI OPENAI_API_KEY
-          fi
-          if [[ "$credentials" == *",codex,"* ]]; then
-            require_any Codex OPENCLAW_CODEX_AUTH_JSON
-          fi
-          if [[ "$credentials" == *",anthropic,"* ]]; then
-            require_any Anthropic ANTHROPIC_API_TOKEN ANTHROPIC_API_KEY OPENCLAW_CLAUDE_CREDENTIALS_JSON OPENCLAW_CLAUDE_JSON
-          fi
-          if [[ "$credentials" == *",anthropic-api-key,"* ]]; then
-            require_any "Anthropic API key" ANTHROPIC_API_KEY
-          fi
-          if [[ "$credentials" == *",factory,"* ]]; then
-            require_any Factory FACTORY_API_KEY
-          fi
-          if [[ "$credentials" == *",gemini,"* ]]; then
-            require_any Gemini GEMINI_API_KEY GOOGLE_API_KEY OPENCLAW_GEMINI_SETTINGS_JSON
-          fi
-          if [[ "$credentials" == *",opencode,"* ]]; then
-            require_any OpenCode OPENCODE_API_KEY OPENCODE_ZEN_API_KEY
-          fi
-
-      - name: Run Docker E2E lanes
-        if: ${{ !cancelled() && (success() || steps.validate_credentials.outcome == 'failure') }}
-        shell: bash
-        env:
-          NEEDS_LIVE_IMAGE: ${{ steps.plan.outputs.needs_live_image }}
-          PACKAGE_SHA256: ${{ needs.prepare_docker_e2e_image.outputs.package_sha256 }}
-          PACKAGE_VERSION: ${{ needs.prepare_docker_e2e_image.outputs.package_version }}
-          PREPUBLISH_PLUGIN_REGISTRY_ENABLED: ${{ steps.plan.outputs.needs_package == '1' && needs.prepare_docker_e2e_image.outputs.prepublish_plugin_registry_artifact_id != '' && '1' || '0' }}
-        run: |
-          set -euo pipefail
-          export OPENCLAW_DOCKER_ALL_LANES="${DOCKER_E2E_LANES}"
-          export OPENCLAW_CURRENT_PACKAGE_TGZ="$GITHUB_WORKSPACE/.artifacts/docker-e2e-package/openclaw-current.tgz"
-          export OPENCLAW_CURRENT_PACKAGE_VERSION="$PACKAGE_VERSION"
-          export OPENCLAW_CURRENT_PACKAGE_SHA256="$PACKAGE_SHA256"
-          if [[ "$PREPUBLISH_PLUGIN_REGISTRY_ENABLED" == "1" ]]; then
-            export OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR="$GITHUB_WORKSPACE/.artifacts/prepublish-plugin-registry"
-          else
-            unset OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256
-          fi
-          if [[ "$NEEDS_LIVE_IMAGE" == "1" ]]; then
-            OPENCLAW_SKIP_DOCKER_BUILD=0 OPENCLAW_LIVE_DOCKER_REPO_ROOT="$GITHUB_WORKSPACE" bash .release-harness/scripts/test-live-build-docker.sh
-          fi
-          manifest="$RUNNER_TEMP/qa-docker-candidate/manifest.json"
-          node .release-harness/scripts/test-docker-all.mjs --candidate-manifest="$manifest"
-          cd .release-harness
-          node --import tsx scripts/qa-lab.mts suite --docker-candidate "$manifest" --output-dir .artifacts/qa-e2e/docker
-
-      - name: Summarize Docker E2E lanes
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          output=".release-harness/.artifacts/qa-e2e/docker"
-          if [[ -d "$output" ]]; then
-            mkdir -p .artifacts/docker-tests
-            cp -R "$output" .artifacts/docker-tests/qa
-          fi
-          if [[ ! -f "$output/qa-evidence.json" || ! -f "$output/qa-suite-report.md" ]]; then
-            echo "Docker E2E summary missing: \`$output/qa-evidence.json\`" >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          cat "$output/qa-suite-report.md" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload Docker E2E artifacts
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: docker-e2e-${{ steps.plan.outputs.artifact_suffix }}
-          path: .artifacts/docker-tests/
-          if-no-files-found: error
-
   prepare_docker_e2e_image:
     name: Prepare shared Docker E2E image
     cache-mode: read
     needs: validate_selected_ref
-    if: inputs.prepare_only || inputs.include_release_path_suites || inputs.include_openwebui || inputs.docker_lanes != ''
-    runs-on: *linux_runner_xlarge
+    if: inputs.emit_candidate_evidence || inputs.include_release_path_suites || inputs.include_openwebui || inputs.docker_lanes != ''
+    runs-on: >-
+      ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
+      toJSON(inputs.runner_group), toJSON(inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
+      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-xlarge' || 'blacksmith-8vcpu-ubuntu-2404'))) || (inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
+      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-xlarge' || 'blacksmith-8vcpu-ubuntu-2404') }}
     timeout-minutes: ${{ inputs.release_test_profile == 'full' && 90 || 60 }}
     permissions:
       actions: read
@@ -1406,41 +580,13 @@ jobs:
       candidate_artifact_json: ${{ steps.candidate_manifest.outputs.json }}
       candidate_request_json: ${{ steps.candidate_request.outputs.json }}
       candidate_request_sha256: ${{ steps.candidate_request.outputs.sha256 }}
-      image: ${{ steps.image.outputs.image }}
       bare_image: ${{ steps.image.outputs.bare_image }}
       functional_image: ${{ steps.image.outputs.functional_image }}
       cron_requester_image: ${{ steps.cron_requester_image.outputs.image }}
-      needs_bare_image: ${{ inputs.shared_image_artifact_id != '' && '1' || steps.plan.outputs.needs_bare_image }}
+      needs_bare_image: ${{ fromJSON(inputs.candidate_artifact_json || '{}').imageArtifactId != '' && '1' || steps.plan.outputs.needs_bare_image }}
       needs_e2e_image: ${{ steps.plan.outputs.needs_e2e_image }}
-      needs_functional_image: ${{ inputs.shared_image_artifact_id != '' && '1' || steps.plan.outputs.needs_functional_image }}
-      needs_live_image: ${{ steps.plan.outputs.needs_live_image }}
-      needs_package: ${{ steps.plan.outputs.needs_package }}
-      needs_prepublish_plugin_registry: ${{ steps.prepublish_plugin_registry.outputs.manifest_sha256 != '' && '1' || '0' }}
+      needs_functional_image: ${{ fromJSON(inputs.candidate_artifact_json || '{}').imageArtifactId != '' && '1' || steps.plan.outputs.needs_functional_image }}
       required_prepublish_plugin_packages: ${{ steps.plan.outputs.required_prepublish_plugin_packages }}
-      bare_exists: ${{ steps.image_exists.outputs.bare_exists }}
-      functional_exists: ${{ steps.image_exists.outputs.functional_exists }}
-      needs_registry_build: ${{ steps.image_exists.outputs.needs_build }}
-      package_sha256: ${{ steps.package.outputs.sha256 }}
-      package_version: ${{ steps.package.outputs.version }}
-      package_artifact_name: ${{ steps.upload_package.outputs.artifact-id && format('docker-e2e-package-{0}-{1}', github.run_id, github.run_attempt) || (needs.validate_selected_ref.outputs.package_artifact_present == 'true' && inputs.package_artifact_name || '') }}
-      package_artifact_id: ${{ steps.upload_package.outputs.artifact-id || (needs.validate_selected_ref.outputs.package_artifact_present == 'true' && inputs.package_artifact_id || '') }}
-      package_artifact_digest: ${{ steps.upload_package.outputs.artifact-digest || steps.input_package_artifact.outputs.artifact_digest }}
-      package_artifact_run_id: ${{ steps.upload_package.outputs.artifact-id && github.run_id || steps.input_package_artifact.outputs.run_id }}
-      package_artifact_run_attempt: ${{ steps.upload_package.outputs.artifact-id && github.run_attempt || steps.input_package_artifact.outputs.run_attempt }}
-      package_file_name: ${{ steps.package.outputs.file_name }}
-      package_source_sha: ${{ steps.package.outputs.source_sha }}
-      prepublish_plugin_registry_artifact_name: ${{ steps.prepublish_plugin_registry.outputs.manifest_sha256 != '' && (steps.upload_prepublish_plugin_registry.outputs.artifact-id && format('docker-e2e-prepublish-plugin-registry-{0}-{1}', github.run_id, github.run_attempt) || inputs.prepublish_plugin_registry_artifact_name) || '' }}
-      prepublish_plugin_registry_artifact_id: ${{ steps.prepublish_plugin_registry.outputs.manifest_sha256 != '' && (steps.upload_prepublish_plugin_registry.outputs.artifact-id || inputs.prepublish_plugin_registry_artifact_id) || '' }}
-      prepublish_plugin_registry_artifact_digest: ${{ steps.prepublish_plugin_registry.outputs.manifest_sha256 != '' && (steps.upload_prepublish_plugin_registry.outputs.artifact-digest || inputs.prepublish_plugin_registry_artifact_digest) || '' }}
-      prepublish_plugin_registry_artifact_run_id: ${{ steps.prepublish_plugin_registry.outputs.manifest_sha256 != '' && (steps.upload_prepublish_plugin_registry.outputs.artifact-id && github.run_id || inputs.prepublish_plugin_registry_artifact_run_id) || '' }}
-      prepublish_plugin_registry_artifact_run_attempt: ${{ steps.prepublish_plugin_registry.outputs.manifest_sha256 != '' && (steps.upload_prepublish_plugin_registry.outputs.artifact-id && github.run_attempt || inputs.prepublish_plugin_registry_artifact_run_attempt) || '' }}
-      prepublish_plugin_registry_manifest_sha256: ${{ steps.prepublish_plugin_registry.outputs.manifest_sha256 }}
-      image_artifact_name: ${{ steps.image_artifact.outputs.artifact_name || inputs.shared_image_artifact_name }}
-      image_archive_sha256: ${{ steps.image_artifact.outputs.archive_sha256 || inputs.shared_image_archive_sha256 }}
-      image_artifact_id: ${{ steps.upload_image_artifact.outputs.artifact-id || inputs.shared_image_artifact_id }}
-      image_artifact_digest: ${{ steps.upload_image_artifact.outputs.artifact-digest || inputs.shared_image_artifact_digest }}
-      image_artifact_run_id: ${{ steps.upload_image_artifact.outputs.artifact-id && github.run_id || inputs.shared_image_artifact_run_id }}
-      image_artifact_run_attempt: ${{ steps.upload_image_artifact.outputs.artifact-id && github.run_attempt || inputs.shared_image_artifact_run_attempt }}
       plan_sha256: ${{ steps.plan.outputs.plan_sha256 }}
       producer_job_id: ${{ steps.producer_identity.outputs.job_id }}
       producer_job_name: ${{ steps.producer_identity.outputs.job_name }}
@@ -1564,7 +710,7 @@ jobs:
           package-manager-cache: false
 
       - name: Validate prepare-only Docker E2E package source metadata
-        if: inputs.prepare_only && steps.package_source.outputs.required == 'true'
+        if: inputs.emit_candidate_evidence && steps.package_source.outputs.required == 'true'
         env:
           ALLOW_UNRELEASED_CHANGELOG: ${{ inputs.allow_unreleased_changelog }}
         shell: bash
@@ -1587,8 +733,8 @@ jobs:
         env:
           LANES: ${{ inputs.docker_lanes }}
           PACKAGE_ONLY: ${{ inputs.package_only || false }}
-          BIND_PREPARED_PACKAGE: ${{ inputs.prepare_only && inputs.emit_candidate_evidence && inputs.prepared_npm_bundle_json != '' && inputs.shared_image_policy == 'no-push-artifact' }}
-          PREPARE_ONLY: ${{ inputs.prepare_only }}
+          BIND_PREPARED_PACKAGE: ${{ inputs.emit_candidate_evidence && inputs.prepared_npm_bundle_json != '' }}
+          RELEASE_CANDIDATE: ${{ inputs.emit_candidate_evidence }}
           INCLUDE_RELEASE_PATH_SUITES: ${{ inputs.include_release_path_suites }}
           INCLUDE_OPENWEBUI: ${{ inputs.include_openwebui }}
           RELEASE_TEST_PROFILE: ${{ inputs.release_test_profile }}
@@ -1606,7 +752,7 @@ jobs:
             printf 'plan_sha256=%s\n' "$(sha256sum .artifacts/docker-tests/plan.json | awk '{print $1}')" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [[ "$PREPARE_ONLY" == "true" ]]; then
+          if [[ "$RELEASE_CANDIDATE" == "true" ]]; then
             # Shared artifacts serve both release-path and plugin prerelease consumers.
             # Plan their union here without expanding either child's execution scope.
             if [[ -z "$OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS" ]]; then
@@ -1641,14 +787,14 @@ jobs:
           node .release-harness/scripts/test-docker-all.mjs --plan-json > "$plan_path"
           node .release-harness/scripts/docker-e2e.mjs github-outputs "$plan_path" >> "$GITHUB_OUTPUT"
           execution_plan_path="$plan_path"
-          if [[ "$PREPARE_ONLY" != "true" && -n "$LANES" ]]; then
+          if [[ "$RELEASE_CANDIDATE" != "true" && -n "$LANES" ]]; then
             execution_plan_path=".artifacts/docker-tests/execution-plan.json"
             OPENCLAW_DOCKER_ALL_LANES="$LANES" OPENCLAW_DOCKER_ALL_PLAN_RELEASE_ALL=0 \
               node .release-harness/scripts/test-docker-all.mjs --plan-json > "$execution_plan_path"
           fi
           needs_cron_requester_image="$(node -e 'const p=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(p.lanes.some(l=>l.stateScenario==="upgrade-survivor"&&l.name.endsWith("-cron-requester-admission"))?"1":"0")' "$execution_plan_path")"
           printf 'needs_cron_requester_image=%s\n' "$needs_cron_requester_image" >> "$GITHUB_OUTPUT"
-          if [[ "$PREPARE_ONLY" == "true" ]]; then
+          if [[ "$RELEASE_CANDIDATE" == "true" ]]; then
             grep -Fxq "needs_bare_image=1" "$GITHUB_OUTPUT" &&
               grep -Fxq "needs_functional_image=1" "$GITHUB_OUTPUT" || {
                 echo "Shared release candidate preparation requires both Docker image variants." >&2
@@ -1659,7 +805,7 @@ jobs:
             >> "$GITHUB_OUTPUT"
 
       - name: Validate cron requester image source
-        if: steps.plan.outputs.needs_cron_requester_image == '1' && (inputs.prepare_only || inputs.shared_image_policy != 'no-push-artifact' || inputs.shared_image_artifact_id != '')
+        if: steps.plan.outputs.needs_cron_requester_image == '1' && (inputs.emit_candidate_evidence || fromJSON(inputs.candidate_artifact_json || '{}').imageArtifactId != '')
         run: |
           echo "cron-requester-admission requires a freshly prepared no-push image artifact." >&2
           exit 1
@@ -1674,7 +820,6 @@ jobs:
           PACKAGE_PUBLISHED: ${{ inputs.package_published }}
           RELEASE_PROFILE: ${{ inputs.release_test_profile }}
           RELEASE_SOAK: ${{ inputs.release_soak }}
-          SHARED_IMAGE_POLICY: ${{ inputs.shared_image_policy }}
           TARGET_SHA: ${{ needs.validate_selected_ref.outputs.selected_sha }}
           TARGET_REPOSITORY: ${{ github.repository }}
           TOOLING_SHA: ${{ needs.validate_selected_ref.outputs.workflow_sha }}
@@ -1699,7 +844,7 @@ jobs:
             --arg upgradeSurvivorScenarios "$UPGRADE_SURVIVOR_SCENARIOS" \
             --argjson allowFrozenTargetScenarioOmissions "$ALLOW_FROZEN_TARGET_SCENARIO_OMISSIONS" \
             --argjson allowUnreleasedChangelog "$ALLOW_UNRELEASED_CHANGELOG" \
-            --arg sharedImagePolicy "$SHARED_IMAGE_POLICY" \
+            --arg sharedImagePolicy "no-push-artifact" \
             '$ARGS.named' > "$request_dir/request-input.json"
           result="$(
             node .release-harness/scripts/full-release-candidate-contract.mjs request \
@@ -1712,7 +857,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Validate Docker E2E package source metadata
-        if: (!inputs.prepare_only) && steps.plan.outputs.needs_package == '1' && steps.package_source.outputs.required == 'true'
+        if: (!inputs.emit_candidate_evidence) && steps.plan.outputs.needs_package == '1' && steps.package_source.outputs.required == 'true'
         env:
           ALLOW_UNRELEASED_CHANGELOG: ${{ inputs.allow_unreleased_changelog }}
         shell: bash
@@ -1725,7 +870,7 @@ jobs:
           node .release-harness/scripts/package-source-preflight.mjs "${args[@]}"
 
       - name: Setup Node environment
-        if: (steps.plan.outputs.needs_package == '1' && steps.package_source.outputs.required == 'true') || (inputs.enable_prepublish_plugin_registry && steps.plan.outputs.needs_prepublish_plugin_registry == '1' && inputs.prepublish_plugin_registry_artifact_id == '')
+        if: (steps.plan.outputs.needs_package == '1' && steps.package_source.outputs.required == 'true') || (inputs.enable_prepublish_plugin_registry && steps.plan.outputs.needs_prepublish_plugin_registry == '1' && fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactId == '')
         uses: ./.github/actions/setup-node-env
         with:
           cache-mode: restore
@@ -1736,11 +881,11 @@ jobs:
         id: input_package_artifact
         if: steps.plan.outputs.needs_package == '1' && needs.validate_selected_ref.outputs.package_artifact_present == 'true'
         env:
-          ARTIFACT_DIGEST: ${{ inputs.package_artifact_digest }}
-          ARTIFACT_ID: ${{ inputs.package_artifact_id }}
-          ARTIFACT_NAME: ${{ inputs.package_artifact_name }}
-          ARTIFACT_RUN_ATTEMPT: ${{ inputs.package_artifact_run_attempt }}
-          ARTIFACT_RUN_ID: ${{ inputs.package_artifact_run_id }}
+          ARTIFACT_DIGEST: ${{ fromJSON(inputs.candidate_artifact_json || '{}').packageArtifactDigest }}
+          ARTIFACT_ID: ${{ fromJSON(inputs.candidate_artifact_json || '{}').packageArtifactId }}
+          ARTIFACT_NAME: ${{ fromJSON(inputs.candidate_artifact_json || '{}').packageArtifactName }}
+          ARTIFACT_RUN_ATTEMPT: ${{ fromJSON(inputs.candidate_artifact_json || '{}').packageArtifactRunAttempt }}
+          ARTIFACT_RUN_ID: ${{ fromJSON(inputs.candidate_artifact_json || '{}').packageArtifactRunId }}
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
@@ -1792,21 +937,21 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Download current-run OpenClaw Docker E2E package
-        if: steps.plan.outputs.needs_package == '1' && needs.validate_selected_ref.outputs.package_artifact_present == 'true' && inputs.package_artifact_run_id == github.run_id
+        if: steps.plan.outputs.needs_package == '1' && needs.validate_selected_ref.outputs.package_artifact_present == 'true' && fromJSON(inputs.candidate_artifact_json || '{}').packageArtifactRunId == github.run_id
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ inputs.package_artifact_id }}
+          artifact-ids: ${{ fromJSON(inputs.candidate_artifact_json || '{}').packageArtifactId }}
           path: .artifacts/docker-e2e-package
-          run-id: ${{ inputs.package_artifact_run_id }}
+          run-id: ${{ fromJSON(inputs.candidate_artifact_json || '{}').packageArtifactRunId }}
           github-token: ${{ github.token }}
 
       - name: Download previous-run OpenClaw Docker E2E package
-        if: steps.plan.outputs.needs_package == '1' && needs.validate_selected_ref.outputs.package_artifact_present == 'true' && inputs.package_artifact_run_id != github.run_id
+        if: steps.plan.outputs.needs_package == '1' && needs.validate_selected_ref.outputs.package_artifact_present == 'true' && fromJSON(inputs.candidate_artifact_json || '{}').packageArtifactRunId != github.run_id
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ inputs.package_artifact_id }}
+          artifact-ids: ${{ fromJSON(inputs.candidate_artifact_json || '{}').packageArtifactId }}
           path: .artifacts/docker-e2e-package
-          run-id: ${{ inputs.package_artifact_run_id }}
+          run-id: ${{ fromJSON(inputs.candidate_artifact_json || '{}').packageArtifactRunId }}
           github-token: ${{ github.token }}
 
       - name: Pack OpenClaw package for Docker E2E
@@ -1854,12 +999,11 @@ jobs:
         id: package
         if: steps.plan.outputs.needs_package == '1'
         env:
-          EXPECTED_PACKAGE_FILE_NAME: ${{ needs.validate_selected_ref.outputs.package_artifact_present == 'true' && inputs.package_file_name || '' }}
-          EXPECTED_PACKAGE_SHA256: ${{ needs.validate_selected_ref.outputs.package_artifact_present == 'true' && inputs.package_sha256 || '' }}
-          EXPECTED_PACKAGE_SOURCE_SHA: ${{ needs.validate_selected_ref.outputs.package_artifact_present == 'true' && inputs.package_source_sha || '' }}
-          EXPECTED_PACKAGE_VERSION: ${{ needs.validate_selected_ref.outputs.package_artifact_present == 'true' && inputs.package_version || '' }}
+          EXPECTED_PACKAGE_FILE_NAME: ${{ needs.validate_selected_ref.outputs.package_artifact_present == 'true' && fromJSON(inputs.candidate_artifact_json || '{}').packageFileName || '' }}
+          EXPECTED_PACKAGE_SHA256: ${{ needs.validate_selected_ref.outputs.package_artifact_present == 'true' && fromJSON(inputs.candidate_artifact_json || '{}').packageSha256 || '' }}
+          EXPECTED_PACKAGE_SOURCE_SHA: ${{ needs.validate_selected_ref.outputs.package_artifact_present == 'true' && fromJSON(inputs.candidate_artifact_json || '{}').packageSourceSha || '' }}
+          EXPECTED_PACKAGE_VERSION: ${{ needs.validate_selected_ref.outputs.package_artifact_present == 'true' && fromJSON(inputs.candidate_artifact_json || '{}').packageVersion || '' }}
           SELECTED_SHA: ${{ needs.validate_selected_ref.outputs.selected_sha }}
-          SHARED_IMAGE_POLICY: ${{ inputs.shared_image_policy }}
           PREPARED_NPM_BUNDLE_JSON: ${{ inputs.prepared_npm_bundle_json }}
         shell: bash
         run: |
@@ -1915,35 +1059,33 @@ jobs:
               exit 1
             }
           fi
-          if [[ "$SHARED_IMAGE_POLICY" == "no-push-artifact" ]]; then
-            if [[ -n "$EXPECTED_PACKAGE_SHA256" && "$digest" != "$EXPECTED_PACKAGE_SHA256" ]]; then
-              echo "Exact-target package SHA-256 differs from package_sha256." >&2
-              exit 1
-            fi
-            if [[ "$name" != "openclaw" || ( -n "$EXPECTED_PACKAGE_VERSION" && "$version" != "$EXPECTED_PACKAGE_VERSION" ) ]]; then
-              echo "Exact-target package name/version differs from declared package identity." >&2
-              exit 1
-            fi
-            [[ "$package_source_sha" == "$SELECTED_SHA" ]] || {
-              echo "Exact-target package build commit differs from the selected SHA." >&2
-              exit 1
-            }
-            metadata=".artifacts/docker-e2e-package/package-candidate.json"
-            if [[ -f "$metadata" ]]; then
-              jq -e \
-                --arg sha "$SELECTED_SHA" \
-                --arg digest "$digest" \
-                --arg version "$version" \
-                '
-                  .name == "openclaw" and
-                  .packageSourceSha == $sha and
-                  .sha256 == $digest and
-                  .version == $version
-                ' "$metadata" >/dev/null || {
-                  echo "Exact-target package metadata does not bind the selected SHA and tarball." >&2
-                  exit 1
-                }
-            fi
+          if [[ -n "$EXPECTED_PACKAGE_SHA256" && "$digest" != "$EXPECTED_PACKAGE_SHA256" ]]; then
+            echo "Exact-target package SHA-256 differs from package_sha256." >&2
+            exit 1
+          fi
+          if [[ "$name" != "openclaw" || ( -n "$EXPECTED_PACKAGE_VERSION" && "$version" != "$EXPECTED_PACKAGE_VERSION" ) ]]; then
+            echo "Exact-target package name/version differs from declared package identity." >&2
+            exit 1
+          fi
+          [[ "$package_source_sha" == "$SELECTED_SHA" ]] || {
+            echo "Exact-target package build commit differs from the selected SHA." >&2
+            exit 1
+          }
+          metadata=".artifacts/docker-e2e-package/package-candidate.json"
+          if [[ -f "$metadata" ]]; then
+            jq -e \
+              --arg sha "$SELECTED_SHA" \
+              --arg digest "$digest" \
+              --arg version "$version" \
+              '
+                .name == "openclaw" and
+                .packageSourceSha == $sha and
+                .sha256 == $digest and
+                .version == $version
+              ' "$metadata" >/dev/null || {
+                echo "Exact-target package metadata does not bind the selected SHA and tarball." >&2
+                exit 1
+              }
           fi
           metadata=".artifacts/docker-e2e-package/package-candidate.json"
           if [[ ! -f "$metadata" ]]; then
@@ -1987,13 +1129,13 @@ jobs:
           if-no-files-found: error
 
       - name: Validate prerelease plugin registry artifact identity
-        if: steps.plan.outputs.needs_package == '1' && inputs.prepublish_plugin_registry_artifact_id != ''
+        if: steps.plan.outputs.needs_package == '1' && fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactId != ''
         env:
-          ARTIFACT_DIGEST: ${{ inputs.prepublish_plugin_registry_artifact_digest }}
-          ARTIFACT_ID: ${{ inputs.prepublish_plugin_registry_artifact_id }}
-          ARTIFACT_NAME: ${{ inputs.prepublish_plugin_registry_artifact_name }}
-          ARTIFACT_RUN_ATTEMPT: ${{ inputs.prepublish_plugin_registry_artifact_run_attempt }}
-          ARTIFACT_RUN_ID: ${{ inputs.prepublish_plugin_registry_artifact_run_id }}
+          ARTIFACT_DIGEST: ${{ fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactDigest }}
+          ARTIFACT_ID: ${{ fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactId }}
+          ARTIFACT_NAME: ${{ fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactName }}
+          ARTIFACT_RUN_ATTEMPT: ${{ fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactRunAttempt }}
+          ARTIFACT_RUN_ID: ${{ fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactRunId }}
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
@@ -2004,18 +1146,18 @@ jobs:
             "$ARTIFACT_RUN_ID" "$ARTIFACT_RUN_ATTEMPT"
 
       - name: Download prerelease plugin registry artifact
-        if: steps.plan.outputs.needs_package == '1' && inputs.prepublish_plugin_registry_artifact_id != ''
+        if: steps.plan.outputs.needs_package == '1' && fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactId != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ inputs.prepublish_plugin_registry_artifact_id }}
+          artifact-ids: ${{ fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactId }}
           path: .artifacts/prepublish-plugin-registry
-          run-id: ${{ inputs.prepublish_plugin_registry_artifact_run_id }}
+          run-id: ${{ fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactRunId }}
           github-token: ${{ github.token }}
 
       - name: Pack prerelease plugin registry artifact
         id: create_prepublish_plugin_registry
         # Prepared root packages retain their core dependencies instead of bundling them.
-        if: (!inputs.package_only) && steps.plan.outputs.needs_package == '1' && (inputs.prepared_npm_bundle_json != '' || (inputs.enable_prepublish_plugin_registry && steps.plan.outputs.needs_prepublish_plugin_registry == '1')) && inputs.prepublish_plugin_registry_artifact_id == ''
+        if: (!inputs.package_only) && steps.plan.outputs.needs_package == '1' && (inputs.prepared_npm_bundle_json != '' || (inputs.enable_prepublish_plugin_registry && steps.plan.outputs.needs_prepublish_plugin_registry == '1')) && fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactId == ''
         env:
           CANDIDATE_VERSION: ${{ steps.package.outputs.version }}
           REQUIRED_PACKAGES_JSON: ${{ steps.plan.outputs.required_prepublish_plugin_packages }}
@@ -2042,10 +1184,10 @@ jobs:
 
       - name: Validate prerelease plugin registry artifact
         id: prepublish_plugin_registry
-        if: steps.plan.outputs.needs_package == '1' && (steps.create_prepublish_plugin_registry.outputs.manifest_sha256 != '' || inputs.prepublish_plugin_registry_artifact_id != '')
+        if: steps.plan.outputs.needs_package == '1' && (steps.create_prepublish_plugin_registry.outputs.manifest_sha256 != '' || fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactId != '')
         env:
           CANDIDATE_VERSION: ${{ steps.package.outputs.version }}
-          EXPECTED_MANIFEST_SHA256: ${{ steps.create_prepublish_plugin_registry.outputs.manifest_sha256 || inputs.prepublish_plugin_registry_manifest_sha256 }}
+          EXPECTED_MANIFEST_SHA256: ${{ steps.create_prepublish_plugin_registry.outputs.manifest_sha256 || fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryManifestSha256 }}
           REQUIRED_PACKAGES_JSON: ${{ steps.plan.outputs.required_prepublish_plugin_packages }}
           SELECTED_SHA: ${{ needs.validate_selected_ref.outputs.selected_sha }}
         shell: bash
@@ -2079,9 +1221,6 @@ jobs:
         env:
           PACKAGE_TAG: ${{ steps.package.outputs.tag }}
           SELECTED_SHA: ${{ needs.validate_selected_ref.outputs.selected_sha }}
-          PROVIDED_BARE_IMAGE: ${{ inputs.docker_e2e_bare_image }}
-          PROVIDED_FUNCTIONAL_IMAGE: ${{ inputs.docker_e2e_functional_image }}
-          SHARED_IMAGE_POLICY: ${{ inputs.shared_image_policy }}
         run: |
           set -euo pipefail
           repository="${GITHUB_REPOSITORY,,}"
@@ -2089,15 +1228,9 @@ jobs:
           bare_context_sha="$(
             sed '/^FROM bare AS build$/,$d' .release-harness/scripts/e2e/Dockerfile | sha256sum | awk '{print $1}'
           )"
-          if [[ "$SHARED_IMAGE_POLICY" == "no-push-artifact" ]]; then
-            bare_image="openclaw-docker-e2e-bare:base-${bare_context_sha:0:32}"
-            bare_cache_image="ghcr.io/${repository}-docker-e2e-bare:base-${bare_context_sha:0:32}"
-            functional_image="openclaw-docker-e2e-functional:${image_tag}"
-          else
-            bare_image="${PROVIDED_BARE_IMAGE:-ghcr.io/${repository}-docker-e2e-bare:${image_tag}}"
-            bare_cache_image=""
-            functional_image="${PROVIDED_FUNCTIONAL_IMAGE:-ghcr.io/${repository}-docker-e2e-functional:${image_tag}}"
-          fi
+          bare_image="openclaw-docker-e2e-bare:base-${bare_context_sha:0:32}"
+          bare_cache_image="ghcr.io/${repository}-docker-e2e-bare:base-${bare_context_sha:0:32}"
+          functional_image="openclaw-docker-e2e-functional:${image_tag}"
           image="$functional_image"
           echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "bare_image=$bare_image" >> "$GITHUB_OUTPUT"
@@ -2107,62 +1240,8 @@ jobs:
           echo "Shared Docker E2E bare image: \`$bare_image\`" >> "$GITHUB_STEP_SUMMARY"
           echo "Shared Docker E2E functional image: \`$functional_image\`" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Log in to GHCR
-        if: steps.plan.outputs.needs_e2e_image == '1' && inputs.shared_image_policy == 'existing-only'
-        run: bash .release-harness/scripts/ci-docker-login-ghcr.sh
-        env:
-          GHCR_USERNAME: ${{ github.actor }}
-          GITHUB_TOKEN: ${{ github.token }}
-
-      - name: Check existing shared Docker E2E images
-        id: image_exists
-        if: steps.plan.outputs.needs_e2e_image == '1' && inputs.shared_image_policy == 'existing-only'
-        shell: bash
-        env:
-          PROVIDED_BARE_IMAGE: ${{ inputs.docker_e2e_bare_image }}
-          PROVIDED_FUNCTIONAL_IMAGE: ${{ inputs.docker_e2e_functional_image }}
-          SHARED_IMAGE_POLICY: ${{ inputs.shared_image_policy }}
-        run: |
-          set -euo pipefail
-          bare_exists=0
-          functional_exists=0
-          needs_build=0
-
-          if [[ "${{ steps.plan.outputs.needs_bare_image }}" == "1" ]]; then
-            if docker manifest inspect "${{ steps.image.outputs.bare_image }}" >/dev/null 2>&1; then
-              bare_exists=1
-              echo "Shared Docker E2E bare image already exists: ${{ steps.image.outputs.bare_image }}"
-            elif [[ -n "$PROVIDED_BARE_IMAGE" ]]; then
-              echo "Provided bare Docker E2E image does not exist: $PROVIDED_BARE_IMAGE" >&2
-              exit 1
-            else
-              needs_build=1
-            fi
-          fi
-
-          if [[ "${{ steps.plan.outputs.needs_functional_image }}" == "1" ]]; then
-            if docker manifest inspect "${{ steps.image.outputs.functional_image }}" >/dev/null 2>&1; then
-              functional_exists=1
-              echo "Shared Docker E2E functional image already exists: ${{ steps.image.outputs.functional_image }}"
-            elif [[ -n "$PROVIDED_FUNCTIONAL_IMAGE" ]]; then
-              echo "Provided functional Docker E2E image does not exist: $PROVIDED_FUNCTIONAL_IMAGE" >&2
-              exit 1
-            else
-              needs_build=1
-            fi
-          fi
-
-          if [[ "$SHARED_IMAGE_POLICY" == "existing-only" && "$needs_build" == "1" ]]; then
-            echo "shared_image_policy=existing-only forbids building or pushing missing shared images." >&2
-            exit 1
-          fi
-
-          echo "bare_exists=$bare_exists" >> "$GITHUB_OUTPUT"
-          echo "functional_exists=$functional_exists" >> "$GITHUB_OUTPUT"
-          echo "needs_build=$needs_build" >> "$GITHUB_OUTPUT"
-
       - name: Build bare Docker E2E image artifact
-        if: inputs.shared_image_policy == 'no-push-artifact' && steps.plan.outputs.needs_bare_image == '1' && inputs.shared_image_artifact_id == ''
+        if: steps.plan.outputs.needs_bare_image == '1' && fromJSON(inputs.candidate_artifact_json || '{}').imageArtifactId == ''
         shell: bash
         env:
           CACHE_IMAGE_REF: ${{ steps.image.outputs.bare_cache_image }}
@@ -2188,7 +1267,7 @@ jobs:
             .release-harness
 
       - name: Build functional Docker E2E image artifact
-        if: inputs.shared_image_policy == 'no-push-artifact' && steps.plan.outputs.needs_functional_image == '1' && inputs.shared_image_artifact_id == ''
+        if: steps.plan.outputs.needs_functional_image == '1' && fromJSON(inputs.candidate_artifact_json || '{}').imageArtifactId == ''
         shell: bash
         env:
           IMAGE_REF: ${{ steps.image.outputs.functional_image }}
@@ -2219,7 +1298,7 @@ jobs:
 
       - name: Build cron requester browser image artifact
         id: cron_requester_image
-        if: inputs.shared_image_policy == 'no-push-artifact' && steps.plan.outputs.needs_cron_requester_image == '1' && inputs.shared_image_artifact_id == ''
+        if: steps.plan.outputs.needs_cron_requester_image == '1' && fromJSON(inputs.candidate_artifact_json || '{}').imageArtifactId == ''
         shell: bash
         env:
           FUNCTIONAL_IMAGE: ${{ steps.image.outputs.functional_image }}
@@ -2238,7 +1317,7 @@ jobs:
 
       - name: Pack Docker E2E image artifact
         id: image_artifact
-        if: inputs.shared_image_policy == 'no-push-artifact' && steps.plan.outputs.needs_e2e_image == '1' && inputs.shared_image_artifact_id == ''
+        if: steps.plan.outputs.needs_e2e_image == '1' && fromJSON(inputs.candidate_artifact_json || '{}').imageArtifactId == ''
         shell: bash
         env:
           BARE_IMAGE: ${{ steps.image.outputs.bare_image }}
@@ -2277,7 +1356,7 @@ jobs:
 
       - name: Upload Docker E2E image artifact
         id: upload_image_artifact
-        if: inputs.shared_image_policy == 'no-push-artifact' && steps.plan.outputs.needs_e2e_image == '1' && inputs.shared_image_artifact_id == ''
+        if: steps.plan.outputs.needs_e2e_image == '1' && fromJSON(inputs.candidate_artifact_json || '{}').imageArtifactId == ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.image_artifact.outputs.artifact_name }}
@@ -2288,29 +1367,29 @@ jobs:
 
       - name: Emit immutable release candidate tuple
         id: candidate_manifest
-        if: inputs.package_only || steps.plan.outputs.needs_e2e_image == '1'
+        if: steps.plan.outputs.needs_package == '1' || steps.plan.outputs.needs_e2e_image == '1'
         env:
-          PACKAGE_ONLY: ${{ inputs.package_only || false }}
-          IMAGE_ARCHIVE_SHA256: ${{ steps.image_artifact.outputs.archive_sha256 || inputs.shared_image_archive_sha256 }}
-          IMAGE_ARTIFACT_DIGEST: ${{ steps.upload_image_artifact.outputs.artifact-digest || inputs.shared_image_artifact_digest }}
-          IMAGE_ARTIFACT_ID: ${{ steps.upload_image_artifact.outputs.artifact-id || inputs.shared_image_artifact_id }}
-          IMAGE_ARTIFACT_NAME: ${{ steps.image_artifact.outputs.artifact_name || inputs.shared_image_artifact_name }}
-          IMAGE_ARTIFACT_RUN_ATTEMPT: ${{ steps.upload_image_artifact.outputs.artifact-id && github.run_attempt || inputs.shared_image_artifact_run_attempt }}
-          IMAGE_ARTIFACT_RUN_ID: ${{ steps.upload_image_artifact.outputs.artifact-id && github.run_id || inputs.shared_image_artifact_run_id }}
-          PACKAGE_ARTIFACT_DIGEST: ${{ steps.upload_package.outputs.artifact-digest || (needs.validate_selected_ref.outputs.package_artifact_present == 'true' && inputs.package_artifact_digest || '') }}
-          PACKAGE_ARTIFACT_ID: ${{ steps.upload_package.outputs.artifact-id || (needs.validate_selected_ref.outputs.package_artifact_present == 'true' && inputs.package_artifact_id || '') }}
-          PACKAGE_ARTIFACT_NAME: ${{ steps.upload_package.outputs.artifact-id && format('docker-e2e-package-{0}-{1}', github.run_id, github.run_attempt) || (needs.validate_selected_ref.outputs.package_artifact_present == 'true' && inputs.package_artifact_name || '') }}
-          PACKAGE_ARTIFACT_RUN_ATTEMPT: ${{ steps.upload_package.outputs.artifact-id && github.run_attempt || (needs.validate_selected_ref.outputs.package_artifact_present == 'true' && inputs.package_artifact_run_attempt || '') }}
-          PACKAGE_ARTIFACT_RUN_ID: ${{ steps.upload_package.outputs.artifact-id && github.run_id || (needs.validate_selected_ref.outputs.package_artifact_present == 'true' && inputs.package_artifact_run_id || '') }}
+          NEEDS_E2E_IMAGE: ${{ steps.plan.outputs.needs_e2e_image }}
+          IMAGE_ARCHIVE_SHA256: ${{ steps.image_artifact.outputs.archive_sha256 || fromJSON(inputs.candidate_artifact_json || '{}').imageArchiveSha256 }}
+          IMAGE_ARTIFACT_DIGEST: ${{ steps.upload_image_artifact.outputs.artifact-digest || fromJSON(inputs.candidate_artifact_json || '{}').imageArtifactDigest }}
+          IMAGE_ARTIFACT_ID: ${{ steps.upload_image_artifact.outputs.artifact-id || fromJSON(inputs.candidate_artifact_json || '{}').imageArtifactId }}
+          IMAGE_ARTIFACT_NAME: ${{ steps.image_artifact.outputs.artifact_name || fromJSON(inputs.candidate_artifact_json || '{}').imageArtifactName }}
+          IMAGE_ARTIFACT_RUN_ATTEMPT: ${{ steps.upload_image_artifact.outputs.artifact-id && github.run_attempt || fromJSON(inputs.candidate_artifact_json || '{}').imageArtifactRunAttempt }}
+          IMAGE_ARTIFACT_RUN_ID: ${{ steps.upload_image_artifact.outputs.artifact-id && github.run_id || fromJSON(inputs.candidate_artifact_json || '{}').imageArtifactRunId }}
+          PACKAGE_ARTIFACT_DIGEST: ${{ steps.upload_package.outputs.artifact-digest || (needs.validate_selected_ref.outputs.package_artifact_present == 'true' && fromJSON(inputs.candidate_artifact_json || '{}').packageArtifactDigest || '') }}
+          PACKAGE_ARTIFACT_ID: ${{ steps.upload_package.outputs.artifact-id || (needs.validate_selected_ref.outputs.package_artifact_present == 'true' && fromJSON(inputs.candidate_artifact_json || '{}').packageArtifactId || '') }}
+          PACKAGE_ARTIFACT_NAME: ${{ steps.upload_package.outputs.artifact-id && format('docker-e2e-package-{0}-{1}', github.run_id, github.run_attempt) || (needs.validate_selected_ref.outputs.package_artifact_present == 'true' && fromJSON(inputs.candidate_artifact_json || '{}').packageArtifactName || '') }}
+          PACKAGE_ARTIFACT_RUN_ATTEMPT: ${{ steps.upload_package.outputs.artifact-id && github.run_attempt || (needs.validate_selected_ref.outputs.package_artifact_present == 'true' && fromJSON(inputs.candidate_artifact_json || '{}').packageArtifactRunAttempt || '') }}
+          PACKAGE_ARTIFACT_RUN_ID: ${{ steps.upload_package.outputs.artifact-id && github.run_id || (needs.validate_selected_ref.outputs.package_artifact_present == 'true' && fromJSON(inputs.candidate_artifact_json || '{}').packageArtifactRunId || '') }}
           PACKAGE_FILE_NAME: ${{ steps.package.outputs.file_name }}
           PACKAGE_SHA256: ${{ steps.package.outputs.sha256 }}
           PACKAGE_SOURCE_SHA: ${{ steps.package.outputs.source_sha }}
           PACKAGE_VERSION: ${{ steps.package.outputs.version }}
-          PREPUBLISH_PLUGIN_REGISTRY_ARTIFACT_DIGEST: ${{ steps.upload_prepublish_plugin_registry.outputs.artifact-digest || inputs.prepublish_plugin_registry_artifact_digest }}
-          PREPUBLISH_PLUGIN_REGISTRY_ARTIFACT_ID: ${{ steps.upload_prepublish_plugin_registry.outputs.artifact-id || inputs.prepublish_plugin_registry_artifact_id }}
-          PREPUBLISH_PLUGIN_REGISTRY_ARTIFACT_NAME: ${{ steps.upload_prepublish_plugin_registry.outputs.artifact-id && format('docker-e2e-prepublish-plugin-registry-{0}-{1}', github.run_id, github.run_attempt) || inputs.prepublish_plugin_registry_artifact_name }}
-          PREPUBLISH_PLUGIN_REGISTRY_ARTIFACT_RUN_ATTEMPT: ${{ steps.upload_prepublish_plugin_registry.outputs.artifact-id && github.run_attempt || inputs.prepublish_plugin_registry_artifact_run_attempt }}
-          PREPUBLISH_PLUGIN_REGISTRY_ARTIFACT_RUN_ID: ${{ steps.upload_prepublish_plugin_registry.outputs.artifact-id && github.run_id || inputs.prepublish_plugin_registry_artifact_run_id }}
+          PREPUBLISH_PLUGIN_REGISTRY_ARTIFACT_DIGEST: ${{ steps.upload_prepublish_plugin_registry.outputs.artifact-digest || fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactDigest }}
+          PREPUBLISH_PLUGIN_REGISTRY_ARTIFACT_ID: ${{ steps.upload_prepublish_plugin_registry.outputs.artifact-id || fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactId }}
+          PREPUBLISH_PLUGIN_REGISTRY_ARTIFACT_NAME: ${{ steps.upload_prepublish_plugin_registry.outputs.artifact-id && format('docker-e2e-prepublish-plugin-registry-{0}-{1}', github.run_id, github.run_attempt) || fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactName }}
+          PREPUBLISH_PLUGIN_REGISTRY_ARTIFACT_RUN_ATTEMPT: ${{ steps.upload_prepublish_plugin_registry.outputs.artifact-id && github.run_attempt || fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactRunAttempt }}
+          PREPUBLISH_PLUGIN_REGISTRY_ARTIFACT_RUN_ID: ${{ steps.upload_prepublish_plugin_registry.outputs.artifact-id && github.run_id || fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactRunId }}
           PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256: ${{ steps.prepublish_plugin_registry.outputs.manifest_sha256 }}
           NEEDS_PREPUBLISH_PLUGIN_REGISTRY: ${{ steps.prepublish_plugin_registry.outputs.manifest_sha256 != '' && '1' || '0' }}
         shell: bash
@@ -2332,7 +1411,7 @@ jobs:
             --arg imageArtifactRunId "$IMAGE_ARTIFACT_RUN_ID" \
             --arg imageArtifactRunAttempt "$IMAGE_ARTIFACT_RUN_ATTEMPT" \
             --arg imageArchiveSha256 "$IMAGE_ARCHIVE_SHA256" \
-            '$ARGS.named | if env.PACKAGE_ONLY == "true" then with_entries(select(.key | startswith("package"))) else . end')"
+            '$ARGS.named | if env.NEEDS_E2E_IMAGE == "1" then . else with_entries(select(.key | startswith("package"))) end')"
           jq -e 'all(.[]; type == "string" and length > 0)' <<< "$json" >/dev/null
           if [[ "$NEEDS_PREPUBLISH_PLUGIN_REGISTRY" == "1" ]]; then
             registry_json="$(jq -cn \
@@ -2369,7 +1448,7 @@ jobs:
       - name: Resolve exact trusted workflow identity
         id: workflow
         env:
-          EXPECTED_WORKFLOW_PATH: .github/workflows/openclaw-live-and-e2e-checks-reusable.yml
+          EXPECTED_WORKFLOW_PATH: .github/workflows/prepare-docker-candidate.yml
           EXPECTED_WORKFLOW_REPOSITORY: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           JOB_CONTEXT: ${{ toJSON(job) }}
@@ -2396,7 +1475,7 @@ jobs:
           }
           if (
             expectedWorkflowPath !==
-              ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml" ||
+              ".github/workflows/prepare-docker-candidate.yml" ||
             job.workflow_file_path !== expectedWorkflowPath
           ) {
             throw new Error("job.workflow_file_path must identify the candidate publisher workflow");

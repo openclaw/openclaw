@@ -11,7 +11,7 @@ const steps = (workflow: string, job: string) =>
   ).jobs[job]!.steps;
 
 it.each([
-  ["openclaw-live-and-e2e-checks-reusable", "validate_docker_lanes"],
+  ["openclaw-qa-docker-suites", "validate_docker_lanes"],
   ["openclaw-qa-live-suites", "validate_live_provider_suites"],
   ["openclaw-qa-live-suites", "validate_live_docker_provider_suites"],
 ])("reclaims disk before setup only on selected hosted Linux jobs: %s %s", (workflow, job) => {

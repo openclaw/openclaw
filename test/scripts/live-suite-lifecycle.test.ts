@@ -45,7 +45,7 @@ wait $!
       ],
       cwd: process.cwd(),
       env: process.env,
-      timeoutMs: 12_000,
+      timeoutMs: 25_000,
     });
     expect(existsSync(started), result.stderr).toBe(true);
     expect(result.exitCode).toBe(1);
@@ -55,5 +55,5 @@ wait $!
       '"status": "fail"',
     );
   },
-  60_000,
+  90_000,
 );

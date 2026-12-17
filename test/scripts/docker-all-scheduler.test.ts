@@ -83,7 +83,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await receipts.close();
 });
-const LIVE_E2E_WORKFLOW = ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml";
+const QA_DOCKER_WORKFLOW = ".github/workflows/openclaw-qa-docker-suites.yml";
 type DockerCandidatePlan = Parameters<typeof validateDockerCandidateEnvironment>[1];
 
 function candidatePlan({
@@ -129,7 +129,7 @@ function writeFrozenScenarioContract(root: string, scenarios: string[]): string 
 }
 
 function expectDeclaredDispatchInputs(command: string): void {
-  const workflow = parse(readFileSync(LIVE_E2E_WORKFLOW, "utf8")) as {
+  const workflow = parse(readFileSync(QA_DOCKER_WORKFLOW, "utf8")) as {
     on?: { workflow_dispatch?: { inputs?: Record<string, unknown> } };
   };
   const declared = new Set(Object.keys(workflow.on?.workflow_dispatch?.inputs ?? {}));
@@ -537,18 +537,13 @@ describe("scripts/test-docker-all scheduler", () => {
     });
   });
 
-  it("pins supplied images without losing registry reuse in rerun commands", () => {
+  it("pins supplied images by registry digest or local image ID", () => {
     const Id = `sha256:${"a".repeat(64)}`;
     const pinned = `ghcr.io/openclaw/openclaw-docker-e2e-bare@sha256:${"b".repeat(64)}`;
     const image = "ghcr.io/openclaw/openclaw-docker-e2e-bare:pkg-1";
     const other = `ghcr.io/openclaw/mirror@sha256:${"c".repeat(64)}`;
     const reference = immutableImageReference(image, { Id, RepoDigests: [other, pinned] });
     expect(reference).toBe(pinned);
-    expect(
-      githubWorkflowRerunCommand(["config-reload"], "f".repeat(40), {
-        OPENCLAW_DOCKER_E2E_BARE_IMAGE: reference,
-      }),
-    ).toContain(`docker_e2e_bare_image='${pinned}'`);
     expect(immutableImageReference("openclaw-docker-e2e-bare:base-1", { Id })).toBe(Id);
     expect(immutableImageReference(image, { Id, RepoDigests: [other] })).toBe(Id);
   });
@@ -830,7 +825,7 @@ describe("scripts/test-docker-all scheduler", () => {
     expect(result.stderr).not.toContain("at ");
   });
 
-  it("reuses only registry-backed images in generated workflow reruns", () => {
+  it("carries only declared inputs in generated workflow reruns", () => {
     const localCommand = githubWorkflowRerunCommand(["install-e2e"], "a".repeat(40), {
       GITHUB_REF_NAME: "full-release-validation-temp-deleted",
       GITHUB_RUN_ID: "12345",
@@ -841,9 +836,6 @@ describe("scripts/test-docker-all scheduler", () => {
     expect(localCommand).not.toContain("--ref 'full-release-validation-temp-deleted'");
     expect(localCommand).not.toContain("package_artifact_run_id=");
     expect(localCommand).not.toContain("package_artifact_name=");
-    expect(localCommand).not.toContain("docker_e2e_bare_image=");
-    expect(localCommand).not.toContain("docker_e2e_functional_image=");
-    expect(localCommand).not.toContain("shared_image_policy=existing-only");
     expectDeclaredDispatchInputs(localCommand);
 
     const registryCommand = githubWorkflowRerunCommand(["install-e2e"], "b".repeat(40), {
@@ -857,7 +849,7 @@ describe("scripts/test-docker-all scheduler", () => {
     });
     expect(registryCommand).toBe(
       [
-        "gh workflow run 'openclaw-live-and-e2e-checks-reusable.yml' --ref 'main'",
+        "gh workflow run 'openclaw-qa-docker-suites.yml' --ref 'main'",
         `-f ref='${"b".repeat(40)}'`,
         "-f include_release_path_suites=false",
         "-f include_openwebui=false",
@@ -866,9 +858,6 @@ describe("scripts/test-docker-all scheduler", () => {
         "-f published_upgrade_survivor_baseline='openclaw@2026.5.3'",
         "-f published_upgrade_survivor_baselines='openclaw@2026.5.3 openclaw@2026.5.2'",
         "-f published_upgrade_survivor_scenarios='plugin-dependency-cleanup'",
-        "-f docker_e2e_bare_image='ghcr.io/openclaw/openclaw-docker-e2e-bare:test'",
-        "-f docker_e2e_functional_image='ghcr.io/openclaw/openclaw-docker-e2e-functional:test'",
-        "-f shared_image_policy=existing-only",
       ].join(" "),
     );
     expectDeclaredDispatchInputs(registryCommand);

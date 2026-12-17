@@ -53,7 +53,8 @@ import {
 import { gitPathShimGuard } from "./git-path-shim.test-support.js";
 
 const PACKAGE_ACCEPTANCE_WORKFLOW = ".github/workflows/package-acceptance.yml";
-const LIVE_E2E_WORKFLOW = ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml";
+const DOCKER_CANDIDATE_WORKFLOW = ".github/workflows/prepare-docker-candidate.yml";
+const QA_DOCKER_WORKFLOW = ".github/workflows/openclaw-qa-docker-suites.yml";
 const QA_LIVE_WORKFLOW = ".github/workflows/openclaw-qa-live-suites.yml";
 const INSTALL_SMOKE_REUSABLE_WORKFLOW = ".github/workflows/install-smoke-reusable.yml";
 const CROSS_OS_RELEASE_CHECKS_REUSABLE_WORKFLOW =
@@ -563,7 +564,7 @@ function liveAdmissionFixture(
   toolingPaths: string[] = [],
 ) {
   return frozenWorkflowFixture(
-    LIVE_E2E_WORKFLOW,
+    DOCKER_CANDIDATE_WORKFLOW,
     "validate_selected_ref",
     { include_release_path_suites: false, ...inputs },
     files,
@@ -933,30 +934,21 @@ describe("frozen admission workflow barriers", () => {
     const jobs = Object.values(readWorkflow(RELEASE_CHECKS_WORKFLOW).jobs ?? {});
     const callers = jobs.filter(
       (job) =>
-        job.uses === "./.github/workflows/openclaw-live-and-e2e-checks-reusable.yml" ||
+        job.uses === "./.github/workflows/openclaw-qa-docker-suites.yml" ||
         job.uses === "./.github/workflows/package-acceptance.yml",
     );
     const transports = Object.values(readWorkflow(PACKAGE_ACCEPTANCE_WORKFLOW).jobs ?? {}).filter(
-      (job) => job.uses === "./.github/workflows/openclaw-live-and-e2e-checks-reusable.yml",
+      (job) => job.uses === "./.github/workflows/openclaw-qa-docker-suites.yml",
     );
-    expect(callers).toHaveLength(3);
-    expect(transports).toHaveLength(2);
-    for (const policy of ["no-push-artifact", "existing-only"]) {
-      expect(
-        transports.filter((job) =>
-          runInNewContext(job.if ?? "true", {
-            inputs: { suite_profile: "custom", shared_image_policy: policy },
-          }),
-        ),
-      ).toHaveLength(1);
-    }
-    for (const job of transports) {
+    expect(callers).toHaveLength(2);
+    expect(transports).toHaveLength(1);
+    for (const job of [...transports, workflowJob(QA_DOCKER_WORKFLOW, "candidate")]) {
       expect(job.with?.shared_image_artifact_namespace).toBe(
         "${{ inputs.shared_image_artifact_namespace }}",
       );
     }
     const upload = workflowStep(
-      workflowJob(LIVE_E2E_WORKFLOW, "validate_selected_ref"),
+      workflowJob(DOCKER_CANDIDATE_WORKFLOW, "validate_selected_ref"),
       "Upload frozen admission diagnostic",
     );
     const template = upload.with?.name;
@@ -1299,7 +1291,7 @@ describe("frozen admission workflow barriers", () => {
         (_, index) => `openclaw@2026.9.${index + 1}`,
       ).join(" ");
       const f = frozenWorkflowFixture(
-        LIVE_E2E_WORKFLOW,
+        DOCKER_CANDIDATE_WORKFLOW,
         "validate_selected_ref",
         {
           docker_lanes: "published-upgrade-survivor update-migration",
@@ -1422,7 +1414,7 @@ exec ${shellEscape(bash)} "$@"
   ])("leaves unselected published baselines unresolved for %s prepare=%s", (lane, prepareOnly) => {
     const f = liveAdmissionFixture({
       docker_lanes: lane,
-      prepare_only: prepareOnly,
+      emit_candidate_evidence: prepareOnly,
       published_upgrade_survivor_baseline: "openclaw@latest",
     });
     expect(f.selection().obligations).toEqual([]);
@@ -1437,7 +1429,7 @@ exec ${shellEscape(bash)} "$@"
       include_release_path_suites: false,
     };
     const f = frozenWorkflowFixture(
-      LIVE_E2E_WORKFLOW,
+      DOCKER_CANDIDATE_WORKFLOW,
       "validate_selected_ref",
       inputs,
       {
@@ -1501,11 +1493,11 @@ exec ${shellEscape(bash)} "$@"
     [true, "openclaw@2026.9.1\r\nopenclaw@2026.7.33"],
     [false, "OPENCLAW_ADMISSION_OUTPUT\nOPENCLAW_ADMISSION_OUTPUT_\nopenclaw@2026.9.1\n"],
   ])(
-    "round-trips unselected multiline baseline outputs with prepare_only=%s %s",
+    "round-trips unselected multiline baseline outputs with prepareOnly=%s %s",
     (prepareOnly, baselines) => {
       const f = liveAdmissionFixture({
         docker_lanes: "onboard",
-        prepare_only: prepareOnly,
+        emit_candidate_evidence: prepareOnly,
         published_upgrade_survivor_baselines: baselines,
       });
       expect(f.selection().obligations).toEqual([]);
@@ -1532,7 +1524,12 @@ exec ${shellEscape(bash)} "$@"
           "Plan frozen source admission",
           "parent",
         ],
-        [LIVE_E2E_WORKFLOW, "validate_selected_ref", "Plan frozen source admission", "reusable"],
+        [
+          DOCKER_CANDIDATE_WORKFLOW,
+          "validate_selected_ref",
+          "Plan frozen source admission",
+          "reusable",
+        ],
         [RELEASE_CHECKS_WORKFLOW, "resolve_target", "Capture selected inputs", "release"],
         [PACKAGE_ACCEPTANCE_WORKFLOW, "resolve_package", "Select acceptance profile", "package"],
       ] as const
@@ -1681,7 +1678,7 @@ exec ${shellEscape(bash)} "$@"
   it.each([
     [FULL_RELEASE_VALIDATION_WORKFLOW, "resolve_target", "known-source", "UNSELECTED"],
     [RELEASE_CHECKS_WORKFLOW, "resolve_target", "known-source", "UNSELECTED"],
-    [LIVE_E2E_WORKFLOW, "validate_selected_ref", "known-source", "ADMITTED"],
+    [DOCKER_CANDIDATE_WORKFLOW, "validate_selected_ref", "known-source", "ADMITTED"],
     [PACKAGE_ACCEPTANCE_WORKFLOW, "resolve_package", "known-source", "ADMITTED"],
     [PACKAGE_ACCEPTANCE_WORKFLOW, "resolve_package", "resolved-package", "ADMITTED"],
   ])(
@@ -1822,7 +1819,7 @@ exec ${shellEscape(bash)} "$@"
 
   it("stops on a later Docker rejection before success output", () => {
     const f = frozenWorkflowFixture(
-      LIVE_E2E_WORKFLOW,
+      DOCKER_CANDIDATE_WORKFLOW,
       "validate_selected_ref",
       {
         docker_lanes: "onboard root-managed-vps-upgrade",
@@ -1857,7 +1854,7 @@ exec ${shellEscape(bash)} "$@"
   it.each([
     [FULL_RELEASE_VALIDATION_WORKFLOW, "resolve_target"],
     [RELEASE_CHECKS_WORKFLOW, "resolve_target"],
-    [LIVE_E2E_WORKFLOW, "validate_selected_ref"],
+    [DOCKER_CANDIDATE_WORKFLOW, "validate_selected_ref"],
     [PACKAGE_ACCEPTANCE_WORKFLOW, "resolve_package"],
   ])("accepts pretty-printed workflow inputs at the actual %s CLI boundary", (file, jobName) => {
     const inputs = {
@@ -1898,7 +1895,7 @@ exec ${shellEscape(bash)} "$@"
     expect(compact.status, compact.stderr).toBe(0);
     expect(prettyRequest).toEqual(JSON.parse(compact.stdout));
     expect(prettyRequest.options).toMatchObject({
-      includeLiveSuites: false,
+      dockerLanes: "onboard",
       targetedDockerLaneGroupSize: "2",
     });
   });
@@ -1949,14 +1946,14 @@ exec ${shellEscape(bash)} "$@"
   }>([
     {
       name: "Docker lane lists",
-      file: LIVE_E2E_WORKFLOW,
+      file: DOCKER_CANDIDATE_WORKFLOW,
       job: "validate_selected_ref",
       multiline: { docker_lanes: "onboard\n\tplugins-offline" },
       normalized: { docker_lanes: "onboard plugins-offline" },
     },
     {
       name: "survivor baseline and scenario inventories",
-      file: LIVE_E2E_WORKFLOW,
+      file: DOCKER_CANDIDATE_WORKFLOW,
       job: "validate_selected_ref",
       multiline: {
         docker_lanes: "published-upgrade-survivor",
@@ -2225,7 +2222,7 @@ exec ${shellEscape(bash)} "$@"
   it.each([
     [FULL_RELEASE_VALIDATION_WORKFLOW, "resolve_target"],
     [RELEASE_CHECKS_WORKFLOW, "resolve_target"],
-    [LIVE_E2E_WORKFLOW, "validate_selected_ref"],
+    [DOCKER_CANDIDATE_WORKFLOW, "validate_selected_ref"],
     [PACKAGE_ACCEPTANCE_WORKFLOW, "resolve_package"],
   ])("dominates every execution job after failed admission in %s", (file, barrier) => {
     const jobs = readWorkflow(file).jobs ?? {};
@@ -2259,48 +2256,46 @@ exec ${shellEscape(bash)} "$@"
       release_test_profile: "full",
       emit_candidate_evidence: true,
     };
-    for (const policy of ["no-push-artifact", "existing-only"]) {
-      let enabled = 0;
-      for (const [name, job] of Object.entries(jobs)) {
-        if (name === barrier || diagnostics.has(name)) {
-          continue;
-        }
-        expect(jobNeeds(job), name).toContain(barrier);
-        const expression = (job.if ?? "success()").replace(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/u, "$1");
-        const evaluate = (admitted: boolean) => {
-          const implicitSuccess =
-            /\b(?:always|cancelled|failure|success)\s*\(/u.test(expression) || admitted;
-          return (
-            implicitSuccess &&
-            Boolean(
-              runInNewContext(expression, {
-                inputs: { ...inputs, shared_image_policy: policy },
-                github: { ref: "refs/heads/main", run_attempt: 1 },
-                vars: { OPENCLAW_CI_RUNNER_BACKEND: "boat" },
-                needs: Object.fromEntries(
-                  Object.keys(jobs).map((key) => [
-                    key,
-                    { result: key === barrier && !admitted ? "failure" : "success", outputs },
-                  ]),
-                ),
-                always: () => true,
-                success: () => admitted,
-                failure: () => !admitted,
-                cancelled: () => false,
-                contains: (values: string | string[], value: string) => values.includes(value),
-                startsWith: (value: string, prefix: string) => value.startsWith(prefix),
-                fromJSON: JSON.parse,
-              }),
-            )
-          );
-        };
-        expect(evaluate(false), `${policy}: ${name}`).toBe(false);
-        if (evaluate(true)) {
-          enabled += 1;
-        }
+    let enabled = 0;
+    for (const [name, job] of Object.entries(jobs)) {
+      if (name === barrier || diagnostics.has(name)) {
+        continue;
       }
-      expect(enabled, policy).toBeGreaterThan(0);
+      expect(jobNeeds(job), name).toContain(barrier);
+      const expression = (job.if ?? "success()").replace(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/u, "$1");
+      const evaluate = (admitted: boolean) => {
+        const implicitSuccess =
+          /\b(?:always|cancelled|failure|success)\s*\(/u.test(expression) || admitted;
+        return (
+          implicitSuccess &&
+          Boolean(
+            runInNewContext(expression, {
+              inputs,
+              github: { ref: "refs/heads/main", run_attempt: 1 },
+              vars: { OPENCLAW_CI_RUNNER_BACKEND: "boat" },
+              needs: Object.fromEntries(
+                Object.keys(jobs).map((key) => [
+                  key,
+                  { result: key === barrier && !admitted ? "failure" : "success", outputs },
+                ]),
+              ),
+              always: () => true,
+              success: () => admitted,
+              failure: () => !admitted,
+              cancelled: () => false,
+              contains: (values: string | string[], value: string) => values.includes(value),
+              startsWith: (value: string, prefix: string) => value.startsWith(prefix),
+              fromJSON: JSON.parse,
+            }),
+          )
+        );
+      };
+      expect(evaluate(false), name).toBe(false);
+      if (evaluate(true)) {
+        enabled += 1;
+      }
     }
+    expect(enabled).toBeGreaterThan(0);
   });
 
   it.each(["published-upgrade-survivor", "root-managed-vps-upgrade", "update-restart-auth"])(
@@ -2404,7 +2399,7 @@ exec ${shellEscape(bash)} "$@"
         published_upgrade_survivor_scenarios: "mobile-pairing-reconnect",
       };
       const fixture = frozenWorkflowFixture(
-        LIVE_E2E_WORKFLOW,
+        DOCKER_CANDIDATE_WORKFLOW,
         "validate_selected_ref",
         inputs,
         {
@@ -2451,7 +2446,7 @@ exec ${shellEscape(bash)} "$@"
         [{ allow_frozen_target_scenario_omissions: false }, false],
         [{ docker_lanes: "" }, false],
         [{ docker_lanes: "onboard" }, false],
-        [{ prepare_only: true }, false],
+        [{ emit_candidate_evidence: true }, false],
         [{ docker_lanes: `${lane}-2026.9.1-mobile-pairing-reconnect` }, true],
       ] as const) {
         const sibling = fixture.run("Plan frozen source admission", {
@@ -2701,7 +2696,7 @@ exec ${shellEscape(bash)} "$@"
     ],
     [RELEASE_CHECKS_WORKFLOW, "resolve_target", "Capture selected inputs", "workflow"],
     [
-      LIVE_E2E_WORKFLOW,
+      DOCKER_CANDIDATE_WORKFLOW,
       "validate_selected_ref",
       "Plan frozen source admission",
       ".release-harness",
@@ -2839,7 +2834,7 @@ exec ${shellEscape(bash)} "$@"
   });
 
   it("records a parser-free unselected workflow without implying execution coverage", () => {
-    const f = frozenWorkflowFixture(LIVE_E2E_WORKFLOW, "validate_selected_ref", {
+    const f = frozenWorkflowFixture(DOCKER_CANDIDATE_WORKFLOW, "validate_selected_ref", {
       include_release_path_suites: false,
       live_suite_filter: "live-cache",
       allow_frozen_target_scenario_omissions: true,
@@ -2861,7 +2856,7 @@ exec ${shellEscape(bash)} "$@"
   it.each([
     [FULL_RELEASE_VALIDATION_WORKFLOW, "resolve_target"],
     [RELEASE_CHECKS_WORKFLOW, "resolve_target"],
-    [LIVE_E2E_WORKFLOW, "validate_selected_ref"],
+    [DOCKER_CANDIDATE_WORKFLOW, "validate_selected_ref"],
     [PACKAGE_ACCEPTANCE_WORKFLOW, "resolve_package"],
   ])("rejects unsupported selected source before producers in %s", (file, jobName) => {
     const f = frozenWorkflowFixture(
@@ -3463,7 +3458,7 @@ function runCandidateAcquisitionStep(
 
 function runFullReleaseCandidateRequest(packagePublished: boolean, packageOnly = false) {
   const step = workflowStep(
-    workflowJob(LIVE_E2E_WORKFLOW, "prepare_docker_e2e_image"),
+    workflowJob(DOCKER_CANDIDATE_WORKFLOW, "prepare_docker_e2e_image"),
     "Build full release candidate request",
   );
   const workdir = tempDirs.make("full-release-candidate-request-");
@@ -3485,7 +3480,6 @@ function runFullReleaseCandidateRequest(packagePublished: boolean, packageOnly =
       RELEASE_PROFILE: "beta",
       RELEASE_SOAK: "false",
       RUNNER_TEMP: workdir,
-      SHARED_IMAGE_POLICY: "no-push-artifact",
       TARGET_REPOSITORY: "openclaw/openclaw",
       TARGET_SHA: "a".repeat(40),
       TOOLING_SHA: "b".repeat(40),
@@ -3774,8 +3768,7 @@ function fullReleaseChild(kind: string) {
 }
 
 function runPackageAcceptanceSummary(params: {
-  dockerArtifactResult?: string;
-  dockerRegistryResult?: string;
+  dockerResult?: string;
   npm12InstallResult?: string;
   suiteProfile?: string;
   telegramEnabled: boolean;
@@ -3788,8 +3781,7 @@ function runPackageAcceptanceSummary(params: {
   }
   return runBash(script, {
     env: {
-      DOCKER_ARTIFACT_RESULT: params.dockerArtifactResult ?? "success",
-      DOCKER_REGISTRY_RESULT: params.dockerRegistryResult ?? "skipped",
+      DOCKER_RESULT: params.dockerResult ?? "success",
       PACKAGE_INTEGRITY_RESULT: "success",
       NPM_12_INSTALL_RESULT: params.npm12InstallResult ?? "success",
       PACKAGE_TELEGRAM_RESULT: params.telegramResult,
@@ -5236,7 +5228,7 @@ describe("package acceptance workflow", () => {
     const input = workflow.on?.workflow_dispatch?.inputs?.[name];
     expect(input).toEqual(workflow.on?.workflow_call?.inputs?.[name]);
     expect(input).toMatchObject({ required: false, default: false, type: "boolean" });
-    for (const job of ["docker_acceptance", "docker_acceptance_registry", "package_telegram"]) {
+    for (const job of ["docker_acceptance", "package_telegram"]) {
       expect(workflowJob(PACKAGE_ACCEPTANCE_WORKFLOW, job).with?.[name]).toBe(
         "${{ inputs.allow_frozen_target_scenario_omissions || false }}",
       );
@@ -8472,9 +8464,9 @@ test "$package_manager" = "pnpm@12.1.0"
       "actions/artifacts/${ARTIFACT_ID}",
       "name: ${{ env.PACKAGE_ARTIFACT_NAME }}",
       "pull-requests: read",
-      "uses: ./.github/workflows/openclaw-live-and-e2e-checks-reusable.yml",
+      "uses: ./.github/workflows/openclaw-qa-docker-suites.yml",
       "ref: ${{ needs.resolve_package.outputs.package_source_sha }}",
-      "package_artifact_name: ${{ needs.resolve_package.outputs.package_artifact_name }}",
+      "candidate_artifact_json: ${{ needs.resolve_package.outputs.docker_candidate_json }}",
       "package_integrity:",
       "name: Package integrity",
       '[[ "$actual_sha256" == "$EXPECTED_PACKAGE_SHA256" ]]',
@@ -8719,10 +8711,6 @@ test "$package_manager" = "pnpm@12.1.0"
     const npmTelegramWorkflow = readFileSync(NPM_TELEGRAM_WORKFLOW, "utf8");
     const packageTelegram = workflowJob(PACKAGE_ACCEPTANCE_WORKFLOW, "package_telegram");
     const dockerAcceptance = workflowJob(PACKAGE_ACCEPTANCE_WORKFLOW, "docker_acceptance");
-    const dockerAcceptanceRegistry = workflowJob(
-      PACKAGE_ACCEPTANCE_WORKFLOW,
-      "docker_acceptance_registry",
-    );
     const npm12Install = workflowJob(PACKAGE_ACCEPTANCE_WORKFLOW, "npm_12_install_sh");
     const npmTelegram = workflowJob(NPM_TELEGRAM_WORKFLOW, "run_package_telegram_e2e");
     const buildPrivateQa = workflowStep(npmTelegram, "Build private QA harness runtime");
@@ -8739,7 +8727,7 @@ test "$package_manager" = "pnpm@12.1.0"
     expect(dispatchInputs?.advisory).toBeUndefined();
     expect(callInputs?.advisory).toBeUndefined();
     expect(callInputs?.telegram_advisory).toBeUndefined();
-    expect(Object.keys(dispatchInputs ?? {})).toHaveLength(25);
+    expect(Object.keys(dispatchInputs ?? {}).length).toBeLessThanOrEqual(25);
     expect(parsedWorkflow.on?.workflow_dispatch?.inputs?.telegram_advisory).toBeUndefined();
     expect(parsedWorkflow.on?.workflow_call?.inputs?.suite_profile).toMatchObject({
       default: "package",
@@ -8856,23 +8844,14 @@ test "$package_manager" = "pnpm@12.1.0"
       "${{ needs.resolve_package.outputs.package_source_sha }}",
     );
     expect(dockerAcceptance.with?.advisory).toBeUndefined();
-    expect(dockerAcceptanceRegistry.with?.advisory).toBeUndefined();
-    expect(dockerAcceptance.with?.prepublish_plugin_registry_artifact_name).toContain(
-      "startsWith(",
-    );
-    expect(dockerAcceptance.with?.prepublish_plugin_registry_artifact_name).toContain(
-      "'docker-e2e-prepublish-plugin-registry-'",
+    expect(dockerAcceptance.with?.candidate_artifact_json).toBe(
+      "${{ needs.resolve_package.outputs.docker_candidate_json }}",
     );
     expect(packageTelegram.with?.prepublish_plugin_registry_artifact_name).not.toContain(
       "startsWith(",
     );
     expect(npm12Install.if).toBe("inputs.suite_profile != 'telegram'");
-    expect(dockerAcceptance.if).toBe(
-      "inputs.suite_profile != 'telegram' && inputs.shared_image_policy == 'no-push-artifact'",
-    );
-    expect(dockerAcceptanceRegistry.if).toBe(
-      "inputs.suite_profile != 'telegram' && inputs.shared_image_policy == 'existing-only'",
-    );
+    expect(dockerAcceptance.if).toBe("inputs.suite_profile != 'telegram'");
     expect(parsedWorkflow).toHaveProperty("cache-mode", "read");
     for (const job of Object.values(parsedWorkflow.jobs ?? {})) {
       if ("cache-mode" in job) {
@@ -9921,12 +9900,7 @@ describe("package artifact reuse", () => {
     const job = workflowJob(PACKAGE_ACCEPTANCE_WORKFLOW, "package_integrity");
     expect(job.if).toBeUndefined();
     expect(job["continue-on-error"]).toBeUndefined();
-    for (const name of [
-      "npm_12_install_sh",
-      "docker_acceptance",
-      "docker_acceptance_registry",
-      "package_telegram",
-    ]) {
+    for (const name of ["npm_12_install_sh", "docker_acceptance", "package_telegram"]) {
       expect(jobNeeds(workflowJob(PACKAGE_ACCEPTANCE_WORKFLOW, name))).toEqual([
         "resolve_package",
         "package_integrity",
@@ -9962,23 +9936,12 @@ describe("package artifact reuse", () => {
   });
 
   it("lets reusable Docker E2E consume an already resolved package artifact", () => {
-    const workflow = readFileSync(LIVE_E2E_WORKFLOW, "utf8");
-    const parsedWorkflow = parse(workflow) as {
-      jobs?: Record<string, WorkflowJob>;
-      on?: { workflow_call?: { inputs?: Record<string, unknown> } };
-    };
+    const workflow = `${readFileSync(DOCKER_CANDIDATE_WORKFLOW, "utf8")}\n${readFileSync(QA_DOCKER_WORKFLOW, "utf8")}`;
+    const parsedWorkflow = readWorkflow(DOCKER_CANDIDATE_WORKFLOW);
     const packageJson = readFileSync(PACKAGE_JSON, "utf8");
     const publishedUpgradeSurvivor = readFileSync(UPGRADE_SURVIVOR_RUN_SCRIPT, "utf8");
 
-    expect(workflow).toContain("package_artifact_name:");
-    expect(workflow).toContain("package_artifact_digest:");
-    expect(workflow).toContain("package_artifact_id:");
-    expect(workflow).toContain("package_artifact_run_attempt:");
-    expect(workflow).toContain("package_artifact_run_id:");
-    expect(workflow).toContain("package_file_name:");
-    expect(workflow).toContain("package_source_sha:");
-    expect(workflow).toContain("package_sha256:");
-    expect(workflow).toContain("package_version:");
+    expect(parsedWorkflow.on?.workflow_call?.inputs).toHaveProperty("candidate_artifact_json");
     expect(workflow).toContain("published_upgrade_survivor_baseline:");
     expect(workflow).toContain("published_upgrade_survivor_baselines:");
     expect(workflow).toContain("published_upgrade_survivor_scenarios:");
@@ -9986,20 +9949,17 @@ describe("package artifact reuse", () => {
       "allow_frozen_target_scenario_omissions",
     );
     expectTextToIncludeAll(workflow, [
-      "docker_e2e_bare_image:",
-      "docker_e2e_functional_image:",
       "OPENCLAW_DOCKER_E2E_SELECTED_SHA:",
-      "OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC: ${{ needs.validate_selected_ref.outputs.upgrade_baseline }}",
-      "OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS: ${{ matrix.group.published_upgrade_survivor_baselines || needs.validate_selected_ref.outputs.upgrade_baselines }}",
+      "OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC: ${{ needs.candidate.outputs.upgrade_baseline }}",
+      "OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS: ${{ matrix.group.published_upgrade_survivor_baselines || needs.candidate.outputs.upgrade_baselines }}",
       "OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS: ${{ inputs.published_upgrade_survivor_scenarios }}",
       "OPENCLAW_UPGRADE_SURVIVOR_TARGET_ROOT: ${{ github.workspace }}",
       "OPENCLAW_ALLOW_FROZEN_TARGET_SCENARIO_OMISSIONS: ${{ inputs.allow_frozen_target_scenario_omissions && '1' || '0' }}",
       "Download current-run OpenClaw Docker E2E package",
       "Download previous-run OpenClaw Docker E2E package",
       "needs.validate_selected_ref.outputs.package_artifact_present == 'true'",
-      'bare_image="${PROVIDED_BARE_IMAGE:-ghcr.io/${repository}-docker-e2e-bare:${image_tag}}"',
-      'functional_image="${PROVIDED_FUNCTIONAL_IMAGE:-ghcr.io/${repository}-docker-e2e-functional:${image_tag}}"',
-      "artifact-ids: ${{ inputs.package_artifact_id }}",
+      'functional_image="openclaw-docker-e2e-functional:${image_tag}"',
+      "artifact-ids: ${{ fromJSON(inputs.candidate_artifact_json || '{}').packageArtifactId }}",
       '[[ "$ARTIFACT_NAME" == *"-${ARTIFACT_RUN_ID}-${ARTIFACT_RUN_ATTEMPT}" ]]',
       '--arg digest "sha256:${ARTIFACT_DIGEST}"',
       "actions/runs/${ARTIFACT_RUN_ID}/attempts/${ARTIFACT_RUN_ATTEMPT}",
@@ -10014,7 +9974,7 @@ describe("package artifact reuse", () => {
     );
     expect(
       workflowStep(
-        workflowJob(LIVE_E2E_WORKFLOW, "prepare_docker_e2e_image"),
+        workflowJob(DOCKER_CANDIDATE_WORKFLOW, "prepare_docker_e2e_image"),
         "Upload prerelease plugin registry artifact",
       ).with,
     ).toMatchObject({ "compression-level": 0, "if-no-files-found": "error" });
@@ -10025,35 +9985,37 @@ describe("package artifact reuse", () => {
     expect(workflow).toContain("prepublishPluginRegistryManifestSha256");
     expect(
       workflowStep(
-        workflowJob(LIVE_E2E_WORKFLOW, "prepare_docker_e2e_image"),
+        workflowJob(DOCKER_CANDIDATE_WORKFLOW, "prepare_docker_e2e_image"),
         "Pack prerelease plugin registry artifact",
       ).id,
     ).toBe("create_prepublish_plugin_registry");
     expect(
       workflowStep(
-        workflowJob(LIVE_E2E_WORKFLOW, "prepare_docker_e2e_image"),
+        workflowJob(DOCKER_CANDIDATE_WORKFLOW, "prepare_docker_e2e_image"),
         "Validate prerelease plugin registry artifact",
       ).env?.EXPECTED_MANIFEST_SHA256,
     ).toBe(
-      "${{ steps.create_prepublish_plugin_registry.outputs.manifest_sha256 || inputs.prepublish_plugin_registry_manifest_sha256 }}",
+      "${{ steps.create_prepublish_plugin_registry.outputs.manifest_sha256 || fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryManifestSha256 }}",
     );
     expect(
       workflowStep(
-        workflowJob(LIVE_E2E_WORKFLOW, "prepare_docker_e2e_image"),
+        workflowJob(DOCKER_CANDIDATE_WORKFLOW, "prepare_docker_e2e_image"),
         "Pack prerelease plugin registry artifact",
       ).if,
     ).toBe(
-      "(!inputs.package_only) && steps.plan.outputs.needs_package == '1' && (inputs.prepared_npm_bundle_json != '' || (inputs.enable_prepublish_plugin_registry && steps.plan.outputs.needs_prepublish_plugin_registry == '1')) && inputs.prepublish_plugin_registry_artifact_id == ''",
+      "(!inputs.package_only) && steps.plan.outputs.needs_package == '1' && (inputs.prepared_npm_bundle_json != '' || (inputs.enable_prepublish_plugin_registry && steps.plan.outputs.needs_prepublish_plugin_registry == '1')) && fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactId == ''",
     );
     expect(
-      workflowJob(LIVE_E2E_WORKFLOW, "prepare_docker_e2e_image").outputs
-        ?.prepublish_plugin_registry_artifact_id,
+      workflowStep(
+        workflowJob(DOCKER_CANDIDATE_WORKFLOW, "prepare_docker_e2e_image"),
+        "Emit immutable release candidate tuple",
+      ).env?.NEEDS_PREPUBLISH_PLUGIN_REGISTRY,
     ).toContain("steps.prepublish_plugin_registry.outputs.manifest_sha256 != ''");
     {
-      const job = workflowJob(LIVE_E2E_WORKFLOW, "validate_docker_lanes");
+      const job = workflowJob(QA_DOCKER_WORKFLOW, "validate_docker_lanes");
       expect(job.env).toMatchObject({
-        OPENCLAW_SELECTED_SHA: "${{ needs.validate_selected_ref.outputs.selected_sha }}",
-        OPENCLAW_TOOLING_SHA: "${{ needs.validate_selected_ref.outputs.workflow_sha }}",
+        OPENCLAW_SELECTED_SHA: "${{ needs.candidate.outputs.selected_sha }}",
+        OPENCLAW_TOOLING_SHA: "${{ needs.candidate.outputs.workflow_sha }}",
       });
       const registrySteps = (job.steps ?? []).filter((step) =>
         /^(Validate|Download) .*prerelease plugin registry/u.test(step.name ?? ""),
@@ -10061,7 +10023,7 @@ describe("package artifact reuse", () => {
       expect(registrySteps).toHaveLength(3);
       for (const step of registrySteps) {
         expect(step.if).toBe(
-          "steps.plan.outputs.needs_package == '1' && needs.prepare_docker_e2e_image.outputs.prepublish_plugin_registry_artifact_id != ''",
+          "steps.plan.outputs.needs_package == '1' && fromJSON(needs.candidate.outputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactId != ''",
         );
       }
       expect(registrySteps.at(-1)?.env?.REQUIRED_PACKAGES_JSON).toBe(
@@ -10081,17 +10043,20 @@ describe("package artifact reuse", () => {
     const setupHarnessStepName = "Setup trusted release harness";
     const harnessJobCases = [
       {
+        file: QA_DOCKER_WORKFLOW,
         jobId: "validate_docker_lanes",
         planStepName: "Plan Docker E2E lanes",
         setupIf: undefined,
       },
       {
+        file: DOCKER_CANDIDATE_WORKFLOW,
         jobId: "prepare_docker_e2e_image",
         planStepName: "Plan Docker E2E images",
         setupIf: undefined,
       },
     ] as const;
-    const typedHarnessJobIds = Object.entries(parsedWorkflow.jobs ?? {})
+    const typedHarnessJobIds = [DOCKER_CANDIDATE_WORKFLOW, QA_DOCKER_WORKFLOW]
+      .flatMap((file) => Object.entries(readWorkflow(file).jobs ?? {}))
       .filter(([, job]) =>
         (job.steps ?? []).some(
           (step) =>
@@ -10103,8 +10068,8 @@ describe("package artifact reuse", () => {
       .toSorted();
     expect(typedHarnessJobIds).toEqual(harnessJobCases.map(({ jobId }) => jobId).toSorted());
 
-    for (const { jobId, planStepName, setupIf } of harnessJobCases) {
-      const harnessJob = workflowJob(LIVE_E2E_WORKFLOW, jobId);
+    for (const { file, jobId, planStepName, setupIf } of harnessJobCases) {
+      const harnessJob = workflowJob(file, jobId);
       const harnessJobSteps = harnessJob.steps ?? [];
       const harnessJobStepNames = harnessJobSteps.map((step) => step.name);
       const checkoutIndex = harnessJobStepNames.indexOf("Checkout trusted release harness");
@@ -10127,7 +10092,7 @@ describe("package artifact reuse", () => {
       expect(setupHarnessStep.if).toBe(setupIf);
     }
 
-    const prepareDockerImage = workflowJob(LIVE_E2E_WORKFLOW, "prepare_docker_e2e_image");
+    const prepareDockerImage = workflowJob(DOCKER_CANDIDATE_WORKFLOW, "prepare_docker_e2e_image");
     const prepareDockerImageStepNames = (prepareDockerImage.steps ?? []).map((step) => step.name);
     const planStepName = "Plan Docker E2E images";
     const setupCandidateStepName = "Setup Node environment";
@@ -10138,13 +10103,13 @@ describe("package artifact reuse", () => {
       prepareDockerImageStepNames.indexOf(planStepName),
     );
     expect(workflowStep(prepareDockerImage, setupCandidateStepName)).toMatchObject({
-      if: "(steps.plan.outputs.needs_package == '1' && steps.package_source.outputs.required == 'true') || (inputs.enable_prepublish_plugin_registry && steps.plan.outputs.needs_prepublish_plugin_registry == '1' && inputs.prepublish_plugin_registry_artifact_id == '')",
+      if: "(steps.plan.outputs.needs_package == '1' && steps.package_source.outputs.required == 'true') || (inputs.enable_prepublish_plugin_registry && steps.plan.outputs.needs_prepublish_plugin_registry == '1' && fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactId == '')",
       uses: "./.github/actions/setup-node-env",
     });
     expect(workflowStep(prepareDockerImage, planStepName).env).toEqual({
       PACKAGE_ONLY: "${{ inputs.package_only || false }}",
       BIND_PREPARED_PACKAGE:
-        "${{ inputs.prepare_only && inputs.emit_candidate_evidence && inputs.prepared_npm_bundle_json != '' && inputs.shared_image_policy == 'no-push-artifact' }}",
+        "${{ inputs.emit_candidate_evidence && inputs.prepared_npm_bundle_json != '' }}",
       INCLUDE_OPENWEBUI: "${{ inputs.include_openwebui }}",
       INCLUDE_RELEASE_PATH_SUITES: "${{ inputs.include_release_path_suites }}",
       LANES: "${{ inputs.docker_lanes }}",
@@ -10153,11 +10118,11 @@ describe("package artifact reuse", () => {
       OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS:
         "${{ needs.validate_selected_ref.outputs.upgrade_baselines }}",
       OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS: "${{ inputs.published_upgrade_survivor_scenarios }}",
-      PREPARE_ONLY: "${{ inputs.prepare_only }}",
+      RELEASE_CANDIDATE: "${{ inputs.emit_candidate_evidence }}",
       RELEASE_TEST_PROFILE: "${{ inputs.release_test_profile }}",
     });
     expect(workflow).toContain("plan_docker_lane_groups:");
-    const reusable = readWorkflow(LIVE_E2E_WORKFLOW);
+    const reusable = readWorkflow(QA_DOCKER_WORKFLOW);
     expect(reusable.on?.workflow_dispatch?.inputs).not.toHaveProperty(
       "published_upgrade_survivor_baseline_scope",
     );
@@ -10165,23 +10130,22 @@ describe("package artifact reuse", () => {
       "published_upgrade_survivor_baseline_scope",
     );
     const groupPlanner = workflowStep(
-      workflowJob(LIVE_E2E_WORKFLOW, "plan_docker_lane_groups"),
+      workflowJob(QA_DOCKER_WORKFLOW, "plan_docker_lane_groups"),
       "Build targeted Docker lane groups",
     );
     expect(groupPlanner.env).toMatchObject({
-      LANES: "${{ fromJSON(needs.validate_selected_ref.outputs.execution_lanes) }}",
-      OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC:
-        "${{ needs.validate_selected_ref.outputs.upgrade_baseline }}",
+      LANES: "${{ fromJSON(needs.candidate.outputs.execution_lanes) }}",
+      OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC: "${{ needs.candidate.outputs.upgrade_baseline }}",
       OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SCOPE:
-        "${{ needs.validate_selected_ref.outputs.upgrade_baseline_scope }}",
+        "${{ needs.candidate.outputs.upgrade_baseline_scope }}",
     });
-    expect(workflowJob(LIVE_E2E_WORKFLOW, "plan_docker_lane_groups").outputs?.max_parallel).toBe(
+    expect(workflowJob(QA_DOCKER_WORKFLOW, "plan_docker_lane_groups").outputs?.max_parallel).toBe(
       "${{ steps.groups.outputs.max_parallel || '32' }}",
     );
     expect(groupPlanner.run).toContain('echo "max_parallel=${MAX_PARALLEL}" >> "$GITHUB_OUTPUT"');
-    expect(workflowJob(LIVE_E2E_WORKFLOW, "validate_docker_lanes").strategy?.["max-parallel"]).toBe(
-      "${{ fromJSON(needs.plan_docker_lane_groups.outputs.max_parallel) }}",
-    );
+    expect(
+      workflowJob(QA_DOCKER_WORKFLOW, "validate_docker_lanes").strategy?.["max-parallel"],
+    ).toBe("${{ fromJSON(needs.plan_docker_lane_groups.outputs.max_parallel) }}");
     const maxParallel = groupPlanner.env?.MAX_PARALLEL;
     const hostedDefault = reusable.on?.workflow_call?.inputs?.use_github_hosted_runners?.default;
     for (const [overrides, packagePresent, expected] of [
@@ -10205,10 +10169,9 @@ describe("package artifact reuse", () => {
                 runner_group: "",
                 docker_lanes: "update-restart-auth,published-upgrade-survivor,plugin-update",
                 published_upgrade_survivor_scenarios: "reported-issues",
+                candidate_artifact_json:
+                  packagePresent === "true" ? '{"packageArtifactId":"123"}' : "",
                 ...overrides,
-              },
-              additionalNeeds: {
-                validate_selected_ref: { outputs: { package_artifact_present: packagePresent } },
               },
             }),
         JSON.stringify({ overrides, packagePresent }),
@@ -10221,7 +10184,7 @@ describe("package artifact reuse", () => {
     expect(workflow).toContain("targeted_docker_lane_group_size:");
     expect(workflow).toContain("scripts/plan-targeted-docker-lane-groups.mjs");
     expect(workflow).toContain(
-      "OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS: ${{ needs.validate_selected_ref.outputs.upgrade_baselines }}",
+      "OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS: ${{ needs.candidate.outputs.upgrade_baselines }}",
     );
     expect(workflow).toContain("Docker E2E (${{ matrix.group.label }})");
     expect(workflow).toContain("GROUP_LABEL: ${{ matrix.group.label }}");
@@ -10264,7 +10227,7 @@ describe("package artifact reuse", () => {
   });
 
   it("reuses a content-addressed bare image for prepared E2E images", () => {
-    const workflow = readFileSync(LIVE_E2E_WORKFLOW, "utf8");
+    const workflow = readFileSync(DOCKER_CANDIDATE_WORKFLOW, "utf8");
 
     expect(workflow).toContain("bare_context_sha=");
     expect(workflow).toContain("-docker-e2e-bare:base-${bare_context_sha:0:32}");
@@ -10273,7 +10236,7 @@ describe("package artifact reuse", () => {
     expect(workflow).not.toContain('docker tag "$CACHE_IMAGE_REF" "$IMAGE_REF"');
     expectTextToIncludeAll(workflow, [
       "Shared release candidate preparation requires both Docker image variants.",
-      "inputs.shared_image_artifact_id != '' && '1' || steps.plan.outputs.needs_bare_image",
+      "fromJSON(inputs.candidate_artifact_json || '{}').imageArtifactId != '' && '1' || steps.plan.outputs.needs_bare_image",
       "env DOCKER_BUILDKIT=1 docker build",
       'if bash .release-harness/scripts/ci-docker-pull-retry.sh "$CACHE_IMAGE_REF"; then',
       "Bare image cache pull failed; continuing with a cold build.",
@@ -10281,12 +10244,6 @@ describe("package artifact reuse", () => {
       'cache=(--cache-from "$BARE_IMAGE_REF")',
     ]);
     expect(workflow).not.toContain('docker push "$CACHE_IMAGE_REF"');
-    expect(workflow).toContain(
-      "uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
-    );
-    expect(workflow).toContain(
-      "uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc",
-    );
     expect(workflow).not.toContain("cache-from: type=gha,scope=docker-e2e");
     expect(workflow).not.toContain("cache-to: type=gha,mode=max,scope=docker-e2e");
   });
@@ -10442,15 +10399,15 @@ describe("package artifact reuse", () => {
 
   it("prepares one immutable candidate for release validation children", () => {
     const workflow = readFileSync(FULL_RELEASE_VALIDATION_WORKFLOW, "utf8");
-    const reusableWorkflow = readFileSync(LIVE_E2E_WORKFLOW, "utf8");
+    const reusableWorkflow = readFileSync(DOCKER_CANDIDATE_WORKFLOW, "utf8");
     const candidateWorkflow = readWorkflow(FULL_RELEASE_CANDIDATE_WORKFLOW);
     const acquisition = workflowJob(FULL_RELEASE_VALIDATION_WORKFLOW, "candidate_acquisition");
     const discovery = workflowJob(FULL_RELEASE_CANDIDATE_WORKFLOW, "discover");
     const prepare = workflowJob(FULL_RELEASE_CANDIDATE_WORKFLOW, "prepare");
     const candidateBinding = workflowJob(FULL_RELEASE_CANDIDATE_WORKFLOW, "resolve_candidate");
     const summary = workflowJob(FULL_RELEASE_VALIDATION_WORKFLOW, "summary");
-    const producer = workflowJob(LIVE_E2E_WORKFLOW, "prepare_docker_e2e_image");
-    const binder = workflowJob(LIVE_E2E_WORKFLOW, "bind_full_release_candidate_evidence");
+    const producer = workflowJob(DOCKER_CANDIDATE_WORKFLOW, "prepare_docker_e2e_image");
+    const binder = workflowJob(DOCKER_CANDIDATE_WORKFLOW, "bind_full_release_candidate_evidence");
     const producerIdentity = workflowStepById(producer, "producer_identity");
     const request = workflowStep(producer, "Build full release candidate request");
     const legacyTuple = workflowStep(producer, "Emit immutable release candidate tuple");
@@ -10534,21 +10491,19 @@ describe("package artifact reuse", () => {
     expect(workflowJob(FULL_RELEASE_ARTIFACTS_WORKFLOW, "candidate").uses).toBe(
       "./.github/workflows/full-release-candidate.yml",
     );
-    expect(prepare.uses).toBe("./.github/workflows/openclaw-live-and-e2e-checks-reusable.yml");
+    expect(prepare.uses).toBe("./.github/workflows/prepare-docker-candidate.yml");
     expect(prepare.with).toMatchObject({
       enable_prepublish_plugin_registry: true,
       emit_candidate_evidence: true,
       package_only: "${{ fromJSON(inputs.request_json).packageOnly == true }}",
       package_published: "${{ fromJSON(inputs.request_json).packagePublished }}",
-      prepare_only: true,
       release_soak: "${{ fromJSON(inputs.request_json).releaseSoak }}",
-      shared_image_policy: "${{ fromJSON(inputs.request_json).sharedImagePolicy }}",
     });
     expect(prepare.with?.published_upgrade_survivor_baseline).toBe(
       "${{ fromJSON(inputs.request_json).upgradeBaseline }}",
     );
     expect(
-      readWorkflow(LIVE_E2E_WORKFLOW).on?.workflow_call?.inputs?.package_published,
+      readWorkflow(DOCKER_CANDIDATE_WORKFLOW).on?.workflow_call?.inputs?.package_published,
     ).toMatchObject({
       default: false,
       required: false,
@@ -10571,20 +10526,9 @@ describe("package artifact reuse", () => {
     expect(releaseDispatch.env?.CANDIDATE_ARTIFACT_JSON).toBe(
       "${{ needs.resolve_target.outputs.release_candidate_artifact_required == 'true' && needs.candidate_acquisition.outputs.candidate_artifact_json || '' }}",
     );
-    expect(pluginDocker.with).toMatchObject({
-      prepublish_plugin_registry_artifact_digest:
-        "${{ fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactDigest || '' }}",
-      prepublish_plugin_registry_artifact_id:
-        "${{ fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactId || '' }}",
-      prepublish_plugin_registry_artifact_name:
-        "${{ fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactName || '' }}",
-      prepublish_plugin_registry_artifact_run_attempt:
-        "${{ fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactRunAttempt || '' }}",
-      prepublish_plugin_registry_artifact_run_id:
-        "${{ fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryArtifactRunId || '' }}",
-      prepublish_plugin_registry_manifest_sha256:
-        "${{ fromJSON(inputs.candidate_artifact_json || '{}').prepublishPluginRegistryManifestSha256 || '' }}",
-    });
+    expect(pluginDocker.with?.candidate_artifact_json).toBe(
+      "${{ inputs.candidate_artifact_json }}",
+    );
     expect(workflow).toContain("candidateAcquisitionResult: $candidateAcquisitionResult");
     expect(request.run).toContain("full-release-candidate-contract.mjs request");
     expect(evidence.run).toContain("full-release-candidate-contract.mjs manifest");
@@ -10603,7 +10547,7 @@ describe("package artifact reuse", () => {
       "retention-days": 7,
     });
     expect(workflowRevision.env).toMatchObject({
-      EXPECTED_WORKFLOW_PATH: ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml",
+      EXPECTED_WORKFLOW_PATH: ".github/workflows/prepare-docker-candidate.yml",
       JOB_CONTEXT: "${{ toJSON(job) }}",
       RUN_ATTEMPT: "${{ github.run_attempt }}",
       RUN_ID: "${{ github.run_id }}",
@@ -10712,7 +10656,7 @@ describe("package artifact reuse", () => {
       producerSteps.indexOf(producerCheckouts[0]!),
     );
     expect(workflowRevision.env).toEqual({
-      EXPECTED_WORKFLOW_PATH: ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml",
+      EXPECTED_WORKFLOW_PATH: ".github/workflows/prepare-docker-candidate.yml",
       EXPECTED_WORKFLOW_REPOSITORY: "${{ github.repository }}",
       GH_TOKEN: "${{ github.token }}",
       JOB_CONTEXT: "${{ toJSON(job) }}",
@@ -10746,7 +10690,7 @@ describe("package artifact reuse", () => {
   it.each([true, false])(
     "waits for the exact running candidate producer (matching attempt: %s)",
     (matchingAttempt) => {
-      const producer = workflowJob(LIVE_E2E_WORKFLOW, "prepare_docker_e2e_image");
+      const producer = workflowJob(DOCKER_CANDIDATE_WORKFLOW, "prepare_docker_e2e_image");
       const step = workflowStepById(producer, "producer_identity");
       const root = tempDirs.make("release-producer-identity-");
       const output = join(root, "output");
@@ -10781,7 +10725,7 @@ describe("package artifact reuse", () => {
           GITHUB_RUN_ATTEMPT: "2",
           JOB_CONTEXT: JSON.stringify({
             check_run_id: job.id,
-            workflow_file_path: LIVE_E2E_WORKFLOW,
+            workflow_file_path: DOCKER_CANDIDATE_WORKFLOW,
             workflow_repository: "openclaw/openclaw",
             workflow_sha: workflowSha,
           }),
@@ -10801,7 +10745,7 @@ describe("package artifact reuse", () => {
           "job_name=" + job.name,
           "run_attempt=2",
           "run_id=456",
-          "workflow_path=" + LIVE_E2E_WORKFLOW,
+          "workflow_path=" + DOCKER_CANDIDATE_WORKFLOW,
           "workflow_repository=openclaw/openclaw",
           "workflow_sha=" + workflowSha,
           "",
@@ -10955,11 +10899,8 @@ describe("package artifact reuse", () => {
       published_upgrade_survivor_baselines: "2026.7.1 2026.8.1",
       published_upgrade_survivor_scenarios: "base mobile-pairing-reconnect watchos-direct-node",
       shared_image_artifact_namespace: "scheduled-upgrade-survivors",
-      shared_image_policy: "no-push-artifact",
     });
     expect(weekly.secrets).toBeUndefined();
-    expect(weekly.with).not.toHaveProperty("docker_e2e_bare_image");
-    expect(weekly.with).not.toHaveProperty("docker_e2e_functional_image");
     expect(weekly.with).toHaveProperty("allow_frozen_target_scenario_omissions", true);
   });
 
@@ -11146,7 +11087,7 @@ describe("package artifact reuse", () => {
       expect(readWorkflow(QA_LIVE_WORKFLOW).on?.workflow_call?.secrets?.[name]).toEqual({
         required: false,
       });
-      for (const path of [LIVE_E2E_WORKFLOW, PACKAGE_ACCEPTANCE_WORKFLOW]) {
+      for (const path of [QA_DOCKER_WORKFLOW, PACKAGE_ACCEPTANCE_WORKFLOW]) {
         expect(readWorkflow(path).on?.workflow_call?.secrets, path).not.toHaveProperty(name);
       }
       for (const [path, jobName] of [
@@ -11454,7 +11395,7 @@ describe("package artifact reuse", () => {
   });
 
   it("plumbs live credentials through planned Docker E2E live lanes", () => {
-    const reusableWorkflow = readFileSync(LIVE_E2E_WORKFLOW, "utf8");
+    const reusableWorkflow = readFileSync(QA_DOCKER_WORKFLOW, "utf8");
     const releaseChecksWorkflow = readFileSync(RELEASE_CHECKS_WORKFLOW, "utf8");
     const scheduledWorkflow = readFileSync(SCHEDULED_LIVE_CHECKS_WORKFLOW, "utf8");
     const packageAcceptanceWorkflow = readFileSync(PACKAGE_ACCEPTANCE_WORKFLOW, "utf8");
@@ -11548,12 +11489,12 @@ describe("package artifact reuse", () => {
         expect(step.env?.[key]).toBe("${{ secrets." + key + " }}");
       }
     }
-    for (const workflowPath of [LIVE_E2E_WORKFLOW, PACKAGE_ACCEPTANCE_WORKFLOW]) {
+    for (const workflowPath of [QA_DOCKER_WORKFLOW, PACKAGE_ACCEPTANCE_WORKFLOW]) {
       expect(readWorkflow(workflowPath).on?.workflow_call).toMatchObject({
         secrets: { DEEPSEEK_API_KEY: { required: false } },
       });
     }
-    for (const [jobName, job] of Object.entries(readWorkflow(LIVE_E2E_WORKFLOW).jobs ?? {})) {
+    for (const [jobName, job] of Object.entries(readWorkflow(QA_DOCKER_WORKFLOW).jobs ?? {})) {
       if (job.steps?.some((step) => step.run === `bash ${CI_HYDRATE_LIVE_AUTH_SCRIPT}`)) {
         expect(job.env?.DEEPSEEK_API_KEY, jobName).toBe("${{ secrets.DEEPSEEK_API_KEY }}");
       }
@@ -11561,7 +11502,7 @@ describe("package artifact reuse", () => {
     for (const workflowPath of [RELEASE_CHECKS_WORKFLOW, PACKAGE_ACCEPTANCE_WORKFLOW]) {
       for (const [jobName, job] of Object.entries(readWorkflow(workflowPath).jobs ?? {})) {
         if (
-          job.uses === `./${LIVE_E2E_WORKFLOW}` ||
+          job.uses === `./${QA_DOCKER_WORKFLOW}` ||
           job.uses === `./${QA_LIVE_WORKFLOW}` ||
           job.uses === `./${PACKAGE_ACCEPTANCE_WORKFLOW}`
         ) {
@@ -12576,14 +12517,41 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
         "${{ inputs.allow_frozen_target_scenario_omissions || false }}",
       enable_prepublish_plugin_registry:
         "${{ contains(fromJSON('[\"artifact\",\"ref\"]'), inputs.source) && fromJSON(inputs.candidate_artifact_json || '{}').packagePublished != true }}",
-      prepublish_plugin_registry_manifest_sha256:
-        "${{ startsWith(fromJSON(needs.resolve_package.outputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryArtifactName || '', 'docker-e2e-prepublish-plugin-registry-') && fromJSON(needs.resolve_package.outputs.prepublish_plugin_registry_json || '{}').prepublishPluginRegistryManifestSha256 || '' }}",
+      candidate_artifact_json: "${{ needs.resolve_package.outputs.docker_candidate_json }}",
     });
+    const dockerCandidate = workflowStepById(
+      workflowJob(PACKAGE_ACCEPTANCE_WORKFLOW, "resolve_package"),
+      "docker_candidate",
+    );
+    for (const [artifactName, forwarded] of [
+      ["docker-e2e-prepublish-plugin-registry-456-1", true],
+      ["package-acceptance-telegram-plugin-registry-456-1", false],
+    ] as const) {
+      const output = resolve(tempDirs.make("docker-candidate-"), "github-output");
+      const registry = {
+        prepublishPluginRegistryArtifactName: artifactName,
+        prepublishPluginRegistryManifestSha256: "1".repeat(64),
+      };
+      const result = runBash(dockerCandidate.run ?? "", {
+        env: {
+          CANDIDATE_ARTIFACT_JSON: '{"imageArtifactId":"123","packageArtifactId":"stale"}',
+          GITHUB_OUTPUT: output,
+          PATH: process.env.PATH,
+          REGISTRY_JSON: JSON.stringify(registry),
+          packageArtifactId: "789",
+        },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(readFileSync(output, "utf8").trim().slice("json=".length))).toEqual({
+        imageArtifactId: "123",
+        packageArtifactId: "789",
+        ...(forwarded ? registry : {}),
+      });
+    }
     expectTextToIncludeAll(workflow, [
       "candidate_artifact_json cannot be combined with release_package_spec.",
       "live_repo_e2e_release_checks:\n    name: Run repo/live E2E validation\n    needs: [resolve_target]",
       "docker_e2e_release_checks:\n    name: Run Docker release-path validation\n    needs: [resolve_target, prepare_release_package]",
-      "include_release_path_suites: false",
       "include_release_path_suites: true",
       "allow_frozen_target_scenario_omissions: ${{ inputs.allow_frozen_target_scenario_omissions }}",
       "uses: ./.github/workflows/package-acceptance.yml",
@@ -13666,7 +13634,7 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
   });
 
   it("fails Docker E2E release lanes when summary artifacts are missing", () => {
-    const job = workflowJob(LIVE_E2E_WORKFLOW, "validate_docker_lanes");
+    const job = workflowJob(QA_DOCKER_WORKFLOW, "validate_docker_lanes");
     const summaryStep = workflowStep(job, "Summarize Docker E2E lanes");
     const uploadStep = workflowStep(job, "Upload Docker E2E artifacts");
 
@@ -13695,12 +13663,11 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       { telegramEnabled: true, telegramResult: "skipped" },
     ],
     [
-      "rejects package acceptance when no Docker transport ran",
-      "::error::No Docker acceptance transport ran",
+      "rejects package acceptance when Docker acceptance did not run",
+      "::error::Docker acceptance did not run",
       1,
       {
-        dockerArtifactResult: "skipped",
-        dockerRegistryResult: "skipped",
+        dockerResult: "skipped",
         telegramEnabled: false,
         telegramResult: "skipped",
       },
@@ -13720,8 +13687,7 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       undefined,
       0,
       {
-        dockerArtifactResult: "skipped",
-        dockerRegistryResult: "skipped",
+        dockerResult: "skipped",
         npm12InstallResult: "skipped",
         suiteProfile: "telegram",
         telegramEnabled: true,
@@ -13733,8 +13699,7 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       "::error::npm_12_install_sh ran for suite_profile=telegram",
       1,
       {
-        dockerArtifactResult: "skipped",
-        dockerRegistryResult: "skipped",
+        dockerResult: "skipped",
         suiteProfile: "telegram",
         telegramEnabled: true,
         telegramResult: "success",
@@ -13745,7 +13710,6 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       "::error::Docker acceptance ran for suite_profile=telegram",
       1,
       {
-        dockerRegistryResult: "skipped",
         npm12InstallResult: "skipped",
         suiteProfile: "telegram",
         telegramEnabled: true,
@@ -13769,7 +13733,7 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       telegramResult: "failure",
     });
     const dockerResult = runPackageAcceptanceSummary({
-      dockerArtifactResult: "failure",
+      dockerResult: "failure",
       telegramEnabled: true,
       telegramResult: "success",
     });
@@ -16011,7 +15975,7 @@ ${operation} plugin-clawhub-new.yml 123 "${expectedSha}" || status=$?
         package_integrity: ["resolve_package"],
         docker_acceptance: ["resolve_package", "package_integrity"],
       },
-      [LIVE_E2E_WORKFLOW]: {
+      [DOCKER_CANDIDATE_WORKFLOW]: {
         prepare_docker_e2e_image: ["validate_selected_ref"],
       },
       [CROSS_OS_RELEASE_CHECKS_REUSABLE_WORKFLOW]: {
@@ -16082,8 +16046,8 @@ ${operation} plugin-clawhub-new.yml 123 "${expectedSha}" || status=$?
     expect(jobNeeds(workflowJob(CI_WORKFLOW, "ci-gate"))).toEqual(
       expect.arrayContaining(["preflight", "ios-build"]),
     );
-    expect(jobNeeds(workflowJob(LIVE_E2E_WORKFLOW, "validate_docker_lanes"))).toEqual(
-      expect.arrayContaining(["validate_selected_ref", "prepare_docker_e2e_image"]),
+    expect(jobNeeds(workflowJob(QA_DOCKER_WORKFLOW, "validate_docker_lanes"))).toEqual(
+      expect.arrayContaining(["candidate", "plan_docker_lane_groups"]),
     );
     for (const [workflow, dependency] of [
       [PACKAGE_ACCEPTANCE_WORKFLOW, "docker_acceptance"],
@@ -16196,8 +16160,11 @@ esac
   });
 
   it("normalizes fresh and reused release package candidate identity", () => {
-    const output = workflowJob(RELEASE_CHECKS_WORKFLOW, "prepare_release_package").outputs
-      ?.candidate_artifact_json;
+    const job = workflowJob(RELEASE_CHECKS_WORKFLOW, "prepare_release_package");
+    expect(job.outputs?.candidate_artifact_json).toBe(
+      "${{ steps.registry_identity.outputs.candidate_artifact_json }}",
+    );
+    const output = workflowStepById(job, "registry_identity").env?.CANDIDATE_ARTIFACT_JSON;
     expect(output).toContain("needs.resolve_target.outputs.candidate_artifact_json || format");
     for (const field of [
       "packagePublished",

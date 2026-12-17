@@ -49,7 +49,7 @@ For new or changed Docker lanes, use
 [`$openclaw-docker-e2e-authoring`](../../openclaw-docker-e2e-authoring/SKILL.md).
 
 Prefer the prepared GitHub workflow for Docker/release proof. Select
-`docker_lanes` in `openclaw-live-and-e2e-checks-reusable.yml` and disable unrelated
+`docker_lanes` in `openclaw-qa-docker-suites.yml` and disable unrelated
 release-path suites where the selected lane permits.
 Live, repository E2E, and OpenShell suites are QA Lab scenarios in `qa/scenarios`
 that run `test/e2e/qa-lab/runtime/live-suite.ts`. Dispatch them with
@@ -95,11 +95,7 @@ The rerun helper prints targeted combined and per-lane workflow commands. Review
 and run the smallest command covering the failure. It repacks the exact artifact
 target SHA; a default-branch workflow definition is a separate identity.
 `OPENCLAW_DOCKER_E2E_WORKFLOW_REF` explicitly selects another trusted definition.
-An explicit target override drops image reuse unless artifacts prove the image
-belongs to that SHA.
-
-Prepared GHCR images permit `shared_image_policy=existing-only` only with their
-explicit image refs. Runner-local artifact images are rebuilt on a fresh rerun.
+Candidate images are rebuilt on a fresh rerun.
 Do not disable build/preflight against arbitrary images to make a command pass.
 A local `rerunCommand` is a starting point when local Docker is explicitly
 requested or GitHub is unusable; it still requires the selected package and

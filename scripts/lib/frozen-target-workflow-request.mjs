@@ -48,7 +48,7 @@ export function buildFrozenTargetWorkflowRequest(env) {
     liveSuiteFilter: env.ADMISSION_REPO_LIVE_SUITE_FILTER ?? get("live_suite_filter"),
     includeReleasePathSuites: flag(get("include_release_path_suites", true)),
     includeOpenWebUI: flag(get("include_openwebui")),
-    prepareOnly: flag(get("prepare_only")),
+    prepareOnly: flag(get("emit_candidate_evidence")),
     dockerLanes: get("docker_lanes"),
     targetedDockerLaneGroupSize: String(get("targeted_docker_lane_group_size", 1)),
     suiteProfile: get("suite_profile", "package"),
