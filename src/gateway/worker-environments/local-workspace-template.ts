@@ -327,12 +327,24 @@ async function retainReadyDependencyTemplate(
   // those generations are skipped.
   const newest = async () => {
     for (const generation of generations) {
-      const attributes = await runGit(
-        source,
-        ["diff", "--quiet", generation.sourceCommit, baseCommit, "--", ":(glob)**/.gitattributes"],
-        gitOptions,
+      const attributes = await withWorktreeGitConfig(source, true, gitOptions, (git) =>
+        git.run(
+          source,
+          [
+            "diff-tree",
+            "--no-commit-id",
+            "-r",
+            "--no-renames",
+            "--name-only",
+            generation.sourceCommit,
+            baseCommit,
+            "--",
+            ":(glob)**/.gitattributes",
+          ],
+          gitOptions,
+        ),
       );
-      if (attributes.code !== 0 || attributes.termination !== "exit") {
+      if (attributes.code !== 0 || attributes.termination !== "exit" || attributes.stdout.trim()) {
         continue;
       }
       const record = await retain(generation);
