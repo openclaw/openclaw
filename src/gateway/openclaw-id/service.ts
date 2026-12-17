@@ -184,10 +184,25 @@ export function createOpenClawIdService(params: {
               scheduler,
             );
             live = owner.api;
-            stopRegistrationChanges = owner.api.registration.subscribe(() => {
+            const stopLease = owner.api.registration.subscribe(() => {
               refreshBrowserChannels();
               queue = queue.then(reconcile, reconcile).then(peopleChanged, peopleChanged);
             });
+            const stopReset = owner.api.reset.subscribe(peopleChanged);
+            const enrolling = new AbortController();
+            const enrollTimer = setInterval(() => {
+              void owner.api.enrollment
+                .serve(enrolling.signal)
+                .catch(() => params.log.warn("openclaw-id: relayed enrollment failed"));
+            }, 1_000);
+            enrollTimer.unref?.();
+            stopRegistrationChanges = () => {
+              stopLease();
+              stopReset();
+              clearInterval(enrollTimer);
+              enrolling.abort();
+              owner.api.reset.stop();
+            };
             return owner.authority;
           })
         : import("./authority.js").then(({ createOpenClawIdAuthority }) =>

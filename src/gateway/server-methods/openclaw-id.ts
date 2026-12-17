@@ -427,6 +427,10 @@ async function handleDeviceAccount(opts: GatewayRequestHandlerOptions) {
 
 export const openclawIdHandlers: GatewayRequestHandlers = {
   "openclawId.account": handleDeviceAccount,
+  "openclawId.reset": async (opts) => {
+    const { handleOpenClawIdReset } = await import("./openclaw-id-reset.js");
+    await handleOpenClawIdReset(opts);
+  },
   "openclawId.status": async (opts) => {
     const service = requireService(opts);
     if (!service) {

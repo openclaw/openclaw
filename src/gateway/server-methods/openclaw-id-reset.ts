@@ -1,0 +1,58 @@
+import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
+import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
+import { resolveOpenClawIdClientChannel } from "../openclaw-id/channel.js";
+import type { GatewayRequestHandlerOptions } from "./types.js";
+
+function refuse(opts: GatewayRequestHandlerOptions, code: string, detail: string) {
+  opts.respond(
+    false,
+    undefined,
+    errorShape(ErrorCodes.INVALID_REQUEST, detail, { details: { code } }),
+  );
+}
+
+/** Full reset of remote trust. Only the computer running this claw can start or follow one. */
+export async function handleOpenClawIdReset(opts: GatewayRequestHandlerOptions): Promise<void> {
+  const service = opts.context.openclawIdService;
+  if (!isOpenClawIdEnabled(opts.context.getRuntimeConfig().gateway?.openclawId) || !service) {
+    opts.respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, "OpenClaw ID is off"));
+    return;
+  }
+  if (resolveOpenClawIdClientChannel(opts.client) !== "local_operator") {
+    refuse(opts, "not_local", "Reset remote access only works on the computer running this claw");
+    return;
+  }
+  const live = await service.liveAuthority();
+  if (!live?.reset.available()) {
+    refuse(opts, "not_available", "Reset remote access needs OpenClaw ID v2 with Discovery");
+    return;
+  }
+  const params =
+    opts.params && typeof opts.params === "object" ? (opts.params as Record<string, unknown>) : {};
+  try {
+    switch (params.action) {
+      case "preview": {
+        const impact = await service.resetImpact("local_operator");
+        if ("ok" in impact && !impact.ok) {
+          refuse(opts, impact.code ?? "refused", impact.detail ?? "Reset preview refused");
+          return;
+        }
+        opts.respond(true, { impact });
+        return;
+      }
+      case "start":
+        opts.respond(true, await live.reset.start());
+        return;
+      case "status":
+        opts.respond(true, live.reset.status());
+        return;
+      case "cancel":
+        opts.respond(true, { cancelled: live.reset.cancel() });
+        return;
+      default:
+        refuse(opts, "malformed", `unknown action ${String(params.action)}`);
+    }
+  } catch (error) {
+    refuse(opts, "failed", error instanceof Error ? error.message : String(error));
+  }
+}

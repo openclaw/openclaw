@@ -3,6 +3,7 @@ import { isDeepStrictEqual as equal } from "node:util";
 import {
   answerBrowserChannel as answerChannel,
   bytesToBase64url,
+  randomBytes,
   type Bytes,
   type BrowserChannel,
   canonicalize,
@@ -15,6 +16,7 @@ import {
   type IrohEndpointKey,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { createOpenClawIdAuthority, type OpenClawIdAuthority } from "./authority.js";
+import type { EnrollRelay } from "./ceremony-relay.js";
 import { readStoredClaw, writeStoredClaw, type StoredClaw } from "./claw-store.js";
 import type {
   ClientRecoveryTrustSource,
@@ -29,8 +31,16 @@ import {
   ownerScopeDigest,
   validateOwnerTrust,
 } from "./live-authority-inventory.js";
-import { loadV2GatewaySigner } from "./live-authority-key.js";
+import {
+  discardStagedV2GatewaySigner,
+  loadRetiringV2GatewaySigner,
+  loadV2GatewaySigner,
+  promoteStagedV2GatewaySigner,
+  stageV2GatewaySigner,
+  type V2GatewaySigner,
+} from "./live-authority-key.js";
 import type { LeaseSigner } from "./registration-lease.js";
+import { createResetRelay, type CeremonyRelay } from "./reset-relay.js";
 export type BrowserChannelStart = Pick<
   BrowserChannel,
   "clientKey" | "serverKey" | "channelBinding"
@@ -69,6 +79,12 @@ export type LiveAuthorityInputs = {
   serverKey(): IrohEndpointKey | null;
   ownerPeers(keys: BrowserDeviceKeys): readonly IrohEndpointKey[] | null;
   publication: Pick<GrantPublisher, "read" | "send">;
+  /** Discovery's ceremony relay and the verifier audience; without it a full reset cannot start. */
+  ceremony?: {
+    relay: CeremonyRelay & EnrollRelay;
+    audience: string;
+    loaderOrigin: string | null;
+  };
 };
 type Attempt = {
   connection: object;
@@ -85,8 +101,15 @@ export async function createLiveAuthority(
   scheduler: () => ResetScheduler | undefined,
 ) {
   const scopeDigest = await ownerScopeDigest();
-  let signer: Awaited<ReturnType<typeof loadV2GatewaySigner>> | undefined;
+  let signer: V2GatewaySigner | undefined;
+  /** The fresh key of a reset being prepared, and the retiring one until Discovery publishes. */
+  let staged: V2GatewaySigner | undefined;
+  let retiring: V2GatewaySigner | undefined;
+  let signingSuccessor = false;
   let attempt: Attempt | undefined;
+  const resetListeners = new Set<() => void>();
+  /** Enrollment requests relayed by Discovery, keyed to the account Discovery attested. */
+  const relayedAccounts = new WeakMap<object, string>();
 
   const trust = () => authority.current()?.client_trust;
   const registration = inputs.exclusiveRegistration({
@@ -108,9 +131,19 @@ export async function createLiveAuthority(
       );
     },
   });
-  /** Release stays signable after shutdown begins, so a stopping run can hand over promptly. */
+  /**
+   * Release stays signable after shutdown begins, so a stopping run can hand over promptly.
+   * Until Discovery publishes a committed reset, the run keeps holding the predecessor pin.
+   */
   function leasePin(releasing = false) {
     const stored = trust();
+    const predecessor = stored?.pendingReset?.publication?.request.current;
+    if (predecessor && !resetRelay?.published()) {
+      const key = retiring;
+      return (releasing || active()) && key && predecessor.binding.gatewayKey === key.gatewayKey
+        ? { binding: predecessor.binding, bindingDigest: predecessor.bindingDigest, sign: key.sign }
+        : null;
+    }
     const binding = stored?.publicBinding;
     const key = signer;
     if (
@@ -182,7 +215,9 @@ export async function createLiveAuthority(
       approves: (approval) => Boolean(attempt && approved(attempt, approval)),
     },
     authenticatedAccount: (connection) =>
-      active() && trust()?.delivery?.accepted ? inputs.authenticatedAccount(connection) : null,
+      active() && trust()?.delivery?.accepted
+        ? (relayedAccounts.get(connection) ?? inputs.authenticatedAccount(connection))
+        : null,
     approvedRegistration: () => null,
     approvedReset: () => null,
     publishedReset: () => false,
@@ -225,6 +260,9 @@ export async function createLiveAuthority(
         };
       },
       async sign(digest, message) {
+        if (active() && signingSuccessor && staged && digest !== trust()?.binding.bindingDigest) {
+          return staged.sign(message);
+        }
         if (
           !active() ||
           !signer ||
@@ -265,8 +303,114 @@ export async function createLiveAuthority(
       throw new Error("OpenClaw ID installation does not match binding");
     }
     signer = await loadV2GatewaySigner(stateDir, binding.gatewayKey);
+    const predecessor = record.client_trust.pendingReset?.publication?.request.current.binding;
+    if (predecessor) {
+      retiring = (await loadRetiringV2GatewaySigner(stateDir, predecessor.gatewayKey)) ?? undefined;
+      staged = signer;
+    }
   }
   const recovery = authority.clientRecovery;
+  const ceremony = inputs.ceremony;
+  const resetRelay =
+    ceremony &&
+    createResetRelay(ceremony.relay, {
+      clawId: () => trust()?.binding.clawId ?? null,
+      holder() {
+        const lease = registration.status();
+        return lease.state === "held" ? lease.holder : null;
+      },
+      async impact() {
+        const stored = trust();
+        return {
+          hostname: stored?.publicBinding?.hostname ?? null,
+          members: 0,
+          ownerDevices: stored?.subjects.reduce((n, s) => n + s.devices.length, 0) ?? null,
+          memberDevices: 0,
+          nodes: 0,
+          openInvites: 0,
+          pendingApprovals: stored?.subjects.filter((s) => s.pending).length ?? null,
+        };
+      },
+      async stage() {
+        staged = await stageV2GatewaySigner(stateDir);
+        return staged;
+      },
+      async discard(key) {
+        if (staged === key) {
+          staged = undefined;
+        }
+        await discardStagedV2GatewaySigner(stateDir, key.gatewayKey);
+      },
+      retiringSign: () => signer?.sign ?? null,
+      async prepareReset(signal) {
+        signingSuccessor = true;
+        try {
+          return await recovery.prepareReset("local_operator", signal);
+        } finally {
+          signingSuccessor = false;
+        }
+      },
+      commitReset: (proof, signal) => recovery.commitReset({ proof, signal }),
+      publish: (signal) => recovery.publish(signal),
+      cancelPrepared: (operationId) => recovery.cancelReset(operationId),
+      adopt() {
+        retiring = signer;
+        signer = staged;
+      },
+      async promote(key) {
+        await promoteStagedV2GatewaySigner(stateDir, key.gatewayKey);
+        retiring = undefined;
+        staged = undefined;
+      },
+      loaderOrigin: () => ceremony.loaderOrigin,
+      onChange() {
+        for (const listener of resetListeners) {
+          listener();
+        }
+      },
+    });
+  const enrollments = new Map<
+    string,
+    { connection: object; operationId: string; expiresAtMs: number }
+  >();
+  let resetGrantId: { keys: unknown; grantId: string } | undefined;
+  source.resetOwner = resetRelay
+    ? {
+        inputs() {
+          const serverKey = inputs.serverKey();
+          if (!serverKey) {
+            return null;
+          }
+          const probe = resetRelay.owner.inputsFor(
+            { grantId: "", scopeDigest },
+            serverKey,
+            ceremony.audience,
+          );
+          if (!probe) {
+            return null;
+          }
+          if (!resetGrantId || !equal(resetGrantId.keys, probe.replacement.ownerKey)) {
+            resetGrantId = { keys: probe.replacement.ownerKey, grantId: randomGrantId() };
+          }
+          return resetRelay.owner.inputsFor(
+            { grantId: resetGrantId.grantId, scopeDigest },
+            serverKey,
+            ceremony.audience,
+          );
+        },
+        directLocalOwner: () => resetRelay.owner.directLocalOwner(),
+        verifiesPublishedListing: (listing, accepted) => listing.serverKey === accepted.serverKey,
+        confirmsImpact: () => resetRelay.owner.confirmsImpact(),
+        acknowledgesSavedKit: () => resetRelay.owner.acknowledgesSavedKit(),
+        approvesAccount: (plan) => resetRelay.owner.approvesAccount(plan),
+        verifiesKeyCustodyAndFreshness: (plan) =>
+          resetRelay.owner.verifiesKeyCustodyAndFreshness(plan),
+        readOutcome: (operationId, resetDigest, signal) =>
+          resetRelay.owner.readOutcome(operationId, resetDigest, signal),
+        publishIfApproved: (publication, signal) =>
+          resetRelay.owner.publishIfApproved(publication, signal),
+      }
+    : undefined;
   const notices = () => recovery.deliverOwnerNotices().catch(() => undefined);
   if (record?.client_trust && active()) {
     void notices();
@@ -577,6 +721,65 @@ export async function createLiveAuthority(
       }
       return ok;
     },
+    enrollment: {
+      /** Serves one round of relayed enrollment requests; the service calls it on a timer. */
+      async serve(signal: AbortSignal) {
+        const lease = registration.status();
+        const clawId = trust()?.binding.clawId;
+        if (!ceremony || lease.state !== "held" || !clawId || trust()?.pendingReset) {
+          return;
+        }
+        const holder = lease.holder;
+        for (const item of await ceremony.relay.listEnrollments(clawId, holder, signal)) {
+          let open = enrollments.get(item.requestId);
+          if (!open) {
+            const connection = {};
+            relayedAccounts.set(connection, item.accountId);
+            const request = await recovery.prepare(connection, item.keys);
+            if (!request) {
+              await ceremony.relay
+                .postResult(clawId, holder, item.requestId, { ok: false }, signal)
+                .catch(() => undefined);
+              continue;
+            }
+            open = {
+              connection,
+              operationId: request.operationId,
+              expiresAtMs: request.expiresAtMs,
+            };
+            enrollments.set(item.requestId, open);
+            await ceremony.relay.postChallenge(clawId, holder, item.requestId, request, signal);
+          }
+          if (Date.now() >= open.expiresAtMs) {
+            enrollments.delete(item.requestId);
+            continue;
+          }
+          const proof = await ceremony.relay.readProof(clawId, holder, item.requestId, signal);
+          if (proof === null) {
+            continue;
+          }
+          enrollments.delete(item.requestId);
+          const ok = await recovery.complete(open.connection, open.operationId, proof);
+          await ceremony.relay.postResult(clawId, holder, item.requestId, { ok }, signal);
+        }
+      },
+    },
+    reset: {
+      available: () => Boolean(resetRelay),
+      start: () => {
+        if (!resetRelay) {
+          throw new Error("Full reset needs the Discovery ceremony relay");
+        }
+        return resetRelay.start();
+      },
+      status: () => resetRelay?.status() ?? { state: "idle" as const },
+      cancel: () => resetRelay?.cancel() ?? false,
+      subscribe(listener: () => void) {
+        resetListeners.add(listener);
+        return () => resetListeners.delete(listener);
+      },
+      stop: () => resetRelay?.stop(),
+    },
     registration: {
       subscribe: (listener: () => void) => registration.subscribe(listener),
       stop: () => registration.stop(),
@@ -585,4 +788,8 @@ export async function createLiveAuthority(
     status: recovery.status,
   };
   return { authority, api };
+}
+
+function randomGrantId() {
+  return bytesToBase64url(randomBytes(16));
 }
