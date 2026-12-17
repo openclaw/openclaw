@@ -10,6 +10,7 @@ import {
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
 import { settleCurrentReadPreparations } from "../../../shared/current-read-authority.js";
 import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
+import { readToolGrant, toolGrantPolicy } from "../../../shared/tool-grant.js";
 import { prepareTtsPreferences } from "../../../tts/tts-preferences.js";
 import { isReasoningTagProvider } from "../../../utils/provider-utils.js";
 import {
@@ -65,6 +66,10 @@ import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type PreparedBootstrap = Awaited<ReturnType<typeof prepareEmbeddedAttemptBootstrap>>;
 type PromptTools = NonNullable<Parameters<typeof buildConfiguredAgentSystemPrompt>[0]["tools"]>;
+
+function buildPermissionNotice(mode: EmbeddedRunAttemptParams["permissionMode"]): string {
+  return `## Workspace permissions\nThe current workspace permission mode is ${mode ?? "configured defaults"}. Continue the current task with these tools and permissions. Inspect interrupted actions before retrying; do not repeat completed actions.`;
+}
 
 export async function prepareEmbeddedAttemptSystemPrompt(params: {
   activeContextEngine: EmbeddedRunAttemptParams["contextEngine"];
@@ -271,7 +276,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     (params.isRawModelRun ? "none" : resolvePromptModeForSession(attempt.sessionKey));
   const promptSurface = resolveAgentPromptSurfaceForSessionKey(attempt.sessionKey);
   const toolPolicyRestricted =
-    !isHostSystemTurn(attempt) && toolPolicyRestrictsTools({ allow: attempt.toolsAllow });
+    !isHostSystemTurn(attempt) && toolPolicyRestrictsTools(toolGrantPolicy(readToolGrant(attempt)));
   const effectivePromptMode = toolPolicyRestricted ? ("minimal" as const) : promptMode;
   phases.mark("attempt.system-prompt.provider");
   const providerPromptContext = {
@@ -519,6 +524,9 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     systemPromptReport,
     projectMemoryBudget,
     systemPromptText: attemptSystemPrompt.systemPrompt,
+    get permissionNotice(): string | undefined {
+      return params.isRawModelRun ? undefined : buildPermissionNotice(attempt.permissionMode);
+    },
     registerSystemPromptTransform: (
       transform: (prompt: string) => string,
       options?: { replacesBase: boolean },
@@ -541,6 +549,15 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           systemPromptReport,
           measureSystemPromptText(published, reportInputs.skillsPrompt),
         );
+        const hasWorkspaceContext = systemPromptReport.systemPrompt.projectContextChars > 0;
+        systemPromptReport.injectedWorkspaceFiles = hasWorkspaceContext
+          ? reportInputs.injectedWorkspaceFiles
+          : [];
+        if (hasWorkspaceContext && reportInputs.bootstrapTruncation) {
+          systemPromptReport.bootstrapTruncation = reportInputs.bootstrapTruncation;
+        } else {
+          delete systemPromptReport.bootstrapTruncation;
+        }
       }
     },
     get runtimeContextFragments(): RuntimeContextFragment[] {
@@ -628,9 +645,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           ...promptInputs,
           embeddedSystemPrompt,
         });
-        const permissionNotice = permissionChanged
-          ? `## Permission change\nThe operator changed workspace permissions to ${mode ?? "configured defaults"}. Continue the current task with the updated tools and permissions. Inspect interrupted actions before retrying; do not repeat completed actions.`
-          : undefined;
+        const permissionNotice = permissionChanged ? buildPermissionNotice(mode) : undefined;
         const refresh: SystemPromptRefresh = (currentSystemPrompt) => {
           if (params.isRawModelRun) {
             return currentSystemPrompt;

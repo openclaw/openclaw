@@ -35,6 +35,7 @@ import {
   bindGatewayContextResolver,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { toolGrantNames } from "../../shared/tool-grant.js";
 import {
   linkUserChannelIdentity,
   unlinkUserChannelIdentity,
@@ -322,7 +323,7 @@ async function observeRun(
       operationalRunInstance: admitted.operationalRunInstance,
       workspaceDir: params.workspaceDir,
       cwd: params.cwd,
-      runtimeToolAllowlist: params.toolsAllow,
+      runtimeToolAllowlist: toolGrantNames(params.toolsAllow),
       scheduledToolPolicy: params.scheduledToolPolicy,
       trigger: params.trigger,
       jobId: params.jobId,
