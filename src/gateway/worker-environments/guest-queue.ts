@@ -1,3 +1,4 @@
+import { throwCollectedErrors } from "../../infra/error-graph-internal.js";
 import type {
   GuestWorkerJob,
   GuestWorkerLimits,
@@ -50,10 +51,24 @@ export function createGuestWorkerQueue({
       throw new Error("Guest worker request is no longer authorized");
     }
   };
+  const launching = new Map<string, AbortController>();
   const cancel = async (job: GuestWorkerJob) => {
     const [ticket] = await store.guestTicket({ kind: "cancel", job }, active);
+    if (ticket?.stopRequested) {
+      launching.get(ticket.operationId)?.abort();
+    }
     return ticket;
   };
+  async function launch(ticket: GuestWorkerTicket) {
+    authorize(ticket);
+    const controller = new AbortController();
+    launching.set(ticket.operationId, controller);
+    try {
+      await route.launch(ticket, AbortSignal.any([signal, controller.signal]));
+    } finally {
+      launching.delete(ticket.operationId);
+    }
+  }
   async function inspect(ticket: GuestWorkerTicket) {
     active();
     const { operationId, grantedAtMs, heldSeconds } = ticket;
@@ -71,6 +86,9 @@ export function createGuestWorkerQueue({
       }
       observed = stopped;
     }
+    if (launching.has(operationId)) {
+      return;
+    }
     const receipt = await route.reconcile(observed, signal);
     if (receipt) {
       if (receipt.operationId !== operationId) {
@@ -79,22 +97,26 @@ export function createGuestWorkerQueue({
       await store.guestTicket({ kind: "settle", receipt }, active);
     }
   }
+  let pass: Promise<void> | undefined;
   async function drain() {
-    const tickets = await store.guestTicket({ kind: "sweep" }, active);
-    const inspections = await Promise.allSettled(
-      tickets.filter((ticket) => ticket.grantedAtMs !== null).map(inspect),
-    );
-    const failed = inspections.find((result) => result.status === "rejected");
-    if (failed) {
-      throw failed.reason;
-    }
-    for (const ticket of tickets) {
-      if (ticket.grantedAtMs !== null) {
-        continue;
-      }
-      if (!route.isCurrent(ticket)) {
-        await cancel(ticket);
-      } else {
+    const errors: unknown[] = [];
+    const launches: Promise<void>[] = [];
+    const collect = (error: unknown) => {
+      errors.push(error);
+    };
+    try {
+      const tickets = await store.guestTicket({ kind: "sweep" }, active);
+      await Promise.all(
+        tickets.filter((t) => t.grantedAtMs !== null).map((t) => inspect(t).catch(collect)),
+      );
+      for (const ticket of tickets) {
+        if (ticket.grantedAtMs !== null) {
+          continue;
+        }
+        if (!route.isCurrent(ticket)) {
+          await cancel(ticket);
+          continue;
+        }
         const [grant] = await store.guestTicket(
           { kind: "grant", operationId: ticket.operationId, limits },
           () => authorize(ticket),
@@ -103,13 +125,15 @@ export function createGuestWorkerQueue({
           break;
         }
         if (grant.grantedAtMs !== null && !grant.outcome) {
-          authorize(grant);
-          await route.launch(grant, signal);
+          launches.push(launch(grant).catch(collect));
         }
       }
+    } finally {
+      pass = undefined;
+      await Promise.all(launches);
     }
+    throwCollectedErrors(errors, "Guest worker reconciliation failed");
   }
-  let pass: Promise<void> | undefined;
   return {
     async submit(job: GuestWorkerJob) {
       const request = { ...job };
@@ -132,9 +156,7 @@ export function createGuestWorkerQueue({
       return cancel(job);
     },
     reconcile() {
-      pass ??= drain().finally(() => {
-        pass = undefined;
-      });
+      pass ??= Promise.resolve().then(drain);
       return pass;
     },
   };

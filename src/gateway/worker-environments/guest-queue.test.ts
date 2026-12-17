@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import type { GuestWorkerRoute } from "./guest-queue.js";
 import type { GuestWorkerJob, GuestWorkerTicket } from "./guest-ticket.js";
 import {
@@ -193,6 +194,52 @@ describe("guest worker queue", () => {
     revoked.clear();
     expect(await queue.submit(second)).toMatchObject({ outcome: "destroyed", chargedSeconds: 12 });
     expect(await queue.submit(first)).toMatchObject({ heldSeconds: 1800 });
+  });
+  it("reserves the failed lookup's slot without blocking an unrelated grant", async () => {
+    const { queue, launch } = setup({
+      reconcile: async () => {
+        throw new Error("unconfirmed");
+      },
+    });
+    await queue.submit(job(1));
+    await queue.reconcile();
+    await queue.submit(job(2));
+    await queue.submit(job(3));
+    await expect(queue.reconcile()).rejects.toThrow(/unconfirmed/);
+    expect(launch.mock.calls.map(([t]) => t.sessionId)).toEqual(["session-1", "session-2"]);
+  });
+  it("enforces expiry on another lease while a launch is still pending", async () => {
+    const release = createDeferred();
+    const observed: GuestWorkerTicket[] = [];
+    const { queue, launch } = setup({
+      launch: async (ticket) => {
+        if (ticket.sessionId === "session-2") {
+          await release.promise;
+        }
+      },
+      reconcile: async (ticket) => {
+        observed.push(ticket);
+        return undefined;
+      },
+    });
+    await queue.submit(job(1));
+    await queue.reconcile();
+    testState.nowMs += 1000;
+    await queue.submit(job(2));
+    const pending = queue.reconcile();
+    try {
+      await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(2));
+      testState.nowMs += 1799_000;
+      const sweep = queue.reconcile();
+      await vi.waitFor(() =>
+        expect(observed.some((t) => t.sessionId === "session-1" && t.stopRequested)).toBe(true),
+      );
+      release.resolve();
+      await sweep;
+    } finally {
+      release.resolve();
+      await pending;
+    }
   });
   it("rejects stale retries without forgetting unconfirmed resources", async () => {
     const { queue, launch } = setup();
