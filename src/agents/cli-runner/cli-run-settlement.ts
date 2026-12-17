@@ -606,10 +606,16 @@ export function buildCliRunResult(params: {
   const stopReason = missingRequiredResult
     ? "error"
     : (terminalInterruption?.reason ?? (yielded ? "end_turn" : "completed"));
+  const shownProgressPayloads = authoredSilenceRequiresResult
+    ? resolveCliSourceReplyMirror({ evidence: output, runParams, modelId: context.modelId })
+        .payloads
+    : [];
   const resultPayloads = missingRequiredResult
-    ? shouldDeliverMissingReplyNotice(runParams)
-      ? [createMissingReplyNotice()]
-      : undefined
+    ? shownProgressPayloads.length > 0
+      ? shownProgressPayloads
+      : shouldDeliverMissingReplyNotice(runParams)
+        ? [createMissingReplyNotice()]
+        : undefined
     : payloadsWithToolMedia;
 
   try {
