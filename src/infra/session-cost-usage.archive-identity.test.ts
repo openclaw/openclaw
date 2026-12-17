@@ -734,6 +734,8 @@ describe("usage archive identity", () => {
     "targeted-live",
     "targeted-primary",
     "overview",
+    "overview-legacy",
+    "overview-sqlite",
   ])("migrates previous-root usage only after recovery (%s)", async (scenario) => {
     const { manager, sessionFile, sessionId } = await archiveFixture();
     await expectTotal("main", 17);
@@ -748,63 +750,101 @@ describe("usage archive identity", () => {
     const sql = getNodeSqliteKysely<UsageTablesDatabase>(db);
     const sources = () =>
       executeSqliteQuerySync(db, sql.selectFrom("session_usage_sources").select("rollup_key")).rows;
-    for (const [from, to] of [
-      [original, legacy],
-      [usageCostPartitionKey(original, "2026-08-01"), usageCostPartitionKey(legacy, "2026-08-01")],
-    ] as const) {
+    const moveSource = (originalKey: string, legacyKey: string) => {
+      for (const [from, to] of [
+        [originalKey, legacyKey],
+        [
+          usageCostPartitionKey(originalKey, "2026-08-01"),
+          usageCostPartitionKey(legacyKey, "2026-08-01"),
+        ],
+      ] as const) {
+        executeSqliteQuerySync(
+          db,
+          sql.updateTable("cache_entries").set({ key: to }).where("key", "=", from),
+        );
+      }
       executeSqliteQuerySync(
         db,
-        sql.updateTable("cache_entries").set({ key: to }).where("key", "=", from),
+        sql
+          .updateTable("session_usage_sources")
+          .set({ rollup_key: legacyKey })
+          .where("rollup_key", "=", originalKey),
       );
-    }
-    executeSqliteQuerySync(
-      db,
-      sql
-        .updateTable("session_usage_sources")
-        .set({ rollup_key: legacy })
-        .where("rollup_key", "=", original),
-    );
+    };
+    moveSource(original, legacy);
     expect(sources()).toEqual([{ rollup_key: legacy }]);
+    const sqlite = scenario === "overview-sqlite";
+    const olderKeys = scenario === "overview-legacy";
     const withLive =
       scenario === "live" ||
       scenario === "targeted-live" ||
       scenario === "targeted-primary" ||
       scenario === "overview";
+    let selected = primary;
     if (scenario === "corrupt" || scenario === "targeted-corrupt") {
       await fs.writeFile(sessionFile, "not a zstd frame");
-    } else if (withLive) {
-      manager.appendMessage(assistant(29));
-      await fs.writeFile(primary, serialize(manager));
-      await fs.utimes(primary, new Date(archiveTime), new Date(archiveTime));
+    } else if (withLive || sqlite || olderKeys) {
+      if (sqlite) {
+        await seed(scopeFor(sessionId), 46);
+        selected = expectDefined(
+          (await discoverAllSessions({ agentId: "main" }))[0],
+          "SQLite session",
+        ).sessionFile;
+        expect(selected).toContain(`sqlite:main:${sessionId}:`);
+      } else {
+        manager.appendMessage(assistant(29));
+        if (olderKeys) {
+          selected = await writeArchive(manager, { reason: "deleted", mtime: archiveTime + 2000 });
+        } else {
+          await fs.writeFile(primary, serialize(manager));
+          await fs.utimes(primary, new Date(archiveTime), new Date(archiveTime));
+        }
+      }
       if (scenario !== "live") {
-        // Seed a current primary beside the old cache key before exposing the archive again.
+        // Seed a second checkpoint before exposing the older archive again.
         const hidden = sessionFile + ".hidden";
         await fs.rename(sessionFile, hidden);
         try {
-          await refreshCostUsageCacheForAgent({ ...main, sessionFiles: [primary] });
+          await refreshCostUsageCacheForAgent({ ...main, sessionFiles: [selected] });
         } finally {
           await fs.rename(hidden, sessionFile);
+        }
+        let secondKey = sqlite ? selected : primary;
+        if (olderKeys) {
+          secondKey = resolveSessionArchiveReadPath(
+            selected,
+            await fs.stat(selected),
+            state.statePath("old", "session-archive-read-cache"),
+          );
+          moveSource(primary, secondKey);
         }
         expect(
           sources()
             .map((row) => row.rollup_key)
             .toSorted(),
-        ).toEqual([legacy, primary].toSorted());
+        ).toEqual([legacy, secondKey].toSorted());
       }
     }
-    if (scenario === "overview") {
+    if (scenario.startsWith("overview")) {
       await withWork(async (work) => {
         const result = await work.track(overview);
         if ("refusal" in result || !result.aggregate) {
           throw new Error("Expected a usage aggregate before migration");
         }
-        expect(result.report.tableTotals.tokens).toBe(46);
+        if (!olderKeys) {
+          expect(result.report.tableTotals.tokens).toBe(46);
+        }
         expect(readUsageOverviewBatch(result.aggregate)).toMatchObject([{ totalTokens: 46 }]);
-        expect(result.staleSessionFiles).toEqual([primary]);
+        expect(result.staleSessionFiles).toEqual(sqlite ? [] : [selected]);
         await work.runWhenIdle(() => undefined);
       });
-      expect(sources()).toEqual([{ rollup_key: primary }]);
-      expect(await overview()).toMatchObject({ staleSessionFiles: [] });
+      if (!sqlite) {
+        expect(sources()).toEqual([{ rollup_key: primary }]);
+      }
+      expect(await overview()).toMatchObject({
+        staleSessionFiles: [],
+        report: { tableTotals: { tokens: 46 } },
+      });
       return;
     }
     const totalTokens = withLive ? 46 : 17;

@@ -395,17 +395,52 @@ function overviewOwnerKeys(
   return { current, historical };
 }
 
-function readUsageFileChanges(db: EngineConnection, files: readonly UsageCostTranscriptFile[]) {
+function selectLegacyUsageKeys(
+  db: EngineConnection,
+  files: readonly UsageCostTranscriptFile[],
+  pending: ReadonlyMap<string, string>,
+) {
+  if (pending.size === 0) {
+    return [];
+  }
+  // Keep one usable legacy rollup until refresh writes the primary. Prefer the
+  // selected archive over a sibling whose cache happened to refresh later.
+  const selected = createSupersededArchiveKeyResolver(
+    files.map(({ filePath, kind, sourcePath }) => [filePath, { kind, sourcePath }] as const),
+  );
+  const previous = readSessionUsageSourceCheckpointsInDatabase(db, [...pending.keys()], {
+    includeFacts: false,
+  });
+  const keep = new Map<string, { key: string; preferred: boolean; updatedAt: number }>();
+  for (const [key, primary] of pending) {
+    const row = previous?.get(key);
+    if (!row?.factsValid) {
+      continue;
+    }
+    const preferred = selected?.(key) === primary;
+    const best = keep.get(primary);
+    if (!best || (preferred !== best.preferred ? preferred : row.updatedAt > best.updatedAt)) {
+      keep.set(primary, { key, preferred, updatedAt: row.updatedAt });
+    }
+  }
+  return keep.values();
+}
+
+function readUsageFileChanges(
+  db: EngineConnection,
+  files: readonly UsageCostTranscriptFile[],
+  covered: readonly UsageOverviewSqlFile[],
+) {
   const changed = new Set<string>();
-  const superseded: string[] = [];
-  if (files.length === 0) {
-    return { changedFiles: [], superseded };
+  const excluded = new Set(covered.map((file) => file.rollupKey));
+  if (!files.length && !covered.length) {
+    return { changedFiles: [], excludedFiles: [] };
   }
   const checkpoints = readSessionUsageSourceCheckpointsInDatabase(
     db,
     files.map((file) => file.filePath),
   );
-  const counted: UsageCostTranscriptFile[] = [];
+  const counted = new Set<string>();
   for (const file of files) {
     const row = checkpoints?.get(file.filePath);
     if (!row) {
@@ -419,24 +454,34 @@ function readUsageFileChanges(db: EngineConnection, files: readonly UsageCostTra
     if (checkpoint?.kind !== "jsonl" || !matchesUsageJsonlCheckpoint(checkpoint, file)) {
       changed.add(file.filePath);
     }
-    if (row.factsValid && checkpoint?.kind === "jsonl") {
-      counted.push(file);
+    if (row.factsValid) {
+      counted.add(file.filePath);
     }
   }
-  const currentKey = createSupersededArchiveKeyResolver(
-    counted.map((file) => [file.filePath, file] as const),
-  );
+  const currentKey = createSupersededArchiveKeyResolver([
+    ...files.map((file) => [file.filePath, file] as const),
+    ...covered.flatMap((file) => (file.observed ? [[file.rollupKey, file.observed] as const] : [])),
+  ]);
   if (currentKey) {
-    // A valid primary may coexist with a legacy decoded archive until the next refresh.
+    const pending = new Map<string, string>();
     for (const key of readSessionUsageArchiveUpdatesInDatabase(db, currentKey).keys()) {
       const primary = currentKey(key);
-      if (primary && primary !== key) {
-        superseded.push(key);
+      if (!primary || primary === key) {
+        continue;
+      }
+      excluded.add(key);
+      if (!excluded.has(primary)) {
         changed.add(primary);
+        if (!counted.has(primary)) {
+          pending.set(key, primary);
+        }
       }
     }
+    for (const { key } of selectLegacyUsageKeys(db, files, pending)) {
+      excluded.delete(key);
+    }
   }
-  return { changedFiles: [...changed], superseded };
+  return { changedFiles: [...changed], excludedFiles: [...excluded] };
 }
 
 function readUsageOverviewSqlInDatabase(
@@ -545,9 +590,7 @@ function readUsageOverviewSqlInDatabase(
         ).map((row) => row.value)),
   ]);
   const files = params.files.filter((file) => !file.sessionId || !covered.has(file.sessionId));
-  const coveredFiles = params.files.flatMap((file) =>
-    file.sessionId && covered.has(file.sessionId) ? [file.rollupKey] : [],
-  );
+  const coveredFiles = params.files.filter((file) => file.sessionId && covered.has(file.sessionId));
   const ownerRowOf = (sessionId: string | null | undefined) => {
     if (!sessionId) {
       return undefined;
@@ -687,7 +730,7 @@ function readUsageOverviewSqlInDatabase(
       }
     }
   }
-  const { changedFiles, superseded } = readUsageFileChanges(db, observedFiles);
+  const { changedFiles, excludedFiles } = readUsageFileChanges(db, observedFiles, coveredFiles);
   const options = new Map<number, { sessions: number; latest: number }>();
   for (const rowId of memberRowIds ?? []) {
     const creatorId = rowCreators[rowId]!;
@@ -1086,7 +1129,7 @@ miss AS MATERIALIZED (
 range_sources AS MATERIALIZED (
   SELECT r.source_id, ${COUNTED_RULES}
     AND NOT EXISTS (SELECT 1 FROM session_windows w WHERE w.session_id = s.session_id AND ${internal})
-    AND s.rollup_key NOT IN ${sqliteStringSet(coveredFiles.concat(superseded))} AS counted
+    AND s.rollup_key NOT IN ${sqliteStringSet(excludedFiles)} AS counted
   FROM range_quarter_sources r JOIN session_usage_sources s ON s.source_id = r.source_id
 ),
 tq AS MATERIALIZED (
