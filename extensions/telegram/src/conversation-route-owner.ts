@@ -29,10 +29,7 @@ import {
   resolveTelegramTargetThread,
   telegramTargetForAccount,
 } from "./topic-conversation.js";
-import {
-  readTelegramTopicDeletions,
-  telegramTopicDeletionKey,
-} from "./topic-discovery-state.js";
+import { readTelegramTopicDeletions, telegramTopicDeletionKey } from "./topic-discovery-state.js";
 
 export async function prepareTelegramConversationRouteOwnersAsync(
   inputs: readonly Parameters<

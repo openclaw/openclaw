@@ -4,14 +4,16 @@ import { prepareTelegramConversationRouteOwnersAsync } from "./conversation-rout
 export async function inspectTelegramConversationRouteOwner(
   params: Parameters<typeof prepareTelegramConversationRouteOwnersAsync>[0][number],
 ) {
-  const [owner]=await inspectTelegramConversationRouteOwners([params]);
+  const [owner] = await inspectTelegramConversationRouteOwners([params]);
   return owner ?? null;
 }
 
-export async function inspectTelegramConversationRouteOwners(inputs:Parameters<typeof prepareTelegramConversationRouteOwnersAsync>[0]){
+export async function inspectTelegramConversationRouteOwners(
+  inputs: Parameters<typeof prepareTelegramConversationRouteOwnersAsync>[0],
+) {
   const resolvers = await prepareTelegramConversationRouteOwnersAsync(inputs, async (refs) => {
     const inspections = await Promise.all(refs.map(inspectConversationBindingAsync));
     return () => inspections;
   });
-  return resolvers.map((resolve)=>resolve());
+  return resolvers.map((resolve) => resolve());
 }

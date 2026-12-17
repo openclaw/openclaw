@@ -125,42 +125,42 @@ type TelegramTokenFile = {
   path: string;
 };
 
-const fileBotIds = new WeakMap<OpenClawConfig, Map<string, {path:string; botId?:number}>>();
+const fileBotIds = new WeakMap<OpenClawConfig, Map<string, { path: string; botId?: number }>>();
 
-function resolveFileToken(file: TelegramTokenFile,logMissingFile?: (message:string)=>void) {
-  const {cfg,accountId,tokenFile,path}=file;
-  const result=readTelegramTokenFile(tokenFile,path,logMissingFile);
+function resolveFileToken(file: TelegramTokenFile, logMissingFile?: (message: string) => void) {
+  const { cfg, accountId, tokenFile, path } = file;
+  const result = readTelegramTokenFile(tokenFile, path, logMissingFile);
   let ids = fileBotIds.get(cfg);
-  if(!ids){
+  if (!ids) {
     ids = new Map();
-    fileBotIds.set(cfg,ids);
+    fileBotIds.set(cfg, ids);
   }
-  const botId=resolveTelegramBotUserIdFromToken(result.token);
-  ids.set(accountId,{path:tokenFile,botId});
-  return {result,botId};
+  const botId = resolveTelegramBotUserIdFromToken(result.token);
+  ids.set(accountId, { path: tokenFile, botId });
+  return { result, botId };
 }
 
-export function resolveTelegramAccountBotId(cfg: OpenClawConfig, accountId:string) {
-  const source=selectTelegramToken(cfg,{accountId});
-  if(!("tokenFile" in source)) {
+export function resolveTelegramAccountBotId(cfg: OpenClawConfig, accountId: string) {
+  const source = selectTelegramToken(cfg, { accountId });
+  if (!("tokenFile" in source)) {
     return resolveTelegramBotUserIdFromToken(source.token);
   }
-  const known=fileBotIds.get(cfg)?.get(source.accountId);
-  return known?.path===source.tokenFile ? known.botId : resolveFileToken(source).botId;
+  const known = fileBotIds.get(cfg)?.get(source.accountId);
+  return known?.path === source.tokenFile ? known.botId : resolveFileToken(source).botId;
 }
 
 export function resolveTelegramToken(
   cfg?: OpenClawConfig,
   opts: ResolveTelegramTokenOpts = {},
 ): TelegramTokenResolution {
-  const source=selectTelegramToken(cfg,opts);
-  return "tokenFile" in source ? resolveFileToken(source,opts.logMissingFile).result : source;
+  const source = selectTelegramToken(cfg, opts);
+  return "tokenFile" in source ? resolveFileToken(source, opts.logMissingFile).result : source;
 }
 
 function selectTelegramToken(
-  cfg: OpenClawConfig|undefined,
+  cfg: OpenClawConfig | undefined,
   opts: ResolveTelegramTokenOpts,
-): TelegramTokenResolution|TelegramTokenFile {
+): TelegramTokenResolution | TelegramTokenFile {
   const requestedAccountId = normalizeOptionalAccountId(opts.accountId);
   const accountId =
     requestedAccountId ?? (cfg ? resolveDefaultTelegramAccountId(cfg) : DEFAULT_ACCOUNT_ID);
@@ -187,7 +187,7 @@ function selectTelegramToken(
   ]) {
     const tokenFile = config?.tokenFile?.trim();
     if (tokenFile && cfg) {
-      return {cfg, accountId, tokenFile, path:`${path}.tokenFile`};
+      return { cfg, accountId, tokenFile, path: `${path}.tokenFile` };
     }
     const token = resolveRuntimeTokenValue({
       cfg,
