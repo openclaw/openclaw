@@ -521,10 +521,9 @@ export async function executeUsageCostWorker(
   const forkRecount =
     operation.sessionFiles && !operation.forkRecount
       ? undefined
-      : await listForksToRecount(operation.forkRecount, !operation.sessionFiles);
+      : await listForksToRecount(operation.forkRecount);
   async function listForksToRecount(
     outstanding: readonly string[] | undefined,
-    listSources: boolean,
   ): Promise<Set<string> | undefined> {
     const complete = await readCacheOrEmpty<boolean | undefined>(
       readForkRecountCompleteInDatabase,
@@ -533,20 +532,20 @@ export async function executeUsageCostWorker(
     if (complete === true || (complete === undefined && !outstanding)) {
       return undefined;
     }
-    if (complete === undefined || !listSources) {
+    if (outstanding) {
       return new Set(outstanding);
     }
-    const candidates = new Map<string, SqliteSessionFileMarker>();
-    for (const key of [...(outstanding ?? []), ...sourcesByPath.keys()]) {
-      const kind = sourcesByPath.get(key)?.kind;
-      const marker =
-        kind === undefined || kind === "sqlite" ? parseSqliteSessionFileMarker(key) : undefined;
+    const keys: string[] = [];
+    const markers: SqliteSessionFileMarker[] = [];
+    for (const [key, source] of sourcesByPath) {
+      const marker = source.kind === "sqlite" ? parseSqliteSessionFileMarker(key) : undefined;
       if (marker) {
-        candidates.set(key, marker);
+        keys.push(key);
+        markers.push(marker);
       }
     }
-    const live = await readLiveForks([...candidates.values()], true);
-    return new Set([...candidates.keys()].filter((_key, index) => live[index]));
+    const live = await readLiveForks(markers, true);
+    return new Set(keys.filter((_key, index) => live[index]));
   }
   const lagging = new Set(
     [...sourcesByPath].flatMap(([key, source]) =>
