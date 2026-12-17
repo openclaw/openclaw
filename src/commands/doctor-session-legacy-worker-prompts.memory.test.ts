@@ -279,18 +279,16 @@ async function verifyMemory(candidateHeavy: boolean) {
     import assert from "node:assert/strict";
     import fs from "node:fs";
     import { openNodeSqliteDatabase } from "./src/infra/node-sqlite.ts";
-    import { ReadOnlySqliteTranscriptReader } from "./src/commands/doctor-session-sqlite-transcript-readers.ts";
-    import * as coldReads from "./src/config/sessions/session-cold-storage-read.worker.ts";
+    import { readLegacyWorkerPromptRepairSnapshot } from "./src/config/sessions/session-cold-storage-read.worker.ts";
     import { isLegacyWorkerPromptUpdateCandidate as candidate, planLegacyWorkerPromptUpdates as planner }
       from "./src/config/sessions/legacy-worker-prompt-updates.ts";
     const database = openNodeSqliteDatabase(${JSON.stringify(databasePath)}, { readOnly: true });
+    const mark = (phase) => console.error(JSON.stringify({ phase, seconds: process.uptime() }));
+    mark("planning");
     try {
-      const reader = new ReadOnlySqliteTranscriptReader(database, ${JSON.stringify(databasePath)});
-      const snapshot = typeof coldReads.readLegacyWorkerPromptRepairSnapshot === "function"
-        ? (sessionId, planner) => coldReads.readLegacyWorkerPromptRepairSnapshot(
-            database, sessionId, ${JSON.stringify(databasePath)}, candidate, planner,
-          )
-        : (sessionId, planner) => reader.userPromptRepairSnapshot(sessionId, candidate, planner);
+      const snapshot = (sessionId, planner) => readLegacyWorkerPromptRepairSnapshot(
+        database, sessionId, ${JSON.stringify(databasePath)}, candidate, planner,
+      );
       const unaffected = ${candidateHeavy} ? undefined : snapshot("unaffected", planner);
       const cold = snapshot("cold", planner);
       const hot = snapshot("hot", planner);
@@ -313,6 +311,7 @@ async function verifyMemory(candidateHeavy: boolean) {
         process.stdout.write(JSON.stringify({ unaffected, cold, hot }));
       }
     } finally { database.close(); }
+    mark("planned");
     if (${candidateHeavy}) {
       const { repairSessionLegacyWorkerPrompts } = await import("./src/commands/doctor-session-legacy-worker-prompts.ts");
       const { setRuntimeConfigSnapshot } = await import("./src/config/runtime-snapshot.ts");
@@ -324,7 +323,9 @@ async function verifyMemory(candidateHeavy: boolean) {
       const cfg = { agents: { entries: { main: {} } }, plugins: { enabled: false } };
       setRuntimeConfigSnapshot(cfg);
       try {
+        mark("repair");
         const result = await repairSessionLegacyWorkerPrompts({ cfg, env: process.env, shouldRepair: true });
+        mark("repaired");
         assert.equal(result.failed, false);
         assert.deepEqual(result.warnings, []);
         assert.equal(result.foundSessions, 2);
@@ -334,7 +335,9 @@ async function verifyMemory(candidateHeavy: boolean) {
         assert.deepEqual(snapshots, ${JSON.stringify([cold.repairedSnapshot, hot.repairedSnapshot])});
         const generations = ["cold", "hot"].map((sessionId) => readTranscriptGenerationInTransaction(owner, sessionId));
         assert.ok(generations.every(Boolean));
+        mark("repeat");
         const repeated = await repairSessionLegacyWorkerPrompts({ cfg, env: process.env, shouldRepair: true });
+        mark("repeated");
         assert.equal(repeated.failed, false);
         assert.equal(repeated.foundEvents, 0);
         assert.deepEqual(repeated.warnings, []);
@@ -355,7 +358,10 @@ async function verifyMemory(candidateHeavy: boolean) {
       maxBuffer: 1024 * 1024,
     },
   );
-  expect(result.status, result.stderr).toBe(0);
+  expect(
+    result.status,
+    JSON.stringify({ stderr: result.stderr, signal: result.signal, error: result.error?.message }),
+  ).toBe(0);
   const planned = JSON.parse(result.stdout);
   if (candidateHeavy) {
     expect(planned).toEqual({

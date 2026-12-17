@@ -295,7 +295,7 @@ function createRewriteFixture(state: OpenClawTestState, events: readonly unknown
       ]);
     });
   };
-  return { db, snapshot, rewrite, scope, write, setKeyOwner };
+  return { db, owner, snapshot, rewrite, scope, write, setKeyOwner };
 }
 
 it.each([

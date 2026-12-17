@@ -518,7 +518,7 @@ export function planLegacyWorkerPromptUpdates(rows: Iterable<LegacyWorkerPromptU
     }
   }
   return {
-    updates: updates.sort((a, b) => a.seq - b.seq),
+    updates: updates.toSorted((a, b) => a.seq - b.seq),
     preservedIntervals,
   };
 }

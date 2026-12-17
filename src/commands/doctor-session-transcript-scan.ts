@@ -23,7 +23,6 @@ type DoctorSessionTranscriptScanParams = {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   targets?: readonly ExistingAgentDatabaseTarget[];
-  includeCold?: boolean;
   cleanScanIdentity?: (target: ExistingAgentDatabaseTarget) => readonly unknown[];
   selectSessionIds?: (
     reader: ReadOnlySqliteTranscriptReader,
@@ -89,7 +88,7 @@ export async function scanDoctorSessionTranscripts(
               error,
             ),
           )
-        : reader.sessionIds(params.includeCold);
+        : reader.sessionIds();
       for (const sessionId of sessionIds) {
         signal?.throwIfAborted();
         if (
@@ -155,7 +154,7 @@ export async function checkDoctorSessionTranscriptsPending(
               ? params.selectSessionIds(reader, () => {
                   undecidable = true;
                 })
-              : reader.sessionIds(params.includeCold);
+              : reader.sessionIds();
             for (const sessionId of sessionIds) {
               const pending = plan({ reader, sessionId, target });
               if (pending === "work") {

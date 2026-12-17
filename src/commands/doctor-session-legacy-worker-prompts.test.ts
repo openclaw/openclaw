@@ -89,12 +89,12 @@ it("repairs saved worker instructions through startup with a backup and a fresh 
           .filter((name) => name.startsWith("openclaw-transcript-directives-recovery-"));
       const worker = vi.spyOn(archiveWorker, "runSqliteTranscriptArchiveWorkerOperation");
       const inspections = () =>
-        worker.mock.calls.flatMap(([request]) =>
-          isRecord(request.workerData) &&
-          request.workerData.operation === "legacy-worker-prompt-snapshot"
-            ? [request.workerData.sessionIds]
-            : [],
-        );
+        worker.mock.calls.flatMap(([request]) => {
+          const data: unknown = request.workerData;
+          return isRecord(data) && data.operation === "legacy-worker-prompt-snapshot"
+            ? [data.sessionIds]
+            : [];
+        });
       const owners = await withArtifactPreservingStateReads(() =>
         planDoctorStartupMigrations({ cfg, env: state.env }),
       );
@@ -169,20 +169,20 @@ it("reports unsupported canonical-only projections without modifying data or fai
         { version: 2, text: "Hook instructions" },
         { version: 1, text: null },
       ];
+      const events: TranscriptEvent[] = [fixture.events[0]!];
+      for (const [index, projection] of projections.entries()) {
+        events.push({
+          ...fixture.user,
+          id: `unknown-${index}`,
+          parentId: index === 0 ? "base-checkpoint" : `unknown-${index - 1}`,
+          message: {
+            ...fixture.user.message,
+            __openclaw: { ...fixture.metadata, modelPromptProjection: projection },
+          },
+        });
+      }
       runOpenClawAgentWriteTransaction(
-        (writer) =>
-          appendTranscriptEventsInTransaction(writer, scope, [
-            fixture.events[0]!,
-            ...projections.map((projection, index) => ({
-              ...fixture.user,
-              id: `unknown-${index}`,
-              parentId: index === 0 ? "base-checkpoint" : `unknown-${index - 1}`,
-              message: {
-                ...fixture.user.message,
-                __openclaw: { ...fixture.metadata, modelPromptProjection: projection },
-              },
-            })),
-          ]),
+        (writer) => appendTranscriptEventsInTransaction(writer, scope, events),
         scope,
       );
       await waitForSessionTranscriptIndexReconcile(scope);

@@ -1,7 +1,11 @@
-import type { DatabaseSync, StatementSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok } from "@openclaw/normalization-core/result";
-import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import {
+  executeSqliteQueryTakeFirstSync,
+  getNodeSqliteKysely,
+  iterateSqliteQuerySync,
+} from "../../infra/kysely-sync.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import {
   createVisibleAssistantResultEventMatcher,
@@ -436,17 +440,21 @@ export function readLegacyWorkerPromptRepairSnapshot<Plan>(
       cold: boolean;
     }
   | { ok: false; error: unknown } {
-  let iterator: ReturnType<StatementSync["iterate"]> | undefined;
+  let iterator:
+    | IterableIterator<{ event_json: string | null; navigation_json?: string | null; seq: number }>
+    | undefined;
   try {
     const compressed = tableHasColumn(database, "transcript_events", "event_zstd");
-    const eventJsonSql = compressed
-      ? transcriptEventJsonSql(database).compile(getNodeSqliteKysely<DB>(database)).sql
-      : "event_json";
-    const labelRowsSql = `SELECT ${eventJsonSql} AS event_json, seq FROM transcript_events WHERE session_id = ? ORDER BY seq ASC`;
-    const labelDetectionSql = compressed
-      ? "SELECT event_json, navigation_json, seq FROM transcript_events WHERE session_id = ? ORDER BY seq ASC"
-      : labelRowsSql;
-    let labelCandidate: StatementSync | undefined;
+    const events = getNodeSqliteKysely<DB>(database)
+      .selectFrom("transcript_events")
+      .where("session_id", "=", sessionId)
+      .orderBy("seq", "asc");
+    const payloadRows = compressed
+      ? events.select([transcriptEventJsonSql(database).as("event_json"), "seq"])
+      : events.select(["event_json", "seq"]);
+    const candidates = compressed
+      ? events.select(["event_json", "navigation_json", "seq"])
+      : payloadRows;
     const archive = tableExists(database, "session_transcript_cold_archives")
       ? readSessionColdTranscript(database, sessionId)
       : undefined;
@@ -472,7 +480,7 @@ export function readLegacyWorkerPromptRepairSnapshot<Plan>(
         }
       }
     } else {
-      iterator = database.prepare(labelDetectionSql).iterate(sessionId);
+      iterator = iterateSqliteQuerySync(database, candidates);
       for (const row of iterator) {
         if (typeof row.seq !== "number") {
           throw new Error("Transcript row is unavailable");
@@ -489,10 +497,9 @@ export function readLegacyWorkerPromptRepairSnapshot<Plan>(
               continue;
             }
           }
-          labelCandidate ??= database.prepare(
-            `SELECT ${eventJsonSql} AS event_json FROM transcript_events WHERE session_id = ? AND seq = ?`,
-          );
-          eventJson = labelCandidate.get(sessionId, row.seq)?.event_json;
+          eventJson =
+            executeSqliteQueryTakeFirstSync(database, payloadRows.where("seq", "=", row.seq))
+              ?.event_json ?? null;
         }
         if (typeof eventJson !== "string") {
           throw new Error("Transcript payload is unavailable");
@@ -508,7 +515,7 @@ export function readLegacyWorkerPromptRepairSnapshot<Plan>(
       return { ok: true, snapshot, plan: planner([]), cold: Boolean(archive) };
     }
     if (!archive) {
-      iterator = database.prepare(labelRowsSql).iterate(sessionId);
+      iterator = iterateSqliteQuerySync(database, payloadRows);
     }
     const hotRows = function* () {
       if (iterator) {
