@@ -29,6 +29,7 @@ const startupCases = [
 ];
 const harnessRoot = fileURLToPath(new URL("../../../", import.meta.url));
 
+/** @internal */
 export function selectQaSourceStartupCases(help: string) {
   const advertised = new Set(Array.from(help.matchAll(/^ {2}([\w-]+) \(/gmu), (match) => match[1]));
   const selected = startupCases.filter((id) => advertised.has(id));
@@ -40,6 +41,7 @@ export function selectQaSourceStartupCases(help: string) {
 
 class QaSourceCleanupError extends AggregateError {}
 
+/** @internal */
 export async function withQaSourceGateway<T>(
   targetRoot: string,
   outputDir: string,

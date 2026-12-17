@@ -139,6 +139,7 @@ async function targetCommand(root: string, profileDir?: string): Promise<QaGatew
   throw new Error("target has no built CLI entry: dist/index.js, dist/index.mjs or openclaw.mjs");
 }
 
+/** @internal */
 export function assertQaPerformanceAnswer(value: unknown, answer = expectedAnswer) {
   if (!isRecord(value)) {
     throw new Error("final assistant answer is not structured");
@@ -197,6 +198,7 @@ async function listArtifacts(root: string, prefix = ""): Promise<string[]> {
   return files.flat();
 }
 
+/** @internal */
 export async function runQaPerformanceCell(
   options: Options,
   cell: QaPerformanceCell,

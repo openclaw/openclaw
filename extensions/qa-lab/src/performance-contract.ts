@@ -205,12 +205,14 @@ export function selectQaPerformanceCells(
     : cells;
 }
 
+/** @internal */
 export function qaPerformanceSampleKey(
   cell: Pick<QaPerformanceSample, "scenario" | "fixture" | "repeat">,
 ) {
   return `${cell.scenario}:${cell.fixture}#${cell.repeat}`;
 }
 
+/** @internal */
 export function expectedQaPerformancePhases(cell: QaPerformanceCell): string[] {
   if (cell.boundary === "local-cli") {
     return ["cold-agent-turn", "warm-agent-turn", "status"];
