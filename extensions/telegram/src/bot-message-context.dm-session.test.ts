@@ -30,6 +30,7 @@ import { getReplyFromConfig } from "openclaw/plugin-sdk/reply-runtime";
 import {
   deleteSessionEntry,
   getSessionEntry,
+  getSessionEntryAsync,
   normalizeSessionDeliveryState,
   recordSessionMetaFromInbound,
   upsertSessionEntry,
@@ -454,7 +455,16 @@ describe("Telegram recorded session destinations", () => {
         MessageThreadId: 77,
       },
     });
+    const read = (accountId: string) =>
+      getSessionEntryAsync({
+        storePath,
+        sessionKey: privateTopicKey,
+        readConsistency: "latest",
+        threadTitleFor: { channel: "telegram", accountId, peerId: "42001", threadId: 77 },
+      });
     const moved = entry(privateTopicKey);
+    expect(moved?.topicName).toBeUndefined();
+    expect((await read("default"))?.topicName).toBe("Original");
     expect(moved?.delivery).toMatchObject({
       context: { accountId: "work" },
       origin: { accountId: "work" },
@@ -467,7 +477,13 @@ describe("Telegram recorded session destinations", () => {
       }),
     );
     const updated = entry(privateTopicKey);
-    expect(updated?.topicName).toBe("Personal");
+    expect(updated?.topicName).toBeUndefined();
+    expect(updated?.displayName).toBe("New Chat");
+    expect((await read("work"))?.topicName).toBeUndefined();
+    expect(await read("default")).toMatchObject({
+      topicName: "Personal",
+      topicNameSource: "explicit",
+    });
     expect(updated?.delivery).toEqual(moved?.delivery);
     expect(updated?.updatedAt).toBe(moved?.updatedAt);
     expect(harness.replySpy).not.toHaveBeenCalled();

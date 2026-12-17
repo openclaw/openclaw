@@ -820,6 +820,19 @@ describe("session-store-runtime", () => {
     expect.soft(await canonical()).toMatchObject({ topicName: "Unassigned", topicNameRoute: null });
     expect((await getSessionEntryAsync(work))?.topicName).toBeUndefined();
     expect((await getSessionEntryAsync(scope))?.topicName).toBeUndefined();
+    const ctx = {Provider:"telegram",From:"telegram:direct:456",To:"telegram:456",AccountId:"work",ChatType:"direct", MessageThreadId:77};
+    for (const ThreadLabel of [undefined,undefined,"Work topic"]) {
+      await recordSessionMetaFromInbound({sessionKey,storePath,ctx:{...ctx,ThreadLabel}});
+      const active=await canonical();
+      expect(active?.topicName).toBe(ThreadLabel);
+      expect(active?.label).toBe("Personal");
+      expect(active).not.toHaveProperty("otherThreadTitles");
+      expect((await getSessionEntryAsync(work))?.topicName).toBe(ThreadLabel);
+      expect((await getSessionEntryAsync(scope))?.topicName).toBeUndefined();
+      expect(loadInternalSessionEntry({sessionKey,storePath})).toMatchObject({
+        otherThreadTitles:{unattributed:{topicName:"Unassigned"}},
+      });
+    }
   });
 
   it.each([
