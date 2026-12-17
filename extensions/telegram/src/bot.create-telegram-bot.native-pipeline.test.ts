@@ -34,7 +34,11 @@ import {
 import { startTelegramCallbackQueryAnswer } from "./callback-query-answer-state.js";
 import { getTelegramRuntime, setTelegramRuntime } from "./runtime.js";
 import { getCachedSticker } from "./sticker-cache.js";
-import { getTopicMetadata, readTelegramTopicSnapshot, resolveTelegramTopicNameCacheScope } from "./topic-name-cache.js";
+import {
+  getTopicMetadata,
+  readTelegramTopicSnapshot,
+  resolveTelegramTopicNameCacheScope,
+} from "./topic-name-cache.js";
 
 vi.mock("openclaw/plugin-sdk/agent-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/agent-runtime")>()),
@@ -508,11 +512,20 @@ it.each([
         message_thread_id: 77,
         ...(reply && { reply_to_message: { ...messageBase, message_id: 77, text: "earlier" } }),
       });
-      expect(harness.replySpy.mock.calls.map(([ctx]) => [ctx.OriginatingTo, String(ctx.MessageThreadId)])).toEqual([
-        [`telegram:${chat.id}`, "77"],
+      expect(
+        harness.replySpy.mock.calls.map(([ctx]) => [
+          ctx.OriginatingTo,
+          String(ctx.MessageThreadId),
+        ]),
+      ).toEqual([[`telegram:${chat.id}`, "77"]]);
+      expect(apiPayloads("sendMessage")).toEqual([
+        expect.objectContaining({ message_thread_id: 77 }),
       ]);
-      expect(apiPayloads("sendMessage")).toEqual([expect.objectContaining({message_thread_id: 77})]);
-      const scope = resolveTelegramTopicNameCacheScope({cfg,accountId: "default",defaultAgentId:"main"});
+      const scope = resolveTelegramTopicNameCacheScope({
+        cfg,
+        accountId: "default",
+        defaultAgentId: "main",
+      });
       expect((await readTelegramTopicSnapshot(String(chat.id), scope)).has(77)).toBe(false);
       expect(generated).not.toHaveBeenCalled();
     } finally {

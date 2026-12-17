@@ -336,21 +336,27 @@ describe("Telegram outbound history over HTTP and SQLite", () => {
     "keeps private send history separate from discovery for %s to %s (topic flag %s)",
     async (kind, target, flagged, discover) => {
       const text = "hello";
-      fixture.responseFor = () => providerMessage(123, text, {
-        message_thread_id: 77,
-        ...(flagged && { is_topic_message: true }),
-        ...(kind === "photo" && { text: undefined, caption: text }),
-      });
+      fixture.responseFor = () =>
+        providerMessage(123, text, {
+          message_thread_id: 77,
+          ...(flagged && { is_topic_message: true }),
+          ...(kind === "photo" && { text: undefined, caption: text }),
+        });
       const opts = { ...sendOptions(), messageThreadId: 77 };
       if (kind === "location") {
         await sendLocationTelegram(target, { latitude: 48.858844, longitude: 2.294351 }, opts);
       } else {
         await sendMessageTelegram(target, text, {
           ...opts,
-          ...(kind === "photo" && { mediaUrl: fixture.photoPath, mediaLocalRoots: [fixture.mediaDir] }),
+          ...(kind === "photo" && {
+            mediaUrl: fixture.photoPath,
+            mediaLocalRoots: [fixture.mediaDir],
+          }),
         });
       }
-      expect(fixture.requests).toMatchObject([{ fields: { message_thread_id: kind === "photo" ? "77" : 77 } }]);
+      expect(fixture.requests).toMatchObject([
+        { fields: { message_thread_id: kind === "photo" ? "77" : 77 } },
+      ]);
       resetTelegramMessageCacheForTest();
       expect(hasProviderObservedTelegramThreadBinding(await getCached("902"), 77)).toBe(true);
       const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
