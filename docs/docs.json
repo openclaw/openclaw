@@ -40,7 +40,7 @@
     },
     {
       "source": "/plugins/reference/linux-canvas",
-      "destination": "/platforms/linux#retired-linux-canvas"
+      "destination": "/tools/show-widget"
     },
     {
       "source": "/plugins/reference/openclaw-id-access",
