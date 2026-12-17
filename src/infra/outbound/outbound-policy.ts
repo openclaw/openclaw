@@ -139,31 +139,42 @@ export function resolveThreadContextTarget(
   return threadId ? threading?.resolveCurrentChannelId?.({ to, threadId }) : undefined;
 }
 
-export function resolveActionContextTarget(
-  action: ChannelMessageActionName,
-  args: Record<string, unknown>,
-  threading?: ChannelThreadingAdapter,
-  currentTarget?: string,
-) {
-  const preferChannel = resolveChannelMessageActionFacts(action)?.preferChannelId;
-  const target = readTrimmedStringAlias(
-    args,
-    preferChannel ? ["channelId", "to"] : ["to", "channelId"],
-  );
-  const to = target ?? currentTarget;
-  const threadTarget = resolveActionThreadTarget(action, threading);
-  const effective =
-    to && (threadTarget === "delivery" || threadTarget === "explicit")
-      ? (resolveThreadContextTarget(to, args.threadId, threading) ?? to)
-      : target;
-  return { target: effective, parentTarget: effective !== to ? to : undefined };
-}
-
-export function enforceCrossContextPolicy(params: {
+type ActionTargetContext = {
   channel: ChannelId;
   plugin?: Pick<ChannelPlugin, "threading" | "actions">;
   action: ChannelMessageActionName;
   args: Record<string, unknown>;
+};
+
+export function resolveActionContextTarget(params: ActionTargetContext, currentTarget?: string) {
+  const { action, args, channel, plugin } = params;
+  const threading = plugin?.threading;
+  const preferChannel = resolveChannelMessageActionFacts(action)?.preferChannelId;
+  const requested = readTrimmedStringAlias(
+    args,
+    preferChannel ? ["channelId", "to"] : ["to", "channelId"],
+  );
+  const aliasSpec = plugin?.actions?.messageActionTargetAliases?.[action];
+  let native: string | undefined;
+  if (aliasSpec) {
+    const { target: _target, to: _to, ...aliases } = args;
+    native = resolveActionDeliveryTargetAlias(action, aliases, { channel, aliasSpec });
+  }
+  const threadTarget = resolveActionThreadTarget(action, threading);
+  const project = (to?: string) =>
+    to && (threadTarget === "delivery" || threadTarget === "explicit")
+      ? (resolveThreadContextTarget(to, args.threadId, threading) ?? to)
+      : to;
+  const to = native ?? requested ?? currentTarget;
+  const target = project(to);
+  return {
+    target,
+    parentTarget: target !== to ? to : undefined,
+    additionalTarget: native && requested !== native ? project(requested) : undefined,
+  };
+}
+
+export function enforceCrossContextPolicy(params: ActionTargetContext & {
   toolContext?: ChannelThreadingToolContext;
   cfg: OpenClawConfig;
   agentId?: string | null;
@@ -202,23 +213,8 @@ export function enforceCrossContextPolicy(params: {
 
   const plugin = params.plugin ?? getChannelPlugin(params.channel);
   const threading = plugin?.threading;
-  const { target } = resolveActionContextTarget(
-    params.action,
-    params.args,
-    threading,
-    currentTarget,
-  );
-  // A plugin's native destination alias names the chat its handler acts on even next to
-  // a target (Telegram topic chatId), so it must pass the same check on its own.
-  const { target: _target, to: _to, ...aliasArgs } = params.args;
-  const aliasSpec = plugin?.actions?.messageActionTargetAliases?.[params.action];
-  const aliasTarget = aliasSpec
-    ? resolveActionDeliveryTargetAlias(params.action, aliasArgs, {
-        channel: params.channel,
-        aliasSpec,
-      })
-    : undefined;
-  const deniedTarget = [target, aliasTarget].find(
+  const { target, additionalTarget } = resolveActionContextTarget({ ...params, plugin }, currentTarget);
+  const deniedTarget = [target, additionalTarget].find(
     (candidate): candidate is string =>
       candidate !== undefined &&
       isCrossContextTarget(

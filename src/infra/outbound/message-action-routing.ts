@@ -212,7 +212,7 @@ export async function prepareMessageRoute(params: {
       agentId,
       channel,
       channelPlugin,
-      resolveActionContextTarget(action, actionParams, channelPlugin.threading),
+      resolveActionContextTarget({ action, args: actionParams, channel, plugin: channelPlugin }),
     );
   }
   if (
