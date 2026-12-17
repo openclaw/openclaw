@@ -276,7 +276,7 @@ it.skipIf(process.platform === "win32")(
       ).resolves.toMatchObject({ assistant: { stopReason: "stop" } });
       expect(children).toHaveLength(starting + index + 1);
       const child = children[starting + index];
-      expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
+      expect(child && (child.exitCode !== null || child.signalCode !== null)).toBe(true);
     }
     for (const variant of [
       { ...request, agentDir: path.join(root, "different-agent") },
