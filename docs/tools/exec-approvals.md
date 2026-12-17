@@ -601,10 +601,10 @@ anchor the pattern when you need an exact match.
 }
 ```
 
-That entry allows `python3 safe.py`. `python3 other.py` is an allowlist
-miss. If a path-only entry for the same binary is also present, unmatched
-arguments can still fall back to that path-only entry. Omit the path-only
-entry when the goal is to restrict the binary to the declared arguments.
+This permits `python3 safe.py`, not `python3 other.py`. Replace any matching
+path-only rule rather than adding a narrower rule alongside it. Unmatched
+arguments can fall back to the broad rule. For BusyBox and Toybox, that
+can include shell applets.
 
 Entries saved by approval flows use an internal separator format for exact
 argv matching. Prefer the UI or approval flow to regenerate those entries
@@ -829,14 +829,13 @@ CLI: `openclaw approvals` supports gateway or node editing - see
 
 ## Approval flow
 
-When a prompt is required, the gateway broadcasts
-`exec.approval.requested` to operator clients. The Control UI and macOS
-app resolve it via `exec.approval.resolve`, then the gateway forwards the
-approved request to the node host.
+The Gateway broadcasts `exec.approval.requested` to operators. In Control UI chat,
+choose **Add a note** to guide the agent. **Deny** returns your note without
+running the command. **Allow once** runs the displayed command unchanged.
+The agent receives your note with the result and continues the same turn.
 
-To see which environment variables a command overrides, open **Request details**
-in the live Control UI approval prompt or expand the command on mobile.
-The details show variable names only. The approval remains bound to the exact values.
+**Request details** (expand on mobile) shows environment variable names only.
+Approval binds their exact values.
 
 An approval accepted before its prompt deadline remains valid during the
 Gateway's live handoff window. Crossing the prompt deadline during dispatch

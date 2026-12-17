@@ -1807,7 +1807,11 @@ function assertStatusJson([file, candidate, trialFile, updateFile]) {
         const inPlaceSwap =
           receipt.run &&
           receipt.mode === "npm" &&
-          receipt.steps?.some((step) => step.name === "global install swap" && step.exitCode === 0);
+          receipt.steps?.some(
+            (step) =>
+              (step.name === "package-swap" || step.name === "global install swap") &&
+              step.exitCode === 0,
+          );
         if (hasTrial || prepared || (run.phase !== undefined && !inPlaceSwap)) {
           assert(hasTrial, "Update reported activation without a launcher trial");
           trial = readJson(trialFile);

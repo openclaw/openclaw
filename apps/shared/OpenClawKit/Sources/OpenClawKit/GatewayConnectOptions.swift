@@ -104,12 +104,15 @@ extension GatewayConnectOptions {
         self.allowStoredDeviceAuth || self.deviceAuthGatewayID != nil
     }
 
-    func applyOptionalConnectParams(to params: inout [String: OpenClawProtocol.AnyCodable]) {
+    func applyOptionalConnectParams(
+        to params: inout [String: OpenClawProtocol.AnyCodable],
+        challenge: GatewayConnectChallenge)
+    {
         if !self.commands.isEmpty {
             params["commands"] = OpenClawProtocol.AnyCodable(self.commands)
         }
         if let computerUse = self.computerUse {
-            params["computerUse"] = computerUse
+            params["computerUse"] = challenge.computerUse(computerUse)
         }
         if let pathEnv = self.pathEnv?.trimmedNonEmpty {
             params["pathEnv"] = OpenClawProtocol.AnyCodable(pathEnv)

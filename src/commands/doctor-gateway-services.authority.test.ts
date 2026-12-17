@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as servicePlan from "../cli/update-cli/update-command-service-plan.js";
 import { replaceConfigFile, type OpenClawConfig } from "../config/config.js";
 import { isDefaultInstallIdentity } from "../config/paths.js";
@@ -20,6 +20,7 @@ import {
 } from "../daemon/systemd-unit.js";
 import { seedCompletedRuntimePinMigration } from "../daemon/test-helpers/service-audit-runtime-pin.js";
 import { createDoctorPrompterFixture as makePrompter } from "../flows/doctor-health-context.test-support.js";
+import * as hostMemory from "../infra/host-memory.js";
 import * as packageRootResolver from "../infra/openclaw-root.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { readSecretStoreValue } from "../secrets/store/secret-store.js";
@@ -82,6 +83,13 @@ const custodyCases = [
 
 describe.skipIf(process.platform === "win32")("Doctor native repair authority ordering", () => {
   let state: OpenClawTestState | undefined;
+
+  beforeEach(() => {
+    vi.spyOn(hostMemory, "readProcessMemory").mockReturnValue({
+      limitBytes: 8 * 1024 ** 3,
+      availableBytes: 8 * 1024 ** 3,
+    });
+  });
 
   afterEach(async () => {
     vi.restoreAllMocks();

@@ -105,6 +105,7 @@ export function resolveGatewayStartupPluginPlanFromRegistry(params: {
   const configuredSpeechProviderIds = collectConfiguredSpeechProviderIds(activationSourceConfig);
   const startupParams = {
     config: params.config,
+    hasConfiguredChannels: configuredChannelIds.size > 0,
     pluginsConfig,
     activationSource,
     env: params.env,
