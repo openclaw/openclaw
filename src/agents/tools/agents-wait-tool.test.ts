@@ -86,7 +86,6 @@ import {
   waitAtBoundary,
 } from "./agents-wait-tool.test-support.js";
 
-// These read cases retain the actual publisher while the tool's subscription stays mocked.
 function persistCollectorReadFixture(
   state: Pick<RegistryState, "publishSubagentRunsAfterAtomicStore">,
   entry: SubagentRunRecord,
@@ -245,7 +244,6 @@ describe("agents_wait", () => {
       },
     });
     const { file } = result.value as { file: { content: string } };
-    // Consume the intact guest declaration, with opaque collector-specific output.
     expect(file.content).not.toContain("truncated: true");
     const fileName = "/collector-consumer.ts";
     const source =
@@ -402,7 +400,6 @@ describe("agents_wait", () => {
       timestamp: 2,
     });
     records.clear();
-    // Settled facts survive the display-limit omission, including a child that failed.
     const facts = { runId: "finished-child", sessionKey: "agent:worker:subagent:w", label: "W" };
     const completed = [
       { ...facts, status: "done", result: "x".repeat(40_000) },
@@ -524,6 +521,47 @@ describe("agents_wait", () => {
     expect(agentsWaitWarn).toHaveBeenCalledExactlyOnceWith(
       "collector final answer read failed (run read-failed, child agent:worker:subagent:read-failed): Error: Session stores for agent worker are unavailable",
     );
+  });
+
+  it("does not return collected answers after cancellation during hydration", async () => {
+    const announceOutput = await import("../subagents/announce/subagent-announce-output.js");
+    const entered = createDeferred();
+    const release = createDeferred();
+    const read = vi
+      .spyOn(announceOutput, "readSubagentRunFinalAnswerEvidence")
+      .mockImplementation(async () => {
+        entered.resolve();
+        await release.promise;
+        return { text: "complete answer" };
+      });
+    const ids = Array.from({ length: 17 }, (_, index) => `hydrating-${index}`);
+    for (const id of ids) {
+      addRun(
+        id,
+        { status: "done" },
+        {
+          execution: { status: "terminal", outcome: { status: "ok" } },
+          completion: {
+            required: false,
+            terminalReply: { disposition: "visible", text: "preview…" },
+          },
+        },
+      );
+    }
+    const controller = new AbortController();
+    const waiting = observe(executeWait(ids, 0, controller.signal));
+    try {
+      await entered.promise;
+      controller.abort();
+      release.resolve();
+      expect(await waiting).toEqual({
+        error: expect.objectContaining({ message: "agents_wait aborted." }),
+      });
+    } finally {
+      release.resolve();
+      await waiting;
+      read.mockRestore();
+    }
   });
 
   it("is idempotent and returns per-id ownership and unknown errors", async () => {
@@ -733,7 +771,6 @@ describe("agents_wait", () => {
       registryEvents.read.mockImplementation(async (runIds) => {
         readCount += 1;
         if (readCount === 3) {
-          // Observe starvation without waiting for the runner's timeout or stopping publications.
           overranDeadline.resolve();
           await releaseExtraRead.promise;
         }
@@ -941,8 +978,6 @@ describe("agents_wait", () => {
       };
       try {
         await read;
-        // Registry I/O starts before the worker returns its checkpoint. Advance
-        // the fake clock only after its watchdog clears and off-VM waiting begins.
         expect(
           await Promise.race([parked.promise.then(() => "parked"), result.then(() => "finished")]),
         ).toBe("parked");

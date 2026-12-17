@@ -469,6 +469,81 @@ describe("ollama setup", () => {
       });
     });
 
+    it.each([
+      {
+        override: true,
+        installedOnA: false,
+        installedOnB: true,
+        expectedA: [],
+        expectedB: ["gemma4"],
+      },
+      {
+        override: true,
+        installedOnA: true,
+        installedOnB: false,
+        expectedA: ["gemma4"],
+        expectedB: ["gemma4"],
+      },
+      {
+        override: false,
+        installedOnA: false,
+        installedOnB: true,
+        expectedA: ["gemma4"],
+        expectedB: ["gemma4"],
+      },
+    ])(
+      "installs only on the selected server (override=$override, A=$installedOnA, B=$installedOnB)",
+      async ({ override, installedOnA, installedOnB, expectedA, expectedB }) => {
+        const inventories = new Map([
+          ["server-a", installedOnA ? ["gemma4"] : []],
+          ["server-b", installedOnB ? ["gemma4"] : []],
+        ]);
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+            const url = new URL(requestUrl(input));
+            const models = inventories.get(url.hostname);
+            if (!models) {
+              throw new Error(`Unexpected server: ${url.hostname}`);
+            }
+            if (url.pathname === "/api/tags") {
+              return jsonResponse({ models: models.map((name) => ({ name })) });
+            }
+            if (url.pathname === "/api/pull") {
+              const { model } = JSON.parse(requestBodyText(init?.body)) as { model: string };
+              models.push(model);
+              return new Response('{"status":"success"}\n');
+            }
+            throw new Error(`Unexpected request: ${url.href}`);
+          }),
+        );
+        const config = {
+          models: {
+            providers: {
+              ollama: {
+                baseUrl: "http://server-a:11434",
+                models: [
+                  {
+                    ...buildOllamaModelDefinition("gemma4"),
+                    ...(override ? { baseUrl: "http://server-b:11434" } : {}),
+                  },
+                ],
+              },
+            },
+          },
+        };
+        await ensureOllamaModelPulled({
+          config,
+          model: "ollama/gemma4",
+          prompter: createLocalPrompter({
+            progress: () => ({ update: vi.fn(), stop: vi.fn() }),
+          }),
+        });
+        expect(inventories.get("server-a")).toEqual(expectedA);
+        expect(inventories.get("server-b")).toEqual(expectedB);
+      },
+    );
+
     it("skips pull when an untagged model is available as latest", async () => {
       const prompter = {} as unknown as WizardPrompter;
 
@@ -847,6 +922,26 @@ describe("Ollama non-interactive onboarding", () => {
         resolveApiKey: async () => null,
       }),
     ).rejects.toThrow("Ollama could not verify cloud sign-in. Try again later.");
+  });
+
+  it("rejects a decision model in both non-interactive validation and setup", async () => {
+    const { configure, runtime, nextConfig } = startNonInteractive({
+      tags: ["classifier"],
+      capabilities: { classifier: ["decision", "tools"] },
+    });
+    const opts = { customModelId: "classifier" };
+    await expect(
+      validateOllamaNonInteractive({
+        authChoice: "ollama",
+        config: {},
+        baseConfig: {},
+        opts,
+        runtime,
+        resolveApiKey: async () => null,
+      }),
+    ).rejects.toThrow("Choose a chat model");
+    await expect(configure(opts)).rejects.toThrow("Choose a chat model");
+    expect(nextConfig).toEqual({});
   });
 
   it("rejects an explicitly selected embedding-only model despite advertised tools", async () => {

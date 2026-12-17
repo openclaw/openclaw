@@ -1,7 +1,6 @@
 import { createRequire } from "node:module";
 import vm from "node:vm";
 
-/** Node's script VM lacks import.meta; supply only the generated image loader intrinsic. */
 export function runStandaloneBootstrap(
   source: string,
   context: vm.Context,

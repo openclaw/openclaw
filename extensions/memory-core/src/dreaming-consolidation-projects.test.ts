@@ -27,6 +27,20 @@ function projectCandidate(key: string, snippet: string, projectKey?: string): Pr
   return consolidationCandidate("agent", { key, snippet, ...(projectKey ? { projectKey } : {}) });
 }
 
+const globalAndAlpha = (alphaSnippet = "Alpha deployment uses green.") => [
+  projectCandidate("global", "Use metric units globally."),
+  projectCandidate("alpha", alphaSnippet, "github.com/acme/alpha"),
+];
+const projectCandidates = (alphaSnippet?: string) => [
+  projectCandidate("beta", "Beta deployment uses blue.", "github.com/acme/beta"),
+  ...globalAndAlpha(alphaSnippet),
+];
+
+const applyPlan = (
+  existingMemory: string,
+  plan: Parameters<typeof applyMemoryConsolidationPlan>[0]["plan"],
+) => applyMemoryConsolidationPlan({ existingMemory, plan, ...planDefaults });
+
 function createPromptResponder(
   respond: (prompt: ConsolidationPrompt) => {
     operations: Array<{
@@ -61,11 +75,7 @@ function consolidate(
 describe("memory consolidation project groups", () => {
   it("consolidates global and project candidates in deterministic isolated passes", async () => {
     const existingMemory = "# Memory\n\n- Existing global fact.\n";
-    const candidates = [
-      projectCandidate("beta", "Beta deployment uses blue.", "github.com/acme/beta"),
-      projectCandidate("global", "Use metric units globally."),
-      projectCandidate("alpha", "Alpha deployment uses green.", "github.com/acme/alpha"),
-    ];
+    const candidates = projectCandidates();
     const subagent = createPromptResponder(addDecisions);
 
     const plan = await consolidate(candidates, existingMemory, subagent);
@@ -76,11 +86,7 @@ describe("memory consolidation project groups", () => {
     });
     expect(promptedGroups).toEqual([[null], ["github.com/acme/alpha"], ["github.com/acme/beta"]]);
 
-    const result = applyMemoryConsolidationPlan({
-      existingMemory,
-      plan: expectDefined(plan, "consolidation plan"),
-      ...planDefaults,
-    });
+    const result = applyPlan(existingMemory, expectDefined(plan, "consolidation plan"));
     expect(result?.content).toContain(
       "Alpha deployment uses green. Source: memory/2026-07-01.md#L1-L1 <!-- trigger: preference --> <!-- importance: 9 --> <!-- project: github.com/acme/alpha -->",
     );
@@ -97,11 +103,7 @@ describe("memory consolidation project groups", () => {
   it("rejects a cross-project merge after completing the isolated group passes", async () => {
     const betaPrior = "- Shared deployment uses blue. <!-- project: github.com/acme/beta -->";
     const existingMemory = `# Memory\n\n${betaPrior}\n- Two.\n- Three.\n- Four.\n`;
-    const candidates = [
-      projectCandidate("beta", "Beta deployment uses blue.", "github.com/acme/beta"),
-      projectCandidate("global", "Use metric units globally."),
-      projectCandidate("alpha", "Shared deployment uses blue.", "github.com/acme/alpha"),
-    ];
+    const candidates = projectCandidates("Shared deployment uses blue.");
     const subagent = createPromptResponder((prompt) => {
       const item = prompt.candidates[0]!;
       const crossProject = item.projectKey === "github.com/acme/alpha";
@@ -125,20 +127,13 @@ describe("memory consolidation project groups", () => {
 
   it("rejects groups whose code-applied aggregate exceeds the memory budget", async () => {
     const existingMemory = "# Memory\n";
-    const candidates = [
-      projectCandidate("global", "Use metric units globally."),
-      projectCandidate("alpha", "Alpha deployment uses green.", "github.com/acme/alpha"),
-    ];
+    const candidates = globalAndAlpha();
 
     const fullPlan = await consolidate(candidates, existingMemory);
 
     const perGroupBudget = Math.max(
       ...expectDefined(fullPlan, "full consolidation plan").operations.map((operation) => {
-        const result = applyMemoryConsolidationPlan({
-          existingMemory,
-          plan: { operations: [operation] },
-          ...planDefaults,
-        });
+        const result = applyPlan(existingMemory, { operations: [operation] });
         expect(result).not.toBeNull();
         return result!.content.length;
       }),

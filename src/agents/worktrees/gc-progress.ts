@@ -46,7 +46,6 @@ export class WorktreeGcProgress {
     this.result.issueCount += 1;
     const { issues } = this.result;
     if (outcome === "failed" && issues.length === MAX_WORKTREE_GC_ISSUES) {
-      // Keep the first failures visible even if protected worktrees filled the report.
       const lastNonFailure = issues.findLastIndex((issue) => issue.outcome !== "failed");
       if (lastNonFailure >= 0) {
         issues.splice(lastNonFailure, 1);
@@ -65,7 +64,6 @@ export class WorktreeGcProgress {
     } else if (outcome === "deferred") {
       this.result.deferredCount += 1;
     }
-    // Retired checkout files still need manual recovery.
     this.result.outcome = this.result.failedCount > 0 ? "partial" : "deferred";
   }
 
@@ -80,7 +78,7 @@ export class WorktreeGcProgress {
     stage: ManagedWorktreeGcResult["issues"][number]["stage"],
     error: unknown,
     id?: string,
-  ): void {
+  ): "deferred" | "failed" {
     if (
       stage === "limits" &&
       id &&
@@ -93,7 +91,7 @@ export class WorktreeGcProgress {
         "live-refused",
         `Worktree ${error.blockedByRun.worktreeId} has an active run in pid ${error.blockedByRun.pid}`,
       );
-      return;
+      return "deferred";
     }
     if (
       error instanceof WorktreeBranchMovedError &&
@@ -101,7 +99,7 @@ export class WorktreeGcProgress {
       (stage === "idle" || stage === "limits")
     ) {
       this.protect(stage, id, "branch-moved");
-      return;
+      return "deferred";
     }
     const reason = classifyWorktreeRemovalError(error);
     const outcome =
@@ -111,5 +109,6 @@ export class WorktreeGcProgress {
         ? "deferred"
         : "failed";
     this.record(stage, outcome, `${reason}: ${formatErrorMessage(error)}`, id);
+    return outcome;
   }
 }

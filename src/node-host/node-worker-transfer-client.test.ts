@@ -69,7 +69,6 @@ describe("workspace manifest HTTP encoding", () => {
   const overflow = () => Buffer.alloc(MAX_WORKSPACE_MANIFEST_BYTES + 1);
   function oversizedGzipHeader() {
     const compressed = gzipSync(rawManifest);
-    // A valid optional filename can exhaust the wire cap without expanding the body.
     compressed[3] = 8;
     return Buffer.concat([
       compressed.subarray(0, 10),
@@ -466,8 +465,6 @@ describe("node worker transfer client", () => {
       });
       const tunnel = { client: clientSocket, upstream };
       proxyTunnels.add(tunnel);
-      // A CONNECT tunnel owns both socket halves. Once either half closes or
-      // errors, retire the pair so teardown cannot reset an unowned peer.
       const closeTunnel = () => {
         proxyTunnels.delete(tunnel);
         clientSocket.destroy();

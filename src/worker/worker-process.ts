@@ -124,19 +124,13 @@ function createWorkerIpcLifetime(): WorkerCommandLifetime {
       };
       try {
         process.send(message, () => {});
-      } catch {
-        // The disconnect handler owns worker shutdown when the supervisor is gone.
-      }
+      } catch {}
     },
     terminateOwnedTree: () => {
-      // Anchored applications share their owner's group; direct workers may lead their own.
       if (process.platform !== "darwin") {
-        // Linux reads its group from procfs and keeps PID signaling where group signals are denied.
         signalProcessTree(process.pid, "SIGKILL");
         return;
       }
-      // Exec relays start parent-loss cleanup only after this process dies, so decide by
-      // syscall: Darwin's ps census can stall past their cleanup budget.
       process.kill(isOwnedProcessGroupGone(process.pid) ? process.pid : -process.pid, "SIGKILL");
     },
     dispose: () => {
@@ -161,7 +155,6 @@ function createWorkerIpcLifetime(): WorkerCommandLifetime {
   };
 }
 
-/** Runs the worker-only process entry without loading the general CLI command tree. */
 export async function runWorkerProcess(
   options: {
     internalWorkerIpc?: boolean;
@@ -171,7 +164,6 @@ export async function runWorkerProcess(
 ): Promise<void> {
   const { initializeSqliteRuntimeCapabilities } = await import("../infra/bun-sqlite-library.js");
   await initializeSqliteRuntimeCapabilities();
-  // Stdout belongs to the worker result; diagnostics stay on stderr through process shutdown.
   routeLogsToStderr();
   enableConsoleCapture();
   await runWorkerCommand({

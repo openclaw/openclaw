@@ -16,7 +16,6 @@ import {
 } from "../stream-exec-authority.js";
 import type { CronAddOptions } from "./state.js";
 
-/** Revalidate captured creator sessions at commit; only stream callers supply exec policy. */
 export function prepareCronStreamMutationAdmission(params: {
   context: OpenClawStateWorkerContext;
   authority: Pick<CronAddOptions, "execPolicy" | "sessionEntryCurrent" | "streamExecApproval">;
@@ -44,7 +43,6 @@ export function prepareCronStreamMutationAdmission(params: {
         // SAFETY: the private native request is produced only by the cron job mutation owner.
         const facts = request.facts as CronStreamMutationAdmissionFacts;
         mutation = facts.mutation;
-        // A transaction-proven unchanged declaration needs no new execution consent.
         if (!facts.unchangedDeclaration) {
           const approvedPolicyKey =
             approval?.binding === cronStreamExecApprovalBinding(mutation)

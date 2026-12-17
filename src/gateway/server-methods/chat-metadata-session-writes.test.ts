@@ -96,7 +96,6 @@ it.each(cases)("metadata read across $write", ({ write, allowed }) =>
     });
     if (write.includes("sibling")) {
       replaceSessionEntrySync(sibling, { sessionId: "sibling", label: "sibling", updatedAt: 1 });
-      // Prepare side tables before capturing the selected metadata read.
       assignSessionOwner(sibling, {
         owner: { type: "agent", id: "main" },
         assignedBy: { type: "agent", id: "main" },
@@ -202,7 +201,6 @@ it.each(cases)("metadata read across $write", ({ write, allowed }) =>
             ).run(expectDefined(beforeRow?.rowid, "selected rowid"), selected.sessionKey);
             expect(readRow()).toEqual(beforeRow);
           }
-          // Publish the recreated row's committed postimage through its write owner.
           writeSelected(
             current,
             write === "committed selected recreated sessionId"
@@ -407,7 +405,6 @@ it.each([
           } else {
             const fresh = vi.fn<RespondFn>();
             await invoke(fresh);
-            // The fresh source agrees before checking the held request's result.
             expect(fresh.mock.calls).toEqual(control.respond.mock.calls);
             expect(changed.error).toBeUndefined();
             expect(changed.respond.mock.calls).toEqual(control.respond.mock.calls);

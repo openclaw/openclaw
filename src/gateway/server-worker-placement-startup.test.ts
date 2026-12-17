@@ -1,13 +1,14 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getWorkerPlacementStartupMocks } from "./server-worker-placement-startup.test-harness.js";
 
-// Install the shared module mocks before any source imports can load the runtime.
 const { runtimeFactoryMocks } = getWorkerPlacementStartupMocks();
 
 import { getRuntimeConfig } from "../config/config.js";
 import * as hostMemory from "../infra/host-memory.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { sessionChanges } from "../sessions/session-row-changes.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -131,10 +132,13 @@ describe("worker placement startup health lifetime", () => {
         };
       });
     let holdScheduledWork = false;
+    const context = new AsyncLocalStorage<string>();
+    const sweepContexts: Array<string | undefined> = [];
     const diskSpace = {
       ...createIdleDiskSpace(),
-      nextSweepAtMs: () => time.clock.now() + 60_000,
+      nextSweepAtMs: vi.fn(() => time.clock.now() + 60_000),
       sweep: vi.fn(async () => {
+        sweepContexts.push(context.getStore());
         if (holdScheduledWork) {
           scheduledHealthStarted.resolve();
           await releaseScheduledHealth.promise;
@@ -165,8 +169,7 @@ describe("worker placement startup health lifetime", () => {
     let scheduledWake: void | Promise<void> = undefined;
 
     try {
-      sidecar = await startRuntime(runtime, { startupTrace });
-      // Readiness no longer waits for the tracked remote recovery chain.
+      sidecar = await context.run("gateway", () => startRuntime(runtime, { startupTrace }));
       await nextTurn();
       const completedPhases = info.mock.calls.flatMap(([line]) => {
         const match = /sidecars\.worker-environments\.([\w-]+) [\d.]+ms/.exec(line);
@@ -175,9 +178,12 @@ describe("worker placement startup health lifetime", () => {
       expect(completedPhases.slice(0, 3)).toEqual(["github-ready", "workspaces", "active"]);
       expect(reconcileActive).not.toHaveBeenCalled();
       expect(diskSpace.sweep).toHaveBeenCalledOnce();
-      // Settle the background startup sweep before advancing its next deadline.
       await nextTurn();
+      diskSpace.nextSweepAtMs.mockReturnValueOnce(time.clock.now() + 30_000);
+      context.run("turn", () => sessionChanges.emit({ all: true, scope: "worker-environments" }));
+      expect(time.armedAtMs).toBe(time.clock.now() + 30_000);
       await time.advanceBy(60_000);
+      expect(sweepContexts).toEqual(["gateway", "gateway"]);
       reconcileActive.mockClear();
       diskSpace.sweep.mockClear();
       holdScheduledWork = true;

@@ -45,8 +45,6 @@ import { SidebarSessionSubtitle } from "./solid/session-presentation.tsx";
 
 const SidebarSessionRename = lazy(() => import("./sidebar-session-rename.tsx"));
 
-/** Compose independently owned session state and context indicators. */
-
 type RecentSessionParams = {
   host: SessionListHost;
   session: SidebarRecentSession;
@@ -63,7 +61,6 @@ function renderRecentSession(params: RecentSessionParams) {
   );
 }
 function renderRecentSessionRow(params: RecentSessionParams) {
-  // Reconcile presentation fields without replacing the snapshot captured by actions.
   const view = createProjection(() => params.session);
   const session = () => view;
   const actionSession = () => params.session;
@@ -169,12 +166,10 @@ function renderRecentSessionRow(params: RecentSessionParams) {
   const pinnable = createMemo(() => session().pinnable);
   const childCount = createMemo(() => {
     const row = session();
-    // Flat references (such as pinned Home) can have child keys without a sidebar branch.
     return row.childLoadParentKeys?.length
       ? (row.snapshot?.childCount ?? row.childSessionKeys.length)
       : 0;
   });
-  // Personal pins and rail shortcuts do not mutate shared session groups.
   const rowDraggable = createMemo(() => pinnable() || canWriteSidebarGroups(host()));
   const marqueeLabelTemplate = () =>
     renderHoverMarquee(
@@ -204,10 +199,12 @@ function renderRecentSessionRow(params: RecentSessionParams) {
   const [rename, setRename] = createSignal<SidebarRecentSession | null>(null);
   const Link = dynamic(() => (rename() ? "div" : "a"));
   const cancelRename = () => setRename(null);
-  // Always reserve the lead so every title shares the section-label text line.
   let rowElement: HTMLDivElement;
   let previousFocus: Element | null;
-  onSettled(() => display()?.rowRef?.(rowElement, controls, previousFocus));
+  onSettled(() => {
+    host().sessionOrganizer.restorePromotionFocus?.(session(), controls);
+    return display()?.rowRef?.(rowElement, controls, previousFocus);
+  });
   const row = (
     <div
       ref={(element) => {
@@ -374,7 +371,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
       </Show>
       <span class="sidebar-recent-session__aside session-row-aside">
         <span class="session-row-actions">
-          {/* Cached pin geometry is display-only; actions still require the live row. */}
+          {}
           <Show when={session().snapshot ? session().snapshot?.pinnable !== false : pinnable()}>
             <button
               class="session-action session-action--pin"
@@ -443,7 +440,11 @@ function renderRecentSessionRow(params: RecentSessionParams) {
   );
   return row;
 }
-export function renderChildSessionLoadError(host: () => SessionListHost, parentKey: string) {
+export function renderChildSessionLoadError(
+  host: () => SessionListHost,
+  parentKey: string,
+  sessionLabel?: string,
+) {
   const error = createMemo(() => host().sessionData.childSessionErrorsByParent.get(parentKey));
   return (
     <Show when={error()}>
@@ -456,6 +457,7 @@ export function renderChildSessionLoadError(host: () => SessionListHost, parentK
             class="sidebar-session-tree__show-more"
             type="button"
             data-retry-child-sessions={parentKey}
+            aria-label={sessionLabel ? `${t("common.retry")}: ${sessionLabel}` : undefined}
             onClick={() => host().sessionData.retryChildSessions(parentKey)}
           >
             {t("common.retry")}
@@ -496,6 +498,24 @@ export function renderSessionTree(params: {
     ),
   );
   const hiddenChildCount = createMemo(() => session().children.length - visibleChildren().length);
+  // Involvement failures surface on the nearest rendered row; a visible child owns its own.
+  const branchLoadKeys = createMemo(() => {
+    const rendered = new Set<string>();
+    const visit = (rows: readonly SidebarRecentSession[]) =>
+      rows.forEach((child) => {
+        rendered.add(child.key);
+        visit(child.children);
+      });
+    visit(session().children);
+    return [
+      ...new Set([
+        ...(session().childLoadParentKeys?.length
+          ? session().childLoadParentKeys!
+          : [session().key]),
+        ...(session().involvementParentKeys ?? []).filter((key) => !rendered.has(key)),
+      ]),
+    ];
+  });
   return (
     <div
       ref={params.window?.rowRef(() => session().key)}
@@ -543,11 +563,25 @@ export function renderSessionTree(params: {
               {t("chat.selectors.loadMoreSessions")}
             </button>
           ) : undefined}
-          <For each={session().childLoadParentKeys ?? [session().key]}>
-            {(key) => renderChildSessionLoadError(host, key)}
+          <For each={branchLoadKeys()}>
+            {(key) => renderChildSessionLoadError(host, key, session().label)}
           </For>
         </div>
       ) : undefined}
+      {/* Without a disclosure, failed reads anywhere in the observed branch surface here. */}
+      <Show when={!expanded() && session().childSessionKeys.length === 0}>
+        <For
+          each={[
+            ...new Set([
+              session().key,
+              ...(session().childLoadParentKeys ?? []),
+              ...(session().involvementParentKeys ?? []),
+            ]),
+          ]}
+        >
+          {(key) => renderChildSessionLoadError(host, key, session().label)}
+        </For>
+      </Show>
     </div>
   );
 }

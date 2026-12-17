@@ -5,6 +5,7 @@ import {
   progressCardNoteSummary,
   progressCardPresentation,
 } from "../../../components/session-progress-card.ts";
+import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { createSessionAutomationSchedule } from "../../../lib/cron/session-automation-schedule-loader.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
@@ -60,6 +61,7 @@ import { SessionAutomationRead } from "./chat-summary-automations.tsx";
 import type { SessionAutomationInventory } from "./session-automation-inventory.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
+registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
 const ChatOutputsMobile = lazy(() => import("./chat-outputs.tsx"), {
   export: "ChatOutputsMobile",
@@ -75,7 +77,6 @@ type ChatDetailsMobileRegionProps = {
 };
 
 type ChatDetailsMobileRootContent = {
-  /** Labels and navigation belong to the host; native facts are projected below. */
   entries: Omit<
     ChatDetailsMobileRootProps,
     | "presented"
@@ -91,16 +92,11 @@ type ChatDetailsMobileRootContent = {
     | "taskProgressNotice"
     | "automations"
   >;
-  /** Labels only; facts/actions/demand come from the native details.outputs binding. */
   outputs?: { label: string };
-  /** The native Sharing adapter, constructed under the retained session host. */
   sharing?: ChatSessionSharingMobileAdapter;
-  /** The publication owner supplies the review entry, including retained publication/recovery states. */
   publicationEntry?: ChatDetailsMobileEntry;
   processes: ChatDetailsMobileProcessesProps["data"] | undefined;
-  /** The root shows the native subagent collection; ordinary subsessions stay in the sidebar. */
   subagents: Omit<NonNullable<ChatDetailsMobileRootProps["subagents"]>, "rows">;
-  /** One session-owned inventory, shared with desktop; never construct it in the opener. */
   automations?: { inventory: SessionAutomationInventory; summary: ChatDetailsMobileEntry };
 };
 
@@ -113,7 +109,6 @@ type ChatDetailsMobilePeopleContent = Omit<ChatMobilePeopleBodyProps, "sharingOp
   sharing?: ChatSessionSharingMobileAdapter;
 };
 
-/** Only supplied mobile bodies belong here. Missing peer bodies stay with their owners. */
 export type ChatDetailsMobilePage =
   | { kind: "root"; content: ChatDetailsMobileRootContent }
   | { kind: "people"; content: ChatDetailsMobilePeopleContent }
@@ -131,17 +126,14 @@ export type ChatDetailsMobilePage =
   | { kind: "session-access"; content: ChatSessionSharingMobileAdapter }
   | {
       kind: "goal";
-      /** Native composer admission/recovery/actions; the goal comes from selectedSession. */
       content: Omit<ChatDetailsGoalProps, "goal" | "presented">;
     }
   | {
       kind: "publication";
-      /** publication is the live Details binding, retained independently of its opener. */
       content: Omit<GitHubPublicationMobileProps, "presented" | "branch">;
     };
 
-export type ChatDetailsMobileContentProps = ChatDetailsMobileRegionProps & {
-  /** The host owns destination identity, ancestry, retention and presentation. */
+type ChatDetailsMobileContentProps = ChatDetailsMobileRegionProps & {
   page: ChatDetailsMobilePage;
 };
 
@@ -183,7 +175,6 @@ function MobileRoot(
     if (progress()?.counts || !markdown) {
       return "";
     }
-    // Use the full note's parser/sanitizer; the compact preview omits its bars.
     return progressCardNoteSummary(
       toSanitizedMarkdownHtml(markdown, {
         progressBars: true,
@@ -232,7 +223,6 @@ function MobileRoot(
       items: inventory.jobs().map((job) => ({
         value: job.id,
         label: job.name.trim() || job.id,
-        // Keep asynchronous schedule reads inside the rendered automations section.
         get description() {
           return job.autoDisabled
             ? t("chat.sessionDetails.automationAttention")
@@ -315,13 +305,7 @@ function MobileRoot(
   );
 }
 
-/**
- * Mount in the session-scoped mobile host. To retain a page, keep its instance
- * mounted with presented=false and the host hidden/inert; no route store lives here.
- * The host also owns insets/scroll (Goal exposes its own body through onScrollPortRef).
- */
 export function ChatDetailsMobileContent(props: ChatDetailsMobileContentProps) {
-  // The native retain function changes only with resource identity, not catalog publications.
   const outputsDemand = createMemo(() =>
     props.presented &&
     (props.page.kind === "root" || props.page.kind === "outputs") &&
@@ -453,7 +437,6 @@ function mobileProgressProps(
   };
 }
 
-/** The mobile host mounts this sibling outside its body scroll mask, under the same retained page owner. */
 export function ChatDetailsMobileControls(props: ChatDetailsMobileContentProps) {
   return (
     <Show when={props.page.kind === "task-progress" && props.page}>

@@ -34,7 +34,6 @@ const leaseDiagnostics = new WeakMap<
   { diagnostics: LocalServiceDiagnostics; headers: HeadersInit | undefined }
 >();
 
-/** The raw byte ring belongs to this child; redaction happens only when a failure leaves it. */
 export function captureLocalServiceOutput(
   child: Pick<ChildProcess, "stderr">,
   diagnostics: LocalServiceDiagnostics,
@@ -42,12 +41,16 @@ export function captureLocalServiceOutput(
   healthHeaders: HeadersInit | undefined,
 ): void {
   let truncated = false;
+  const healthPort = URL.parse(diagnostics.healthUrl)?.port ?? "";
+  const args = service.args ?? [];
   const values = [
     ...Object.values(service.env ?? {}),
     ...Object.entries(process.env).flatMap(([key, value]) =>
       value && isSensitiveFieldKey(key) ? [value] : [],
     ),
-    ...(service.args ?? []),
+    ...args.filter(
+      (arg, index) => !(healthPort && args[index - 1] === "--port" && arg === healthPort),
+    ),
     ...collectRequestHeaderSecretValues(healthHeaders ?? {}),
   ];
   const secretValues = [
@@ -56,7 +59,6 @@ export function captureLocalServiceOutput(
   redactors.set(diagnostics, (rawText) => {
     let text = rawText;
     if (truncated) {
-      // A cut line can contain an unrecognizable credential suffix. Keep complete lines only.
       const newline = text.indexOf("\n");
       text =
         newline < 0
@@ -107,14 +109,14 @@ export function createLocalServiceLease(
   release: () => void,
   diagnostics?: LocalServiceDiagnostics,
   headers?: HeadersInit,
+  diagnosticHeaders: HeadersInit | undefined = headers,
 ): ProviderLocalServiceLease {
   const lease = { release };
   if (diagnostics) {
-    // Peer requests share this child's stderr; use the existing bounded egress registry.
     for (const value of collectRequestHeaderSecretValues(headers ?? {})) {
       registerSecretValueForRedaction(value);
     }
-    leaseDiagnostics.set(lease, { diagnostics, headers });
+    leaseDiagnostics.set(lease, { diagnostics, headers: diagnosticHeaders });
   }
   return lease;
 }
@@ -143,8 +145,6 @@ export async function attachLocalServiceDiagnostics(
         ),
       )
     ) {
-      // A dying child's socket can close before Node delivers its exit event. Never
-      // wait indefinitely for a live server that only dropped the connection.
       if (!diagnostics.exit && diagnostics.waitForExit) {
         const controller = new AbortController();
         const deadline = setProcessTimeout(
@@ -169,7 +169,6 @@ export async function attachLocalServiceDiagnostics(
     }
     const tail = getLocalServiceDiagnosticTail(lease);
     if (tail) {
-      // DOMException has a getter-only message. Preserve the error and its metadata.
       Object.defineProperty(error, "message", {
         value: `${error.message}${tail}`,
         configurable: true,

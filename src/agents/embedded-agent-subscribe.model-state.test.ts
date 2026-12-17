@@ -113,7 +113,6 @@ async function runUsageCalls(
     },
     async (event) => {
       emit(event);
-      // AgentSession persists assistant messages after its listeners return.
       if (event.type === "message_end" && event.message.role === "assistant") {
         completed.push(structuredClone(event.message));
       }
@@ -398,12 +397,22 @@ it.each([
     12,
   ],
   [
+    "an unmeasured streamed cache before an empty final result",
+    {
+      streamedUsage: makeUsage({ input: 7, output: 5, cacheTelemetry: { state: "unavailable" } }),
+      usage: makeUsage(),
+    },
+    { ...expectedUsage(7, 5), cacheTelemetry: { state: "unavailable" } },
+    12,
+  ],
+  [
     "streamed usage before a zero error result",
     {
       streamedUsage: makeUsage({
         input: 7,
         output: 5,
         cacheWrite: 4,
+        cacheTelemetry: { state: "available" },
         cacheWrite1h: 3,
         cacheWrite5m: 1,
         reasoningTokens: 2,
@@ -416,6 +425,7 @@ it.each([
     {
       ...expectedUsage(7, 5, 0.125, true),
       cacheWrite: 4,
+      cacheTelemetry: { state: "available" },
       cacheWrite1h: 3,
       cacheWrite5m: 1,
       reasoningTokens: 2,
@@ -516,7 +526,6 @@ it("keeps both detached snapshots isolated from transcript and terminal mutation
     "Source receipt",
   );
   expect(agentEvents.readAgentAssistantSource(terminal)).toBe(sourceReceipt);
-  // Transcript projection and a caller changing the terminal must not rewrite the kept answer.
   final.content[0] = { type: "thinking", thinking: "projected" };
   final.usage.input = 999;
   expectDefined(final.openclawDelivery?.mediaUrls, "Source media URLs")[0] =

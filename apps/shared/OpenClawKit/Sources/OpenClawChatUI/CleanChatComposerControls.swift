@@ -83,7 +83,32 @@ enum CleanChatComposerMetrics {
     static let expandedCornerRadius: CGFloat = 26
     /// Collapsed, the same controls sit concentric with the capsule.
     static let collapsedControlInset: CGFloat = 6
+
+    static func cornerRadius(expanded: Bool) -> CGFloat {
+        expanded ? self.expandedCornerRadius : self.controlTouchSize / 2 + self.collapsedControlInset
+    }
+
+    static var sendFill: Color {
+        OpenClawChatTheme.accent
+    }
+
+    static var disabledSendFill: Color {
+        self.sendFill.opacity(0.4)
+    }
+
+    static func sendInk(enabled: Bool) -> Color {
+        enabled ? .white : .white.opacity(0.7)
+    }
     #endif
+
+    static func sendBorderOpacity(enabled: Bool) -> Double {
+        enabled ? 0.18 : 0
+    }
+
+    static func editorMaxHeight(lineHeight: CGFloat, onboarding: Bool = false) -> CGFloat {
+        max(onboarding ? 52 : 48, lineHeight * 6)
+    }
+
     static let editorInlineInset: CGFloat = 14
     static let footerInlineInset: CGFloat = 8
     static let footerBlockInset: CGFloat = 6
@@ -734,6 +759,7 @@ struct ChatAttachmentTile: View {
             artifactId: self.tile.viewerID,
             thumbnail: preview,
             thumbnails: self.gallery.previews,
+            usesReducedThumbnails: true,
             load: { id in media[id].map(OpenClawChatLoadedMedia.data) })
     }
 

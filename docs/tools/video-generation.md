@@ -177,9 +177,11 @@ Standard value: `reference_audio`.
 </ParamField>
 
 <Note>
-Role hints are forwarded to the provider as-is. Standard values come from
-the `VideoGenerationAssetRole` union but providers may accept additional
-role strings. `*Roles` arrays must not have more entries than the
+Unsupported image roles skip incompatible providers before submission; generation
+fails if none support the role. Unlabeled inputs and third-party providers without
+role declarations keep existing behavior. For declared providers, standard image
+roles are trimmed and lowercased; custom image roles and video/audio roles pass
+through unchanged. `*Roles` arrays must not have more entries than the
 corresponding reference list; off-by-one mistakes fail with a clear error.
 Use an empty string to leave a slot unset. For xAI, set every image role to
 `reference_image` to use its `reference_images` generation mode; omit the
@@ -299,6 +301,11 @@ If a candidate fails during generation, its provider, model, and error log at
 | `status`   | Check the state of the in-flight video task for the current session without starting another generation. |
 | `list`     | Show available providers, models, and their capabilities.                                                |
 
+Exact retries reuse active or recently completed tasks. Local image, video, and
+audio references are loaded before duplicate detection, so replacing a file at
+the same path starts new work. Remote reference URLs are passed to the provider
+and remain URL-based identities; OpenClaw does not download them to detect changes.
+
 ## Model selection
 
 For `video_generate`, OpenClaw resolves the model in this order:
@@ -397,12 +404,9 @@ OpenClaw does not append auto-detected providers.
     image-to-video through the configured graph.
   </Accordion>
   <Accordion title="fal">
-    Uses a queue-backed flow for long-running jobs. OpenClaw waits up to 20
-    minutes by default before treating an in-progress fal queue job as timed
-    out. Most fal video models
-    accept a single image reference. Seedance 2.0 reference-to-video
-    models accept up to 9 images, 3 videos, and 3 audio references, with
-    at most 12 total reference files.
+    The queue timeout defaults to 20 minutes. Choose a [fal endpoint](/providers/fal#video-generation)
+    for your input. Seedance reference-to-video accepts up to 9 images,
+    3 videos, and 3 audio references, with 12 files total.
   </Accordion>
   <Accordion title="Google (Gemini / Veo)">
     Supports one image or one video reference. Generated-audio requests are
@@ -444,9 +448,9 @@ OpenClaw does not append auto-detected providers.
     Wan 2.6 reference-to-video images require remote `http(s)` URLs.
   </Accordion>
   <Accordion title="Runway">
-    Supports local files via data URIs. Video-to-video requires
-    `runway/aleph2`. Text-only runs expose `16:9` and `9:16` aspect
-    ratios.
+    Sends small files inline and uses [temporary uploads](/providers/runway#supported-modes-and-models)
+    for larger files. Video-to-video requires `runway/aleph2`. Text-only runs
+    support `16:9` and `9:16` aspect ratios.
   </Accordion>
   <Accordion title="Together">
     Single first-frame image only with `Wan-AI/wan2.7-i2v`. Wan 2.7 requests
@@ -502,6 +506,7 @@ capabilities: {
     enabled: true,
     maxVideos: 1,
     maxInputImages: 1,
+    supportedImageRoles: ["first_frame"],
     maxInputImagesByModel: { "provider/reference-to-video": 9 },
     maxDurationSeconds: 5,
   },
@@ -523,6 +528,9 @@ mode support from those declarations.
 When one model in a provider has wider reference-input support than the
 rest, use `maxInputImagesByModel`, `maxInputVideosByModel`, or
 `maxInputAudiosByModel` instead of raising the mode-wide limit.
+
+See [provider role capabilities](/plugins/sdk-provider-plugins/media-and-search)
+for declarations and adapter-owned combination checks.
 
 ## Live tests
 

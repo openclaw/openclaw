@@ -44,9 +44,7 @@ export async function main(
       let head = "unavailable";
       try {
         head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
-      } catch {
-        // Source identity diagnostics cannot change the ratchet verdict.
-      }
+      } catch {}
       reportNativeTypeScriptPhase(trace, "ratchet.start", {
         head,
         base,
@@ -91,7 +89,7 @@ export async function main(
             ),
           },
         ],
-        "Move SQL behind the owner's worker operation: docs/reference/database-schemas/worker-access.md\n" +
+        "Move SQL behind the owner's worker operation: contributing/reference/database-schemas/worker-access.md\n" +
           "If the file only executes inside a worker, name it *.worker.ts or add it to workerModules in scripts/database-worker-inventory.mjs with caller evidence.",
       )
     ) {

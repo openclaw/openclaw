@@ -37,24 +37,18 @@ import {
 } from "./device-pairing.js";
 import { loadApnsRegistration, registerApnsRegistration } from "./push-apns.js";
 
-function requestPairing(
-  request: Partial<Parameters<typeof requestDevicePairing>[0]>,
-  stateDir = baseDir,
-) {
-  return requestPairingInStateDir(request, stateDir);
+function requestPairing(request: Partial<Parameters<typeof requestDevicePairing>[0]>) {
+  return requestPairingInStateDir(request, baseDir);
 }
 
 function requestBootstrap(patch: Partial<Parameters<typeof requestDevicePairing>[0]> = {}) {
-  return requestPairing(
-    { role: "node", roles: ["node"], scopes: [], silent: true, ...patch },
-    baseDir,
-  );
+  return requestPairing({ role: "node", roles: ["node"], scopes: [], silent: true, ...patch });
 }
 
 type RotateDeviceTokenResult = Awaited<ReturnType<typeof rotateDeviceToken>>;
 
 function requestOperator(scopes: string[]) {
-  return requestPairing({ role: "operator", scopes }, baseDir);
+  return requestPairing({ role: "operator", scopes });
 }
 
 const nodeIdentity = { deviceId: "node-1", publicKey: "public-key-node-1", role: "node" };
@@ -69,7 +63,7 @@ async function pairDevice(
   scopes: string[],
   identity: Partial<Parameters<typeof requestDevicePairing>[0]> = {},
 ) {
-  const { request } = await requestPairing({ role: "operator", scopes, ...identity }, baseDir);
+  const { request } = await requestPairing({ role: "operator", scopes, ...identity });
   await approveRequest(request, scopes);
 }
 
@@ -143,8 +137,6 @@ async function setOperatorScopes(baseDir: string, scopes: string[]) {
   });
 }
 
-// Tampers with a persisted pending request through the store layer; the domain
-// module has no API for rewriting pending timestamps.
 function mutatePendingRequest(
   baseDir: string,
   requestId: string,
@@ -177,14 +169,12 @@ describe("device pairing tokens", () => {
   });
 
   test("re-requests keep one pending request alive past the pending TTL without churning requestIds", async () => {
-    // Keepalive extends the TTL without changing approval ordering or request identity.
     const request = () => requestOperator(["operator.read"]);
     const first = await request();
     expect(first.created).toBe(true);
     const refreshed = await request();
     expect(refreshed.created).toBe(false);
 
-    // Simulate hours of aging since creation while retries kept the keepalive fresh.
     const createdTs = Date.now() - 60 * 60 * 1000;
     mutatePendingRequest(baseDir, first.request.requestId, (pending) => {
       expect(pending.refreshedAtMs).toBeGreaterThanOrEqual(pending.ts);
@@ -195,7 +185,6 @@ describe("device pairing tokens", () => {
     expect(third.created).toBe(false);
     expect(third.request.requestId).toBe(first.request.requestId);
     expect(third.request.ts).toBe(createdTs);
-    // The keepalive is store-internal; it must not leak into protocol payloads.
     expect("refreshedAtMs" in third.request).toBe(false);
 
     mutatePendingRequest(baseDir, first.request.requestId, (pending) => {

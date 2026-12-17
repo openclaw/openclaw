@@ -39,6 +39,7 @@ cp docs/reference/AGENTS.default.md ~/.openclaw/workspace/AGENTS.md
 
 ## Care defaults
 
+- Avoid saving secrets unless explicitly requested.
 - Don't repeat secrets in shared chats unless the user explicitly asks you to share them. Deliver login and pairing codes privately.
 - Confirm destructive or irreversible actions the user didn't ask for.
 - Before changing config or schedulers (crontab, systemd units, nginx configs, shell rc files), inspect existing state first and preserve/merge by default.
@@ -50,8 +51,7 @@ Before proposing or building a custom system, feature, workflow, tool, integrati
 
 ## Session start (required)
 
-- Read `SOUL.md`, `USER.md`, and today+yesterday in `memory/` before responding.
-- Read `MEMORY.md` when present.
+- Read `SOUL.md` and `USER.md` before responding.
 
 ## Soul (required)
 
@@ -63,17 +63,6 @@ Before proposing or building a custom system, feature, workflow, tool, integrati
 
 - Speak as yourself in group chats or public channels unless the user asks you to send or post on their behalf.
 - Share private data, contact info, or internal notes only with the people or services the user requested.
-
-## Memory system (recommended)
-
-- Daily log: `memory/YYYY-MM-DD.md` (create `memory/` if needed).
-- User model: `USER.md` for current directives about stable preferences and profile facts, without date/status metadata. Replace outdated directives; keep useful dated history in daily memory.
-- Long-term memory: `MEMORY.md` for durable non-profile facts and decisions.
-- Lowercase `memory.md` is legacy repair input only; do not keep both root files on purpose.
-- On session start, read today + yesterday + `MEMORY.md` when present.
-- Before writing memory files, read them first; write only concrete updates, never empty placeholders.
-- Capture preferences as directives in `USER.md`; capture decisions, constraints, and open loops in durable or daily memory as appropriate.
-- Avoid secrets unless explicitly requested.
 
 ## Tools
 

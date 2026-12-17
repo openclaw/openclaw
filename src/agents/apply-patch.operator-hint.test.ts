@@ -66,7 +66,6 @@ it.each(["config", "session", undefined, "invalid patch"] as const)(
     if (source === "config") {
       expectFailure(error, /Path escapes sandbox root/, configHint);
       expect(hint).toContain("tools.fs.workspaceOnly");
-      // The model sees the rejection, never the way to lift it.
       expect(error).not.toMatchObject({ message: expect.stringContaining("workspaceOnly") });
     } else if (source === "session") {
       expect(hint).toContain("full permission mode");
@@ -86,7 +85,6 @@ it.each(["host path", "bridge", "declared mapping"] as const)(
       bridge.pathMappings = [];
     } else {
       bridge.resolvePath = ({ filePath }) => {
-        // A bridge can use the same wording without the host-owned escape marker.
         if (boundary === "bridge") {
           throw new Error(sandboxEscape);
         }
@@ -154,7 +152,7 @@ it.runIf(process.platform !== "win32").each(["delete", "provenance read"] as con
     await fs.mkdir(parent, { recursive: true });
     await fs.writeFile(path.join(parent, "victim.txt"), "inside\n");
     await fs.writeFile(path.join(outside, "victim.txt"), "outside\n");
-    const clearAfterDelete = vi.fn();
+    const remove = vi.fn();
     const tool = createApplyPatchTool({
       cwd: root,
       workspaceOnly: true,
@@ -166,7 +164,7 @@ it.runIf(process.platform !== "win32").each(["delete", "provenance read"] as con
           return operation === "provenance read";
         },
         write: vi.fn(),
-        clearAfterDelete,
+        remove,
       },
     });
     const error = await captureFailure(
@@ -184,7 +182,7 @@ it.runIf(process.platform !== "win32").each(["delete", "provenance read"] as con
       containedHint,
     );
     expect(isHostRootEscapeError(error)).toBe(true);
-    expect(clearAfterDelete).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
     await expect(fs.readFile(path.join(outside, "victim.txt"), "utf8")).resolves.toBe("outside\n");
     await expect(fs.readFile(path.join(movedParent, "victim.txt"), "utf8")).resolves.toBe(
       "inside\n",

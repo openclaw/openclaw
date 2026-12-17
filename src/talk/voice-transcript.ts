@@ -1,7 +1,6 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { BoundedSerialQueue } from "../shared/bounded-serial-queue.js";
 
-/** Transcript row identity shared by persistence and live relay captions. */
 export function voiceTranscriptEventId(voiceSessionId: string, entryId: string): string {
   return `voice:${voiceSessionId}:${entryId}`;
 }
@@ -11,7 +10,6 @@ export function buildPersistedVoiceMessage(params: {
   text: string;
   timestamp: number;
   provider: string;
-  /** The backing agent keeps its own visible answer; speech is separate call history. */
   providerOwned?: boolean;
 }): Record<string, unknown> {
   const provenance = { kind: "realtime_voice", sourceChannel: "talk" };
@@ -115,7 +113,6 @@ export class VoiceTranscriptOperationRegistry {
   async close(key: string, operation: () => Promise<void>): Promise<void> {
     const owner = this.getOrCreate(key);
     if (!owner.closePromise) {
-      // Seal synchronously so no transcript can enter behind the close barrier.
       owner.queue.seal();
       owner.closePromise = owner.queue.flush({ requireSuccess: true }).then(operation);
     }

@@ -125,7 +125,6 @@ it("retires stale duplicates without advancing their shared source", async () =>
   await page.poll();
   const source = onlySourcedLine(page.read().pendingLines.slice(0, 1)).source;
   revise(page, row, extended, [row, stale]);
-  // Expire cross-node matching so the survivor keeps its stale lifecycle.
   page.advance(2_000);
   page.show([stale]);
   const committed = onlySourcedLine(lines(page));
@@ -165,6 +164,13 @@ it("separates document epochs and meeting sessions", async () => {
   expect(next.id).toMatch(/^session-2:/);
   expect(next.id).not.toBe(reloaded.id);
   expect(page.read(false, "session-1").sessionMatched).toBe(false);
+});
+
+it("keeps reading captions after Meet rewrites the tab to /meet/<code>", async () => {
+  const page = createCaptionPage([caption()], "https://meet.google.com/meet/abc-defg-hij?hl=en");
+  await page.poll();
+  expect(page.read()).toMatchObject({ urlMatched: true, sessionMatched: true });
+  expect(pending(page).text).toBe(words);
 });
 
 it("keeps own-echo authority sticky until a DOM row changes speaker", async () => {

@@ -1,5 +1,3 @@
-// A CLI behind an identity-aware proxy has only gateway.remote.edgeAuth: the
-// proxy authenticates the upgrade, so the first connect must still be sent.
 import { beforeEach, expect, it, vi } from "vitest";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import type { OpenClawConfig } from "../config/config.js";
@@ -115,7 +113,6 @@ it("still requires credentials for a remote without edgeAuth", async () => {
 
 it.each([
   ["remote", undefined, false, /Run `openclaw tui` once to pair this device/],
-  // Bare `openclaw tui` would select the local Gateway, not the one that refused.
   [
     "local",
     "wss://gateway.example",
@@ -126,7 +123,6 @@ it.each([
 ] as const)(
   "names the TUI for an unpaired edgeAuth device (mode %s, url %s, identity %s)",
   async (mode, url, hasIdentity, message) => {
-    // The proxy admits a device with no identity, but with no scopes.
     state.config = {
       gateway: {
         mode,

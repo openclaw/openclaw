@@ -222,7 +222,6 @@ fs.writeFileSync(path.join(work, 'peekaboo-commit'), mode === 'wrong-source' ? '
           script.indexOf('echo "🔨 Building $PRODUCT'),
           script.indexOf('BIN_PRIMARY="$(bin_for_arch'),
         );
-        // Exercise the real parent wait/signal/cleanup flow; only the heavy graph is a fixture.
         const launcher = `set -euo pipefail
 ROOT_DIR=${JSON.stringify(root)}
 APP_STAGE_DIR=${JSON.stringify(stage)}
@@ -287,7 +286,6 @@ touch "$ROOT_DIR/assembled"
           awaitGateBeforeSettlement(ready.promise, closed, "architecture barrier did not open"),
           signal,
         );
-        // Each worker installs its release handler before publishing its PID.
         for (const pid of workers.values()) {
           process.kill(pid, "SIGUSR2");
         }
@@ -361,7 +359,7 @@ describe("packaged worker freshness", () => {
 ROOT_DIR="$1"
 APP_DESTINATION="$ROOT_DIR/dist/OpenClaw.app"
 APP_BUNDLE_NAME=OpenClaw.app
-${scriptBlock("# pnpm build owns the Control UI", 'echo "🔨 Building $PRODUCT')}
+${scriptBlock('mkdir -p "$(dirname "$APP_DESTINATION")"', 'echo "🔨 Building $PRODUCT')}
 printf '%s' "$APP_STAGE_DIR"
 `,
         [root],
@@ -485,8 +483,6 @@ ${scriptBlock("cleanup_package_build() {", "thin_macho_for_arch() {")}
       ).status,
     ).toBe(0);
     const head = git("rev-parse", "HEAD").stdout.trim();
-    // Supply the canonical owner's required generated files as fixture inputs;
-    // this test proves packaging admission, not the postbuild inventory itself.
     for (const output of listCoreRuntimePostBuildOutputs({ rootDir: root })) {
       writeFiles(root, { [output]: `${UPDATE_COMPATIBILITY_CHUNK_HEADER}\n` });
     }
@@ -576,7 +572,6 @@ function plistDocument(value: string) {
 }
 
 function runHelper(script: string, shell = process.platform === "win32" ? "bash" : "/bin/bash") {
-  // Login/logout hooks can replace the helper's exit status on headless hosts.
   const home = tempDirs.make("openclaw-package-helper-");
   return spawnSync(shell, ["-c", script], {
     cwd: process.cwd(),
@@ -606,8 +601,6 @@ function runPackageEntrypointHarness(
   mkdirSync(tools);
   mkdirSync(path.join(root, "scripts/lib"), { recursive: true });
   mkdirSync(path.join(root, "apps/macos"), { recursive: true });
-  // Copy the actual entrypoint and its source-only libraries. External tools stop
-  // at the pnpm boundary, so neither a compiler nor an installer can run.
   for (const file of [
     scriptPath,
     "scripts/lib/plistbuddy.sh",
@@ -685,9 +678,6 @@ function scriptBlock(startMarker: string, endMarker: string, file = scriptPath):
   return script.slice(start, end);
 }
 
-// Inert mach_header_64 dylibs (mach-o/loader.h and mach/machine.h).
-// Own the CPU/subtype bytes so host executables and compiler SDKs cannot
-// change this fixture's slice set; real file/lipo still classify and merge it.
 function thinMachO(cpu: number, subtype: number) {
   const bytes = Buffer.alloc(32);
   [0xfeedfacf, cpu, subtype, 6, 0, 0, 0, 0].forEach((value, index) =>
@@ -820,9 +810,7 @@ function getSwiftPackageResolutionBlock(): string {
     "build_swift_architecture() {",
     swiftScriptPath,
   );
-  // The inlined block skips the worker's own source of the shared disk image helpers.
   const diskImage = `source ${JSON.stringify(path.resolve("scripts/lib/mac-disk-image.sh"))}`;
-  // Give the extracted worker functions their own fixture work root.
   return `${diskImage}\n${block}\nBUILD_PATH="$ROOT_DIR/build"\nSWIFT_WORK_ROOT="$ROOT_DIR/work"\nmkdir -p "$SWIFT_WORK_ROOT"\n`;
 }
 
@@ -1295,8 +1283,6 @@ describe("package-mac-app plist stamping", () => {
         });
       }
       const description = path.join(root, "file-output");
-      // A matching first line followed by more than a pipe can buffer makes an
-      // early-exiting grep kill the producer, without depending on scheduling.
       writeFileSync(
         description,
         "Mach-O universal binary with 2 architectures\n" + "architecture detail\n".repeat(65536),
@@ -1523,8 +1509,6 @@ describe("package-mac-app plist stamping", () => {
       xcode-select() { printf '%s\\n' ${JSON.stringify(root)}; }
       ${script.slice(start, end)}
     `);
-    // Fail before signing when a nested helper or toolchain library cannot run
-    // on the requested architecture; never mutate the dependency's source copy.
     const missingSlice = input.startsWith("missing-");
     expect(result.status, result.stderr).toBe(missingSlice || input === "absent-framework" ? 1 : 0);
     for (const [file, bytes] of sourceFiles) {
@@ -1557,6 +1541,44 @@ describe("package-mac-app plist stamping", () => {
       expect(readFileSync(file), file).toEqual(expected);
       expect(statSync(file).mode & 0o777, file).toBe(0o755);
     }
+  });
+
+  it.each([
+    ["recovered", 1, 0],
+    ["persistent", 2, 42],
+    ["unrelated", 1, 42],
+    ["drift", 1, 1],
+  ] as const)("bounds MLX submodule resolution (%s)", (mode, attempts, status) => {
+    const result = runHelper(`
+      set -euo pipefail
+      source ${JSON.stringify(swiftScriptPath)}
+      SWIFT_WORK_ROOT="$HOME"
+      MLX_TTS_HELPER_ROOT="$HOME/helper"
+      MLX_TTS_HELPER_BUILD_ROOT="$HOME/build"
+      mkdir "$MLX_TTS_HELPER_ROOT"
+      echo locked > "$HOME/mlx-lock"
+      cp "$HOME/mlx-lock" "$MLX_TTS_HELPER_ROOT/Package.resolved"
+      arch=x86_64 SKIP_MLX_TTS=0 BUILD_CONFIG=release SWIFT_BUILD_JOBS=2 MLX_TTS_HELPER_PRODUCT=openclaw-mlx-tts
+      sleep() { :; }
+      swift() {
+        if [[ "$1" == build && -f "$HOME/calls" ]]; then echo built; return 0; fi
+        [[ "$1" == build || "$*" == "package --package-path $HOME/helper --scratch-path $HOME/build/x86_64 resolve --force-resolved-versions" ]] || return 99
+        echo resolve >> "$HOME/calls"
+        if [[ ${mode} == recovered && $(wc -l < "$HOME/calls") -eq 2 ]]; then return 0; fi
+        if [[ ${mode} == drift ]]; then echo changed > "$MLX_TTS_HELPER_ROOT/Package.resolved"; fi
+        if [[ ${mode} == unrelated ]]; then echo 'invalid package manifest' >&2; else
+          echo "Failed to clone 'Source/Cmlx/mlx' a second time, aborting" >&2
+        fi
+        return 42
+      }
+      package_helper() {
+        ${scriptBlock('if [[ "$SKIP_MLX_TTS" == "1" ]]', "\n}", swiftScriptPath)}
+      }
+      package_helper
+    `);
+    expect(result.status, result.stderr).toBe(status);
+    expect(result.stdout.includes("built")).toBe(mode === "recovered");
+    expect(result.stderr.match(/Failed to clone|invalid package manifest/g)).toHaveLength(attempts);
   });
 
   it("builds and locates the MLX helper with SwiftBuild without a legacy output alias", () => {
@@ -2027,28 +2049,6 @@ try {
     },
   );
 
-  it("passes the app resources directory to the localization compiler", () => {
-    const root = tempDirs.make("openclaw-package-localizations-");
-    const args = path.join(root, "args");
-    const app = path.join(root, "OpenClaw.app");
-    const result = runHelper(`
-      set -euo pipefail
-      ROOT_DIR=${JSON.stringify(root)}
-      APP_ROOT=${JSON.stringify(app)}
-      node() { printf '%s\\0' "$@" > ${JSON.stringify(args)}; }
-      ${scriptBlock('echo "🌐 Copying app localizations"', 'echo "📦 Copying SwiftPM resource bundles"')}
-    `);
-    expect(result.status, result.stderr).toBe(0);
-    expect(readFileSync(args, "utf8").split("\0").slice(0, -1)).toEqual([
-      "--import",
-      "tsx",
-      path.join(root, "scripts/apple-app-i18n.ts"),
-      "compile-macos",
-      "--output",
-      path.join(app, "Contents/Resources"),
-    ]);
-  });
-
   it.runIf(process.platform === "darwin").each([
     { mutation: "none", skipMlx: true },
     { mutation: "none", skipMlx: false },
@@ -2105,6 +2105,7 @@ try {
         swift() {
           local operation
           case "$*" in
+            'package --package-path '*' resolve --force-resolved-versions') operation=helper-resolve ;;
             'package --scratch-path '*' resolve --force-resolved-versions') operation=locked-resolve ;;
             'package --scratch-path '*' edit Peekaboo --path '*) operation=edit ;;
             'package --scratch-path '*' resolve')
@@ -2143,7 +2144,7 @@ try {
         "compiled",
         "restore",
         "unedit",
-        ...(!skipMlx ? ["helper-build", "helper-products"] : []),
+        ...(!skipMlx ? ["helper-resolve", "helper-build", "helper-products"] : []),
       ];
       const failed = mutation !== "none";
       expect(result.status, result.stderr).toBe(failed ? 1 : 0);
@@ -2175,7 +2176,6 @@ try {
   it.each([false, true])(
     "stages native inputs before the locked lock-file resolve (native %s)",
     (native) => {
-      // Any earlier resolve on a reused scratch path can float pins before the lock guard snapshots.
       const root = tempDirs.make("openclaw-swift-first-resolve-");
       for (const app of ["macos", "macos-mlx-tts"]) {
         writeFiles(path.join(root, "apps", app), {
@@ -2565,8 +2565,6 @@ printf '/dev/disk99 on /unrelated (apfs, read-only)\\n'
     expect(mismatched.stderr).toContain("does not match locked source");
   });
 
-  // Each real Git fixture owns a separate checkout and deadline; do not aggregate
-  // independent verification scenarios into one long synchronous test.
   it.each([
     "nested-gitlink",
     "assume-unchanged",

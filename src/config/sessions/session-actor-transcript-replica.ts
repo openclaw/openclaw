@@ -7,6 +7,7 @@ import {
 import type { SessionActorHotState, SessionActorOutcome } from "./session-actor-contract.js";
 import type { PreparedSessionTranscriptHydration } from "./session-history-read.types.js";
 import type { SessionTranscriptAuthority } from "./session-transcript-authority.types.js";
+import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 import { transcriptEventContextEligibility } from "./session-transcript-projection-append.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
@@ -25,12 +26,10 @@ type ContextWindow = {
   preceding?: Pick<SessionActorTranscriptRow, "rawSeq" | "serializedBytes">;
 };
 
-/** A projection owned and evicted by ReplicaCell, never a separate transcript authority. */
 export type SessionActorTranscriptReplica = {
   version: SessionTranscriptContextVersion;
   sessionId: string | undefined;
   tail: { events: SessionActorTranscriptRow[]; coveredAfterSeq: number };
-  /** Selected positive facts only; an omitted entry is unknown, never absent. */
   anchors?: TranscriptEntryAnchor[];
   context?: {
     limits: Limits;
@@ -52,17 +51,6 @@ export type SessionActorTranscriptReplica = {
   );
 };
 
-export function sameSessionActorTranscriptVersion(
-  left: SessionTranscriptContextVersion,
-  right: SessionTranscriptContextVersion,
-): boolean {
-  return (
-    left.generation === right.generation &&
-    left.rawSeq === right.rawSeq &&
-    left.updatedAt === right.updatedAt
-  );
-}
-
 function simplePath(rows: SessionActorTranscriptRow[], parent: string | null = null) {
   let activeLeafEntryId = parent;
   for (const { event } of rows) {
@@ -72,7 +60,6 @@ function simplePath(rows: SessionActorTranscriptRow[], parent: string | null = n
     if (event.type === "session") {
       continue;
     }
-    // Boundary controls need the canonical reader; ordinary metadata stays in the complete path.
     if (
       !isCanonicalSessionTranscriptEntry(event) ||
       ["reset", "compaction", "branch_summary"].includes(event.type) ||
@@ -108,7 +95,6 @@ function boundedContextWindow(window: ContextWindow, limits: Limits): ContextWin
   let bytes =
     (window.header?.serializedBytes ?? 0) + rows.reduce((sum, row) => sum + row.serializedBytes, 0);
   let preceding = window.preceding;
-  // Keep bounded append slack so an admitted input need not evict its pre-input context.
   while (rows.length > limits.maxEvents + 128 || bytes > limits.maxBytes + 512 * 1024) {
     const removed = rows.shift()!;
     bytes -= removed.serializedBytes;
@@ -200,7 +186,6 @@ function readContextWindow(
     rows.length < limits.maxEvents &&
     snapshot.serializedBytes + window.preceding.serializedBytes <= limits.maxBytes
   ) {
-    // The omitted predecessor could fit after this fence; only the reader owns its payload.
     return undefined;
   }
   const first = rows[0]?.event;
@@ -223,7 +208,6 @@ function readContextWindow(
 }
 
 function boundedTail(events: SessionActorTranscriptRow[], coveredAfterSeq: number) {
-  // A reply only needs the recent suffix. Large/old tails fall back to the bounded history owner.
   let bytes = events.reduce((sum, row) => sum + row.serializedBytes, 0);
   let afterSeq = coveredAfterSeq;
   while (events.length > 128 || bytes > 512 * 1024) {
@@ -263,7 +247,7 @@ export function rewriteSessionActorTranscriptReplica(
   if (
     !previous ||
     previous.sessionId !== postimage.entry?.sessionId ||
-    !sameSessionActorTranscriptVersion(previous.version, rewrite.before)
+    !sameSessionTranscriptContextVersion(previous.version, rewrite.before)
   ) {
     return undefined;
   }
@@ -329,11 +313,11 @@ export function seedSessionActorTranscriptContext(
   limits: Limits,
   admission?: UserTurnTranscriptAdmissionReceipt,
 ): SessionActorTranscriptReplica | undefined {
-  if (!sameSessionActorTranscriptVersion(hot.transcript.version, prepared.snapshot.version)) {
+  if (!sameSessionTranscriptContextVersion(hot.transcript.version, prepared.snapshot.version)) {
     return retained;
   }
   const current: SessionActorTranscriptReplica =
-    retained && sameSessionActorTranscriptVersion(retained.version, hot.transcript.version)
+    retained && sameSessionTranscriptContextVersion(retained.version, hot.transcript.version)
       ? retained
       : {
           version: hot.transcript.version,
@@ -408,11 +392,11 @@ export function advanceSessionActorTranscriptReplica(
         rows: rewrite.rows,
       })
     : previous;
-  const unchanged = sameSessionActorTranscriptVersion(before, transcript.after);
+  const unchanged = sameSessionTranscriptContextVersion(before, transcript.after);
   const retained =
     projected &&
     projected.sessionId === postimage.entry?.sessionId &&
-    sameSessionActorTranscriptVersion(projected.version, before)
+    sameSessionTranscriptContextVersion(projected.version, before)
       ? projected
       : undefined;
   const appendedAnchors = transcript.appendedMessages.flatMap((message) => message.anchor ?? []);
@@ -484,7 +468,7 @@ export function readSessionActorTranscriptContext(
     !retained ||
     !context ||
     retained.sessionId !== hot.entry?.sessionId ||
-    !sameSessionActorTranscriptVersion(retained.version, hot.transcript.version) ||
+    !sameSessionTranscriptContextVersion(retained.version, hot.transcript.version) ||
     context.limits.maxBytes !== limits.maxBytes ||
     context.limits.maxEvents !== limits.maxEvents
   ) {

@@ -1,8 +1,3 @@
-// Usage: node --expose-gc scripts/perf/archive-record-framing-measure.mjs BASE_ROOT CANDIDATE_ROOT
-// Five counterbalanced passes, 2,000 archives/arm/pass, 100 synthetic 1-KiB messages/archive.
-// Exact owner source, 64-KiB chunks, UTF-8 decoding and JSON parsing included on both arms.
-// Timing and collected-object allocation sampling run separately; results are JSON lines.
-// This owner probe does not measure whole-Gateway latency or archive-worker module retention.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -37,7 +32,6 @@ async function run(owner, iterations) {
   let checksum = 0;
   for (let index = 0; index < iterations; index++) {
     for await (const record of owner(chunks())) {
-      // Baseline decoded at its caller; candidate decodes before yielding.
       checksum += JSON.parse(typeof record === "string" ? record : record.toString("utf8")).id;
     }
   }

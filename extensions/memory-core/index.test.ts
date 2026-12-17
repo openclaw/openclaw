@@ -91,6 +91,7 @@ function captureCapability(
   assert(captured?.promptBuilder && captured.runtime, "Expected memory capability");
   return {
     promptBuilder: captured.promptBuilder,
+    workspacePromptBuilder: captured.workspacePromptBuilder,
     runtime: captured.runtime,
     tools: registerTool.mock.calls,
     services,
@@ -152,12 +153,13 @@ describe("buildPromptSection", () => {
         agents: { entries: { main: {} } },
         memory: { search: { enabled } },
       };
-      const { promptBuilder } = captureCapability({
+      const { workspacePromptBuilder } = captureCapability({
         config,
         runtime: hostRuntimeWithConfig(() => config),
       });
+      assert(workspacePromptBuilder);
       const prompt = (projectKey?: string) =>
-        promptBuilder({
+        workspacePromptBuilder({
           availableTools: new Set(["memory_search", "memory_get"]),
           agentId: "main",
           projectKey,
@@ -183,7 +185,11 @@ describe("buildPromptSection", () => {
     expect(result[1]).toContain(
       tools[0] === "memory_search" ? "absent from this turn" : "not in this turn",
     );
-    expect(result[1]).toContain("supplied context fully answers");
+    expect(result[1]).toContain(
+      tools[0] === "memory_search"
+        ? "supplied context or the task's files answer it"
+        : "supplied context fully answers",
+    );
     const { search, get } = captureMemoryModelContract({
       agents: { entries: { main: {} } },
       memory: { citations: citationsMode },
@@ -203,7 +209,6 @@ describe("buildPromptSection", () => {
     if (tools[0] === "memory_get") {
       expect(result[1]).not.toContain("run memory_search");
     }
-    // The disclosure limit stays in the prompt, where Code Mode cannot defer it.
     expect(result.join("\n").includes("Citations are disabled")).toBe(citationsMode === "off");
     expect(result.at(-1)).toBe("");
   });
@@ -257,13 +262,49 @@ describe("memory-core plugin runtime registration", () => {
     vi.clearAllMocks();
   });
 
-  it("does not resolve prompt config when no memory tools are exposed", () => {
+  it("guides file writes without loading search config", () => {
     const current = vi.fn(() => {
       throw new Error("runtime config must remain lazy");
     });
-    const { promptBuilder } = captureCapability({ runtime: hostRuntimeWithConfig(current) });
+    const { promptBuilder, workspacePromptBuilder } = captureCapability({
+      runtime: hostRuntimeWithConfig(current),
+    });
 
-    expect(promptBuilder?.({ availableTools: new Set() })).toStrictEqual([]);
+    expect(promptBuilder({ availableTools: new Set() })).toStrictEqual([]);
+    assert(workspacePromptBuilder);
+    const readOnly = workspacePromptBuilder({ availableTools: new Set(["read"]) }).join("\n");
+    expect(readOnly).toContain("MEMORY.md only in direct chats");
+    expect(readOnly).not.toContain("memory/YYYY-MM-DD.md");
+    const correction = "corrects or replaces a saved workspace fact";
+    expect(readOnly).not.toContain(correction);
+    for (const tool of ["write", "edit", "apply_patch"]) {
+      const writable = workspacePromptBuilder({ availableTools: new Set([tool]) }).join("\n");
+      expect(writable).toContain(correction);
+      expect(writable).toContain("update only the matching entry");
+      expect(writable).toContain("unless they ask you not to store the change");
+      expect(writable).toContain("after the write succeeds");
+      expect(writable).toContain("If you cannot save the change, say so");
+    }
+    const prompt = workspacePromptBuilder({
+      availableTools: new Set(["write", "memory_search"]),
+    }).join("\n");
+    expect(prompt).toContain("memory/YYYY-MM-DD.md");
+    expect(prompt).toContain("MEMORY.md only in direct chats");
+    expect(prompt).not.toContain("memory_search");
+    expect(prompt).not.toContain("personal_instructions");
+    expect(prompt).toContain(
+      "On a single-user Gateway, keep current preferences in USER.md and record preference changes in the daily note.",
+    );
+    expect(prompt).toContain("keep individual preferences out of them");
+    for (const availableTools of [
+      new Set(["personal_instructions"]),
+      new Set(["personal_instructions", "write"]),
+    ]) {
+      const personal = workspacePromptBuilder({ availableTools }).join("\n");
+      expect(personal).toContain("use personal_instructions");
+      expect(personal).toContain("set with the returned hash");
+      expect(personal.includes("memory/YYYY-MM-DD.md")).toBe(availableTools.has("write"));
+    }
     expect(current).not.toHaveBeenCalled();
   });
 
@@ -345,7 +386,6 @@ describe("memory-core plugin runtime registration", () => {
     expect(ownerTool.parameters).toHaveProperty("properties.senderScope.default", "sender");
   });
 
-  // Runs before any case below marks process-wide indexing live.
   it("leaves cold-start indexing demand-driven until a manager has run", async () => {
     const config = indexConfig("memory-core");
     const {
@@ -358,7 +398,6 @@ describe("memory-core plugin runtime registration", () => {
     expect(backgroundTasks).toEqual([]);
     expect(getMemorySearchManagerMock).not.toHaveBeenCalled();
 
-    // A watched manager opened by a search or turn makes later restarts restore it.
     markMemoryIndexingLive("main");
     markMemoryIndexingLive("research");
     await service.stop?.(context);
@@ -371,12 +410,14 @@ describe("memory-core plugin runtime registration", () => {
   });
 
   it.each(["honcho", "none"])(
-    "starts configured indexes only for the selected memory slot: %s",
+    "leaves indexing and file guidance to the selected memory owner: %s",
     async (owner) => {
       markMemoryIndexingLive("main");
       markMemoryIndexingLive("research");
       const config = indexConfig(owner);
-      const { tools, services, backgroundTasks, context } = captureCapability({ config });
+      const { tools, services, backgroundTasks, context, workspacePromptBuilder } =
+        captureCapability({ config });
+      expect(workspacePromptBuilder).toBeUndefined();
       for (const service of services) {
         await service.start(context);
       }
@@ -406,7 +447,6 @@ describe("memory-core plugin runtime registration", () => {
       if (cleanupFails) {
         closeAllMemorySearchManagersMock.mockRejectedValueOnce(cleanupFailure);
       }
-      // Forced retirement can reject the tracked call after its callback acquired managers.
       function runInBackgroundContext<T>(run: () => T): T;
       function runInBackgroundContext(run: () => unknown) {
         const result = run();
@@ -467,7 +507,6 @@ describe("memory-core plugin runtime registration", () => {
     assert(service?.stop, "Expected memory index cleanup owner");
     await service.start(context);
     createMemoryRuntimeMock.mockClear();
-    // Gateway shutdown can run after an update replaced the provider's chunk on disk.
     await service.stop(context);
     expect(closeAllMemorySearchManagersMock).toHaveBeenCalledOnce();
     expect(createMemoryRuntimeMock).not.toHaveBeenCalled();

@@ -104,8 +104,6 @@ const tools = [
 
 const gatewaySections = ["exposure", "auth", "controlUi", "remote", "http", "nodes"];
 
-// These are validation sequences, not recursive schemas: preflight order determines
-// the first diagnostic for a policy with more than one invalid field.
 const shapes: Record<PostureShape, readonly ShapeStep[]> = {
   agents: [object("agents"), keys("agents", "agents", { key: "workspace" }), ...workspace],
   workspace,

@@ -28,6 +28,7 @@ import {
   WORKSPACE_BOOTSTRAP_FILENAMES,
 } from "./workspace-bootstrap-policy.js";
 import { loadPersonalUserBootstrapFile } from "./workspace-personal-bootstrap.js";
+import { isFileMemoryStarter, loadOptionalWorkspaceTemplate } from "./workspace-template-load.js";
 import {
   DEFAULT_AGENTS_FILENAME,
   DEFAULT_BOOTSTRAP_FILENAME,
@@ -48,7 +49,6 @@ export const FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE = "openclaw:bootstrap-context:
 const BOOTSTRAP_WARNING_DEDUPE_LIMIT = 1024;
 const seenBootstrapWarnings = new Set<string>();
 
-/** Resolves the effective bootstrap injection mode for a session agent. */
 export function resolveContextInjectionMode(
   config?: OpenClawConfig,
   agentId?: string | null,
@@ -61,7 +61,6 @@ export function resolveContextInjectionMode(
   return config?.agents?.defaults?.contextInjection ?? "always";
 }
 
-/** Checks the active SQLite transcript branch for a valid full-bootstrap marker. */
 export async function hasCompletedBootstrapTurn(
   sessionTarget?: AgentRunSessionTarget,
 ): Promise<boolean> {
@@ -75,7 +74,6 @@ export async function hasCompletedBootstrapTurn(
     reader.assertCurrent();
     for (const entry of records.toReversed()) {
       const record = entry as { type?: string; customType?: string } | null | undefined;
-      // Context before compaction/reset is not reusable on the active branch.
       if (record?.type === "compaction" || record?.type === "reset") {
         return false;
       }
@@ -89,7 +87,6 @@ export async function hasCompletedBootstrapTurn(
   }
 }
 
-/** Builds a session-scoped warning sink that dedupes repeated bootstrap warnings. */
 export function makeBootstrapWarn(params: {
   sessionLabel: string;
   workspaceDir?: string;
@@ -101,7 +98,6 @@ export function makeBootstrapWarn(params: {
   }
   const workspacePrefix = params.workspaceDir ?? "";
   return (message: string, dedupeKey?: string) => {
-    // Keep distinct workspace/session/message problems independently visible.
     const key = dedupeKey ?? `${workspacePrefix}\u0000${params.sessionLabel}\u0000${message}`;
     if (!rememberBoundedKey(seenBootstrapWarnings, key, BOOTSTRAP_WARNING_DEDUPE_LIMIT)) {
       return;
@@ -211,7 +207,6 @@ async function resolveIneligibleAutomaticMemoryFiles(params: {
     if (isMemoryOriginEligibleForAutomaticInjection(originClass)) {
       return false;
     }
-    // Quarantine persists across turns: report each excluded file once per process.
     const warningKey = `memory-provenance-exclusion\u0000${resolveUserPath(params.workspaceDir)}\u0000${relativePath}\u0000${originClass ?? ""}`;
     if (
       params.warn &&
@@ -225,7 +220,6 @@ async function resolveIneligibleAutomaticMemoryFiles(params: {
   });
 }
 
-/** Resolves hook-adjusted, session-filtered bootstrap files for a run. */
 type BootstrapFileResolutionParams = {
   bootstrapUserProfileId?: string;
   workspaceDir: string;
@@ -241,10 +235,8 @@ type BootstrapFileResolutionParams = {
   readOnlyState?: boolean;
 };
 
-// Diagnostics project declared files without executing registered hook handlers.
 type BootstrapHookApplication = "none" | "registered" | { projected: WorkspaceBootstrapFile[] };
 
-/** Prepare the same bounded workspace facts without invoking run-owned bootstrap hooks. */
 export async function resolveBootstrapFilesForPreparation(
   params: BootstrapFileResolutionParams,
 ): Promise<WorkspaceBootstrapFile[]> {
@@ -259,8 +251,6 @@ export async function resolveBootstrapFilesForRun(
     params.executionWorkspaceDir && resolveUserPath(params.executionWorkspaceDir);
   if (executionWorkspaceDir && executionWorkspaceDir !== resolveUserPath(params.workspaceDir)) {
     const executionAgentsPath = path.join(executionWorkspaceDir, DEFAULT_AGENTS_FILENAME);
-    // Execution projects contribute instructions, never agent identity or memory.
-    // This pass keeps only the project's AGENTS.md, so it skips the personal file read.
     for (const file of await resolveBootstrapFiles(
       { ...params, workspaceDir: executionWorkspaceDir, bootstrapUserProfileId: undefined },
       "registered",
@@ -271,7 +261,14 @@ export async function resolveBootstrapFilesForRun(
         path.resolve(file.path) === executionAgentsPath
       ) {
         file.origin = { kind: "execution-project", rootPath: executionWorkspaceDir };
-        bootstrapFiles.push(file);
+        // A bootstrap hook can already have loaded this project's instructions.
+        // Keep its budget position but use the execution workspace's copy and origin.
+        const existing = bootstrapFiles.findIndex((entry) => entry.path === executionAgentsPath);
+        if (existing === -1) {
+          bootstrapFiles.push(file);
+        } else {
+          bootstrapFiles[existing] = file;
+        }
       }
     }
   }
@@ -283,8 +280,6 @@ async function resolveBootstrapFiles(
   hooks: BootstrapHookApplication,
 ): Promise<WorkspaceBootstrapFile[]> {
   const access = getAgentWorkspaceAccess(params.workspaceDir);
-  // Personal instructions belong to the editor's configured agent workspace,
-  // independently of the worktree that owns project bootstrap files.
   const personalWorkspaceDir = resolveUserPath(
     params.bootstrapUserProfileId && params.config
       ? resolveAgentWorkspaceDir(params.config, resolveSessionAgentId(params))
@@ -326,7 +321,6 @@ async function resolveBootstrapFiles(
   }
   const sharedUserFile = sharedUserFiles[0];
   if (sharedUserFile) {
-    // Operator-owned and outside the workspace, so memory provenance does not classify it.
     sharedUserFile.origin = { kind: "other", rootPath: sharedUserDir };
     const nextIndex = rawFiles.findIndex(
       (file) =>
@@ -384,7 +378,6 @@ async function resolveBootstrapFiles(
     workspaceSetupCompleted,
     params.workspaceDir,
   );
-  // Lightweight runs omit bootstrap context.
   const bootstrapFiles = params.contextMode === "lightweight" ? [] : sessionFiles;
 
   let hooked = bootstrapFiles;
@@ -406,8 +399,6 @@ async function resolveBootstrapFiles(
   }
   const updated = typeof hooks === "object" ? [...hooked, ...hooks.projected] : hooked;
   const sessionFiltered = filterBootstrapFilesForSession(updated, session);
-  // Hooks can relabel or alias loader-produced records. Reapply lexical/session
-  // policy first, then enforce protected sources captured by the pinned opens.
   const afterHooks =
     protectedFiles.length === 0
       ? sessionFiltered
@@ -453,12 +444,15 @@ async function resolveBootstrapFiles(
       continue;
     }
     seenPaths.add(dedupeKey);
-    sanitized.push({ ...file, path: resolvedPath });
+    const projected = { ...file, path: resolvedPath };
+    if (file.content && isFileMemoryStarter(file.name, file.content)) {
+      projected.content = (await loadOptionalWorkspaceTemplate(file.name)) ?? file.content;
+    }
+    sanitized.push(projected);
   }
   return sanitized;
 }
 
-/** Resolves both raw bootstrap metadata and bounded context files for a run. */
 export async function resolveBootstrapContextForRun(
   params: BootstrapFileResolutionParams,
 ): Promise<{
@@ -470,7 +464,6 @@ export async function resolveBootstrapContextForRun(
   return { bootstrapFiles, contextFiles };
 }
 
-/** Applies declared additions through the normal bootstrap filters and budgets. */
 export async function resolveBootstrapContextWithProjectedHookFiles(
   params: Pick<BootstrapFileResolutionParams, "workspaceDir" | "config" | "agentId">,
   projected: WorkspaceBootstrapFile[],

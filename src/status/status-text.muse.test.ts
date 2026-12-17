@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
+import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import type { AgentRunAttemptTerminal } from "../agents/agent-run-terminal-outcome.js";
@@ -27,7 +28,6 @@ import { disposePluginRegistryInstances } from "../plugins/runtime.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { buildStatusText } from "./status-text.js";
 
-// Loaded plugins use the native host graph, where turn authority is module-local.
 const requireHost = createRequire(import.meta.url);
 const { createOperationalRunInstanceRef, prepareAgentRunAdmission } = requireHost(
   "../agents/admitted-run-context.ts",
@@ -42,39 +42,47 @@ const { withPreparedEmbeddedRunToolAuthority } = requireHost(
   "../agents/harness/tool-authority.runtime.ts",
 ) as typeof import("../agents/harness/tool-authority.runtime.js"); // SAFETY: Both specifiers name the turn authority owner.
 
-vi.mock(
-  import("../agents/model-profiles/meta-muse-spark-1-3.generated.js"),
-  async (importOriginal) => {
-    const actual = await importOriginal();
-    const profile = actual.META_MUSE_SPARK_1_3_MODEL_PROFILE;
-    const { common } = profile.spec;
-    const behavior = common?.behavior;
-    const chat = behavior?.chat;
-    const defaults = chat?.defaults;
-    const reasoning = defaults?.reasoning;
-    // Use a different level from Meta's fallback so the test catches an ignored profile.
-    if (reasoning?.level !== "high") {
-      throw new Error("Expected the shipped Muse Spark profile to declare High");
-    }
-    const alternateProfile: typeof profile = {
-      ...profile,
-      spec: {
-        ...profile.spec,
-        common: {
-          ...common,
-          behavior: {
-            ...behavior,
-            chat: {
-              ...chat,
-              defaults: { ...defaults, reasoning: { ...reasoning, level: "medium" } },
-            },
+vi.mock("../agents/model-profiles/plugin-bindings.generated.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../agents/model-profiles/plugin-bindings.generated.js")>();
+  const profile = expectDefined(
+    actual.PLUGIN_MODEL_PROFILE_BINDINGS.find(
+      ([resource]) => resource.metadata.name === "meta-muse-spark-1-3",
+    )?.[0],
+    "shipped Muse Spark profile",
+  );
+  const { common } = profile.spec;
+  const behavior = common?.behavior;
+  const chat = behavior?.chat;
+  const defaults = chat?.defaults;
+  const reasoning = defaults?.reasoning;
+  if (reasoning?.level !== "high") {
+    throw new Error("Expected the shipped Muse Spark profile to declare High");
+  }
+  const alternateProfile: typeof profile = {
+    ...profile,
+    spec: {
+      ...profile.spec,
+      common: {
+        ...common,
+        behavior: {
+          ...behavior,
+          chat: {
+            ...chat,
+            defaults: { ...defaults, reasoning: { ...reasoning, level: "medium" } },
           },
         },
       },
-    };
-    return { ...actual, META_MUSE_SPARK_1_3_MODEL_PROFILE: alternateProfile };
-  },
-);
+    },
+  };
+  return {
+    ...actual,
+    PLUGIN_MODEL_PROFILE_BINDINGS: actual.PLUGIN_MODEL_PROFILE_BINDINGS.map(
+      ([resource, selector]) =>
+        [resource === profile ? alternateProfile : resource, selector] as const,
+    ),
+  };
+});
 
 function describeMuseFixtureError(error: unknown, redaction: SupportRedactionContext) {
   if (typeof error === "string") {
@@ -155,7 +163,9 @@ async function describeMuseAttemptFailure(
   });
 }
 
-it("uses the same accepted Muse profile default for status and the bound MSP session", async () => {
+it("uses the same accepted Muse profile default for status and the bound MSP session", async ({
+  signal,
+}) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const binaryPath = fileURLToPath(
       new URL("../../extensions/muse/src/test-support/fake-muse.mjs", import.meta.url),
@@ -271,7 +281,8 @@ it("uses the same accepted Muse profile default for status and the bound MSP ses
             modelRegistry,
             thinkLevel,
             prompt,
-            timeoutMs: 10_000,
+            timeoutMs: MAX_TIMER_TIMEOUT_MS,
+            abortSignal: signal,
           };
           expect(resolveAgentHarnessOwnerPluginId(harness)).toBe(runtime);
           const queueInputAdapter = resolveAgentHarnessQueueInputAdapter(harness);

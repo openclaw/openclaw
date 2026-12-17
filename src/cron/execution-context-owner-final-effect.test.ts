@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -7,35 +7,10 @@ import { createContext } from "../gateway/server-plugin-in-process-dispatch.test
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import { listNodePairing, requestNodePairing } from "../infra/device-pairing-node.js";
 import { requestDevicePairing } from "../infra/device-pairing.js";
+import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
+import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
 import type { CronStoredJob } from "./types.js";
-
-// The resident profile catalog is the profile requester's owner check; the test
-// removes the profile while the tool awaits its pairing list.
-const profile = vi.hoisted(() => ({ current: true }));
-vi.mock("../state/user-profile-list.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../state/user-profile-list.js")>()),
-  captureResidentUserProfileAccess: (profileId: string) => {
-    const assertCurrent = () => {
-      if (!profile.current) {
-        throw new Error(`profile ${profileId} was removed`);
-      }
-    };
-    assertCurrent();
-    return {
-      assertCurrent,
-      readCurrentFacts: () => {
-        assertCurrent();
-        return {
-          profileId,
-          emails: [],
-          assignedRole: null,
-          githubLogin: null,
-          openclawIdAccountIds: [],
-        };
-      },
-    };
-  },
-}));
 
 const { createOpenClawCodingToolsInternalAsync } = await import("../agents/agent-tools.js");
 const { createAdmittedGatewayToolCallerIdentity, withGatewayToolCallerIdentity } =
@@ -46,7 +21,19 @@ const { prepareCronRunAdmission } = await import("./run-admission.js");
 
 const PARENT_KEY = "agent:main:dashboard:parent";
 const RUN_KEY = "agent:main:cron:job-1:run:s1";
-const CFG: OpenClawConfig = {};
+const CFG: OpenClawConfig = {
+  gateway: {
+    roles: {
+      default: "member",
+      definitions: {
+        member: { agents: "*", sessions: { others: "view" }, scopes: ["operator.cron"] },
+        admin: { agents: "*", sessions: { others: "write" }, scopes: ["operator.admin"] },
+      },
+    },
+  },
+};
+let profileId: string;
+let releaseProfiles: (() => void) | undefined;
 
 const stored = {
   id: "job-1",
@@ -65,8 +52,12 @@ const stored = {
   createdActor: { type: "human", source: "profile", id: "profile-requester" },
 } as CronStoredJob;
 
-beforeEach(() => {
+beforeEach(async () => {
   setRuntimeConfigSnapshot(CFG);
+  profileId = ensureProfileForEmail("pairing-requester@example.test").id;
+  setUserProfileRole(profileId, "admin");
+  stored.createdActor = { type: "human", source: "profile", id: profileId };
+  releaseProfiles = (await prepareUserProfileCatalog()).release;
   replaceSessionEntrySync(
     { sessionKey: PARENT_KEY },
     { sessionId: "parent-session", lifecycleRevision: "rev-1", updatedAt: Date.now() },
@@ -77,17 +68,11 @@ beforeEach(() => {
   );
 });
 afterEach(() => {
-  profile.current = true;
+  releaseProfiles?.();
+  releaseProfiles = undefined;
 });
 
-/**
- * Runs `nodes approve` on an admitted scheduled run's embedded tools against the
- * real in-process Gateway dispatch and pairing handlers. `revokeDuringList`
- * removes the requester's owner status inside `node.pair.list`, the await the
- * tool makes before `node.pair.approve`.
- */
 async function approveFromScheduledRun(runtime: "embedded" | "cli", revokeDuringList: boolean) {
-  // A node device paired at the device layer asks for its node surface.
   const nodeId = `node-${runtime}-${revokeDuringList ? "revoked" : "owner"}`;
   const device = await requestDevicePairing({
     deviceId: nodeId,
@@ -112,7 +97,7 @@ async function approveFromScheduledRun(runtime: "embedded" | "cli", revokeDuring
         dispatched.push("node.pair.list");
         await nodePairingHandlers["node.pair.list"]!(options);
         if (revokeDuringList) {
-          profile.current = false;
+          setUserProfileRole(profileId, "member");
         }
       },
     ],
@@ -126,7 +111,6 @@ async function approveFromScheduledRun(runtime: "embedded" | "cli", revokeDuring
       },
     ],
   ]);
-  // No node is connected; approval only publishes to Gateway clients.
   Object.assign(context, { nodeRegistry: { get: () => undefined }, broadcast: () => {} });
   const occurrence = await admitScheduledOccurrence({
     cfg: CFG,
@@ -141,7 +125,6 @@ async function approveFromScheduledRun(runtime: "embedded" | "cli", revokeDuring
     sessionKey: RUN_KEY,
     jobId: stored.id,
     deliveryAttemptFence: null,
-    // The Gateway binds its request context to the admitted run, as cron does.
     resolveGatewayContext: () => context,
     scheduledExecution: await occurrence.mint({
       cfg: CFG,
@@ -188,7 +171,6 @@ async function approveFromScheduledRun(runtime: "embedded" | "cli", revokeDuring
     if (!nodes) {
       throw new Error("the owner run was not offered nodes");
     }
-    // Both runners execute tools under the admitted run's Gateway caller.
     const caller = createAdmittedGatewayToolCallerIdentity({
       admittedRunContext: admitted,
       agentId: "main",

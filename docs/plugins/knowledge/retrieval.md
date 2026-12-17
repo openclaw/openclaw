@@ -29,7 +29,8 @@ ranked search never proves that an inventory is complete.
 | `limit`, `offset`             | 1–50 results (default 20), offset 0–500; follow `nextOffset` with unchanged filters  |
 | `timeField`, `since`, `until` | Date filters applied before ranking; see [Dates and Chronicle](#dates-and-chronicle) |
 
-Without `mode`, a miss on all words retries with any non-stopword. Common English
+Without `mode`, a miss on all words retries with any non-stopword. Records matching
+every non-stopword rank first in that retry. BM25 orders each group. Common English
 words such as `where`, `is`, and `the` alone return no default hits. Explicit modes
 never retry. A match through [superseded wording](#superseded-wording) prevents
 the retry. `knowledge_grep` reports the retry as `queryMode: "any"`; the shared
@@ -66,25 +67,6 @@ records, and records whose structured dependencies, endpoints, or entities are
 unavailable are excluded in every mode. Authored prose without declared
 dependencies cannot be redacted automatically.
 
-### Supplied conversation files
-
-In the built-in agent runtime, an unfiltered chat search that finds no vault
-records can also return matching lines from text files you supplied. Attach a
-text file or list workspace paths in your message, for example
-`Conversation files: notes/monday.md, notes/tuesday.txt`. The owner’s private chat also
-recognizes an explicit conversation-file list in the workspace's root `AGENTS.md`.
-
-The agent uses the current chat's `read` tool. `fileMatches` gives the filename,
-one-based line number, and an excerpt for up to three matches. If you send
-multiple attachments, each upload match also gives its position in your message.
-Chat history records the reads and selected excerpts. A message that steers the
-current run can supply its own files. Vault counts still describe saved records.
-
-The scan reads up to 256 Ki characters in up to 64 file reads, including
-continuation pages. `fileSearchIncomplete` means some text could not be
-searched. A sandbox that reads whole files skips files too large for the
-remaining budget and continues with the other supplied files.
-
 ### Superseded wording
 
 An `active` search also matches the superseded records it hides and returns
@@ -97,8 +79,8 @@ finds the current answer.
 - `kind`, `type`, `tag`, and date filters apply to the returned current record,
   not to the earlier record that matched. Earlier records rank only among those
   whose current record passes the filters.
-- Replacements come after every direct match, ranked by the earlier record's
-  BM25 score, then ID. A record that is already a direct match, or reached from
+- Replacements come after every direct match. The same ranking applies to the
+  earlier records, with ties ordered by ID. A record already matched directly or reached from
   a better-ranked earlier record, appears once.
 - `via` identifies the earlier record that matched by ID and revision. In the
   complete hits the Control UI receives, these hits also have
@@ -119,7 +101,13 @@ origin, and the stable ID, path, revision, and SHA-256 of the observed Markdown.
 
 - Snippets are at most 480 UTF-16 characters with zero-based start/end offsets.
   Body snippets also carry one-based Markdown line ranges, counting frontmatter
-  lines.
+  lines. In long bodies, a multi-word search can show a later passage if it
+  contains more distinct query words together. The opening passage gets credit
+  for distinct highlighted spellings, including accents and inflections. Later
+  passages count exact query words after case normalization. Phrase searches
+  keep the first matching phrase. The compact tool preview shows up to 200
+  UTF-16 characters around the selected passage, including when the full
+  excerpt starts at the beginning of the page.
 - At most three verified evidence locators are included. `evidenceTruncated`
   points to `knowledge_record` for more.
 - For bodies over 64 KiB, the snippet is an opening excerpt, not the match
@@ -127,6 +115,7 @@ origin, and the stable ID, path, revision, and SHA-256 of the observed Markdown.
 - Citation hashes identify the searched revision. Compare hashes before relying
   on a later read.
 
+The shared memory provider applies a requested minimum score before pagination.
 BM25 weights are title 8, aliases 6, body 1. Scores are positive and only
 comparable within one query, filter set, and corpus snapshot. Scope and filters
 are applied before corpus statistics, so other scopes cannot affect rank, counts,

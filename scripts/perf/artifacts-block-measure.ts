@@ -1,14 +1,3 @@
-/**
- * Artifact-list payload selection owner benchmark (synthetic, no Gateway/state).
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/artifacts-block-measure.ts \
- *   --iterations 3000 --mode timing [--baseline-dir /absolute/source-overlay]
- * Repeat with --mode allocation; alternate baseline/candidate processes. An overlay
- * holds only src/gateway/artifacts-content.ts from the baseline; unchanged dependencies
- * remain in this checkout. Each list contains 64 artifacts with 16-KiB payload aliases,
- * including data-URL precedence, direct data, invalid-first fallback, and URL-only data.
- * Acceptance: identical response hash, less CPU/allocation, no material latency rise.
- * Sampling includes collected objects; only the untraced pass supplies timing evidence.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -17,6 +6,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { activateBenchmarkBaseline } from "../lib/benchmark-baseline.ts";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
@@ -34,10 +24,7 @@ const ownerPath = "src/gateway/artifacts-content.ts";
 const source = values["baseline-dir"]
   ? path.resolve(values["baseline-dir"], ownerPath)
   : fileURLToPath(new URL(`../../${ownerPath}`, import.meta.url));
-if (values["baseline-dir"]) {
-  process.env.OPENCLAW_BENCH_BASELINE_DIR = path.resolve(values["baseline-dir"]);
-  await import("./worker-retained-heap-preload.ts");
-}
+await activateBenchmarkBaseline(values["baseline-dir"]);
 const { selectSessionArtifacts } = await import("../../src/gateway/session-artifact-read.js");
 const payload = Buffer.alloc(12 * 1024, 97).toString("base64");
 const blocks = [

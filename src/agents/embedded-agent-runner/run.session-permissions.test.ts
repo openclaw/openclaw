@@ -34,9 +34,6 @@ function requestPermissionChange(
   return withAuthorizedPermissionChange(change.owner, mode, () => change.request(mode));
 }
 
-// The mocked harness only supports the OpenAI route, so these params keep the
-// plugin harness selected. Falling back to the built-in host harness would drag
-// the whole OpenClaw tool graph into this shard and prove the wrong owner.
 function createPluginHarnessRunParams(state: OpenClawTestState) {
   return {
     ...createOverflowRunParams(state),
@@ -52,7 +49,7 @@ describe("embedded run permissions and timeout delivery", () => {
   let runEmbeddedAgent: TestRunEmbeddedAgent;
   let buildEmbeddedRunPayloads: typeof import("./run/payloads.js").buildEmbeddedRunPayloads;
   let createReplyDispatcher: typeof import("../../auto-reply/reply/reply-dispatcher.js").createReplyDispatcher;
-  const run = (overrides: Partial<Parameters<TestRunEmbeddedAgent>[0]> = {}) =>
+  const run = (overrides: Partial<Parameters<TestRunEmbeddedAgent>[0]>) =>
     runEmbeddedAgent({ ...createPluginHarnessRunParams(state), ...overrides });
 
   beforeAll(async () => {
@@ -112,7 +109,6 @@ describe("embedded run permissions and timeout delivery", () => {
       ]);
       expect(result.meta.error).toBeUndefined();
     }
-    // Mock call/result histories must not become an artificial transcript owner.
     vi.clearAllMocks();
     const control = new WeakRef({ unowned: true });
     await nextTurn();
@@ -190,6 +186,33 @@ describe("embedded run permissions and timeout delivery", () => {
 
     await expect(applied).resolves.toBe(true);
     expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(2);
+  });
+
+  it("runs under the admitted grant even when a caller forwards another mode and root", async () => {
+    const { createOperationalRunInstanceRef, prepareAgentRunAdmission } =
+      await import("../admitted-run-context.js");
+    const params = createPluginHarnessRunParams(state);
+    const preparedRunAdmission = prepareAgentRunAdmission({
+      cfg: {},
+      operationalRunInstance: createOperationalRunInstanceRef(params.runId),
+      executionGrant: { permissionMode: "read-only", sessionRoot: state.workspaceDir },
+      facts: {
+        runId: params.runId,
+        agentId: "main",
+        ingress: { kind: "system", boundary: "session-permissions-test", state: "present" },
+      },
+    });
+    mockedRunEmbeddedAttempt.mockImplementationOnce(async (attempt) => {
+      expect(attempt).toMatchObject({
+        permissionMode: "read-only",
+        sessionRoot: state.workspaceDir,
+      });
+      return makeAttemptResult({ assistantTexts: ["Read-only"] });
+    });
+
+    await run({ preparedRunAdmission, permissionMode: "full" });
+
+    expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(1);
   });
 
   it("coalesces rapid permission selections and rejects stale attempt acknowledgements", async () => {

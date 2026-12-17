@@ -5,7 +5,6 @@ import {
   readQuestionResourcePreview,
 } from "../../packages/gateway-protocol/src/question-media.js";
 
-/** Shape rules after protocol validation; callers retain admission policy and error types. */
 export function questionShapeError(
   questions: QuestionRequestParams["questions"],
   options: { allowPlainSecretQuestions: boolean; validateUrls: boolean },

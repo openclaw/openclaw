@@ -17,6 +17,7 @@ import { reconcileSessionTranscriptIndexInTransaction } from "../config/sessions
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { resolveCurrentUserProfileDisplay } from "./current-user-profile-display.js";
+import { readActivitySummarySource } from "./session-activity-summary-source.js";
 import {
   historyTarget,
   messageEvent,
@@ -83,6 +84,12 @@ describe("session history snapshot reads", () => {
         },
       ]);
       expect(middle.history).toMatchObject({ hasMore: true, nextCursor: "2" });
+      const recap = await readActivitySummarySource({ scope: target, assertCurrent() {} });
+      expect(recap?.notes).toEqual([
+        "user: check the workspace",
+        "assistant: Checking the workspace before answering.",
+        "assistant: Done.",
+      ]);
 
       const oldest = await readSnapshot({
         target,
@@ -286,8 +293,6 @@ describe("session history snapshot reads", () => {
           await appendTranscriptEvent(target, fixture.change);
           await waitForSessionTranscriptProjection(target);
           if (fixture.change.type === "leaf") {
-            // Complete the branch fixture before testing continuity; a pending projection
-            // would let a broad rejection assertion pass without reaching the stale window.
             const { db } = openOpenClawAgentDatabase({ agentId: target.agentId, env: state.env });
             runSqliteImmediateTransactionSync(db, () =>
               reconcileSessionTranscriptIndexInTransaction(db, target.sessionId),
