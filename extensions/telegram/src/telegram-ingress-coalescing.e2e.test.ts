@@ -10,6 +10,7 @@ import {
   setActivePluginRegistry,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
+import { getSessionEntry, upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { useSessionStoreTempDirs } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -435,6 +436,9 @@ describe("Telegram durable ingress coalescing", () => {
     { kind: "hidden slash skill", edited: "/hiddenbuffer run it", keepOriginal: true },
     { kind: "group command", edited: "RoboClaw /think high", keepOriginal: true },
     { kind: "album command", edited: "/reset", keepOriginal: true },
+    { kind: "album soft reset", edited: "/reset soft", keepOriginal: true },
+    { kind: "album expired skill", edited: "/hiddenbuffer run it", keepOriginal: true },
+    { kind: "album fresh skill", edited: "/hiddenbuffer run it" },
   ])(
     "uses pre-flush edits without changing command handling: $kind",
     async (testCase, { signal, onTestFinished }) => {
@@ -445,7 +449,11 @@ describe("Telegram durable ingress coalescing", () => {
       const batched = album || forward || fragment || testCase.kind === "batch";
       const nativeSkill = testCase.kind === "native skill";
       const hiddenSkill = testCase.kind === "hidden slash skill";
-      const textCommandsDisabled = testCase.kind === "album command";
+      const sessionSkill =
+        testCase.kind === "album expired skill" || testCase.kind === "album fresh skill";
+      const workspaceSkill = hiddenSkill || sessionSkill;
+      const textCommandsDisabled =
+        testCase.kind === "album command" || testCase.kind === "album soft reset";
       if (textCommandsDisabled) {
         const previous = getActivePluginRegistry();
         setActivePluginRegistry(
@@ -460,7 +468,9 @@ describe("Telegram durable ingress coalescing", () => {
         });
       }
       const workspace = path.join(stateDir, "workspace");
-      if (hiddenSkill) {
+      const storePath = path.join(stateDir, "agents", "main", "sessions", "sessions.json");
+      const sessionKey = "agent:main:telegram:direct:111";
+      if (workspaceSkill) {
         const skillDir = path.join(workspace, "skills", "hiddenbuffer");
         await fs.mkdir(skillDir, { recursive: true });
         await fs.writeFile(
@@ -468,23 +478,52 @@ describe("Telegram durable ingress coalescing", () => {
           "---\nname: hiddenbuffer\ndescription: Buffered edit skill fixture.\nuser-invocable: true\n---\nRead the request.\n",
         );
       }
+      if (sessionSkill) {
+        const activityAt =
+          Date.now() - (testCase.kind === "album expired skill" ? 3 * 60 * 60_000 : 0);
+        await upsertSessionEntry({
+          agentId: "main",
+          storePath,
+          sessionKey,
+          entry: {
+            sessionId: "buffered-skill-session",
+            updatedAt: activityAt,
+            sessionStartedAt: activityAt,
+            lastInteractionAt: activityAt,
+            toolOverrides: { skills: { hiddenbuffer: false } },
+          },
+        });
+        expect(getSessionEntry({ agentId: "main", storePath, sessionKey })?.toolOverrides).toEqual({
+          skills: { hiddenbuffer: false },
+        });
+      }
       const { monitor } = await createMonitor({
         ...(nativeSkill ? { skillCommands: nativeSkillCommands } : {}),
         config: {
           ...(nativeSkill ? { commands: { native: true, nativeSkills: true } } : {}),
-          ...(hiddenSkill
+          ...(workspaceSkill
             ? {
                 commands: { native: false, nativeSkills: false, text: true },
                 skills: { allowBundled: [] },
               }
             : {}),
           ...(testCase.kind === "custom reset" ? { session: { resetTriggers: ["/fresh"] } } : {}),
+          ...(sessionSkill
+            ? {
+                session: {
+                  store: storePath,
+                  dmScope: "per-channel-peer",
+                  reset: { mode: "idle", idleMinutes: 1 },
+                },
+              }
+            : {}),
           ...(textCommandsDisabled ? { commands: { text: false } } : {}),
           agents: {
             entries: {
               main: {
                 groupChat: { mentionPatterns: ["RoboClaw"] },
-                ...(hiddenSkill ? { workspace, skills: ["allowed"] } : {}),
+                ...(workspaceSkill ? { workspace } : {}),
+                ...(hiddenSkill ? { skills: ["allowed"] } : {}),
               },
             },
           },
@@ -530,7 +569,7 @@ describe("Telegram durable ingress coalescing", () => {
       };
       const original = makeUpdate(701, 1, originalText);
       const second = makeUpdate(702, 2, fragment ? "ture" : "Keep this");
-      const editedMessage = testCase.kind === "album command" ? second.message : original.message;
+      const editedMessage = textCommandsDisabled ? second.message : original.message;
       const edit = (update_id: number, text: string) => ({
         update_id,
         edited_message: {
@@ -561,6 +600,9 @@ describe("Telegram durable ingress coalescing", () => {
         await vi.advanceTimersByTimeAsync(forward ? 1_000 : 300);
         const turn = await withinTest(dispatched, signal);
         await monitor.waitForDeferredClaims();
+        if (sessionSkill) {
+          expect(turn.SessionKey).toBe(sessionKey);
+        }
         const expected = testCase.keepOriginal ? originalText : testCase.edited;
         expect(turn.RawBody).toBe(
           fragment ? "Shorter **fix**ture" : batched ? `${expected}\nKeep this` : expected,

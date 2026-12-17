@@ -42,12 +42,14 @@ export async function hasExecutableCommand(
     channel: string;
     agentId?: string;
     groupContext?: MsgContext;
+    sessionContext?: MsgContext;
     skillContext?: Pick<
       Parameters<typeof prepareSkillCommandsForWorkspace>[0],
       "sessionEntry" | "sessionKey" | "skillFilter"
     >;
   },
 ): Promise<boolean> {
+  let commandAgentId = options.agentId;
   let workspaceSkills: ReturnType<typeof prepareSkillCommandsForWorkspace> | undefined;
   let allWorkspaceSkills: Awaited<ReturnType<typeof prepareSkillCommandsForWorkspace>> | undefined;
   let inlineModelMatcher: Promise<(raw: string) => boolean> | undefined;
@@ -59,10 +61,16 @@ export async function hasExecutableCommand(
         import("./reply/skill-filter.js"),
         import("../skills/discovery/agent-filter.js"),
       ]);
-      const agentId = options.agentId ?? scope.resolveDefaultAgentId(cfg);
-      let sessionEntry = options.skillContext?.sessionEntry;
-      const sessionKey = options.skillContext?.sessionKey;
-      if (!sessionEntry && sessionKey) {
+      const session = options.sessionContext
+        ? await (
+            await import("./reply/session-initialization-admission.js")
+          ).resolveReplySessionSkillContext({ cfg, ctx: options.sessionContext })
+        : undefined;
+      const agentId = session?.agentId ?? options.agentId ?? scope.resolveDefaultAgentId(cfg);
+      commandAgentId = agentId;
+      let sessionEntry = session ? session.sessionEntry : options.skillContext?.sessionEntry;
+      const sessionKey = session?.sessionKey ?? options.skillContext?.sessionKey;
+      if (!session && !sessionEntry && sessionKey) {
         const [sessions, paths] = await Promise.all([
           import("../config/sessions/session-entry-read-runtime.js"),
           import("../config/sessions/paths.js"),
@@ -126,7 +134,7 @@ export async function hasExecutableCommand(
         : DEFAULT_RESET_TRIGGERS,
       resetAuthorized: true,
     });
-    if (reset.matchedResetTriggerLower) {
+    if (reset.matchedResetTriggerLower || reset.softResetMatched) {
       return true;
     }
     if (isAbortRequestText(body, options) || isBangCommandInput(body)) {
@@ -157,7 +165,7 @@ export async function hasExecutableCommand(
       ? normalizeCommandBody(raw, { ...options, preserveArguments: true })
       : body;
     const modelAliases = aliases.filterCommandModelAliases(
-      aliases.listCommandModelAliases(cfg, options.agentId, directiveText),
+      aliases.listCommandModelAliases(cfg, commandAgentId, directiveText),
       skillCommands,
     );
     let parsed = directives.parseInlineSessionDirectives(directiveText, { modelAliases });
@@ -168,7 +176,7 @@ export async function hasExecutableCommand(
           directives: parsed,
           ctx: options.groupContext ?? {},
           cfg,
-          agentId: options.agentId,
+          agentId: commandAgentId,
           isGroup: Boolean(options.groupContext),
         })
       ) {
@@ -177,7 +185,7 @@ export async function hasExecutableCommand(
             import("../agents/agent-scope-config.js"),
             import("./reply/directive-handling.defaults.js"),
           ]);
-          const agentId = options.agentId ?? scope.resolveDefaultAgentId(cfg);
+          const agentId = commandAgentId ?? scope.resolveDefaultAgentId(cfg);
           return (
             await model.prepareInlineModelDirectiveMatcher({
               cfg,
