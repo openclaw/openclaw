@@ -1006,7 +1006,9 @@ describe("Telegram registered action authority and input contracts", () => {
         current = !cancel;
         throw new Error("Checkpoint unavailable");
       });
-      const open = vi.spyOn(topicProgress, "openTelegramTopicProgress").mockReturnValueOnce(progress);
+      const open = vi
+        .spyOn(topicProgress, "openTelegramTopicProgress")
+        .mockReturnValueOnce(progress);
       try {
         const pending = prepareTelegramThreadListing(input);
         if (cancel) {
@@ -1014,7 +1016,10 @@ describe("Telegram registered action authority and input contracts", () => {
           return;
         }
         const listing = await pending;
-        expect(listing.entries.map(({ id }) => id).toSorted()).toEqual(["456:topic:77", "456:topic:78"]);
+        expect(listing.entries.map(({ id }) => id).toSorted()).toEqual([
+          "456:topic:77",
+          "456:topic:78",
+        ]);
         expect(listing.resolve({ target: "456:topic:77" })?.name).toBe("Prior DM");
         await listing.onRegistered?.();
         const reopened = await prepareTelegramThreadListing(input);
