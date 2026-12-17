@@ -678,6 +678,35 @@ describe("runMessageAction plugin dispatch", () => {
       expect(requireRecord(rpc.params).accountId).toBeUndefined();
     });
 
+    it("delegates thread controls without turning a local binding into an explicit account", async () => {
+      setGatewayAccountPlugin({
+        actions: {
+          ...accountActions,
+          describeMessageTool: () => ({ actions: ["thread-close"] }),
+          resolveExecutionMode: () => "gateway",
+        },
+      });
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true });
+      for (const accountId of [undefined, "default"]) {
+        await runPluginAction("accountchat", {
+          action: "thread-close",
+          agentId: "agent-b",
+          conversationReadOrigin: "direct-operator",
+          params: { target: "channel:C_TARGET", threadId: "77", accountId },
+          gateway: { clientName: GATEWAY_CLIENT_NAMES.CLI, mode: GATEWAY_CLIENT_MODES.CLI },
+          cfg: {
+            bindings: [{ agentId: "agent-b", match: { channel: "accountchat", accountId: "ops" } }],
+          },
+        });
+        const rpc = requireRecord(readLastPluginCall(mocks.callGatewayLeastPrivilege).params);
+        expect.soft(rpc.accountId).toBe(accountId);
+        expect.soft(requireRecord(rpc.params).accountId).toBe(accountId);
+        expect(rpc).toMatchObject({ agentId: "agent-b", action: "thread-close" });
+      }
+      expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledTimes(2);
+      expect(handleAction).not.toHaveBeenCalled();
+    });
+
     it("leaves omitted outbound Gateway account selection remote in dry runs", async () => {
       setGatewayAccountPlugin({ outbound: { deliveryMode: "gateway" } });
       const { prepareMessageRoute } = await import("./message-action-routing.js");

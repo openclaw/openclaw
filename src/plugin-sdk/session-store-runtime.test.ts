@@ -487,6 +487,72 @@ describe("session-store-runtime", () => {
     },
   );
 
+  it.each([
+    { write: "apply", named: false },
+    { write: "prepare", named: false },
+    { write: "apply", named: true },
+    { write: "prepare", named: true },
+  ])(
+    "binds SDK titles to the active account across edits ($write, named=$named)",
+    async ({ write, named }) => {
+      const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+      const read = (accountId: string) =>
+        getSessionEntryAsync({
+          ...scope,
+          readConsistency: "latest",
+          threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: 77 },
+        });
+      const select = (accountId: string) =>
+        updateLastRoute({
+          ...scope,
+          channel: "telegram",
+          to: "telegram:456",
+          accountId,
+          threadId: 77,
+        });
+      await seedMirroredTopic(scope.sessionKey);
+      await select("work");
+      if (named) {
+        await recordSessionMetaFromInbound({
+          ...scope,
+          ctx: {
+            Provider: "telegram",
+            AccountId: "work",
+            ChatType: "direct",
+            To: "telegram:456",
+            From: "telegram:direct:456",
+            MessageThreadId: 77,
+            ThreadLabel: "Original",
+            ThreadLabelSource: "explicit",
+          },
+        });
+      }
+      const { delivery } = (await read("work")) ?? {};
+      expect(delivery).toMatchObject({
+        context: { accountId: "work" },
+        origin: { accountId: named ? "work" : "alerts" },
+      });
+      for (const topicName of ["Work forecast", "Next quarter", undefined, "Results"]) {
+        const patch =
+          !named && topicName === "Work forecast" ? { topicName } : { topicName, delivery };
+        if (write === "apply") {
+          await applySessionEntryPatch({ ...scope, patch });
+        } else {
+          await prepareSessionEntryPatch({ ...scope, prepare: () => patch });
+        }
+        const work = await read("work");
+        expect.soft(work?.topicName).toBe(topicName);
+        expect.soft(Boolean(work?.topicNameRoute)).toBe(Boolean(topicName));
+        expect.soft((await read("alerts"))?.topicName).toBe("Budget");
+        expect.soft((await read("other"))?.topicName).toBeUndefined();
+        await select("alerts");
+        expect.soft((await read("alerts"))?.topicName).toBe("Budget");
+        await select("work");
+        expect.soft((await read("work"))?.topicName).toBe(topicName);
+      }
+    },
+  );
+
   it.each(["mirrored", "untitled", "route"])(
     "keeps a rename from the previous bot out of the active Gateway session (%s)",
     async (previous) => {
@@ -626,6 +692,51 @@ describe("session-store-runtime", () => {
           expect.soft(scoped?.topicName).toBe(accountId === owner ? "Budget" : undefined);
         }
       }
+    },
+  );
+
+  it.each(["apply", "prepare", "upsert"] as const)(
+    "keeps an independent display name supplied during a public account switch (%s)",
+    async (write) => {
+      const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+      await seedMirroredTopic(scope.sessionKey);
+      const read = (accountId: string) =>
+        getSessionEntryAsync({
+          ...scope,
+          readConsistency: "latest",
+          threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: 77 },
+        });
+      const prior = await read("alerts");
+      if (!prior) {
+        throw new Error("Missing original topic");
+      }
+      const delivery = normalizeSessionDeliveryState({
+        origin: {
+          provider: "telegram",
+          chatType: "direct",
+          accountId: "work",
+          to: "telegram:456",
+          threadId: 77,
+          label: "Taylor",
+        },
+      });
+      const patch = { delivery, displayName: "Local title" };
+      if (write === "apply") {
+        await applySessionEntryPatch({ ...scope, patch });
+      } else if (write === "prepare") {
+        await prepareSessionEntryPatch({ ...scope, prepare: () => patch });
+      } else {
+        await upsertSessionEntry({ ...scope, entry: { ...prior, ...patch } });
+      }
+      expect.soft((await read("work"))?.displayName).toBe("Local title");
+      await upsertSessionEntry({ ...scope, entry: { ...prior, delivery } });
+      const work = await read("work");
+      expect.soft(work?.displayName).toBe("Local title");
+      expect.soft(work?.topicName).toBeUndefined();
+      expect.soft((await read("alerts"))?.topicName).toBe("Budget");
+      expect.soft(resolveGatewaySessionDisplayName(scope.sessionKey, work)).toBe("Local title");
+      await applySessionEntryPatch({ ...scope, patch: { displayName: undefined } });
+      expect((await read("work"))?.displayName).toBeUndefined();
     },
   );
 

@@ -28,6 +28,11 @@ import {
   resolveTelegramTargetThread,
   telegramTargetForAccount,
 } from "./topic-conversation.js";
+import {
+  readTelegramTopicDeletions,
+  telegramTopicBotId,
+  telegramTopicDeletionKey,
+} from "./topic-discovery-state.js";
 
 export async function prepareTelegramConversationRouteOwnersAsync(
   inputs: readonly Parameters<
@@ -38,6 +43,8 @@ export async function prepareTelegramConversationRouteOwnersAsync(
   >[1],
   scope: "effective" | "explicit" = "effective",
 ) {
+  const topicKeys = new Set<string>();
+  const botIds = new Map<string, number | undefined>();
   const prepared = inputs.map((params) => {
     const conversation = params.conversation;
     const accountId = normalizeAccountId(params.accountId);
@@ -72,6 +79,23 @@ export async function prepareTelegramConversationRouteOwnersAsync(
     ) {
       return null;
     }
+    let deletionKey: string | undefined;
+    if (
+      scope === "effective" &&
+      threadSpec.id !== undefined &&
+      isNumericTelegramChatId(chatId) &&
+      (threadSpec.scope === "forum" || threadSpec.scope === "dm")
+    ) {
+      const direct = threadSpec.scope === "dm";
+      if (direct && !botIds.has(accountId)) {
+        botIds.set(accountId, telegramTopicBotId(params.cfg, accountId));
+      }
+      const botId = botIds.get(accountId);
+      if (!direct || botId) {
+        deletionKey = telegramTopicDeletionKey(accountId, chatId, threadSpec.id, botId);
+        topicKeys.add(deletionKey);
+      }
+    }
     const { topicConfig } = resolveTelegramScopedGroupConfig(accountConfig, chatId, threadSpec.id);
     const routeInspection = prepareTelegramConversationRouteInspection({
       cfg: params.cfg,
@@ -83,6 +107,7 @@ export async function prepareTelegramConversationRouteOwnersAsync(
       topicAgentId: topicConfig?.agentId,
     });
     return {
+      deletionKey,
       conversation: routeInspection.conversation,
       resolve(inspection: ConversationBindingInspection) {
         const result = routeInspection.resolve(inspection);
@@ -117,6 +142,12 @@ export async function prepareTelegramConversationRouteOwnersAsync(
       },
     };
   });
+  const deleted = await readTelegramTopicDeletions([...topicKeys]);
+  for (const [index, item] of prepared.entries()) {
+    if (item?.deletionKey && deleted.has(item.deletionKey)) {
+      prepared[index] = null;
+    }
+  }
   const inspect = await inspectBindings(
     prepared.flatMap((item) => (item ? [item.conversation] : [])),
   );
