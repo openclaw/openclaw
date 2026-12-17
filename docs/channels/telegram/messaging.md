@@ -48,7 +48,7 @@ excluded from this restored context.
 </Note>
 
 <Note>
-  `channels.telegram.dm.threadReplies` and `channels.telegram.direct.<chatId>.threadReplies` were removed. Run `openclaw doctor --fix` after upgrading if your config still has those keys. OpenClaw uses a DM topic session when `getMe.has_topics_enabled` is true and Telegram supplies a thread ID. A message marked `is_topic_message`, a native topic service event, or a [first message matched to a new topic](/channels/telegram/threads-and-sessions) also establishes topic scope if the bot's cached settings are stale.
+  Run `openclaw doctor --fix` to remove `channels.telegram.dm.threadReplies` and `channels.telegram.direct.<chatId>.threadReplies`. OpenClaw routes DMs by topic when `getMe.has_topics_enabled` is true and Telegram supplies a thread ID. If cached settings are stale, `is_topic_message`, a topic service event, or a [first message matched to a new topic](/channels/telegram/threads-and-sessions) also establishes topic scope.
 </Note>
 
 Changes to `replyToMode`, `streaming`, and `textChunkLimit` apply to the next
