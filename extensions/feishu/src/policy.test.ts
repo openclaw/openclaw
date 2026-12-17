@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { FeishuConfigSchema } from "./config-schema.js";
 import {
   hasExplicitFeishuGroupConfig,
+  resolveFeishuDmIngressAccess,
   resolveFeishuGroupSenderActivationIngressAccess,
   resolveFeishuGroupToolPolicy,
   resolveFeishuReplyPolicy,
@@ -19,6 +20,34 @@ function createCfg(feishu: Record<string, unknown>): OpenClawConfig {
 }
 
 describe("Feishu policy", () => {
+  it.each([
+    ["ou_sender", "on_sender", "verified", true],
+    ["", "ou_sender", "verified", false],
+    [" ", "ou_sender", "verified", false],
+    ["", "ou_sender", "asserted", true],
+  ] as const)(
+    "requires an Open ID for verified admission while preserving alternate-ID matching: %j",
+    async (senderOpenId, senderUserId, minIdentifierAuthentication, allowed) => {
+      const runtime = createPluginRuntimeMock();
+      const createResolver = runtime.channel.inbound.ingress.createResolver;
+      runtime.channel.inbound.ingress.createResolver = (params) =>
+        createResolver({ ...params, minIdentifierAuthentication });
+      setFeishuRuntime(runtime);
+
+      const access = await resolveFeishuDmIngressAccess({
+        cfg: createCfg({}),
+        accountId: "default",
+        dmPolicy: "allowlist",
+        allowFrom: ["ou_sender"],
+        senderOpenId,
+        senderUserId,
+        conversationId: "oc_dm",
+        mayPair: false,
+      });
+
+      expect(access.senderAccess.allowed).toBe(allowed);
+    },
+  );
   it.each([
     [{}, false],
     [{ requireMention: true }, true],

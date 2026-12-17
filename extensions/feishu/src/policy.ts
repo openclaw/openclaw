@@ -92,6 +92,9 @@ function createFeishuIngressSubject(params: {
     .filter((value): value is string => Boolean(value));
   return {
     stableId: ids[0],
+    ...(!params.primaryId?.trim() && {
+      authentication: { "feishu-id": "asserted" as const, "feishu-alt-id": "asserted" as const },
+    }),
     aliases: {
       "feishu-alt-id": ids[1],
     },

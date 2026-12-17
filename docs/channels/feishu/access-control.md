@@ -31,7 +31,7 @@ openclaw pairing approve feishu <CODE>
 
 ### Owner requests after a restart
 
-A Feishu sender listed in `commands.ownerAllowFrom` can resume interrupted work
+A Feishu sender whose Open ID is listed in `commands.ownerAllowFrom` can resume interrupted work
 after a Gateway restart without linking a personal profile. OpenClaw saves the
 original sender and checks that the same account is still configured as an owner
 before continuing. Missing requester information still requires a new message.

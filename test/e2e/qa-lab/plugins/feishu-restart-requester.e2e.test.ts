@@ -10,15 +10,12 @@ import {
   createQaGatewayChild,
   startQaMockOpenAiServer,
 } from "../../../../extensions/qa-lab/api.js";
-import { buildScenarioToolCallEvents } from "../../../../extensions/qa-lab/src/providers/mock-openai/mock-openai-tool-routing.js";
 import {
   PROXY_FIXTURE_CERTIFICATE,
   PROXY_FIXTURE_KEY,
 } from "../../../../src/test-helpers/proxy-tls-fixture.js";
-import {
-  writeOpenAiResponsesSse,
-  writeOpenAiResponsesText,
-} from "../../../helpers/openai-responses-sse.js";
+import { writeOpenAiResponsesItem } from "../../../helpers/openai-responses-item.test-support.js";
+import { writeOpenAiResponsesText } from "../../../helpers/openai-responses-sse.js";
 import { runQaGatewayFixture, stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "../../../..");
@@ -85,10 +82,15 @@ it("resumes an interrupted Feishu owner DM under its saved sender after a proces
         };
         if (providerCalls === 2) {
           resumedInput = body.input;
-          writeOpenAiResponsesSse(
-            res,
-            buildScenarioToolCallEvents(body, "terminal", { action: "list" }),
-          );
+          writeOpenAiResponsesItem(res, "resp_restart_tool", {
+            type: "function_call",
+            call_id: "call_restart_terminal",
+            name: "exec",
+            arguments: JSON.stringify({
+              title: "List terminals after restart",
+              code: 'const terminal = (await catalog.search("terminal")).find((tool) => tool.toolName === "terminal"); return await terminal({ action: "list" });',
+            }),
+          });
           return;
         }
         ownerToolOutput = body.input.findLast((item) =>
