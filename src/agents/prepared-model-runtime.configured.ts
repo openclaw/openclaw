@@ -36,7 +36,7 @@ import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { resolveDefaultModelForAgent } from "./model-selection-config.js";
-import { resolvePreparedModelFallbackRefs } from "./model-selection-resolve.js";
+import { resolvePreparedModelFallbackInputs } from "./model-selection-resolve.js";
 import { normalizeProviderMapKeys } from "./models-config.merge.js";
 import { servingContextDiscoveryModels } from "./models-config.providers.discovery-scope.js";
 import type {
@@ -348,11 +348,10 @@ export function listConfiguredOwnerInputs(
         runtimePluginSelections: resolveModelCandidateChain({
           cfg: config,
           agentId,
-          manifestPlugins: [],
+          ...resolvePreparedModelFallbackInputs(config, agentId),
           provider: configured?.provider,
           model: configured?.model,
           requestedRouteResolution: "resolved",
-          fallbacksOverride: resolvePreparedModelFallbackRefs(config, agentId),
         }).map((candidate) => ({
           provider: candidate.provider,
           modelId: candidate.model,

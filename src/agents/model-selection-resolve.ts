@@ -137,7 +137,7 @@ export function resolveFallbackModelSelection(
   return { primary, defaultProvider, allowPluginModelAliases, aliasIndex };
 }
 
-export function resolvePreparedModelFallbackRefs(cfg: OpenClawConfig, agentId?: string) {
+export function resolvePreparedModelFallbackInputs(cfg: OpenClawConfig, agentId?: string) {
   const subagent = cfg.agents?.defaults?.subagents?.model;
   const primary = agentId
     ? resolveSubagentConfiguredModelSelection({ cfg, agentId, includeAgentPrimary: false })
@@ -145,9 +145,12 @@ export function resolvePreparedModelFallbackRefs(cfg: OpenClawConfig, agentId?: 
   const fallbacks = agentId
     ? resolveSubagentSpawnModelFallbacksOverride(cfg, agentId)
     : resolveAgentModelFallbackValues(subagent);
-  return [
-    ...resolveConfiguredModelFallbacks({ cfg, agentId }),
-    ...(primary ? [primary] : []),
-    ...(fallbacks ?? []),
-  ];
+  return {
+    manifestPlugins: [],
+    fallbacksOverride: [
+      ...resolveConfiguredModelFallbacks({ cfg, agentId }),
+      ...(primary ? [primary] : []),
+      ...(fallbacks ?? []),
+    ],
+  };
 }

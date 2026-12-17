@@ -237,6 +237,36 @@ it.each(["utility", "subagent"] as const)(
   },
 );
 
+it("checks prepared fallbacks when an active provider declaration hides an alias", () => {
+  const config = (alias: string): OpenClawConfig => ({
+    agents: {
+      entries: {
+        worker: {
+          model: { primary: "openai/main", fallbacks: ["acme/small"] },
+          utilityModel: "",
+          models: { "openai/gpt-4o-mini": { alias } },
+        },
+      },
+    },
+  });
+  const before = config("acme/small");
+  const after = config("renamed");
+  const snapshot = createPluginMetadataSnapshotFixture(
+    { plugins: [{ id: "acme", providers: ["acme"] }] },
+    resolveInstalledPluginIndexPolicyHash(before),
+  );
+  setCurrentPluginMetadataSnapshot(snapshot, { config: before });
+  try {
+    for (const reload of [prepareReload(before, after), prepareReload(after, before)]) {
+      expect(reload.refreshContextWindows).toBe(true);
+      expect(reload.scope.preservePluginGenerations).not.toBe(true);
+    }
+    expect(prepareReload(after, config("unrelated")).refreshContextWindows).toBe(false);
+  } finally {
+    setCurrentPluginMetadataSnapshot(undefined);
+  }
+});
+
 it("refreshes a utility fallback whose provider is known only to the session", () => {
   const config = (alias: string, fallbacks = ["fixture/quick"]): OpenClawConfig => ({
     agents: { entries: { worker: { utilityModel: { fallbacks }, models: { backup: { alias } } } } },

@@ -8,12 +8,13 @@ import {
 import { hasConfiguredProviderModelRef } from "../agents/configured-provider-model.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
+import type { ModelManifestNormalizationContext } from "../agents/model-ref-shared.js";
 import {
   resolveConfiguredSubagentSpawnModelSelection,
   resolveSubagentSpawnModelSelection,
 } from "../agents/model-selection-config.js";
 import {
-  resolvePreparedModelFallbackRefs,
+  resolvePreparedModelFallbackInputs,
   resolveFallbackModelSelection,
   resolveImageModelSelection,
   resolveModelRefFromString,
@@ -68,13 +69,19 @@ function catalogInputs(config: OpenClawConfig) {
   };
 }
 
-function fallbackTargets(cfg: OpenClawConfig, agentId: string | undefined, rawRefs: string[]) {
+function fallbackTargets(
+  cfg: OpenClawConfig,
+  agentId: string | undefined,
+  rawRefs: string[],
+  manifestPlugins?: ModelManifestNormalizationContext["manifestPlugins"],
+) {
   if (!rawRefs.length) {
     return [];
   }
   const { defaultProvider, aliasIndex, allowPluginModelAliases } = resolveFallbackModelSelection({
     cfg,
     agentId,
+    manifestPlugins,
   });
   return rawRefs.map(
     (raw) =>
@@ -82,6 +89,7 @@ function fallbackTargets(cfg: OpenClawConfig, agentId: string | undefined, rawRe
         cfg,
         agentId,
         raw,
+        manifestPlugins,
         defaultProvider,
         aliasIndex,
         allowPluginNormalization: allowPluginModelAliases,
@@ -110,12 +118,12 @@ function modelTargets(cfg: OpenClawConfig, agentId?: string) {
         ? resolveConfiguredSubagentSpawnModelSelection({ cfg, agentId })
         : undefined;
   const utility = readUtilityModelSetting(cfg, agentId);
-  const fallbacks = resolvePreparedModelFallbackRefs(cfg, agentId);
+  const prepared = resolvePreparedModelFallbackInputs(cfg, agentId);
   const utilityRefs = utility.kind === "disabled" ? [] : utility.fallbacks;
   if (!primary && utilityRefs.length > 0) {
     return undefined;
   }
-  fallbacks.push(...utilityRefs);
+  const fallbacks = [...prepared.fallbacksOverride, ...utilityRefs];
   const completion = (raw: string) =>
     resolveSimpleCompletionRef({
       cfg,
@@ -148,6 +156,12 @@ function modelTargets(cfg: OpenClawConfig, agentId?: string) {
           providerFallback: primary?.provider ?? DEFAULT_PROVIDER,
         }).map(({ resolved }) => resolved?.ref)
       : undefined,
+    preparedFallbacks: fallbackTargets(
+      cfg,
+      agentId,
+      prepared.fallbacksOverride,
+      prepared.manifestPlugins,
+    ),
     fallbacks: fallbackTargets(cfg, agentId, fallbacks),
     image: !agentId && cfg.agents?.defaults?.imageModel ? imageTargets(cfg) : undefined,
   };
