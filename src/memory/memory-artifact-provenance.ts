@@ -502,24 +502,8 @@ export async function prepareMemoryArtifactProvenanceAbsence(
   };
 }
 
-export async function clearMemoryArtifactProvenance(
-  params: MemoryArtifactRemovalParams,
-): Promise<void> {
-  await (
-    await captureMemoryArtifactRemoval(params, false)
-  )?.();
-}
-
 export async function prepareMemoryArtifactProvenanceRemoval(
   params: MemoryArtifactRemovalParams,
-  context = createMemoryArtifactRemovalContext(),
-) {
-  return captureMemoryArtifactRemoval(params, true, context);
-}
-
-async function captureMemoryArtifactRemoval(
-  params: MemoryArtifactRemovalParams,
-  allowCertified: boolean,
   context = createMemoryArtifactRemovalContext(),
 ): Promise<(() => Promise<void>) | undefined> {
   const address = await prepareMutationAddress(params);
@@ -535,14 +519,12 @@ async function captureMemoryArtifactRemoval(
     stored &&
     (stored.fileHash === expectedHash ||
       stored.pendingWrite?.beforeHash === expectedHash ||
-      (allowCertified &&
-        provenanceForHash(stored, expectedHash, recoverySequence)?.originClass === "untrusted")),
+      provenanceForHash(stored, expectedHash, recoverySequence)?.originClass === "untrusted"),
   );
-  if (!matches && !(allowCertified && address.hostPath)) {
+  if (!matches && !address.hostPath) {
     return undefined;
   }
-  const retireHost =
-    allowCertified && address.hostPath ? await context.prepareHost(address.hostPath) : undefined;
+  const retireHost = address.hostPath ? await context.prepareHost(address.hostPath) : undefined;
   return async () => {
     await retireHost?.();
     if (!matches || !stored) {

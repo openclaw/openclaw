@@ -112,6 +112,7 @@ import { groupBy } from "./group-by.mts";
 import { isStripeEligibleTestFile, listTrackedTestFiles } from "./list-test-files.mts";
 import { isExclusiveCiTestConfig } from "./local-check-runtime.mts";
 import { readPositiveEnvInt } from "./numeric-options.mjs";
+import { WORKFLOW_PLANNING_TEST_FILES } from "./tooling-test-inventory.mts";
 import {
   listVitestRuntimeConsumerFiles,
   mergeVitestPretestBuildModes,
@@ -2719,7 +2720,7 @@ export function createVitestCacheWarmGroups(
         configs: ["test/vitest/vitest.tooling.config.ts"],
         includePatterns: [
           "test/scripts/ci-workflow-guards.test.ts",
-          "test/scripts/ci-workflow-planning.test.ts",
+          ...WORKFLOW_PLANNING_TEST_FILES,
           "test/scripts/ci-workflow-evidence.test.ts",
           "test/scripts/ci-run-node-test-shard.test.ts",
         ],

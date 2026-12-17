@@ -6,6 +6,7 @@ import { mergeGatewayAgentCliPath } from "../infra/openclaw-cli-shim.js";
 import { appendRuntimePluginToolGrant } from "../plugins/tool-grant-allowlist.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { readSessionForkSource } from "../sessions/input-provenance.js";
+import { createExactToolMatcher, exactToolGrant } from "../shared/tool-grant.js";
 import type { SkillReadResources } from "../skills/runtime/skill-read-index.js";
 import { resolveGatewayMessageChannel } from "../utils/message-channel.js";
 import { resolveSessionAgentId } from "./agent-scope.js";
@@ -763,6 +764,20 @@ export function* assembleOpenClawCodingTools(
     hookContext,
     ...(options?.swarmCollector ? { approvalMode: "deny" as const } : {}),
   });
+  const sourceNames = () => [
+    ...finalizedTools.filter(turnAuthorized).flatMap(toolPolicyNames),
+    // Provider-hosted search has no function tool; keep this turn's decision for it.
+    ...(!finalizedTools.some((tool) => tool.name === "web_search") &&
+    isConversationToolAllowed(capabilityProfile, "web_search")
+      ? ["web_search"]
+      : []),
+  ];
+  const runGrant = options?.exactToolGrant;
+  const sessionEventSourcePolicy = options?.sessionEventSourcePolicy ?? {
+    toolsAllow: runGrant
+      ? exactToolGrant(sourceNames().filter(createExactToolMatcher(runGrant)))
+      : sourceNames(),
+  };
   return finalizedTools.map(
     createCodingToolsGatewayCaller({
       options,
@@ -772,15 +787,7 @@ export function* assembleOpenClawCodingTools(
       capabilityProfile,
       readOnly: coreToolPolicy.readOnly,
       tools: finalizedTools,
-      sessionEventSourcePolicy: options?.sessionEventSourcePolicy ?? {
-        toolsAllow: [
-          ...finalizedTools.filter(turnAuthorized).flatMap(toolPolicyNames),
-          ...(!finalizedTools.some((tool) => tool.name === "web_search") &&
-          isConversationToolAllowed(capabilityProfile, "web_search")
-            ? ["web_search"]
-            : []),
-        ],
-      },
+      sessionEventSourcePolicy,
     }),
   );
 }
