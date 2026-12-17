@@ -1,4 +1,5 @@
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { afterAll, beforeAll, beforeEach, expect, test, vi, type MockInstance } from "vitest";
 import type { RawData } from "ws";
@@ -396,3 +397,175 @@ test("preserves controller-less native Stop", async () => {
     await request.catch(() => {});
   }
 });
+
+const activeStopProof = process.env.OPENCLAW_TEST_ACTIVE_STOP;
+const activeStopHoldMs = 1_000;
+
+async function activeStopMemory() {
+  const { sampleTrackedWorkerMemory } = await import("../infra/worker-cpu.js");
+  const { getHeapSpaceStatistics } = await import("node:v8");
+  sampleTrackedWorkerMemory();
+  await delay(250);
+  const workers = sampleTrackedWorkerMemory({ refresh: false });
+  const processSample = process.memoryUsage();
+  const heapGroup = (script: string) => {
+    const sampled = workers.workerHeaps.filter((w) => w.script === script);
+    const fresh = sampled.filter((w) => w.sampleAgeMs !== undefined && w.sampleAgeMs <= 1_000);
+    const missing = workers.workerMemoryMissing.filter((w) => w.script === script).length;
+    const count = sampled.length + missing;
+    return {
+      count,
+      freshCount: fresh.length,
+      heapBytes:
+        fresh.length === count ? fresh.map((w) => w.heapUsed).toSorted((a, b) => a - b) : null,
+    };
+  };
+  return {
+    rssBytes: processSample.rss,
+    isolateHeapBytes: processSample.heapUsed,
+    isolateOldBytes: getHeapSpaceStatistics()
+      .filter((s) => ["old_space", "large_object_space"].includes(s.space_name))
+      .reduce((sum, s) => sum + s.space_used_size, 0),
+    trackedWorkerCount: workers.workerCount,
+    transcript: heapGroup("session-transcript.worker.js"),
+    sharedReader: heapGroup("openclaw-state-read.worker.js"),
+  };
+}
+
+test.runIf(activeStopProof === "check" || activeStopProof === "measure")(
+  "records the active Stop proof fixture",
+  async () => {
+    const measured = activeStopProof === "measure";
+    const memory = () => (measured ? activeStopMemory() : Promise.resolve(null));
+    const owner = await openOperator("active-stop-proof");
+    try {
+      for (const phase of ["first-use", "primed"] as const) {
+        const run = await startNativeRun(owner, phase);
+        const held = createDeferred<never>();
+        void held.promise.catch(() => {});
+        const { pool } = sessionStoreLane;
+        const bulk = Promise.allSettled(
+          Array.from({ length: DEFAULT_WORKER_PENDING_TASKS }, () =>
+            pool.run(() => held.promise, {}),
+          ),
+        );
+        const signal = run.entry.input.abortSignal;
+        const events: string[] = [];
+        let started: number | undefined;
+        const elapsed = () => (started === undefined ? null : performance.now() - started);
+        let signalMs: number | null = null,
+          replyMs: number | null = null,
+          releaseMs: number | null = null;
+        const onSignal = () => {
+          events.push("signal");
+          signalMs = elapsed();
+        };
+        let released = false;
+        const release = (boundary: "timer-release" | "cleanup-release") => {
+          if (released) {
+            return;
+          }
+          released = true;
+          events.push(boundary);
+          releaseMs = elapsed();
+          held.reject(new Error("Released proof fixture reads"));
+        };
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let outcome = "setup-failed";
+        let before: Awaited<ReturnType<typeof memory>> = null;
+        let after: Awaited<ReturnType<typeof memory>> = null;
+        const admitted = pool.getSnapshot().pendingTasks;
+        try {
+          if (admitted !== DEFAULT_WORKER_PENDING_TASKS || signal.aborted) {
+            throw new Error("invalid setup");
+          }
+          before = await memory();
+          signal.addEventListener("abort", onSignal, { once: true });
+          const id = crypto.randomUUID();
+          const frame = JSON.stringify({
+            type: "req",
+            id,
+            method: "chat.abort",
+            params: run.params("chat.abort"),
+          });
+          const response = onceMessage(
+            owner.ws,
+            (msg) => msg.type === "res" && msg.id === id,
+            10_000,
+          );
+          void response.catch(() => {});
+          const window = createDeferred();
+          events.push("send");
+          if (measured) {
+            started = performance.now();
+          }
+          timer = setTimeout(() => {
+            release("timer-release");
+            window.resolve();
+          }, activeStopHoldMs);
+          outcome = "transport-failed";
+          owner.ws.send(frame);
+          const reply = await response;
+          replyMs = elapsed();
+          events.push("reply");
+          outcome = "invalid-response";
+          const ids = reply.payload?.runIds;
+          if (
+            !reply.ok ||
+            reply.payload?.aborted !== true ||
+            !Array.isArray(ids) ||
+            ids.length !== 1 ||
+            ids[0] !== run.runId ||
+            !signal.aborted ||
+            run.nativeAbort.mock.calls.length !== 1
+          ) {
+            throw new Error("invalid response");
+          }
+          await window.promise;
+          outcome = "ok";
+        } catch (error) {
+          if (error instanceof Error && error.message === "timeout") {
+            outcome = "timeout";
+          }
+        } finally {
+          clearTimeout(timer);
+          release("cleanup-release");
+          signal.removeEventListener("abort", onSignal);
+          await bulk;
+          try {
+            await run.finish();
+            after = await memory();
+          } catch {
+            outcome = "cleanup-failed";
+          }
+          console.info(
+            "ACTIVE_STOP_RECEIPT",
+            JSON.stringify({
+              schema: 1,
+              mode: activeStopProof,
+              phase,
+              admitted,
+              outcome,
+              events,
+              signalMs,
+              replyMs,
+              releaseMs,
+              nativeCalls: run.nativeAbort.mock.calls.length,
+              before,
+              after,
+            }),
+          );
+        }
+        expect(outcome).toBe("ok");
+        expect(events.filter((event) => event === "signal")).toHaveLength(1);
+      }
+      if (measured) {
+        await delay(100_000);
+        console.info("ACTIVE_STOP_IDLE_MEMORY", JSON.stringify(await memory()));
+      }
+    } finally {
+      owner.ws.close();
+    }
+  },
+  180_000,
+);
