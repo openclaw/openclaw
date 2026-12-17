@@ -1,4 +1,6 @@
+import { isUtf8 } from "node:buffer";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -123,18 +125,70 @@ export function loadRatchetReference<T>(
     : null;
 }
 
-export function loadRatchetSources(root: string, filePaths: string[], ref = "") {
+export function loadRatchetSources(
+  root: string,
+  filePaths: string[],
+  ref = "",
+  captured?: ReadonlyMap<string, string>,
+) {
   if (filePaths.length === 0) {
     return new Map<string, string>();
   }
+  const sources = new Map(filePaths.map((file) => [file, ""]));
+  const objectIds = new Map<string, string>();
+  let pending = filePaths;
+  // Replacement refs can serve different bytes under the original object name.
+  const canReuse =
+    captured?.size &&
+    ref !== "" &&
+    process.env.GIT_REPLACE_REF_BASE === undefined &&
+    process.env.GIT_NAMESPACE === undefined &&
+    execFileSync("git", ["for-each-ref", "--count=1", "--format=%(refname)", "refs/replace/"], {
+      cwd: root,
+      maxBuffer: GIT_MAX_BUFFER,
+    }).length === 0;
+  if (canReuse) {
+    const tree = execFileSync("git", ["ls-tree", "-r", "-z", ref], {
+      cwd: root,
+      maxBuffer: GIT_MAX_BUFFER,
+    });
+    // Invalid filename bytes must not alias a decoded path to a different blob.
+    for (const entry of (isUtf8(tree) ? tree.toString("utf8") : "").split("\0")) {
+      const separator = entry.indexOf("\t");
+      const file = entry.slice(separator + 1);
+      const match = /^[0-7]+ blob ([0-9a-f]{40}|[0-9a-f]{64})$/u.exec(entry.slice(0, separator));
+      if (match && sources.has(file)) {
+        objectIds.set(file, match[1]!);
+      }
+    }
+    pending = filePaths.filter((file) => {
+      const oid = objectIds.get(file);
+      const text = captured.get(file);
+      if (!oid || text === undefined) {
+        return true;
+      }
+      const hash = createHash(oid.length === 40 ? "sha1" : "sha256")
+        .update(`blob ${Buffer.byteLength(text)}\0`)
+        .update(text)
+        .digest("hex");
+      if (hash !== oid) {
+        return true;
+      }
+      sources.set(file, text);
+      return false;
+    });
+  }
+  if (pending.length === 0) {
+    return sources;
+  }
   const output = execFileSync("git", ["cat-file", "--batch", "-z"], {
     cwd: root,
-    input: filePaths.map((filePath) => ref + ":" + filePath).join("\0") + "\0",
+    input:
+      pending.map((filePath) => objectIds.get(filePath) ?? ref + ":" + filePath).join("\0") + "\0",
     maxBuffer: GIT_MAX_BUFFER,
   });
-  const sources = new Map<string, string>();
   let offset = 0;
-  for (const filePath of filePaths) {
+  for (const filePath of pending) {
     const headerEnd = output.indexOf(10, offset);
     if (headerEnd < 0) {
       throw new Error("Invalid git cat-file response for " + filePath);

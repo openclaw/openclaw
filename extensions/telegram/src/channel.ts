@@ -111,6 +111,7 @@ import {
   telegramDirectMessaging,
 } from "./targets.js";
 import { telegramThreadBindingSupport } from "./thread-bindings-channel.js";
+import { resolveTelegramSendThreadSpec } from "./thread-spec.js";
 import {
   buildTelegramThreadingToolContext,
   matchesTelegramToolContextTarget,
@@ -123,7 +124,6 @@ import {
   resolveTelegramConversationRef,
   resolveTelegramCurrentChannelId,
   resolveTelegramDeliveryTarget,
-  resolveTelegramTargetThread,
 } from "./topic-conversation.js";
 
 const loadTelegramUpdateOffsetRuntime = createLazyRuntimeModule(
@@ -420,7 +420,12 @@ export const telegramPlugin = createChatChannelPlugin({
         if (!chatId) {
           return null;
         }
-        const thread = resolveTelegramTargetThread(parsed, parseTelegramThreadId(params.threadId));
+        const thread = resolveTelegramSendThreadSpec({
+          targetMessageThreadId: parsed.messageThreadId,
+          targetDirectMessagesTopicId: parsed.directMessagesTopicId,
+          messageThreadId: parseTelegramThreadId(params.threadId),
+          chatType: parsed.chatType,
+        }) ?? { scope: "none" as const };
         const resolvedThreadId = thread.id;
         const topicScope = thread.scope === "none" ? "forum" : thread.scope;
         const conversationId = buildTelegramConversationId({ chatId, thread });

@@ -39,6 +39,26 @@ const enAccess = {
       "OpenClaw is working on this in the chat beside this page. When it's done, check again to invite people with this role.",
     sandboxAskFailed: "Couldn't start a chat with OpenClaw. Try again.",
     sandboxCheckAgain: "Check again",
+    codeModeOff: "Guests on {agents} won't get Code Mode.",
+    codeModeNodeBody:
+      "Code Mode runs in the Gateway process under Node, so OpenClaw turns it off for invited people. QuickJS gives guests Code Mode and lets their turns share the owner's prompt cache.",
+    codeModeQuickjsUnavailable: "QuickJS is selected for {agent} but can't load: {detail}",
+    codeModeSwitch: "Switch to QuickJS…",
+    codeModeSwitchTitle: "Switch to QuickJS",
+    codeModeSwitchBody: "OpenClaw will make this change to the Gateway config:",
+    codeModeSwitchActivation:
+      "Whether Code Mode is on stays as it is. The change applies to future replies.",
+    codeModeSwitchConfirm: "Switch to QuickJS",
+    codeModeSwitching: "Switching…",
+    codeModeSwitchFailed: "The config wasn't saved. Try again.",
+    codeModeQuickjsCannotLoad:
+      "QuickJS can't load on this Gateway, so switching isn't offered and these agents keep Node: {detail}",
+    codeModeSwitchQuickjsUnavailable:
+      "QuickJS can't load on this Gateway right now, so nothing was saved and your agents keep Node. Close this to see why.",
+    codeModeSwitchCheckFailed:
+      "OpenClaw couldn't check QuickJS before saving, so nothing was saved. Try again.",
+    codeModeSwitchAgentsChanged:
+      "These agents changed since this page loaded. Close this and check again before switching.",
     noRoles:
       "No roles are defined on this claw. Add a role in gateway.roles.definitions before inviting someone.",
     invalidRoleName:
