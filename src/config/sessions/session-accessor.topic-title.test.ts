@@ -6,11 +6,13 @@ import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { sessionDeliveryOrigin } from "../../utils/delivery-context.read.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import {
   loadSessionEntry,
   recordInboundSessionMeta,
   replaceSessionEntry,
 } from "./session-accessor.js";
+import { deliveryThreadTitleRoute } from "./thread-title.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(async () => {
@@ -114,6 +116,28 @@ it("matches the private topic peer after a reply uses a topic-qualified address"
     updatedAt: 123,
     delivery: replied?.delivery,
   });
+});
+
+it("displays a scoped SDK title on its delivery without inbound chat metadata", () => {
+  const key = "agent:main:main";
+  const deliveryFor = (accountId: string) =>
+    normalizeSessionDeliveryState({
+      context: { channel: "telegram", to: "telegram:42001", accountId, threadId: 77 },
+    });
+  const delivery = deliveryFor("alerts");
+  const entry = {
+    sessionId: "sdk-edit",
+    updatedAt: 123,
+    chatType: "direct" as const,
+    delivery,
+    topicName: "Outlook",
+    topicNameRoute: deliveryThreadTitleRoute(delivery),
+  };
+  expect(entry.topicNameRoute).toBeDefined();
+  expect(resolveGatewaySessionDisplayName(key, entry)).toBe("Outlook");
+  expect(resolveGatewaySessionDisplayName(key, { ...entry, label: "Manual" })).toBe("Manual");
+  expect(resolveGatewaySessionDisplayName(key, { ...entry, delivery: deliveryFor("work") })).not.toBe("Outlook");
+  expect(resolveGatewaySessionDisplayName(key, { ...entry, topicNameRoute: null })).not.toBe("Outlook");
 });
 
 it("publishes private Telegram topic renames when conversation label is the sender", async () => {
