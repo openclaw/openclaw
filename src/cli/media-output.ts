@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { sameFileIdentity, type FileIdentityStat } from "@openclaw/fs-safe/advanced";
+import { sameFileIdentity, type ExactFileIdentity } from "@openclaw/fs-safe/advanced";
 import { detectMime, extensionForMime, normalizeMimeType } from "@openclaw/media-core/mime";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { resolveFilesystemPath } from "../infra/home-dir.js";
@@ -9,8 +9,14 @@ import { publishOutputFileAtomically } from "./output-file.runtime.js";
 
 export { publishOutputFileAtomically };
 
+export type MediaInputFile = {
+  path: string;
+  realPath: string;
+  exactIdentity: ExactFileIdentity;
+};
+
 type OutputAssetParams = {
-  protectedInputs?: readonly FileIdentityStat[];
+  protectedInputs?: readonly MediaInputFile[];
   buffer: Buffer;
   mimeType?: string;
   originalFilename?: string;
@@ -20,23 +26,21 @@ type OutputAssetParams = {
   subdir: string;
 };
 
-export async function writeOutputAsset(params: OutputAssetParams) {
+async function prepareOutputAsset(params: OutputAssetParams) {
   if (!params.outputPath) {
-    const saved = await saveMediaBuffer(
-      params.buffer,
-      params.mimeType,
-      params.subdir,
-      Number.MAX_SAFE_INTEGER,
-      params.originalFilename,
-    );
-    return { path: saved.path, mimeType: saved.contentType, size: saved.size };
+    return async () => {
+      const saved = await saveMediaBuffer(
+        params.buffer,
+        params.mimeType,
+        params.subdir,
+        Number.MAX_SAFE_INTEGER,
+        params.originalFilename,
+      );
+      return { path: saved.path, mimeType: saved.contentType, size: saved.size };
+    };
   }
-  const target = await resolveOutputTarget(params, params.outputPath);
-  return await publishOutputTarget(params, target.filePath, target.mimeType);
-}
 
-async function resolveOutputTarget(params: OutputAssetParams, outputPath: string) {
-  const resolvedOutput = resolveFilesystemPath(outputPath);
+  const resolvedOutput = resolveFilesystemPath(params.outputPath);
   const parsed = path.parse(resolvedOutput);
   const detectedMime =
     (await detectMime({
@@ -55,45 +59,46 @@ async function resolveOutputTarget(params: OutputAssetParams, outputPath: string
     params.outputCount <= 1
       ? path.join(parsed.dir, `${parsed.name}${ext}`)
       : path.join(parsed.dir, `${parsed.name}-${String(params.outputIndex + 1)}${ext}`);
-  // Allow explicit in-place replacement; refuse derived paths matching any input file's identity.
+  // An editor can replace the input during generation. Protect the selected path
+  // and its resolved target as well as any hard links to the original bytes.
   if (filePath !== resolvedOutput && params.protectedInputs?.length) {
     const existing = await fs.stat(filePath, { bigint: true }).catch(ignoreMissingPath);
-    if (existing && params.protectedInputs.some((input) => sameFileIdentity(existing, input))) {
+    const realPath = existing ? await fs.realpath(filePath) : filePath;
+    if (
+      params.protectedInputs.some(
+        (input) =>
+          filePath === input.path ||
+          realPath === input.realPath ||
+          (existing && sameFileIdentity(existing, input.exactIdentity)),
+      )
+    ) {
       throw new Error(
-        `Refusing to overwrite input file "${filePath}" after adjusting --output "${resolvedOutput}".`,
+        `Refusing to overwrite input file "${filePath}" after adjusting --output "${resolvedOutput}". Choose a different --output name.`,
       );
     }
   }
-  return { filePath, mimeType: detectedNormalized ?? params.mimeType };
-}
-
-async function publishOutputTarget(params: OutputAssetParams, filePath: string, mimeType?: string) {
-  await publishOutputFileAtomically({
-    filePath,
-    writeTemp: async (tempPath) => {
-      await fs.writeFile(tempPath, params.buffer, { flag: "wx" });
-    },
-  });
-  return {
-    path: filePath,
-    mimeType,
-    size: params.buffer.byteLength,
+  return async () => {
+    await publishOutputFileAtomically({
+      filePath,
+      writeTemp: async (tempPath) => {
+        await fs.writeFile(tempPath, params.buffer, { flag: "wx" });
+      },
+    });
+    return {
+      path: filePath,
+      mimeType: detectedNormalized ?? params.mimeType,
+      size: params.buffer.byteLength,
+    };
   };
 }
 
+export async function writeOutputAsset(params: OutputAssetParams) {
+  const write = await prepareOutputAsset(params);
+  return write();
+}
+
 export async function writeOutputAssets(items: readonly OutputAssetParams[]) {
-  // Preflight all derived targets before writing so a collision leaves sibling outputs untouched.
-  const targets = await Promise.all(
-    items.map(async (item) =>
-      item.outputPath ? await resolveOutputTarget(item, item.outputPath) : undefined,
-    ),
-  );
-  return await Promise.all(
-    items.map((item, i) => {
-      const target = targets[i];
-      return target
-        ? publishOutputTarget(item, target.filePath, target.mimeType)
-        : writeOutputAsset(item);
-    }),
-  );
+  // Check the whole batch first so a later collision leaves earlier outputs untouched.
+  const writes = await Promise.all(items.map(prepareOutputAsset));
+  return Promise.all(writes.map((write) => write()));
 }

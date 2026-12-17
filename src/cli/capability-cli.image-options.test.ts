@@ -76,12 +76,18 @@ it("passes a numeric aspect ratio outside the tool list to the image runtime", a
   expect(mocks.generateImage).toHaveBeenCalledWith(expect.objectContaining({ aspectRatio: "7:5" }));
 });
 
+const png = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+yf7kAAAAASUVORK5CYII=",
+  "base64",
+);
+
 it("refuses derived image edit outputs colliding with inputs, allowing explicit replacement", async () => {
   const base = path.join(tempDirs.make("image-"), "portrait");
   const [input, n1, n2] = [`${base}.png`, `${base}-1.png`, `${base}-2.png`];
   await Promise.all([fs.writeFile(input, "orig"), fs.writeFile(n1, "n1"), fs.writeFile(n2, "n2")]);
   await fs.link(input, `${base}-hard.png`);
-  const image = { buffer: Buffer.from("generated"), mimeType: "image/png" };
+  // The real bytes determine the destination even when the provider reports JPEG.
+  const image = { buffer: png, mimeType: "image/jpeg" };
   mocks.generateImage.mockResolvedValue({ images: [image] });
   const baseArgs = ["image", "edit", "--prompt", "edit", "--json"] as const;
   const edit = (file: string, output: string, extra: string[] = []) =>
@@ -104,16 +110,22 @@ it("refuses derived image edit outputs colliding with inputs, allowing explicit 
   expect(await fs.readFile(input, "utf8")).toBe("orig");
   expect(await fs.readFile(n1, "utf8")).toBe("n1");
   expect(await fs.readFile(n2, "utf8")).toBe("n2");
+  mocks.generateImage.mockImplementationOnce(async () => {
+    const saved = `${base}-saved.png`;
+    await fs.writeFile(saved, "edited");
+    await fs.rename(saved, n2);
+    return { images: [image, image] };
+  });
+  await refuse(input, `${base}.jpg`, ["--file", n2, "--count", "2"]);
+  expect(await fs.readFile(n1, "utf8")).toBe("n1");
+  expect(await fs.readFile(n2, "utf8")).toBe("edited");
+  expect(mocks.runtime.writeJson).not.toHaveBeenCalled();
   mocks.generateImage.mockResolvedValueOnce({ images: [image] });
   await edit(input, input);
   expect(await fs.readFile(input)).toEqual(image.buffer);
 });
 
 it.each([false, true])("passes image edit options and respects cancellation=%s", async (cancel) => {
-  const png = Buffer.from(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+yf7kAAAAASUVORK5CYII=",
-    "base64",
-  );
   const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
   const scope = new AsyncWorkScope();
   mocks.generateImage.mockImplementationOnce(async () => {

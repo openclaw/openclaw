@@ -1,5 +1,4 @@
 import path from "node:path";
-import type { FileIdentityStat } from "@openclaw/fs-safe/advanced";
 import { detectMime } from "@openclaw/media-core/mime";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
@@ -10,6 +9,7 @@ import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { appendConfigPathSegment } from "../../shared/dot-path.js";
 import { createEnumOptionParser } from "../../shared/enum-option.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
+import type { MediaInputFile } from "../media-output.js";
 import { parseOptionalPositiveInteger } from "../parse-positive-integer.js";
 import { collectOption } from "../program/helpers.js";
 import { isMissingMediaUnderstandingProvider } from "./media-understanding-result.js";
@@ -116,17 +116,16 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
             agent,
           });
           const { realpath } = await import("node:fs/promises");
-          const protectedInputs: FileIdentityStat[] = [];
+          const protectedInputs: MediaInputFile[] = [];
           const inputImages =
             file && file.length > 0
               ? await Promise.all(
                   file.map(async (filePath) => {
                     const resolvedPath = resolveFilesystemPath(filePath);
                     const { readRegularFile } = await import("../../infra/fs-safe.js");
-                    const { buffer, exactIdentity } = await readRegularFile({
-                      filePath: await realpath(resolvedPath),
-                    });
-                    protectedInputs.push(exactIdentity);
+                    const realPath = await realpath(resolvedPath);
+                    const { buffer, exactIdentity } = await readRegularFile({ filePath: realPath });
+                    protectedInputs.push({ path: resolvedPath, realPath, exactIdentity });
                     return {
                       buffer,
                       fileName: path.basename(resolvedPath),
