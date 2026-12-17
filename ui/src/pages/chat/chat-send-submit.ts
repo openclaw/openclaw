@@ -667,14 +667,14 @@ export async function handleSendChat(
       submittedConnectionIsCurrent() &&
       host.connected &&
       host.currentSessionId === submittedSessionId;
-    const rejectRecording = (keptDraft = false) => {
+    const rejectRecording = (keptDraft = false, rejection?: string) => {
       if (submissionOwnerIsCurrent() && host.currentSessionId !== submittedSessionId) {
         outbox.change(host, queued.id);
         return false;
       }
-      const guidance = keptDraft
-        ? t("chat.sendErrors.dictationTooLarge")
-        : t("chat.sendErrors.dictationResend");
+      const guidance =
+        rejection ??
+        (keptDraft ? t("chat.sendErrors.dictationTooLarge") : t("chat.sendErrors.dictationResend"));
       if (
         !submissionOwnerIsCurrent() ||
         isQueuedMessageBeingEdited(host, queued.id) ||
@@ -713,9 +713,9 @@ export async function handleSendChat(
         ? new DictationSubmission(
             opts.dictationAudio,
             recordingOwnerIsCurrent,
-            () => {
-              if (pendingRecordingRow()) {
-                rejectRecording();
+            (rejection) => {
+              if (rejection || pendingRecordingRow()) {
+                rejectRecording(false, rejection);
               }
             },
             editing,

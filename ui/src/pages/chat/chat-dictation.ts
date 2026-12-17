@@ -41,14 +41,14 @@ export type DictationAudio = {
 };
 
 export class DictationSubmission {
-  private phase: "pending" | "interrupted" | "audio" | "text" | "kept" = "pending";
+  private phase: "pending" | "interrupted" | "audio" | "text" | "kept" | "rejected" = "pending";
   private resume?: () => void;
   private readonly stop: () => void;
 
   constructor(
     private readonly clip: DictationAudio,
     private readonly ownsDraft: () => boolean,
-    private readonly recover: () => void,
+    private readonly recover: (rejection?: string) => void,
     private readonly editing: () => boolean,
   ) {
     this.stop = listen(clip.consent, "abort", this.discard, { once: true });
@@ -62,6 +62,10 @@ export class DictationSubmission {
   }
   get sentAudio() {
     return this.phase === "audio";
+  }
+  reject(message: string) {
+    this.phase = "rejected";
+    this.recover(message);
   }
   get pending() {
     return this.phase === "pending";

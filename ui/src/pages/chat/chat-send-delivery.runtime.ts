@@ -472,8 +472,8 @@ export async function sendPreparedChatQueueItem(
         }
         return "sent";
       } catch (err) {
-        if (settleDictation || options?.dictationAudio?.interrupted) {
-          settleDictation?.();
+        settleDictation?.();
+        if (options?.dictationAudio?.interrupted) {
           return "failed";
         }
         if (!requestConnectionIsCurrent()) {
@@ -495,7 +495,9 @@ export async function sendPreparedChatQueueItem(
           );
         }
         const restriction =
-          err instanceof GatewayRequestError && isAgentRuntimeRestrictionErrorDetails(err.details)
+          !settleDictation &&
+          err instanceof GatewayRequestError &&
+          isAgentRuntimeRestrictionErrorDetails(err.details)
             ? err.details
             : undefined;
         if (restriction) {
