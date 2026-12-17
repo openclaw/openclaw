@@ -855,8 +855,27 @@ it("suspends only the reset lineage, revokes grants and requires fresh authority
       peerKey: `iroh:${"de".repeat(32)}`,
       authority: { ...lineage, grantId: "first" },
     };
+    const memberProfile = await ensureCanonicalUserProfileForOpenClawIdIdentity({
+      accountId: "reset-member",
+      email: "reset-member@example.test",
+    });
+    await setCanonicalUserProfileRole(memberProfile.id, "operator");
+    using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
     let live = owner;
-    setOpenClawIdTunnelPrincipalLookup((key) => (key === live.peerKey ? live : undefined));
+    const formerMember: OpenClawIdTunnelPrincipal = {
+      kind: "member",
+      accountId: "reset-member",
+      role: "operator",
+      peerKey: `iroh:${"ac".repeat(32)}`,
+      authority: { ...lineage, grantId: "first-member" },
+    };
+    let activeMember: OpenClawIdTunnelPrincipal | undefined = formerMember;
+    setOpenClawIdMemberAccountLookup(
+      (id) => activeMember?.kind === "member" && id === activeMember.accountId,
+    );
+    setOpenClawIdTunnelPrincipalLookup((key) =>
+      key === live.peerKey ? live : key === activeMember?.peerKey ? activeMember : undefined,
+    );
     const context = createContext([], () => config);
     context.resolveGatewayContext = () => context;
     const original = await recoveryFixture(stateDir, profile.id, {
@@ -941,11 +960,15 @@ it("suspends only the reset lineage, revokes grants and requires fresh authority
         { operatorSource: source },
       );
       const disabled = await cron.add({ ...timer, enabled: false }, { operatorSource: source });
+      const firstMember = await recoveryFixture(stateDir, memberProfile.id, {
+        config,
+        context,
+        openclawIdPrincipal: formerMember,
+        scopes: ["operator.write"],
+      });
       const member = await cron.add(timer, {
-        operatorSource: {
-          ...source,
-          snapshot: { ...source.snapshot, profileId: "second-profile" },
-        },
+        createdActor: { type: "human", source: "profile", id: memberProfile.id },
+        operatorSource: { ...source, snapshot: firstMember.snapshot },
       });
       const paused = await cron.add(
         { ...stream, enabled: false },
@@ -982,6 +1005,7 @@ it("suspends only the reset lineage, revokes grants and requires fresh authority
       expect(stopped).not.toHaveBeenCalled();
       expect(await cron.readJob(job.id)).toEqual(beforeJob);
       expect(await listCronStandingGrants()).toEqual(before);
+      activeMember = undefined;
       const suspend = () => cron.suspendOpenClawIdJobs(lineage, () => {});
       expect(await suspend()).toEqual({ enabled: 3, disabled: 2, stopRequested: 0 });
       expect(stopped).toHaveBeenCalledTimes(5);
@@ -1213,6 +1237,40 @@ it("suspends only the reset lineage, revokes grants and requires fresh authority
         },
       });
       expect(renewed).not.toHaveProperty("openClawIdSuspension");
+      activeMember = {
+        ...formerMember,
+        authority: { ...lineage, generation: "replacement", grantId: "rejoined" },
+      };
+      const rejoined = await recoveryFixture(stateDir, memberProfile.id, {
+        config,
+        context,
+        openclawIdPrincipal: activeMember,
+        scopes: ["operator.write"],
+      });
+      rejoined.client.internal = { ...rejoined.client.internal, operatorAccessAuthority: null };
+      const memberRequest = {
+        client: rejoined.client,
+        context,
+        hasCurrentClientAuthority: () => true,
+      };
+      expect(
+        await dispatchGatewayRequestInProcess("cron.listSuspended", {}, memberRequest),
+      ).toEqual({
+        jobs: [{ id: member.id, revision: otherRevision, wasEnabled: true, name: timer.name }],
+      });
+      expect(
+        await dispatchGatewayRequestInProcess(
+          "cron.reauthorize",
+          { jobs: [{ id: member.id, revision: otherRevision }] },
+          memberRequest,
+        ),
+      ).toEqual({ restored: [{ id: member.id, enabled: true }], skipped: [] });
+      expect(await cron.readJob(member.id)).toMatchObject({
+        enabled: true,
+        operatorSource: {
+          source: { snapshot: { profileId: memberProfile.id, openclawIdPrincipal: activeMember } },
+        },
+      });
       expect(await cron.readJob(paused.id)).toMatchObject({ enabled: false });
       expect(await listCronStandingGrants()).toEqual(grants);
     } finally {
