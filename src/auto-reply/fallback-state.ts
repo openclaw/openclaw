@@ -177,7 +177,7 @@ export function resolveFallbackTransition(
     ? {
         selectedModel: selectedModelRef,
         activeModel: activeModelRef,
-        reason: reasonSummary,
+        reason: buildFallbackReasonSummary(params.attempts, params.includeErrorDetails),
       }
     : {
         selectedModel: undefined,

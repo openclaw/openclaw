@@ -3817,7 +3817,7 @@ describe("runReplyAgent typing", () => {
         .mockImplementation(async (params: TestModelFallbackRunnerParams) => {
           const { provider, model } = params;
           callCount += 1;
-          if (callCount <= 4 || callCount === 7) {
+          if (callCount <= 5 || callCount === 8) {
             return {
               outcome: "completed" as const,
               result: await runFallbackModelAttempt(
@@ -3832,7 +3832,7 @@ describe("runReplyAgent typing", () => {
                   provider: "anthropic",
                   model: "claude",
                   reason: callCount <= 3 ? "auth" : "rate_limit",
-                  error: "429 sensitive provider diagnostic",
+                  error: `429 sensitive provider diagnostic ${callCount === 5 ? "changed" : "original"}`,
                 },
               ],
             };
@@ -3897,6 +3897,12 @@ describe("runReplyAgent typing", () => {
         if (chatType !== "direct") {
           expect(reasonChangedText).not.toContain("sensitive provider diagnostic");
         }
+        const detailsChanged = await run();
+        expect(
+          (Array.isArray(detailsChanged) ? detailsChanged[0] : detailsChanged)?.text?.includes(
+            "Model Fallback:",
+          ),
+        ).toBe(noticeVisible && chatType === "direct");
         const second = await run();
         const third = await run();
 
@@ -3919,7 +3925,9 @@ describe("runReplyAgent typing", () => {
           expect(firstText).toBe("final");
           expect(secondText).toBe("final");
         }
-        expect(phases.filter((phase) => phase === "fallback").length).toBe(2);
+        expect(phases.filter((phase) => phase === "fallback").length).toBe(
+          chatType === "direct" ? 3 : 2,
+        );
         expect(phases.filter((phase) => phase === "fallback_cleared").length).toBe(1);
         expect(sessionStore.main.fallbackNotice).toBeUndefined();
         expect(requireStoredSessionEntry(storePath).fallbackNotice).toBeUndefined();
@@ -3928,7 +3936,9 @@ describe("runReplyAgent typing", () => {
         expect(
           (Array.isArray(resumed) ? resumed[0] : resumed)?.text?.includes("Model Fallback:"),
         ).toBe(noticeVisible);
-        expect(phases.filter((phase) => phase === "fallback")).toHaveLength(3);
+        expect(phases.filter((phase) => phase === "fallback")).toHaveLength(
+          chatType === "direct" ? 4 : 3,
+        );
       } finally {
         fallbackSpy.mockRestore();
       }
