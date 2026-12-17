@@ -368,7 +368,10 @@ function UserFooterActions(props: { frame: MessageGroupFrame }) {
         </Show>
         <MessageActions
           details={frame().footerActionDetails}
-          options={messageReactionOptions(frame().group, options())}
+          options={{
+            ...messageReactionOptions(frame().group, options()),
+            onForkMessage: options().onForkMessage,
+          }}
           actionOwner={() => owner}
           messageKey={frame().footerActionMessageKey}
         />

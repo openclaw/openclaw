@@ -14,7 +14,7 @@ import {
   resolveAssistantReplyPhase,
 } from "../chat-assistant-reply.ts";
 import { readPendingSendStatus } from "../chat-thread-items.ts";
-import { hasForwardedSource } from "../chat-turn-boundary.ts";
+import { hasForwardedSource, isInterSessionMessage } from "../chat-turn-boundary.ts";
 import { workspaceResultConflictFromTranscript } from "../workspace-conflict.ts";
 import {
   resolveFileLinkOwnerOptions,
@@ -53,6 +53,14 @@ export function prepareGroupMessage(
     canFetchFullMessage: Boolean(opts.loadFullAssistantMessage && opts.sessionKey),
     senderLabel: resolveMessageGroupSenderLabel(group, opts),
   });
+  if (
+    ownsActions &&
+    details?.reactionMessageId &&
+    opts.onForkMessage &&
+    !isInterSessionMessage(item.message)
+  ) {
+    details.forkEntryId = details.reactionMessageId;
+  }
   const fullMessage = details?.fullMessage;
   if (fullMessage) {
     const { messageId } = fullMessage;

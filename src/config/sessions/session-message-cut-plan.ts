@@ -29,8 +29,7 @@ import { MIN_READABLE_SESSION_VERSION } from "./version.js";
 
 type MessageCut = {
   status: "cut";
-  message: Record<string, unknown>;
-  parentId: string | null;
+  editorMessage?: Record<string, unknown>;
   prefix: TranscriptEvent[];
 };
 
@@ -208,7 +207,7 @@ export function planSessionMessageCut(
           ? hasDegradedCompaction(cut.prefix)
           : cut.prefix.some((event) => isDegradedCompactionEvent(event)),
       ),
-      ...readMessageCutEditorFields(cut.message),
+      ...readMessageCutEditorFields(cut.editorMessage),
     },
   };
 }
@@ -430,7 +429,14 @@ function resolveForkPrefix(
   }
   const record = asRecord(target.entry);
   const message = asRecord(record?.message);
-  if (record?.type !== "message" || message?.role !== "user") {
+  const includeReply =
+    message?.role === "assistant" &&
+    message.stopReason !== "toolUse" &&
+    !(
+      Array.isArray(message.content) &&
+      message.content.some((part) => asRecord(part)?.type === "toolCall")
+    );
+  if (record?.type !== "message" || (message?.role !== "user" && !includeReply)) {
     return { status: "not-user-message" };
   }
   const activePath = selectSessionTranscriptTreePathNodes(tree, tree.leafId);
@@ -439,7 +445,7 @@ function resolveForkPrefix(
     return { status: "off-active-path" };
   }
   const prefix: TranscriptEvent[] = [];
-  for (const node of activePath.slice(0, targetIndex)) {
+  for (const node of activePath.slice(0, includeReply ? targetIndex + 1 : targetIndex)) {
     const entry = asRecord(node.entry);
     prefix.push(
       entry && entry.parentId !== node.parentId
@@ -449,8 +455,7 @@ function resolveForkPrefix(
   }
   return {
     status: "cut",
-    message,
-    parentId: target.parentId,
+    editorMessage: includeReply ? undefined : message,
     prefix,
   };
 }

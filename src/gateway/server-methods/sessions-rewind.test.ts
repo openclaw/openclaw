@@ -387,6 +387,13 @@ describe("session message-cut methods", () => {
     expect(entry.cacheRead).toBeUndefined();
   });
 
+  it("forks from a saved reply without putting the answer in the composer", async () => {
+    const reply = await invoke("sessions.fork", "assistant-entry");
+    expectReplyFields(reply, { sessionKey: expect.any(String) });
+    expect(reply.mock.calls[0]?.[1]).not.toHaveProperty("editorText");
+    expect(await entries()).toHaveLength(2);
+  });
+
   it("rejects a disallowed agent fork without restricting existing-session rewind", async () => {
     const { options } = await restrictedOperator(
       "restricted-fork-creator@example.com",

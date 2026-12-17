@@ -10,4 +10,5 @@ export type MessageActionDetails = {
   fullMessage?: { messageId: string; state: AssistantMessageExpansionState | undefined };
   replyTarget?: MessageReplyTarget;
   reactionMessageId?: string;
+  forkEntryId?: string;
 };

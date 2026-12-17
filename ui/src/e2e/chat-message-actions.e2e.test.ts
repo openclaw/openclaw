@@ -86,6 +86,37 @@ async function expectHoverColor(
 }
 
 suite.define(() => {
+  it("forks at the selected reply beside Add reaction", () =>
+    withPage(async ({ page }) => {
+      const key = "agent:main:fork-example";
+      const gateway = await installMockGateway(page, {
+        sessionKey: key,
+        sessions: [{ key, sharingRole: "owner", sessionId: "trail-example", kind: "direct" }],
+        historyMessages: [
+          historyMessage("user", "Which route?", "question", 1, -3000),
+          historyMessage("assistant", "The lake trail.", "answer", 2, -2000),
+          historyMessage("user", "How long?", "later", 3, -1000),
+        ],
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+      const group = page.locator(".chat-group.assistant").filter({ hasText: "The lake trail." });
+      await group.hover();
+      const fork = group.getByRole("button", { name: "Fork from here" });
+      expect(
+        await fork.evaluate((button) =>
+          button
+            .closest("openclaw-tooltip")
+            ?.previousElementSibling?.classList.contains("chat-reaction-action"),
+        ),
+      ).toBe(true);
+      await fork.click();
+      expect((await gateway.waitForRequest("sessions.fork")).params).toMatchObject({
+        sessionKey: key,
+        entryId: "answer",
+      });
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    }));
+
   it.each([
     { name: "desktop", width: 1440, height: 900 },
     { name: "mobile", width: 390, height: 844 },

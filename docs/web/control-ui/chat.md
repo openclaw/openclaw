@@ -379,11 +379,11 @@ The sidebar lists active sessions by agent in Pinned, channel, work, custom, and
 
 ### Rewind, fork, and versions
 
-User messages offer a hover rewind button plus right-click **Rewind to here** and **Fork from here**:
+Choose **Fork from here** beside **Add reaction** to start a new chat without changing the original. On your own messages, you can also right-click to fork or rewind.
 
 - **Rewind** (`sessions.rewind`, `operator.admin`) returns the session to just before that message and puts its text back in the composer. Only chat context rewinds: files and other side effects are not reverted.
-- **Fork** (`sessions.fork`, `operator.write`) creates a new session from the history before that message and seeds its composer.
-- Both require a persisted user message, an idle agent, and a session not owned by an external agent harness.
+- **Fork** (`sessions.fork`, `operator.write`) on an assistant reply keeps the history through that reply and opens an empty composer. On your own message, it keeps the history before that message and puts the message in the composer for editing.
+- Both require a saved message, an idle agent, and a session not owned by an external agent harness. Only your own messages support rewind.
 
 Earlier branches are preserved. Open **Versions** from the session **⋯** menu (or **Details → Versions** on mobile) to switch back (`sessions.branches.list`, `operator.read`; `sessions.branches.switch`, `operator.admin`).
 

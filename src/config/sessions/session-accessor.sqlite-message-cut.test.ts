@@ -733,6 +733,19 @@ it("fences a live writer that holds the pre-rewind incarnation", async () => {
   expect(activeMessageIds(scope)).toEqual(["user-1", "assistant-1"]);
 });
 
+it("forks through an assistant reply without drafting it or copying later turns", async () => {
+  const { scope, params } = await createSession();
+  const targetKey = `${scope.sessionKey}:fork`;
+  const before = activeMessageIds(scope);
+  const result = await fork({ ...params, targetKey, entryId: "assistant-1" });
+  assert(result.status === "created");
+  expect(result.editorText).toBeUndefined();
+  expect(
+    activeMessageIds({ ...scope, sessionKey: targetKey, sessionId: result.entry.sessionId }),
+  ).toEqual(["user-1", "assistant-1"]);
+  expect(activeMessageIds(scope)).toEqual(before);
+});
+
 it("forks an exact active-path prefix without changing the source", async () => {
   const { scope, params } = await createSession();
   const legacyCheckpoints = await retainLegacyCheckpoints(scope);
