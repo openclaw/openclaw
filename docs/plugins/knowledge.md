@@ -35,8 +35,9 @@ structured vault that your agent reads, updates, and cites automatically:
   conversation.
 - **Scribes for ongoing capture:** Start built-in [Scribes](/plugins/knowledge/scribes)
   from the **Scribes** tab to learn from conversations, ingest Granola meetings
-  or Slack channels, import existing `memory-core` notes and Dreams (`DREAMS.md`),
-  or run scheduled claim consolidation.
+  or Slack channels, or import existing `memory-core` notes and Dreams (`DREAMS.md`).
+  Knowledge schedules weekly consolidation for the default agent when an
+  administrator connects to the Control UI.
 - **Automatic recall and optional recall gate:** Agents get a compact standing
   index of active pages and recent unfiled claims, can inject owner-approved
   summaries (`knowledge_recall`), and can optionally enable a Decision-model
@@ -113,8 +114,7 @@ and the **Knowledge** page in the Control UI:
   turn on **Learn from conversations** (once or daily), **Learn from Granola**
   (meetings and transcripts), **Learn from Slack** (channels and threads),
   **Learn from Memory** (one-time import of `MEMORY.md`, daily notes, and
-  `DREAMS.md`), or **Knowledge Consolidation** (weekly or nightly linking and
-  page cleanup).
+  `DREAMS.md`), or change **Knowledge Consolidation** from weekly to nightly.
 - **Explore projects and timelines:** Open **Knowledge** in the sidebar to
   search by keyword, view entity pages with linked claims and dated
   **Timelines**, download retained original files, or click **Ask** on any

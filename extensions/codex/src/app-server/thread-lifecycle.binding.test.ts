@@ -71,6 +71,7 @@ import {
   createLeasedCodexLifecycleHarness,
   DEFAULT_CODEX_RUNTIME_THREAD_CONFIG,
   createLifecycleRequest,
+  readEmptyNativeConfig,
   startOrResumeAttemptThreadWithoutSkills as startOrResumeAttemptThread,
   twoStartsThenResumeMethods,
   type CodexAttemptThreadInput as LifecycleInput,
@@ -88,6 +89,27 @@ function createFixedThreadRequest(threadId: string, methods: string[]) {
       return threadStartResult(threadId);
     }
     throw new Error(`unexpected method: ${method}`);
+  });
+}
+
+function createWarmThreadHarness(threadId: string) {
+  return createAgentLifecycleHarness({
+    respond: createFixedThreadRequest(threadId, ["thread/start", "thread/resume"]),
+  });
+}
+
+function createBoundThreadHarness(startThreadId: string) {
+  return createAgentLifecycleHarness({
+    persistedThreads: ["thread-existing"],
+    respond: createLifecycleRequest(async (method) => {
+      if (method === "thread/start") {
+        return threadStartResult(startThreadId);
+      }
+      if (method === "thread/resume") {
+        return threadStartResult("thread-existing");
+      }
+      throw new Error(`unexpected method: ${method}`);
+    }),
   });
 }
 
@@ -208,10 +230,10 @@ function createNetworkProxyThreadLifecycleAppServerOptions() {
   };
 }
 
-function createPaths() {
+function createPaths(name?: string) {
   return {
-    sessionFile: path.join(tempDir, "session.jsonl"),
-    workspaceDir: path.join(tempDir, "workspace"),
+    sessionFile: path.join(tempDir, name ? `${name}-session.jsonl` : "session.jsonl"),
+    workspaceDir: path.join(tempDir, name ? `${name}-workspace` : "workspace"),
   };
 }
 
@@ -347,8 +369,7 @@ async function createManualResumeFixture(
   const dynamicTools = options.dynamicTools ?? [];
   vi.stubEnv("HOME", tempDir);
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(tempDir, "isolated-state"));
-  const sessionFile = path.join(tempDir, "manual-resume-session.jsonl");
-  const workspaceDir = path.join(tempDir, "manual-resume-workspace");
+  const { sessionFile, workspaceDir } = createPaths("manual-resume");
   const agentDir = path.join(tempDir, "agent");
   const threadId = "thread-manual-resume";
   const rolloutPath = path.join(agentDir, "codex-home", "sessions", `rollout-${threadId}.jsonl`);
@@ -365,11 +386,8 @@ async function createManualResumeFixture(
   const unsubscribed = createDeferred<void>();
   let unloaded = false;
   const harness = createFakeCodexAppServerClient(async (method: string) => {
-    if (method === "config/read") {
-      return { config: {}, origins: {}, layers: [] };
-    }
-    if (method === "configRequirements/read") {
-      return { requirements: null };
+    if (method === "config/read" || method === "configRequirements/read") {
+      return readEmptyNativeConfig(method);
     }
     if (method === "skills/list") {
       return { data: [{ cwd: workspaceDir, errors: [], skills: [] }] };
@@ -866,15 +884,9 @@ describe("Codex app-server thread lifecycle bindings", () => {
   );
 
   it("cold-resumes a warm thread to clear stale enforcing PreToolUse hooks", async () => {
-    const sessionFile = path.join(tempDir, "warm-cleared-hooks-session.jsonl");
-    const workspaceDir = path.join(tempDir, "warm-cleared-hooks-workspace");
+    const { sessionFile, workspaceDir } = createPaths("warm-cleared-hooks");
     const params = createParams(sessionFile, workspaceDir);
-    const fake = await createAgentLifecycleHarness({
-      respond: createFixedThreadRequest("thread-warm-cleared-hooks", [
-        "thread/start",
-        "thread/resume",
-      ]),
-    });
+    const fake = await createWarmThreadHarness("thread-warm-cleared-hooks");
     const client = fake.client;
     ensureCodexAppServerClientRuntime(client, { agentDir: workspaceDir });
     const buildFinalConfigPatch = vi
@@ -937,15 +949,9 @@ describe("Codex app-server thread lifecycle bindings", () => {
   ])(
     "cold-resumes a warm thread when final config adds a $denied deny",
     async ({ denied, expected }) => {
-      const sessionFile = path.join(tempDir, `warm-${denied}-deny-session.jsonl`);
-      const workspaceDir = path.join(tempDir, `warm-${denied}-deny-workspace`);
+      const { sessionFile, workspaceDir } = createPaths(`warm-${denied}-deny`);
       const params = createParams(sessionFile, workspaceDir);
-      const respond = createFixedThreadRequest(`thread-warm-${denied}-deny`, [
-        "thread/start",
-        "thread/resume",
-      ]);
-      const fixture = await createAgentLifecycleHarness({ respond });
-      const { client, request } = fixture;
+      const { client, request } = await createWarmThreadHarness(`thread-warm-${denied}-deny`);
       const common = {
         client,
         params,
@@ -979,8 +985,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
   );
 
   it("rotates a search-enabled thread to disabled search when web_search is safe-denied", async () => {
-    const sessionFile = path.join(tempDir, "warm-web-search-deny-session.jsonl");
-    const workspaceDir = path.join(tempDir, "warm-web-search-deny-workspace");
+    const { sessionFile, workspaceDir } = createPaths("warm-web-search-deny");
     const params = createParams(sessionFile, workspaceDir);
     const fixture = await createSequentialLifecycleHarness(() =>
       threadStartResult("thread-unused"),
@@ -1021,8 +1026,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
   });
 
   it("keeps a warm native session across sticky environment selection changes", async () => {
-    const sessionFile = path.join(tempDir, "environment-session.jsonl");
-    const workspaceDir = path.join(tempDir, "environment-workspace");
+    const { sessionFile, workspaceDir } = createPaths("environment");
     const request = createFixedThreadRequest("thread-environments", ["thread/start"]);
     const client = createUnobservedThreadClient("client-environments", request) as never;
     ensureCodexAppServerClientRuntime(client, { agentDir: workspaceDir });
@@ -1412,8 +1416,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
   );
 
   it("releases a retained subscription when its unchanged binding loses ownership", async () => {
-    const sessionFile = path.join(tempDir, "warm-conflict-session.jsonl");
-    const workspaceDir = path.join(tempDir, "warm-conflict-workspace");
+    const { sessionFile, workspaceDir } = createPaths("warm-conflict");
     const params = createParams(sessionFile, workspaceDir);
     const request = createLifecycleRequest(async (method: string) => {
       if (method === "thread/start") {
@@ -1468,8 +1471,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
   });
 
   it("releases a retained subscription before changing context-engine mode", async () => {
-    const sessionFile = path.join(tempDir, "warm-context-session.jsonl");
-    const workspaceDir = path.join(tempDir, "warm-context-workspace");
+    const { sessionFile, workspaceDir } = createPaths("warm-context");
     const params = createParams(sessionFile, workspaceDir);
     let startCount = 0;
     const request = createLifecycleRequest(async (method: string) => {
@@ -1515,19 +1517,13 @@ describe("Codex app-server thread lifecycle bindings", () => {
   });
 
   it("resumes a retained persistent thread with refreshed persona, skills, and turn context", async () => {
-    const sessionFile = path.join(tempDir, "warm-skills-session.jsonl");
-    const workspaceDir = path.join(tempDir, "warm-skills-workspace");
+    const { sessionFile, workspaceDir } = createPaths("warm-skills");
     const params = createParams(sessionFile, workspaceDir);
     const firstTurnContext = "Current conversation: original channel context";
     const secondTurnContext = "Current conversation: updated channel context";
     params.extraSystemPrompt = firstTurnContext;
     params.extraSystemPromptTurnContext = { start: 0, text: firstTurnContext };
-    const respond = createFixedThreadRequest("thread-warm-skills", [
-      "thread/start",
-      "thread/resume",
-    ]);
-    const fixture = await createAgentLifecycleHarness({ respond });
-    const { client, request } = fixture;
+    const { client, request } = await createWarmThreadHarness("thread-warm-skills");
     const common = {
       client,
       params,
@@ -1587,13 +1583,10 @@ describe("Codex app-server thread lifecycle bindings", () => {
   });
 
   it("releases and resumes a retained thread when its auth profile changes", async () => {
-    const sessionFile = path.join(tempDir, "warm-auth-session.jsonl");
-    const workspaceDir = path.join(tempDir, "warm-auth-workspace");
+    const { sessionFile, workspaceDir } = createPaths("warm-auth");
     const params = createParams(sessionFile, workspaceDir);
     params.authProfileId = "openai:before";
-    const respond = createFixedThreadRequest("thread-warm-auth", ["thread/start", "thread/resume"]);
-    const fixture = await createAgentLifecycleHarness({ respond });
-    const { client, request } = fixture;
+    const { client, request } = await createWarmThreadHarness("thread-warm-auth");
     const common = {
       client,
       params,
@@ -1615,8 +1608,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
   });
 
   it("rejects MCP drift when restarting a required-workspace incognito thread", async () => {
-    const sessionFile = path.join(tempDir, "incognito-session.jsonl");
-    const workspaceDir = path.join(tempDir, "incognito-workspace");
+    const { sessionFile, workspaceDir } = createPaths("incognito");
     const params = createParams(sessionFile, workspaceDir);
     params.sessionKey = "agent:main:dashboard:incognito-two-turns";
     params.requireWorkspaceOnly = true;
@@ -1878,8 +1870,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
   });
 
   it("isolates transient message-only completion threads without replacing the parent binding", async () => {
-    const sessionFile = path.join(tempDir, "message-only-session.jsonl");
-    const workspaceDir = path.join(tempDir, "message-only-workspace");
+    const { sessionFile, workspaceDir } = createPaths("message-only");
     await writeEmptyToolsBinding(sessionFile, workspaceDir, {
       threadId: "thread-parent",
     });
@@ -2056,11 +2047,8 @@ describe("Codex app-server thread lifecycle bindings", () => {
       let rejectUnsubscribe = false;
       let pauseCleanup = false;
       const respond = vi.fn(async (method: string) => {
-        if (method === "config/read") {
-          return { config: {}, origins: {}, layers: [] };
-        }
-        if (method === "configRequirements/read") {
-          return { requirements: null };
+        if (method === "config/read" || method === "configRequirements/read") {
+          return readEmptyNativeConfig(method);
         }
         if (method === "thread/start" || method === "thread/resume") {
           return threadStartResult("thread-ring-zero");
@@ -2227,8 +2215,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
   );
 
   it("admits configured managed hooks for an interactive plugin-policy turn", async () => {
-    const sessionFile = path.join(tempDir, "plugin-policy-session.jsonl");
-    const workspaceDir = path.join(tempDir, "plugin-policy-workspace");
+    const { sessionFile, workspaceDir } = createPaths("plugin-policy");
     const params = createParams(sessionFile, workspaceDir);
     params.pluginHarnessToolPolicyRestricted = true;
     const respond = vi.fn(async (method: string) => {
@@ -2292,11 +2279,8 @@ describe("Codex app-server thread lifecycle bindings", () => {
     params.sessionKey = "agent:main:internal-session-effects:incognito-mcp-attestation";
     const abandonClient = vi.fn(async () => {});
     const request = vi.fn(async (method: string) => {
-      if (method === "config/read") {
-        return { config: {}, origins: {}, layers: [] };
-      }
-      if (method === "configRequirements/read") {
-        return { requirements: null };
+      if (method === "config/read" || method === "configRequirements/read") {
+        return readEmptyNativeConfig(method);
       }
       if (method === "thread/start") {
         return threadStartResult("thread-ring-zero");
@@ -2449,11 +2433,8 @@ describe("Codex app-server thread lifecycle bindings", () => {
       const closeHost = await bindProductionHarnessHostCapabilitiesForTest(params);
       const controller = new AbortController();
       const wire = await createLeasedLifecycleWireClient(agentDir, ({ method }) => {
-        if (method === "config/read") {
-          return { config: {}, origins: {}, layers: [] };
-        }
-        if (method === "configRequirements/read") {
-          return { requirements: null };
+        if (method === "config/read" || method === "configRequirements/read") {
+          return readEmptyNativeConfig(method);
         }
         if (method !== "thread/read") {
           throw new Error(`Unexpected cold preparation request: ${method}`);
@@ -2509,8 +2490,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
   );
 
   it("retires an ownership-lost resume client while preserving its binding and draining siblings", async () => {
-    const sessionFile = path.join(tempDir, "ownership-lost-session.jsonl");
-    const workspaceDir = path.join(tempDir, "ownership-lost-workspace");
+    const { sessionFile, workspaceDir } = createPaths("ownership-lost");
     const agentDir = path.join(tempDir, "agent");
     const threadId = "thread-ownership-lost";
     const rolloutPath = path.join(agentDir, "codex-home", "sessions", `rollout-${threadId}.jsonl`);
@@ -2522,11 +2502,8 @@ describe("Codex app-server thread lifecycle bindings", () => {
     const response = threadStartResult(threadId, { cwd: workspaceDir });
     let releaseSibling: (() => void) | undefined;
     const wire = await createLeasedLifecycleWireClient(agentDir, (request) => {
-      if (request.method === "config/read") {
-        return { config: {}, origins: {}, layers: [] };
-      }
-      if (request.method === "configRequirements/read") {
-        return { requirements: null };
+      if (request.method === "config/read" || request.method === "configRequirements/read") {
+        return readEmptyNativeConfig(request.method);
       }
       if (request.method === "thread/read") {
         return { thread: { ...response.thread, path: rolloutPath, status: { type: "notLoaded" } } };
@@ -2585,19 +2562,15 @@ describe("Codex app-server thread lifecycle bindings", () => {
   });
 
   it("preserves the bound thread and shared client after an exact overload rejection", async () => {
-    const sessionFile = path.join(tempDir, "overloaded-session.jsonl");
-    const workspaceDir = path.join(tempDir, "overloaded-workspace");
+    const { sessionFile, workspaceDir } = createPaths("overloaded");
     const agentDir = path.join(tempDir, "agent");
     const overload = new CodexAppServerRpcError(
       { code: -32_001, message: "queue full" },
       "thread/resume",
     );
     const wire = await createLeasedLifecycleWireClient(agentDir, (request) => {
-      if (request.method === "config/read") {
-        return { config: {}, origins: {}, layers: [] };
-      }
-      if (request.method === "configRequirements/read") {
-        return { requirements: null };
+      if (request.method === "config/read" || request.method === "configRequirements/read") {
+        return readEmptyNativeConfig(request.method);
       }
       if (request.method === "thread/read") {
         return {
@@ -3044,20 +3017,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
       pluginAppPolicyContext,
     });
 
-    const respond = createLifecycleRequest(async (method: string) => {
-      if (method === "thread/start") {
-        return threadStartResult("thread-transient");
-      }
-      if (method === "thread/resume") {
-        return threadStartResult("thread-existing");
-      }
-      throw new Error(`unexpected method: ${method}`);
-    });
-    const fixture = await createAgentLifecycleHarness({
-      respond,
-      persistedThreads: ["thread-existing"],
-    });
-    const { client, request } = fixture;
+    const { client, request, endTurn } = await createBoundThreadHarness("thread-transient");
     const buildDenyAllPluginThreadConfig = vi.fn(async () => ({
       enabled: true,
       configPatch: {
@@ -3104,7 +3064,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
     expect(savedAfterDeny?.pluginAppsFingerprint).toBe("plugin-apps-config-1");
     expect(savedAfterDeny?.pluginAppsInputFingerprint).toBe("plugin-apps-input-1");
 
-    await fixture.endTurn("thread-transient");
+    await endTurn("thread-transient");
     await startOrResumeThread({
       client,
       pluginThreadConfig: {
@@ -3317,20 +3277,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
       pluginAppPolicyContext: { fingerprint: "plugin-policy-empty", apps: {}, pluginAppIds: {} },
     });
 
-    const respond = createLifecycleRequest(async (method: string, _requestParams?: unknown) => {
-      if (method === "thread/start") {
-        return threadStartResult("thread-recovered");
-      }
-      if (method === "thread/resume") {
-        return threadStartResult("thread-existing");
-      }
-      throw new Error(`unexpected method: ${method}`);
-    });
-    const fixture = await createAgentLifecycleHarness({
-      respond,
-      persistedThreads: ["thread-existing"],
-    });
-    const { client, request } = fixture;
+    const { client, request } = await createBoundThreadHarness("thread-recovered");
     const buildPluginThreadConfig = vi.fn(async () => ({
       enabled: true,
       configPatch,
