@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
@@ -424,6 +425,7 @@ describe("Telegram durable ingress coalescing", () => {
     { kind: "older runtime", edited: "/reset", keepOriginal: true },
     { kind: "custom reset", edited: "/fresh replacement task", keepOriginal: true },
     { kind: "native skill", edited: "/buffer_skill", keepOriginal: true },
+    { kind: "hidden slash skill", edited: "/hiddenbuffer run it", keepOriginal: true },
     { kind: "group command", edited: "RoboClaw /think high", keepOriginal: true },
     { kind: "album command", edited: "/reset", keepOriginal: true },
   ])(
@@ -435,12 +437,35 @@ describe("Telegram durable ingress coalescing", () => {
       const fragment = testCase.kind === "fragment";
       const batched = album || forward || fragment || testCase.kind === "batch";
       const nativeSkill = testCase.kind === "native skill";
+      const hiddenSkill = testCase.kind === "hidden slash skill";
+      const workspace = path.join(stateDir, "workspace");
+      if (hiddenSkill) {
+        const skillDir = path.join(workspace, "skills", "hiddenbuffer");
+        await fs.mkdir(skillDir, { recursive: true });
+        await fs.writeFile(
+          path.join(skillDir, "SKILL.md"),
+          "---\nname: hiddenbuffer\ndescription: Buffered edit skill fixture.\nuser-invocable: true\n---\nRead the request.\n",
+        );
+      }
       const { monitor } = await createMonitor({
         ...(nativeSkill ? { skillCommands: nativeSkillCommands } : {}),
         config: {
           ...(nativeSkill ? { commands: { native: true, nativeSkills: true } } : {}),
+          ...(hiddenSkill
+            ? {
+                commands: { native: false, nativeSkills: false, text: true },
+                skills: { allowBundled: [] },
+              }
+            : {}),
           ...(testCase.kind === "custom reset" ? { session: { resetTriggers: ["/fresh"] } } : {}),
-          agents: { entries: { main: { groupChat: { mentionPatterns: ["RoboClaw"] } } } },
+          agents: {
+            entries: {
+              main: {
+                groupChat: { mentionPatterns: ["RoboClaw"] },
+                ...(hiddenSkill ? { workspace, skills: ["allowed"] } : {}),
+              },
+            },
+          },
           messages: { groupChat: { visibleReplies: "automatic" } },
           channels: {
             telegram: {

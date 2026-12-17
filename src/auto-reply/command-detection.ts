@@ -48,6 +48,7 @@ export async function hasExecutableCommand(
   },
 ): Promise<boolean> {
   let workspaceSkills: ReturnType<typeof prepareSkillCommandsForWorkspace> | undefined;
+  let allWorkspaceSkills: Awaited<ReturnType<typeof prepareSkillCommandsForWorkspace>> | undefined;
   let inlineModelMatcher: Promise<(raw: string) => boolean> | undefined;
   const getWorkspaceSkills = () => {
     workspaceSkills ??= (async () => {
@@ -71,7 +72,7 @@ export async function hasExecutableCommand(
           sessionKey,
         });
       }
-      return skills.prepareSkillCommandsForWorkspace({
+      const skillParams = {
         cfg,
         agentId,
         workspaceDir: scope.resolveAgentWorkspaceDir(cfg, agentId),
@@ -81,7 +82,17 @@ export async function hasExecutableCommand(
           options.skillContext?.skillFilter,
           agentFilters.resolveEffectiveAgentSkillFilter(cfg, agentId),
         ),
-      });
+      };
+      const prepared = skills.prepareSkillCommandsForWorkspace(skillParams);
+      if (skillParams.skillFilter !== undefined) {
+        const [commands, allCommands] = await Promise.all([
+          prepared,
+          skills.prepareSkillCommandsForWorkspace({ ...skillParams, includeAllowlistHidden: true }),
+        ]);
+        allWorkspaceSkills = allCommands;
+        return commands;
+      }
+      return prepared;
     })();
     return workspaceSkills;
   };
@@ -184,7 +195,10 @@ export async function hasExecutableCommand(
       directives.hasSessionDirectives(parsed) ||
       parsed.hasStatusDirective ||
       inline.extractInlineSimpleCommand(parsed.cleaned) !== null ||
-      skills.resolveSkillCommandInvocation({ commandBodyNormalized: body, skillCommands }) !== null
+      skills.resolveSkillCommandInvocation({
+        commandBodyNormalized: body,
+        skillCommands: allWorkspaceSkills ?? skillCommands,
+      }) !== null
     ) {
       return true;
     }
