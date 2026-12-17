@@ -175,3 +175,42 @@ it("includes mapped resource writes when reviewing their physical workspace", ()
       }),
     ).toEqual([]);
   }));
+
+it("projects retained local ancestor writes into a nested workspace", () =>
+  withStateDirEnv("memory-history-", async ({ stateDir }) => {
+    const outerRoot = path.join(stateDir, "workspace");
+    const workspaceDir = path.join(outerRoot, "memory", "nested");
+    const outerKey = resourceWorkspaceKey(outerRoot, null);
+    const archive = store("workspace-files");
+    await archive.register(
+      key(outerKey, "memory/nested/MEMORY.md"),
+      row(outerKey, "memory/nested/MEMORY.md", "ancestor"),
+    );
+    await archive.register(
+      key(outerKey, "memory/sibling.md"),
+      row(outerKey, "memory/sibling.md", "sibling"),
+    );
+    await store("workspace-legacy-snapshots").register(outerKey, { version: 1 });
+    await store(`workspace-legacy-${outerKey}`).register(
+      key(outerKey, "memory/nested/USER.md"),
+      row(outerKey, "memory/nested/USER.md", "ancestor-snapshot"),
+    );
+    const before = await archive.entries();
+    const expected = [
+      { relativePath: "MEMORY.md", provenance: observation("ancestor") },
+      { relativePath: "USER.md", provenance: observation("ancestor-snapshot") },
+    ];
+    expect(await listHistoricalMemoryArtifactWrites({ workspaceDir, resourceId: null })).toEqual(
+      expect.arrayContaining(expected),
+    );
+    const logicalRoot = path.join(stateDir, "mapped");
+    declareAgentWorkspaceAccess(logicalRoot, {
+      version: 1,
+      id: "nested-history-resource",
+      hostRoot: workspaceDir,
+    });
+    expect(await listHistoricalMemoryArtifactWrites({ workspaceDir: logicalRoot })).toEqual(
+      expect.arrayContaining(expected),
+    );
+    expect(await archive.entries()).toEqual(before);
+  }));
