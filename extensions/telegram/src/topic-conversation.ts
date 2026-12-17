@@ -40,18 +40,32 @@ export function buildTelegramConversationId(params: {
   return serializeTelegramTopicConversation({ chatId, thread: params.thread }) ?? chatId;
 }
 
-function normalizeTopicMarker(value:string){
-  return value.trim().replace(/:(direct-topic|topic):(?=\d+$)/i, (_match, marker: string) => `:${marker.toLowerCase()}:`);
+function normalizeTopicMarker(value: string) {
+  return value
+    .trim()
+    .replace(
+      /:(direct-topic|topic):(?=\d+$)/i,
+      (_match, marker: string) => `:${marker.toLowerCase()}:`,
+    );
 }
 
-export function telegramTargetForAccount(value:string, accountId:string):string|undefined {
-  const input=normalizeTopicMarker(value);
-  const match=/^((?:[a-z0-9_-]+:\s*)*?)((?:-?\d+|@[a-z0-9_]+)(?::(?:(?:direct-)?topic:)?\d+)?)$/iu.exec(input);
-  if(!match?.[1]){
+export function telegramTargetForAccount(value: string, accountId: string): string | undefined {
+  const input = normalizeTopicMarker(value);
+  const match =
+    /^((?:[a-z0-9_-]+:\s*)*?)((?:-?\d+|@[a-z0-9_]+)(?::(?:(?:direct-)?topic:)?\d+)?)$/iu.exec(
+      input,
+    );
+  if (!match?.[1]) {
     return input;
   }
-  const accounts=match[1].toLowerCase().split(/:\s*/u).filter(part=>part && part!=="telegram" && part!=="tg" && part!=="group");
-  return accounts.length===0 || (accounts.length===1 && normalizeOptionalAccountId(accounts[0])===accountId) ? match[2] : undefined;
+  const accounts = match[1]
+    .toLowerCase()
+    .split(/:\s*/u)
+    .filter((part) => part && part !== "telegram" && part !== "tg" && part !== "group");
+  return accounts.length === 0 ||
+    (accounts.length === 1 && normalizeOptionalAccountId(accounts[0]) === accountId)
+    ? match[2]
+    : undefined;
 }
 
 export function parseTelegramTopicConversation(params: {

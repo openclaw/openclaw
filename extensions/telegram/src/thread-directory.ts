@@ -69,8 +69,8 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   const address = (id: number) =>
     buildTelegramConversationId({ chatId, thread: { id, scope: kind } });
   function match(target: string, threadId?: string) {
-    const conversationId = telegramTargetForAccount(target,accountId);
-    const parsed = conversationId ? resolveTelegramConversationRef({conversationId}): null;
+    const conversationId = telegramTargetForAccount(target, accountId);
+    const parsed = conversationId ? resolveTelegramConversationRef({ conversationId }) : null;
     if (
       parsed?.chatId !== chatId ||
       (parsed.thread.scope !== "none" && parsed.thread.scope !== kind)
