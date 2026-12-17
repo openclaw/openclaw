@@ -318,16 +318,20 @@ it("rejects queued directory reads when replies fill the last group slot", async
   expect(sent).toHaveLength(19);
   writes.push(api.sendMessage(parent, "first"), api.sendMessage(parent, "second"));
   const blocked = vi.fn();
-  const reads = [1, 2].map(() => runTelegramDirectoryRead(() => api.getChat(parent)).catch(blocked));
+  const reads = [1, 2].map(() =>
+    runTelegramDirectoryRead(() => api.getChat(parent)).catch(blocked),
+  );
   await tick(100);
   expect(blocked).not.toHaveBeenCalled();
   held.resolve(messageResponse("18"));
   await tick(1_500);
   expect(sent.at(-1)?.text).toBe("first");
   expect(blocked).toHaveBeenCalledTimes(2);
-  expect(blocked).toHaveBeenCalledWith(expect.objectContaining({
-    message: expect.stringMatching(/Telegram topic lookup is busy\. Retry in \d+ seconds/),
-  }));
+  expect(blocked).toHaveBeenCalledWith(
+    expect.objectContaining({
+      message: expect.stringMatching(/Telegram topic lookup is busy\. Retry in \d+ seconds/),
+    }),
+  );
   last.resolve(messageResponse("first"));
   await tick(62_000);
   await Promise.all([...writes, ...reads]);

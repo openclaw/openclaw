@@ -440,7 +440,10 @@ class GroupRequestScheduler {
       if (reads.length === 0) {
         continue;
       }
-      this.lanes.set(key, queue.filter((request) => !request.directoryRead));
+      this.lanes.set(
+        key,
+        queue.filter((request) => !request.directoryRead),
+      );
       for (const request of reads) {
         request.reject(directoryWaitError(waitMs));
       }

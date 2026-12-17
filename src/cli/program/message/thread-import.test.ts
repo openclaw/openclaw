@@ -64,7 +64,15 @@ describe("thread import files", () => {
     ["threads.0.name", [{ id: "42", name: "x".repeat(129) }], "1 to 128"],
   ] as const)("points to the invalid --snapshot field %s", (field, threads, guidance) => {
     const snapshot = path.join(tempDirs.make("openclaw-thread-import-"), "topics.json");
-    fs.writeFileSync(snapshot, JSON.stringify({ channel: scope.channel, accountId: scope.account, parent: scope.target, threads }));
+    fs.writeFileSync(
+      snapshot,
+      JSON.stringify({
+        channel: scope.channel,
+        accountId: scope.account,
+        parent: scope.target,
+        threads,
+      }),
+    );
     expect(() => resolveThreadImport({ ...scope, snapshot, apply: true })).toThrow(
       expect.objectContaining({
         name: "ExpectedCliError",
@@ -75,8 +83,13 @@ describe("thread import files", () => {
   });
 
   it("explains the topic limit for repeated flags", () => {
-    expect(() => resolveThreadImport({ ...scope, topic: Array.from({ length: 101 }, () => "42") })).toThrow(
-      expect.objectContaining({ name: "ExpectedCliError", message: expect.stringMatching(/1 to 100.*--topic/) }),
+    expect(() =>
+      resolveThreadImport({ ...scope, topic: Array.from({ length: 101 }, () => "42") }),
+    ).toThrow(
+      expect.objectContaining({
+        name: "ExpectedCliError",
+        message: expect.stringMatching(/1 to 100.*--topic/),
+      }),
     );
   });
 

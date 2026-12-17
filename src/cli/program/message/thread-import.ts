@@ -88,7 +88,9 @@ export function resolveThreadImport(options: Record<string, unknown>): Record<st
   if (!entries) {
     const result = threads.safeParse(topics.map((id: unknown) => ({ id })));
     if (!result.success) {
-      throwExpectedCliError("Supply 1 to 100 --topic values, each with an ID or link of 1 to 512 characters.");
+      throwExpectedCliError(
+        "Supply 1 to 100 --topic values, each with an ID or link of 1 to 512 characters.",
+      );
     }
     entries = result.data;
   }
