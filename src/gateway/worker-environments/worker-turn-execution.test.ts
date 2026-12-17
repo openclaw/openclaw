@@ -223,6 +223,21 @@ describe("worker turn execution", () => {
   afterEach(() => cleanupWorkerTurnLauncherTest({ reuseReadWorkers: true }));
   afterEach(resetGlobalHookRunner);
 
+  it("omits runtime context from the launch plan for a raw model turn", async () => {
+    await seedActivePlacement();
+    const input = turn("worker-raw-model");
+    onTestFinished(() => input.preparedRunAdmission.close());
+    const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async () => {
+      throw new WorkerRunnerCapacityError();
+    });
+    const provider = credentialedProvider(unusedTunnel({ launchTurn }));
+    await expect(
+      execute(provider, { ...input, modelRun: true, disableTools: true }),
+    ).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
+    expect(launchTurn).toHaveBeenCalledOnce();
+    expect(launchTurn.mock.calls[0]![0].plan.assignment).not.toHaveProperty("runtimeContext");
+  });
+
   it("reports published worker guidance without offering sessions_yield", async () => {
     await seedActivePlacement();
     const authorize = vi.spyOn(placements, "authorizeWorkerTurnTools");
