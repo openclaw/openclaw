@@ -172,7 +172,7 @@ export class ChatComposerPersistence {
     const state = this.#getState();
     const scope = state && this.#resolveDurableScope(state);
     if (!state || !scope || !this.#hasUnresolved(scope)) {
-      return;
+      return undefined;
     }
     this.#retainUnresolved(scope);
     const client = state.client;
