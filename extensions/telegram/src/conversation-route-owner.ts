@@ -75,7 +75,10 @@ export async function prepareTelegramConversationRouteOwnersAsync(
         : undefined;
       // A replacement bot can reuse the chat and topic IDs. Ordinary conversation
       // searches must enforce the same ownership as thread listings.
-      if (conversation.threadOwnerId && conversation.threadOwnerId !== botId?.toString()) {
+      if (
+        (isDmTopic && conversation.fromRegistry && !conversation.threadOwnerId) ||
+        (conversation.threadOwnerId && conversation.threadOwnerId !== botId?.toString())
+      ) {
         return null;
       }
       if (scope === "effective" && (!isDmTopic || botId)) {

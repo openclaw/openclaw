@@ -79,6 +79,11 @@ known deletions and links from other chats need correction before retrying.
 An import never sends a message, creates a session, grants chat access or
 removes topics missing from the file. Listings still report partial coverage.
 
+Older private sessions can lack a bot ID. OpenClaw keeps their history but
+cannot verify which bot owned the topic. To list the topic for your current
+bot, send a message in it or import its ID. The old label stays with the
+original session.
+
 ## Find configured topics
 
 List the topic IDs configured for one Telegram account. Replace `work` with the account ID.

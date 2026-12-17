@@ -397,6 +397,8 @@ export type ChannelMessagingAdapter = {
       target?: string;
       threadId?: string;
       threadOwnerId?: string;
+      /** A saved record can predate thread ownership. A live route need not be registered. */
+      fromRegistry?: true;
       nativeChannelId?: string;
       context?: {
         parentPeerId?: string;

@@ -69,6 +69,7 @@ function pluginRouteOwnerInput(
       target: conversation.target,
       ...(conversation.threadId ? { threadId: conversation.threadId } : {}),
       ...(conversation.threadOwnerId ? { threadOwnerId: conversation.threadOwnerId } : {}),
+      ...("firstSeenAt" in conversation ? { fromRegistry: true as const } : {}),
       ...(conversation.nativeChannelId ? { nativeChannelId: conversation.nativeChannelId } : {}),
       ...(conversation.routeContext ? { context: conversation.routeContext } : {}),
     },

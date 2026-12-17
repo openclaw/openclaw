@@ -287,6 +287,10 @@ describe("runGatewayConversationList", () => {
         });
       }
       expect(conversationRegistry.registerConversationAddresses).toHaveBeenCalledTimes(1);
+      expect(listConversations).toHaveBeenLastCalledWith(expect.anything(), {
+        channel: "reef",
+        threadAddresses: { accountId: "default", threadIds: ["77", "78"], targets: ["chat/77", "chat/78"] },
+      });
       expect(fixture.discovered).toMatchObject([{ deliveryTarget: "chat/78" }]);
       expect((await fixture.run({ threads })).conversations).toMatchObject([
         { conversationRef: saved.conversationRef, target: "chat/77", label: "Invoices" },
@@ -351,6 +355,12 @@ describe("runGatewayConversationList", () => {
       conversations: [{ label: "Invoices" }],
     });
     expect(await runImport(false)).toMatchObject({ threads: { import: { alreadyKnown: 1 } } });
+    vi.mocked(listConversations).mockResolvedValue([
+      { ...saved, threadOwnerId: undefined, observedFromSession: true },
+    ]);
+    expect(await fixture.run({ threads })).toMatchObject({ conversations: [] });
+    expect(await runImport(false)).toMatchObject({ threads: { import: { alreadyKnown: 0 } } });
+    vi.mocked(listConversations).mockResolvedValue([saved]);
     threadOwnerId = "second";
     expect(await fixture.run({ threads })).toMatchObject({ conversations: [] });
     for (const apply of [false, true]) {

@@ -628,6 +628,14 @@ describe("inspectTelegramConversationRouteOwner", () => {
     },
   );
 
+  it("withholds ownerless private records from searches without blocking live routes", async () => {
+    const input = privateRoute(config(tokenConfig));
+    const saved = { ...input, conversation: { ...input.conversation, fromRegistry: true as const } };
+    expect(await inspectTelegramConversationRouteOwners([
+      input, saved, { ...saved, conversation: { ...saved.conversation, threadOwnerId: "123456" } },
+    ])).toEqual([mainOwner, null, mainOwner]);
+  });
+
   it("excludes a saved private thread owned by a different bot from general searches", async () => {
     const route = privateRoute(config(tokenConfig));
     const saved = (threadOwnerId: string) => ({

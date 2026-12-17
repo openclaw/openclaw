@@ -75,6 +75,14 @@ export function selectConversationRowsFromDatabase(
   if (channel) {
     query = query.where("c.channel", "=", channel);
   }
+  const threads = options.threadAddresses;
+  if (threads) {
+    query = query.where("c.account_id", "=", threads.accountId).where((eb) => eb.or([
+      eb("c.thread_id", "in", sqliteStringSet(threads.threadIds)),
+      eb("c.delivery_target", "in", sqliteStringSet(threads.targets)),
+      eb("c.peer_id", "in", sqliteStringSet(threads.targets)),
+    ]));
+  }
   if (options.deliveryAddress) {
     query = query
       .where("c.account_id", "=", options.deliveryAddress.accountId)

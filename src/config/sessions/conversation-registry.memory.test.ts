@@ -139,6 +139,31 @@ describe("memory conversation registry", () => {
     expect(readOwner().listSessions(authority)).toEqual([]);
   });
 
+  it("selects requested thread aliases before reading session details in memory", async () => {
+    const topic = (peerId: string, deliveryTarget: string, threadId?: string, accountId = "work") =>
+      buildConversationIdentity({
+        channel: "reef", accountId, kind: "direct", peerId, deliveryTarget, threadId,
+      })!;
+    const matching = [
+      topic("chat", "chat", "77"),
+      topic("chat/78", "reef:alias"),
+      topic("third", "chat/79"),
+    ];
+    await register([
+      ...matching,
+      topic("chat", "chat", "84"),
+      topic("chat/78", "chat/78", undefined, "other"),
+    ], 100);
+
+    const rows = await registry.listConversations(scope, {
+      channel: "reef",
+      threadAddresses: { accountId: "work", threadIds: ["77", "78", "79"], targets: ["chat/77", "chat/78", "chat/79"] },
+    });
+    expect(rows.map((row) => row.conversationRef).toSorted()).toEqual(
+      matching.map((row) => row.conversationRef).toSorted(),
+    );
+  });
+
   const ownedThread = (threadOwnerId: string, label?: string) =>
     buildConversationIdentity({
       channel: "reef",

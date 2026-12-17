@@ -193,10 +193,21 @@ export function selectSessionActorMemoryConversations(
     query.conversationRefs === undefined
       ? undefined
       : new Set(query.conversationRefs.map(normalizeStoredConversationRef));
+  const selection = query.threadAddresses;
+  const threads = selection && {
+    accountId: selection.accountId,
+    ids: new Set(selection.threadIds),
+    targets: new Set(selection.targets),
+  };
   const records: Array<MappedConversationRow & { updatedAt: number }> = [];
   for (const [conversationRef, address] of context.conversations.catalog) {
     if (
       (channel && address.identity.channel !== channel) ||
+      (threads &&
+        (address.identity.accountId !== threads.accountId ||
+          (!threads.targets.has(address.identity.deliveryTarget) &&
+            !threads.targets.has(address.identity.peerId) &&
+            (!address.identity.threadId || !threads.ids.has(address.identity.threadId))))) ||
       (query.deliveryAddress &&
         (address.identity.accountId !== query.deliveryAddress.accountId ||
           !query.deliveryAddress.targets.includes(address.identity.deliveryTarget) ||

@@ -35,7 +35,9 @@ type ThreadListing = Awaited<
 >;
 
 function matchesThreadOwner(row: ConversationRecord, listing: ThreadListing) {
-  return !row.threadOwnerId || row.threadOwnerId === listing.threadOwnerId;
+  // A legacy session has no evidence of which bot owned its private address.
+  // It cannot lend a label to, or prevent an import for, a namespaced listing.
+  return row.threadOwnerId === listing.threadOwnerId;
 }
 
 async function planThreadImport(
@@ -64,7 +66,19 @@ async function planThreadImport(
       known.add(entry.target);
     }
   }
-  const saved = (await listConversations(scope, { channel })).filter((row) => {
+  // A channel may encode a thread in the peer, the target, or a separate ID.
+  // Narrow the storage read before loading session details, then verify the parent below.
+  const candidates = await listConversations(scope, {
+    channel,
+    threadAddresses: {
+      accountId,
+      threadIds: [...wanted.values()].map(({ threadId }) => threadId),
+      targets: [...new Set([...wanted.keys(), ...addresses.flatMap(({ deliveryTarget }) =>
+        listing.resolve({ target: deliveryTarget }) ? [deliveryTarget] : [],
+      )])],
+    },
+  });
+  const saved = candidates.filter((row) => {
     if (
       row.channel !== channel ||
       row.accountId !== accountId ||
