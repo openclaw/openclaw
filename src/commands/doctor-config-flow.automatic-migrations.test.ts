@@ -46,6 +46,32 @@ async function writeFixture(home: string, config: unknown) {
   return { configPath, original: await fs.readFile(configPath, "utf8") };
 }
 
+it.each(["//", "/hooks/.."])(
+  "backs up and repairs an invalid hooks path %j from stable config",
+  (hookPath) =>
+    withMigrationHome(async (home) => {
+      const hooks = { enabled: true, token: "synthetic-hook-token", allowedAgentIds: ["main"] };
+      const { configPath, original } = await writeFixture(home, {
+        meta: { lastTouchedVersion: "2026.12.8" },
+        gateway: { mode: "local" },
+        hooks: { ...hooks, path: hookPath },
+      });
+
+      const before = await readConfigFileSnapshot();
+      expect(before.valid).toBe(false);
+      expect(before.issues).toEqual(
+        expect.arrayContaining([expect.objectContaining({ path: "hooks.path" })]),
+      );
+
+      await withDoctorConfigMaintenance(() => runDoctor(configPath, true));
+
+      const saved = await readConfigFileSnapshot();
+      expect(saved.valid).toBe(true);
+      expect(saved.sourceConfig.hooks).toEqual(hooks);
+      expect(await fs.readFile(configPath + ".bak", "utf8")).toBe(original);
+    }),
+);
+
 it.each([
   { grant: true, repair: true },
   { grant: false, repair: true },

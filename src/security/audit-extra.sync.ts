@@ -24,6 +24,7 @@ import { formatCliCommand } from "../cli/command-format.js";
 import { describeBinding } from "../commands/agents.binding-format.js";
 import { isProbablyCloudSyncedPath } from "../commands/doctor-state-storage-platform.js";
 import { mergeAccountConfig } from "../config/channel-account-config.js";
+import { normalizeHooksBasePath } from "../config/hooks-base-path.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -361,6 +362,22 @@ export function collectSyncedFolderFindings(params: {
   return findings;
 }
 
+export function collectInvalidHooksPathFinding(
+  hooks: OpenClawConfig["hooks"],
+): SecurityAuditFinding | undefined {
+  if (hooks?.enabled !== true || normalizeHooksBasePath(hooks.path) !== null) {
+    return undefined;
+  }
+  return {
+    checkId: "hooks.path_root",
+    severity: "critical",
+    title: "Hooks base path is not a dedicated URL path",
+    detail:
+      "A root path can shadow other HTTP endpoints; a path that changes during URL parsing can miss webhook deliveries.",
+    remediation: "Use a dedicated path like '/hooks'.",
+  };
+}
+
 export function collectHooksHardeningFindings(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
@@ -415,15 +432,9 @@ export function collectHooksHardeningFindings(
     });
   }
 
-  const rawPath = normalizeOptionalString(cfg.hooks?.path) ?? "";
-  if (rawPath === "/") {
-    findings.push({
-      checkId: "hooks.path_root",
-      severity: "critical",
-      title: "Hooks base path is '/'",
-      detail: "hooks.path='/' would shadow other HTTP endpoints and is unsafe.",
-      remediation: "Use a dedicated path like '/hooks'.",
-    });
+  const invalidPathFinding = collectInvalidHooksPathFinding(cfg.hooks);
+  if (invalidPathFinding) {
+    findings.push(invalidPathFinding);
   }
 
   const allowRequestSessionKey = cfg.hooks?.allowRequestSessionKey === true;
