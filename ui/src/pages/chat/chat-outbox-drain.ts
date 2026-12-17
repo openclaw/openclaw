@@ -158,15 +158,14 @@ async function drainStoredChatOutbox(
     if (!outbox) {
       return;
     }
-    const freshActiveRunItem = outbox.queue.find(
+    const priorityItem = outbox.queue.find(
       (entry) =>
         lane.freshAdmissions.has(entry.id) &&
-        (entry.queueMode ||
-          (!entry.intent && lane.pendingOptions.get(entry.id)?.allowActiveRunSend)),
+        (entry.queueMode === "steer" || entry.queueMode === "interrupt"),
     );
     const parked = parkedChatQueueRows(host, scope);
     const storedItem =
-      freshActiveRunItem ??
+      priorityItem ??
       outbox.queue.find(
         (entry) =>
           lane.freshAdmissions.has(entry.id) ||

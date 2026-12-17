@@ -60,7 +60,7 @@ const storeEnv = { preparedStoreEnvironment: { env: { NODE_OPTIONS: "--no-warnin
 const storeEnvWarning =
   "Warning: secret store environment entries were not applied for host=gateway: NODE_OPTIONS.";
 
-type RecoveryProgram = string | { wait: true; runId?: string };
+type RecoveryProgram = string | { wait: true; runId?: string } | undefined;
 
 function expectRecovered(agent: Agent) {
   expect(agent.state.messages.at(-1)).toMatchObject({
@@ -440,8 +440,8 @@ describe("Code Mode agent-loop error recovery", () => {
     expect(await readFile(join(state.workspaceDir, "executions.txt"), "utf8")).toBe("run\n");
   });
 
-  it.for(["exec", "process poll"])(
-    "delivers a steer during %s and resumes the exact result",
+  it.for(["exec", "process poll", "queued exec"])(
+    "delivers input during %s and keeps the exact result",
     async (waitKind, { onTestFinished }) => {
       const { state, shell, scopeKey } = await nativeExecFixture(
         "steer-held-shell",
@@ -458,7 +458,8 @@ describe("Code Mode agent-loop error recovery", () => {
       });
       const timer = setTimeout(() => fs.unwatchFile(release), 10000);
       fs.appendFileSync(${JSON.stringify(started)}, "started");`);
-      const correction = "Check this before the command finishes.";
+      const queued = waitKind === "queued exec";
+      const correction = "Check this result.";
       let session!: AgentSession;
       const observed: Context[] = [];
       const run = runCodeModeAgent({
@@ -466,7 +467,7 @@ describe("Code Mode agent-loop error recovery", () => {
         embeddedSession: true,
         execInput: {
           code:
-            waitKind === "exec"
+            waitKind !== "process poll"
               ? `return (await exec({command:${JSON.stringify(command)}})).aggregated;`
               : `let result = await exec({command:${JSON.stringify(command)}, background:true});
              const sessionId = result.sessionId;
@@ -480,6 +481,9 @@ describe("Code Mode agent-loop error recovery", () => {
           "exec",
           async (context) => {
             observed.push(context);
+            if (queued) {
+              return undefined;
+            }
             await writeFile(release, "finish");
             const result = readToolResultDetails(
               context.messages.findLast((m) => m.role === "toolResult"),
@@ -502,13 +506,19 @@ describe("Code Mode agent-loop error recovery", () => {
       if (waitKind === "process poll") {
         await vi.waitFor(() => expect(pollCalls).toHaveBeenCalled(), { timeout: 15000 });
       }
+      const accepted = createDeferred<boolean>();
       const receipt = steerActiveSessionWithOptionalDeliveryWait(session, correction, {
         waitForTranscriptCommit: true,
+        ...(queued ? { steeringTiming: "after-tool", onQueueAccepted: accepted.resolve } : {}),
       });
+      if (queued) {
+        expect(await accepted.promise).toBe(true);
+        await writeFile(release, "finish");
+      }
       const { agent } = await run;
       await receipt;
       expect(observed[0]?.messages.slice(-2)).toMatchObject([
-        { role: "toolResult", details: { status: "waiting" } },
+        { role: "toolResult", details: { status: queued ? "completed" : "waiting" } },
         { role: "user", content: [{ type: "text", text: correction }] },
       ]);
       expect(

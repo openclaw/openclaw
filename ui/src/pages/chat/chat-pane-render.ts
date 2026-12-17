@@ -132,11 +132,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         ? workspaceConflict
         : undefined;
     const board = this.resolveBoardView();
-    state.chatFollowUpMode = resolveChatPaneFollowUpMode(
-      state,
-      selectedSession,
-      this.context.runtimeConfig.state,
-    );
     const currentAgentId = resolveChatAgentId(state);
     const isCurrentAgent = () =>
       this.state === state &&
@@ -381,11 +376,20 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       this.detailsProgressCardPresentation
         ? this.captureProgressCardRefreshAction()
         : undefined;
+    const pendingControls = createChatPanePendingInputControls(
+      mutationAccess,
+      cachedSession ?? selectedSession,
+      { nativeConversation, participationBlocked: sessionParticipationBlocked },
+    );
+    const mode = resolveChatPaneFollowUpMode(
+      state,
+      selectedSession,
+      this.context.runtimeConfig.state,
+    );
+    state.chatFollowUpMode =
+      state.connected && !pendingControls.canSteerNow && mode === "steer" ? "followup" : mode;
     const props: ChatProps = {
-      ...createChatPanePendingInputControls(mutationAccess, selectedSession, {
-        nativeConversation,
-        participationBlocked: sessionParticipationBlocked,
-      }),
+      ...pendingControls,
       applicationContext: this.context,
       registerBrowserAnnotationFocus: this.registerBrowserAnnotationFocus,
       transcript: this.transcript,
@@ -667,7 +671,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onQueueClear: () => clearChatQueue(state),
       onQueueRetry: providerPaused ? undefined : (id) => void state.retryQueuedChatMessage(id),
       onQueueSteer:
-        !runActive || sessionParticipationBlocked || providerPaused
+        !pendingControls.canSteerNow || !runActive || providerPaused
           ? undefined
           : (id) => void state.steerQueuedChatMessage(id),
       onQueueMove: sessionParticipationBlocked ? undefined : state.moveQueuedChatMessage,

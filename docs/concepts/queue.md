@@ -146,11 +146,9 @@ When channel streaming is `partial` or `block`, steering can look like several s
 - `block`: draft-sized blocks can create the same sequential appearance.
 - Without streaming, steering falls back to a followup after the active run when the runtime cannot accept same-turn steering.
 
-Ordinary `steer` does not abort in-flight tools. The Control UI's **Send now** link
-explicitly interrupts supported tools for a waiting steer while keeping the run
-alive; unsupported tools show why they must finish. Skipped OpenClaw tool calls
-receive synthetic paired error results so the transcript remains valid. Use
-`/queue interrupt` when the newest message should abort the current run.
+In the Control UI, **Queue** waits until the turn ends. **Steer** lets
+the current tool finish and gives the model your message with its result.
+Use `/queue interrupt` to abort the current run on a new message.
 
 ## Answering a pending question
 

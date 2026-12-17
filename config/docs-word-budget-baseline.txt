@@ -81,7 +81,7 @@ docs/concepts/models.md	81
 docs/concepts/multi-agent.md	40
 docs/concepts/multi-user.md	72
 docs/concepts/progress-drafts.md	32
-docs/concepts/queue-steering.md	45
+docs/concepts/queue-steering.md	42
 docs/concepts/queue.md	52
 docs/concepts/retry.md	34
 docs/concepts/session-controller.md	37
@@ -268,7 +268,7 @@ docs/tools/thinking.md	46
 docs/tools/tool-search.md	33
 docs/tools/video-generation.md	34
 docs/tools/web.md	34
-docs/web/control-ui.md	138
+docs/web/control-ui.md	137
 docs/web/control-ui/chat.md	68
 docs/web/control-ui/connect-and-pair.md	38
 docs/web/control-ui/development.md	32

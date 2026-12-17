@@ -41,6 +41,7 @@ export function captureQueuedChatInputRunIds(
         !matchesGateway(source.input) ||
         !isRpcSourceQueued(source) ||
         source.input.phase !== "waiting" ||
+        source.input.steer?.requestedAtSequence !== undefined ||
         source.input.injection !== undefined
           ? []
           : [runId],

@@ -48,6 +48,18 @@ export function isSessionControllerSourceQueued(input: SessionControllerInput): 
   return input.phase === "preparing" || input.phase === "waiting" || input.phase === "injecting";
 }
 
+export function hasEarlierWaitingInput(input: SessionControllerInput): boolean {
+  return input.mailbox.entries.some(
+    (earlier) =>
+      earlier.sequence < input.sequence &&
+      isSessionControllerSourceQueued(earlier) &&
+      !earlier.claim &&
+      !earlier.injection?.accepted &&
+      !earlier.retirementRequested &&
+      !earlier.abortSignal.aborted,
+  );
+}
+
 export function settleSessionControllerSourceInjectionOrder(
   input: SessionControllerInput,
   consumed: boolean,

@@ -485,9 +485,13 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 
 ### Follow-ups while the agent is working
 
-Follow-ups use the Gateway's `messages.queue` mode: `steer` injects into the running turn; other modes queue until the run ends. Override it per browser with **Settings → Appearance → Chat → Follow-ups while the agent is working** (**Steer into the active run** or **Queue until the run ends**), or **Reset to server default**. With the **Enter** send shortcut, **Cmd/Ctrl+Enter** sends the opposite action for one message.
+Ordinary sends keep their order. **Queue** waits until the reply ends. **Steer** sends your correction after the current step. If it needs a separate turn, it goes first when the reply ends.
 
-Queued messages appear above the composer. Click **Steer** to inject one now, the pencil (or double-click) to edit it in place, or drag the handle (or use arrow keys) to reorder. Messages already handed to a run keep their place.
+Choose the default in **Settings → Appearance → Chat → Follow-ups while the agent is working**. With **Enter** set to send, **Cmd/Ctrl+Enter** does the opposite for one message.
+
+With a **Can send** invitation, messages wait their turn. You can’t steer the running reply.
+
+Above the composer, choose **Steer** on a queued message, the pencil to edit, or the handle to reorder. You can also double-click to edit or use the arrow keys to reorder.
 
 <a id="send-and-history-semantics" />
 

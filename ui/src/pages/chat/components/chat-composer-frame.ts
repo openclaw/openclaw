@@ -187,6 +187,7 @@ export function createChatComposerContext(
   };
   const slashMenuHost: SlashMenuHost = {
     ...skillMenuHost,
+    commandFilter: (command) => command.key !== "steer" || props.canSteerNow !== false,
     resolveArgOptions: (command) => resolveChatSlashCommandArgOptions(command, props),
     runCommand: () => submitDraft(props.getDraft?.() ?? props.draft),
     canRun: (inline, command, args = "") =>
@@ -224,6 +225,7 @@ export function createChatComposerContext(
     sendShortcut === "enter" &&
     showAbortableUi &&
     !props.suggestionComposer &&
+    props.canSteerNow !== false &&
     props.followUpMode !== undefined &&
     props.followUpMode !== "interrupt"
       ? props.followUpMode === "steer"
