@@ -386,12 +386,33 @@ Different worktrees share a short allocation lock. A busy allocator prints
 before falling back to a fresh capsule. Per-mirror validation, cold preparation,
 and eviction's payload deletion run under the slot lock without holding allocation.
 
-The sync root admits at most 32 mirror slots. Allocation evicts the least
-recently used idle mirror; active, corrupt-ownership, or interrupted slots remain
-protected and count toward the limit. If no slot can be safely reclaimed, the run
-uses ordinary fresh staging. `staging inspect` identifies idle mirrors, and
-`staging recover <id>` can remove one under its exclusive lock. Idle mirrors remain
-available for reuse until ordinary allocation eviction or explicit recovery.
+Before source preparation, including warm reuse, the wrapper trims completed idle
+mirrors toward an 8 GiB payload budget and expires copies idle for 24 hours.
+Copies whose source worktree disappeared go first, then the oldest copies;
+the requested worktree is kept last when alternatives exist. Cleanup also runs
+when free space falls below 2 GiB (or the configured minimum, if higher), before
+the existing disk guard, and rechecks free space after removal. Setting
+`OPENCLAW_CRABBOX_SYNC_MIN_FREE_BYTES=0` disables disk-pressure cleanup and the
+disk guard; age, byte-budget, and mirror-slot cleanup still apply. Active, held,
+unknown, and interrupted copies stay protected.
+
+Each foreground pass removes at most four copies and starts no further inspection
+after five seconds. An inspection already started retains its native 60-second
+timeout, and a started deletion finishes before returning. A large copy can therefore
+extend the pass beyond five seconds. Timed-out or incomplete holder checks retain
+the copy; a busy host can delay cleanup on subsequent commands too. The next command
+can continue trimming once verification succeeds. Payload sizes, including private Git data, are recorded during
+normal preparation without scanning every cached tree. Older mirrors with unknown
+sizes still qualify by age, vanished source, or disk/capacity pressure; unknown size
+is reported separately from measured bytes. Older wrappers reject the additional
+receipt field conservatively; use the current wrapper for reuse and recovery.
+
+The sync root still admits at most 32 mirror slots. Cleanup uses exclusive locks
+and checks for live users before deletion; allocation never bypasses a refusal.
+Slot pressure applies only when a command needs a new mirror. Protected slots
+count toward the limit. If no slot can be safely reclaimed, the run uses ordinary
+fresh staging. `staging inspect` identifies idle mirrors, and
+`staging recover <id>` can remove one under its exclusive lock.
 Interrupted commands retain the existing witness, claim, and diagnostic recovery
 requirements.
 An eviction records disposal before deleting bytes and keeps its slot reserved

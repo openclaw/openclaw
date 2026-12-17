@@ -119,7 +119,12 @@ export class KnowledgeStorage extends StorageConversations {
       return vault.evidenceRead(input, withdrawn);
     });
   }
-  async search(input: SearchInput, access: VaultAccess, minScore?: number) {
+  async search(
+    input: SearchInput,
+    access: VaultAccess,
+    minScore?: number,
+    includeMatchOffset = false,
+  ) {
     return this.run(access, async (vault) => {
       const data = await vault.scan();
       access.assertCurrent();
@@ -132,6 +137,7 @@ export class KnowledgeStorage extends StorageConversations {
           this.config.vaultId,
           withdrawnIds(db, this.retrievalBinding(access)),
           minScore,
+          includeMatchOffset,
         ),
       );
       // Historical searches also include records outside their validity period.
