@@ -356,10 +356,9 @@ it("reclaims eligible ready cron run rows with tightened policy, rejects invalid
       forceNew: true,
       resumeSessionId: resumeId,
     };
-    await expect(
-      prepareCronSession({ ...input, requireResume: true }),
-      label,
-    ).rejects.toThrow("The interrupted automation session is unavailable");
+    await expect(prepareCronSession({ ...input, requireResume: true }), label).rejects.toThrow(
+      "The interrupted automation session is unavailable",
+    );
     const fresh = await prepareCronSession(input);
     expect(fresh.isNewSession, label).toBe(true);
     expect(fresh.sessionEntry.sessionId, label).not.toBe(resumeId);
