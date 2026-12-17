@@ -104,7 +104,7 @@ export function CronView(props: CronProps) {
 function OverviewNotices(props: CronProps) {
   return (
     <>
-      <Show when={!props.activityOpen && props.gateway} keyed>
+      <Show when={props.connected && !props.activityOpen && props.gateway} keyed>
         {(gateway) => <AutomationResetReview gateway={gateway} />}
       </Show>
       <Show when={props.status?.enabled === false}>
