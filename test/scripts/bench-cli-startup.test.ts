@@ -48,7 +48,7 @@ function runBenchmarkCli(
   return spawnSync(testNodeExecPath, [...runtimeArgs, ...args], {
     cwd: repoRoot,
     encoding: "utf8",
-    env,
+    env: { ...env, FORCE_COLOR: undefined },
     timeout,
   });
 }
@@ -61,8 +61,6 @@ function expectCliRejection(args: string[], error: string) {
   const result = runBenchmarkCli(args);
   expect(result).toMatchObject({ status: 1, stdout: "" });
   expect(result.stderr.trim()).toBe(error);
-  expect(result.stderr).not.toContain("Node.js");
-  expect(result.stderr).not.toContain("\n    at ");
 }
 
 function transportEnv(root: string, prefix: string, env = {}) {

@@ -11276,6 +11276,9 @@ describe("package artifact reuse", () => {
   it("shards broad native live tests instead of one serial live-all job", () => {
     const workflow = readFileSync(LIVE_E2E_WORKFLOW, "utf8");
     const nativeLiveJob = workflowJob(LIVE_E2E_WORKFLOW, "validate_live_provider_suites");
+    expect(workflowStep(nativeLiveJob, "Run ${{ matrix.label }}").env).toMatchObject({
+      OPENCLAW_LIVE_SUITE_ID: "${{ matrix.suite_id }}",
+    });
     const selection = workflowStep(nativeLiveJob, "Select native live suite");
 
     expect(workflow).not.toContain("suite_id: live-all");
@@ -14932,6 +14935,12 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     expect(telegramDispatch.run).toContain('[[ "$child_head_sha" != "$PARENT_WORKFLOW_SHA" ]]');
     expect(telegramDispatch.run).not.toContain("commits/main");
     expect(telegramDispatch.run).not.toContain("dispatch_attempt");
+    expect(telegramDispatch.run).toContain("for _ in $(seq 1 1080); do");
+    expect(telegramDispatch.run).toContain("if ((read_failures <= 3)); then");
+    expect(telegramDispatch.run).toContain('if [[ "$conclusion" != "success" ]]; then');
+    expect(
+      telegramDispatch.run?.slice(telegramDispatch.run.indexOf("read_failures=0")),
+    ).not.toContain("gh workflow run");
     expect(telegramCaller["continue-on-error"]).toBeUndefined();
     expect(telegramCaller.outputs?.identity_verified).toBe(
       "${{ steps.dispatch.outputs.identity_verified }}",

@@ -149,10 +149,14 @@ function hasThinkingSwitch(template: unknown): boolean {
   return found;
 }
 
-function readLlamaServerParameterCount(row: LlamaServerModelWire) {
+function hasLlamaServerRuntime(row: LlamaServerModelWire) {
   const status = normalizeStatus(row.status?.value);
   const hasRuntime = !row.status || status === "loaded" || status === "sleeping";
-  return row.status?.failed !== true && hasRuntime
+  return row.status?.failed !== true && hasRuntime;
+}
+
+function readLlamaServerParameterCount(row: LlamaServerModelWire) {
+  return hasLlamaServerRuntime(row)
     ? (asPositiveSafeInteger(row.meta?.n_params) ?? asPositiveSafeInteger(row.parameterCount))
     : undefined;
 }
@@ -167,6 +171,30 @@ export function isLlamaServerCatalogModel(
     row.status?.value !== "downloading" &&
     row.status?.value !== "incomplete"
   );
+}
+
+// A server can expose both per-slot capacity and a tighter compatible API limit.
+export function readLlamaServerServingLimit(
+  row: LlamaServerModelWire,
+  props?: LlamaServerPropsWire,
+  peers?: readonly LlamaServerModelWire[],
+) {
+  const slot =
+    asPositiveSafeInteger(props?.default_generation_settings?.n_ctx) ??
+    asPositiveSafeInteger(props?.n_ctx);
+  let limit = Infinity;
+  // Props describe the active slot. Only use listing metadata for ready
+  // rows without props, taking the tighter cap across equivalent chat rows.
+  for (const peer of peers ?? [row]) {
+    if (hasLlamaServerRuntime(peer)) {
+      limit = Math.min(
+        limit,
+        asPositiveSafeInteger(peer.max_model_len) ?? Infinity,
+        slot ?? asPositiveSafeInteger(peer.meta?.n_ctx) ?? Infinity,
+      );
+    }
+  }
+  return Number.isFinite(limit) ? limit : undefined;
 }
 
 export function mapLlamaServerModel(
@@ -190,10 +218,7 @@ export function mapLlamaServerModel(
     : count;
   const nativeContextWindow =
     asPositiveSafeInteger(row.context_length) ?? asPositiveSafeInteger(row.meta?.n_ctx_train);
-  const runtimeContextWindow =
-    asPositiveSafeInteger(props?.default_generation_settings?.n_ctx) ??
-    asPositiveSafeInteger(props?.n_ctx) ??
-    asPositiveSafeInteger(row.meta?.n_ctx);
+  const runtimeContextWindow = readLlamaServerServingLimit(row, props, peers);
   const contextWindow =
     nativeContextWindow ??
     runtimeContextWindow ??

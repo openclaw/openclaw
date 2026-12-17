@@ -163,9 +163,11 @@ suite.define(() => {
       const full = meta
         .locator('[data-chat-model-option="meta/muse-wonder-full-1.0-contributor"]')
         .first();
+      await menu.locator("[data-chat-model-search]").fill("meta/muse-wonder-full-1.0-contributor");
       await revealChatModelOption(picker, "meta/muse-wonder-full-1.0-contributor");
       expect(await full.textContent()).toContain("Muse Wonder Full Contributor");
-      expect(await meta.locator("[data-chat-model-option]").count()).toBe(8);
+      await menu.locator("[data-chat-model-search]").fill("");
+      await expect.poll(() => meta.locator("[data-chat-model-option]").count()).toBe(8);
       const frame = await takeControlUiScreenshotFrame(page, menu, [full], {
         elements: [menu],
         scrollTo: full,
