@@ -9,6 +9,7 @@ import { retainRuntimePluginWork } from "../agents/runtime-plugin-work.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/io.js";
 import { resolveConfigWidePluginMetadataSnapshotAsync } from "../config/io.plugin-metadata.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { validateConfigObjectWithPlugins } from "../config/validation.js";
 import { NativeWorker } from "../infra/worker-native-handle.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -307,7 +308,10 @@ async function verifyInstalledPackageRetention(
         entries: { ...initialConfig.plugins?.entries, "installed-probe": { enabled: true } },
       },
     };
-    const writeInstall = (installedAt?: string, version = "1.0.0") =>
+    const writeInstall = ({
+      version = "1.0.0",
+      ...installFields
+    }: Pick<PluginInstallRecord, "installedAt" | "integrity" | "version"> = {}) =>
       writePersistedInstalledPluginIndex(
         loadInstalledPluginIndex({
           config,
@@ -319,7 +323,7 @@ async function verifyInstalledPackageRetention(
               spec: `installed-probe@${version}`,
               version,
               installPath: packageDir,
-              ...(installedAt ? { installedAt } : {}),
+              ...installFields,
             },
           },
         }),
@@ -753,13 +757,14 @@ async function verifyInstalledPackageRetention(
       }
       return;
     }
+    await writeInstall({ installedAt: "2026-09-06T00:00:00.000Z" });
     const unchangedReceipt = await refresh();
     expect(await probe("installed-probe")).toEqual(first);
     expect(await probe("sibling")).toEqual(sibling);
     expect(unchangedReceipt.application.pluginIds).toEqual([]);
 
     fs.writeFileSync(path.join(packageDir, "dist", "helper.cjs"), 'module.exports = "B";');
-    await writeInstall("2026-09-07T00:00:00.000Z");
+    await writeInstall({ installedAt: "2026-09-07T00:00:00.000Z", integrity: "sha512-updated" });
     const changedReceipt = await refresh();
     expect(runtime.pluginMetadataSnapshot?.index.installRecords["installed-probe"]).toMatchObject({
       installedAt: "2026-09-07T00:00:00.000Z",
@@ -888,7 +893,7 @@ async function verifyInstalledPackageRetention(
         packageManifestPath,
         JSON.stringify({ ...packageManifest, version: "1.1.0" }),
       );
-      await writeInstall("2026-09-08T00:00:00.000Z", "1.1.0");
+      await writeInstall({ installedAt: "2026-09-08T00:00:00.000Z", version: "1.1.0" });
       const drainEntered = createDeferredCore();
       const wait = previousInstance.waitForRetainedWork.bind(previousInstance);
       const observation = vi

@@ -58,10 +58,15 @@ export function resolveModelRuntimeReloadPaths(
   previousConfig: OpenClawConfig,
   nextConfig: OpenClawConfig,
 ): string[] {
+  return resolveRuntimeReloadPaths(plan, diffConfigPaths(previousConfig, nextConfig));
+}
+
+export function resolveRuntimeReloadPaths(
+  plan: GatewayReloadPlan,
+  additionalPaths: string[] = [],
+): string[] {
   const noopTimestamps = new Set(plan.noopPaths.filter(isPluginInstallTimestampPath));
-  return [...plan.changedPaths, ...diffConfigPaths(previousConfig, nextConfig)].filter(
-    (path) => !noopTimestamps.has(path),
-  );
+  return [...plan.changedPaths, ...additionalPaths].filter((path) => !noopTimestamps.has(path));
 }
 
 const PROVIDER_AUTH_RELEVANT_CONFIG_ROOTS = new Set([
