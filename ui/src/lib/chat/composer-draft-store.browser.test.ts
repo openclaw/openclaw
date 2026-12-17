@@ -235,11 +235,15 @@ it.each(pendingRecoveryCases)(
         { expectedRevision: 0, writeId: "unread" },
       );
       expect(saved.status).toBe("persisted");
-      const blocked = vi.spyOn(IDBIndex.prototype, "getAll").mockImplementation(() => {
-        throw new DOMException("Recovery unavailable", "UnknownError");
-      });
-      onTestFinished(() => blocked.mockRestore());
-      const { state, persistence } = open();
+      const blockLookup = () => {
+        const blocked = vi.spyOn(IDBIndex.prototype, "getAll").mockImplementation(() => {
+          throw new DOMException("Recovery unavailable", "UnknownError");
+        });
+        onTestFinished(() => blocked.mockRestore());
+        return blocked;
+      };
+      const blocked = blockLookup();
+      const { state, owner, persistence } = open();
       await persistence.restoring;
       state.chatRunId = "active-run";
       state.handleChatDraftChange("/approve approval-1 allow-once");
@@ -265,6 +269,17 @@ it.each(pendingRecoveryCases)(
         expect.objectContaining({ message: "/status", attachments: undefined }),
         expect.anything(),
       );
+      expect(
+        appendChatAttachmentFiles(
+          [new File(["added bytes"], "added.png", { type: "image/png" })],
+          owner.attachmentInputProps(state),
+        ),
+      ).toBe(1);
+      const readyBytes = () => state.chatAttachments.map(getChatAttachmentDataUrl);
+      await expect.poll(readyBytes).toEqual([added]);
+      state.handleChatDraftChange("A regular attachment-bearing send");
+      await handleSendChat(state);
+      expect(state.chatMessage).toBe("A regular attachment-bearing send");
       const openSessionCompanion = vi.fn(async () => {});
       const forkChatSession = vi.fn(async () => "completed" as const);
       state.openSessionCompanion = openSessionCompanion;
@@ -280,14 +295,36 @@ it.each(pendingRecoveryCases)(
         companion: [["What changed?"]],
         fork: [["Follow-up"]],
       });
+      expect(readyBytes()).toEqual([added]);
+      blocked.mockRestore();
+      const lookup = holdComposerDraftLookup();
+      persistence.persistChangedState();
+      const releaseLookup = await lookup;
+      state.handleChatDraftChange("/btw While the lookup is held?");
+      const companion = handleSendChat(state);
+      try {
+        await expect
+          .poll(() => openSessionCompanion.mock.calls)
+          .toEqual([["What changed?"], ["While the lookup is held?"]]);
+        expect(readyBytes()).toEqual([added]);
+      } finally {
+        releaseLookup();
+        await companion;
+      }
+      await persistence.restoring;
+      const restoredBytes = ["data:text/plain;base64," + btoa("original bytes"), added];
+      expect(readyBytes()).toEqual(restoredBytes);
+      await expect
+        .poll(async () => {
+          const result = await draftApi.readDurableComposerDraft(scope);
+          return result.status === "found"
+            ? Promise.all(result.draft.attachments.map(({ blob }) => blob.text()))
+            : result.status;
+        })
+        .toEqual(["original bytes", "added bytes"]);
+      state.handleChatDraftChange("/export-session");
       persistence.stop();
-      expect(
-        persistChatComposerState(state, state.sessionKey, {
-          draft: "/export-session",
-          attachmentVersion: "unread",
-          attachmentManifest: { visible: ["unread"] },
-        }),
-      ).toBe(true);
+      const blockedKnown = blockLookup();
       const reopened = open();
       await reopened.persistence.restoring;
       const exportCurrentChat = vi.fn(() => "downloaded" as const);
@@ -300,13 +337,13 @@ it.each(pendingRecoveryCases)(
       await handleSendChat(reopened.state);
       reopened.state.handleChatDraftChange("/fork Still protected");
       await handleSendChat(reopened.state);
-      expect(openSessionCompanion).toHaveBeenCalledOnce();
+      expect(openSessionCompanion).toHaveBeenCalledTimes(2);
       expect(forkChatSession).toHaveBeenCalledOnce();
       expect(request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(2);
-      blocked.mockRestore();
+      blockedKnown.mockRestore();
       reopened.persistence.persistChangedState();
       await reopened.persistence.restoring;
-      expect(reopened.state.chatAttachments.map(readPastedText)).toEqual(["original bytes"]);
+      expect(reopened.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual(restoredBytes);
       return;
     }
     first.state.chatAttachments = [

@@ -185,12 +185,11 @@ export class ChatComposerPersistence {
     if (!state || !scope || !pending) {
       return undefined;
     }
-    const canSendWithoutUnknownAttachments = (unresolved: UnresolvedComposerAttachments) =>
+    const hasNoAttachmentReferences = (unresolved: UnresolvedComposerAttachments) =>
       unresolved.manifest === undefined &&
       unresolved.version === undefined &&
-      !state.chatGoalDraftMode &&
-      !state.chatAttachments?.length;
-    if (policy === "known" && canSendWithoutUnknownAttachments(pending)) {
+      !state.chatGoalDraftMode;
+    if (policy === "known" && hasNoAttachmentReferences(pending)) {
       return undefined;
     }
     if (pending.manifest) {
@@ -217,7 +216,8 @@ export class ChatComposerPersistence {
         (!unresolved ||
           (outcome === "unavailable" &&
             policy === "plain-text" &&
-            canSendWithoutUnknownAttachments(unresolved)))
+            !state.chatAttachments?.length &&
+            hasNoAttachmentReferences(unresolved)))
       );
     });
   }
