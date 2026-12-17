@@ -26,8 +26,8 @@ import { loadCronRuntimeAuthorities } from "../cron/store/runtime-authority-stor
 import { replaceCronRuntimeAuthorityRows } from "../cron/store/save.kernel.js";
 import { getCronStoreKysely } from "../cron/store/schema.js";
 import type { CronStoredJob } from "../cron/types.js";
+import { readStoredDeviceIdentityReadOnly } from "../infra/device-identity-store.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
-import { loadDeviceIdentityIfPresent } from "../infra/device-identity.test-support.js";
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
@@ -942,8 +942,8 @@ describe("heartbeat cadence Doctor cutover", () => {
       } else {
         await ensureHeartbeatMonitorJobs(f.cfg, f.storePath, f.env);
       }
-      expect(loadDeviceIdentityIfPresent({ env: f.env })).toBeNull();
-      expect(loadDeviceIdentityIfPresent({ env: f.env, identityKey: "node" })).toEqual(
+      expect(readStoredDeviceIdentityReadOnly({ env: f.env })).toBeNull();
+      expect(readStoredDeviceIdentityReadOnly({ env: f.env, identityKey: "node" })).toMatchObject(
         nodeIdentity,
       );
       const job = readState(f)!.jobs[0]!;

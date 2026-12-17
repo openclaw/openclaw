@@ -175,11 +175,11 @@ The producer must have completed and published before the current run began.
 Restore has a shared ten-second deadline and does not retry requests. Missing
 history or unavailable APIs produce an empty bundle and preserve full execution.
 
-Within each eligible run, restore prefers larger archives, breaking ties by
-publication time and artifact ID. Compressed size is a coverage heuristic, not a
-guarantee of file count, complete results or compatible inputs. Invalid sizes and
-archives above the download limit are ineligible. Larger transfers can consume
-more of the same restore deadline; this preference does not change test execution.
+Within an eligible run, restore prefers larger archives, breaking ties by
+publication time and artifact ID. Compressed size estimates coverage; it does not
+guarantee file count, complete results or compatible inputs. Invalid or oversized
+archives are ineligible. Larger transfers consume more of the restore deadline.
+This preference leaves test execution unchanged.
 
 The bundle is shared through a same-run artifact. Test jobs download it without
 additional token permissions. Each bundle binds the current workflow run,
@@ -192,7 +192,9 @@ Identical top-level subtrees need no download. Only changed prior subtrees are
 expanded recursively, at most two requests at a time, avoiding the full-repository
 tree truncation limit. Every
 response must be complete, and the tree responses share a 32 MiB budget;
-comparisons with 600 or more changed paths remain ineligible. This uses the same
+comparisons with 600 or more changed paths remain ineligible. Confirmed oversized
+comparisons skip sibling archives, preserving the allowance for older runs.
+Other failures retain sibling attempts. This uses the
 ten-second restore deadline and includes removed paths, rename endpoints, and file-mode changes.
 The native inventory callback consumes this
 bound comparison; it does not substitute the launch record's comparison base.

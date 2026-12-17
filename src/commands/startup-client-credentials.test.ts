@@ -23,8 +23,8 @@ import {
   loadDeviceAuthToken as readDeviceAuthTokenForTest,
 } from "../infra/device-auth-store.js";
 import { generateStoredDeviceIdentity } from "../infra/device-identity-material.js";
+import { readStoredDeviceIdentityReadOnly } from "../infra/device-identity-store.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
-import { loadDeviceIdentityIfPresent } from "../infra/device-identity.test-support.js";
 import { listDirectoryTreeStrictSync } from "../infra/directory-walk.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
 import {
@@ -192,7 +192,7 @@ describe("automatic client credential preparation", () => {
   }
   type Fixture = Awaited<ReturnType<typeof bootstrap>>;
   async function expectCredentials(fixture: Fixture) {
-    expect(loadDeviceIdentityIfPresent({ env: fixture.env })).toEqual(fixture.identity);
+    expect(readStoredDeviceIdentityReadOnly({ env: fixture.env })).toMatchObject(fixture.identity);
     expect(
       await readDeviceAuthTokenForTest({
         env: fixture.env,
@@ -339,7 +339,7 @@ describe("automatic client credential preparation", () => {
       .filter((name) => name.startsWith("exec-approvals.json.migrated."));
     expect(archives).toHaveLength(1);
     expect(fs.readFileSync(path.join(fixture.root, archives[0]!), "utf8")).toBe(source);
-    expect(loadDeviceIdentityIfPresent({ env: fixture.env })).toEqual(fixture.identity);
+    expect(readStoredDeviceIdentityReadOnly({ env: fixture.env })).toMatchObject(fixture.identity);
   });
 
   it.each([false, true])(
@@ -399,7 +399,9 @@ describe("automatic client credential preparation", () => {
         );
         expect(database.prepare("PRAGMA integrity_check").get()?.integrity_check).toBe("ok");
       }
-      expect(loadDeviceIdentityIfPresent({ env: fixture.env })?.deviceId).toBe(identity.deviceId);
+      expect(readStoredDeviceIdentityReadOnly({ env: fixture.env })?.deviceId).toBe(
+        identity.deviceId,
+      );
       expect(
         await readDeviceAuthTokenForTest({
           env: fixture.env,
@@ -494,7 +496,7 @@ describe("automatic client credential preparation", () => {
     } finally {
       sql.restore();
     }
-    expect(loadDeviceIdentityIfPresent({ env: fixture.env })).toEqual(fixture.identity);
+    expect(readStoredDeviceIdentityReadOnly({ env: fixture.env })).toMatchObject(fixture.identity);
   });
 
   it("recovers a rebound fresh bootstrap without changing credentials or another root", async () => {

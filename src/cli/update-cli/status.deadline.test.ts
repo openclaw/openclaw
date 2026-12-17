@@ -45,6 +45,7 @@ const overrides = {
   },
   "../../gateway/call.js": { callGateway: async () => ({}) },
   "../../infra/device-identity-async.js": { loadDeviceIdentityIfPresentAsync: async () => null },
+  "../../infra/device-identity.js": { loadDeviceIdentityIfPresent: () => null },
   "../../infra/channels-status-issues.js": { collectChannelStatusIssues: () => [] },
 };
 for (const [module, exports] of Object.entries(overrides)) {

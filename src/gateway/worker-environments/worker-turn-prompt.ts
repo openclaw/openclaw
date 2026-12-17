@@ -44,6 +44,7 @@ import { logWarn } from "../../logger.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { resolveProviderRuntimePluginHandle } from "../../plugins/provider-hook-runtime.js";
 import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.js";
+import { projectToolGrant } from "../../shared/tool-grant.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
 import type { WorkerGatewayToolRuntime } from "./worker-gateway-tool-contract.js";
 import { resolveWorkerTurnTranscriptTarget } from "./worker-turn-transcript-target.js";
@@ -98,6 +99,7 @@ export async function prepareWorkerTurnPrompt(params: {
   });
   const attempt = {
     ...turn,
+    ...projectToolGrant(turn.toolsAllow),
     ...additions,
     bootstrapWorkspaceDir,
     isCanonicalWorkspace: bootstrapWorkspaceDir === turn.workspaceDir,
@@ -234,6 +236,7 @@ export async function prepareWorkerTurnPrompt(params: {
     sessionAgentId: agentId,
     runtimeModel: `${model.provider}/${model.id}`,
     systemPromptText,
+    permissionNotice: prompt.permissionNotice,
     runAbortSignal: turn.abortSignal,
     projectMemoryBudget: prompt.projectMemoryBudget,
     hasBaselineTools: () => projection.tools.length > 0,
@@ -296,11 +299,13 @@ export async function prepareWorkerTurnPrompt(params: {
       state,
       routeKey,
       systemPrompt: systemPromptText,
+      permissionNotice: prompt.permissionNotice,
       entries,
       historyBoundaryCount: params.manager.getBoundaryCount(),
     });
     params.history = retirePromptUpdates(params.history, pinned.restart);
     systemPromptText = pinned.systemPrompt;
+    prompt.recordPublishedSystemPrompt?.(systemPromptText);
     commitSystemPrompt = async (manager, write) => {
       pinned.commit();
       await persistSessionSystemPrompt(state, (customType, data) =>

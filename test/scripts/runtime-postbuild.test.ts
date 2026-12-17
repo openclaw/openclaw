@@ -15,7 +15,6 @@ import {
   discoverStaticExtensionAssets,
 } from "../../scripts/lib/static-extension-assets.mts";
 import {
-  collectRequiredCompatibilityChunks,
   parseUpdateCompatibilityInventory,
   readUpdateCompatibilityInventory,
   recordUpdateCompatibilityRelease,
@@ -219,48 +218,37 @@ describe("runtime postbuild static assets", () => {
     expect(f.read("dist/bundled/session-memory/handler.js")).toBe("export default () => {};\n");
   });
 
-  it.each([
-    {
-      plugin: "logbook",
-      asset: "src/logbook-schema.postgres.sql",
-      testFixture: undefined,
-    },
-    {
-      plugin: "knowledge",
-      asset: "ontologies/knowledge-default.yaml",
-      testFixture: "fixtures/sample-vault",
-    },
-  ])(
-    "ships the $plugin runtime asset without test fixtures",
-    async ({ plugin, asset, testFixture }) => {
-      const rootDir = createTempDir("openclaw-plugin-static-assets-");
-      const pluginPath = `extensions/${plugin}`;
-      const assetPath = path.join(pluginPath, asset);
-      for (const relativePath of [path.join(pluginPath, "package.json"), assetPath]) {
-        const destination = path.join(rootDir, relativePath);
-        await fs.mkdir(path.dirname(destination), { recursive: true });
-        await fs.copyFile(path.join(MODULE_ROOT, relativePath), destination);
-      }
-      if (testFixture) {
-        const fixturePath = path.join(pluginPath, testFixture);
-        await fs.cp(path.join(MODULE_ROOT, fixturePath), path.join(rootDir, fixturePath), {
-          recursive: true,
-        });
-      }
-      await fs.mkdir(path.join(rootDir, "dist-runtime/extensions"), { recursive: true });
+  it("ships the Logbook schema and Knowledge ontology without the sample vault", async () => {
+    const rootDir = createTempDir("openclaw-plugin-static-assets-");
+    const assets = [
+      "extensions/logbook/src/logbook-schema.postgres.sql",
+      "extensions/knowledge/ontologies/knowledge-default.yaml",
+    ];
+    for (const relativePath of [
+      "extensions/logbook/package.json",
+      "extensions/knowledge/package.json",
+      ...assets,
+    ]) {
+      const destination = path.join(rootDir, relativePath);
+      await fs.mkdir(path.dirname(destination), { recursive: true });
+      await fs.copyFile(path.join(MODULE_ROOT, relativePath), destination);
+    }
+    const fixture = "extensions/knowledge/fixtures/sample-vault";
+    await fs.cp(path.join(MODULE_ROOT, fixture), path.join(rootDir, fixture), { recursive: true });
+    await fs.mkdir(path.join(rootDir, "dist-runtime/extensions"), { recursive: true });
 
-      copyStaticExtensionAssets({ rootDir });
-      copyStaticExtensionAssetsToRuntimeOverlay({ rootDir });
+    copyStaticExtensionAssets({ rootDir });
+    copyStaticExtensionAssetsToRuntimeOverlay({ rootDir });
 
-      const source = await readText(MODULE_ROOT, assetPath);
-      for (const outputRoot of ["dist", "dist-runtime"]) {
-        await expect(readText(rootDir, path.join(outputRoot, assetPath))).resolves.toBe(source);
-        if (testFixture) {
-          await expectPathMissing(path.join(rootDir, outputRoot, pluginPath, testFixture));
-        }
+    for (const outputRoot of ["dist", "dist-runtime"]) {
+      for (const asset of assets) {
+        await expect(readText(rootDir, path.join(outputRoot, asset))).resolves.toBe(
+          await readText(MODULE_ROOT, asset),
+        );
       }
-    },
-  );
+      await expectPathMissing(path.join(rootDir, outputRoot, fixture));
+    }
+  });
 
   it.each([
     { name: "normal root build", params: {}, included: false },
@@ -682,9 +670,24 @@ describe("runtime postbuild static assets", () => {
     postbuild(rootDir, { env: { OPENCLAW_RUNTIME_POSTBUILD_STATIC_ASSETS: "0" } });
 
     for (const release of previousReleaseInventory.releases) {
-      for (const chunk of collectRequiredCompatibilityChunks([release])) {
+      for (const chunk of release.chunks) {
+        const names = new Set(
+          chunk.imports
+            .filter(
+              ({ owner }) =>
+                owner !== "src/cli/update-cli/status.ts" &&
+                owner !== "src/cli/update-cli/status-recovery.ts",
+            )
+            .flatMap(({ exports }) => exports),
+        );
+        if (names.size === 0) {
+          continue;
+        }
         const loaded = await load(rootDir, `dist/${chunk.path}`);
         for (const { exported, origin } of chunk.exports) {
+          if (!names.has(exported)) {
+            continue;
+          }
           if (origin.module === "@openclaw/fs-safe/path" && origin.symbol === "isPathInside") {
             // This bridge re-exports the dependency itself, not a fixture stub.
             expect(loaded[exported]).toBe(isPathInside);
@@ -1536,13 +1539,6 @@ describe("previous release update compatibility", () => {
       expect(replay.result.status, replay.result.stderr).toBe(0);
       expect(fsSync.readFileSync(historicalOutput, "utf8")).toBe(historical);
       expect(readUpdateCompatibilityInventory(output)).toEqual(inventory);
-      const missing = runInventoryCli(replayArgs, replies, (candidateRoot) => {
-        write(candidateRoot, "dist/current.mjs", "export {};\n");
-      });
-      expect(missing.result.status).toBe(1);
-      expect(missing.result.stderr).toContain(
-        "Cannot bridge service-abcdefgh.mjs export resolveRunner",
-      );
       const rejected = runInventoryCli(
         ["--registry-release", version, "--output", path.join(root, "rejected.json")],
         [

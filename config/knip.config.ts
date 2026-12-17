@@ -38,6 +38,7 @@ function bundledPluginFile(pluginId: string, relativePath: string, suffix = ""):
 // Package scripts, workflows, Docker scenarios, and documented maintainer commands invoke these
 // files by path. They are executable roots rather than importable library modules.
 const repositoryScriptEntries = [
+  "scripts/lib/npm-packlist-worker.mjs!",
   "scripts/ci-qa-runtime.mts!",
   "scripts/ci-vitest-worker-seed.mts!",
   "scripts/install.sh!",
@@ -1140,11 +1141,9 @@ function compileUpdateCompatibilityConsumers(rootDir: string): string[] {
     path.join(rootDir, "scripts/lib/update-compat-inventory.json"),
   );
   const recordedOrigins = new Map<string, { module: string; symbol: string }>();
-  for (const release of inventory.releases) {
-    for (const chunk of collectRequiredCompatibilityChunks([release])) {
-      for (const { origin } of chunk.exports) {
-        recordedOrigins.set(`${origin.module}:${origin.symbol}`, origin);
-      }
+  for (const chunk of collectRequiredCompatibilityChunks(inventory.releases)) {
+    for (const { origin } of chunk.exports) {
+      recordedOrigins.set(`${origin.module}:${origin.symbol}`, origin);
     }
   }
   const imports: string[] = [];

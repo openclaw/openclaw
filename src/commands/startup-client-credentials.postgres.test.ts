@@ -25,8 +25,8 @@ import { withDatabaseEngineSelection } from "../infra/database-engine/context.js
 import { openEngineStore } from "../infra/database-engine/open.js";
 import { getPostgresPhysicalFacts } from "../infra/database-engine/physical-facts.js";
 import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
+import { readStoredDeviceIdentityReadOnly } from "../infra/device-identity-store.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
-import { loadDeviceIdentityIfPresent } from "../infra/device-identity.test-support.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
@@ -243,7 +243,7 @@ describe.skipIf(!connection)("PostgreSQL missing credential Doctor CLI recovery"
       source_state: "none/unshipped",
       phase: "complete",
     });
-    expect(loadDeviceIdentityIfPresent({ env: f.env })).toEqual(f.identity);
+    expect(readStoredDeviceIdentityReadOnly({ env: f.env })).toMatchObject(f.identity);
 
     replaceAnchor(f.anchor);
     const recovery = await inspectRepair(f);
@@ -291,7 +291,7 @@ describe.skipIf(!connection)("PostgreSQL missing credential Doctor CLI recovery"
         ),
       },
     });
-    expect(loadDeviceIdentityIfPresent({ env: f.env })).toBeNull();
+    expect(readStoredDeviceIdentityReadOnly({ env: f.env })).toBeNull();
     {
       using owner = openClientCredentialCustody(f.env, { readOnly: true })!;
       expect(
@@ -303,7 +303,7 @@ describe.skipIf(!connection)("PostgreSQL missing credential Doctor CLI recovery"
     replaceAnchor(f.anchor);
     const later = await doctor(f, ["--repair", "--yes"]);
     expect(later.code, later.stderr).toBe(0);
-    expect(loadDeviceIdentityIfPresent({ env: f.env })).toEqual(replacementIdentity);
+    expect(readStoredDeviceIdentityReadOnly({ env: f.env })).toMatchObject(replacementIdentity);
     expect(receipt(f.env)?.receipt.sharedFile).toEqual(readClientCredentialFileIdentity(f.anchor));
     for (const [name, bytes] of Object.entries(retained)) {
       expect(fs.readFileSync(path.join(legacy, name), "utf8")).toBe(bytes);
@@ -325,7 +325,7 @@ describe.skipIf(!connection)("PostgreSQL missing credential Doctor CLI recovery"
     const migrated = await doctor(f, ["--fix", "--non-interactive"]);
     expect(migrated.code, migrated.stderr || migrated.stdout).toBe(0);
     expect(migrated.stdout + migrated.stderr).not.toContain("Create new local client identities?");
-    expect(loadDeviceIdentityIfPresent({ env: f.env })?.deviceId).toBe(f.identity.deviceId);
+    expect(readStoredDeviceIdentityReadOnly({ env: f.env })?.deviceId).toBe(f.identity.deviceId);
     using owner = openClientCredentialCustody(f.env, { readOnly: true })!;
     expect(
       owner.database
@@ -399,7 +399,7 @@ describe.skipIf(!connection)("PostgreSQL missing credential Doctor CLI recovery"
     const unchanged = await doctor(healthy);
     expect(unchanged.code, unchanged.stderr).toBe(0);
     expect(fs.readFileSync(healthy.local)).toEqual(bytes);
-    expect(loadDeviceIdentityIfPresent({ env: healthy.env })).toEqual(healthy.identity);
+    expect(readStoredDeviceIdentityReadOnly({ env: healthy.env })).toMatchObject(healthy.identity);
     const sqlite = await bootstrap("sqlite");
     fs.rmSync(path.dirname(sqlite.local), { recursive: true });
     const ordinary = await inspectRepair(sqlite);

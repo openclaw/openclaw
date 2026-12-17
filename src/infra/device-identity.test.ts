@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { withTempDir } from "../test-utils/temp-dir.js";
 import { withClientCredentialStore } from "./client-credential-store.test-support.js";
 import { normalizeLegacyDeviceIdentity } from "./device-identity-legacy.js";
+import { readStoredDeviceIdentityReadOnly } from "./device-identity-store.js";
 import {
   deriveDeviceIdFromPublicKey,
   loadOrCreateDeviceIdentity,
@@ -12,7 +13,6 @@ import {
   signDevicePayload,
   verifyDeviceSignature,
 } from "./device-identity.js";
-import { loadDeviceIdentityIfPresent } from "./device-identity.test-support.js";
 import { repairInvalidCanonicalIdentity } from "./state-migrations.device-identity-repair.js";
 
 const SWIFT_RAW_DEVICE_ID = "56475aa75463474c0285df5dbf2bcab73da651358839e9b77481b2eab107708c";
@@ -39,7 +39,7 @@ const withIdentityStore = (run: (env: NodeJS.ProcessEnv, dir: string) => void | 
 describe("local device identity owner", () => {
   it("reads missing credentials without creating shared or local state", async () => {
     await withIdentityStore((env, stateDir) => {
-      expect(loadDeviceIdentityIfPresent({ env })).toBeNull();
+      expect(readStoredDeviceIdentityReadOnly({ env })).toBeNull();
       expect(fs.readdirSync(stateDir)).toEqual([]);
     });
   });
@@ -53,7 +53,7 @@ describe("local device identity owner", () => {
           "primary",
         );
       });
-      for (const load of [loadDeviceIdentityIfPresent, loadOrCreateDeviceIdentity]) {
+      for (const load of [readStoredDeviceIdentityReadOnly, loadOrCreateDeviceIdentity]) {
         expect(() => load({ env })).toThrow("invalid persisted device identity");
       }
       const repaired = await repairInvalidCanonicalIdentity(env, "primary");
@@ -62,7 +62,7 @@ describe("local device identity owner", () => {
       ]);
       expect(repaired.warnings).toEqual([]);
       expect(repaired.notices ?? []).toEqual([]);
-      expect(loadDeviceIdentityIfPresent({ env })).toEqual(original);
+      expect(readStoredDeviceIdentityReadOnly({ env })).toMatchObject(original);
     });
   });
 });

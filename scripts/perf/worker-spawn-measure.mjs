@@ -539,7 +539,7 @@ if (!isMainThread) {
       if (message.status === "ready") {
         ready.resolve();
       } else if (message.status === "ok") {
-        task.resolve({ at: performance.now(), value: message.value });
+        task.resolve(message.value);
       } else if (message.status === "failed") {
         fail(new Error(message.error));
       } else if (message.status === "request") {
@@ -593,15 +593,14 @@ if (!isMainThread) {
             ]
           : [],
       );
-      const { at: replyAt, value: reply } = await task.promise;
+      const reply = await task.promise;
       if (releaseTask) {
         await released.promise;
-      }
-      const firstRoundTripMs = replyAt - firstStarted;
-      const result = await probe("end");
-      if (!releaseTask) {
+      } else {
         verify(name, reply);
       }
+      const firstRoundTripMs = performance.now() - firstStarted;
+      const result = await probe("end");
       return {
         cold: coldResult,
         firstTask: result.firstTask,

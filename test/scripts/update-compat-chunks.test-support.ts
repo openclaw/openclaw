@@ -18,39 +18,37 @@ export function writeUpdateCompatibilityBuildFixture(rootDir: string): void {
   const symbols = new Map<string, { alias: string; file: string }>();
   const modules = new Map<string, { file: string; lines: string[] }>();
   const stableTargets = new Map<string, Map<string, string>>();
-  for (const release of previousReleaseInventory.releases) {
-    for (const chunk of collectRequiredCompatibilityChunks([release])) {
-      const stable = stableTargets.get(chunk.path) ?? new Map<string, string>();
-      for (const { exported, origin } of chunk.exports) {
-        const key = `${origin.module}:${origin.symbol}`;
-        let symbol = symbols.get(key);
-        if (!symbol) {
-          const module = modules.get(origin.module) ?? {
-            file: `candidate-${modules.size}.mjs`,
-            lines: [],
-          };
-          symbol = { alias: `e${symbols.size}`, file: module.file };
-          symbols.set(key, symbol);
-          module.lines.push(
-            `//#region ${origin.module}`,
-            `function ${origin.symbol}() { return ${JSON.stringify(origin.symbol)}; }`,
-            `export { ${origin.symbol} as ${symbol.alias} };`,
-            "//#endregion",
-          );
-          modules.set(origin.module, module);
-        }
-        const relative = path
-          .relative(path.dirname(chunk.path), symbol.file)
-          .split(path.sep)
-          .join("/");
-        stable.set(
-          exported,
-          `export { ${symbol.alias} as ${exported} } from ${JSON.stringify(relative.startsWith(".") ? relative : `./${relative}`)};`,
+  for (const chunk of collectRequiredCompatibilityChunks(previousReleaseInventory.releases)) {
+    const stable = stableTargets.get(chunk.path) ?? new Map<string, string>();
+    for (const { exported, origin } of chunk.exports) {
+      const key = `${origin.module}:${origin.symbol}`;
+      let symbol = symbols.get(key);
+      if (!symbol) {
+        const module = modules.get(origin.module) ?? {
+          file: `candidate-${modules.size}.mjs`,
+          lines: [],
+        };
+        symbol = { alias: `e${symbols.size}`, file: module.file };
+        symbols.set(key, symbol);
+        module.lines.push(
+          `//#region ${origin.module}`,
+          `function ${origin.symbol}() { return ${JSON.stringify(origin.symbol)}; }`,
+          `export { ${origin.symbol} as ${symbol.alias} };`,
+          "//#endregion",
         );
+        modules.set(origin.module, module);
       }
-      if (!hashed.has(chunk.path)) {
-        stableTargets.set(chunk.path, stable);
-      }
+      const relative = path
+        .relative(path.dirname(chunk.path), symbol.file)
+        .split(path.sep)
+        .join("/");
+      stable.set(
+        exported,
+        `export { ${symbol.alias} as ${exported} } from ${JSON.stringify(relative.startsWith(".") ? relative : `./${relative}`)};`,
+      );
+    }
+    if (!hashed.has(chunk.path)) {
+      stableTargets.set(chunk.path, stable);
     }
   }
   for (const [relative, exports] of stableTargets) {

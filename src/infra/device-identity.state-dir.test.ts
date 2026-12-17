@@ -3,8 +3,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
+import { readStoredDeviceIdentityReadOnly } from "./device-identity-store.js";
 import { loadOrCreateDeviceIdentity } from "./device-identity.js";
-import { loadDeviceIdentityIfPresent } from "./device-identity.test-support.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -16,7 +16,7 @@ describe("device identity state dir defaults", () => {
     async (relativePath) => {
       await withTempDir("openclaw-identity-path-", async (rootDir) => {
         const databasePath = path.join(rootDir, "fixtures", relativePath);
-        expect(() => loadDeviceIdentityIfPresent({ path: databasePath })).toThrow(
+        expect(() => readStoredDeviceIdentityReadOnly({ path: databasePath })).toThrow(
           "client/credentials.sqlite",
         );
         expect(() => loadOrCreateDeviceIdentity({ path: databasePath })).toThrow(
@@ -35,8 +35,8 @@ describe("device identity state dir defaults", () => {
       const second = loadOrCreateDeviceIdentity({ path: secondPath });
 
       expect(first.deviceId).not.toBe(second.deviceId);
-      expect(loadDeviceIdentityIfPresent({ path: firstPath })).toEqual(first);
-      expect(loadDeviceIdentityIfPresent({ path: secondPath })).toEqual(second);
+      expect(readStoredDeviceIdentityReadOnly({ path: firstPath })).toMatchObject(first);
+      expect(readStoredDeviceIdentityReadOnly({ path: secondPath })).toMatchObject(second);
       expect(fs.readdirSync(rootDir).toSorted()).toEqual(["first", "second"]);
     });
   });
@@ -46,7 +46,7 @@ describe("device identity state dir defaults", () => {
       const identity = loadOrCreateDeviceIdentity();
       const databasePath = path.join(stateDir, "client", "credentials.sqlite");
 
-      expect(loadDeviceIdentityIfPresent()).toEqual(identity);
+      expect(readStoredDeviceIdentityReadOnly()).toMatchObject(identity);
       expect(fs.existsSync(databasePath)).toBe(true);
       expect(fs.readdirSync(stateDir)).toEqual(["client"]);
     });
@@ -76,7 +76,7 @@ describe("device identity state dir defaults", () => {
 
       const identity = loadOrCreateDeviceIdentity({ env });
 
-      expect(loadDeviceIdentityIfPresent({ env })).toEqual(identity);
+      expect(readStoredDeviceIdentityReadOnly({ env })).toMatchObject(identity);
       expect(fs.readdirSync(stateDir)).toEqual(["client"]);
       expect(fs.existsSync(path.join(fakeHome, ".openclaw"))).toBe(false);
     });
@@ -86,7 +86,7 @@ describe("device identity state dir defaults", () => {
     await withStateDirEnv("openclaw-identity-state-", async ({ stateDir }) => {
       const databasePath = path.join(stateDir, "client", "credentials.sqlite");
 
-      expect(loadDeviceIdentityIfPresent()).toBeNull();
+      expect(readStoredDeviceIdentityReadOnly()).toBeNull();
       expect(fs.existsSync(databasePath)).toBe(false);
     });
   });

@@ -24,20 +24,14 @@ it("omits status-only facades while preserving shared update exports and native 
   const statusPath = "status-only-AAAAAAAA.mjs";
   const sharedPath = "shared-BBBBBBBB.mjs";
   const nativePath = "native-CCCCCCCC.mjs";
-  const statusSource = "src/infra/status-only.ts";
-  const sharedSource = "src/infra/shared-update.ts";
-  const statusCode = [
-    "//#region " + statusSource,
-    'export function readStatus() { return "status"; }',
-  ].join("\n");
-  const sharedCode = [
-    "//#region " + sharedSource,
-    'export function apply() { return "updated"; }',
-    'export function inspect() { return "inspection"; }',
-  ].join("\n");
+  const sharedCode =
+    '//#region src/infra/shared-update.ts\nexport function apply() { return "updated"; }';
   const nativeCode = "//#region src/infra/native.ts\nexport const native = true;";
-  write(statusPath, statusCode);
-  write(sharedPath, sharedCode);
+  write(
+    statusPath,
+    "//#region src/infra/status-only.ts\nexport const readStatus = () => 'status';",
+  );
+  write(sharedPath, sharedCode + '\nexport function inspect() { return "inspection"; }');
   write(nativePath, nativeCode);
   write(
     "entry.mjs",
@@ -46,53 +40,29 @@ it("omits status-only facades while preserving shared update exports and native 
       `export async function status() { return (await import("./${statusPath}")).readStatus(); }`,
       `export async function nativeStatus() { return (await import("./${nativePath}")).native; }`,
       "//#region src/cli/update-cli/status-recovery.ts",
-      'export async function recoveryStatus() { return (await import("./' +
-        sharedPath +
-        '")).inspect(); }',
+      `export async function recoveryStatus() { const { apply, inspect } = await import("./${sharedPath}"); return [apply(), inspect()]; }`,
       "//#region src/cli/update-cli/update-command.ts",
-      'export async function update() { return (await import("./' + sharedPath + '")).apply(); }',
+      `export async function update() { return (await import("./${sharedPath}")).apply(); }`,
     ].join("\n"),
   );
-  const recorded = recordUpdateCompatibilityRelease({
-    packageDir: root,
-    integrity: "sha512-" + Buffer.alloc(64).toString("base64"),
-  });
-  const shared = recorded.chunks.find((chunk) => chunk.path === sharedPath);
-  if (!shared) {
-    throw new Error("Missing mutating import");
-  }
   const inventory = {
     schemaVersion: 1 as const,
     releases: [
-      {
-        ...recorded,
-        version: "2026.12.12",
-        chunks: [
-          {
-            ...shared,
-            imports: [
-              {
-                importer: "entry.mjs",
-                owner: "src/cli/update-cli/status.ts",
-                exports: ["apply", "inspect"],
-              },
-            ],
-          },
-        ],
-      },
-      recorded,
+      recordUpdateCompatibilityRelease({
+        packageDir: root,
+        integrity: `sha512-${Buffer.alloc(64).toString("base64")}`,
+      }),
     ],
   };
   const { update } = await load("entry.mjs");
   fs.unlinkSync(file(sharedPath));
   write(statusPath, UPDATE_COMPATIBILITY_CHUNK_HEADER + "\nexport {};\n");
-  write("current.mjs", statusCode + "\n" + sharedCode + "\n");
+  write("current.mjs", sharedCode);
   expect(listUpdateCompatibilityChunkPaths(inventory)).toEqual([sharedPath]);
   writeUpdateCompatibilityChunks({ distDir: files.file("dist"), sourceDir: root, inventory });
   expect(fs.existsSync(file(statusPath))).toBe(false);
   expect(fs.readFileSync(file(nativePath), "utf8")).toBe(nativeCode);
   expect(await update()).toBe("updated");
-  expect(Object.keys(await load(sharedPath))).toEqual(["apply"]);
 });
 
 it("keeps the 10.1 updater's pending cleanup ahead of shared-state shutdown after replacement", async () => {

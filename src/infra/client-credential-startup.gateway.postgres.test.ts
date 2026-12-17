@@ -15,8 +15,8 @@ import {
 import { withDatabaseEngineSelection } from "./database-engine/context.js";
 import { withPostgresConnection } from "./database-engine/postgres-store-metadata.js";
 import { resolveDatabaseFamilyEngines } from "./database-engine/registry.js";
+import { readStoredDeviceIdentityReadOnly } from "./device-identity-store.js";
 import { loadOrCreateDeviceIdentity } from "./device-identity.js";
-import { loadDeviceIdentityIfPresent } from "./device-identity.test-support.js";
 import { dropPostgresTestSchemas } from "./postgres-sync/schema-cleanup.test-support.js";
 
 const configured: unknown = getEnvironmentData("openclaw.test.state.conformance.connection");
@@ -55,7 +55,9 @@ it.skipIf(!connection)("starts a restored PostgreSQL home on the first attempt",
                 prepareStartupClientCredentials({ env: restored.env, config }),
               ).resolves.toBeUndefined();
               expect(await prepareClientCredentialStoreAsync(restored.env)).toBe("ready");
-              expect(loadDeviceIdentityIfPresent({ env: restored.env })).toEqual(identity);
+              expect(readStoredDeviceIdentityReadOnly({ env: restored.env })).toMatchObject(
+                identity,
+              );
             });
           }),
       );

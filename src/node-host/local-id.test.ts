@@ -1,8 +1,8 @@
 import fs from "node:fs/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import * as identityReader from "../infra/device-identity-async.js";
+import { readStoredDeviceIdentityReadOnly } from "../infra/device-identity-store.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
-import { loadDeviceIdentityIfPresent } from "../infra/device-identity.test-support.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -53,7 +53,7 @@ it("uses the primary device identity, not the default runner UUID or instance ov
 
   await closeDatabase();
   await fs.rm(state.stateDir, { recursive: true });
-  expect(loadDeviceIdentityIfPresent({ env: state.env })).toBeNull();
+  expect(readStoredDeviceIdentityReadOnly({ env: state.env })).toBeNull();
   await expect(resolveLocalNodeId(state.env)).resolves.toBe(identity.deviceId);
 
   const independent = await createState("local-node-id-independent");
@@ -72,7 +72,7 @@ it("does not create credentials on a miss and discovers an identity created late
 
   await configure(state);
   await expect(resolveLocalNodeId(state.env)).resolves.toBeNull();
-  expect(loadDeviceIdentityIfPresent({ env: state.env })).toBeNull();
+  expect(readStoredDeviceIdentityReadOnly({ env: state.env })).toBeNull();
   expect(read).toHaveBeenCalledTimes(2);
 
   const identity = loadOrCreateDeviceIdentity({ env: state.env });

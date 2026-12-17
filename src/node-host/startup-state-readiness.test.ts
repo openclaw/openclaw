@@ -9,9 +9,11 @@ import {
   writeClientCredentialReceipt,
 } from "../infra/client-credential-readiness.js";
 import { loadDeviceAuthToken as readDeviceAuthTokenForTest } from "../infra/device-auth-store.js";
-import { generateStoredDeviceIdentity } from "../infra/device-identity-store.js";
+import {
+  generateStoredDeviceIdentity,
+  readStoredDeviceIdentityReadOnly,
+} from "../infra/device-identity-store.js";
 import * as identityStore from "../infra/device-identity.js";
-import { loadDeviceIdentityIfPresent } from "../infra/device-identity.test-support.js";
 import {
   ExecApprovalsMigrationRequiredError,
   resetExecApprovalsMigrationGateForTest,
@@ -71,7 +73,7 @@ describe("node-host state readiness", () => {
   let stateDir: string;
   let env: NodeJS.ProcessEnv;
   const databasePath = () => path.join(stateDir, "state", "openclaw.sqlite");
-  const identity = () => loadDeviceIdentityIfPresent({ env });
+  const identity = () => readStoredDeviceIdentityReadOnly({ env });
   const expectAdmission = (start = run) => expect(start()).rejects.toBe(fixture.admitted);
   const expectUnprepared = () => {
     expect(fixture.configure).not.toHaveBeenCalled();
@@ -219,7 +221,7 @@ describe("node-host state readiness", () => {
         });
         await expectAdmission();
         expect(fs.readFileSync(sourcePath, "utf8")).toBe(raw);
-        expect(identity()).toEqual(canonical);
+        expect(identity()).toMatchObject(canonical);
       }
       expect(fixture.prepare).toHaveBeenCalledOnce();
     },
@@ -289,7 +291,7 @@ describe("node-host state readiness", () => {
     }
     await expectAdmission();
     expect(fixture.prepare).toHaveBeenCalledOnce();
-    expect(identity()).toEqual({
+    expect(identity()).toMatchObject({
       deviceId: nativeIdentity.deviceId,
       publicKeyPem: nativeIdentity.publicKeyPem,
       privateKeyPem: nativeIdentity.privateKeyPem,

@@ -12,12 +12,12 @@ import { confirmGatewayReachable } from "../cli/daemon-cli/restart-health-probe.
 import { loadConfig, writeConfigFile } from "../config/config.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import { loadDeviceAuthTokenReadOnly, storeDeviceAuthToken } from "../infra/device-auth-store.js";
+import { readStoredDeviceIdentityReadOnly } from "../infra/device-identity-store.js";
 import {
   loadOrCreateDeviceIdentity,
   publicKeyRawBase64UrlFromPem,
   signDevicePayload,
 } from "../infra/device-identity.js";
-import { loadDeviceIdentityIfPresent } from "../infra/device-identity.test-support.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
 import {
@@ -362,7 +362,7 @@ describe("trusted-proxy operator device auto-approval", () => {
           gatewayBootId: expect.any(String),
         });
         expect(await loadDeviceAuthTokenReadOnly(deviceAuth)).toEqual(stored);
-        expect(loadDeviceIdentityIfPresent({ env })).toEqual(identity);
+        expect(readStoredDeviceIdentityReadOnly({ env })).toMatchObject(identity);
         expect((await listDevicePairing()).pending).toEqual([]);
       });
     });
