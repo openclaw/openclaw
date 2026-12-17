@@ -109,7 +109,8 @@ async function installTelegramManager(cfg: OpenClawConfig) {
   }>({ pluginId: "telegram", artifactBasename: "test-api.ts" });
   onTestFinished(() => {
     runtime.clearTelegramRuntimeForTest();
-    resetPluginStateStoreForTests();
+    // The suite owns the database. Closing it here invalidates the agent worker used by later deliveries.
+    resetPluginStateStoreForTests({ closeDatabase: false });
   });
   runtime.setTelegramPluginStateRuntimeForTests();
   const manager = await telegramPlugin.conversationBindings?.createManager?.({
