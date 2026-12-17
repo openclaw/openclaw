@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
 import { writeSync } from "node:fs";
+import path from "node:path";
+import { Duplex, Readable } from "node:stream";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { closeQaRuntimeStores } from "openclaw/plugin-sdk/qa-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -102,24 +104,102 @@ async function startOwnedGatewayChild(
   const launchReady = async (initial: boolean, attempt = 1) => {
     lifetime.assertOpen();
     const gatewayArgs = setup.buildGatewayArgs();
+    const capture = params.providerMode === "mock-openai" ? params.storageHttp : undefined;
+    const launchEnv = { ...launch.env };
+    delete launchEnv.OPENCLAW_QA_ORIGINAL_POST;
+    if (capture)
+      launchEnv.OPENCLAW_QA_ORIGINAL_POST = JSON.stringify({
+        invocation: capture.invocation,
+        nonce: capture.nonce,
+        port: capture.port,
+        parentPid: process.pid,
+      });
+    const writer = params.storageWriter;
+    let sinkFd: number | undefined;
+    if (writer) {
+      const entry = path.join(params.repoRoot, "dist", "index.js");
+      if (
+        !capture ||
+        process.platform !== "linux" ||
+        !initial ||
+        attempt !== 1 ||
+        lifetime.controller ||
+        nodeExecPath !== process.execPath ||
+        gatewayArgs[2] !== entry ||
+        gatewayArgs[3] !== "gateway" ||
+        gatewayArgs[4] !== "run" ||
+        params.runtimePreloads?.length ||
+        params.command?.argsSuffix?.length ||
+        params.command?.processBoundary ||
+        launchEnv.OPENCLAW_BUILD_PRIVATE_QA !== "1" ||
+        launchEnv.OPENCLAW_NO_RESPAWN !== "1" ||
+        capture.invocation !== writer.attempt ||
+        capture.nonce !== writer.nonce
+      )
+        throw new Error("SR-01 requires direct mock Gateway plus original HTTP capture");
+      sinkFd = await writer.prepareSink();
+      lifetime.assertOpen();
+      if (!Number.isSafeInteger(sinkFd) || sinkFd < 3) throw new Error("unqualified SR-01 sink");
+      launchEnv.OPENCLAW_QA_STORAGE_OWNER = String(process.pid);
+      launchEnv.TSX_DISABLE_CACHE = "1";
+    }
     const prepared = lifetime.controller
-      ? await lifetime.controller.prepare({ args: gatewayArgs, cwd: gatewayCwd, env: launch.env })
+      ? await lifetime.controller.prepare({ args: gatewayArgs, cwd: gatewayCwd, env: launchEnv })
       : null;
     lifetime.assertOpen();
     try {
       writeSync(2, '[qa-bootstrap] {"command":"gateway","event":"spawn"}\n');
     } catch {}
+    const env = prepared?.env ?? launchEnv;
+    const stdio: ["pipe", "pipe", "pipe", ...("pipe" | number)[]] = ["pipe", "pipe", "pipe"];
+    if (capture && env.OPENCLAW_QA_ORIGINAL_POST === launchEnv.OPENCLAW_QA_ORIGINAL_POST)
+      stdio.push("pipe");
+    if (writer) {
+      if (stdio.length !== 4 || sinkFd === undefined) throw new Error("missing SR-01 descriptors");
+      stdio.push("pipe", sinkFd);
+    }
     const child = spawn(nodeExecPath, gatewayArgs, {
       cwd: gatewayCwd,
-      env: prepared?.env ?? launch.env,
+      env,
       detached: process.platform !== "win32",
-      stdio: ["pipe", "pipe", "pipe"],
+      stdio,
     });
     const owned = (active = lifetime.register(child, prepared));
+    if (writer) {
+      const channel = child.stdio[4];
+      if (!child.pid || !(channel instanceof Duplex))
+        throw new Error("SR-01 private control unavailable");
+      try {
+        writer.attach(child.pid, launch.gatewayPort, channel, lifetime.signal, () =>
+          lifetime.stopProcess(owned),
+        );
+      } catch {
+        channel.destroy();
+        writer.lost();
+        throw new Error("SR-01 attach failed");
+      }
+      child.once("exit", writer.lost);
+      child.once("error", writer.lost);
+    }
+    if (capture) {
+      const pipe = child.stdio[3];
+      try {
+        if (child.pid && pipe instanceof Readable) capture.attach(child.pid, pipe);
+        else capture.lost();
+      } catch {
+        if (pipe instanceof Readable) pipe.resume();
+        try {
+          capture.lost();
+        } catch {
+          /* optional evidence is unavailable */
+        }
+      }
+    }
     for (const [stream, label, log] of [
       [child.stdout, "stdout", stdoutLog],
       [child.stderr, "stderr", stderrLog],
     ] as const) {
+      if (!stream) throw new Error("Missing QA gateway output pipe");
       stream.on("data", (buffer: Buffer) => {
         output.push(label, buffer);
         if (log.writableLength + buffer.byteLength > QA_GATEWAY_CHILD_LOG_MAX_PENDING_BYTES) {
@@ -190,6 +270,7 @@ async function startOwnedGatewayChild(
   } catch (error) {
     const attemptLogs = output.readRedactedSince(attemptLogMark);
     if (
+      params.storageWriter ||
       !needsQaGatewayMigrationRestart(attemptLogs.trim() ? attemptLogs : formatErrorMessage(error))
     ) {
       throw error;
@@ -265,10 +346,12 @@ async function startOwnedGatewayChild(
       });
     },
     async signalProcess(signal: NodeJS.Signals) {
+      if (params.storageWriter) throw new Error("no SR-01 restart");
       throwActiveChildFailure();
       await signalActiveProcess(signal);
     },
     async restart(signal: NodeJS.Signals = "SIGUSR2") {
+      if (params.storageWriter) throw new Error("no SR-01 restart");
       throwActiveChildFailure();
       const restartLogMark = output.mark();
       await signalActiveProcess(signal);
@@ -290,6 +373,7 @@ async function startOwnedGatewayChild(
       mutateState: (context: QaGatewayChildStateMutationContext) => Promise<void>,
     ) {
       return lifetime.run(async () => {
+        if (params.storageWriter) throw new Error("no SR-01 process replacement");
         await stopAttempt();
         await mutateState({ configPath, runtimeEnv: runningEnv, stateDir, tempRoot });
         await closeQaRuntimeStores(tempRoot);
@@ -321,7 +405,54 @@ async function startOwnedGatewayChild(
     ) {
       throwActiveChildFailure();
       try {
-        const response = await requireRpcClient().request(method, rpcParams, opts);
+        const client = requireRpcClient(),
+          original = active,
+          boot = client.evidenceIdentity?.bootSequence;
+        // Only the opt-in exact selector. S is in the request, NOT in SessionsResolveCandidate.
+        const resolving =
+          params.storageWriter &&
+          method === "sessions.resolve" &&
+          isRecord(rpcParams) &&
+          Object.keys(rpcParams).length === 2 &&
+          Object.hasOwn(rpcParams, "agentId") &&
+          Object.hasOwn(rpcParams, "sessionId") &&
+          rpcParams.agentId === "qa" &&
+          typeof rpcParams.sessionId === "string"
+            ? Object.freeze({ agentId: "qa" as const, sessionId: rpcParams.sessionId })
+            : undefined;
+        const response = await client.request(method, resolving ?? rpcParams, opts);
+        if (resolving && params.storageWriter) {
+          if (
+            original !== active ||
+            !original.child.pid ||
+            lifetime.rpcClient !== client ||
+            boot === undefined ||
+            client.evidenceIdentity?.bootSequence !== boot
+          )
+            params.storageWriter.lost();
+          else
+            try {
+              params.storageWriter.resolved(original.child.pid, resolving, response);
+            } catch {
+              params.storageWriter.lost();
+            }
+        }
+        if (
+          method === "sessions.create" &&
+          params.storageWriter &&
+          active.child.pid &&
+          (rpcParams === undefined ||
+            (isRecord(rpcParams) &&
+              Object.keys(rpcParams).every((k) =>
+                ["key", "agentId", "label", "title", "titleSource"].includes(k),
+              )))
+        ) {
+          try {
+            params.storageWriter.created(active.child.pid, response);
+          } catch {
+            params.storageWriter.lost();
+          }
+        }
         if (method === "update.run" && isRecord(response) && response.ok === true) {
           if (typeof response.runId !== "string" || !response.runId) {
             throw new Error("Gateway accepted an update without a run ID");

@@ -65,9 +65,9 @@ export function createQaBusState() {
     });
   const waiters = createQaBusWaiterStore(getSnapshot);
 
-  const pushEvent = (event: QaBusEventSeed): void => {
-    cursor += 1;
-    events.push({ cursor, ...event });
+  const pushEvent = (event: QaBusEventSeed): number => {
+    const eventCursor = ++cursor;
+    events.push({ cursor: eventCursor, ...event });
     if (event.kind === "inbound-message") {
       inboundReceipts.set(cursor, {
         accountId: event.accountId,
@@ -76,13 +76,20 @@ export function createQaBusState() {
       });
     }
     waiters.settle();
+    return eventCursor;
   };
 
   const publishMessage = (
     kind: "inbound-message" | "outbound-message" | "message-edited" | "message-deleted",
     message: QaBusMessage,
+    onPublished?: (eventCursor: number) => void,
   ) => {
-    pushEvent({ kind, accountId: message.accountId, message: cloneMessage(message) });
+    const eventCursor = pushEvent({
+      kind,
+      accountId: message.accountId,
+      message: cloneMessage(message),
+    });
+    onPublished?.(eventCursor);
     if (kind === "outbound-message" || kind === "message-edited") {
       for (const observe of observers) {
         observe(cursor, cloneMessage(message));
@@ -202,7 +209,10 @@ export function createQaBusState() {
       });
       return publishMessage("inbound-message", message);
     },
-    addOutboundMessage(input: QaBusOutboundMessageInput) {
+    addOutboundMessage(
+      input: QaBusOutboundMessageInput,
+      onPublished?: (eventCursor: number) => void,
+    ) {
       const accountId = normalizeAccountId(input.accountId);
       const { conversationId, chatType, threadId } = parseQaTarget(input.to);
       const message = createMessage({
@@ -219,7 +229,7 @@ export function createQaBusState() {
         attachments: input.attachments,
         toolCalls: input.toolCalls,
       });
-      return publishMessage("outbound-message", message);
+      return publishMessage("outbound-message", message, onPublished);
     },
     createThread(input: QaBusCreateThreadInput) {
       assertWritable();

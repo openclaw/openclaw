@@ -1,0 +1,1145 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync, readlinkSync } from "node:fs";
+import { isProxy } from "node:util/types";
+import { getEnvironmentData, isMainThread, threadId } from "node:worker_threads";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+
+// Internal QA bootstrap contract. No environment variable or on-disk observer configuration.
+export const SR01_KEY = "openclaw.qa.sr01-writer.v1";
+export const SR01_SLOTS = 128;
+export const SR01_STRIDE = 2048;
+export const SR01_HEADER = 4 + SR01_SLOTS;
+export type SR01Plan = Readonly<{
+  attempt: string;
+  session: string;
+  call: string;
+  account: string;
+  room: string;
+  nonce: string;
+  mainFile: string;
+  controlAnswerDigest?: string;
+}>;
+export type SR01Bus = { plan: SR01Plan; data: SharedArrayBuffer };
+export type SR01Facts = Record<string, string | number>;
+type ReturnFacts = {
+  session: string;
+  run: string;
+  call: string;
+  receiver: string;
+  returnDigest: string;
+  toolReturnRef: string;
+};
+type Captured = ReturnFacts & { source: Source; expectedAppendDigest: string };
+type Binding = ReturnFacts & {
+  event: string;
+  command: string;
+  appendDigest: string;
+  wireSha256: string;
+};
+type Source = { bus: SR01Bus; source: string; readySlot?: number };
+type Command = Source &
+  Binding & {
+    actor: number;
+    request: number;
+    requestedFile: string;
+    db?: object;
+    transaction?: string;
+    attached?: boolean;
+    row?: boolean;
+  };
+const local = resolveGlobalSingleton(Symbol.for("openclaw.qa.sr01.locals"), () => ({
+  host: undefined as Source | undefined,
+  active: undefined as Command | undefined,
+  flight: undefined as Flight | undefined,
+  returns: new WeakMap<object, Captured>(),
+  chain: undefined as AsyncLocalStorage<Captured> | undefined,
+}));
+const token = (v: unknown): v is string =>
+  typeof v === "string" && v.length <= 128 && /^[A-Za-z0-9_:-]+$/u.test(v);
+export function sr01CallId(v: unknown): v is string {
+  if (typeof v !== "string" || v.length > 129) return false;
+  const parts = v.split("|");
+  return (
+    (parts.length === 1 || parts.length === 2) &&
+    /^call_[A-Za-z0-9_-]{1,59}$/u.test(parts[0]!) &&
+    (parts.length === 1 || /^fc_[A-Za-z0-9_-]{1,61}$/u.test(parts[1]!))
+  );
+}
+const uuid = (v: unknown): v is string =>
+  typeof v === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(v);
+export function validSR01Bus(v: unknown): v is SR01Bus {
+  if (
+    !isRecord(v) ||
+    !isRecord(v.plan) ||
+    !(v.data instanceof SharedArrayBuffer) ||
+    v.data.byteLength !== SR01_HEADER * 4 + SR01_SLOTS * SR01_STRIDE
+  )
+    return false;
+  const p = v.plan;
+  return (
+    [p.attempt, p.session, p.account, p.room, p.nonce].every(token) &&
+    sr01CallId(p.call) &&
+    (p.controlAnswerDigest === undefined ||
+      (typeof p.controlAnswerDigest === "string" &&
+        /^[a-f0-9]{64}$/u.test(p.controlAnswerDigest))) &&
+    typeof p.mainFile === "string" &&
+    /^\d{1,20}:\d{1,20}$/u.test(p.mainFile)
+  );
+}
+function meta(bus: SR01Bus) {
+  return new Int32Array(bus.data, 0, SR01_HEADER);
+}
+function lost(bus: SR01Bus) {
+  Atomics.store(meta(bus), 1, 1);
+}
+function safely<T>(bus: SR01Bus, fn: () => T): T | undefined {
+  try {
+    return fn();
+  } catch {
+    lost(bus);
+    return undefined;
+  }
+}
+// A slot is readable only after its separate length word is published.
+function emit(s: Source, kind: string, facts: SR01Facts = {}): number | undefined {
+  return safely(s.bus, () => {
+    const m = meta(s.bus);
+    const slot = Atomics.add(m, 0, 1);
+    if (Atomics.load(m, 2) || slot < 0 || slot >= SR01_SLOTS) {
+      lost(s.bus);
+      return;
+    }
+    const body = Buffer.from(
+      JSON.stringify({
+        kind,
+        attempt: s.bus.plan.attempt,
+        source: s.source,
+        seq: slot,
+        monoNs: process.hrtime.bigint().toString(),
+        ...facts,
+      }),
+    );
+    if (body.length > SR01_STRIDE) {
+      lost(s.bus);
+      return;
+    }
+    new Uint8Array(s.bus.data, SR01_HEADER * 4 + slot * SR01_STRIDE, body.length).set(body);
+    Atomics.store(m, 4 + slot, body.length);
+    return slot;
+  });
+}
+export function sr01Read(bus: SR01Bus, slot: number): Record<string, unknown> | undefined {
+  if (!Number.isInteger(slot) || slot < 0 || slot >= SR01_SLOTS) return;
+  const n = Atomics.load(meta(bus), 4 + slot);
+  if (n < 1 || n > SR01_STRIDE) return;
+  const value: unknown = JSON.parse(
+    Buffer.from(new Uint8Array(bus.data, SR01_HEADER * 4 + slot * SR01_STRIDE, n)).toString(),
+  );
+  if (!isRecord(value) || value.seq !== slot || value.attempt !== bus.plan.attempt) return;
+  return value;
+}
+function procStat(name: string) {
+  const line = readFileSync(name, "utf8");
+  const first = line.indexOf(" (");
+  const last = line.lastIndexOf(") ");
+  if (first < 1 || last < first) throw new Error("unavailable stat identity");
+  const pid = Number(line.slice(0, first));
+  const birth = line
+    .slice(last + 2)
+    .trim()
+    .split(/\s+/u)[19];
+  if (!Number.isSafeInteger(pid) || pid < 1 || !birth || !/^\d+$/u.test(birth))
+    throw new Error("missing birth");
+  return { pid, birth };
+}
+function ready(bus: SR01Bus, role: "gateway" | "shared-host" | "thread") {
+  return safely(bus, () => {
+    if (process.platform !== "linux") throw new Error("unsupported writer identity");
+    const processStat = procStat("/proc/self/stat");
+    const task = procStat("/proc/thread-self/stat");
+    const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    const pidNs = readlinkSync("/proc/thread-self/ns/pid");
+    const mountNs = readlinkSync("/proc/thread-self/ns/mnt");
+    if (
+      !uuid(boot) ||
+      processStat.pid !== process.pid ||
+      !/^pid:\[\d+\]$/u.test(pidNs) ||
+      !/^mnt:\[\d+\]$/u.test(mountNs)
+    )
+      throw new Error("missing namespace");
+    const source = { bus, source: randomUUID() };
+    const readySlot = emit(source, "ready", {
+      role,
+      boot,
+      pidNs,
+      mountNs,
+      pid: process.pid,
+      processBirth: processStat.birth,
+      tid: task.pid,
+      taskBirth: task.birth,
+      nodeThreadId: threadId,
+    });
+    if (readySlot === undefined) return;
+    return { ...source, readySlot };
+  });
+}
+export function sr01SubscribeHost(bus: SR01Bus) {
+  if (!validSR01Bus(bus) || local.host) throw new Error("invalid or busy QA witness");
+  const source = ready(bus, "gateway");
+  if (!source) throw new Error("no local witness readiness");
+  local.host = source;
+  return () => {
+    if (local.host === source) local.host = undefined;
+  };
+}
+export function sr01WriterEndpoint(shared: boolean, offered?: unknown, existing?: Source) {
+  if (isMainThread) return;
+  try {
+    const value: unknown = offered ?? getEnvironmentData(SR01_KEY);
+    if (validSR01Bus(value) && !Atomics.load(meta(value), 2)) {
+      const host = sr01Read(value, 0);
+      if (!host || host.kind !== "ready" || host.role !== "gateway" || !uuid(host.source)) return;
+      if (existing && !Atomics.load(meta(existing.bus), 2)) {
+        if (sr01Read(existing.bus, 0)?.source === host.source) return existing;
+        lost(value);
+        lost(existing.bus);
+        return;
+      }
+      return ready(value, shared ? "shared-host" : "thread");
+    }
+  } catch {
+    /* A missing writer-ready record is not evidence. */
+  }
+}
+export function sr01HostEnabled() {
+  return local.host !== undefined;
+}
+export function sr01Offer() {
+  return local.host?.bus;
+}
+
+function selected(plan: SR01Plan, msg: unknown) {
+  if (
+    !isRecord(msg) ||
+    msg.role !== "toolResult" ||
+    msg.isError !== false ||
+    msg.toolName !== "message" ||
+    msg.toolCallId !== plan.call
+  )
+    return;
+  const out = isRecord(msg.details) ? msg.details.message : undefined;
+  if (
+    isRecord(out) &&
+    uuid(out.id) &&
+    out.direction === "outbound" &&
+    out.accountId === plan.account &&
+    out.text === plan.nonce &&
+    isRecord(out.conversation) &&
+    out.conversation.kind === "channel" &&
+    out.conversation.id === plan.room
+  )
+    return out.id;
+}
+
+// Sorted enumerable JSON data, including the entire content and details; no getter/toJSON calls.
+function canonicalEnvelope(value: unknown): unknown {
+  let nodes = 0,
+    chars = 0;
+  function visit(v: unknown, depth: number): unknown {
+    if (++nodes > 2048 || depth > 20) throw new Error("unbounded QA result");
+    if (v === null || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v)))
+      return v;
+    if (typeof v === "string") {
+      if ((chars += v.length) > 32768) throw new Error("unbounded QA result");
+      return v;
+    }
+    if (!v || typeof v !== "object" || isProxy(v)) throw new Error("not JSON data");
+    const arr = Array.isArray(v);
+    const proto = Object.getPrototypeOf(v);
+    if (arr ? proto !== Array.prototype : proto !== Object.prototype && proto !== null)
+      throw new Error("not plain JSON");
+    const ks = Object.keys(v);
+    if (ks.length > 2048 || (arr && (v.length !== ks.length || ks.some((k, i) => k !== String(i)))))
+      throw new Error("not dense JSON");
+    const entries: [string, unknown][] = [];
+    for (const k of arr ? ks : ks.sort()) {
+      if ((chars += k.length) > 32768) throw new Error("unbounded QA keys");
+      const d = Object.getOwnPropertyDescriptor(v, k);
+      if (!d || !("value" in d)) throw new Error("not JSON data");
+      if (d.value === undefined && !arr) continue;
+      entries.push([k, visit(d.value, depth + 1)]);
+    }
+    return arr ? entries.map(([, x]) => x) : Object.fromEntries(entries);
+  }
+  return visit(value, 0);
+}
+
+function envelopeDigest(value: unknown): string {
+  return createHash("sha256")
+    .update(JSON.stringify(canonicalEnvelope(value)))
+    .digest("hex");
+}
+
+function permittedStorage(snapshot: Record<string, unknown>, run: string) {
+  const meta = snapshot.__openclaw;
+  if (meta !== undefined && !isRecord(meta)) return;
+  const alreadyBound = meta !== undefined && Object.hasOwn(meta, "runId");
+  if (alreadyBound && meta?.runId !== run) return;
+  const storageForm = alreadyBound ? "already-bound" : "add-run-id";
+  const expected = { ...snapshot, __openclaw: { ...meta, runId: run } };
+  return { storageForm, expectedAppendDigest: envelopeDigest(expected) };
+}
+
+function recordRef(bus: SR01Bus, slot: number): string | undefined {
+  const row = sr01Read(bus, slot);
+  if (!row) return;
+  const n = Atomics.load(meta(bus), 4 + slot);
+  const bytes = new Uint8Array(bus.data, SR01_HEADER * 4 + slot * SR01_STRIDE, n);
+  return "sha256:" + createHash("sha256").update(bytes).digest("hex") + ":" + slot;
+}
+
+export function sr01ToolReturn(msg: object, context: () => { session: string; run: string }) {
+  const h = local.host;
+  if (!h) return;
+  safely(h.bus, () => {
+    const receiver = selected(h.bus.plan, msg);
+    if (!receiver) return;
+    const { session, run } = context();
+    if (session !== h.bus.plan.session || !token(run)) return;
+    if (local.returns.has(msg)) {
+      lost(h.bus);
+      return;
+    }
+    const snapshot = canonicalEnvelope(msg);
+    if (!isRecord(snapshot)) return;
+    const digest = envelopeDigest(snapshot);
+    const permitted = permittedStorage(snapshot, run);
+    const facts = { session, run, call: h.bus.plan.call, receiver };
+    const slot = emit(h, "tool-return", {
+      ...facts,
+      digest,
+      ...(permitted ?? { storageForm: "unsupported" }),
+    });
+    if (slot === undefined || !permitted) return;
+    const ref = recordRef(h.bus, slot);
+    if (!ref) {
+      lost(h.bus);
+      return;
+    }
+    local.returns.set(msg, {
+      ...facts,
+      source: h,
+      returnDigest: digest,
+      toolReturnRef: ref,
+      expectedAppendDigest: permitted.expectedAppendDigest,
+    });
+  });
+}
+
+export function sr01WithoutReturn<T>(append: () => T): T {
+  const chain = local.chain;
+  return chain?.getStore() ? chain.exit(append) : append();
+}
+
+export function sr01ReturnContinuation(msg: object, guardRun: string | undefined) {
+  const h = local.host;
+  if (!h) return;
+  return safely(h.bus, () => {
+    const captured = local.returns.get(msg);
+    if (!captured || captured.source !== h) return;
+    local.returns.delete(msg);
+    if (guardRun !== captured.run || envelopeDigest(msg) !== captured.returnDigest) {
+      lost(h.bus);
+      return;
+    }
+    const chain = (local.chain ??= new AsyncLocalStorage<Captured>());
+    let used = false;
+    return <T>(append: () => T): T => {
+      if (used) {
+        lost(h.bus);
+        return sr01WithoutReturn(append);
+      }
+      used = true;
+      return chain.run(captured, append);
+    };
+  });
+}
+
+export function sr01BindAppend(
+  session: string,
+  envelope: unknown,
+  message: unknown,
+  command: string,
+  wire?: string,
+) {
+  const h = local.host;
+  if (!h) return;
+  return safely(h.bus, () => {
+    const p = h.bus.plan,
+      returned = local.chain?.getStore();
+    if (
+      !returned ||
+      returned.source !== h ||
+      returned.session !== session ||
+      !wire ||
+      wire.length > 65536
+    )
+      return;
+    const appendDigest = envelopeDigest(JSON.parse(wire));
+    const wireSha256 = createHash("sha256").update(wire, "utf8").digest("hex");
+    if (appendDigest !== returned.expectedAppendDigest) return;
+    if (
+      p.session !== session ||
+      !isRecord(message) ||
+      message.role !== "toolResult" ||
+      message.isError !== false ||
+      message.toolName !== "message" ||
+      message.toolCallId !== p.call
+    )
+      return;
+    const out = isRecord(message.details) ? message.details.message : undefined;
+    if (
+      !isRecord(out) ||
+      out.accountId !== p.account ||
+      out.direction !== "outbound" ||
+      !isRecord(out.conversation) ||
+      out.conversation.kind !== "channel" ||
+      out.conversation.id !== p.room ||
+      out.text !== p.nonce ||
+      !uuid(out.id) ||
+      !isRecord(envelope) ||
+      envelope.type !== "message" ||
+      !token(envelope.id) ||
+      !uuid(command)
+    )
+      return;
+    if (
+      returned.call !== message.toolCallId ||
+      returned.receiver !== out.id ||
+      envelopeDigest(message) !== appendDigest
+    )
+      return;
+    const binding = {
+      session,
+      run: returned.run,
+      call: returned.call,
+      receiver: out.id,
+      event: envelope.id,
+      command,
+      returnDigest: returned.returnDigest,
+      appendDigest,
+      wireSha256,
+      toolReturnRef: returned.toolReturnRef,
+    };
+    const slot = emit(h, "host-bind", binding);
+    if (slot !== undefined && Atomics.compareExchange(meta(h.bus), 3, 0, slot + 1) !== 0)
+      lost(h.bus);
+    return (outcome: string) => emit(h, "host-return", { ...binding, outcome });
+  });
+}
+function bound(s: Source) {
+  return sr01Read(s.bus, Atomics.load(meta(s.bus), 3) - 1);
+}
+export function sr01Reconcile(
+  command: string,
+  phase: string,
+  reply: string,
+  native: string,
+  outcome: string,
+) {
+  const h = local.host;
+  if (!h) return;
+  safely(h.bus, () => {
+    if (phase === "appendToolResult" && bound(h)?.command === command)
+      emit(h, "host-reconcile", { command, reply, native, outcome });
+  });
+}
+type Admission = {
+  databaseIdentity?: { key: string; birthtime?: string };
+  executionAuthority?: { physicalIdentity: string; incarnation: string; birthtime?: string };
+};
+type Flight = {
+  source: Source;
+  actor: number;
+  request: number;
+  owner?: Admission;
+  control: boolean;
+  controlSlot?: number;
+};
+// Opt-in only: use the actual prepared storage payload, not a planned run/entry or projected final.
+function observeControlDecode(
+  s: Source,
+  c: Record<string, unknown>,
+  a: Record<string, unknown>,
+  actor: number,
+  request: number,
+) {
+  const expected = s.bus.plan.controlAnswerDigest;
+  if (
+    !expected ||
+    !uuid(c.commandId) ||
+    c.phaseId !== "session-manager.append" ||
+    !isRecord(a.event) ||
+    a.event.type !== "message" ||
+    !token(a.event.id) ||
+    !isRecord(a.message) ||
+    typeof a.message.messageJson !== "string" ||
+    a.message.messageJson.length > 65536 ||
+    !isRecord(c.target) ||
+    !isRecord(c.target.database) ||
+    c.target.database.kind !== "file" ||
+    c.target.database.physicalIdentity !== s.bus.plan.mainFile
+  )
+    return;
+  const msg: unknown = JSON.parse(a.message.messageJson);
+  if (
+    !isRecord(msg) ||
+    msg.role !== "assistant" ||
+    msg.stopReason !== "stop" ||
+    !isRecord(msg.__openclaw) ||
+    !token(msg.__openclaw.runId) ||
+    !Array.isArray(msg.content) ||
+    msg.content.length !== 1 ||
+    !isRecord(msg.content[0]) ||
+    msg.content[0].type !== "text" ||
+    typeof msg.content[0].text !== "string"
+  )
+    return;
+  const answerDigest = createHash("sha256").update(msg.content[0].text, "utf8").digest("hex");
+  if (answerDigest !== expected) return;
+  return emit(s, "control-decoded", {
+    session: s.bus.plan.session,
+    command: c.commandId,
+    event: a.event.id,
+    run: msg.__openclaw.runId,
+    answerDigest,
+    messageDigest: envelopeDigest(msg),
+    actor,
+    request,
+  });
+}
+export function sr01Enter(
+  s: Source,
+  raw: unknown,
+  actor: number,
+  request: number,
+  owner?: Admission,
+) {
+  const previous = local.active,
+    previousFlight = local.flight;
+  local.active = undefined;
+  local.flight = undefined;
+  safely(s.bus, () => {
+    if (Atomics.load(meta(s.bus), 2) || !isRecord(raw) || !isRecord(raw.input)) return;
+    const c = raw.input;
+    if (!isRecord(c.append) || c.append.kind !== "metadata" || !isRecord(c.append.input)) return;
+    const a = c.append.input;
+    if (!isRecord(a.scope) || a.scope.sessionId !== s.bus.plan.session) return;
+    if (raw.type === "session.actor.appendTranscriptEvent") {
+      const controlSlot = observeControlDecode(s, c, a, actor, request);
+      local.flight = { source: s, actor, request, owner, control: true, controlSlot };
+      return;
+    }
+    if (raw.type !== "session.actor.appendToolResult") return;
+    const b = bound(s);
+    if (!b || c.commandId !== b.command || !uuid(c.commandId)) return;
+    if (
+      !isRecord(a.event) ||
+      !token(a.event.id) ||
+      a.event.type !== "message" ||
+      a.event.id !== b.event ||
+      !isRecord(c.target) ||
+      !isRecord(c.target.database) ||
+      c.target.database.kind !== "file" ||
+      typeof c.target.database.physicalIdentity !== "string" ||
+      !/^\d{1,20}:\d{1,20}$/u.test(c.target.database.physicalIdentity) ||
+      !isRecord(a.message) ||
+      typeof a.message.messageJson !== "string" ||
+      a.message.messageJson.length > 65536 ||
+      !token(b.run) ||
+      !uuid(b.receiver) ||
+      typeof b.returnDigest !== "string" ||
+      typeof b.appendDigest !== "string" ||
+      typeof b.toolReturnRef !== "string"
+    ) {
+      lost(s.bus);
+      return;
+    }
+    const wire: unknown = JSON.parse(a.message.messageJson);
+    const appendDigest = envelopeDigest(wire);
+    const wireSha256 = createHash("sha256").update(a.message.messageJson, "utf8").digest("hex");
+    if (
+      selected(s.bus.plan, wire) !== b.receiver ||
+      appendDigest !== b.appendDigest ||
+      wireSha256 !== b.wireSha256
+    ) {
+      lost(s.bus);
+      return;
+    }
+    const facts = {
+      session: a.scope.sessionId,
+      run: b.run,
+      call: s.bus.plan.call,
+      receiver: b.receiver,
+      event: a.event.id,
+      command: c.commandId,
+      returnDigest: b.returnDigest,
+      appendDigest,
+      wireSha256,
+      toolReturnRef: b.toolReturnRef,
+      actor,
+      request,
+    };
+    emit(s, "decoded", {
+      ...facts,
+      optionalIdentityAtDecode: owner?.databaseIdentity ? "present" : "absent",
+    });
+    local.flight = { source: s, actor, request, owner, control: false };
+    local.active = { ...s, ...facts, requestedFile: c.target.database.physicalIdentity };
+  });
+  return () => {
+    const active = local.active;
+    if (active)
+      emit(active, "execute-end", {
+        command: active.command,
+        actor: active.actor,
+        request: active.request,
+      });
+    local.active = previous;
+    local.flight = previousFlight;
+  };
+}
+export function sr01HasFlight() {
+  return local.flight !== undefined;
+}
+
+type Opened = { identity: string; incarnation: string; birthtime?: string };
+type Granted = { physicalIdentity: string; incarnation: string; birthtime?: string };
+export function sr01AfterGrant(
+  db: object,
+  label: string,
+  read: () => { owner?: Admission; opened?: Opened; granted?: Granted },
+) {
+  const f = local.flight;
+  if (!f) return;
+  safely(f.source.bus, () => {
+    if (
+      label !==
+      (f.control ? "session.actor.appendTranscriptEvent" : "session.actor.appendToolResult")
+    )
+      return;
+    const { owner, opened, granted } = read(),
+      a = owner?.databaseIdentity,
+      auth = owner?.executionAuthority;
+    const c = local.active;
+    if (
+      !owner ||
+      owner !== f.owner ||
+      !opened ||
+      !granted ||
+      !a ||
+      opened.identity !== f.source.bus.plan.mainFile ||
+      !uuid(opened.incarnation) ||
+      a.key !== "file:" + opened.identity ||
+      a.birthtime !== opened.birthtime ||
+      granted.physicalIdentity !== opened.identity ||
+      granted.incarnation !== opened.incarnation ||
+      granted.birthtime !== opened.birthtime ||
+      (auth &&
+        (auth.physicalIdentity !== opened.identity ||
+          auth.incarnation !== opened.incarnation ||
+          (auth.birthtime !== undefined && auth.birthtime !== opened.birthtime)))
+    ) {
+      lost(f.source.bus);
+      return;
+    }
+    const file = {
+      actor: f.actor,
+      request: f.request,
+      mainFile: opened.identity,
+      generation: opened.incarnation,
+      openedRole: "main",
+    };
+    if (f.control) {
+      emit(
+        f.source,
+        "control-admitted",
+        f.controlSlot === undefined ? file : { ...file, controlSlot: f.controlSlot },
+      );
+      return;
+    }
+    if (!c || c.db !== db || !c.transaction || c.requestedFile !== opened.identity || c.attached) {
+      lost(f.source.bus);
+      return;
+    }
+    c.attached =
+      emit(f.source, "admitted", {
+        ...file,
+        command: c.command,
+        event: c.event,
+        transaction: c.transaction,
+      }) !== undefined;
+  });
+}
+export function sr01Scoped() {
+  return local.active !== undefined;
+}
+export function sr01Outer(db: object, transaction: string, label?: string) {
+  const c = local.active;
+  if (!c) return;
+  const prior = { transaction: c.transaction, db: c.db, attached: c.attached, row: c.row };
+  c.db = db;
+  c.attached = false;
+  c.row = false;
+  c.transaction = label === "session.actor.appendToolResult" ? transaction : undefined;
+  if (c.transaction) emit(c, "outer", { command: c.command, transaction });
+  return () => {
+    Object.assign(c, prior);
+  };
+}
+export function sr01Row(db: object, session: string, event?: string) {
+  const c = local.active;
+  if (
+    !c ||
+    !c.attached ||
+    !c.transaction ||
+    c.db !== db ||
+    c.session !== session ||
+    c.event !== event
+  )
+    return;
+  const prior = c.row;
+  c.row = true;
+  return () => {
+    c.row = prior;
+  };
+}
+export function sr01Insert(db: object) {
+  const c = local.active;
+  return !!(c?.row && c.db === db && c.transaction);
+}
+export function sr01Native(
+  db: object,
+  op: "insert-run" | "insert-all" | "insert-iterate" | "insert-advance" | "commit" | "rollback",
+  transaction?: string,
+) {
+  const c = local.active;
+  if (
+    !c?.attached ||
+    !c.transaction ||
+    db !== c.db ||
+    (transaction && transaction !== c.transaction)
+  )
+    return;
+  return safely(c.bus, () => {
+    const facts = { command: c.command, transaction: c.transaction!, op, bracket: randomUUID() };
+    emit(c, "native-enter", facts);
+    return (ok: boolean, error?: unknown) =>
+      safely(c.bus, () => {
+        const codes: SR01Facts = {};
+        if (typeof error === "object" && error !== null) {
+          for (const key of [
+            "errcode",
+            "sqliteCode",
+            "sqliteExtendedCode",
+            "errno",
+            "code",
+          ] as const) {
+            const value = Object.getOwnPropertyDescriptor(error, key)?.value;
+            if (typeof value === "number" && Number.isSafeInteger(value)) codes[key] = value;
+          }
+        }
+        emit(c, "native-leave", { ...facts, result: ok ? "ok" : "threw", ...codes });
+      });
+  });
+}
+export function sr01Recovery(db: object, outcome: "auto-rollback" | "rollback" | "unknown") {
+  const c = local.active;
+  if (c?.attached && c.transaction && c.db === db)
+    emit(c, "outer-recovery", { command: c.command, transaction: c.transaction, outcome });
+}
+
+// Independent, bounded, answer-only capture. Not registered as an F host or writer endpoint.
+// Its own header[3] counts dispatched execute/execute-start credits plus a close bit. No writer waits.
+export type SR01Answers = { bus: SR01Bus; key: string; digests: readonly string[] };
+type AF = {
+  s: Source;
+  facts: SR01Facts;
+  requestedBirth?: string;
+  db?: object;
+  tx?: string;
+  outer?: boolean;
+  applied?: boolean;
+  generation?: string;
+  enabledCommit?: boolean;
+  started?: boolean;
+  nativeSlot?: number;
+  installed?: boolean;
+  bad?: boolean;
+};
+const answers = resolveGlobalSingleton(Symbol.for("openclaw.qa.sr01.answer-locals.v1"), () => ({
+  offer: undefined as SR01Answers | undefined,
+  flight: undefined as AF | undefined,
+}));
+const hash64 = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{64}$/u.test(v);
+const ANSWER_CLOSED = 0x40000000;
+export function srAnswerOffer() {
+  const o = answers.offer;
+  if (!o) return;
+  const m = meta(o.bus),
+    prev = Atomics.add(m, 3, 1);
+  if (prev < 0 || (prev & ANSWER_CLOSED) !== 0) {
+    Atomics.sub(m, 3, 1);
+    return;
+  }
+  return o;
+}
+export function srAnswerOpen(plan: SR01Plan, key: string, digests: readonly string[]) {
+  if (
+    answers.offer ||
+    !isMainThread ||
+    !token(key) ||
+    digests.length !== 3 ||
+    !digests.every(hash64) ||
+    new Set(digests).size !== 3 ||
+    digests[0] !== plan.controlAnswerDigest
+  )
+    throw new Error("unsupported answer witness");
+  const bus: SR01Bus = {
+    plan: Object.freeze({ ...plan }),
+    data: new SharedArrayBuffer(SR01_HEADER * 4 + SR01_SLOTS * SR01_STRIDE),
+  };
+  if (!validSR01Bus(bus)) throw new Error("unsupported answer scope");
+  const offer = { bus, key, digests: Object.freeze([...digests]) };
+  answers.offer = offer;
+  const m = meta(bus);
+  return {
+    raw(i: number) {
+      if (!Number.isInteger(i) || i < 0 || i >= 32) return;
+      const n = Atomics.load(m, 4 + i);
+      if (n > 0 && n <= SR01_STRIDE)
+        return Buffer.from(new Uint8Array(bus.data, SR01_HEADER * 4 + i * SR01_STRIDE, n)).toString(
+          "utf8",
+        );
+    },
+    close() {
+      if (answers.offer === offer) answers.offer = undefined;
+      const prev = Atomics.or(m, 3, ANSWER_CLOSED);
+      Atomics.store(m, 2, 1);
+      const count = Atomics.load(m, 0);
+      return { count, complete: prev === 0 && count <= 32 && !Atomics.load(m, 1) };
+    },
+  };
+}
+function afEmit(f: AF, kind: string, extra: SR01Facts = {}) {
+  return emit(f.s, kind, {
+    ...f.facts,
+    ...(f.tx ? { transaction: f.tx } : {}),
+    ...(f.generation ? { generation: f.generation } : {}),
+    ...extra,
+  });
+}
+export function srAnswerEnter(
+  offer: SR01Answers | undefined,
+  readySource: Source | undefined,
+  raw: unknown,
+  actor: number,
+  request: number,
+) {
+  // Shadow a re-entrant command; another command must never inherit the selected one.
+  const previous = answers.flight;
+  answers.flight = undefined;
+  const restore = () => {
+    answers.flight = previous;
+  };
+  if (!offer) return restore;
+  try {
+    if (
+      !validSR01Bus(offer.bus) ||
+      !token(offer.key) ||
+      !Array.isArray(offer.digests) ||
+      offer.digests.length !== 3
+    )
+      return restore;
+  } catch {
+    return restore;
+  }
+  const b = offer.bus,
+    m = meta(b);
+  let thisFlight: AF | undefined;
+  safely(b, () => {
+    if (
+      Atomics.load(m, 2) ||
+      !isRecord(raw) ||
+      raw.type !== "session.actor.appendTranscriptEvent" ||
+      !isRecord(raw.input)
+    )
+      return;
+    const c = raw.input,
+      t = c.target,
+      app = c.append;
+    if (
+      !uuid(c.commandId) ||
+      c.phaseId !== "session-manager.append" ||
+      !isRecord(t) ||
+      t.sessionKey !== offer.key ||
+      !isRecord(t.database) ||
+      t.database.kind !== "file" ||
+      t.database.physicalIdentity !== b.plan.mainFile ||
+      !isRecord(app) ||
+      app.kind !== "metadata" ||
+      !isRecord(app.input)
+    )
+      return;
+    const a = app.input;
+    if (
+      !isRecord(a.scope) ||
+      a.scope.sessionId !== b.plan.session ||
+      !isRecord(a.event) ||
+      a.event.type !== "message" ||
+      !token(a.event.id) ||
+      !isRecord(a.message) ||
+      typeof a.message.messageJson !== "string" ||
+      a.message.messageJson.length > 65536
+    )
+      return;
+    const msg: unknown = JSON.parse(a.message.messageJson);
+    if (
+      !isRecord(msg) ||
+      msg.role !== "assistant" ||
+      msg.stopReason !== "stop" ||
+      !isRecord(msg.__openclaw) ||
+      !token(msg.__openclaw.runId) ||
+      !Array.isArray(msg.content) ||
+      msg.content.length !== 1 ||
+      !isRecord(msg.content[0]) ||
+      msg.content[0].type !== "text" ||
+      typeof msg.content[0].text !== "string"
+    )
+      return;
+    const digest = createHash("sha256").update(msg.content[0].text, "utf8").digest("hex"),
+      i = offer.digests.indexOf(digest);
+    if (i < 0) return;
+    if (Atomics.load(m, 2)) {
+      lost(b);
+      return;
+    }
+    // An already attested carrier may outlive F's sink. Read only its original immutable ready
+    // slot; do not reopen/re-enable F, copy its clock or equate JS threadId to a Linux TID.
+    const rr =
+      readySource && readySource.readySlot !== undefined
+        ? sr01Read(readySource.bus, readySource.readySlot)
+        : undefined;
+    if (
+      !rr ||
+      !readySource ||
+      rr.kind !== "ready" ||
+      rr.source !== readySource.source ||
+      rr.attempt !== b.plan.attempt ||
+      readySource.bus.plan.mainFile !== b.plan.mainFile ||
+      rr.pid !== process.pid ||
+      rr.nodeThreadId !== threadId ||
+      (rr.role !== "thread" && rr.role !== "shared-host")
+    ) {
+      emit({ bus: b, source: "unbound" }, "unavailable", {
+        turn: ["C", "F", "R"][i]!,
+        event: a.event.id,
+        run: msg.__openclaw.runId,
+      });
+      return;
+    }
+    const facts = {
+      turn: ["C", "F", "R"][i]!,
+      session: b.plan.session,
+      run: msg.__openclaw.runId,
+      event: a.event.id,
+      command: c.commandId,
+      digest,
+      actor,
+      request,
+      key: offer.key,
+      mainFile: b.plan.mainFile,
+      readySlot: readySource.readySlot!,
+    };
+    const f: AF = {
+      s: { bus: b, source: readySource.source },
+      facts,
+      requestedBirth: typeof t.database.birthtime === "string" ? t.database.birthtime : undefined,
+    };
+    thisFlight = f;
+    answers.flight = f;
+    afEmit(f, "candidate");
+  });
+  return () => {
+    try {
+      if (thisFlight)
+        safely(b, () => {
+          afEmit(thisFlight!, "end", {
+            installed: thisFlight!.installed ? 1 : 0,
+            bad: thisFlight!.bad ? 1 : 0,
+          });
+        });
+    } finally {
+      answers.flight = previous;
+      Atomics.sub(m, 3, 1);
+    }
+  };
+}
+export function srAnswerActive() {
+  return answers.flight !== undefined;
+}
+export function srAnswerOuter(
+  db: object,
+  tx: string,
+  label: string | undefined,
+  reserved: boolean,
+) {
+  const f = answers.flight;
+  if (!f) return;
+  if (reserved || f.db || !uuid(tx) || label !== "session.actor.appendTranscriptEvent") {
+    // A preliminary read may have its own unrelated scope. A nested settlement within our
+    // selected outer, a second selected outer, or a reserved outer isn't supported.
+    if (f.outer || label === "session.actor.appendTranscriptEvent") f.bad = true;
+    return;
+  }
+  f.db = db;
+  f.tx = tx;
+  f.outer = true;
+  return () => {
+    f.outer = false;
+  };
+}
+// Called with the pre-projection, unabridged actor receipt inside its existing write transaction.
+// No DB query or authority decision. The supplied identity read runs only on the selected branch.
+export function srAnswerFresh(
+  db: { isTransaction: boolean; isOpen: boolean },
+  receipt: unknown,
+  identity: () => { identity: string; incarnation: string; birthtime?: string },
+) {
+  const f = answers.flight;
+  if (!f) return;
+  return safely(f.s.bus, () => {
+    if (f.applied) {
+      f.bad = true;
+      return;
+    }
+    if (
+      !f.outer ||
+      f.db !== db ||
+      f.bad ||
+      !db.isOpen ||
+      !db.isTransaction ||
+      !isRecord(receipt) ||
+      receipt.kind !== "session-actor-committed" ||
+      receipt.commandId !== f.facts.command ||
+      receipt.phase !== "appendTranscriptEvent" ||
+      receipt.phaseId !== "session-manager.append" ||
+      !isRecord(receipt.postimage) ||
+      !isRecord(receipt.postimage.target) ||
+      receipt.postimage.target.sessionKey !== f.facts.key
+    )
+      return;
+    const p = receipt.postimage,
+      target = p.target;
+    if (
+      !isRecord(target) ||
+      !isRecord(target.database) ||
+      target.database.kind !== "file" ||
+      target.database.physicalIdentity !== f.facts.mainFile ||
+      !isRecord(p.entry) ||
+      p.entry.sessionId !== f.facts.session ||
+      !isRecord(receipt.transcript)
+    )
+      return;
+    const transcript = receipt.transcript,
+      app = transcript.append;
+    if (
+      !isRecord(app) ||
+      app.kind !== "metadata" ||
+      !isRecord(app.value) ||
+      !isRecord(app.value.snapshot) ||
+      app.value.snapshot.ok !== true ||
+      !isRecord(app.value.snapshot.value)
+    )
+      return;
+    const r = app.value.snapshot.value.result,
+      list = transcript.appendedMessages;
+    if (
+      !isRecord(r) ||
+      r.appended !== true ||
+      r.messageId !== f.facts.event ||
+      !Array.isArray(list) ||
+      list.length !== 1 ||
+      !isRecord(list[0]) ||
+      list[0].appended !== true ||
+      list[0].messageId !== r.messageId
+    )
+      return;
+    const opened = identity();
+    if (
+      opened.identity !== f.facts.mainFile ||
+      !uuid(opened.incarnation) ||
+      (f.requestedBirth !== undefined && f.requestedBirth !== opened.birthtime) ||
+      (target.database.birthtime !== undefined && target.database.birthtime !== opened.birthtime)
+    )
+      return;
+    f.generation = opened.incarnation;
+    f.applied = true;
+    afEmit(f, "fresh");
+    // Called from THIS staged state's actual commit() only. Do not use callback time for COMMIT.
+    return () =>
+      safely(f.s.bus, () => {
+        if (f.bad || f.installed || answers.flight !== f || !db.isOpen || db.isTransaction) {
+          f.bad = true;
+          return;
+        }
+        f.installed = true;
+        if (f.nativeSlot === undefined) {
+          afEmit(f, "install-upper-only");
+          return;
+        }
+        afEmit(f, "installed", { nativeSlot: f.nativeSlot });
+      });
+  });
+}
+// Arm only the exact outer managed step. A savepoint release, ad-hoc SQL COMMIT, and another
+// database/transaction cannot use this aperture.
+export function srAnswerCommitStep(db: object, tx: string) {
+  const f = answers.flight;
+  if (!f || f.bad || !f.outer || f.db !== db || f.tx !== tx || !f.applied) return;
+  if (f.enabledCommit || f.started) {
+    f.bad = true;
+    return;
+  }
+  f.enabledCommit = true;
+  return () => {
+    f.enabledCommit = false;
+  };
+}
+// At the captured native prototype call, AFTER admission and before any stepped/finish publication.
+// No disk I/O, SQL, await, model or observer callback inside the bracket.
+export function srAnswerNativeStart(db: { isTransaction: boolean }, sql: string, control: boolean) {
+  const f = answers.flight;
+  if (!f || f.bad || !f.applied || f.db !== db) return;
+  if (!control) return;
+  return safely(f.s.bus, () => {
+    if (sql !== "COMMIT" || !f.enabledCommit || !f.outer || f.started || !db.isTransaction) {
+      f.bad = true;
+      return;
+    }
+    f.started = true;
+    const lo = process.hrtime.bigint().toString();
+    return (ok: boolean) =>
+      safely(f.s.bus, () => {
+        const hi = process.hrtime.bigint().toString();
+        if (!ok || db.isTransaction) {
+          f.bad = true;
+          afEmit(f, "native-unconfirmed");
+          return;
+        }
+        f.nativeSlot = afEmit(f, "native-commit", { loNs: lo, hiNs: hi });
+      });
+  });
+}

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import http, { createServer, type Server } from "node:http";
 import { Readable } from "node:stream";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
@@ -8,6 +9,7 @@ import { withTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getQaBusState, pollQaBus, sendQaBusMessage } from "./bus-client.js";
 import { jsonServer as json, serve } from "./http.test-support.js";
+import * as postEvidence from "./original-post-observer.js";
 
 const guardedFetchCalls = vi.hoisted(
   () =>
@@ -89,6 +91,146 @@ describe("qa-bus client", () => {
   afterEach(() => {
     guardedFetchCalls.length = 0;
     vi.restoreAllMocks();
+  });
+
+  it.for([200, 201, 503] as const)(
+    "samples the one original response buffer and numeric status %s",
+    async (status, { signal }) => {
+      const m = "3bb2b512-01ae-465d-996d-ba8257000001";
+      const actual = ' { "message" : { "id" : "' + m + '" } }\n'; // deliberately not JSON.stringify(parsed)
+      let posts = 0;
+      const baseUrl = await json(() => {
+        posts++;
+        return { statusCode: status, body: actual };
+      });
+      const real = postEvidence.originalPostObserver,
+        lines: Record<string, unknown>[] = [];
+      const captured = createDeferred<void>();
+      vi.stubEnv("OPENCLAW_BUILD_PRIVATE_QA", "1");
+      vi.stubEnv(
+        "OPENCLAW_QA_ORIGINAL_POST",
+        JSON.stringify({
+          invocation: "fixture",
+          nonce: "nonce",
+          port: Number(new URL(baseUrl).port),
+          parentPid: process.ppid,
+        }),
+      );
+      try {
+        vi.spyOn(postEvidence, "originalPostObserver").mockImplementation((url, path, body, ms) =>
+          real(url, path, body, ms, (bytes, done) => {
+            const row = JSON.parse(bytes.toString("utf8"));
+            lines.push(row);
+            done(true);
+            if (row.kind === "response" || row.kind === "invalid") captured.resolve();
+          }),
+        );
+        const result = send(baseUrl, {
+          accountId: "default",
+          to: "channel:qa-storage-fixture",
+          text: "nonce",
+        });
+        if (status === 503) await expect(result).rejects.toThrow("qa-bus request failed: 503");
+        else await expect(result).resolves.toEqual({ message: { id: m } });
+        await withinTest(captured.promise, signal);
+        expect(posts).toBe(1);
+        expect(lines.map((r) => r.kind)).toEqual(["start", "response"]);
+        expect(lines[1]).toMatchObject({
+          status,
+          m,
+          n: Buffer.byteLength(actual),
+          returned: status !== 503,
+          hash: createHash("sha256").update(actual).digest("hex"),
+        });
+        expect(lines[1].hash).not.toBe(
+          createHash("sha256")
+            .update(JSON.stringify(JSON.parse(actual)))
+            .digest("hex"),
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it("does not fail or repeat a successful POST when its evidence sink refuses", async () => {
+    let posts = 0;
+    const baseUrl = await json(() => {
+      posts++;
+      return { body: '{"message":{"id":"3bb2b512-01ae-465d-996d-ba8257000001"}}' };
+    });
+    const real = postEvidence.originalPostObserver;
+    vi.stubEnv("OPENCLAW_BUILD_PRIVATE_QA", "1");
+    vi.stubEnv(
+      "OPENCLAW_QA_ORIGINAL_POST",
+      JSON.stringify({
+        invocation: "fixture",
+        nonce: "nonce",
+        port: Number(new URL(baseUrl).port),
+        parentPid: process.ppid,
+      }),
+    );
+    try {
+      vi.spyOn(postEvidence, "originalPostObserver").mockImplementation((u, p, b, n) =>
+        real(u, p, b, n, () => {
+          throw new Error("sink");
+        }),
+      );
+      await expect(
+        send(baseUrl, { accountId: "default", to: "channel:qa-storage-fixture", text: "nonce" }),
+      ).resolves.toHaveProperty("message.id");
+      expect(posts).toBe(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("preserves an abort once the selected POST is on its original socket", async ({ signal }) => {
+    const abort = new AbortController(),
+      invalid = createDeferred<void>();
+    let posts = 0;
+    const baseUrl = await serve(
+      createServer((_req, res) => {
+        posts++;
+        abort.abort(new Error("fixture abort"));
+        res.destroy();
+      }),
+    );
+    const real = postEvidence.originalPostObserver,
+      kinds: string[] = [];
+    vi.stubEnv("OPENCLAW_BUILD_PRIVATE_QA", "1");
+    vi.stubEnv(
+      "OPENCLAW_QA_ORIGINAL_POST",
+      JSON.stringify({
+        invocation: "fixture",
+        nonce: "nonce",
+        port: Number(new URL(baseUrl).port),
+        parentPid: process.ppid,
+      }),
+    );
+    try {
+      vi.spyOn(postEvidence, "originalPostObserver").mockImplementation((u, p, b, n) =>
+        real(u, p, b, n, (bytes, done) => {
+          const k = JSON.parse(bytes.toString("utf8")).kind;
+          kinds.push(k);
+          done(true);
+          if (k === "invalid") invalid.resolve();
+        }),
+      );
+      await expect(
+        send(baseUrl, {
+          accountId: "default",
+          to: "channel:qa-storage-fixture",
+          text: "nonce",
+          signal: abort.signal,
+        }),
+      ).rejects.toMatchObject({ code: "ABORT_ERR" });
+      await withinTest(invalid.promise, signal);
+      expect(posts).toBe(1);
+      expect(kinds).not.toContain("response");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it.for(["current", "aborted", "revoked", "refresh-failed"] as const)(

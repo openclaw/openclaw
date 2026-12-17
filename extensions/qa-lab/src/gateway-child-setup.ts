@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { SUPERVISOR_HINT_ENV_VARS } from "openclaw/plugin-sdk/process-runtime";
 import { closeQaRuntimeStores } from "openclaw/plugin-sdk/qa-runtime";
@@ -94,6 +95,26 @@ export type QaGatewayChildParams = {
   onListening?: (context: QaGatewayChildListeningContext) => Promise<void> | void;
   mutateConfig?: (cfg: OpenClawConfig) => OpenClawConfig;
   runtimeEnvPatch?: NodeJS.ProcessEnv;
+  storageHttp?: import("./storage-original-http.js").GatewayPostCapture;
+  storageWriter?: {
+    readonly attempt: string;
+    readonly nonce: string;
+    prepareSink: () => Promise<number>;
+    attach: (
+      pid: number,
+      port: number,
+      channel: import("node:stream").Duplex,
+      signal: AbortSignal,
+      stopOwned: () => Promise<{ process: string; errors: unknown[] }>,
+    ) => void;
+    created: (pid: number, reply: unknown) => void;
+    resolved: (
+      pid: number,
+      request: Readonly<{ agentId: "qa"; sessionId: string }>,
+      reply: unknown,
+    ) => void;
+    lost: () => void;
+  };
   rpcPassword?: string;
   runtimePreloads?: readonly string[];
 };
@@ -332,7 +353,16 @@ export async function prepareQaGatewayChild(
     : gatewayExecutablePath
       ? [...runtimePreloadArgs, ...gatewayArgsPrefix]
       : [...runtimePreloadArgs, distEntryPath, ...gatewayArgsPrefix];
+  // Fixed QA entry, gateway invocation only: not cliArgsPrefix (also used by helper CLIs).
   const buildGatewayArgs = () => [
+    ...(params.storageWriter
+      ? [
+          "--import",
+          pathToFileURL(
+            path.join(params.repoRoot, "scripts/qa/chaos-claw/storage-gateway-preload.mjs"),
+          ).href,
+        ]
+      : []),
     ...cliArgsPrefix,
     "gateway",
     "run",
@@ -467,6 +497,8 @@ export async function prepareQaGatewayChild(
       delete env.OPENCLAW_SKIP_PROVIDERS;
       delete env.OPENCLAW_SKIP_CRON;
       Object.assign(env, params.runtimeEnvPatch, forcedRuntimeEnvPatch);
+      delete env.OPENCLAW_QA_STORAGE_OWNER;
+      delete env.OPENCLAW_QA_ORIGINAL_POST; // only launchReady may install the private descriptor selection
       if (params.runtimeSelection === "configured") {
         delete env.OPENCLAW_QA_FORCE_RUNTIME;
       }

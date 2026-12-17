@@ -27,6 +27,7 @@ import {
 } from "openclaw/plugin-sdk/qa-channel-protocol";
 import { readByteStreamWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
+import { originalPostObserver } from "./original-post-observer.js";
 export { normalizeOptionalString as normalizeQaTarget } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 export { buildQaTarget, parseQaTarget };
@@ -90,19 +91,28 @@ function buildQaBusUrl(baseUrl: string, path: string): URL {
 async function readQaBusNodeJsonResponse<T>(
   response: http.IncomingMessage,
   label: string,
+  observed?: (bytes: Buffer, value: T | undefined, finishedAt: number) => void,
 ): Promise<T> {
   const bytes = await readByteStreamWithLimit(response, {
     maxBytes: QA_BUS_JSON_RESPONSE_MAX_BYTES,
     onOverflow: ({ maxBytes }) => new Error(`${label}: JSON response exceeds ${maxBytes} bytes`),
   });
+  const finishedAt = observed ? performance.now() : 0;
   const text = bytes.toString("utf8");
-  if (!text) {
-    return {} as T;
-  }
+  let parsed: T | undefined;
   try {
-    return JSON.parse(text) as T;
+    parsed = text ? (JSON.parse(text) as T) : ({} as T);
+    return parsed;
   } catch (cause) {
     throw new Error(`${label}: malformed JSON response`, { cause });
+  } finally {
+    if (observed) {
+      try {
+        observed(bytes, parsed, finishedAt);
+      } catch {
+        /* evidence unavailable; do not change the caller */
+      }
+    }
   }
 }
 
@@ -117,7 +127,10 @@ async function postJson<T>(
     const payload = JSON.stringify(body);
     const client = url.protocol === "https:" ? https : http;
     const timeoutMs = resolvePositiveTimerTimeoutMs(options.timeoutMs, QA_BUS_REQUEST_TIMEOUT_MS);
+    const witness = originalPostObserver(url, path, body, timeoutMs);
+    witness?.timerStart();
     const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    witness?.timerArmed();
     const signal = options.signal
       ? AbortSignal.any([options.signal, timeoutSignal])
       : timeoutSignal;
@@ -137,7 +150,15 @@ async function postJson<T>(
         },
         (response) => {
           const label = `qa-bus ${path}`;
-          void readQaBusNodeJsonResponse<T | { error?: string }>(response, label).then(
+          witness?.response(response);
+          void readQaBusNodeJsonResponse<T | { error?: string }>(
+            response,
+            label,
+            witness
+              ? (bytes, parsed, finishedAt) =>
+                  witness.body(response, bytes, parsed, signal, finishedAt)
+              : undefined,
+          ).then(
             (parsed) => {
               if ((response.statusCode ?? 500) < 200 || (response.statusCode ?? 500) >= 300) {
                 const error =
@@ -145,18 +166,22 @@ async function postJson<T>(
                     ? parsed.error
                     : undefined;
                 reject(new Error(error || `qa-bus request failed: ${response.statusCode ?? 500}`));
+                witness?.settled(false, signal);
                 return;
               }
               resolve(parsed as T);
+              witness?.settled(true, signal);
             },
             (error: unknown) => {
               reject(toErrorObject(error, "Non-Error rejection"));
+              witness?.settled(false, signal);
             },
           );
           response.on("error", reject);
         },
       );
 
+      witness?.request(request);
       request.on("error", reject);
       request.end(payload);
     });

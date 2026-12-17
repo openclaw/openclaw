@@ -70,6 +70,8 @@ type QaLiveGatewayParams = {
   mockAuthAgentIds?: readonly string[];
   mutateConfig?: (cfg: OpenClawConfig) => OpenClawConfig;
   runtimeEnvPatch?: NodeJS.ProcessEnv;
+  storageHttp?: import("../../storage-original-http.js").GatewayPostCapture;
+  storageWriter?: Parameters<ReturnType<typeof createQaGatewayChild>["start"]>[0]["storageWriter"];
   mockProviderOptions?: Pick<
     QaMockOpenAiServerOptions,
     "repeatedRequestResponsePauseMs" | "repeatedRequestStalledResponsePauseMs"

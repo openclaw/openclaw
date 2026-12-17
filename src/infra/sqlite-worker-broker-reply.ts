@@ -20,6 +20,7 @@ import { runWithMainThreadTask } from "./main-thread-stall.js";
 import { installSqliteNativeRuntimeAdmission } from "./node-sqlite.js";
 import { resolveIdentityPathViaExistingAncestor } from "./path-existence.js";
 import { createPostgresPoolEndpoints, postgresPoolTransferList } from "./postgres-sync/pool.js";
+import { sr01Offer, srAnswerOffer } from "./sqlite-append-witness.js";
 import {
   captureSqliteDatabaseAdmissions,
   createSqliteDatabaseAdmissionCursor,
@@ -285,13 +286,22 @@ export async function dispatchSqliteWorkerJob(
     if (request.timing) {
       request.timing.posted = performance.now();
     }
-    slot.worker.postMessage(request, [
-      ...postgresPoolTransferList(request.postgresPool),
-      ...(request.operationAdmission ? [request.operationAdmission] : []),
-      ...("input" in request ? [request.input.buffer] : []),
-      ...new Set(Object.values(request.transferredInput ?? {}).map((value) => value.buffer)),
-      ...(request.type === "open" && request.preparation ? [request.preparation.buffer] : []),
-    ]);
+    const sr01Capture =
+      request.type === "execute" || request.type === "execute-start" ? sr01Offer() : undefined;
+    const sr01Answers =
+      request.type === "execute" || request.type === "execute-start" ? srAnswerOffer() : undefined;
+    slot.worker.postMessage(
+      sr01Capture || sr01Answers
+        ? { ...request, ...(sr01Capture && { sr01Capture }), ...(sr01Answers && { sr01Answers }) }
+        : request,
+      [
+        ...postgresPoolTransferList(request.postgresPool),
+        ...(request.operationAdmission ? [request.operationAdmission] : []),
+        ...("input" in request ? [request.input.buffer] : []),
+        ...new Set(Object.values(request.transferredInput ?? {}).map((value) => value.buffer)),
+        ...(request.type === "open" && request.preparation ? [request.preparation.buffer] : []),
+      ],
+    );
     if (request.postgresPool) {
       slot.postgresPoolSent = true;
     }

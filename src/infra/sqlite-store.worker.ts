@@ -21,6 +21,12 @@ import {
   type HostedWorkerEndpoint,
 } from "./shared-worker-host-endpoint.js";
 import {
+  sr01Enter,
+  sr01WriterEndpoint,
+  srAnswerEnter,
+  srAnswerActive,
+} from "./sqlite-append-witness.js";
+import {
   installSqliteDatabaseAdmissions,
   withSqliteDatabaseAdmissionExchange,
 } from "./sqlite-database-admission.js";
@@ -79,6 +85,7 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
     throw new Error("SQLite store worker requires its host port");
   }
   const port = hostPort;
+  let sr01 = sr01WriterEndpoint(endpoint !== undefined);
   if (endpoint) {
     endpoint.close = () => port.close();
   } else {
@@ -109,6 +116,7 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
     command: unknown;
     timing: SqliteWorkerRequest["timing"];
     transferredInput?: SqliteWorkerRequest["transferredInput"];
+    sr01Answers?: SqliteWorkerRequest["sr01Answers"];
   };
   let pendingInput: StagedInput | undefined;
   const stateContexts = new Map<number, SqliteWorkerStateContext>();
@@ -181,6 +189,9 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
   }
 
   async function receive(request: SqliteWorkerRequest): Promise<void> {
+    if ((request.type === "execute" || request.type === "execute-start") && request.sr01Capture) {
+      sr01 = sr01WriterEndpoint(endpoint !== undefined, request.sr01Capture, sr01);
+    }
     const continuation =
       request.type === "execute-frame"
         ? pendingInput
@@ -251,6 +262,7 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
       const executeCommand = async (
         command: unknown,
         transferredInput = request.transferredInput,
+        answerOffer?: SqliteWorkerRequest["sr01Answers"],
       ) => {
         if (timing) {
           timing.inputReady = performance.now();
@@ -361,10 +373,29 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
                 if (timing) {
                   timing.executeStarted = performance.now();
                 }
-                const result = runInActorContext(request.actor, () => ({
-                  // SAFETY: The typed host command is serialized once; framing validates complete reconstruction.
-                  result: backend.execute(typedCommand),
-                })).result;
+                const result = runInActorContext(request.actor, () => {
+                  const leave =
+                    sr01 &&
+                    sr01Enter(
+                      sr01,
+                      typedCommand,
+                      request.actor,
+                      request.id,
+                      operationAdmission?.actor === request.actor
+                        ? operationAdmission.context
+                        : undefined,
+                    );
+                  const leaveAnswer =
+                    answerOffer || srAnswerActive()
+                      ? srAnswerEnter(answerOffer, sr01, typedCommand, request.actor, request.id)
+                      : undefined;
+                  try {
+                    return { result: backend.execute(typedCommand) };
+                  } finally {
+                    leaveAnswer?.();
+                    leave?.();
+                  }
+                }).result;
                 if (timing) {
                   timing.executeFinished = performance.now();
                 }
@@ -434,6 +465,7 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
           timing,
           command: undefined,
           transferredInput: request.transferredInput,
+          ...(request.sr01Answers && { sr01Answers: request.sr01Answers }),
           receiver: createSqliteWorkerTransferReceiver(request.transfer, (record) => {
             input.command = record.value;
           }),
@@ -456,7 +488,7 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
           }
           pendingInput = undefined;
           retire = false;
-          await executeCommand(input.command, input.transferredInput);
+          await executeCommand(input.command, input.transferredInput, input.sr01Answers);
         } else {
           inputNext = true;
           retire = false;
@@ -566,7 +598,11 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
         actors.delete(request.actor);
         stateContexts.delete(request.actor);
       } else {
-        await executeCommand(deserialize(request.input));
+        await executeCommand(
+          deserialize(request.input),
+          request.transferredInput,
+          request.sr01Answers,
+        );
       }
       const poolFailure = postgresPoolWorkerFailure();
       if (poolFailure) {

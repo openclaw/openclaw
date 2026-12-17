@@ -205,47 +205,78 @@ jobs:
           cache-mode: "off"
           install-bun: "false"
 
-      - name: Check evidence without launching a Gateway or injecting a fault
-        timeout-minutes: 7
+      - name: Run isolated Chaos Claw compatibility suites
+        timeout-minutes: 15
         shell: bash
         run: |
           set -euo pipefail
-          out="$RUNNER_TEMP/chaos-checks"
+          root="$RUNNER_TEMP/chaos-checks"
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
-          tests=(scripts/qa/chaos-claw/{mounted-chat,storage-admission,storage-io,storage-outcome}.test.ts)
-          printf '%s\n' "${tests[@]}" | jq -Rs 'split("\n") | map(select(length > 0))' > "$out/files.json"
-          chmod 0444 "$out/files.json"
-          sha256sum "${tests[@]}" pnpm-lock.yaml > "$out/inputs.sha256"
-          status=0
-          env -i HOME="$HOME" PATH="$PATH" CI=true OPENCLAW_VITEST_INCLUDE_FILE="$out/files.json" \
-            node scripts/run-vitest.mjs run --config test/vitest/vitest.tooling.config.ts \
-              --configLoader runner --maxWorkers=1 --no-file-parallelism --reporter=verbose \
-              --reporter=json --outputFile.json="$out/report.json" "${tests[@]}" \
-              > "$out/stdout.log" 2> "$out/stderr.log" || status=$?
-          printf '%s\n' "$status" > "$out/exit"
-          if (( status != 0 )); then exit "$status"; fi
-          verify=0
-          node --input-type=module - "$out/report.json" "${tests[@]}" <<'NODE' || verify=$?
+          export CI=true
+          run_group() {
+            local group="$1" counts="$2"
+            shift 2
+            local out="$root/$group" status=0 verify=0
+            local -a opts=() extra=()
+            mkdir "$out"
+            printf '%s\n' "$@" | jq -Rs 'split("\n") | map(select(length > 0))' > "$out/files.json"
+            chmod 0444 "$out/files.json"
+            sha256sum "$@" pnpm-lock.yaml > "$out/inputs.sha256"
+            if [[ "$group" == tooling ]]; then
+              extra=(OPENCLAW_VITEST_INCLUDE_FILE="$out/files.json")
+              opts=(--config test/vitest/vitest.tooling-isolated.config.ts)
+            fi
+            env -i HOME="$HOME" PATH="$PATH" CI=true "${extra[@]}" \
+              node scripts/run-vitest.mjs run "${opts[@]}" "$@" \
+                --configLoader=runner --maxWorkers=1 --no-file-parallelism --reporter=verbose \
+                --reporter=json --outputFile.json="$out/report.json" \
+                > "$out/stdout.log" 2> "$out/stderr.log" || status=$?
+            printf '%s\n' "$status" > "$out/exit"
+            node --input-type=module - "$out/report.json" "$counts" "$@" <<'NODE' || verify=$?
           import assert from 'node:assert/strict';
           import { readFileSync } from 'node:fs';
           import { relative } from 'node:path';
-          const [, , file, ...wanted] = process.argv;
+          const [, , file, csv, ...wanted] = process.argv;
+          const counts = csv.split(',').map(Number);
           const report = JSON.parse(readFileSync(file, 'utf8'));
           const rows = report.testResults;
-          const counts = new Map(wanted.map((name, i) => [name, [9, 15, 28, 86][i]]));
-          assert.equal(report.numTotalTests, 138);
-          assert.equal(report.numPassedTests, 138);
-          assert.deepEqual(rows.map(r => relative(process.cwd(), r.name)).sort(), wanted.sort());
+          assert.equal(counts.length, wanted.length);
+          const total = counts.reduce((a, b) => a + b, 0);
+          assert.equal(report.numTotalTests, total);
+          assert.equal(report.numPassedTests, total);
+          assert.deepEqual(rows.map(r => relative(process.cwd(), r.name)).sort(), [...wanted].sort());
           for (const row of rows) {
+            const name = relative(process.cwd(), row.name);
             assert.equal(row.status, 'passed');
-            assert.equal(row.assertionResults.length, counts.get(relative(process.cwd(), row.name)));
+            assert.equal(row.assertionResults.length, counts[wanted.indexOf(name)]);
             for (const test of row.assertionResults) assert.equal(test.status, 'passed');
-            console.log(relative(process.cwd(), row.name), row.assertionResults.length, 'passed');
+            console.log(name, row.assertionResults.length, 'passed');
           }
           assert.equal(report.success, true);
           NODE
-          printf '%s\n' "$verify" > "$out/verifier-exit"
-          exit "$verify"
+            printf '%s\n' "$verify" > "$out/verifier-exit"
+            echo "$group runner=$status verifier=$verify"
+            if (( status != 0 || verify != 0 )); then failed=1; fi
+          }
+          failed=0
+          run_group tooling 20,16,7,26,6,11,47,24,18,13,4 \
+            scripts/qa/chaos-claw/original-post-transport.test.ts \
+            scripts/qa/chaos-claw/storage-answer-commits.test.ts \
+            scripts/qa/chaos-claw/storage-control-evidence.test.ts \
+            scripts/qa/chaos-claw/storage-driver.test.ts \
+            scripts/qa/chaos-claw/storage-fresh-reader.test.ts \
+            scripts/qa/chaos-claw/storage-gateway-link.test.ts \
+            scripts/qa/chaos-claw/storage-input-binding.test.ts \
+            scripts/qa/chaos-claw/storage-io-native.test.ts \
+            scripts/qa/chaos-claw/storage-records.test.ts \
+            scripts/qa/chaos-claw/writer-witness-actor.test.ts \
+            scripts/qa/chaos-claw/writer-witness-sink.test.ts
+          run_group owner1 20 extensions/qa-channel/src/bus-client.test.ts
+          run_group owner2 35 extensions/qa-lab/src/lab-server.test.ts
+          run_group owner3 6 extensions/qa-lab/src/storage-reply-hold.test.ts
+          run_group owner4 10 src/infra/sqlite-append-witness.test.ts
+          run_group owner5 14 test/qa-channel-message-tool-delivery.test.ts
+          exit "$failed"
 
       - name: Retain check evidence
         if: always()
