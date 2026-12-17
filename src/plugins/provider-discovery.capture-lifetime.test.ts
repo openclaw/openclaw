@@ -15,6 +15,7 @@ import {
 import { withPluginGenerationSourceCustody } from "./plugin-generation-source-lookup.js";
 import { bindPluginInstanceModuleLoader } from "./plugin-instance-module-loader.js";
 import { PluginInstance } from "./plugin-instance.js";
+import type { PluginMetadataRegistryView } from "./plugin-metadata-snapshot.types.js";
 import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
 import { withPluginSourceCaptureDirectory } from "./plugin-package-metadata-capture.js";
 import { resolveRuntimePluginDiscoveryProviders } from "./provider-discovery.js";
@@ -47,11 +48,11 @@ function writeWorkerDiscoveryFixture(id: string) {
   return { packageFile, plugin: { ...plugin, providerDiscoverySource: discovery } };
 }
 
-const discoveryParams = (id: string, pluginMetadataSnapshot: unknown) => ({
+const discoveryParams = (id: string, pluginMetadataSnapshot: PluginMetadataRegistryView) => ({
   config: { plugins: { allow: [id] } },
   env: {},
   onlyPluginIds: [id],
-  pluginMetadataSnapshot: pluginMetadataSnapshot as never,
+  pluginMetadataSnapshot,
   discoveryEntriesOnly: true,
 });
 
@@ -88,7 +89,7 @@ it("prepares discovery in the snapshot's cache and keeps sync readers unchanged"
     const sync = await withPluginGenerationSourceCustody(async () =>
       resolvePluginDiscoveryProvidersRuntime(discoveryParams(`${id}-sync`, metadata)),
     );
-    expect(sync).toEqual(expect.any(Array));
+    expect(sync).toEqual([]);
   } finally {
     await retirePluginCache(foreign);
   }

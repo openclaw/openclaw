@@ -237,16 +237,26 @@ function prepareManifestCatalogDiscovery(
   return { providers, runtimeManifestCatalogProviders };
 }
 
-function resolveProviderDiscoveryEntryPlugins(
-  params: Omit<ResolveRuntimePluginDiscoveryProvidersParams, "includeSyntheticAuthProviders">,
-): ProviderDiscoveryEntryResult {
-  const metadataSnapshot =
+export function resolveProviderDiscoveryMetadataSnapshot(
+  params: Pick<
+    ResolveRuntimePluginDiscoveryProvidersParams,
+    "config" | "env" | "workspaceDir" | "pluginMetadataSnapshot"
+  >,
+) {
+  return (
     params.pluginMetadataSnapshot ??
     loadManifestMetadataSnapshot({
       config: params.config ?? {},
       env: params.env ?? process.env,
       ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
-    });
+    })
+  );
+}
+
+function resolveProviderDiscoveryEntryPlugins(
+  params: Omit<ResolveRuntimePluginDiscoveryProvidersParams, "includeSyntheticAuthProviders">,
+): ProviderDiscoveryEntryResult {
+  const metadataSnapshot = resolveProviderDiscoveryMetadataSnapshot(params);
   const registry = metadataSnapshot.index;
   const manifestRegistry = metadataSnapshot.manifestRegistry;
   const pluginIds = resolveDiscoveredProviderPluginIds({
@@ -296,16 +306,25 @@ function resolveProviderDiscoveryEntryPlugins(
   }
   const providers: ProviderPlugin[] = [];
   const entryCache = getPluginMetadataSnapshotCache(metadataSnapshot);
-  // The preparing reader can retry only when preparation lands in the cache this read uses.
-  const retryAfterPreparation =
-    params.prepareDiscoveryEntries === true && entryCache === getPluginCache();
   for (const manifest of entryRecords) {
     try {
       providers.push(
         ...withPluginCache(entryCache, () => loadProviderDiscoveryProviders(manifest)),
       );
     } catch (error) {
-      if (retryAfterPreparation && error instanceof PluginSetupPreparationRequiredError) {
+      if (
+        params.prepareDiscoveryEntries === true &&
+        error instanceof PluginSetupPreparationRequiredError
+      ) {
+        // Preparation lands in the reader's cache; a different entry cache would never satisfy the retry.
+        if (entryCache !== getPluginCache()) {
+          throw new Error(
+            "Provider discovery preparation ran outside its metadata snapshot cache",
+            {
+              cause: error,
+            },
+          );
+        }
         throw error;
       }
       return { ...result, complete: false, entryPluginIds: manifestEntryPluginIds };
@@ -422,7 +441,13 @@ export function planPluginDiscoveryRuntime(
 export function resolvePluginDiscoveryProvidersRuntime(
   params: ResolveRuntimePluginDiscoveryProvidersParams,
 ): ProviderPlugin[] {
-  const plan = planPluginDiscoveryRuntime(params);
+  return completePluginDiscoveryProviders(params, planPluginDiscoveryRuntime(params));
+}
+
+export function completePluginDiscoveryProviders(
+  params: ResolveRuntimePluginDiscoveryProvidersParams,
+  plan: ProviderDiscoveryPlan,
+): ProviderPlugin[] {
   if (plan.kind === "entries" && params.discoveryEntriesOnly === true) {
     return plan.providers;
   }
@@ -431,9 +456,8 @@ export function resolvePluginDiscoveryProvidersRuntime(
       ? (params.onlyPluginIds ??
         sortUniqueStrings(plan.providers.flatMap(({ pluginId }) => (pluginId ? [pluginId] : []))))
       : plan.pluginIds;
-  const { prepareDiscoveryEntries: _prepare, ...providerParams } = params;
   const fullProviders = resolvePluginProvidersCore({
-    ...providerParams,
+    ...params,
     env: params.env ?? process.env,
     ...(onlyPluginIds ? { onlyPluginIds } : {}),
     ...(plan.kind === "entries" ? { registryScope: "loaded" } : {}),
