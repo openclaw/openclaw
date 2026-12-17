@@ -966,9 +966,9 @@ describe("Telegram registered topic recovery", () => {
         expect(history ?? "").not.toContain("Other account secret");
         if (nativeReset) {
           expect(observed.CommandSource).toBe("native");
-          expect(
-            observed.InboundHistory?.find((message) => message.messageId === "202")?.body,
-          ).toBe(nativeReset === "soft" ? "After watermark" : undefined);
+          expect(observed.InboundHistory?.find((entry) => entry.messageId === "202")?.body).toBe(
+            nativeReset === "soft" ? "After watermark" : undefined,
+          );
         }
         if (ambient) {
           expect(observed.InboundHistory).toBeUndefined();
