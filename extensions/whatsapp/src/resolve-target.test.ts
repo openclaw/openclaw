@@ -47,9 +47,10 @@ describe("normalizeWhatsAppTarget", () => {
     expect(normalizeWhatsAppTarget("41796666864@s.whatsapp.net")).toBe("+41796666864");
   });
 
-  it("normalizes LID JIDs to E.164", () => {
-    expect(normalizeWhatsAppTarget("123456789@lid")).toBe("+123456789");
-    expect(normalizeWhatsAppTarget("123456789@LID")).toBe("+123456789");
+  it("preserves LID JIDs instead of coercing them to E.164", () => {
+    expect(normalizeWhatsAppTarget("123456789@lid")).toBe("123456789@lid");
+    expect(normalizeWhatsAppTarget("123456789@LID")).toBe("123456789@lid");
+    expect(normalizeWhatsAppTarget("whatsapp:123456789@LID")).toBe("123456789@lid");
   });
 
   it("rejects invalid targets", () => {
@@ -138,6 +139,11 @@ describe("normalizeWhatsAppAllowFromEntries", () => {
       ]),
     ).toEqual(["15551234567"]);
   });
+  it("preserves LID entries without stripping them to phone digits", () => {
+    expect(
+      normalizeWhatsAppAllowFromEntries(["123456789@LID", "whatsapp:123456789@lid", "*"]),
+    ).toEqual(["123456789@lid", "*"]);
+  });
 });
 
 describe("looksLikeWhatsAppTargetId", () => {
@@ -146,6 +152,7 @@ describe("looksLikeWhatsAppTargetId", () => {
     expect(looksLikeWhatsAppTargetId("15555550123@c.us")).toBe(true);
     expect(looksLikeWhatsAppTargetId("120363401234567890@newsletter")).toBe(true);
     expect(looksLikeWhatsAppTargetId("whatsapp:group:120363401234567890@g.us")).toBe(true);
+    expect(looksLikeWhatsAppTargetId("123456789@lid")).toBe(true);
     expect(looksLikeWhatsAppTargetId("+15555550123")).toBe(true);
     expect(looksLikeWhatsAppTargetId("")).toBe(false);
   });
@@ -160,5 +167,22 @@ describe("resolveWhatsAppOutboundTarget", () => {
         mode: "explicit",
       }),
     ).toEqual({ ok: true, to: "120363401234567890@g.us" });
+  });
+
+  it("preserves LID targets for outbound resolution", () => {
+    expect(
+      resolveWhatsAppOutboundTarget({
+        to: "whatsapp:123456789@LID",
+        allowFrom: undefined,
+        mode: "explicit",
+      }),
+    ).toEqual({ ok: true, to: "123456789@lid" });
+    expect(
+      resolveWhatsAppOutboundTarget({
+        to: "123456789@lid",
+        allowFrom: ["123456789@LID"],
+        mode: "explicit",
+      }),
+    ).toEqual({ ok: true, to: "123456789@lid" });
   });
 });
