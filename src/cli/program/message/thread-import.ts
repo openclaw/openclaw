@@ -21,20 +21,40 @@ const snapshot = z
   .strict();
 
 function readSnapshot(file: string) {
-  const fd = fs.openSync(
-    file,
-    process.platform === "win32" ? "r" : fs.constants.O_RDONLY | fs.constants.O_NONBLOCK,
-  );
+  let fd: number | undefined;
+  let bytes: Buffer | undefined;
   try {
-    if (!fs.fstatSync(fd).isFile()) {
-      throwExpectedCliError("Choose a regular JSON file for --snapshot.");
+    fd = fs.openSync(
+      file,
+      process.platform === "win32" ? "r" : fs.constants.O_RDONLY | fs.constants.O_NONBLOCK,
+    );
+    if (fs.fstatSync(fd).isFile()) {
+      bytes = readFileDescriptorBoundedSync(fd, 256 * 1024);
     }
-    const bytes = readFileDescriptorBoundedSync(fd, 256 * 1024);
-    const data: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-    return snapshot.parse(data);
+  } catch {
+    throwExpectedCliError("Choose a readable regular JSON file up to 256 KiB for --snapshot.");
   } finally {
-    fs.closeSync(fd);
+    if (fd !== undefined) {
+      fs.closeSync(fd);
+    }
   }
+  if (!bytes) {
+    throwExpectedCliError("Choose a regular JSON file for --snapshot.");
+  }
+  let data: unknown;
+  try {
+    data = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    throwExpectedCliError("Save --snapshot as valid UTF-8 JSON.");
+  }
+  const result = snapshot.safeParse(data);
+  if (!result.success) {
+    const field = result.error.issues[0]?.path.join(".") || "root";
+    throwExpectedCliError(
+      `Check --snapshot (${field}). Include only channel, accountId, parent and threads with 1 to 100 entries. Each entry needs an id (a positive integer or 1 to 512 characters) and may include a name of 1 to 128 characters.`,
+    );
+  }
+  return result.data;
 }
 
 export function resolveThreadImport(options: Record<string, unknown>): Record<string, unknown> {
@@ -64,6 +84,13 @@ export function resolveThreadImport(options: Record<string, unknown>): Record<st
       "The snapshot channel, account and parent must match the selected conversation.",
     );
   }
-  const entries = data?.threads ?? threads.parse(topics.map((id: unknown) => ({ id })));
+  let entries = data?.threads;
+  if (!entries) {
+    const result = threads.safeParse(topics.map((id: unknown) => ({ id })));
+    if (!result.success) {
+      throwExpectedCliError("Supply 1 to 100 --topic values, each with an ID or link of 1 to 512 characters.");
+    }
+    entries = result.data;
+  }
   return { ...rest, channel, account, target, threadImport: { entries, apply: apply === true } };
 }

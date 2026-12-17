@@ -42,6 +42,44 @@ describe("thread import files", () => {
     expect(() => resolveThreadImport({ ...options, snapshot: path.dirname(snapshot) })).toThrow();
   });
 
+  it.each([
+    ["malformed JSON", '{"channel":"private-value",', /--snapshot.*UTF-8 JSON/],
+    ["invalid UTF-8", Buffer.from([0xff]), /--snapshot.*UTF-8 JSON/],
+    ["oversized file", "x".repeat(256 * 1024 + 1), /256 KiB.*--snapshot/],
+  ] as const)("explains %s without exposing file contents", (_name, content, message) => {
+    const snapshot = path.join(tempDirs.make("openclaw-thread-import-"), "topics.json");
+    fs.writeFileSync(snapshot, content);
+    expect(() => resolveThreadImport({ ...scope, snapshot })).toThrow(
+      expect.objectContaining({
+        name: "ExpectedCliError",
+        message: expect.stringMatching(message),
+        machineOutput: expect.not.stringContaining("private-value"),
+      }),
+    );
+  });
+
+  it.each([
+    ["threads", Array.from({ length: 101 }, () => ({ id: "42" })), "1 to 100"],
+    ["threads.0.id", [{ id: 0 }], "positive integer"],
+    ["threads.0.name", [{ id: "42", name: "x".repeat(129) }], "1 to 128"],
+  ] as const)("points to the invalid --snapshot field %s", (field, threads, guidance) => {
+    const snapshot = path.join(tempDirs.make("openclaw-thread-import-"), "topics.json");
+    fs.writeFileSync(snapshot, JSON.stringify({ channel: scope.channel, accountId: scope.account, parent: scope.target, threads }));
+    expect(() => resolveThreadImport({ ...scope, snapshot, apply: true })).toThrow(
+      expect.objectContaining({
+        name: "ExpectedCliError",
+        message: expect.stringContaining(`--snapshot (${field})`),
+        machineOutput: expect.stringContaining(guidance),
+      }),
+    );
+  });
+
+  it("explains the topic limit for repeated flags", () => {
+    expect(() => resolveThreadImport({ ...scope, topic: Array.from({ length: 101 }, () => "42") })).toThrow(
+      expect.objectContaining({ name: "ExpectedCliError", message: expect.stringMatching(/1 to 100.*--topic/) }),
+    );
+  });
+
   it("requires one source and keeps --apply and --dry-run mutually exclusive", () => {
     expect(() =>
       resolveThreadImport({ ...scope, topic: ["42"], apply: true, dryRun: true }),

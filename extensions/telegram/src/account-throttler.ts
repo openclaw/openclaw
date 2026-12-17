@@ -280,6 +280,7 @@ type TelegramApiPayload = {
   message_thread_id?: unknown;
 };
 type QueuedApiRequest<T> = {
+  directoryRead: boolean;
   run: () => Promise<T>;
   skip: ((waitMs: number) => void) | undefined;
   preview: GroupPreviewRequest | undefined;
@@ -423,7 +424,27 @@ class GroupRequestScheduler {
       this.dropPreviewWaiter(preview.lane);
       this.lastPreviewAtMs = Date.now();
     }
-    return this.window.record();
+    const settle = this.window.record();
+    const waitMs = this.window.waitMs(Date.now(), TELEGRAM_GROUP_CALLS_PER_WINDOW);
+    if (waitMs > 0) {
+      this.rejectBlockedDirectoryReads(waitMs);
+    }
+    return settle;
+  }
+
+  private rejectBlockedDirectoryReads(waitMs: number) {
+    // A reply can consume the last slot while reads wait behind a second reply.
+    // Remove just the reads before waiting for the first reply to settle.
+    for (const [key, queue] of this.lanes) {
+      const reads = queue.filter((request) => request.directoryRead);
+      if (reads.length === 0) {
+        continue;
+      }
+      this.lanes.set(key, queue.filter((request) => !request.directoryRead));
+      for (const request of reads) {
+        request.reject(directoryWaitError(waitMs));
+      }
+    }
   }
 
   enqueue<T>(
@@ -438,7 +459,6 @@ class GroupRequestScheduler {
     }
     const directoryRead = requestScopes.getStore()?.directoryRead;
     if (directoryRead) {
-      // A blocked head on this lane would otherwise hide the wait from a later read.
       const waitMs = this.window.waitMs(Date.now(), TELEGRAM_GROUP_CALLS_PER_WINDOW);
       if (waitMs > 0) {
         return Promise.reject(directoryWaitError(waitMs));
@@ -456,17 +476,16 @@ class GroupRequestScheduler {
     }
     return new Promise<T>((resolve, reject) => {
       const request: QueuedApiRequest<unknown> = {
+        directoryRead: directoryRead === true,
         run: replaceable
           ? async () =>
               this.pendingPriority > 0
                 ? yieldToReply(replaceable.preview, replaceable.skip)
                 : await run()
           : run,
-        skip: directoryRead
-          ? (waitMs) => reject(directoryWaitError(waitMs))
-          : replaceable
-            ? (waitMs) => resolve(replaceable.skip(waitMs, "group budget wait"))
-            : undefined,
+        skip: replaceable
+          ? (waitMs) => resolve(replaceable.skip(waitMs, "group budget wait"))
+          : undefined,
         preview: replaceable?.preview,
         resolve: resolve as (value: unknown) => void,
         reject,
