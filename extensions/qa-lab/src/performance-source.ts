@@ -212,26 +212,39 @@ export async function runQaSourcePerformance(options: QaSourcePerformanceOptions
     if (!transport || artifact === "cli-startup.json") {
       return fs.readFile(path.join(outputDir, artifact), "utf8");
     }
+    const chunks: Buffer[] = [];
+    let bytes = 0;
     const result = await runQaScenarioCommandLifecycle(
       transportQaSourceCommand(transport, {
         command: process.execPath,
         args: [
           "-e",
-          "process.stdout.write(require('node:fs').readFileSync(process.argv[1],'utf8'))",
+          "process.stdout.write(require('node:fs').readFileSync(process.argv[1]))",
           path.join(rawDir, artifact),
         ],
         cwd: targetRoot,
         env,
         timeoutMs: 30_000,
+        onOutput: (stream, chunk) => {
+          if (stream !== "stdout") {
+            return;
+          }
+          bytes += chunk.length;
+          // Named artifacts use the existing export cap, not the smaller command-log capture.
+          if (bytes <= 50_000_000) {
+            chunks.push(chunk);
+          }
+        },
       }),
     );
-    if (result.exitCode || result.failureMessage || result.stdoutTruncated) {
+    if (result.exitCode || result.failureMessage || bytes > 50_000_000) {
       throw new Error(`source raw evidence unavailable: ${artifact}`);
     }
+    const content = Buffer.concat(chunks).toString("utf8");
     const destination = path.join(outputDir, artifact);
     await fs.mkdir(path.dirname(destination), { recursive: true });
-    await fs.writeFile(destination, result.stdout);
-    return result.stdout;
+    await fs.writeFile(destination, content);
+    return content;
   };
   const sha = async (root: string) =>
     await runQaScenarioCommandLifecycle({

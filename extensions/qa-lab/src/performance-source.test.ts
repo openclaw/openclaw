@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { QaGatewayChildParams } from "./gateway-child-setup.js";
+import type { QaScenarioCommandExecution } from "./test-file-scenario-command-lifecycle.js";
 
 const owner = vi.hoisted(() => ({ start: vi.fn(), stop: vi.fn() }));
 vi.mock("./gateway-child.js", async (importOriginal) => ({
@@ -216,72 +217,78 @@ it.each([
     }
     const output = path.join(root, "output");
     const commands: Array<{ command: string; args: string[] }> = [];
-    processOwner.run.mockImplementation(
-      async (execution: { command: string; args: string[]; env: NodeJS.ProcessEnv }) => {
-        let command = execution.command,
-          args = execution.args;
-        if (command === "/fixture/sudo") {
-          expect(execution.env.GH_TOKEN).toBeUndefined();
-          expect(args.some((arg) => arg.includes("evaluator-sentinel"))).toBe(false);
-          const index = args.findIndex((arg) => arg === "/candidate/node" || arg === "pnpm");
-          command = args[index]!;
-          args = args.slice(index + 1);
+    processOwner.run.mockImplementation(async (execution: QaScenarioCommandExecution) => {
+      let command = execution.command,
+        args = execution.args;
+      if (command === "/fixture/sudo") {
+        expect(execution.env.GH_TOKEN).toBeUndefined();
+        expect(args.some((arg) => arg.includes("evaluator-sentinel"))).toBe(false);
+        const index = args.findIndex((arg) => arg === "/candidate/node" || arg === "pnpm");
+        command = args[index]!;
+        args = args.slice(index + 1);
+      }
+      commands.push({ command, args });
+      const result = (stdout = "fixture output\n") => ({ exitCode: 0, stdout, stderr: "" });
+      const write = async (file: string, text = "{}\n") => {
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.writeFile(file, text);
+      };
+      if (command === "git") {
+        return result("a".repeat(40) + "\n");
+      }
+      if (args[0] === "-e") {
+        if (args[1]?.includes("mkdirSync")) {
+          await fs.mkdir(args[2]!, { recursive: true });
+        } else if (args[1]?.includes("readFileSync")) {
+          const content = await fs.readFile(args[2]!, "utf8");
+          execution.onOutput?.("stdout", Buffer.from(content));
+          return {
+            ...result(content.slice(0, 1024 * 1024)),
+            ...(content.length > 1024 * 1024 ? { stdoutTruncated: true } : {}),
+          };
+        } else if (args[1]?.includes("copyFileSync")) {
+          await fs.copyFile(args[2]!, args[3]!);
         }
-        commands.push({ command, args });
-        const result = (stdout = "fixture output\n") => ({ exitCode: 0, stdout, stderr: "" });
-        const write = async (file: string, text = "{}\n") => {
-          await fs.mkdir(path.dirname(file), { recursive: true });
-          await fs.writeFile(file, text);
-        };
-        if (command === "git") {
-          return result("a".repeat(40) + "\n");
-        }
-        if (args[0] === "-e") {
-          if (args[1]?.includes("mkdirSync")) {
-            await fs.mkdir(args[2]!, { recursive: true });
-          } else if (args[1]?.includes("readFileSync")) {
-            return result(await fs.readFile(args[2]!, "utf8"));
-          } else if (args[1]?.includes("copyFileSync")) {
-            await fs.copyFile(args[2]!, args[3]!);
-          }
-        }
-        if (args.includes("--help")) {
-          return result("  default (base)\n  fiftyPlugins (plugins)\n");
-        }
-        if (args[0] === "test:gateway:cpu-scenarios") {
-          const dir = args[args.indexOf("--output-dir") + 1]!;
-          await write(path.join(dir, "gateway-startup-bench.json"));
-          await write(path.join(dir, "summary.json"));
-        }
-        if (args[0] === "test:extensions:memory") {
-          return { exitCode: 23, stdout: "", stderr: "extension fixture failure" };
-        }
-        if (args.includes("suite")) {
-          await write(
-            path.join(root, args[args.indexOf("--output-dir") + 1]!, "qa-suite-summary.json"),
-          );
-        }
-        if (args.includes("--entry")) {
-          expect(command).toBe(process.execPath);
-          expect(execution.env.OPENCLAW_GATEWAY_HOST_LIFELINE).toBeUndefined();
-          expect(execution.env.OPENCLAW_BENCH_TRANSPORT_JSON).toBe(
-            transported ? JSON.stringify(transport) : undefined,
-          );
-          await write(args[args.indexOf("--output") + 1]!);
-        }
-        if (args[0] === "test:sqlite:perf:smoke") {
-          await write(path.join(root, ".artifacts/sqlite-perf/smoke.json"));
-        }
-        if (args.some((arg) => arg.endsWith("/openclaw-performance-source-summary.mts"))) {
-          expect(command).toBe(process.execPath);
-          await write(
-            path.join(output, "source-details.md"),
-            "Detailed metrics from the maintained projection\n",
-          );
-        }
-        return result();
-      },
-    );
+      }
+      if (args.includes("--help")) {
+        return result("  default (base)\n  fiftyPlugins (plugins)\n");
+      }
+      if (args[0] === "test:gateway:cpu-scenarios") {
+        const dir = args[args.indexOf("--output-dir") + 1]!;
+        await write(
+          path.join(dir, "gateway-startup-bench.json"),
+          JSON.stringify({ padding: "x".repeat(1024 * 1024 + 64) }),
+        );
+        await write(path.join(dir, "summary.json"));
+      }
+      if (args[0] === "test:extensions:memory") {
+        return { exitCode: 23, stdout: "", stderr: "extension fixture failure" };
+      }
+      if (args.includes("suite")) {
+        await write(
+          path.join(root, args[args.indexOf("--output-dir") + 1]!, "qa-suite-summary.json"),
+        );
+      }
+      if (args.includes("--entry")) {
+        expect(command).toBe(process.execPath);
+        expect(execution.env.OPENCLAW_GATEWAY_HOST_LIFELINE).toBeUndefined();
+        expect(execution.env.OPENCLAW_BENCH_TRANSPORT_JSON).toBe(
+          transported ? JSON.stringify(transport) : undefined,
+        );
+        await write(args[args.indexOf("--output") + 1]!);
+      }
+      if (args[0] === "test:sqlite:perf:smoke") {
+        await write(path.join(root, ".artifacts/sqlite-perf/smoke.json"));
+      }
+      if (args.some((arg) => arg.endsWith("/openclaw-performance-source-summary.mts"))) {
+        expect(command).toBe(process.execPath);
+        await write(
+          path.join(output, "source-details.md"),
+          "Detailed metrics from the maintained projection\n",
+        );
+      }
+      return result();
+    });
     const report = await runQaSourcePerformance({
       targetRoot: root,
       outputDir: output,

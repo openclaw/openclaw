@@ -292,3 +292,62 @@ it("exports final artifacts without recreating an already finalized runtime", as
   await expect(fs.stat(tempRoot)).rejects.toMatchObject({ code: "ENOENT" });
   expect(await fs.readFile(artifact, "utf8")).toBe("final evidence");
 });
+
+it(
+  "reads diagnostic contents individually instead of embedding them in the manifest",
+  { timeout: 30_000 },
+  async () => {
+    const root = await directory();
+    const outputDir = path.join(root, "output");
+    const tempRoot = path.join(root, "runtime");
+    const recorder = path.join(root, "record.mjs");
+    const requests = path.join(root, "requests.jsonl");
+    await fs.mkdir(tempRoot);
+    await fs.writeFile(
+      recorder,
+      `
+import fs from "node:fs";
+import { spawnSync } from "node:child_process";
+const input = fs.readFileSync(0);
+const request = JSON.parse(input.toString());
+fs.appendFileSync(${JSON.stringify(requests)}, JSON.stringify({op:request.op,path:request.path})+"\\n");
+const result = spawnSync(process.argv[2],process.argv.slice(3),{input,stdio:["pipe","inherit","inherit"]});
+process.exitCode = result.status ?? 1;
+`,
+    );
+    const transport = await createQaPerformanceTransport({
+      outputDir,
+      imports: [],
+      onProcessSpawn: () => {},
+      transport: {
+        prefix: [nodeExecPath, recorder],
+        binary: nodeExecPath,
+        cwd: root,
+        env: { HOME: root, PATH: "/usr/bin:/bin" },
+        gatewayProxy: ["unused"],
+        cleanupProxy: ["unused"],
+      },
+    });
+    cleanups.push(() => transport!.stop());
+    const artifact = path.join(outputDir, "diagnostic.bin");
+    const result = await transport!.run(
+      nodeExecPath,
+      [
+        "-e",
+        "require('node:fs').writeFileSync(process.argv[1], Buffer.alloc(32 * 1024, 0xab))",
+        artifact,
+      ],
+      { OPENCLAW_QA_TEMP_ROOT: tempRoot },
+      root,
+    );
+    expect(result.code).toBe(0);
+    const bytes = await fs.readFile(artifact);
+    expect(bytes.length).toBe(32 * 1024);
+    expect(bytes.every((value) => value === 0xab)).toBe(true);
+    const recorded = (await fs.readFile(requests, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(recorded).toContainEqual({ op: "read", path: "artifacts/diagnostic.bin" });
+  },
+);

@@ -52,7 +52,7 @@ if (request.op === "stage") {
       else if (entry.isFile()) {
         const file = contained(name), stat = fs.lstatSync(file);
         if (stat.size > 512 * 1024 * 1024 || (total += stat.size) > 1024 * 1024 * 1024) throw Error("projection readback limit");
-        files.push({path:name, data:fs.readFileSync(file).toString("base64")});
+        files.push({path:name});
       }
     }
   }
@@ -118,10 +118,10 @@ export class Transport {
       ...Object.entries(this.transport.env).map(([k,v]) => k+"="+v),
       this.transport.binary, "-e", this.worker];
   }
-  request(request) {
+  request(request, binary = false) {
     const result = spawnSync(this.transport.prefix[0], this.argv(), {
       env:{PATH:process.env.PATH}, input:JSON.stringify({root:this.remoteRoot,...request}),
-      encoding:"utf8", maxBuffer:1536*1024*1024, timeout:150000, killSignal:"SIGKILL"
+      encoding:binary ? null : "utf8", maxBuffer:1536*1024*1024, timeout:150000, killSignal:"SIGKILL"
     });
     if(result.error || result.status !== 0) throw Error("candidate transport operation failed: " + (result.error?.message ?? result.stderr));
     return result.stdout;
@@ -169,8 +169,8 @@ export class Transport {
         try { if(fs.lstatSync(target).isSymbolicLink()) throw Error("readback symbolic link"); }
         catch(e) { if(e.code !== "ENOENT") throw e; }
       }
-      let bytes = Buffer.from(file.data,"base64");
-      const remoteBytes = bytes;
+      const remoteBytes = this.request({op:"read",path:file.path}, true);
+      let bytes = remoteBytes;
       if (kind === "runtime" && !bytes.includes(0)) bytes = Buffer.from(bytes.toString("utf8").split(this.remoteRoot + "/runtime").join(state.tempRoot).split(this.remoteRoot + "/artifacts").join(this.outputDir));
       state.hashes[file.path] = createHash("sha256").update(remoteBytes).digest("hex");
       fs.mkdirSync(path.dirname(target),{recursive:true,mode:0o700});
