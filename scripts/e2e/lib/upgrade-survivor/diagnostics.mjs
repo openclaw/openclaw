@@ -1616,16 +1616,21 @@ const matching = (value, pattern) =>
   typeof value === "string" && pattern.test(value) ? value : null;
 const activationId = (value) => matching(value, /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/iu);
 
+const activationVersion = String.raw`\d{4}\.\d{1,2}\.\d{1,3}(?:-(?:(?:alpha|beta)\.)?\d{1,4})?`;
+const versionPattern = new RegExp(`^${activationVersion}$`, "u");
+const buildPattern = new RegExp(
+  String.raw`^${activationVersion}(?:-release)?-[a-f0-9]{12}-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.\d{3}Z$`,
+  "u",
+);
+const capturesActivation = (phase) => phase === "status" || phase === "gateway-status";
+
 function activationBuild(value) {
   if (!value) {
     return null;
   }
   return {
-    version: matching(value.version, /^\d{4}\.\d{1,2}\.\d{1,3}$/u),
-    buildId: matching(
-      value.buildId,
-      /^\d{4}\.\d{1,2}\.\d{1,3}-release-[a-f0-9]{12}-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.\d{3}Z$/u,
-    ),
+    version: matching(value.version, versionPattern),
+    buildId: matching(value.buildId, buildPattern),
   };
 }
 
@@ -1648,9 +1653,11 @@ function activationSnapshot({ candidate, serving, rpcOk, trial }) {
 function activationReceipt(text) {
   try {
     const result = JSON.parse(text.slice(text.indexOf("{")));
-    const { run } = result;
+    const wrapped = Object.hasOwn(result, "run");
+    const run = wrapped ? result.run : result;
     if (
-      boundedList(result.steps).some((entry) => typeof entry?.name !== "string") ||
+      (!wrapped && (typeof run.phase !== "string" || !activationId(run.runId))) ||
+      (wrapped && boundedList(result.steps).some((entry) => typeof entry?.name !== "string")) ||
       boundedList(run.steps).some((entry) => typeof entry?.step !== "string")
     ) {
       return { availability: "unknown" };
@@ -1660,6 +1667,20 @@ function activationReceipt(text) {
       before: activationBuild(value.before),
       after: activationBuild(value.after),
     });
+    const lifecycle = {
+      ...identities(run),
+      phase: known(run.phase, ["finished", "activating", "restarting", "verifying"]),
+      status: known(run.status, ["succeeded", "failed", "running", "skipped", "rolled-back"]),
+      steps: run.steps
+        .filter(({ step }) => ["activating", "restart", "restarting", "verifying"].includes(step))
+        .map(({ step, status }) => ({
+          step,
+          status: known(status, ["pending", "in_progress", "completed", "skipped", "failed"]),
+        })),
+    };
+    if (!wrapped) {
+      return { run: lifecycle };
+    }
     return {
       ...identities(result),
       status: known(result.status, ["ok", "skipped", "error"]),
@@ -1671,17 +1692,7 @@ function activationReceipt(text) {
           name,
           exitCode: Number.isSafeInteger(exitCode) ? exitCode : null,
         })),
-      run: {
-        ...identities(run),
-        phase: known(run.phase, ["finished", "activating", "restarting", "verifying"]),
-        status: known(run.status, ["succeeded", "failed", "running", "skipped", "rolled-back"]),
-        steps: run.steps
-          .filter(({ step }) => ["activating", "restart", "restarting", "verifying"].includes(step))
-          .map(({ step, status }) => ({
-            step,
-            status: known(status, ["pending", "in_progress", "completed", "skipped", "failed"]),
-          })),
-      },
+      run: lifecycle,
     };
   } catch {
     return { availability: "unknown" };
@@ -1703,7 +1714,7 @@ async function capture(artifactRoot, phase, exitStatus, signal = "", observation
         : readOwned(artifactRoot, name, name);
   }
   const stateRoot = process.env.OPENCLAW_STATE_DIR;
-  if (phase === "status") {
+  if (capturesActivation(phase)) {
     const observe = (root, file) => {
       try {
         return JSON.parse(readOwned(root, file, file));
@@ -1713,8 +1724,14 @@ async function capture(artifactRoot, phase, exitStatus, signal = "", observation
     };
     const rpc = observe(artifactRoot, "status.json")?.rpc;
     const trial = observe(stateRoot, "git-install/releases/.trial");
+    const directory = path.relative(artifactRoot, observationRoot);
     report.activation = activationSnapshot({
-      candidate: observe(artifactRoot, "candidate-build.json"),
+      candidate:
+        phase === "status"
+          ? observe(artifactRoot, "candidate-build.json")
+          : /^update-observation\.[A-Za-z0-9]+$/u.test(directory)
+            ? observe(artifactRoot, path.join(directory, "candidate-build.json"))
+            : null,
       serving: rpc?.server,
       rpcOk: rpc?.ok,
       trial: trial && { ...trial, outcome: trial.outcome?.status },
@@ -2364,7 +2381,7 @@ export function publishDiagnostics(
       omissions[label] = snapshot.omissions[label];
     }
   }
-  if (report.phase === "status") {
+  if (capturesActivation(report.phase)) {
     report.activation = {
       ...activationSnapshot(snapshot.activation ?? {}),
       receipt: activationReceipt(snapshot.logs?.["update.json"]),

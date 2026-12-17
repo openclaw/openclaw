@@ -8,6 +8,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { publishDiagnostics } from "../../scripts/e2e/lib/upgrade-survivor/diagnostics.mjs";
 import { redactSensitiveText } from "../../src/logging/redact.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
+import { normalizeControlUiBuildInfo } from "../../ui/src/build-info-normalizers.ts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 afterEach(() => {
@@ -85,8 +86,9 @@ function capture(
   f: ReturnType<typeof fixture>,
   outcome: "failed" | "passed" = "failed",
   phase = "update-candidate",
+  observationRoot = f.artifacts,
 ) {
-  const result = runNode(f, [observer, "capture", f.artifacts, phase, "1", "", f.artifacts]);
+  const result = runNode(f, [observer, "capture", f.artifacts, phase, "1", "", observationRoot]);
   expect(result.status, result.stderr).toBe(0);
   const output = path.join(f.root, "public");
   publishDiagnostics(f.artifacts, output, redactSensitiveText, outcome);
@@ -137,23 +139,82 @@ it.each([false, true])(
   },
 );
 
-it.each(['{"run":', '{"steps":[{}],"run":{"steps":[]}}', "x".repeat(270000)])(
-  "does not infer activation from incomplete receipts %#",
-  (text) => {
-    const f = fixture();
-    fs.writeFileSync(path.join(f.artifacts, "update.json"), text);
-    write(path.join(f.state, "git-install/releases/.trial"), {
-      phase: "pending",
-      runId: secret,
-      detail: privateBody,
-    });
-    expect(capture(f, "failed", "status").activation).toMatchObject({
-      receipt: { availability: "unknown" },
-      trial: { phase: "pending", runId: null },
-      serving: null,
-    });
-  },
-);
+it("retains a flat updater run without inventing package-swap observations", () => {
+  const f = fixture();
+  const run = {
+    runId: randomUUID(),
+    phase: "activating",
+    status: "running",
+    before: { version: "2026.11.33" },
+    after: {
+      version: "2026.11.34",
+      buildId: "2026.11.34-release-0b779ad2f6f2-2026-12-17T12-43-37.000Z",
+    },
+    steps: [{ step: "activating", status: "in_progress" }],
+  };
+  write(path.join(f.artifacts, "update.json"), {
+    ...run,
+    steps: [{ step: "staging", detail: "x".repeat(18000) }, ...run.steps],
+  });
+  const report = capture(f, "failed", "status");
+  expect(report.omissions["update.json"]).toContain("truncated");
+  expect(report.activation.receipt.run).toMatchObject(run);
+  expect(report.activation.receipt).not.toHaveProperty("swaps");
+});
+
+it.each([false, true])("uses the published beta observation (release marker: %s)", (release) => {
+  const f = fixture();
+  const observation = path.join(f.artifacts, "update-observation.Xy12ab");
+  const { version, buildId } = normalizeControlUiBuildInfo({
+    version: "2026.11.5-beta.1",
+    release,
+    commit: "0b779ad2f6f2a3e4b9bb28d3104087ce1b797a16",
+    builtAt: "2026-12-17T12:43:37.000Z",
+  });
+  const candidate = { version, buildId };
+  write(path.join(f.artifacts, "candidate-build.json"), { version: "2026.11.33" });
+  write(path.join(observation, "candidate-build.json"), candidate);
+  write(path.join(f.artifacts, "status.json"), { rpc: { ok: true, server: candidate } });
+  expect(capture(f, "failed", "gateway-status", observation).activation).toMatchObject({
+    candidate,
+    serving: candidate,
+    rpcOk: true,
+  });
+});
+
+it("does not attribute a foreign observation or malformed identity to the candidate", () => {
+  const f = fixture();
+  const foreign = path.join(f.root, "update-observation.Xy12ab");
+  write(path.join(foreign, "candidate-build.json"), { version: "2026.11.33" });
+  write(path.join(f.artifacts, "status.json"), {
+    rpc: { server: { version: `2026.11.5-${privateBody}`, buildId: `2026.11.5-beta.1-${secret}` } },
+  });
+  expect(capture(f, "failed", "gateway-status", foreign).activation).toMatchObject({
+    candidate: null,
+    serving: { version: null, buildId: null },
+  });
+});
+
+it.each([
+  '{"run":',
+  JSON.stringify({ runId: randomUUID(), phase: "finished", steps: [{ name: "package-swap" }] }),
+  '{"phase":"finished","steps":[],"run":null}',
+  '{"steps":[{}],"run":{"steps":[]}}',
+  "x".repeat(270000),
+])("does not infer activation from incomplete receipts %#", (text) => {
+  const f = fixture();
+  fs.writeFileSync(path.join(f.artifacts, "update.json"), text);
+  write(path.join(f.state, "git-install/releases/.trial"), {
+    phase: "pending",
+    runId: secret,
+    detail: privateBody,
+  });
+  expect(capture(f, "failed", "status").activation).toMatchObject({
+    receipt: { availability: "unknown" },
+    trial: { phase: "pending", runId: null },
+    serving: null,
+  });
+});
 
 it("keeps the terminal activation error after bounded startup output", () => {
   const f = fixture();
