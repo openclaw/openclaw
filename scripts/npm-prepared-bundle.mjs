@@ -14,6 +14,7 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
@@ -808,11 +809,36 @@ function normalizePackModes(directory) {
   }
 }
 
+function coreTarInventory(tar) {
+  const { Parser } = createRequire(import.meta.url)("tar/raw");
+  const parser = new Parser({ strict: true });
+  parser.push(tar);
+  parser.end();
+  const entries = new Map();
+  for (let event = parser.next(); event; event = parser.next()) {
+    if (event.type !== "entry") {
+      continue;
+    }
+    const { path, type, mode, size, linkpath, ignore } = event.entry;
+    if (ignore) {
+      throw new Error(`Unsupported tar entry: ${path}`);
+    }
+    if (entries.has(path)) {
+      throw new Error(`Duplicate tar entry: ${path}`);
+    }
+    const sha256 = hash(tar.subarray(parser.offset, parser.offset + size));
+    entries.set(path, { type, mode, size, linkpath, sha256 });
+  }
+  return entries;
+}
+
 // pnpm packs files in name order with its default gzip. Placing identical files next to each
 // other lets gzip store the repeats almost for free. Entries move whole, so contents never change.
 function compressCoreTarball(path, tarballName) {
   const packed = readBoundedRegularFile(path, { label: tarballName, maxBytes: MAX_TARBALL_BYTES });
-  const tar = gunzipSync(packed, { maxOutputLength: 512 * 1024 * 1024 });
+  const limits = { maxOutputLength: 512 * 1024 * 1024 };
+  const tar = gunzipSync(packed, limits);
+  const original = coreTarInventory(tar);
   const groups = new Map();
   let start = 0;
   let offset = 0;
@@ -835,7 +861,20 @@ function compressCoreTarball(path, tarballName) {
     start = offset;
   }
   const ordered = Buffer.concat([...[...groups.values()].flat(), tar.subarray(start)]);
-  writeFileSync(path, gzipSync(ordered, { level: 9 }));
+  const optimized = gzipSync(ordered, { level: 9 });
+  if (optimized.length >= packed.length) {
+    return;
+  }
+  if (!isDeepStrictEqual(original, coreTarInventory(gunzipSync(optimized, limits)))) {
+    throw new Error(`Recompression changed core tarball entries in ${tarballName}`);
+  }
+  const { replaceFileAtomicSync } = createRequire(import.meta.url)("@openclaw/fs-safe/atomic");
+  replaceFileAtomicSync({
+    filePath: path,
+    content: optimized,
+    mode: lstatSync(path).mode & 0o777,
+    dirMode: "preserve",
+  });
 }
 
 function runPackagePack(directory, destination, releaseRef, prepareRoot) {
