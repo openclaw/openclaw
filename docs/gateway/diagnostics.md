@@ -117,13 +117,16 @@ Heartbeat-timeout records also capture these facts before termination:
 
 ## Command-lane diagnostics
 
-`[diagnostic] lane wait pending` is emitted once while a queued task is still
-waiting past its warning threshold (normally 2 seconds), before admission. It
-reports `waitedMs`, `queueDepth`, `queueAhead`, and `active` (`active/max`),
-plus capacity-group fields (`group`, `groupActive`, `groupBudget`, `blockedBy`)
-when the wait is group-constrained. The pending timer is cancelled if the task
-is admitted, cancelled, or retired before the threshold, and does not add a
-timeout or change queue ordering.
+`[diagnostic] lane wait pending` is emitted once per queue entry while a queued
+task is still waiting past its warning threshold (normally 2 seconds), before
+admission. `waitedMs`, `queueDepth`, and `active` (`active/max`) describe the
+lane when the warning fires, `queueAhead` describes enqueue-time contention,
+`blockedBy` (`lane`, `group-budget`, or `sibling-reservation`) names the
+blocking capacity limit when present, and capacity-group fields (`group`,
+`groupActive`, `groupBudget`) are included when the lane belongs to a capacity
+group. The pending timer is cancelled if the task is admitted, cancelled, or
+retired before the threshold, and does not add a timeout or change queue
+ordering.
 
 `[diagnostic] lane wait exceeded` is emitted when a queued task starts after
 waiting at least its warning threshold (normally 2 seconds). `waitedMs` measures
