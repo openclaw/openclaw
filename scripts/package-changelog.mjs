@@ -36,12 +36,17 @@ function splitLines(content) {
 }
 
 function assertMeaningfulReleaseBody(section, version) {
-  const body = section.replace(/<!--[\s\S]*?(?:-->|$)/gu, "");
+  const body = section
+    .replace(/<!--[\s\S]*?(?:-->|$)/gu, "")
+    .replace(/<\/?[a-z][\w:-]*(?:\s[^<>]*?)?\s*\/?>/giu, "");
   const hasNotes = splitLines(body)
     .slice(1)
     .some((line) => {
       const text = line.trim().replace(/^(?:(?:>|[-*+]|\d+[.)])(?:\s+|$))+/u, "");
-      return text !== "" && !/^(?:#{1,6}(?:\s|$)|[-*_\s]+$)/u.test(text);
+      if (/^(?:#{1,6}(?:\s|$)|\[[^\]]+\]:|`{3,}|~{3,})/u.test(text)) {
+        return false;
+      }
+      return /[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(text.replace(/\]\([^)]*\)/gu, "]"));
     });
   if (!hasNotes) {
     throw new Error(`Packaged changelog section for ${version} has no release notes.`);

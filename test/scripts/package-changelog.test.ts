@@ -124,7 +124,7 @@ describe("package-changelog", () => {
     },
   );
 
-  it.each(["", "### Fixes\n- <!-- pending -->"])(
+  it.each(["", "### Fixes\n- <!-- pending -->", '<a id="talk" />', "[fix]: /pending"])(
     "rejects empty exact notes instead of falling back to drafts (%#)",
     (body) => {
       const source = `# Changelog\n${notes("2026.5.30 (Unreleased)", "- Pending development package notes with enough release detail.")}${notes("2026.5.29", body)}${current}`;
