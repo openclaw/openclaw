@@ -9,7 +9,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareModelRequestBody } from "../../../packages/ai/src/transports/model-request-body.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import type { WorkerTaskPool } from "../../infra/worker-task-pool.js";
+import type { createOwnedWorkerTaskPool } from "../../infra/worker-task-pool.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { prepareProviderPrompt } from "./provider-prompt-serialization.js";
@@ -280,7 +280,7 @@ describe("provider prompt state", () => {
     const prepared = prepareProviderPrompt({ payload, encode: false });
     const entries = vi.spyOn(Array.prototype, "entries");
     const pool = resolveGlobalSingleton<
-      WorkerTaskPool<PromptPreparationTask, PromptPreparationResult>
+      ReturnType<typeof createOwnedWorkerTaskPool<PromptPreparationTask, PromptPreparationResult>>
     >(Symbol.for("openclaw.providerPromptHashPool"), () => {
       throw new Error("Expected provider prompt state to initialize its worker pool");
     });
