@@ -16,7 +16,7 @@ export async function evaluateNaceDecision(
     context.model.api !== undefined ||
     (batch.state.type !== "text" && batch.state.type !== "json") ||
     Object.values(batch.questions).some(
-      (question) => question.type === "score" && question.criteria.length > 255,
+      (question) => question.type === "score" && question.criteria.length > 10,
     )
   ) {
     return { status: "unavailable", reason: "unsupported-input" };
