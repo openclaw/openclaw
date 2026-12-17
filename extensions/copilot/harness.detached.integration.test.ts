@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { CopilotClient } from "@github/copilot-sdk";
+import type { CopilotClient } from "@microsoft/copilot-sdk";
 import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import type { OpenKeyedStoreOptions } from "openclaw/plugin-sdk/plugin-state-runtime";
@@ -32,7 +32,7 @@ vi.mock("./src/sdk-loader.js", async (importOriginal) => {
   return {
     ...actual,
     loadCopilotSdk: async () => {
-      const sdk = await import("@github/copilot-sdk");
+      const sdk = await import("@microsoft/copilot-sdk");
       class FixtureTransport extends sdk.CopilotRequestHandler {
         protected override async sendRequest(
           request: Request,
@@ -51,9 +51,8 @@ vi.mock("./src/sdk-loader.js", async (importOriginal) => {
           constructor(options: ConstructorParameters<typeof CopilotClient>[0]) {
             super({
               ...options,
-              connection: sdk.RuntimeConnection.forStdio(),
               mode: "empty",
-              requestHandler: new FixtureTransport(),
+              models: { requestHandler: new FixtureTransport() },
             });
             transport.clients.push(this);
           }

@@ -488,6 +488,11 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
       };
     },
   );
+  await gateway.client.request("sessions.create", {
+    key: orchestrator,
+    agentId: "research",
+    permissionMode: "guarded",
+  });
   await gateway.client.request("sessions.create", { key: restricted, agentId: "deployment" });
   const manual = await gateway.client.request<{ key: string; runId: string }>("sessions.create", {
     agentId: "main",
@@ -548,6 +553,8 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
     expect.soft(prompts.get(step), step).not.toContain("Handle this request on behalf of");
     expect.soft(prompts.get(step), step).not.toContain("[Inter-session message]");
   }
+  expect(prompts.get("BRIEF")).toContain("tools are limited to what Guarded allows");
+  expect(prompts.get("BRIEF")).not.toContain(orchestrator);
   expect(prompts.get("PEER")).toContain("[Inter-session message]");
   const history = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
     sessionKey,

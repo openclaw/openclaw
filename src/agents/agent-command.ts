@@ -25,6 +25,7 @@ import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { sessionDeliveryChannel, type DeliveryContext } from "../utils/delivery-context.read.js";
 import {
   executionIdentity,
+  narrowToolsAllowToSenderCeiling,
   prepareAgentCommandExecutionIdentity,
   sanitizePublicAgentCommandIngressOpts,
   type AgentCommandAdmissionIngress,
@@ -402,6 +403,10 @@ async function agentCommandInternalOwned(
           ingress: admissionIngress,
           lifecycleGeneration,
         });
+        if (preparedRunAdmission.executionGrant?.permissionCeiling) {
+          // ACP agents run their own tools, so every ceiling holds to the read-only allowlist.
+          opts = { ...opts, toolsAllow: narrowToolsAllowToSenderCeiling(opts.toolsAllow) };
+        }
         return await runAcpAgentCommand({
           ...preparedContext,
           deps: resolvedDeps,

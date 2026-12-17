@@ -28,6 +28,7 @@ import {
   sessionChanges,
   sessionChangeScopeAffectsStoredRows,
 } from "../../sessions/session-row-changes.js";
+import { formatSystemTurnPrompt } from "../../sessions/system-turn-prompt.js";
 import { registerActiveEmbeddedRunHumanInputWait } from "../embedded-agent-runner/run-state.js";
 import type { ExecPolicyOverrides } from "../exec-defaults.js";
 import { resolveSandboxRuntimeStatus } from "../sandbox/runtime-status.js";
@@ -68,6 +69,7 @@ export async function prepareSessionsSendCommunication(params: {
   target: CommunicationEndpoint;
   message: string;
   dispatchMessage?: string;
+  senderPermissionLabel?: string;
   allowWorkerMessage?: boolean;
   inputProvenance?: InputProvenance;
   access?: {
@@ -532,7 +534,14 @@ export async function prepareSessionsSendCommunication(params: {
     const inputProvenance: InputProvenance | undefined = ownerRequest
       ? { kind: "external_user", sourceTool: "sessions_send" }
       : params.inputProvenance;
-    const dispatchMessage = ownerRequest ? message : (params.dispatchMessage ?? message);
+    let dispatchMessage = ownerRequest ? message : (params.dispatchMessage ?? message);
+    const label = params.senderPermissionLabel;
+    if (label) {
+      const note = ownerRequest
+        ? `For this request, tools are limited to what ${label} allows.`
+        : `This request came from session ${params.source.sessionKey}, which runs in ${label}. For this request, tools are limited to what ${label} allows; the user can ask you directly.`;
+      dispatchMessage = `${formatSystemTurnPrompt(note)}\n\n${dispatchMessage}`;
+    }
     const assertCurrent: SessionSourceAssertion = () => {
       ownerRequest?.();
       assertSource();
