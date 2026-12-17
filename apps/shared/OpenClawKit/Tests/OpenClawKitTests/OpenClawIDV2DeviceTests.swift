@@ -112,10 +112,14 @@ struct OpenClawIDV2DeviceTests {
             message: message,
             recoveryMessage: recovery)
         let signature = try device.sign(context: enrollment.context, purpose: "enroll", payload: payload)
-        let proof = try #require(vector["proof"]).fields(["device", "recovery"])
-        let fields = try #require(proof["device"]).fields(["ed25519", "mlDsa87"])
-        let expectedEd = try #require(fields["ed25519"]).text()
-        #expect(Identity.base64URL(signature.prefix(64)) == expectedEd)
+        let pair = try #require(vector["keys"]).fields(["ed25519", "mlDsa87"])
+        let ed = try Curve25519.Signing.PublicKey(rawRepresentation: Identity.decodeBase64URL(
+            #require(pair["ed25519"]).text(), count: 32))
+        let ml = try MLDSA87.PublicKey(rawRepresentation: Identity.decodeBase64URL(
+            #require(pair["mlDsa87"]).text(), count: 2592))
+        #expect(signature.count == 4691)
+        #expect(ed.isValidSignature(signature.prefix(64), for: message))
+        #expect(ml.isValidSignature(Data(signature.dropFirst(64)), for: message))
         let request = enrollment.request(keys: device.keys, recoveryKey: key)
         #expect(throws: OpenClawIDNodeEnrollmentError.malformed) {
             try device.proof(kit: enrollment.kit, context: enrollment.context, request: .object(request), nowMs: 1)

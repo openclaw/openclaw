@@ -22,7 +22,7 @@ struct OpenClawIDV2Route: Sendable {
         previous: OpenClawIDV2Route?) throws
     {
         if let previous {
-            guard previous.bindingDigest == bindingDigest else { throw OpenClawIDNodeEnrollmentError.rollback }
+            guard previous.bindingDigest == bindingDigest else { throw OpenClawIDNodeEnrollmentError.rootMismatch }
             if previous.text.utf8.elementsEqual(text.utf8) {
                 _ = try Self.verifyBinding(binding, bindingDigest: bindingDigest, context: context, hostname: hostname)
                 self = previous
