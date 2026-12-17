@@ -78,8 +78,12 @@ function acquireAgentDatabaseWriter<T, Prepared>(
   return pending.then(({ operation }) => operation);
 }
 
+function currentHolder(storePath: string) {
+  return admission.queues.get(storePath)?.holders?.at(-1)?.timing;
+}
+
 function observeBlockingWriter(storePath: string, observed: ReservationTiming): void {
-  const holder = admission.queues.get(storePath)?.holder;
+  const holder = currentHolder(storePath);
   if (!holder || observed.holderAtEnqueue) {
     return;
   }
@@ -309,11 +313,12 @@ async function runAgentDatabasePathWriteAdmission<T>(
           storePath,
           label: "agent database write admission",
           keys: concurrentBoardReads ? ["transcript"] : undefined,
-          reentrant: reentrant && !admission.queues.get(storePath)?.holder?.worker,
+          reentrant: reentrant && !currentHolder(storePath)?.worker,
           fn: async () => {
             const queue = admission.queues.get(storePath)!;
-            const previousHolder = queue.holder;
-            queue.holder = observed;
+            const holders = (queue.holders ??= []);
+            const holder = { timing: observed };
+            holders.push(holder);
             try {
               if (worker && !retained) {
                 if (identity.key.startsWith("file:")) {
@@ -360,7 +365,11 @@ async function runAgentDatabasePathWriteAdmission<T>(
               }
               return await run(currentIdentity, assertCurrent);
             } finally {
-              queue.holder = previousHolder;
+              if (holders.at(-1) === holder) {
+                holders.pop();
+              } else {
+                holders.splice(holders.indexOf(holder), 1);
+              }
             }
           },
           timing: observed,
@@ -388,7 +397,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
         const reentrantIdentity =
           reentrant &&
           retained &&
-          !admission.queues.get(retained.identity.canonicalPath)?.holder?.worker &&
+          !currentHolder(retained.identity.canonicalPath)?.worker &&
           isActiveStoreWriter(
             admission.queues,
             retained.identity.canonicalPath,
@@ -430,7 +439,7 @@ export async function runOpenClawAgentWorkerWrite<T>(
       const remaining = deadline - performance.now();
       if (
         remaining <= 0 ||
-        (!queue.holder?.worker && isActiveStoreWriter(admission.queues, storePath))
+        (!currentHolder(storePath)?.worker && isActiveStoreWriter(admission.queues, storePath))
       ) {
         break;
       }
@@ -479,7 +488,7 @@ export function runOpenClawAgentBoardReadAdmission<T>(
             storePath: identity.canonicalPath,
             label: "agent database board read admission",
             keys: ["board"],
-            reentrant: !admission.queues.get(identity.canonicalPath)?.holder?.worker,
+            reentrant: !currentHolder(identity.canonicalPath)?.worker,
             fn: run,
           }),
         [],
@@ -547,11 +556,10 @@ export async function runOpenClawAgentWriteAdmissions<T>(
     const paths = [...selected.keys()].toSorted();
     const conflicting = paths.find(
       (pathname) =>
-        inherited.includes(pathname) &&
-        (paths.length !== 1 || admission.queues.get(pathname)?.holder?.worker),
+        inherited.includes(pathname) && (paths.length !== 1 || currentHolder(pathname)?.worker),
     );
     if (conflicting !== undefined) {
-      const holder = admission.queues.get(conflicting)?.holder;
+      const holder = currentHolder(conflicting);
       const database = shortenHomePath(conflicting);
       const facts = {
         database: database.length > 160 ? `...${database.slice(-157)}` : database,
