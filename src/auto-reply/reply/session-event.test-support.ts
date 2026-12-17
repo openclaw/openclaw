@@ -95,7 +95,13 @@ export async function openEventToolHost(
   options: { includeOpenClawTools?: boolean } = {},
 ) {
   const admittedRunContext = await startEmbeddedTurn(params, label);
-  const workspace = await resolveAttemptWorkspaceSandbox({ ...params, admittedRunContext });
+  const { permissionMode, sessionRoot } = admittedRunContext.executionGrant ?? {};
+  const workspace = await resolveAttemptWorkspaceSandbox({
+    ...params,
+    permissionMode,
+    sessionRoot,
+    admittedRunContext,
+  });
   const host = createAgentHarnessHostCapabilities({
     attempt: {
       admittedRunContext,
@@ -106,7 +112,7 @@ export async function openEventToolHost(
       sessionId: params.sessionId,
       sessionKey: params.sessionKey,
       sessionTarget: params.sessionTarget,
-      permissionMode: params.permissionMode,
+      permissionMode,
       requireWorkspaceOnly: params.requireWorkspaceOnly,
       sessionRoot: workspace.sessionPermissionRoot,
       workspaceDir: params.workspaceDir,

@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeArrayBackedTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
+import { decideSessionExecutionGrant } from "../../agents/admitted-run-context.js";
 import { resolveAgentConfig, resolveAgentRunCwd } from "../../agents/agent-scope-config.js";
 import {
   hasLegacyAutoFallbackWithoutOrigin,
@@ -630,10 +631,12 @@ export async function executePreparedReplyRun(
       cwd:
         normalizeOptionalString(preparedSessionState.sessionEntry?.spawnedCwd) ??
         resolveAgentRunCwd(cfg, agentId),
-      permissionMode: admittedSessionSettings?.permissionMode,
-      sessionRoot:
-        opts?.operatorAuthority?.participationCeiling?.source?.root ??
-        normalizeOptionalString(preparedSessionState.sessionEntry?.sessionRoot),
+      ...decideSessionExecutionGrant({
+        permissionMode: admittedSessionSettings?.permissionMode,
+        sessionRoot: normalizeOptionalString(preparedSessionState.sessionEntry?.sessionRoot),
+        operatorAuthority: opts?.operatorAuthority,
+        senderPermissionMode: opts?.senderPermissionMode,
+      }),
       blindPrompt: preparedSessionState.sessionEntry?.blindPrompt,
       config: cfg,
       toolOverrides: admittedSessionSettings?.toolOverrides,

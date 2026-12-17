@@ -1,4 +1,4 @@
-import type { CopilotClient, SessionConfig } from "@github/copilot-sdk";
+import type { CopilotClient, CreateSessionOptions } from "@microsoft/copilot-sdk";
 import {
   compactWithSafetyTimeout,
   projectSettledTurnFinalizationAttemptResult,
@@ -78,7 +78,7 @@ interface TrackedSession extends Omit<CopilotSessionBinding, "schemaVersion" | "
   client: CopilotClient;
   clientOptions: ClientCreateOptions;
   poolKey: PoolKey;
-  sessionConfig: SessionConfig;
+  sessionConfig: CreateSessionOptions;
 }
 
 type DeferredCompactionCleanupOutcome = "aborted" | "completed" | "deadline";
@@ -549,17 +549,15 @@ export function createCopilotAgentHarness(
           pool = await getPool();
           handle = await pool.acquire(poolAcquire.key, poolAcquire.options);
           const client = handle.client;
-          const byokProxy =
-            compatibleTracked.authMode === "byok" && compatibleTracked.sessionConfig.provider
-              ? await createCopilotByokProxy({
-                  mode: "byok",
-                  provider: compatibleTracked.sessionConfig.provider,
-                })
-              : undefined;
+          const byokProxy = await createCopilotByokProxy(resolvedPoolAcquire.provider);
           cleanupByokProxy = byokProxy?.close;
+          const trackedConfig = compatibleTracked.sessionConfig;
           const sessionConfig = byokProxy?.provider.provider
-            ? { ...compatibleTracked.sessionConfig, provider: byokProxy.provider.provider }
-            : compatibleTracked.sessionConfig;
+            ? {
+                ...trackedConfig,
+                inference: { ...trackedConfig.inference, providers: [byokProxy.provider.provider] },
+              }
+            : trackedConfig;
           await runAgentHarnessBeforeCompactionHook({
             sessionFile: params.sessionFile,
             ctx: hookContext,
