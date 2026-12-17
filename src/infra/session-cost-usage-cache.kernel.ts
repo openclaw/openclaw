@@ -362,7 +362,11 @@ function refreshUsagePruneEstimates(
       estimates.some((row) => row.tbl === table) &&
       executeSqliteQuerySync(
         db,
-        kysely.selectFrom(table).select(sql.lit(1).as("present")).limit(1).offset(sample - 1),
+        kysely
+          .selectFrom(table)
+          .select(sql.lit(1).as("present"))
+          .limit(1)
+          .offset(sample - 1),
       ).rows.length > 0,
   );
   if (grown.length === 0) {
