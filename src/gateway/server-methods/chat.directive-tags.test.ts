@@ -3455,6 +3455,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
 
   it.each([
     ["error payload before launch", false, "error", undefined],
+    ["recorded interruption with partial output", true, "partial", "aborted"],
     ["recorded failure with source reply", true, "source", "failed"],
     ["recorded success with a recoverable warning", true, "warning", "completed"],
     ["recorded success with only a tool warning", true, "warning-only", "completed"],
@@ -3465,6 +3466,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       const fixtureDir = await createSqliteTranscriptFixture("openclaw-chat-send-agent-terminal-");
       const runId = `idem-agent-terminal-${name.replaceAll(" ", "-")}`;
       const failed = outcome === "failed" || presentation === "error";
+      const aborted = outcome === "aborted";
       const sourceReply = presentation === "source" || presentation === "source-warning";
       const replyText = presentation === "warning-only" ? "⚠️ Exec failed" : "Partial agent reply";
       const errorMessage =
@@ -3527,17 +3529,17 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       const request = { idempotencyKey: runId, message: "please keep working" };
       await send({ ...request, waitFor: "none" });
       await waitForAssertion(() => {
-        expect(["ok", "error"]).toContain(
-          asOptionalRecord(context.dedupe.get(`chat:${runId}`)?.payload)?.status,
-        );
+        expect(context.dedupe.get(`chat:${runId}`)?.payload).toMatchObject({
+          runId,
+          status: aborted ? "timeout" : failed ? "error" : "ok",
+          ...(failed ? { summary: errorMessage } : {}),
+        });
       });
       const dedupe = context.dedupe.get(`chat:${runId}`);
       expect(dedupe?.ok).toBe(!failed);
-      expect(dedupe?.payload).toMatchObject({
-        runId,
-        status: failed ? "error" : "ok",
-        ...(failed ? { summary: errorMessage } : {}),
-      });
+      if (aborted) {
+        expect(dedupe?.payload).toMatchObject({ stopReason: "aborted" });
+      }
       const waitRespond = vi.fn<RespondFn>();
       await agentWaitHandler({
         params: { runId, timeoutMs: 0 },
@@ -3549,7 +3551,11 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       });
       expect(waitRespond).toHaveBeenCalledWith(
         true,
-        expect.objectContaining({ runId, status: failed ? "error" : "ok" }),
+        expect.objectContaining({
+          runId,
+          status: failed || aborted ? "error" : "ok",
+          ...(aborted ? { stopReason: "aborted" } : {}),
+        }),
       );
       const broadcasts = context.broadcast.mock.calls
         .filter(([event]) => event === "chat")
