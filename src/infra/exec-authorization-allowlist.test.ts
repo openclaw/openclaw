@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { buildGatewayExecAllowlistDeniedMessage } from "../agents/bash-tools.exec-host-gateway.output.js";
 import {
   makeExecutable,
   makePathEnv,
@@ -109,14 +110,18 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     },
   );
 
-  it("explains how to quote whitespace when a command cannot be bound for approval", async () => {
+  it("explains how to quote whitespace with or without approval prompts", async () => {
+    const command = "true \\ label";
     const binding = await prepareSystemRunMutableFileBinding({
-      command: { kind: "shell", text: "true \\ label" },
+      command: { kind: "shell", text: command },
     });
     expect(binding.ok).toBe(false);
     if (!binding.ok) {
-      expect(formatSystemRunBindingRecovery(binding.message)).toMatch(/quote.*argument/i);
+      const recovery = formatSystemRunBindingRecovery(binding.message);
+      expect(recovery).toMatch(/quote.*argument/i);
+      expect(buildGatewayExecAllowlistDeniedMessage(await evaluate(command))).toContain(recovery);
     }
+    expect(await evaluate("true ' label'")).toMatchObject({ allowlistSatisfied: true });
   });
 
   it("requires complete input before applying a safe-bin profile", async () => {

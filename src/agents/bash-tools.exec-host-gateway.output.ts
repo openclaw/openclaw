@@ -5,6 +5,7 @@ import { resolveKnownPackageManagerExecInvocation } from "../infra/package-manag
 import {
   APPROVAL_CWD_CHANGE_DENIED_MESSAGE,
   formatSystemRunBindingRecovery,
+  UNPARSED_SHELL_SOURCE,
 } from "../infra/system-run-approval-binding.js";
 import { tail } from "./bash-process-registry.js";
 import { formatExecApprovalContinuationSourceOutput } from "./bash-tools.exec-approval-output.js";
@@ -137,7 +138,11 @@ export function buildGatewayExecApprovalFollowupSummary(params: {
 }
 
 export function buildGatewayExecAllowlistDeniedMessage(evaluation: ExecAllowlistAnalysis): string {
-  const unresolved = evaluation.authorizationPlan?.groups
+  const plan = evaluation.authorizationPlan;
+  if (plan && !plan.ok && plan.reason === "unparsed-source") {
+    return `exec denied: ${UNPARSED_SHELL_SOURCE.message}. ${UNPARSED_SHELL_SOURCE.recovery}`;
+  }
+  const unresolved = plan?.groups
     .flatMap((group) => group.candidates)
     .some(
       ({ trustMode, sourceSegment: { resolution } }, index) =>

@@ -212,6 +212,8 @@ describe("command explainer tree-sitter runtime", () => {
     ["true 'text\rvalue' \\ label", "\\ ", 0, 18],
     ["bash -c $'sh -c \\x27true \\\\ word\\x27'", "\\\\ ", 0, 25],
     ["sh -c 'true '\"\\ \"'word'", "\\ ", 0, 14],
+    ["sh -c ' true \\ label' 'true \\ label'", "\\ ", 0, 13],
+    ["timeout 1 sh -c ' true \\ label' 'true \\ label'", "\\ ", 0, 23],
   ] as const)(
     "locates unparsed source in the original command: %s",
     async (source, text, row, column) => {
@@ -232,6 +234,23 @@ describe("command explainer tree-sitter runtime", () => {
       ).toBe("true");
     },
   );
+
+  it("maps nested arguments and missing text after a long wrapper line", async () => {
+    const inner = "true " + "word ".repeat(128) + "\\ label";
+    const line = 'sh -c "' + inner + '"';
+    const source = "bash -c '#" + "x".repeat(4096) + "\n" + line + "'";
+    const explanation = await explainShellCommand(source);
+    const words = explanation.nestedCommands.at(-1)?.argvSpans;
+    expect(words).toHaveLength(130);
+    expect(words?.at(-1)?.startPosition).toEqual({ row: 1, column: line.indexOf("label") });
+    expectRisk(explanation.risks, {
+      kind: "unparsed-source",
+      span: expect.objectContaining({
+        startIndex: source.indexOf("\\ "),
+        startPosition: { row: 1, column: line.indexOf("\\ ") },
+      }),
+    });
+  });
 
   it("normalizes static shell words before classifying commands", async () => {
     for (const [source, argv] of [
