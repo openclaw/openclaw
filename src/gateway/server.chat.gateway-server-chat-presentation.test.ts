@@ -14,7 +14,13 @@ import {
   createGatewayHistoryDeliveryMirror,
   hasGatewayHistoryMessageToolMirror,
 } from "./session-history-fixtures.test-support.js";
-import { dispatchInboundMessageMock, onceMessage, rpcReq, testState } from "./test-helpers.js";
+import {
+  dispatchInboundMessageMock,
+  onceMessage,
+  prepareGatewayReplyRuntimeForTest,
+  rpcReq,
+  testState,
+} from "./test-helpers.js";
 import { agentCommandMock } from "./test-helpers.runtime-state.js";
 const YAML_PARTS = ["```yaml\nroot:\n", "  nested:\n    value: true\n```"];
 
@@ -214,6 +220,8 @@ describe("gateway server chat", () => {
     withMainSessionStore(async () => {
       const spy = vi.mocked(agentCommandMock);
       const callsBefore = spy.mock.calls.length;
+      await import("./server-methods/chat-send-external-entry.js");
+      await prepareGatewayReplyRuntimeForTest();
       const eventPromise = waitForChatEvent("idem-command-1");
       await sendChat("idem-command-1", "/context list");
       await eventPromise;
