@@ -130,9 +130,7 @@ describe("Code Mode nested TTS delivery", () => {
       await rejected;
       await expect(lifecycle.mock.results[0]?.value).rejects.toMatchObject({ name: "AbortError" });
       releaseSpeech.resolve();
-      await expect(execute.mock.results[0]?.value).resolves.toMatchObject({
-        details: { audioPath },
-      });
+      await expect(execute.mock.results[0]?.value).rejects.toThrow("cancel nested speech");
       await finishReply(harness);
       expect(harness.delivered).toEqual([]);
     } finally {
