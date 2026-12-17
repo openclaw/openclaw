@@ -42,7 +42,7 @@ The compaction cut point keeps assistant tool calls paired with their matching `
 
 The built-in OpenClaw runtime compacts before requests, during overflow recovery, and on `/compact`:
 
-1. **Before a model request**: when the estimated request reaches the smaller of 85% of the context window and the window minus the compaction reserve. The check runs at each request boundary, including between settled tool rounds, and compacts at most once per turn. A 1M window starts compaction at 850,000 tokens. If compaction fails and the request still fits, the turn continues; if it does not fit, the turn ends with an error.
+1. **Before a model request**: when the estimated request reaches the smaller of 85% of the context window and the window minus the compaction reserve. The check runs at each request boundary, including between settled tool rounds, and resumes the same turn after saving a checkpoint. A 1M window starts compaction at 850,000 tokens. If compaction fails and the request still fits, the turn continues; if it does not fit, the turn ends with an error.
 
    The request-boundary check also runs when active history reaches 80% of the 16 MiB or 10,000-entry history load limit, even below the token threshold. It uses the same saved-history guard across Control UI, channel groups and topics, and scheduled runs. A failed history-guard compaction stops the request rather than letting unsummarized history silently leave the loaded window. See [when compaction runs](/concepts/compaction#when-compaction-runs).
 

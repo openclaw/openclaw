@@ -139,6 +139,12 @@ function findPreviousTurnStart(
 }
 
 export interface CompactionRetentionConstraints {
+  storedHistory?: {
+    maxBytes: number;
+    maxEvents: number;
+    entryBytes: ReadonlyMap<string, number>;
+    emptyTailEntryId: string;
+  };
   requestBoundary?: {
     entryId: string;
     preserve: boolean;
@@ -263,6 +269,7 @@ export function findCutPointFromFacts(
   constraints:
     | {
         requestBoundary?: CompactionRetentionConstraints["requestBoundary"];
+        storedHistory?: CompactionRetentionConstraints["storedHistory"];
         budget?: Pick<
           NonNullable<CompactionRetentionConstraints["budget"]>,
           "maxTokens" | "reserveTokens"
@@ -341,23 +348,46 @@ export function findCutPointFromFacts(
     }
     cutIndex = fittingCut;
   }
+  if (constraints?.storedHistory) {
+    const stored = constraints.storedHistory;
+    let retainedBytes = 0;
+    let retainedEvents = 0;
+    let fittingCut = endIndex;
+    for (let i = endIndex - 1; i >= cutIndex; i--) {
+      const entry = entries[i];
+      retainedBytes += entry ? (stored.entryBytes.get(entry.id) ?? 0) : 0;
+      retainedEvents++;
+      if (retainedBytes > stored.maxBytes || retainedEvents > stored.maxEvents) {
+        break;
+      }
+      if (i <= lastAllowedCut && entry?.isCutPoint && resolveCutPoint(i) === i) {
+        fittingCut = i;
+      }
+    }
+    cutIndex = fittingCut;
+    if (cutIndex === endIndex) {
+      return { firstKeptEntryIndex: endIndex, turnStartIndex: -1, isSplitTurn: false };
+    }
+  }
   const cutEntry = entries[cutIndex];
   if (!cutEntry) {
     throw new Error("compaction cut point does not reference a session entry");
   }
   const startsTurn = cutEntry.isTurnStart;
-  while (cutIndex > startIndex) {
-    const prevEntry = entries[cutIndex - 1];
-    if (!prevEntry) {
-      break;
+  if (!constraints?.storedHistory) {
+    while (cutIndex > startIndex) {
+      const prevEntry = entries[cutIndex - 1];
+      if (!prevEntry) {
+        break;
+      }
+      if (prevEntry.type === "compaction" || prevEntry.type === "reset") {
+        break;
+      }
+      if (prevEntry.type === "message" || prevEntry.hasMessage) {
+        break;
+      }
+      cutIndex--;
     }
-    if (prevEntry.type === "compaction" || prevEntry.type === "reset") {
-      break;
-    }
-    if (prevEntry.type === "message" || prevEntry.hasMessage) {
-      break;
-    }
-    cutIndex--;
   }
   const turnStartIndex = startsTurn
     ? -1

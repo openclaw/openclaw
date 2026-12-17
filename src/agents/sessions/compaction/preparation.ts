@@ -55,6 +55,7 @@ type WorkSource<E, P> = {
     budget?: CompactionRequestBudget,
   ) => Result<P | undefined, CompactionError>;
   emptyReplacementTokens: (preparation: P, budget: CompactionRequestBudget) => number;
+  storedEntryBytes?: ReadonlyMap<string, number>;
 };
 
 export function prepareAgentCompactionWork(
@@ -70,6 +71,16 @@ export function prepareAgentCompactionWork(
       ? { ...options, settings: { ...options.settings, keepRecentTokens: 0 } }
       : options,
     {
+      ...(options.historyGuard
+        ? {
+            storedEntryBytes: new Map(
+              pathEntries.map((entry) => [
+                entry.id,
+                Buffer.byteLength(JSON.stringify(entry), "utf8") + 1,
+              ]),
+            ),
+          }
+        : {}),
       isPendingUser: (entry, key) =>
         entry.type === "message" &&
         entry.message.role === "user" &&
@@ -152,8 +163,20 @@ function prepareAgentCompactionSource<
     const result = source.prepare(
       options.settings,
       pendingUserIdempotencyKey && pendingEntryIndex < 0 ? undefined : options.requestState,
-      requestBudget || requestBoundaryEntryId
+      requestBudget || requestBoundaryEntryId || options.historyGuard
         ? {
+            ...(options.historyGuard && source.storedEntryBytes
+              ? {
+                  storedHistory: {
+                    maxBytes:
+                      Math.floor(options.historyGuard.maxBytes * 0.8) -
+                      options.historyGuard.checkpointBytes,
+                    maxEvents: Math.floor(options.historyGuard.maxEvents * 0.8) - 4,
+                    entryBytes: source.storedEntryBytes,
+                    emptyTailEntryId: options.itemId,
+                  },
+                }
+              : {}),
             ...(requestBoundaryEntryId
               ? {
                   requestBoundary: {
@@ -172,6 +195,15 @@ function prepareAgentCompactionSource<
     }
     preparation = result.value;
   }
+  if (preparation && options.historyGuard) {
+    const summaryTokenLimit = Math.floor(
+      (options.historyGuard.maxBytes * 0.8 - options.historyGuard.checkpointBytes - 1024) / 24,
+    );
+    preparation.summaryTokenBudget = Math.min(
+      preparation.summaryTokenBudget ?? Infinity,
+      summaryTokenLimit,
+    );
+  }
   if (!preparation) {
     assertCompactionRequestCanFitFromTokens(historyTokens, requestBudget, false);
     return { status: "skipped", reason: "Nothing to compact (session too small)" };
@@ -181,7 +213,10 @@ function prepareAgentCompactionSource<
     const emptyRequestTokens = source.emptyReplacementTokens(preparation, requestBudget);
     requestTokenLimit = retention.replacementLimit(emptyRequestTokens);
     const remaining = requestTokenLimit - emptyRequestTokens;
-    preparation.summaryTokenBudget = Math.floor(remaining / SAFETY_MARGIN) - 1;
+    preparation.summaryTokenBudget = Math.min(
+      preparation.summaryTokenBudget ?? Infinity,
+      Math.floor(remaining / SAFETY_MARGIN) - 1,
+    );
   }
   return {
     status: "prepared",

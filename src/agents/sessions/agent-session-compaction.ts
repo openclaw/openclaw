@@ -57,6 +57,7 @@ import {
   estimateCompactedRequestTokens,
 } from "./compaction/request-budget.js";
 import { SAFETY_MARGIN, estimateCompactionHistoryTokens } from "./context-token-pressure.js";
+import { createSessionCompactionEntry } from "./session-compaction-persistence.js";
 import { generateSessionEntryId } from "./session-manager-id.js";
 import type { CompactionEntry } from "./session-manager-types.js";
 import { withSessionManagerWrite } from "./session-manager-write-admission.js";
@@ -107,6 +108,7 @@ type CompactionWorkOptions = {
   precomputed?: PromptCacheIdleCompaction;
   summaryTimeoutMs?: number;
   historyDropped?: boolean;
+  historyGuard?: CompactionRequestConstraints["historyGuard"];
 };
 
 /** @internal */
@@ -151,6 +153,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       timeoutMs: number;
       reason?: "history_guard";
       historyDropped?: boolean;
+      historyGuardLimits?: { maxBytes: number; maxEvents: number };
       hooksHandled?: boolean;
       precomputed?: PromptCacheIdleCompaction;
       onError?: (error: unknown) => void;
@@ -565,6 +568,41 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
 
     const completedCompaction = compactionResult;
 
+    if (options.historyGuard) {
+      const checkpoint = createSessionCompactionEntry(
+        this.sessionManager.getLeafId(),
+        completedCompaction.summary,
+        "x".repeat(
+          pathEntries.reduce(
+            (length, entry) => Math.max(length, entry.id.length),
+            options.itemId.length,
+          ),
+        ),
+        completedCompaction.tokensBefore,
+        completedCompaction.details,
+        fromExtension,
+        { itemId: options.itemId },
+        Number.MAX_SAFE_INTEGER,
+        options.itemId,
+      );
+      const retained = prepareAgentCompactionWork(pathEntries, {
+        ...options,
+        historyGuard: {
+          ...options.historyGuard,
+          checkpointBytes:
+            options.historyGuard.checkpointBytes +
+            Buffer.byteLength(JSON.stringify(checkpoint), "utf8") +
+            1 +
+            Buffer.byteLength(JSON.stringify(billed), "utf8") +
+            1024,
+        },
+      });
+      if (retained.status !== "prepared") {
+        throw new Error("The checkpoint cannot fit within the stored history guard.");
+      }
+      completedCompaction.firstKeptEntryId = retained.preparation.firstKeptEntryId;
+    }
+
     const { firstKeptEntryId } = completedCompaction;
     const firstKeptIndex = pathEntries.findIndex((entry) => entry.id === firstKeptEntryId);
     if (completedCompaction === options.precomputed?.result && firstKeptIndex < 0) {
@@ -647,7 +685,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           fromExtension,
           { itemId: options.itemId },
           tokensAfter,
-          preparedIdle ? options.itemId : undefined,
+          preparedIdle || options.historyGuard ? options.itemId : undefined,
         );
       const target = this.sessionManager.getSessionTarget();
       if (preparedIdle) {
@@ -725,6 +763,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     timeoutMs: number;
     reason?: "history_guard";
     historyDropped?: boolean;
+    historyGuardLimits?: { maxBytes: number; maxEvents: number };
     hooksHandled?: boolean;
     precomputed?: PromptCacheIdleCompaction;
     onError?: (error: unknown) => void;
@@ -746,6 +785,15 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         itemId,
         mode: "auto",
         ...(warm.historyDropped ? { historyDropped: true } : {}),
+        ...(warm.historyGuardLimits
+          ? {
+              historyGuard: {
+                ...warm.historyGuardLimits,
+                checkpointBytes:
+                  Buffer.byteLength(JSON.stringify(this.sessionManager.getHeader()), "utf8") + 1,
+              },
+            }
+          : {}),
         requestBudget: this.modelWindowRequestBudget(),
         settings,
         signal: abortController.signal,

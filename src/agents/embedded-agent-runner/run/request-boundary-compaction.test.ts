@@ -77,6 +77,7 @@ import {
 } from "../session-prompt-state.js";
 import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
 import { submitEmbeddedAttemptPrompt } from "./attempt-prompt-submit.js";
+import { removeTrailingRequestBoundaryCompactedMessage } from "./attempt-transcript-helpers.js";
 import { resolvePersistedRequestAnchor } from "./preemptive-compaction.js";
 import {
   createEngineRequestedCompactionBoundary,
@@ -641,6 +642,13 @@ describe("history guard compaction at the request boundary", () => {
     });
     expect(completedCompactions(f.events)).toMatchObject([{ reason: "history_guard" }]);
     expect(completedCompactions(f.events)[0]).not.toHaveProperty("outcome.qualityDegraded");
+    const reopened = await open(scope, { maxBytes: 32_768, maxEvents: 1_000 });
+    expect(
+      reopened.getHistoryGuardPressure({ maxBytes: 32_768, maxEvents: 1_000 }).shouldCompact,
+    ).toBe(false);
+    const continued = await run(reopened);
+    await expect(continued.prepareRequest(100)).resolves.toBeUndefined();
+    expect(requests).toHaveLength(1);
   });
 
   it("recovers an oversized persisted tool result and reports the previously missing view", async () => {
@@ -671,6 +679,99 @@ describe("history guard compaction at the request boundary", () => {
     expect(completedCompactions(f.events)).toMatchObject([
       { reason: "history_guard", outcome: { historyDropped: true } },
     ]);
+    expect(JSON.stringify(requests)).toContain("large result");
+    const reopened = await open(scope, { maxBytes: 32_768, maxEvents: 40 });
+    expect(
+      reopened.getHistoryGuardPressure({ maxBytes: 32_768, maxEvents: 40 }).shouldCompact,
+    ).toBe(false);
+    const continued = await run(reopened);
+    await expect(continued.prepareRequest(100)).resolves.toBeUndefined();
+    expect(requests).toHaveLength(1);
+  });
+
+  it("guards a later tool round after token compaction and replay of the same user turn", async () => {
+    const { scope, writer } = await stored();
+    await writer.appendMessageAsync({ role: "user", content: "Earlier archive", timestamp: 1 });
+    await writer.appendMessageAsync(
+      createAssistant(guardModel, "Old detail. ".repeat(3_500), "stop", 8_100),
+    );
+    const message = {
+      role: "user" as const,
+      content: "Continue this request",
+      timestamp: 2,
+      idempotencyKey: "guard-same-turn:user",
+    };
+    const recorder = createUserTurnTranscriptRecorder({
+      target: { ...scope, sessionEntry: undefined },
+      input: {
+        text: message.content,
+        timestamp: message.timestamp,
+        idempotencyKey: message.idempotencyKey,
+      },
+    });
+    await recorder.stageApproved!({ runId: "guard-same-turn", assertCurrent: () => {} });
+    const limits = { maxBytes: 65_536, maxEvents: 1_000 };
+    const firstManager = await open(scope, limits);
+    const first = await fixture({
+      history: guardSessionManager(firstManager, {
+        runId: "guard-same-turn",
+        preparedUserTurnMessage: await recorder.resolveMessage(),
+        preparedUserTurnTranscriptRecorder: recorder,
+      }),
+      model: guardModel,
+      settingsManager: settings(),
+      recorder,
+      replayCurrentTranscript: true,
+      initialHistoryGuard: true,
+    });
+    first.onModelRequest.mockImplementation((active, context) =>
+      resolvePersistedRequestAnchor(context.messages, active),
+    );
+    replies = ["summary"];
+    await first.submit(message.content);
+    expect(first.events.filter((event) => event.type === "compaction_end")).toMatchObject([
+      { reason: "threshold", outcome: { status: "completed" } },
+    ]);
+    await removeTrailingRequestBoundaryCompactedMessage({
+      activeSession: first.session,
+      sessionManager: firstManager,
+    });
+    first.session.dispose();
+    const secondManager = await open(scope, limits);
+    const second = await fixture({
+      history: secondManager,
+      model: guardModel,
+      settingsManager: settings(),
+      recorder,
+      replayCurrentTranscript: true,
+      initialHistoryGuard: true,
+    });
+    const evidence = "large later tool evidence ".repeat(4_000);
+    second.session.agent.state.tools[0]!.execute = async () => ({
+      content: [{ type: "text", text: evidence }],
+      details: {},
+    });
+    replies = ["tool", "summary"];
+    await second.submit(message.content);
+    const last = second.session.messages.at(-1);
+    expect(isRequestBoundaryCompactedMessage(last)).toBe(true);
+    expect(requests.map(isSummaryRequest)).toEqual([true, false, true]);
+    expect(completedCompactions(second.events)).toMatchObject([{ reason: "history_guard" }]);
+    expect(JSON.stringify(requests.at(-1))).toContain("large later tool evidence");
+    const reopened = await open(scope, limits);
+    expect(reopened.getHistoryGuardPressure(limits).shouldCompact).toBe(false);
+    const persisted = await SessionManager.openAsync(scope);
+    expect(
+      persisted
+        .getEntries()
+        .filter(
+          (entry) =>
+            entry.type === "message" &&
+            entry.message.role === "user" &&
+            "idempotencyKey" in entry.message &&
+            entry.message.idempotencyKey === message.idempotencyKey,
+        ),
+    ).toHaveLength(1);
   });
 
   it("refreshes pressure after a same-leaf rewrite and an intentional reset", async () => {

@@ -290,7 +290,15 @@ export function createRequestBoundaryCompaction(params: {
         timeoutMs: params.timeoutMs,
         hooksHandled: Boolean(params.hookContext),
         ...(historyGuard.shouldCompact && !idle
-          ? { reason: "history_guard" as const, historyDropped: historyGuard.historyDropped }
+          ? {
+              reason: "history_guard" as const,
+              historyDropped: historyGuard.historyDropped,
+              historyGuardLimits: params.session.sessionManager.getHistoryGuardLimits(
+                resolveEmbeddedSessionContextLimits({
+                  contextTokenBudget: params.contextTokenBudget,
+                }),
+              ),
+            }
           : {}),
         onError: (error) => {
           compactionError = error instanceof Error ? error : new Error(formatErrorMessage(error));

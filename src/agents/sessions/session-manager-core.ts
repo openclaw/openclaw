@@ -489,19 +489,32 @@ export class SessionManagerCore extends SessionManagerNavigation {
     return first !== undefined && (this.boundedParentIds.get(first.id) ?? null) !== null;
   }
 
+  getHistoryGuardLimits(defaultLimits: { maxBytes: number; maxEvents: number }) {
+    const limits = this.boundedContextLimits;
+    return limits && !("compaction" in limits) ? limits : defaultLimits;
+  }
+
   getHistoryGuardPressure(defaultLimits: { maxBytes: number; maxEvents: number }): {
     shouldCompact: boolean;
     historyDropped: boolean;
   } {
-    const limits = this.boundedContextLimits;
-    const { maxBytes, maxEvents } = limits && !("compaction" in limits) ? limits : defaultLimits;
+    const { maxBytes, maxEvents } = this.getHistoryGuardLimits(defaultLimits);
     const branch = this[sessionManagerReadTranscriptBranch]();
     const boundaryIndex = branch.findLastIndex(
       (entry) => entry.type === "compaction" || entry.type === "reset",
     );
-    const boundary = branch[boundaryIndex];
+    const boundaryCandidate = branch[boundaryIndex];
+    const boundary =
+      boundaryCandidate?.type === "compaction" || boundaryCandidate?.type === "reset"
+        ? boundaryCandidate
+        : undefined;
+    const storedBoundary = boundary && this.byId.get(boundary.id);
     const truncated =
-      this.boundedHistoryTruncated && (!boundary || this.boundedParentIds.has(boundary.id));
+      this.boundedHistoryTruncated &&
+      (!boundary ||
+        ((storedBoundary?.type === "compaction" || storedBoundary?.type === "reset") &&
+          storedBoundary.firstKeptEntryId !== undefined &&
+          storedBoundary.firstKeptEntryId !== boundary.firstKeptEntryId));
     const historyDropped =
       (truncated || this.historyGuardDropped) &&
       !branch.some((entry) => entry.type === "compaction");
