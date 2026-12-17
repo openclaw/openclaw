@@ -305,7 +305,7 @@ function runFrozenSweep(
       OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR: undefined,
       OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION: undefined,
       OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256: undefined,
-      OPENCLAW_DOCKER_ALL_LANES: "bundled-plugin-install-uninstall-0,plugin-binding-command-escape",
+      OPENCLAW_DOCKER_ALL_LANES: "bundled-plugin-install-uninstall-0,qr",
       OPENCLAW_DOCKER_ALL_BUILD: "0",
       OPENCLAW_DOCKER_ALL_PREFLIGHT: "0",
       OPENCLAW_DOCKER_ALL_TIMINGS: "0",
@@ -475,7 +475,7 @@ describe("scripts/test-docker-all scheduler", () => {
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(sweepObservations(fixture)).toEqual([
       { lane: "bundled-plugin-install-uninstall-0", ids: "alpha" },
-      { lane: "plugin-binding-command-escape", ids: null },
+      { lane: "qr", ids: null },
     ]);
   });
 
@@ -1140,7 +1140,7 @@ process.exit(0);
       dockerPreflightContainerNames(`
 openclaw-gateway-e2e-123 Exited (1) 2 minutes ago
 openclaw-config-reload-e2e-234 Created
-openclaw-plugin-binding-command-escape-e2e-345 Dead
+openclaw-doctor-switch-e2e-345 Dead
 openclaw-kitchen-sink-rpc-e2e-456 Exited (137) 10 seconds ago
 openclaw-openwebui-gateway-567 Exited (1) 3 minutes ago
 openclaw-openwebui-678 Created
@@ -1150,7 +1150,7 @@ postgres Created
     ).toEqual([
       "openclaw-gateway-e2e-123",
       "openclaw-config-reload-e2e-234",
-      "openclaw-plugin-binding-command-escape-e2e-345",
+      "openclaw-doctor-switch-e2e-345",
       "openclaw-kitchen-sink-rpc-e2e-456",
       "openclaw-openwebui-gateway-567",
       "openclaw-openwebui-678",

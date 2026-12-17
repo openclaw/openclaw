@@ -12865,7 +12865,6 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       "update-restart-auth",
       "plugins-offline",
       "plugin-update",
-      "plugin-binding-command-escape",
     ]);
     const focused = runReleaseChecksInputValidation("full", "false", "qualified-package");
     expect(focused.result.status, focused.result.stderr).toBe(0);

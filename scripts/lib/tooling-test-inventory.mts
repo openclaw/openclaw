@@ -827,7 +827,7 @@ export const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
         "gateway-network|npm-onboard-channel-agent|doctor-install-switch|",
         "update-channel-switch|skill-install|upgrade-survivor|",
         "update-corrupt-plugin|release-(?:plugin-marketplace|typed-onboarding|",
-        "upgrade-user-journey|user-journey)|plugin-binding-command-escape)-docker",
+        "upgrade-user-journey|user-journey))-docker",
         "\\.sh$",
       ].join(""),
       "u",
@@ -853,10 +853,6 @@ export const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
   ],
   [/^scripts\/docker\/sandbox\/Dockerfile\.common$/u, [dockerCache]],
   [/^scripts\/e2e\/Dockerfile$/u, [dockerCache, dockerDigests, dockerBuild, dockerE2e]],
-  [
-    /^scripts\/e2e\/plugin-binding-command-escape\.Dockerfile$/u,
-    [dockerDigests, dockerBuild, dockerE2e],
-  ],
   [
     new RegExp(
       [

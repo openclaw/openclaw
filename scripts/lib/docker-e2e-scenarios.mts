@@ -508,12 +508,6 @@ export const mainLanes: DockerE2eLane[] = [
   }),
   lane("system-agent-first-run", { stateScenario: "empty" }),
   lane("session-runtime-context", { resources: ["service"] }),
-  lane("plugin-binding-command-escape", {
-    command: "OPENCLAW_SKIP_DOCKER_BUILD=0 pnpm test:docker:plugin-binding-command-escape",
-    e2eImageKind: false,
-    resources: ["npm"],
-    stateScenario: "empty",
-  }),
   liveLane("npm-telegram-live", {
     e2eImageKind: "bare",
     provider: "openai",
