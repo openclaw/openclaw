@@ -289,6 +289,7 @@ const PROVIDER_DETAIL_REASONS = new Set<FailoverReason | undefined>([
   "overloaded",
   "server_error",
   "route_unavailable",
+  "timeout",
 ]);
 
 const ECHOED_OUTPUT_PATTERN =
@@ -331,6 +332,15 @@ function sanitizeSharedErrorMessage(message: string): string {
   return detail.length > 200 ? `${truncateUtf16Safe(detail, 200)}…` : detail;
 }
 
+function readTimeoutWatchdogDetail(raw: string): string | undefined {
+  const match = raw.match(
+    /^LLM idle timeout \((\d+)s\): (no response from model|no model progress)$/iu,
+  );
+  return match
+    ? `Model response watchdog limit: ${match[1]}s; elapsed time not reported; ${match[2]}`
+    : undefined;
+}
+
 export function appendProviderErrorDetail(
   copy: string,
   raw: unknown,
@@ -353,7 +363,16 @@ export function appendProviderErrorDetail(
   ) {
     return copy;
   }
-  const message = shared ? parseApiErrorInfo(raw)?.message : readProviderErrorMessage(raw, false);
+  const genericTimeout =
+    reason === "timeout" && /^(?:request|llm request)?\s*timed? out[.!]?$/iu.test(raw.trim());
+  const watchdogDetail = reason === "timeout" ? readTimeoutWatchdogDetail(raw) : undefined;
+  const message = watchdogDetail
+    ? watchdogDetail
+    : genericTimeout
+      ? "Timeout stage and duration were not reported."
+      : shared
+        ? (parseApiErrorInfo(raw)?.message ?? (reason === "timeout" ? raw : undefined))
+        : readProviderErrorMessage(raw, false);
   const detail =
     !message || /^[{[<]|\{"/u.test(message)
       ? ""
@@ -373,9 +392,45 @@ export function appendFailoverErrorDetail(text: string, error: unknown, shared =
   const attempt = requested
     ? attempts?.findLast((a) => a.provider === requested.provider && a.model === requested.model)
     : undefined;
-  return attempt?.errorIsProviderDiagnostic
-    ? appendProviderErrorDetail(text, attempt.error, attempt.reason, attempt.code, shared)
-    : appendProviderErrorDetail(text, error.rawError, error.reason, error.code, shared);
+  const selected = attempt ?? error;
+  const raw = attempt
+    ? attempt.errorIsProviderDiagnostic
+      ? attempt.error
+      : undefined
+    : error.rawError;
+  if (raw && formatTransportErrorCopy(raw)) {
+    return text;
+  }
+  if (selected.reason === "timeout" && (selected.timeout || selected.cliTimeout)) {
+    const phase = selected.timeout?.timeoutPhase;
+    const stages = {
+      queue: "waiting in the queue",
+      preflight: "preparing the request",
+      provider: "model request",
+      tool_execution: "tool execution",
+      post_turn: "processing the result",
+      gateway_draining: "Gateway shutdown",
+    };
+    const cli = selected.cliTimeout;
+    const parts = [
+      `Stage: ${cli ? (cli.mode === "no-output" ? "waiting for CLI output" : "CLI execution") : phase ? stages[phase] : "not reported"}`,
+      cli && Number.isFinite(cli.timeoutSeconds) && cli.timeoutSeconds >= 0
+        ? `${cli.mode === "no-output" ? "no-output limit" : "execution limit"}: ${cli.timeoutSeconds}s`
+        : (raw && readTimeoutWatchdogDetail(raw)) || "duration not reported",
+    ];
+    const retries = selected.timeout?.retryCount;
+    if (retries !== undefined && Number.isSafeInteger(retries) && retries >= 0) {
+      parts.push(`retries: ${retries}`);
+    }
+    return appendProviderErrorDetail(
+      text,
+      parts.join("; ") + ".",
+      "timeout",
+      selected.code,
+      shared,
+    );
+  }
+  return appendProviderErrorDetail(text, raw, selected.reason, selected.code, shared);
 }
 
 export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions): string {

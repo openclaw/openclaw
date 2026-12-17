@@ -523,6 +523,8 @@ function buildFailedCandidateAttempt(
     error: rawError || described.message,
     ...(rawError ? { errorIsProviderDiagnostic: true } : {}),
     reason: described.reason ?? "unknown",
+    timeout: described.timeout,
+    cliTimeout: described.cliTimeout,
     rateLimitRetriesExhausted: described.rateLimitRetriesExhausted,
     rateLimitResetAt: described.rateLimitResetAt,
     rateLimitAccounts: described.rateLimitAccounts,
