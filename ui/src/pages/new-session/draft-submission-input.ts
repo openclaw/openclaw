@@ -3,7 +3,6 @@ import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { formatChatSelectionQuote } from "../../lib/chat/chat-selection-quote.ts";
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
-import { parseSlashCommand } from "../../lib/chat/commands.ts";
 import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity.ts";
 import { MAX_HUMAN_MENTIONS, trimHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
@@ -79,7 +78,12 @@ export function prepareDraftSubmission(
     showToast({ severity: "error", message: t("chat.mentions.limit") });
     return null;
   }
-  if (!startup && !pendingPlacement && body.mentions.length && parseSlashCommand(body.text)) {
+  if (
+    !startup &&
+    !pendingPlacement &&
+    body.mentions.length &&
+    body.text.trimStart().startsWith("/")
+  ) {
     showToast({ severity: "error", message: t("chat.mentions.unsupported") });
     return null;
   }

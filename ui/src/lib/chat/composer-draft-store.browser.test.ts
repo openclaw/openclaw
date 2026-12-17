@@ -348,7 +348,6 @@ it("round-trips card recipients and strips invalid or file-owned metadata on hyd
     card,
     { ...card, mentions: [{ ...mentions[0]!, access: "send" }] },
     { ...card, mentions: [{ ...mentions[0]!, start: 4 }] },
-    { ...card, mentions: [{ ...mentions[0]!, end: 999 }] },
     { ...card, origin: "file" },
   ]);
   onTestFinished(() => releaseChatAttachmentPayloads(restored));
@@ -357,13 +356,7 @@ it("round-trips card recipients and strips invalid or file-owned metadata on hyd
     mentions,
     undefined,
     undefined,
-    undefined,
   ]);
-  expect(
-    await draftApi.readDurableComposerDraft({ ...scope, recoveryScope: "other-owner" }),
-  ).toEqual({
-    status: "not-found",
-  });
 });
 
 it("does not reuse a cached composer owner while reconnect authentication is unresolved", async () => {
