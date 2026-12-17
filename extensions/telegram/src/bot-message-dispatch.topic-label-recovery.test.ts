@@ -63,8 +63,16 @@ async function dispatchAndSettle(
   await Promise.all(detached.mock.results.map((task) => task.value));
 }
 
+let sessionRuntime: typeof import("openclaw/plugin-sdk/session-store-runtime");
+beforeEach(async () => {
+  // Dispatch loads the harness's session store. Observe that same module
+  // after its mocks are installed so the assertion sees the confirmed write.
+  sessionRuntime = await import("openclaw/plugin-sdk/session-store-runtime");
+  vi.spyOn(sessionRuntime, "recordSessionMetaFromInbound").mockResolvedValue(null);
+});
+afterEach(() => vi.restoreAllMocks());
+
 describeTelegramDispatch("Forum topic labels", () => {
-  afterEach(() => vi.restoreAllMocks());
   it.each([
     {
       intent: "automatic",
@@ -186,7 +194,7 @@ describeTelegramDispatch("Forum topic labels", () => {
         },
       });
       const log = vi.spyOn(runtimeEnv, "logVerbose");
-      await dispatchWithContext({
+      await dispatchAndSettle({
         context,
         bot,
         streamMode: "off",
@@ -194,10 +202,8 @@ describeTelegramDispatch("Forum topic labels", () => {
       });
       if (!expected) {
         if (renamed) {
-          await vi.waitFor(() =>
-            expect(log).toHaveBeenCalledWith(
-              "auto-topic-label: topic name changed, skipping rename",
-            ),
+          expect(log).toHaveBeenCalledWith(
+            "auto-topic-label: topic name changed, skipping rename",
           );
           expect((await getTopicMetadata(chatId, id, scope))?.name).toBe("Human title");
         }
@@ -205,13 +211,22 @@ describeTelegramDispatch("Forum topic labels", () => {
         expect(edit).not.toHaveBeenCalled();
         return;
       }
-      await vi.waitFor(() =>
-        expect(context.turn.recordInboundSession).toHaveBeenCalledWith(
-          expect.objectContaining({
-            ctx: expect.objectContaining({ TopicName: "Review" }),
-            createIfMissing: false,
-          }),
-        ),
+      expect(sessionRuntime.recordSessionMetaFromInbound).toHaveBeenCalledExactlyOnceWith({
+        storePath: context.turn.storePath,
+        sessionKey: context.ctxPayload.SessionKey,
+        createIfMissing: false,
+        keepDeliveryRoute: true,
+        ctx: {
+          Provider: "telegram",
+          AccountId: "default",
+          ChatType: "group",
+          From: `telegram:group:${chatId}:topic:${id}`,
+          MessageThreadId: id,
+          TopicName: "Review",
+        },
+      });
+      expect(context.turn.recordInboundSession).not.toHaveBeenCalledWith(
+        expect.objectContaining({ ctx: expect.objectContaining({ TopicName: "Review" }) }),
       );
       expect((await getTopicMetadata(chatId, id, scope))?.name).toBe("Review");
       expect(edit).toHaveBeenCalledWith(chatId, id, { name: "Review" });
@@ -220,14 +235,6 @@ describeTelegramDispatch("Forum topic labels", () => {
 });
 
 describeTelegramDispatch("DM topic label recovery", () => {
-  let sessionRuntime: typeof import("openclaw/plugin-sdk/session-store-runtime");
-  beforeEach(async () => {
-    // Dispatch loads the harness's session store. Observe that same module
-    // after its mocks are installed so the assertion sees the confirmed write.
-    sessionRuntime = await import("openclaw/plugin-sdk/session-store-runtime");
-    vi.spyOn(sessionRuntime, "recordSessionMetaFromInbound").mockResolvedValue(null);
-  });
-  afterEach(() => vi.restoreAllMocks());
   const http = useTelegramHttpFixture();
   it("names from the first real message after a command, outside the closed turn scope", async () => {
     replyWith("Done");

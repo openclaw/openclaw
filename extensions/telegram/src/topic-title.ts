@@ -1,11 +1,12 @@
 import { recordSessionMetaFromInbound } from "openclaw/plugin-sdk/session-store-runtime";
-import { buildTelegramInboundOriginTarget } from "./bot/helpers.js";
+import { buildTelegramGroupFrom, buildTelegramInboundOriginTarget } from "./bot/helpers.js";
 
 // Telegram confirms a rename for a conversation. A later session reset or
 // account switch must not cause that response to replay the original turn.
-export async function recordTelegramPrivateTopicTitle(params: {
+export async function recordTelegramTopicTitle(params: {
   storePath: string;
   sessionKey: string;
+  scope: "dm" | "forum";
   accountId: string;
   chatId: number | string;
   threadId: number;
@@ -18,12 +19,20 @@ export async function recordTelegramPrivateTopicTitle(params: {
     keepDeliveryRoute: true,
     ctx: {
       Provider: "telegram",
-      ChatType: "direct",
       AccountId: params.accountId,
-      To: buildTelegramInboundOriginTarget(params.chatId),
       MessageThreadId: params.threadId,
-      ThreadLabel: params.name,
-      ThreadLabelSource: "explicit",
+      ...(params.scope === "forum"
+        ? {
+            ChatType: "group" as const,
+            From: buildTelegramGroupFrom(params.chatId, params.threadId),
+            TopicName: params.name,
+          }
+        : {
+            ChatType: "direct" as const,
+            To: buildTelegramInboundOriginTarget(params.chatId),
+            ThreadLabel: params.name,
+            ThreadLabelSource: "explicit" as const,
+          }),
     },
   });
 }

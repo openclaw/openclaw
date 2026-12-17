@@ -14,7 +14,7 @@ import {
   isTelegramClientRejection,
   isTelegramTopicNotModifiedError,
 } from "./network-errors.js";
-import { recordTelegramPrivateTopicTitle } from "./private-topic-title.js";
+import { recordTelegramTopicTitle } from "./topic-title.js";
 import {
   createTelegramNonIdempotentRequestWithDiag,
   withTelegramApiContext,
@@ -85,7 +85,8 @@ async function recordPrivateTopicRename(
     return;
   }
   const sessionKey = resolveTelegramTargetSession(target);
-  await recordTelegramPrivateTopicTitle({
+  await recordTelegramTopicTitle({
+    scope: "dm",
     sessionKey,
     storePath: resolveStorePath(cfg.session?.store, { agentId: route.agentId }),
     accountId: account.accountId,

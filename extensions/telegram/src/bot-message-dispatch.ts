@@ -50,7 +50,7 @@ import {
   type TelegramNativeQuoteCandidateByMessageId,
 } from "./bot/native-quote.js";
 import { isTelegramTopicNotModifiedError } from "./network-errors.js";
-import { recordTelegramPrivateTopicTitle } from "./private-topic-title.js";
+import { recordTelegramTopicTitle } from "./topic-title.js";
 import { resolveTelegramRichMessages, resolveTelegramTableMode } from "./rich-messages-config.js";
 import { cacheSticker, describeStickerImage } from "./sticker-cache.js";
 import { resolveStickerVisionSupport } from "./sticker-vision.js";
@@ -634,24 +634,15 @@ export const dispatchTelegramMessage = async (
           logVerbose("auto-topic-label: session title changed during rename");
           return;
         }
-        if (isDmTopic) {
-          await recordTelegramPrivateTopicTitle({
-            storePath: context.turn.storePath,
-            sessionKey,
-            accountId: dispatchContext.route.accountId,
-            chatId: dispatchContext.chatId,
-            threadId: topicThreadId,
-            name: label,
-          });
-        } else {
-          await context.turn.recordInboundSession({
-            storePath: context.turn.storePath,
-            sessionKey,
-            ctx: { ...dispatchContext.ctxPayload, TopicName: label },
-            createIfMissing: false,
-            onRecordError: context.turn.record.onRecordError,
-          });
-        }
+        await recordTelegramTopicTitle({
+          storePath: context.turn.storePath,
+          sessionKey,
+          accountId: dispatchContext.route.accountId,
+          scope: isDmTopic ? "dm" : "forum",
+          chatId: dispatchContext.chatId,
+          threadId: topicThreadId,
+          name: label,
+        });
         logVerbose(`auto-topic-label: renamed topic ${dispatchContext.chatId}/${topicThreadId}`);
       } catch (err) {
         logVerbose(`auto-topic-label: failed: ${String(err)}`);
