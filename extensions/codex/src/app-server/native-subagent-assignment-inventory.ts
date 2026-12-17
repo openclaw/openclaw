@@ -44,7 +44,9 @@ function inTurnOrder(entries: readonly Pending[], batch: Restoration): Pending[]
     }
     const rows = indices.map((index) => entries[index]!);
     const byTurn = new Map(rows.map((row) => [row.nativeTurnId, row]));
-    const initial = rows.find((row) => !row.nativeTurnId && !row.recordedCompletion);
+    // Older task imports can preserve the initial reply without a turn ID.
+    // Keep its place ahead of follow-ups without binding it to a history turn.
+    const initial = byTurn.get(undefined);
     const ordered: Pending[] = initial ? [initial] : [];
     const seen = new Set(ordered);
     for (const row of rows) {

@@ -1609,6 +1609,11 @@ describe("native pending assignment inventory through registered monitor admissi
     "latest only",
     "latest only after retirement",
     "latest only without a wait",
+    "latest only after null shutdown",
+    "latest only after null completed",
+    "imported first",
+    "imported last",
+    "imported distinct",
     "partial",
     "duplicate",
     "duplicate reversed",
@@ -1616,24 +1621,28 @@ describe("native pending assignment inventory through registered monitor admissi
     "interrupted",
   ])("resolves the correct assignment during %s recovery", async (scenario) => {
     const f = await fixture();
-    const initial = {
-      runId: "codex-thread:child-thread",
-      childThreadId: "child-thread",
-      nativeParentThreadId: "parent-thread",
-      owner: f.historyOwner(),
-    };
+    const { first: initial, recorded } = initialAndRecorded(f);
     const named = (nativeTurnId: string) => ({
       ...initial,
       runId: initial.runId + ":turn:" + nativeTurnId,
       nativeTurnId,
     });
-    const first = named("first");
+    const imported = scenario.startsWith("imported");
+    const distinct = scenario === "imported distinct";
+    const earlierResult = distinct ? "Old" : "Same";
+    const first = imported
+      ? {
+          ...initial,
+          recordedCompletion: { ...recorded.recordedCompletion, result: earlierResult },
+        }
+      : named("first");
     const next = named("next");
     const noWait = scenario === "latest only without a wait";
-    const retired = noWait || scenario === "latest only after retirement";
+    const nullWait = scenario.startsWith("latest only after null");
+    const retired = noWait || nullWait || scenario === "latest only after retirement";
     const incomplete = scenario === "partial" || scenario.startsWith("latest only");
-    const rows = incomplete ? [next, first] : [initial, first, next];
-    if (scenario === "duplicate reversed") {
+    const rows = incomplete || imported ? [next, first] : [initial, first, next];
+    if (scenario === "duplicate reversed" || scenario === "imported first") {
       rows.reverse();
     }
     for (const row of rows) {
@@ -1647,7 +1656,10 @@ describe("native pending assignment inventory through registered monitor admissi
       await parent.ready;
       parent.bindTurn("parent-turn");
       if (!noWait) {
-        await observeWait(client, "early", { status: "completed", message: "Same" });
+        await observeWait(client, "early", {
+          status: scenario.endsWith("shutdown") ? "shutdown" : "completed",
+          message: nullWait ? null : "Same",
+        });
       }
       const latest = finalHistory("next", "Same");
       if (retired) {
@@ -1675,12 +1687,17 @@ describe("native pending assignment inventory through registered monitor admissi
           });
         }
         await vi.advanceTimersByTimeAsync(2_000);
-        if (noWait) {
+        if (noWait || nullWait) {
           await parent.unregister();
           expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey)).toEqual([
             next.runId,
           ]);
           expect(await f.assignments()).toEqual([]);
+          const restart = createClient();
+          onTestFinished(() => restart.close());
+          restart.setThreadRead(initial.childThreadId, latest);
+          await f.settle(restart);
+          expect(f.deliver).toHaveBeenCalledOnce();
           return;
         }
         expect(await f.assignments()).toEqual(retired ? [next] : rows);
@@ -1692,7 +1709,7 @@ describe("native pending assignment inventory through registered monitor admissi
         latest,
         interrupted
           ? threadRead({ turnId: "first", status: "interrupted" })
-          : finalHistory("first", "Same"),
+          : finalHistory("first", earlierResult),
       );
       if (scenario === "shorter") {
         let reads = 0;
@@ -1712,10 +1729,10 @@ describe("native pending assignment inventory through registered monitor admissi
         incomplete ? 5_000 : scenario === "shorter" ? 4_000 : 2_000,
       );
       await parent.unregister();
-      const expected = interrupted ? [] : [next.runId];
+      const expected = interrupted ? [] : [distinct ? first.runId : next.runId];
       expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey)).toEqual(expected);
       expect(await f.assignments()).toEqual(
-        incomplete ? [] : rows.filter((row) => interrupted || row !== next),
+        incomplete || imported ? [] : rows.filter((row) => interrupted || row !== next),
       );
       const restart = createClient();
       restart.setThreadRead(initial.childThreadId, full);

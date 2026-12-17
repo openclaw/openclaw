@@ -380,6 +380,12 @@ export class CodexNativeSubagentDeliveryReceipts {
       receipt.requiresResult ||= Boolean(
         (match && !match.outcome) || (canSettleEarly && (!id || !canSettleEarly(id))),
       );
+      // A wait without text can settle a sole live worker. Once a result is
+      // required, drop it so a retired peer cannot block the remaining reply.
+      if (receipt.requiresResult && receipt.result === undefined) {
+        this.pending.splice(index, 1);
+        continue;
+      }
       if (match && (match.outcome?.result === undefined || eligible.length > 1)) {
         receipt.candidates ??= eligible;
       }
