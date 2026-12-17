@@ -71,7 +71,7 @@ it("keeps consent optional, reserves remaining batch bytes, and leaves small fil
   appendChatAttachmentFiles([file(30, "notes.txt", "")], props);
   expect(appendChatAttachmentFiles([video()], props)).toBe(1);
   const entry = reads.project(attachments())[1]!;
-  expect(entry).toMatchObject({ preparation: "offer", reservedBytes: 70 });
+  expect(entry).toMatchObject({ preparation: "offer", selection: { reservedBytes: 70 } });
   expect(reads.pendingReads).toBe(1);
   expect(EncoderWorker.jobs).toHaveLength(0);
   await vi.advanceTimersByTimeAsync(60_000);

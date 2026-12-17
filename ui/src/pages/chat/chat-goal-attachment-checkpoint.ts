@@ -4,7 +4,9 @@ import {
   generateAttachmentId,
 } from "./attachment-payload-store.ts";
 
-export type GoalReadSlot = { id: string; file?: File; reservedBytes?: number };
+export type AttachmentReadSelection = { file: File; reservedBytes?: number };
+
+export type GoalReadSlot = { id: string; selection?: AttachmentReadSelection };
 
 export const goalEditAttachmentReads = new WeakMap<ChatGoalDraftMode, readonly GoalReadSlot[]>();
 
@@ -38,10 +40,9 @@ export function copyGoalComposerAttachments(
   if (reads) {
     goalEditAttachmentReads.set(
       copy,
-      reads.map(({ id, file, reservedBytes }) => ({
+      reads.map(({ id, selection }) => ({
         id: copies.get(id)?.id ?? generateAttachmentId(),
-        file,
-        reservedBytes,
+        selection: selection && { ...selection },
       })),
     );
   }

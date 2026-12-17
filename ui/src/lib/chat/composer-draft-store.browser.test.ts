@@ -18,6 +18,7 @@ import { createChatPaneSessionActionCallbacks } from "../../pages/chat/chat-pane
 import { createCapturedChatSession } from "../../pages/chat/chat-pane-session-operations.runtime.ts";
 import { createTestChatPane, getPaneTestRuntime } from "../../pages/chat/chat-pane.test-support.ts";
 import { handleSendChat } from "../../pages/chat/chat-send-submit.ts";
+import { removeDraftAttachment } from "../../pages/chat/components/chat-attachment-draft.ts";
 import { appendChatAttachmentFiles } from "../../pages/chat/components/chat-attachments.ts";
 import { persistChatComposerState } from "../../pages/chat/composer-draft-storage.ts";
 import * as composer from "../../pages/chat/composer-persistence.ts";
@@ -229,6 +230,8 @@ const pendingRecoveryCases = [
   "ordinary selection before attachment metadata",
   "legacy lookup before callback reload",
   "waiting selection direct handoff",
+  "Goal exit after removing an original waiting for metadata",
+  "Goal exit after removing an original admitted after metadata",
   "toolbar Stop during Send recovery",
 ] as const;
 
@@ -905,6 +908,85 @@ it.each(pendingRecoveryCases)(
       flow === "completed file before no-tab reload"
     ) {
       sessionStorage.removeItem(storageTargetForComposer(first.state).key);
+    }
+    if (
+      flow === "Goal exit after removing an original waiting for metadata" ||
+      flow === "Goal exit after removing an original admitted after metadata"
+    ) {
+      const lookup = holdComposerDraftLookup();
+      const view = open();
+      const releaseLookup = await lookup;
+      const waiting = flow === "Goal exit after removing an original waiting for metadata";
+      view.state.hello = {
+        ...view.state.hello!,
+        policy: { maxPayload: 256 * 1024 + 44, attachments: { maxBytes: 33, maxImageBytes: 33 } },
+      };
+      const props = view.owner.attachmentInputProps(view.state);
+      const reads = view.owner.attachmentReads;
+      const held = createDeferred();
+      const complete: Array<() => void> = [];
+      const nativeRead = Object.getOwnPropertyDescriptor(FileReader.prototype, "readAsDataURL")
+        ?.value as FileReader["readAsDataURL"];
+      const reader = vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(function (
+        this: FileReader,
+        blob: Blob,
+      ) {
+        if (blob instanceof File && blob.name === "added.png") {
+          complete.push(() => nativeRead.call(this, blob));
+          held.resolve();
+        } else {
+          nativeRead.call(this, blob);
+        }
+      });
+      onTestFinished(() => reader.mockRestore());
+      expect(
+        appendChatAttachmentFiles(
+          [new File(["added bytes"], "added.png", { type: "image/png" })],
+          props,
+        ),
+      ).toBe(1);
+      const selection = reads
+        .project(view.state.chatAttachments)
+        .find(({ attachment }) => attachment.fileName === "added.png")!;
+      expect(selection.state).toBe("waiting");
+      expect(reader).not.toHaveBeenCalled();
+      enterGoal(view);
+      if (!waiting) {
+        releaseLookup();
+        await held.promise;
+        expect(selection.state).toBe("reading");
+        await view.persistence.restoring;
+      }
+      reads.remove(selection);
+      removeDraftAttachment(selection.attachment, props);
+      expect(
+        reads
+          .project(view.state.chatAttachments)
+          .some(({ attachment }) => attachment.fileName === "added.png"),
+      ).toBe(false);
+      view.owner.setGoalDraftMode(null);
+      if (waiting) {
+        expect(reader).not.toHaveBeenCalled();
+        releaseLookup();
+        await view.persistence.restoring;
+      }
+      await expect.poll(() => complete.length).toBe(waiting ? 1 : 2);
+      expect(
+        appendChatAttachmentFiles(
+          [new File(["new file"], "new.txt", { type: "text/plain" })],
+          props,
+        ),
+      ).toBe(1);
+      expect(
+        appendChatAttachmentFiles([new File(["x"], "overflow.txt", { type: "text/plain" })], props),
+      ).toBe(0);
+      const restarts = complete.splice(0);
+      restarts.at(-1)?.();
+      await expect
+        .poll(() => view.state.chatAttachments.map(getChatAttachmentDataUrl))
+        .toEqual([original, added, "data:text/plain;base64," + btoa("new file")]);
+      expect(view.state.chatGoalDraftMode).toBeNull();
+      return;
     }
     if (flow === "waiting selection direct handoff") {
       const lookup = holdComposerDraftLookup();
