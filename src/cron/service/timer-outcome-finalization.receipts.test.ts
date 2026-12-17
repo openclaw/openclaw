@@ -6,6 +6,7 @@ import {
   noopLogger,
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
@@ -93,6 +94,51 @@ function completion(
 }
 
 describe("cron outcome receipt finalization", () => {
+  it.each([
+    { effects: false, late: false },
+    { effects: true, late: false },
+    { effects: false, late: true },
+    { effects: true, late: true },
+  ])(
+    "settles restart recovery with reported effects ($effects, late: $late)",
+    async ({ effects, late }) => {
+      const { storePath } = fixtures.makeStorePath();
+      const startedAt = Date.now();
+      const job = dueJob(`restart-effects-${effects}-${late}`, startedAt);
+      job.schedule = { kind: "at", at: new Date(startedAt).toISOString() };
+      await saveCronStore(storePath, { version: 1, jobs: [job] });
+      const receipt = claimReceipt(storePath, job, startedAt);
+      const state = createState(storePath, startedAt + 10);
+      const settled = createDeferred<{ hadPotentialSideEffects: boolean }>();
+      const settlements: Promise<unknown>[] = [];
+      await finalizeCompletedCronRunOutcomes(
+        state,
+        [
+          completion(job, startedAt, startedAt + 10, receipt, {
+            status: "error",
+            error: "Gateway restarting.",
+            errorClassification: { kind: "aborted" },
+            interruptedByRestart: true,
+            hadPotentialSideEffects: !late && effects,
+            ...(late ? { executionSettlement: settled.promise } : {}),
+          }),
+        ],
+        { onReceiptSettlement: (settlement) => settlements.push(settlement) },
+      );
+      settled.resolve({ hadPotentialSideEffects: effects });
+      await Promise.all(settlements);
+      const stored = (await loadCronStore(storePath)).jobs[0]!;
+      expect(stored.enabled).toBe(!effects);
+      expect(stored.state.nextRunAtMs === undefined).toBe(effects);
+      if (effects) {
+        expect(stored.state.oneShotEnded).toBe(true);
+        expect(stored.state.restartRetryConsumed).toBeUndefined();
+        expect(stored.state.startupCatchupAtMs).toBeUndefined();
+      }
+      expect(receiptStatus(receipt)).toEqual({ status: "interrupted" });
+    },
+  );
+
   it.each([false, true])(
     "only acquires schedule maintenance for a stale sibling (%s)",
     async (repairSibling) => {

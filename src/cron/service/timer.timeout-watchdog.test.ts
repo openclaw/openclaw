@@ -567,10 +567,14 @@ it.each([
   },
 );
 
-it.each([false, true])(
-  "waits for terminal execution settlement before owner repair (effects: %s)",
-  async (effects) => {
-    const job = agentJob(`terminal-repair-settlement-${effects}`, 1);
+it.each([
+  { effects: false, edit: false },
+  { effects: true, edit: false },
+  { effects: true, edit: true },
+])(
+  "waits for terminal execution settlement before owner repair (effects: $effects, edited: $edit)",
+  async ({ effects, edit }) => {
+    const job = agentJob(`terminal-repair-settlement-${effects}-${edit}`, 1);
     job.state.consecutiveErrors = 3;
     job.owner = { agentId: "main", sessionKey: "agent:main:owner" };
     job.delivery = { mode: "announce", channel: "telegram", to: "synthetic-owner" };
@@ -604,6 +608,14 @@ it.each([false, true])(
       expect(jobState().consecutiveErrors).toBe(4);
       expect(requireJob(state, job.id).enabled).toBe(false);
       expect(repair).not.toHaveBeenCalled();
+      const replacementAt = Date.now() + 120_000;
+      if (edit) {
+        await update(state, job.id, {
+          schedule: { kind: "at", at: new Date(replacementAt).toISOString() },
+          enabled: true,
+        });
+      }
+      const expectedErrors = jobState().consecutiveErrors;
       runner.result.resolve(done);
       await vi.waitFor(() =>
         expect(
@@ -631,7 +643,11 @@ it.each([false, true])(
         );
         expect(alert).not.toHaveBeenCalled();
       }
-      expect(jobState().consecutiveErrors).toBe(4);
+      expect(jobState().consecutiveErrors).toBe(expectedErrors);
+      if (edit) {
+        expect(jobState().nextRunAtMs).toBe(replacementAt);
+        expect(requireJob(state, job.id).enabled).toBe(true);
+      }
       expect(readCronRunRecordsForTests(job.id)).toHaveLength(1);
     } finally {
       stop(state);

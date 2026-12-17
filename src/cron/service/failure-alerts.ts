@@ -836,7 +836,10 @@ export function finalizeCronFailureNotifications(
     resolveFailureIncident(params.job);
     return;
   }
-  if (params.result.errorClassification?.kind === "aborted") {
+  if (
+    params.result.errorClassification?.kind === "aborted" &&
+    !params.result.hadPotentialSideEffects
+  ) {
     return;
   }
   const incident = recordUnresolvedFailure(params.job, params.result.failureNotificationDetail);

@@ -133,6 +133,13 @@ export function resolveTransientCronRetryDecision(params: {
   hadPotentialSideEffects?: boolean;
   consecutiveErrors: number | undefined;
 }): TransientCronRetryDecision {
+  if (params.hadPotentialSideEffects) {
+    return {
+      retryable: false,
+      consecutiveErrors: params.consecutiveErrors ?? 0,
+      reason: "possible side effects",
+    };
+  }
   if (params.errorClassification?.kind === "aborted") {
     return {
       retryable: false,
@@ -145,13 +152,6 @@ export function resolveTransientCronRetryDecision(params: {
       retryable: false,
       consecutiveErrors: params.consecutiveErrors ?? 0,
       reason: "permanent error",
-    };
-  }
-  if (params.hadPotentialSideEffects) {
-    return {
-      retryable: false,
-      consecutiveErrors: params.consecutiveErrors ?? 0,
-      reason: "possible side effects",
     };
   }
   const retryHint =

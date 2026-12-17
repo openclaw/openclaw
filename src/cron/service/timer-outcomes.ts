@@ -240,7 +240,9 @@ export function applyJobResult(
       ? result.nextCheck
       : undefined;
   const restartRetryAtMs =
-    opts.scheduleMode !== "preserve" && result.interruptedByRestart
+    opts.scheduleMode !== "preserve" &&
+    result.interruptedByRestart &&
+    !result.hadPotentialSideEffects
       ? resolveCronRestartRetryAtMs(job, result.startedAt, result.endedAt)
       : undefined;
   const shouldDelete =
@@ -374,6 +376,7 @@ export function applyJobResult(
     } else if (
       opts.scheduleMode !== "preserve" &&
       result.interruptedByRestart &&
+      !result.hadPotentialSideEffects &&
       job.state.restartRetryConsumed &&
       isJobEnabled(job)
     ) {
@@ -742,27 +745,27 @@ export function applyLateCronRunSideEffects(
   if (
     !result.hadPotentialSideEffects ||
     result.status !== "error" ||
-    result.interruptedByRestart ||
-    result.errorClassification?.kind === "aborted" ||
-    result.request?.preserveCadence ||
-    (job.schedule.kind !== "at" && !isJobEnabled(job)) ||
-    job.state.lastRunAtMs !== result.startedAt ||
+    (result.errorClassification?.kind === "aborted" && !result.interruptedByRestart) ||
+    job.state.lastRunAtMs !== result.startedAt
+  ) {
+    return false;
+  }
+  const ownsSchedule =
+    !result.request?.preserveCadence &&
+    (job.schedule.kind === "at" || isJobEnabled(job)) &&
     (job.schedule.kind === "at"
-      ? !cronSchedulingInputsEqual({ ...result.job, enabled: job.enabled }, job)
+      ? cronSchedulingInputsEqual({ ...result.job, enabled: job.enabled }, job)
       : resolveCronRunScheduleOwnership({
           admittedJob: result.job,
           currentJob: job,
           activeJobMarker: result.activeJobMarker,
-        }) !== "current")
-  ) {
-    return false;
-  }
+        }) === "current");
   const alertConfig = resolveFailureAlert(state, job);
-  if (job.schedule.kind === "at") {
+  if (ownsSchedule && job.schedule.kind === "at") {
     job.enabled = false;
     job.state.oneShotEnded = true;
     job.state.nextRunAtMs = undefined;
-  } else if (isRecurringTimeSchedule(job.schedule)) {
+  } else if (ownsSchedule && isRecurringTimeSchedule(job.schedule)) {
     try {
       const retryFloor = result.rateLimitResetAt ?? 0;
       const paced = result.job.state.pacedNextRunAtMs;
@@ -776,19 +779,20 @@ export function applyLateCronRunSideEffects(
     } catch (error) {
       recordScheduleComputeError({ state, job, err: error, deferredNotifications });
     }
-  } else {
-    return false;
   }
-  job.state.pacedNextRunAtMs =
-    result.job.state.pacedNextRunAtMs === undefined ? undefined : job.state.nextRunAtMs;
-  job.state.forcePreservedNextRunAtMs = undefined;
-  delete job.state.restartRetryConsumed;
+  if (ownsSchedule) {
+    job.state.pacedNextRunAtMs =
+      result.job.state.pacedNextRunAtMs === undefined ? undefined : job.state.nextRunAtMs;
+    job.state.forcePreservedNextRunAtMs = undefined;
+    job.state.startupCatchupAtMs = undefined;
+    delete job.state.restartRetryConsumed;
+  }
   finalizeCronFailureNotifications(state, {
     job,
     alertConfig,
     result,
     completionStatus: result.completionStatus,
-    terminalOneShot: job.schedule.kind === "at",
+    terminalOneShot: result.job.schedule.kind === "at",
     previousAlertNotDelivered: job.state.lastFailureNotificationDeliveryStatus === "not-delivered",
     deferredNotifications,
   });
@@ -880,7 +884,7 @@ export function applyOutcomeToAuthoritativeJob(
     if (job.schedule.kind === "stream") {
       job.state.nextRunAtMs = undefined;
     }
-  } else if (!result.interruptedByRestart) {
+  } else if (!result.interruptedByRestart || result.hadPotentialSideEffects) {
     job.state.startupCatchupAtMs = undefined;
   }
 
