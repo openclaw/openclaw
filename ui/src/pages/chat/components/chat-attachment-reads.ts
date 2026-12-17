@@ -154,15 +154,32 @@ export class ChatAttachmentReadLifecycle {
   }
 
   reconcileRestoredOrder(attachments: readonly ChatAttachment[]): void {
+    const previous = this.entries;
     const ready = new Map(
       this.project(attachments)
         .filter((entry) => entry.state === "ready")
         .map((entry) => [entry.attachment.id, entry]),
     );
-    const ordered = attachments.flatMap(({ id }) => ready.get(id) ?? []).values();
-    this.entries = this.entries.map((entry) =>
-      entry.state === "ready" ? (ordered.next().value ?? entry) : entry,
-    );
+    const ordered = attachments.flatMap(({ id }) => ready.get(id) ?? []);
+    const oldReady = new Set(previous.filter((entry) => entry.state === "ready"));
+    const positions = new Map(ordered.map((entry, index) => [entry, index]));
+    const firstSurvivor = ordered.findIndex((entry) => oldReady.has(entry));
+    const slots: ChatAttachmentRead[][] = Array.from({ length: ordered.length + 1 }, () => []);
+    let slot = firstSurvivor < 0 ? ordered.length : firstSurvivor;
+    for (const entry of previous) {
+      if (entry.state !== "ready") {
+        slots[slot].push(entry);
+      } else {
+        const position = positions.get(entry);
+        if (position !== undefined) {
+          slot = Math.max(slot, position + 1);
+        }
+      }
+    }
+    this.entries = [
+      ...ordered.flatMap((entry, index) => [...slots[index], entry]),
+      ...slots[ordered.length],
+    ];
   }
 
   complete(entry: ChatAttachmentRead): void {

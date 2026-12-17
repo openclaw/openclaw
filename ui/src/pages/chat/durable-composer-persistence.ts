@@ -282,19 +282,16 @@ export class DurableChatComposerPersistence {
         draft &&
         baseline.attachmentVersion !== undefined &&
         baseline.attachmentVersion === attachmentVersion;
-      if (
-        !baseline.attachmentManifest &&
+      const keepChangedInput =
         !hasAttachments &&
         draft &&
         draft.revision > active.revision &&
         active.revision !== baseline.latestRevision &&
-        active.signature !== baseline.signature
-      ) {
-        return;
-      }
+        active.signature !== baseline.signature;
       if (
         !baseline.attachmentManifest &&
-        (revision === undefined ||
+        (keepChangedInput ||
+          revision === undefined ||
           (revision < baseline.latestRevision &&
             !sameAttachments &&
             (!active.unresolvedAttachments ||

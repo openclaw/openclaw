@@ -305,18 +305,31 @@ it.each(pendingRecoveryCases)(
         },
       ]);
       view.owner.attachmentReads.project(view.state.chatAttachments);
+      const pendingFile = createDeferred<() => void>();
+      intercept.mockImplementationOnce(function (this: FileReader, blob: Blob) {
+        pendingFile.resolve(() => read.call(this, blob));
+      });
+      appendChatAttachmentFiles(
+        [new File(["pending bytes"], "pending.txt", { type: "text/plain" })],
+        view.owner.attachmentInputProps(view.state),
+      );
+      const complete = await pendingFile.promise;
       release();
       await view.persistence.restoring;
+      complete();
+      await expect.poll(() => view.owner.attachmentReads.pendingReads).toBe(0);
       const preview = view.owner.attachmentReads.project(view.state.chatAttachments);
-      expect(preview.map(({ attachment }) => readPastedText(attachment))).toEqual([
-        "original bytes",
-        "added bytes",
-      ]);
+      expect(
+        preview.map(({ attachment }) => readPastedText(attachment) ?? attachment.fileName),
+      ).toEqual(["original bytes", "added bytes", "pending.txt"]);
       await handleSendChat(view.state);
       expect(request).toHaveBeenCalledWith(
         "chat.send",
         expect.objectContaining({
           message: "Original caption\n\noriginal bytes\n\nadded bytes",
+          attachments: [
+            expect.objectContaining({ fileName: "pending.txt", content: btoa("pending bytes") }),
+          ],
         }),
         expect.anything(),
       );

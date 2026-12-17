@@ -356,6 +356,13 @@ it("keeps a synchronous reply cancellation when an older stored draft has a high
   );
   await settleStorage();
   expect(state).toMatchObject({ chatMessage: "", chatReplyTarget: null });
+  expect(persistence.waitForSubmissionAttachments()).toBeUndefined();
+  state.chatMessage = "Next prompt without a reply";
+  persistence.schedule();
+  persistence.persistNow();
+  await settleStorage();
+  expectWrite(ownerScope, { text: "Next prompt without a reply", attachments: [] });
+  expect(state.chatReplyTarget).toBeNull();
 });
 
 it("keeps prompt navigation when the saved draft is rehydrated on handoff", async () => {

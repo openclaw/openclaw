@@ -799,6 +799,16 @@ export class ChatComposerPersistence {
             const pending = this.#unresolvedFor(scope);
             this.#forceDurableOwnerRestore = false;
             this.#settleAttachments(scope);
+            if (storedRevision > this.#latestDraftRevision) {
+              this.#latestDraftRevision = nextDraftRevision(storedRevision);
+              const snapshot = this.#snapshot(state, this.#latestDraftRevision, storedRevision);
+              if (snapshot.durable) {
+                snapshot.durable.expectedWriteId = storedWriteId;
+              }
+              this.#clearTimer();
+              this.#persistSnapshot(state, snapshot);
+              return;
+            }
             const last = this.#lastPersisted;
             const retryLocalEdit =
               last?.draftRevision === baseline.draftRevision &&
