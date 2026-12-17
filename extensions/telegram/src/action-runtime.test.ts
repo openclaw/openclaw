@@ -847,6 +847,45 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(requests.map(({ method }) => method)).toEqual(["deleteMessage"]);
   });
 
+  it("discovers an enabled topic from an account-specific Telegram peer binding alone", async () => {
+    cfg.channels!.telegram!.accounts = {
+      alerts: { botToken: "654321:topic-list-fixture" },
+      other: { botToken: "789012:topic-list-fixture" },
+    };
+    cfg.channels!.telegram!.groups = { "-1001": { topics: { "34": { enabled: false } } } };
+    cfg.bindings = (
+      [
+        ["alerts", "-1001:topic:33"],
+        ["alerts", "-1001:33"],
+        ["alerts", "-1001:topic:34"],
+        ["alerts", "-1002:topic:35"],
+        ["alerts", "-1001:direct-topic:36"],
+        ["alerts", "*"],
+        ["*", "-1001:topic:38"],
+        ["other", "telegram:group:-1001:37"],
+      ] as const
+    ).map(([accountId, id]) => ({
+      agentId: "main",
+      match: { channel: "telegram", accountId, peer: { kind: "group" as const, id } },
+    }));
+    fixture.responseFor = (method) =>
+      method === "getChat" ? { id: -1001, type: "supergroup", is_forum: true } : undefined;
+    for (const [accountId, target] of [
+      ["alerts", "-1001:topic:33"],
+      ["other", "-1001:topic:37"],
+    ] as const) {
+      const page = await prepareTelegramThreadListing({
+        cfg,
+        accountId,
+        agentId: "main",
+        parent: "-1001",
+        assertCurrent: () => {},
+      });
+      expect(page.entries).toEqual([{ kind: "group", id: target, name: undefined }]);
+      expect(page.resolve({ target })).toMatchObject({ source: "binding", observedAt: undefined });
+    }
+  });
+
   it("keeps forum metadata separate when two accounts share a configured topic and store", async () => {
     cfg.channels!.telegram!.accounts = {
       alerts: { botToken: "654321:topic-list-fixture" },

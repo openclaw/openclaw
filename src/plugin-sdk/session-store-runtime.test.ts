@@ -574,6 +574,20 @@ describe("session-store-runtime", () => {
         delivery: entry?.delivery,
       });
       expect((await read("unrelated"))?.topicName).toBeUndefined();
+      for (const source of ["unrelated", "alerts"]) {
+        const view = await read(source);
+        if (!view) throw new Error("Missing saved session");
+        const label = "Local label from " + source;
+        await upsertSessionEntry({ ...scope, entry: { ...view, label } });
+        const canonical = await getSessionEntryAsync({ ...scope, readConsistency: "latest" });
+        expect.soft(canonical?.topicName).toBe(title);
+        expect.soft(canonical?.topicNameRoute).toBe(entry?.topicNameRoute);
+        expect.soft(canonical?.topicNameSource).toBe(entry?.topicNameSource);
+        expect.soft(canonical?.delivery).toEqual(entry?.delivery);
+        expect.soft(canonical?.label).toBe(label);
+        expect.soft((await read("work"))?.topicName).toBe(title);
+        expect.soft((await read("alerts"))?.topicName).toBe("Invoices");
+      }
       const changed = await updateLastRoute({
         ...scope,
         channel: "telegram",
