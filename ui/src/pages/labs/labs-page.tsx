@@ -31,7 +31,6 @@ import {
   currentConfigObject,
   resolveEditableSnapshotConfig,
 } from "../../lib/config/config-state-model.ts";
-import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
@@ -93,12 +92,7 @@ export function LabsPage() {
       setReceipt({ completion: Promise.resolve() });
     },
   });
-  const canAdmin = () =>
-    canCallGatewayMethod(
-      page.snapshot ?? context.gateway.snapshot,
-      "config.patch",
-      "operator.admin",
-    );
+  const canPatch = () => config.read().canPatch === true;
   const presentation = createMemo(() => {
     const epoch = page.epoch;
     const gateway = context.gateway;
@@ -146,7 +140,7 @@ export function LabsPage() {
     return Boolean(state.connected && state.configSnapshot?.hash && !state.configLoading);
   }
   function canToggle(): boolean {
-    return canAdmin() && toggleAvailable() && admittedFeatureId === null;
+    return canPatch() && toggleAvailable() && admittedFeatureId === null;
   }
   const presentSave = action(function* (
     view: ReturnType<typeof presentation>,
@@ -371,7 +365,7 @@ export function LabsPage() {
       <SettingsWorkspace>
         <SettingsPage>
           <SettingsSection description={t("labsPage.sectionDescription")}>
-            <Show when={canAdmin()}>
+            <Show when={canPatch()}>
               <GatewayLabs />
             </Show>
             <Show when={gatewayPresentationScope(page.gateway ?? context.gateway).readyOnce}>

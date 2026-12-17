@@ -32,7 +32,7 @@ type RuntimeConfigState = {
   lastError: string | null;
 };
 
-function createRuntimeConfig(sourceConfig: Record<string, unknown>) {
+function createRuntimeConfig(sourceConfig: Record<string, unknown>, canPatch: boolean) {
   const state: RuntimeConfigState = {
     connected: true,
     configLoading: false,
@@ -43,6 +43,7 @@ function createRuntimeConfig(sourceConfig: Record<string, unknown>) {
   const listeners = new Set<(state: RuntimeConfigState) => void>();
   return {
     state,
+    canPatch,
     notify: () => listeners.forEach((listener) => listener(state)),
     ensureLoaded: vi.fn(async () => undefined),
     refresh: vi.fn(async () => undefined),
@@ -55,7 +56,7 @@ function createRuntimeConfig(sourceConfig: Record<string, unknown>) {
 }
 
 async function mountPage(sourceConfig: Record<string, unknown> = {}, connecting = false) {
-  const runtimeConfig = createRuntimeConfig(sourceConfig);
+  const runtimeConfig = createRuntimeConfig(sourceConfig, !connecting);
   const connected = createApplicationGatewaySnapshot({
     client: {} as GatewayBrowserClient,
     hello: gatewayHelloForMethods(["config.get", "config.patch"]),
@@ -145,14 +146,25 @@ beforeEach(() => i18n.setLocale("en"));
 describe("LabsPage", () => {
   it("keeps personal dictation available when admin controls disappear", async () => {
     const { page, runtimeConfig, connected, publish } = await mountPage({}, true);
+    const publishCanPatch = (allowed: boolean) => {
+      runtimeConfig.canPatch = allowed;
+      runtimeConfig.notify();
+    };
     expect(page.querySelector('[role="switch"]')).toBeNull();
     publish(connected);
-    await waitForSolid(() => expect(labToggle(page).disabled).toBe(false));
+    await waitForSolid(() => expect(page.querySelectorAll('[role="switch"]')).toHaveLength(1));
+    expect(runtimeConfig.ensureLoaded).not.toHaveBeenCalled();
     const audio = labToggle(page, "Transcript + audio");
+    publishCanPatch(true);
+    await waitForSolid(() => expect(labToggle(page).disabled).toBe(false));
     expect(audio.checked).toBe(false);
     audio.click();
     await waitForSolid(() => expect(audio.checked).toBe(true));
     runtimeConfig.ensureLoaded.mockClear();
+    const previous = labToggle(page);
+    publishCanPatch(false);
+    await waitForSolid(() => expect(page.querySelectorAll('[role="switch"]')).toHaveLength(1));
+    changeToggle(previous, true);
     publish({ ...connected, phase: "reconnecting", hello: null });
     await waitForSolid(() => expect(page.querySelectorAll('[role="switch"]')).toHaveLength(1));
     expect(labToggle(page, "Transcript + audio")).toBe(audio);
@@ -164,6 +176,7 @@ describe("LabsPage", () => {
     await waitForSolid(() => expect(audio.checked).toBe(false));
     expect(runtimeConfig.ensureLoaded).not.toHaveBeenCalled();
     publish(connected);
+    publishCanPatch(true);
     await waitForSolid(() => expect(labToggle(page).disabled).toBe(false));
     expect(runtimeConfig.ensureLoaded).toHaveBeenCalledOnce();
     expect(audio.checked).toBe(false);
