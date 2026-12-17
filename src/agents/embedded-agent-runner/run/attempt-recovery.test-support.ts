@@ -133,13 +133,11 @@ export const settledEffectsOwingReply: [string, PriorEffects][] = [
     "a progress message to the user",
     {
       didSendViaMessagingTool: true,
-      messagingToolSentTexts: ["Still comparing the agents."],
+      messagingToolSentTexts: ["Still working on it."],
       messagingToolSentTargets: [
         { tool: "message", provider: "telegram", to: "source", sourceReplyFinal: false },
       ],
-      messagingToolSourceReplyPayloads: [
-        { text: "Still comparing the agents.", sourceReplyFinal: false },
-      ],
+      messagingToolSourceReplyPayloads: [{ text: "Still working on it.", sourceReplyFinal: false }],
     },
   ],
   [
@@ -179,13 +177,11 @@ export const settledEffectsCoveringReply: [string, TransportDropScenario][] = [
       priorEffects: {
         didSendViaMessagingTool: true,
         didDeliverSourceReplyViaMessageTool: true,
-        messagingToolSentTexts: ["Here is the comparison."],
+        messagingToolSentTexts: ["Here is the answer."],
         messagingToolSentTargets: [
           { tool: "message", provider: "telegram", to: "source", sourceReplyFinal: true },
         ],
-        messagingToolSourceReplyPayloads: [
-          { text: "Here is the comparison.", sourceReplyFinal: true },
-        ],
+        messagingToolSourceReplyPayloads: [{ text: "Here is the answer.", sourceReplyFinal: true }],
       },
     },
   ],
@@ -196,7 +192,7 @@ export const settledEffectsCoveringReply: [string, TransportDropScenario][] = [
         acceptedSessionSpawns: [helper("a"), helper("b")],
         sourceReplyDeliveryState: "missing",
         messagingToolSourceReplyPayloads: [
-          { text: "Here is the comparison.", sourceReplyFinal: true, toolAuthored: true },
+          { text: "Here is the answer.", sourceReplyFinal: true, toolAuthored: true },
         ],
       },
     },
