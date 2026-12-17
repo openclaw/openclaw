@@ -6,8 +6,8 @@ import { formatUiError } from "../lib/format-error.ts";
 import { isGatewayAccessDeniedError } from "../lib/gateway-errors.ts";
 import {
   CHILD_SESSION_ROSTER_PAGE_SIZE,
-  fetchChildSessionRows,
-} from "../lib/sessions/child-session-data.ts";
+  loadChildSessionRows,
+} from "../lib/sessions/child-session-query.ts";
 import type { SessionCapability, SessionListSnapshot } from "../lib/sessions/index.ts";
 import { preserveRosterPresentationMetadata } from "../lib/sessions/reconcile.ts";
 import {
@@ -345,27 +345,19 @@ export function applySidebarChildSessionSnapshot(
     return;
   }
   if (!refreshed) {
-    const rows = owner.childSessionRowsByParent[parentKey];
-    if (rows) {
-      const current = sessions.projectRows(rows);
-      if (current.some((row, index) => row !== rows[index])) {
-        owner.childSessionRowsByParent = {
-          ...owner.childSessionRowsByParent,
-          [parentKey]: current,
-        };
-        owner.requestSessionDataUpdate();
+    const update = (field: "childSessionRowsByParent" | "involvedChildRowsByParent") => {
+      const rows = owner[field][parentKey];
+      if (rows) {
+        const current = sessions.projectRows(rows);
+        if (current.some((row, index) => row !== rows[index])) {
+          owner[field] = { ...owner[field], [parentKey]: current };
+          owner.requestSessionDataUpdate();
+        }
       }
-    }
-    const involved = params.involvingMe && owner.involvedChildRowsByParent[parentKey];
-    if (involved) {
-      const current = sessions.projectRows(involved);
-      if (current.some((row, index) => row !== involved[index])) {
-        owner.involvedChildRowsByParent = {
-          ...owner.involvedChildRowsByParent,
-          [parentKey]: current,
-        };
-        owner.requestSessionDataUpdate();
-      }
+    };
+    update("childSessionRowsByParent");
+    if (params.involvingMe) {
+      update("involvedChildRowsByParent");
     }
     return;
   }
@@ -378,6 +370,11 @@ export function applySidebarChildSessionSnapshot(
   query.hydration = (async () => {
     const isCurrent = () => ownsQuery() && childRead.isCurrent();
     try {
+      const { fetchChildSessionRows } =
+        loadChildSessionRows.peek() ?? (await loadChildSessionRows());
+      if (!isCurrent()) {
+        return;
+      }
       const rows = await fetchChildSessionRows({
         sessions,
         parentKey,

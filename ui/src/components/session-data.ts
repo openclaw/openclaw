@@ -15,7 +15,7 @@ import type { CatalogSessionContinuedDetail } from "../lib/sessions/catalog-key.
 import {
   CHILD_SESSION_ROSTER_PAGE_SIZE,
   childSessionListQuery,
-} from "../lib/sessions/child-session-data.ts";
+} from "../lib/sessions/child-session-query.ts";
 import type { SessionCapability } from "../lib/sessions/index.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import type { SessionListScope } from "../lib/sessions/session-types.ts";
