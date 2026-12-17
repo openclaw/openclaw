@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { resolvePreparedExecEnvironment } from "../../agents/bash-tools.exec-request-preparation.js";
 import { resolveCliChildEnv } from "../../agents/cli-runner/execution-env.js";
 import { withEnv } from "../../test-utils/env.js";
-import { applySkillEnvOverridesFromSnapshot } from "./env-overrides.js";
+import { applySkillEnvOverridesFromSnapshot, getActiveSkillEnvOverlay } from "./env-overrides.js";
 
 const TOKEN_KEY = "OPENCLAW_OVERLAY_FIXTURE_TOKEN";
 const URL_KEY = "OPENCLAW_OVERLAY_FIXTURE_URL";
@@ -74,4 +74,106 @@ it("lets a host value set during the run win over the active skill value", () =>
     }
     expect(process.env[URL_KEY]).toBe("https://host.example.test");
   });
+});
+
+it("rejects malformed skill env names before publishing the overlay", () => {
+  const malformedEnv = Object.assign(Object.create(null) as Record<string, string>, {
+    "BAD=KEY": "1",
+    "BAD KEY": "1",
+    "BAD\0KEY": "1",
+    "123_BAD": "1",
+    __proto__: "1",
+    [URL_KEY]: "https://valid.example.test",
+  });
+  withEnv({ [URL_KEY]: undefined }, () => {
+    const restore = applySkillEnvOverridesFromSnapshot({
+      snapshot: {
+        prompt: "",
+        skills: [
+          { name: "malformed-fixture", primaryEnv: "BAD=PRIMARY", requiredEnv: ["BAD=REQ"] },
+        ],
+      },
+      config: {
+        skills: {
+          entries: {
+            "malformed-fixture": {
+              apiKey: "ignored-token", // pragma: allowlist secret
+              env: malformedEnv,
+            },
+          },
+        },
+      },
+    });
+    try {
+      const overlay = getActiveSkillEnvOverlay();
+      expect(overlay[URL_KEY]).toBe("https://valid.example.test");
+      expect(Object.keys(overlay)).toEqual([URL_KEY]);
+      for (const env of childEnvs()) {
+        expect(env[URL_KEY]).toBe("https://valid.example.test");
+        expect(Object.hasOwn(env, "BAD=KEY")).toBe(false);
+        expect(Object.hasOwn(env, "BAD KEY")).toBe(false);
+        expect(Object.hasOwn(env, "BAD\0KEY")).toBe(false);
+        expect(Object.hasOwn(env, "123_BAD")).toBe(false);
+        expect(Object.hasOwn(env, "BAD=PRIMARY")).toBe(false);
+      }
+    } finally {
+      restore();
+    }
+  });
+});
+
+it("preserves the first acquired skill value and host precedence for Windows case aliases", () => {
+  const lowerKey = "openclaw_win_alias_fixture";
+  const upperKey = "OPENCLAW_WIN_ALIAS_FIXTURE";
+  const originalDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+  try {
+    withEnv({ [lowerKey]: undefined, [upperKey]: undefined }, () => {
+      const restoreFirst = applySkillEnvOverridesFromSnapshot({
+        snapshot: { prompt: "", skills: [{ name: "first-win-skill" }] },
+        config: {
+          skills: {
+            entries: { "first-win-skill": { env: { [lowerKey]: "first" } } },
+          },
+        },
+      });
+      const restoreSecond = applySkillEnvOverridesFromSnapshot({
+        snapshot: { prompt: "", skills: [{ name: "second-win-skill" }] },
+        config: {
+          skills: {
+            entries: { "second-win-skill": { env: { [upperKey]: "second" } } },
+          },
+        },
+      });
+      let releasedFirst = false;
+      try {
+        expect(getActiveSkillEnvOverlay()).toEqual({ [lowerKey]: "first" });
+        for (const env of childEnvs()) {
+          expect(env[lowerKey]).toBe("first");
+          expect(Object.hasOwn(env, upperKey)).toBe(false);
+        }
+
+        restoreFirst();
+        releasedFirst = true;
+        expect(getActiveSkillEnvOverlay()).toEqual({ [lowerKey]: "first" });
+
+        process.env[upperKey] = "host";
+        for (const env of childEnvs()) {
+          expect(env[upperKey]).toBe("host");
+          expect(Object.hasOwn(env, lowerKey)).toBe(false);
+        }
+      } finally {
+        if (!releasedFirst) {
+          restoreFirst();
+        }
+        restoreSecond();
+      }
+      expect(Object.keys(getActiveSkillEnvOverlay())).not.toContain(lowerKey);
+      expect(Object.keys(getActiveSkillEnvOverlay())).not.toContain(upperKey);
+    });
+  } finally {
+    if (originalDescriptor) {
+      Object.defineProperty(process, "platform", originalDescriptor);
+    }
+  }
 });

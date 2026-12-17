@@ -1,4 +1,5 @@
 import { sanitizeHostExecEnv } from "../../infra/host-env-security.js";
+import { mergeProcessEnv } from "../../infra/process-env.js";
 import { getActiveSkillEnvOverlay } from "../../skills/runtime/env-overrides.js";
 import {
   CLAUDE_SELECTED_AUTH_ENV_KEYS,
@@ -32,7 +33,7 @@ export function resolveCliChildEnv(
   );
   const backendEnv = { ...configuredBackendEnv, ...preparedBackendEnv };
   const env = sanitizeHostExecEnv({
-    baseEnv: { ...getActiveSkillEnvOverlay(), ...process.env, ...defaults },
+    baseEnv: mergeProcessEnv([getActiveSkillEnvOverlay(), process.env, defaults]),
     blockPathOverrides: true,
   });
   const preservedEnv = parseCliBackendPreserveEnv(process.env[CLI_BACKEND_PRESERVE_ENV]);
