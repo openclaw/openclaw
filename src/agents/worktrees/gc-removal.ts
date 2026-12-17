@@ -116,8 +116,6 @@ export async function removeWorktreeIfLossless(
       error === undefined
         ? receipt
         : { ...receipt, reason: truncateUtf16Safe(formatErrorMessage(error), 500) };
-    // Do not overwrite a winning removal or a restored lifecycle. Retention
-    // records use caller authority, not the owner facts that just invalidated removal.
     if (persist) {
       await updateRegistryWorktree(
         env,
@@ -131,7 +129,6 @@ export async function removeWorktreeIfLossless(
         },
       );
     }
-    // A newer lifecycle can suppress the durable write, never this attempt's receipt.
     params.onCleanup?.(cleanup);
   };
   let claimed = false;
@@ -175,7 +172,6 @@ export async function removeWorktreeIfLossless(
           : (params.workerAuthority?.assertCurrent ?? assertRemovalCurrent),
         predicates: [...(params.workerAuthority?.predicates ?? []), { kind: "binding", record }],
       });
-      // Check before waiting on the lifecycle, then again inside the atomic claim.
       assertRemovalCurrent();
       const claim = () =>
         claimWorktreeRemoval(env, {
@@ -245,7 +241,6 @@ export async function removeWorktreeIfLossless(
     return await (policy ? policy.withOwnerCleanup(record, remove, params.signal) : remove());
   } catch (error) {
     if (hasWorktreeUnknownOutcome(error)) {
-      // Do not release custody or replay an effect whose settlement is unknown.
       throw error;
     }
     if (claimed) {

@@ -120,8 +120,6 @@ async function inspectCleanup(
         return { retainedReason: "ignored-files" };
       }
     }
-    // Tracked paths can live inside a nested filesystem without appearing in
-    // Git's untracked inventory. Do not let Git recursively delete through it.
     const root = await fs.stat(input.checkoutPath);
     const btrfs =
       process.platform === "linux" && (await fs.statfs(input.checkoutPath)).type === 0x9123683e;

@@ -76,12 +76,11 @@ export function createManagedWorktreeOwnerPolicy(
         const record = ownsCleanup ? cleanup.record : undefined;
         const binding = entry?.worktree;
         const lastActivity = Math.max(activityAt, entry?.endedAt ?? 0, entry?.archivedAt ?? 0);
-        // Conditional operator cleanup needs positive terminal and idle facts,
-        // including the current session-to-checkout binding. Native GC is unchanged.
         if (
           !record ||
           !entry ||
           !isTerminalSessionStatus(entry.status) ||
+          (entry.endedAt !== undefined && !Number.isFinite(entry.endedAt)) ||
           !Number.isFinite(lastActivity) ||
           lastActivity <= 0 ||
           lastActivity > conditional.terminalBefore ||
@@ -248,7 +247,10 @@ export function createManagedWorktreeOwnerPolicy(
       });
       try {
         target = (
-          await readResolvedSessionStoreTargetsInWorker({ cfg, sessionKeys: [ownerId] }, "worktree")
+          await readResolvedSessionStoreTargetsInWorker(
+            { cfg, sessionKeys: [ownerId] },
+            conditional ? "worktree-terminal" : "worktree",
+          )
         ).get(ownerId);
         signal?.throwIfAborted();
         if (!target) {

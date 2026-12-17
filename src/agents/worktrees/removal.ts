@@ -434,8 +434,6 @@ async function removeSettledManagedWorktree(
     if (snapshot) {
       await archiveSnapshot?.(snapshot);
     }
-    // Pin the completed capture before deletion. Failed or interrupted deletion
-    // must never replace it with a snapshot of a partially removed checkout.
     const pinRecovery = () =>
       git.require(record.repoRoot, ["update-ref", pendingRef, snapshot ?? head, ""], gitOptions);
     if (!params.requireIgnoredCustody) {
@@ -593,11 +591,8 @@ async function removeSettledManagedWorktree(
         params.signal,
         env,
       );
-      // Once deletion is admitted, publish its actual outcome even if cancelled.
       return await runOutsideCommandProcessScope(() => finalize());
     };
-    // Conditional cleanup holds the existing lifecycle fence across final effects
-    // and settlement, not across the potentially long snapshot inspection.
     return await (params.requireIgnoredCustody && params.withOwnerMutation
       ? params.withOwnerMutation(removeAndFinalize)
       : removeAndFinalize());

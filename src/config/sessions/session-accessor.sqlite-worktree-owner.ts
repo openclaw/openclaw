@@ -44,6 +44,7 @@ function readWorktree(value: string): NonNullable<SessionEntry["worktree"]> {
 export function readSessionWorktreeOwnerFactsInDatabase(
   database: Pick<OpenClawAgentReadOnlyDatabase, "db">,
   sessionKeys: readonly string[],
+  includeEndedAt = false,
 ): SessionEntrySummary[] {
   if (sessionKeys.length === 0) {
     return [];
@@ -78,6 +79,17 @@ export function readSessionWorktreeOwnerFactsInDatabase(
       ])
       .where("node.session_key", "in", sqliteStringSet(sessionKeys)),
   ).rows;
+  const keys = [
+    "updatedAt",
+    "archivedAt",
+    "lastInteractionAt",
+    "lifecycleRevision",
+    "worktree",
+    "status",
+  ];
+  if (includeEndedAt) {
+    keys.push("endedAt");
+  }
   return rows.flatMap((row) => {
     assertCanonicalSessionKeyWrite(row.session_key);
     if (
@@ -87,15 +99,7 @@ export function readSessionWorktreeOwnerFactsInDatabase(
     ) {
       return [];
     }
-    const fields = scanJsonObjectFields(row.metadata_json, [
-      "updatedAt",
-      "archivedAt",
-      "lastInteractionAt",
-      "endedAt",
-      "lifecycleRevision",
-      "worktree",
-      "status",
-    ]);
+    const fields = scanJsonObjectFields(row.metadata_json, keys);
     const revision = fields.first.get("lifecycleRevision");
     const worktree = fields.first.get("worktree");
     const invalidOptionalNumber = (key: "archivedAt" | "lastInteractionAt" | "endedAt") => {
