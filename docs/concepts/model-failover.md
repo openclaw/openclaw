@@ -681,7 +681,11 @@ The full transcript stays in the session.
 
 ## User-visible fallback notices
 
-In direct chats with the Gateway owner, OpenClaw sends a status notice in the same reply surface when a session moves onto an auto-selected fallback. When `commands.ownerAllowFrom` names an owner, other people's direct chats get the reply without the notice; with no owner configured, every direct chat gets it:
+By default, OpenClaw sends a status notice in direct chats with the Gateway owner when a session moves onto an auto-selected fallback. When `commands.ownerAllowFrom` names an owner, other people's direct chats get the reply without the notice; with no owner configured, every direct chat gets it:
+
+| Key                             | Type                         | Default    | Meaning                                                                                                             |
+| ------------------------------- | ---------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------- |
+| `messages.modelFallbackNotices` | `"direct"`, `"all"`, `"off"` | `"direct"` | Use `"all"` to include groups, channels, and non-owner members; use `"off"` to hide fallback and Ultrafast notices. |
 
 ```text
 ↪️ Model Fallback: <fallback> (selected <primary>; <reason>)
@@ -693,9 +697,9 @@ When a later check succeeds and the session returns to the selected primary, Ope
 ↪️ Model Fallback cleared: <primary> (was <fallback>)
 ```
 
-These notices are operational messages, not assistant content. They deliver once per state change, including side-effect-only turns when feasible, but repeated turn-local fallback transitions do not repeat them. Group and channel conversations, and non-owner direct chats, suppress the visible notices while retaining the same fallback state and lifecycle events. Delivery bypasses normal source-reply suppression, does not consume the first assistant reply slot for threaded channels, and is excluded from text-to-speech.
+These notices are operational messages, not assistant content. They deliver once per state change, including side-effect-only turns when feasible, but repeated turn-local fallback transitions do not repeat them. Group and channel conversations, and non-owner direct chats, suppress the visible notices unless `messages.modelFallbackNotices` is `"all"`. The `"off"` setting suppresses notices everywhere. Fallback state and lifecycle events are retained in every mode. Room events, synthetic turns, and scheduled turns remain silent. Delivery bypasses normal source-reply suppression, does not consume the first assistant reply slot for threaded channels, and is excluded from text-to-speech.
 
-Persisted notice state prevents repeated notices when consecutive turns use the same selected/active pair, while model selection itself remains unchanged.
+Persisted notice state prevents repeated notices when consecutive turns use the same selected model, answering model, and displayed reason. Hidden provider-detail changes do not repeat a notice. A displayed reason change sends a new notice; model selection itself remains unchanged. Authentication failures say **sign-in failed**, or **&lt;provider&gt; sign-in expired** when all selected credentials are expired. Group notices do not include provider error text unless `messages.providerErrorDetails.group` is enabled.
 
 When a fallback or recovery transcript event was recorded for the active model, the Control UI uses its divider instead of an additional assistant status message. When unavailable profiles skip the selected model before runtime admission, a successful fallback records the transition after it obtains the same admitted writer authority. If no matching event can be persisted, the ordinary status notice is not suppressed. Channel and native-client status delivery remains unchanged. The Control UI records attempted fallback switches using the same presentation as compaction events. After an attempt reports which model it reached, the divider shows the previous model, the model it tried, and the reason for switching. If routing sends the attempt back to the same model instead of the configured backup, chat explains the retry instead of showing a switch. The event remains in history after reload and does not claim the fallback succeeded. When a later turn successfully returns to the selected model, a matching **Returned to selected model** divider records the fallback and selected model. Starting a new attempt or failing on the selected model does not record a successful return.
 

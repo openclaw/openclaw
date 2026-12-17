@@ -50,6 +50,7 @@ export type FallbackAttempt = ModelCandidate & {
   rateLimitAccounts?: RateLimitAccountResets;
   reason?: FailoverReason;
   authMode?: string;
+  authProfileReason?: "expired";
   status?: number;
   code?: string;
 };

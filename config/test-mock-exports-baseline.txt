@@ -1532,7 +1532,6 @@
 ["src/agents/model-catalog-view.test.ts","./prepared-model-catalog.js","0c7deae038ab89985e12d19d5c1c3ed208af82e91cd7a352f8508772e88bdb78",1]
 ["src/agents/model-fallback.terminal-boundary.test.ts","../plugins/provider-failover.js","1acef943fff10403ed74c3e8cd487076d22dc20b9ea0e5ca20a6310cc8fb5278",1]
 ["src/agents/model-fallback.test.ts","../infra/file-lock.js","01d58d3158c4b2a552594f41bb2d9d6f1dd34798be93583c8493581b580b9b52",1]
-["src/agents/model-fallback.test.ts","../plugins/provider-runtime.js","f748bb8965d82cf4dbe10157457af5d3183732832951383e59802ad3c9b31b3d",1]
 ["src/agents/model-fallback.test.ts","./auth-profiles/source-check.js","790f450ab2eee62b196354c08f193dc48aeeca0423c9fe4fbde01fcfcf54014e",1]
 ["src/agents/model-fallback.test.ts","./provider-model-normalization.runtime.js","975734f5c064307911dd8c5808afc070d903d5a122918d0f830aeaa4a6302fe8",1]
 ["src/agents/model-scan.probes.test.ts","@openclaw/ai/providers","d33f70a034f7d0491fc5bc742f77c351e88e82ff526cb1ec4e2569921d3c5e61",1]
