@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
 import { resolveFailedInputText } from "../chat-failed-input.ts";
+import { createState as createChatState } from "../chat-gateway.test-support.ts";
 import { ChatFailedReply } from "./chat-failed-reply.tsx";
 import { MessageGroup } from "./chat-message-group-view.tsx";
 import { createMessageGroup } from "./chat-message.test-support.ts";
@@ -80,7 +81,7 @@ it("copies only the submitted text of the explicitly selected own message", () =
   const props = {
     allowTextRecovery: true,
     item: {
-      kind: "notice" as const,
+      kind: "notice",
       key: "failure",
       text: "",
       timestamp: 1,
@@ -93,10 +94,10 @@ it("copies only the submitted text of the explicitly selected own message", () =
       connected: true,
       failureActionsRunId: "run-notes",
       messages: [message],
-      selectedSession: { key: sessionKey, sessionId },
-      historyState: { sessionKey, currentSessionId: sessionId },
+      selectedSession: { key: sessionKey, sessionId, kind: "direct" },
+      historyState: createChatState({ sessionKey, currentSessionId: sessionId }),
     },
-  };
+  } satisfies Parameters<typeof ChatFailedReply>[0];
   const view = mountSolid(ChatFailedReply, props, container);
   const copy = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
     (button) => button.textContent === "Copy message text",
