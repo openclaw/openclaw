@@ -27,6 +27,8 @@ public actor OpenClawIDNodeTunnel {
     private let serverKey: @Sendable () async throws -> String
     private let relayURL: URL
     private let clock: OpenClawIDNodeClock
+    private let admission: (@Sendable (any OpenClawIDNodeConnection) async throws -> Void)?
+    private var dialWaiters: Set<UUID> = []
     private var pending: Task<Void, Error>?
     private var active: (id: UUID, connection: any OpenClawIDNodeConnection, key: String)?
     private var keyLane: Task<String, Error>?
@@ -50,17 +52,43 @@ public actor OpenClawIDNodeTunnel {
         self.init(endpoint: endpoint, verifiedServerKey: verifiedServerKey, relayURL: relayURL, clock: .init())
     }
 
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+    public init(endpoint: any OpenClawIDNodeEndpoint, channel: OpenClawIDV2Channel, relayURL: URL) {
+        self.init(endpoint: endpoint, channel: channel, relayURL: relayURL, clock: .init())
+    }
+
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+    init(
+        endpoint: any OpenClawIDNodeEndpoint,
+        channel: OpenClawIDV2Channel,
+        relayURL: URL,
+        clock: OpenClawIDNodeClock)
+    {
+        self.init(
+            endpoint: endpoint,
+            verifiedServerKey: { channel.route.serverKey },
+            relayURL: relayURL,
+            clock: clock,
+            admission: { try await channel.authenticate($0) })
+    }
+
     init(
         endpoint: any OpenClawIDNodeEndpoint,
         verifiedServerKey: @escaping @Sendable () async throws -> String,
         relayURL: URL,
-        clock: OpenClawIDNodeClock)
+        clock: OpenClawIDNodeClock,
+        admission: (@Sendable (any OpenClawIDNodeConnection) async throws -> Void)? = nil)
     {
+        self.admission = admission
         self.endpoint = endpoint
         self.serverKey = verifiedServerKey
         self.relayURL = relayURL
         self.clock = clock
         self.lastReceived = clock.now()
+    }
+
+    public func authenticate() async throws {
+        _ = try await self.connection()
     }
 
     public func received() {
@@ -115,10 +143,13 @@ public actor OpenClawIDNodeTunnel {
         let endpoint = self.endpoint
         let relay = self.relayURL
         let clock = self.clock
+        let admission = self.admission
+        let alpn = admission == nil
+            ? OpenClawIDNodeTunnelProtocol.alpn
+            : Data(OpenClawIDNodeTunnelProtocol.channelALPN.utf8)
         do {
-            let connection = try await openClawIDNodeDeadline(.seconds(5), clock: clock) {
-                let connection = try await endpoint.connect(
-                    serverKey: key, relayURL: relay, alpn: OpenClawIDNodeTunnelProtocol.alpn)
+            let connection = try await openClawIDNodeDeadline(.seconds(admission == nil ? 5 : 10), clock: clock) {
+                let connection = try await endpoint.connect(serverKey: key, relayURL: relay, alpn: alpn)
                 if Task.isCancelled {
                     await connection.close(code: 10)
                     throw CancellationError()
@@ -126,14 +157,7 @@ public actor OpenClawIDNodeTunnel {
                 return connection
             }
             do {
-                let close = try await withThrowingTaskGroup(of: OpenClawIDNodeClose?.self) { group in
-                    group.addTask { try await connection.closed() }
-                    group.addTask { try await clock.sleep(.milliseconds(500))
-                        return nil
-                    }
-                    defer { group.cancelAll() }
-                    return try await group.next().flatMap(\.self)
-                }
+                let close = try await Self.awaitAdmission(connection, admission: admission, clock: clock)
                 if let close {
                     if close.requiresReenrollment, key == self.latestKey, await self.verifyRemoval() {
                         throw OpenClawIDNodeTransportError.removed
@@ -159,6 +183,36 @@ public actor OpenClawIDNodeTunnel {
         }
     }
 
+    private static func awaitAdmission(
+        _ connection: any OpenClawIDNodeConnection,
+        admission: (@Sendable (any OpenClawIDNodeConnection) async throws -> Void)?,
+        clock: OpenClawIDNodeClock) async throws -> OpenClawIDNodeClose?
+    {
+        try await withThrowingTaskGroup(of: OpenClawIDNodeClose?.self) { group in
+            group.addTask { try await connection.closed() }
+            if let admission {
+                let deadline = clock.now() + 10
+                group.addTask {
+                    try await admission(connection)
+                    guard clock.now() < deadline else { throw OpenClawIDNodeTransportError.deadline }
+                    return nil
+                }
+                group.addTask {
+                    try await clock.sleep(.seconds(10))
+                    throw OpenClawIDNodeTransportError.deadline
+                }
+            } else {
+                group.addTask {
+                    try await clock.sleep(.milliseconds(500))
+                    return nil
+                }
+            }
+            defer { group.cancelAll() }
+            guard let result = try await group.next() else { throw CancellationError() }
+            return result
+        }
+    }
+
     private func connection() async throws -> (id: UUID, connection: any OpenClawIDNodeConnection, key: String) {
         try self.checkActive()
         if let active = self.active { return active }
@@ -169,14 +223,34 @@ public actor OpenClawIDNodeTunnel {
             task = Task { try await self.installConnection() }
             self.pending = task
         }
-        try await task.value
+        if self.admission != nil {
+            let id = UUID()
+            self.dialWaiters.insert(id)
+            defer { self.dialWaiters.remove(id) }
+            try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                Task { await self.cancelDialWaiter(id) }
+            }
+        } else {
+            try await task.value
+        }
         try self.checkActive()
         guard let active = self.active else { throw OpenClawIDNodeTransportError.closed }
         return active
     }
 
+    private func cancelDialWaiter(_ id: UUID) {
+        if self.dialWaiters.remove(id) != nil, self.dialWaiters.isEmpty {
+            self.pending?.cancel()
+        }
+    }
+
     private func installConnection() async throws {
-        defer { self.pending = nil }
+        defer {
+            self.pending = nil
+            self.dialWaiters.removeAll()
+        }
         let generation = self.generation
         let (connection, key) = try await self.dial()
         guard generation == self.generation, !self.stopped, !self.removed else {
@@ -255,15 +329,23 @@ public actor OpenClawIDNodeTunnel {
             await connection.close(code: 0)
         }
         self.probe = task
+        let requiresProof = self.admission != nil
         do {
-            try await task.value
+            try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                if requiresProof { task.cancel() }
+            }
             self.probe = nil
             try self.checkActive()
             self.lastReceived = self.clock.now()
         } catch {
             self.probe = nil
+            if requiresProof, Task.isCancelled { throw CancellationError() }
             if let current, self.active?.id == current.id {
                 self.active = nil
+                self.closeWatcher?.cancel()
+                self.closeWatcher = nil
                 await current.connection.close(code: 10)
             }
             throw error
