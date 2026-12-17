@@ -423,7 +423,7 @@ export async function buildAnthropicRequest(
           profile,
           nextMsg.isError,
         );
-        if (deferredImages?.length) {
+        if (supportsTools && deferredImages?.length) {
           trailingImages.push(
             {
               type: "text",
@@ -447,8 +447,17 @@ export async function buildAnthropicRequest(
               nextMsg.isError ? `[tool error] ${text}` : text,
             ),
           );
-          if (Array.isArray(content)) {
-            trailingImages.push(...content.filter((block) => block.type === "image"));
+          const images = nextMsg.isError
+            ? deferredImages
+            : Array.isArray(content)
+              ? content.filter((block) => block.type === "image")
+              : undefined;
+          if (images?.length) {
+            // Text replay flattens parallel results. Keep each image group tied to its record.
+            trailingImages.push(
+              { type: "text", text: `Images from tool result #${textResults.length}:` },
+              ...images,
+            );
           }
           continue;
         }
