@@ -96,6 +96,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     options.guestWorkers &&
     createGuestWorkerQueue({
       route: options.guestWorkers,
+      providerCallTimeoutMs: options.providerCallTimeoutMs,
       store,
       now,
       signal: scope.signal,

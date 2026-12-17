@@ -1,3 +1,4 @@
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { throwCollectedErrors } from "../../infra/error-graph-internal.js";
 import type {
   GuestWorkerJob,
@@ -23,12 +24,14 @@ export function createGuestWorkerQueue({
   signal,
   now,
   isPaused,
+  providerCallTimeoutMs,
 }: {
   route: GuestWorkerRoute;
   store: WorkerEnvironmentStore;
   now: () => number;
   signal: AbortSignal;
   isPaused: () => boolean;
+  providerCallTimeoutMs?: number;
 }) {
   const limits = { ...route.limits };
   if (
@@ -64,7 +67,11 @@ export function createGuestWorkerQueue({
     const controller = new AbortController();
     launching.set(ticket.operationId, controller);
     try {
-      await route.launch(ticket, AbortSignal.any([signal, controller.signal]));
+      const deadline = AbortSignal.timeout(
+        Math.min(providerCallTimeoutMs ?? 300_000, ticket.heldSeconds * 1000),
+      );
+      const launchSignal = AbortSignal.any([signal, controller.signal, deadline]);
+      await racePromiseWithAbortSignal(route.launch(ticket, launchSignal), launchSignal);
     } finally {
       launching.delete(ticket.operationId);
     }
@@ -89,7 +96,14 @@ export function createGuestWorkerQueue({
     if (launching.has(operationId)) {
       return;
     }
-    const receipt = await route.reconcile(observed, signal);
+    const lookupSignal = AbortSignal.any([
+      signal,
+      AbortSignal.timeout(Math.min(providerCallTimeoutMs ?? 10_000, 10_000)),
+    ]);
+    const receipt = await racePromiseWithAbortSignal(
+      route.reconcile(observed, lookupSignal),
+      lookupSignal,
+    );
     if (receipt) {
       if (receipt.operationId !== operationId) {
         throw new Error("Guest worker receipt does not match the operation");

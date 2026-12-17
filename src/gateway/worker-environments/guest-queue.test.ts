@@ -28,7 +28,7 @@ function receipt(ticket: GuestWorkerJob, seconds: number) {
     chargedSeconds: seconds,
   };
 }
-function setup(overrides: Partial<GuestWorkerRoute> = {}) {
+function setup(overrides: Partial<GuestWorkerRoute> = {}, providerCallTimeoutMs?: number) {
   const route: GuestWorkerRoute = {
     limits: { slots: 2, queueSeconds: 1800, leaseSeconds: 1800, dailySeconds: 3600 },
     isCurrent: () => true,
@@ -37,7 +37,7 @@ function setup(overrides: Partial<GuestWorkerRoute> = {}) {
     ...overrides,
   };
   const launch = vi.spyOn(route, "launch");
-  const service = createService(createProvider(), { guestWorkers: route });
+  const service = createService(createProvider(), { guestWorkers: route, providerCallTimeoutMs });
   if (!service.guestQueue) {
     throw new Error("Missing guest queue");
   }
@@ -240,6 +240,22 @@ describe("guest worker queue", () => {
       release.resolve();
       await pending;
     }
+  });
+  it("bounds a stalled lookup and ignores its late receipt without freeing the hold", async () => {
+    const first = job(1);
+    const late = createDeferred<ReturnType<typeof receipt>>();
+    const { queue, launch } = setup({ reconcile: () => late.promise }, 20);
+    await queue.submit(first);
+    await queue.reconcile();
+    await queue.submit(job(2));
+    const sweep = queue.reconcile().catch((error: unknown) => error);
+    try {
+      await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(2));
+    } finally {
+      late.resolve(receipt(first, 10));
+      await sweep;
+    }
+    expect(await queue.submit(first)).toMatchObject({ heldSeconds: 1800, outcome: null });
   });
   it("rejects stale retries without forgetting unconfirmed resources", async () => {
     const { queue, launch } = setup();
