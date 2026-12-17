@@ -1043,6 +1043,50 @@ describe("Telegram registered action authority and input contracts", () => {
     },
   );
 
+  it("requires the binding bot for private discovery without independent topic evidence", async () => {
+    const accountId = "default";
+    const conversationId = "456:topic:77";
+    const telegram = cfg.channels!.telegram!;
+    telegram.botToken = "123456:original";
+    await persistBindingMutation({
+      runtime: getTelegramRuntime(),
+      accountId,
+      persist: true,
+      reason: "bind",
+      throwOnError: true,
+      binding: {
+        accountId,
+        conversationId,
+        botUserId: 123456,
+        targetKind: "session",
+        targetSessionKey: "agent:main:main",
+        boundAt: Date.now(),
+        lastActivityAt: Date.now(),
+      },
+    });
+    const manager = await createTelegramThreadBindingManager({ cfg, accountId, enableSweeper: false });
+    try {
+      const list = () => prepareTelegramThreadListing({
+        cfg, accountId, agentId: "main", parent: "456", ...directoryContext,
+      });
+      telegram.botToken = "123456:rotated";
+      expect((await list()).entries).toMatchObject([{ id: conversationId }]);
+      telegram.botToken = "654321:replacement";
+      const replacement = await list();
+      expect(replacement.entries).toEqual([]);
+      expect(replacement.resolve({ target: conversationId })?.source).toBeUndefined();
+      expect(manager.getByConversationId(conversationId)?.botUserId).toBe(123456);
+      await updateTopicMetadata(456, 77, { name: "New" },
+        resolveTelegramTopicNameCacheScope({ cfg, accountId }), "edit", "observe");
+      const fresh = await list();
+      expect(fresh.entries).toMatchObject([{ id: conversationId, name: "New" }]);
+      expect(fresh.resolve({ target: conversationId })?.source).toBe("observed");
+      expect(requests).toEqual([]);
+    } finally {
+      await manager.stop();
+    }
+  });
+
   it("hides a pending deletion across restart and keeps a replacement bot observation", async () => {
     const telegram = cfg.channels!.telegram!;
     telegram.actions = { deleteForumTopic: true };
