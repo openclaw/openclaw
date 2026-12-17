@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { z } from "zod";
+import type { JsonSchemaValidationError } from "../plugins/schema-validator.js";
 import { unsupportedSecretRefSurfacePolicy } from "../secrets/unsupported-surface-policy.js";
 import { appendAllowedValuesHint, summarizeAllowedValues } from "./allowed-values.js";
 import type { ConfigValidationIssue } from "./types.js";
@@ -10,6 +11,32 @@ const SECRETREF_POLICY_DOC_URL = "https://docs.openclaw.ai/reference/secretref-c
 
 function toConfigPathSegments(path: readonly PropertyKey[]): ConfigPathSegment[] {
   return path.filter((segment): segment is ConfigPathSegment => typeof segment !== "symbol");
+}
+
+function withUnrecognizedKeys(
+  issue: ConfigValidationIssue,
+  keys?: readonly string[],
+): ConfigValidationIssue {
+  if (keys?.length) {
+    Object.defineProperty(issue, "unrecognizedKeys", { value: keys });
+  }
+  return issue;
+}
+
+export function mapJsonSchemaIssueToConfigIssue(
+  error: JsonSchemaValidationError,
+  base: string,
+  message: string,
+): ConfigValidationIssue {
+  return withUnrecognizedKeys(
+    {
+      path: !error.path || error.path === "<root>" ? base : `${base}.${error.path}`,
+      message,
+      allowedValues: error.allowedValues,
+      allowedValuesHiddenCount: error.allowedValuesHiddenCount,
+    },
+    error.additionalProperties,
+  );
 }
 
 export function withConfigIssuePath(
@@ -132,7 +159,7 @@ function extractSpecificUnionIssue(
     ...parentPathSegments,
     ...toConfigPathSegments(matchingBranchIssue.path),
   ];
-  if (!binding) {
+  if (!binding || matchingBranchIssue.code === "unrecognized_keys") {
     return mapZodIssueToConfigIssue({ ...matchingBranchIssue, path: fullPathSegments });
   }
   return withConfigIssuePath(
@@ -144,6 +171,12 @@ function extractSpecificUnionIssue(
 export function mapZodIssueToConfigIssue(issue: z.core.$ZodIssue): ConfigValidationIssue {
   const pathSegments = toConfigPathSegments(issue.path);
   const path = pathSegments.join(".");
+  if (issue.code === "unrecognized_keys") {
+    return withConfigIssuePath(
+      withUnrecognizedKeys({ path, message: issue.message }, issue.keys),
+      pathSegments,
+    );
+  }
   const enrichedMessage = appendNumericBoundHint(issue.message, issue);
   const allowedValuesSummary = summarizeAllowedValues(collectAllowedValuesFromIssue(issue) ?? []);
 
@@ -209,19 +242,18 @@ function filterUnsupportedMutableSecretRefSchemaIssue(params: {
     return issue;
   }
   const childKey = policyIssue.path.slice(issue.path.length + 1).split(".")[0];
-  if (!childKey || !/Unrecognized key|must not have additional properties/i.test(issue.message)) {
+  if (!childKey || !issue.unrecognizedKeys?.includes(childKey)) {
     return issue;
   }
-  const unrecognizedKeys = [...issue.message.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
-  if (!unrecognizedKeys.includes(childKey)) {
-    return issue;
+  const remainingKeys = issue.unrecognizedKeys.filter((key) => key !== childKey);
+  if (!remainingKeys.length) {
+    return null;
   }
-  const remainingKeys = unrecognizedKeys.filter(
-    (key): key is string => key !== undefined && key !== childKey,
+  const filtered = withUnrecognizedKeys(
+    { ...issue, message: formatFilteredUnrecognizedKeyMessage(issue.message, remainingKeys) },
+    remainingKeys,
   );
-  return remainingKeys.length === 0
-    ? null
-    : { ...issue, message: formatFilteredUnrecognizedKeyMessage(issue.message, remainingKeys) };
+  return issue.pathSegments ? withConfigIssuePath(filtered, issue.pathSegments) : filtered;
 }
 
 export function mergeUnsupportedMutableSecretRefIssues(

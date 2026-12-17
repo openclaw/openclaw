@@ -41,6 +41,7 @@ import {
   collectDeniedWritePatchWarnings,
   collectRedactPatternWarnings,
 } from "./validation-core.js";
+import { mapJsonSchemaIssueToConfigIssue } from "./validation-issues.js";
 import {
   formatChannelConfigIssueMessage,
   resolveDeferredChannelConfigWarning,
@@ -434,12 +435,13 @@ export function validatePreparedConfigWithPlugins(
             );
             if (!result.ok) {
               issues.push(
-                ...result.errors.map((error) => ({
-                  path: error.path === "<root>" ? base : `${base}.${error.path}`,
-                  message: `invalid model params: ${error.message}`,
-                  allowedValues: error.allowedValues,
-                  allowedValuesHiddenCount: error.allowedValuesHiddenCount,
-                })),
+                ...result.errors.map((error) =>
+                  mapJsonSchemaIssueToConfigIssue(
+                    error,
+                    base,
+                    `invalid model params: ${error.message}`,
+                  ),
+                ),
               );
             }
           }
@@ -571,17 +573,17 @@ export function validatePreparedConfigWithPlugins(
       );
       if (!result.ok) {
         for (const error of result.errors) {
-          issues.push({
-            path:
-              error.path === "<root>" ? `channels.${trimmed}` : `channels.${trimmed}.${error.path}`,
-            message: appendChannelSchemaEnumHint(
-              formatChannelConfigIssueMessage(error.message, channelSchema.pluginId),
+          issues.push(
+            mapJsonSchemaIssueToConfigIssue(
               error,
-              channelSchema.uiHints,
+              `channels.${trimmed}`,
+              appendChannelSchemaEnumHint(
+                formatChannelConfigIssueMessage(error.message, channelSchema.pluginId),
+                error,
+                channelSchema.uiHints,
+              ),
             ),
-            allowedValues: error.allowedValues,
-            allowedValuesHiddenCount: error.allowedValuesHiddenCount,
-          });
+          );
         }
       } else {
         replaceChannelConfig(trimmed, result.value);
