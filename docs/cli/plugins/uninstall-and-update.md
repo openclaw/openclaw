@@ -194,8 +194,12 @@ plugins keep their runtime instances. JSON output includes `pluginIds`,
 and source digests when available. The receipt's `selectedEntries` names the files
 the loader selected. CLI and tool output remind you to rebuild compiled output
 after editing its source; reload does not run the build. Multiple IDs use one Gateway reload request
-and one applied runtime generation. Repeated IDs are collapsed, and the Gateway
-resolves package siblings together. The request supports up to 64 distinct IDs.
+and one applied runtime generation. If some packages are busy, the Gateway reloads
+the ready packages, lists the skipped ones in warnings, and returns only applied
+IDs in `pluginIds`. Retry skipped plugins separately. Use `--wait` to keep the
+whole request together. If all targets are busy, the normal drain deadline applies.
+Package siblings and integrity-checked install batches stay together. Repeated IDs
+are collapsed. The request supports up to 64 distinct IDs.
 
 If the Gateway is offline, the command reports that it must be started before
 reloading a plugin and exits with code 1 without changing configuration.

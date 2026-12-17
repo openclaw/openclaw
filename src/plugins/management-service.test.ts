@@ -14,6 +14,10 @@ import {
   metadataSnapshot,
   mockHostedOfficialCatalog,
 } from "./management-service.test-helpers.js";
+import { PluginInstance } from "./plugin-instance.js";
+import { createEmptyPluginRegistry } from "./registry-empty.js";
+import { withPluginRuntimeRegistryScope } from "./runtime/gateway-request-scope.js";
+import { createPluginRecord } from "./status.test-helpers.js";
 
 const mocks = vi.hoisted(() => ({
   applyUninstall: vi.fn(),
@@ -148,7 +152,7 @@ describe("plugin management service", () => {
     ]);
   });
 
-  it.each(["batch", "cross-owner"] as const)(
+  it.each(["batch", "cross-owner", "busy", "wait", "all busy", "handover"] as const)(
     "validates current package owners before targeted reload: %s",
     async (mode) => {
       const acceptedSurface = buildPluginCapabilitySummary({
@@ -190,42 +194,71 @@ describe("plugin management service", () => {
         plugins: [...first.plugins, ...second.plugins],
         byPluginId: new Map([...first.byPluginId, ...second.byPluginId]),
       });
+      const registry = createEmptyPluginRegistry();
+      await using cleanup = new AsyncDisposableStack();
+      for (const id of ["first", "second"]) {
+        const plugin = createPluginRecord({ id, turnHandover: mode === "handover" });
+        registry.plugins.push(plugin);
+        const instance = new PluginInstance(id, { record: plugin, registry });
+        cleanup.defer(async () => {
+          await instance.dispose();
+        });
+        if (id === "first" || mode === "all busy") {
+          cleanup.defer(instance.retainWork("prepared-generation-lease"));
+        }
+      }
+      const pinned = mode === "batch" || mode === "cross-owner";
       const application = {
         operationId: "reload",
         generation: 4,
-        pluginIds: ["first", "second"],
+        pluginIds: mode === "busy" ? ["second"] : ["first", "second"],
       };
       const applyRuntime = vi.fn<PluginLifecycleRuntimeApply>(async (request) => {
         request.assertInvokerOwned?.();
         expect(request.config).toEqual(config);
         expect(request.pluginIds).toEqual(application.pluginIds);
-        expect(request.expectedSourceDigests).toEqual({
-          first: "a".repeat(64),
-          second: "b".repeat(64),
-        });
+        expect(request.expectedSourceDigests).toEqual(
+          pinned
+            ? {
+                first: "a".repeat(64),
+                second: "b".repeat(64),
+              }
+            : undefined,
+        );
         return application;
       });
       const request: PluginsReloadParams = {
-        plugins: [
-          {
-            pluginId: "first",
-            installHash: hashStableJson(first.index.installRecords.first),
-            sourceDigests:
-              mode === "cross-owner" ? { second: "a".repeat(64) } : { first: "a".repeat(64) },
-          },
-          {
-            pluginId: "second",
-            installHash: hashStableJson(second.index.installRecords.second),
-            sourceDigests: { second: "b".repeat(64) },
-          },
-        ],
+        waitForDrain: mode === "wait",
+        plugins: !pinned
+          ? [{ pluginId: "first" }, { pluginId: "second" }]
+          : [
+              {
+                pluginId: "first",
+                installHash: hashStableJson(first.index.installRecords.first),
+                sourceDigests:
+                  mode === "cross-owner" ? { second: "a".repeat(64) } : { first: "a".repeat(64) },
+              },
+              {
+                pluginId: "second",
+                installHash: hashStableJson(second.index.installRecords.second),
+                sourceDigests: { second: "b".repeat(64) },
+              },
+            ],
       };
-      const pending = reloadManagedPlugin({ ...request, applyRuntime, env: {} });
+      const pending = withPluginRuntimeRegistryScope(registry, () =>
+        reloadManagedPlugin({ ...request, applyRuntime, env: {} }),
+      );
       if (mode === "cross-owner") {
         await expect(pending).rejects.toThrow("different package owner");
         expect(applyRuntime).not.toHaveBeenCalled();
       } else {
-        await expect(pending).resolves.toMatchObject({ application });
+        await expect(pending).resolves.toMatchObject({
+          application,
+          pluginIds: application.pluginIds,
+        });
+        if (mode === "busy") {
+          expect((await pending).application.warnings).toEqual([expect.stringContaining("first")]);
+        }
         expect(applyRuntime).toHaveBeenCalledOnce();
       }
       expect(mocks.replaceConfig).not.toHaveBeenCalled();

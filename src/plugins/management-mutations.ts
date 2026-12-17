@@ -59,8 +59,11 @@ import {
   listManagedPlugins,
 } from "./management-service.js";
 import { isBundledManifestOwner } from "./manifest-owner-policy.js";
+import { getPluginInstance } from "./plugin-instance-scope.js";
 import { withPluginLifecycleLeaseAsync } from "./plugin-lifecycle-lease.js";
+import { pluginHandsOverTurns } from "./plugin-turn-handover-eligibility.js";
 import { refreshPluginRegistryAfterConfigMutation } from "./registry-refresh.js";
+import { getPluginRegistryForContext } from "./runtime/gateway-request-scope.js";
 import { applySlotSelectionForPlugin } from "./slot-selection.js";
 import { setPluginEnabledInConfig } from "./toggle-config.js";
 
@@ -557,7 +560,6 @@ export async function reloadManagedPlugin(
       });
     }
     const resolved = await resolveTargets();
-    const pluginIds = [...new Set(resolved.flatMap((target) => target.pluginIds))].toSorted();
     const expected = new Map<string, string>();
     for (const target of resolved) {
       for (const [id, digest] of Object.entries(target.sourceDigests)) {
@@ -568,16 +570,50 @@ export async function reloadManagedPlugin(
       }
     }
     await prepareEffect();
+    const busy = new Set<string>();
+    if (resolved.length > 1 && !params.waitForDrain && !hasInstallPreconditions && !expected.size) {
+      for (const record of getPluginRegistryForContext()?.plugins ?? []) {
+        const instance = getPluginInstance(record);
+        if (
+          instance &&
+          !record.generationOverlap &&
+          (instance.ordinaryCallCount ||
+            (instance.retainedWorkCount && !pluginHandsOverTurns(record)))
+        ) {
+          busy.add(record.id);
+        }
+      }
+    }
+    const ready = resolved.filter((target) => !target.pluginIds.some((id) => busy.has(id)));
+    const selected = ready.length ? ready : resolved;
+    const pluginIds = [...new Set(selected.flatMap((target) => target.pluginIds))].toSorted();
+    const application = await params.applyRuntime({
+      config,
+      pluginIds,
+      reason: "reload",
+      ...(params.waitForDrain ? { waitForDrain: true, drainSignal: params.signal } : {}),
+      ...(expected.size ? { expectedSourceDigests: Object.fromEntries(expected) } : {}),
+      assertInvokerOwned: beforePersistentApply,
+    });
+    const applied = resolved.filter(
+      (target) =>
+        selected.includes(target) ||
+        target.pluginIds.every((id) => application.pluginIds.includes(id)),
+    );
+    const skipped = resolved
+      .filter((target) => !applied.includes(target))
+      .map((target) => target.pluginId);
     return {
-      pluginIds: resolved.map((target) => target.pluginId),
-      application: await params.applyRuntime({
-        config,
-        pluginIds,
-        reason: "reload",
-        ...(params.waitForDrain ? { waitForDrain: true, drainSignal: params.signal } : {}),
-        ...(expected.size ? { expectedSourceDigests: Object.fromEntries(expected) } : {}),
-        assertInvokerOwned: beforePersistentApply,
-      }),
+      pluginIds: applied.map((target) => target.pluginId),
+      application: skipped.length
+        ? {
+            ...application,
+            warnings: [
+              ...(application.warnings ?? []),
+              `Skipped busy plugins: ${skipped.join(", ")}. Reload them separately or use --wait to wait for the entire batch.`,
+            ],
+          }
+        : application,
     };
   });
 }
