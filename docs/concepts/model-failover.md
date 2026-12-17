@@ -13,8 +13,9 @@ OpenClaw handles failures in two stages:
 1. **Auth-profile rotation** within the current provider.
 2. **Model fallback** to the next model in `agents.defaults.model.fallbacks`.
 
-When an assistant failure explicitly identifies an unknown, missing, or retired
-model, OpenClaw skips other credentials and advances to the configured fallback.
+Explicit missing, retired, or unsupported model errors (including Copilot's
+HTTP 400 `model_not_supported`) skip other credentials and advance to the
+configured fallback when safe to replay.
 Without a fallback, it surfaces the error. Account-access and plan restrictions,
 authentication failures, quota errors, and ambiguous not-found responses still
 allow profile rotation.
