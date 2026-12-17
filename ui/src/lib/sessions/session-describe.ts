@@ -147,6 +147,9 @@ export function createSessionDescribeReads(host: {
     describe,
     clear: () => reads.clear(),
     invalidateEvent(payload: unknown) {
+      if (reads.size === 0) {
+        return;
+      }
       const completeAncestors = Array.isArray(
         parseSessionChangedEvent(payload)?.[1].ancestorSessions,
       );
@@ -163,14 +166,16 @@ export function createSessionDescribeReads(host: {
         return;
       }
       for (const [key, read] of reads) {
-        const agentId = parseAgentSessionKey(read.params.key)?.agentId ?? read.params.agentId;
         const target = targets.find(([info]) => {
+          if (!areUiSessionKeysEquivalent(info.key, read.params.key)) {
+            return false;
+          }
+          const agentId = parseAgentSessionKey(read.params.key)?.agentId ?? read.params.agentId;
           const targetAgentId = info.agentId ?? parseAgentSessionKey(info.key)?.agentId;
           return (
-            areUiSessionKeysEquivalent(info.key, read.params.key) &&
-            (!agentId ||
-              !targetAgentId ||
-              normalizeAgentId(targetAgentId) === normalizeAgentId(agentId))
+            !agentId ||
+            !targetAgentId ||
+            normalizeAgentId(targetAgentId) === normalizeAgentId(agentId)
           );
         });
         if (!target) {

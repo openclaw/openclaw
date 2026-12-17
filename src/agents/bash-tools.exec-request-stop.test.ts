@@ -71,12 +71,13 @@ async function cancelRequest(
 }
 
 test.for([
-  { sessionScope: "per-sender", stopAt: "origin" },
-  { sessionScope: "global", stopAt: "origin" },
-  { sessionScope: "per-sender", stopAt: "active destination" },
+  { sessionScope: "per-sender", stopAt: "origin", background: false },
+  { sessionScope: "per-sender", stopAt: "origin", background: true },
+  { sessionScope: "global", stopAt: "origin", background: false },
+  { sessionScope: "per-sender", stopAt: "active destination", background: false },
 ] as const)(
-  "stops the ordinary $sessionScope completion from $stopAt after process-record eviction",
-  async ({ sessionScope, stopAt }, { signal, onTestFinished }) => {
+  "stops the $sessionScope completion from $stopAt after process-record eviction (background=$background)",
+  async ({ sessionScope, stopAt, background }, { signal, onTestFinished }) => {
     const work = withOpenClawTestState(
       { label: "ordinary-exec-request-stop", env: { OPENCLAW_TEST_FAST: "0" } },
       async (state) => {
@@ -229,7 +230,11 @@ test.for([
               scopeKey: origin.sessionKey,
               eventRouting: { sessionScope, dmScope: "main", allowFrom: ["owner"] },
             });
-            return exec.execute("routed-completion", { command, yieldMs: 10, timeoutSeconds: 60 });
+            return exec.execute("routed-completion", {
+              command,
+              ...(background ? { background } : { yieldMs: 10 }),
+              timeoutSeconds: 60,
+            });
           });
           const { sessionId } = runningSession(started.details);
           await fs.writeFile(releasePath, "release");

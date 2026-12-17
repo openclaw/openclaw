@@ -34,7 +34,8 @@ provider account in OpenClaw.
    app listed in **Settings → Models → Installed agents**. Use the app’s guide:
    [GitHub Copilot CLI](#github-copilot-cli-in-native-chat),
    [Google Antigravity](#google-antigravity-in-native-chat), [Grok Build](#grok-build-in-native-chat),
-   [Kilo Code](https://kilo.ai/docs/code-with-ai/platforms/cli), [OpenCode](https://opencode.ai/docs/),
+   [Kilo Code](https://kilo.ai/docs/code-with-ai/platforms/cli), [Mistral Vibe](#mistral-vibe-in-native-chat),
+   [OpenCode](https://opencode.ai/docs/),
    [Pi](https://github.com/earendil-works/pi) with its [ACP adapter](https://github.com/svkozak/pi-acp),
    [Qoder CLI](#qoder-cli-in-native-chat), or [Qwen Code](https://github.com/QwenLM/qwen-code).
 2. Open the app as the OS user that runs OpenClaw and complete its sign-in or
@@ -150,6 +151,30 @@ to retry it. Native chat permission and sandbox boundaries below still apply.
 To prevent new native Grok turns and catalog discovery, set
 `plugins.entries.acpx.config.nativeAgents.grok-build` to `false`. Classic
 `/acp spawn grok-build` sessions and `acp.allowedAgents` remain separate.
+
+## Mistral Vibe in native chat
+
+Install [Mistral Vibe](https://github.com/mistralai/mistral-vibe) on the Gateway
+host and run `vibe` as the Gateway user to complete setup. Make sure the Gateway
+can find `vibe-acp` on its `PATH`. Choose an `acp-vibe/<model-id>` entry in chat.
+If it is missing, select **Check again** in **Settings → Models → Installed agents**.
+
+For a standard `mistral/<model-id>` that Vibe also advertises, set
+`agents.defaults.models["mistral/<model-id>"].agentRuntime.id` to `"acp-vibe"`
+to use Vibe by default for that model. To keep the OpenClaw runtime as the
+default and offer Vibe in the picker instead, add `"acp-vibe"` to the model’s
+`pickerRuntimes`. Installing Vibe does not change standard Mistral routes. Vibe is offered only
+for the official Mistral endpoint; a custom provider or model endpoint keeps
+the OpenClaw runtime.
+Use the standalone `acp-vibe/<model-id>` route for models only Vibe advertises.
+
+Vibe manages its own credentials, tools, and model menu. Configuring the
+direct Mistral provider in OpenClaw does not sign you in to Vibe. Review
+Vibe's local shell, file, web, and subagent permissions before use.
+
+Set `plugins.entries.acpx.config.nativeAgents.vibe` to `false` to stop native
+discovery and new native turns. An explicit `agents.vibe` command overrides
+the default launcher.
 
 ## Qoder CLI in native chat
 
@@ -279,7 +304,9 @@ terminal app. The commands need an owner or an `operator.admin` connection:
 
 - `/acpx threads [filter]` lists up to 10 of the agent's sessions for the chat's
   working directory, with their titles, directories and update times. The filter
-  matches titles and session IDs.
+  matches titles and session IDs across pages until it finds 10 matches or reaches
+  the end of the agent's list. If a later page fails, the reply keeps any matches
+  already found and says the search did not finish.
 - `/acpx resume <session-id>` attaches the current chat to that session right
   away and confirms it. Later messages continue it with the agent's own history.
   OpenClaw does not resend this chat's earlier messages or its startup
@@ -592,6 +619,11 @@ See [Plugins](/tools/plugin).
 bridges) via `npx` on first use. You do not need to install adapter packages
 manually, and there is no separate postinstall step for OpenClaw itself. If an
 adapter download or spawn fails, `/acp doctor` reports the failure.
+
+Harness launches through `npx` or `npm exec` resolve packages from the
+plugin-owned `<state>/acpx` directory, so they do not read the workspace's
+`.npmrc` or `node_modules`; your user `~/.npmrc` and `npm_config_*` environment
+variables still apply, and the harness still starts in the session's `cwd`.
 
 ### Plugin tools MCP bridge
 

@@ -42,6 +42,16 @@ export const isObservationPath = (value) =>
 export const isObservationDependencyPath = (value) =>
   isObservationPath(value) && !value.startsWith(".artifacts/vitest-workers/");
 
+export const dependencyUnavailableReasons = Object.freeze([
+  "record-unavailable",
+  "project-unavailable",
+  "file-unavailable",
+  "invalid-record",
+  "compiled-worker",
+  "ambiguous-runtime",
+  "export-limit",
+]);
+
 export function observationFile(value) {
   assert(object(value) && isObservationPath(value.file), "Invalid observation file path");
   assert(
@@ -74,15 +84,18 @@ export function observationContext(context) {
 }
 
 function dependenciesFor(record, file, root) {
+  if (record == null) {
+    return { dependencies: null, dependencyReason: "record-unavailable" };
+  }
   if (!object(record) || record.version !== 1 || !object(record.projects)) {
-    return null;
+    return { dependencies: null, dependencyReason: "invalid-record" };
   }
   if (!Object.hasOwn(record.projects, file.project)) {
-    return null;
+    return { dependencies: null, dependencyReason: "project-unavailable" };
   }
   const project = record.projects[file.project];
   if (!object(project) || !Array.isArray(project.modules) || !object(project.files)) {
-    return null;
+    return { dependencies: null, dependencyReason: "invalid-record" };
   }
   const nativeFile = root
     ? file.file.startsWith(`${root}/`)
@@ -90,24 +103,27 @@ function dependenciesFor(record, file, root) {
       : null
     : file.file;
   if (!nativeFile || !Object.hasOwn(project.files, nativeFile)) {
-    return null;
+    return { dependencies: null, dependencyReason: "file-unavailable" };
   }
   const fileIndexes = project.files[nativeFile];
   const setupIndexes = project.globalSetup ?? [];
   if (!Array.isArray(fileIndexes) || !Array.isArray(setupIndexes)) {
-    return null;
+    return { dependencies: null, dependencyReason: "invalid-record" };
   }
   const indexes = [...fileIndexes, ...setupIndexes];
   const paths = indexes.map((index) =>
     Number.isSafeInteger(index) && index >= 0 ? project.modules[index] : undefined,
   );
   if (!paths.every(isObservationPath)) {
-    return null;
+    return { dependencies: null, dependencyReason: "invalid-record" };
   }
   const dependencies = [file.file, ...paths.map((entry) => (root ? `${root}/${entry}` : entry))];
   return dependencies.every(isObservationDependencyPath)
-    ? [...new Set(dependencies)].toSorted((a, b) => a.localeCompare(b))
-    : null;
+    ? {
+        dependencies: [...new Set(dependencies)].toSorted((a, b) => a.localeCompare(b)),
+        dependencyReason: undefined,
+      }
+    : { dependencies: null, dependencyReason: "compiled-worker" };
 }
 
 /**
@@ -214,9 +230,9 @@ export function collectTestObservations(log, context, dependencyRecord = null) {
           ["passed", "failed"].includes(outcome.state) &&
           (outcome.state === "failed") === counts.failed > 0;
         const unambiguous = cacheBindings.get(JSON.stringify([file.project, file.file])).size === 1;
-        const dependencies = unambiguous
+        const dependency = unambiguous
           ? dependenciesFor(dependencyRecord, file, event.dependencyRoot)
-          : null;
+          : { dependencies: null, dependencyReason: "ambiguous-runtime" };
         return {
           ...file,
           complete,
@@ -233,7 +249,8 @@ export function collectTestObservations(log, context, dependencyRecord = null) {
             Number.isFinite(outcome?.diagnostic?.duration) && outcome.diagnostic.duration >= 0
               ? outcome.diagnostic.duration
               : null,
-          dependencies,
+          ...dependency,
+          dependencyReason: end ? dependency.dependencyReason : undefined,
         };
       });
       return {

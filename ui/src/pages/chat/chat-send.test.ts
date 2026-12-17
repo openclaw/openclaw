@@ -1414,7 +1414,7 @@ describe("handleSendChat", () => {
       pendingSettingsPatches: { "agent:main": settingsPatch.promise },
     });
     admitHostQueueItems(host);
-    const retry = retryQueuedChatMessage(host, "retry-send");
+    const retry = retryQueuedChatMessage(host, "retry-send", { source: "user" });
     expect(await raceWithMacrotask(retry)).toBe("pending");
     expect(requestCalls(host.request, "chat.history")).toHaveLength(0);
     expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
@@ -1447,7 +1447,7 @@ describe("handleSendChat", () => {
     });
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      await retryQueuedChatMessage(host, original.id);
+      await retryQueuedChatMessage(host, original.id, { source: "user" });
     }
 
     expect(host.request).not.toHaveBeenCalled();
@@ -2305,7 +2305,7 @@ describe("handleSendChat", () => {
       sendError: "Command was interrupted. Review the conversation before retrying.",
     });
 
-    await retryQueuedChatMessage(host, item.id);
+    await retryQueuedChatMessage(host, item.id, { source: "user" });
 
     expect(executeSlashCommandMock).toHaveBeenCalledTimes(1);
     expect(listStoredChatOutboxes(host)).toEqual([]);
@@ -2362,7 +2362,7 @@ describe("handleSendChat", () => {
     expect(executeSlashCommandMock).toHaveBeenCalledTimes(1);
     expect(events).toEqual(["think-failed"]);
 
-    await retryQueuedChatMessage(host, item.id);
+    await retryQueuedChatMessage(host, item.id, { source: "user" });
 
     expect(executeSlashCommandMock).toHaveBeenCalledTimes(2);
     expect(events).toEqual(["think-failed", "think-retried", "following-prompt"]);
@@ -2480,7 +2480,7 @@ describe("handleSendChat", () => {
     expect(sends).toEqual([]);
     expect(requestCalls(host.request, "sessions.reset")).toHaveLength(1);
 
-    await retryQueuedChatMessage(host, successor.id);
+    await retryQueuedChatMessage(host, successor.id, { source: "user" });
     await waitForFast(() => expect(sends).toEqual([successor.text, later.text]));
     expect(listStoredChatOutboxes(host)).toEqual([]);
   });
@@ -2597,7 +2597,7 @@ describe("handleSendChat", () => {
 
     rejectWrites = false;
     setItemSpy.mockRestore();
-    await retryQueuedChatMessage(host, host.chatQueue[0]?.id ?? "missing");
+    await retryQueuedChatMessage(host, host.chatQueue[0]?.id ?? "missing", { source: "user" });
 
     const sendPayloads = requestCalls(host.request, "chat.send").map((call) =>
       requireRecord(call[1], "manual retry payload"),
@@ -2744,7 +2744,7 @@ describe("handleSendChat", () => {
         chatQueue: readback.queue,
       });
       stopRecovered = chatOutboxOwner(recovered).subscribe(recovered);
-      await retryQueuedChatMessage(recovered, item.id);
+      await retryQueuedChatMessage(recovered, item.id, { source: "user" });
       await waitForFast(() => expect(recovered.chatQueue).toEqual([]));
       expect(listStoredChatOutboxes(recovered)).toEqual([]);
       const sends = requestCalls(request, "chat.send");
@@ -2989,7 +2989,7 @@ describe("handleSendChat", () => {
         expect(wireAttempts).toBe(1);
         expect(host.chatQueue).toHaveLength(2);
         for (let attempt = 0; attempt < 2; attempt += 1) {
-          await retryQueuedChatMessage(host, original.id);
+          await retryQueuedChatMessage(host, original.id, { source: "user" });
           await waitForFast(() =>
             expect(loadChatComposerState(host, host.sessionKey).snapshot?.queue[0]).toMatchObject({
               attachmentStorageError: reason,
@@ -3002,7 +3002,7 @@ describe("handleSendChat", () => {
         }
         read.mockRestore();
         if (action === "retry") {
-          await retryQueuedChatMessage(host, original.id);
+          await retryQueuedChatMessage(host, original.id, { source: "user" });
           expectItems(host.chatQueue, { id: successor.id, sendAttempts: 0 });
           const resent = requireRecord(
             requestCalls(request, "chat.send")[1]?.[1],
@@ -3095,7 +3095,7 @@ describe("handleSendChat", () => {
       }
 
       if (state === "failed") {
-        await retryQueuedChatMessage(host, itemId);
+        await retryQueuedChatMessage(host, itemId, { source: "user" });
       }
 
       expect(runIds).toHaveLength(2);
@@ -3410,7 +3410,7 @@ describe("handleSendChat", () => {
     await waitForFast(() => expect(host.currentSessionId).toBe("replacement-session"));
     const original = expectDefined(host.chatQueue[0], "rejected physical-session send");
 
-    await retryQueuedChatMessage(host, original.id);
+    await retryQueuedChatMessage(host, original.id, { source: "user" });
 
     await waitForFast(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(2));
     const retried = requireRecord(

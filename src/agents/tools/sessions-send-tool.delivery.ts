@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import type { SessionPermissionMode } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { appendSessionTranscriptReport } from "../../config/sessions/session-accessor.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -49,6 +50,7 @@ import {
   type AgentToolGatewayRequestCaller,
 } from "./in-process-gateway.js";
 import { recordSessionToolActionFact } from "./sessions-access.js";
+import type { SessionsSendReplyDestination } from "./sessions-send-tool.types.js";
 
 export const callSessionsSendGateway: AgentToolGatewayRequestCaller = async <T>(
   request: Parameters<AgentToolGatewayRequestCaller>[0],
@@ -61,17 +63,25 @@ export function buildSessionsSendAgentParams(params: {
   idempotencyKey: string;
   nativeChild: boolean;
   inputProvenance: InputProvenance;
+  replyDestination?: SessionsSendReplyDestination;
 }) {
+  const destination = params.replyDestination;
   return {
     message: params.message,
     agentId: params.agentId,
     sessionKey: params.sessionKey,
     idempotencyKey: params.idempotencyKey,
-    deliver: false,
-    sourceReplyDeliveryMode: params.nativeChild
-      ? ("automatic" as const)
-      : ("message_tool_only" as const),
-    channel: INTERNAL_MESSAGE_CHANNEL,
+    deliver: destination !== undefined,
+    sourceReplyDeliveryMode:
+      params.nativeChild || destination ? ("automatic" as const) : ("message_tool_only" as const),
+    channel: destination?.channel ?? INTERNAL_MESSAGE_CHANNEL,
+    ...(destination
+      ? {
+          to: destination.to,
+          ...(destination.accountId ? { accountId: destination.accountId } : {}),
+          ...(destination.threadId ? { threadId: destination.threadId } : {}),
+        }
+      : {}),
     lane: resolveNestedAgentLaneForSession(params.sessionKey),
     inputProvenance: params.inputProvenance,
   };
@@ -173,6 +183,8 @@ type SessionsSendDeliveryParams = {
     close: () => void;
   }>;
   mode?: "steer" | "followup";
+  /** Mode of a restricted sender whose request the target must run within. */
+  senderPermissionMode?: SessionPermissionMode;
 };
 
 export type SessionsSendStart =
@@ -202,6 +214,7 @@ const FALLBACK_STEER_REJECTIONS = new Set<
 export async function trySessionsSendActiveRunDelivery(
   params: SessionsSendDeliveryParams,
   ownChild: boolean,
+  childReport?: true,
 ): Promise<SessionsSendStart | { fallbackSessionKey?: string }> {
   const admittedCaller = Boolean(getGatewayToolCallerIdentity()?.operationalRunInstance);
   try {
@@ -255,6 +268,7 @@ export async function trySessionsSendActiveRunDelivery(
           options: {
             steeringMode: "all",
             debounceMs: 0,
+            ...(childReport ? { childReport } : {}),
             onQueueAccepted: (value) => {
               accepted ||= value;
             },
@@ -343,6 +357,7 @@ export async function recordSessionsSendForRequester(
     });
   const active = await trySessionsSendActiveRunDelivery(
     { ...params, mode: undefined, allowActiveRunQueueDelivery: true },
+    true,
     true,
   );
   if ("ok" in active) {
@@ -433,6 +448,9 @@ export async function startSessionsSendAgentRun(
               sessionKey: caller.sessionKey,
               runtimePolicySessionKey: caller.runtimePolicySessionKey,
               requesterOrigin: selection.requesterOrigin,
+              ...(params.senderPermissionMode
+                ? { senderPermissionMode: params.senderPermissionMode }
+                : {}),
             },
           }
         : {}),

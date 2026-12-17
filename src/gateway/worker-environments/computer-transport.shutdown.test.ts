@@ -11,7 +11,7 @@ import {
 } from "../../process/gateway-work-admission.js";
 import { NodeRegistry } from "../node-registry.js";
 import { makeClient } from "../node-registry.test-helpers.js";
-import { handleGatewayRequest } from "../server-methods.js";
+import { dispatchAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import { handleNodeInvokeResult } from "../server-methods/nodes.handlers.invoke-result.js";
 import { COMPUTER_USE, EXECUTION_ID, createHarness } from "./computer-transport.test-support.js";
 
@@ -55,31 +55,26 @@ it.each(["current", "lease", "epoch", "connection", "pairing", "after-handler-lo
     context.logGateway = createSubsystemLogger("gateway/computer-shutdown-test");
     const handlerEntered = createDeferred();
     const resumeHandler = createDeferred();
-    const respond = async (index: number) => {
+    const respond = (index: number) => {
       const frame = frames[index]!;
-      const reply = vi.fn();
-      await handleGatewayRequest({
-        req: {
-          type: "req",
-          id: `reply-${index}`,
-          method: "node.invoke.result",
-          params: { id: frame.id, nodeId: frame.nodeId, ok: true, payloadJSON: "{}" },
-        },
-        respond: reply,
-        client,
-        context,
-        isWebchatConnect: () => false,
-        extraHandlers: {
-          "node.invoke.result": async (options) => {
-            if (index === 1 && boundary === "after-handler-load") {
-              handlerEntered.resolve();
-              await resumeHandler.promise;
-            }
-            await handleNodeInvokeResult(options);
+      return dispatchAuthorizationRequest(
+        "node.invoke.result",
+        { id: frame.id, nodeId: frame.nodeId, ok: true, payloadJSON: "{}" },
+        {
+          client,
+          context,
+          extraHandlers: {
+            "node.invoke.result": async (options) => {
+              if (index === 1 && boundary === "after-handler-load") {
+                handlerEntered.resolve();
+                await resumeHandler.promise;
+              }
+              await handleNodeInvokeResult(options);
+            },
           },
         },
-      });
-      return reply;
+        `reply-${index}`,
+      );
     };
     const { prepared, transport } = await h.prepare();
     let closing: Promise<void> | undefined;

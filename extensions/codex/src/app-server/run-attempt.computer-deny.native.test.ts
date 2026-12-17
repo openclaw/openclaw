@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
-import zlib from "node:zlib";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -10,22 +9,24 @@ import {
 import type * as SsrfRuntime from "openclaw/plugin-sdk/ssrf-runtime";
 import { describe, expect, it, vi } from "vitest";
 import type { CodexAppServerClient } from "./client.js";
-import { createCodexNativeTestState } from "./native-app-server.test-support.js";
 import { isJsonObject, type JsonObject } from "./protocol.js";
+import {
+  createNativeRunFixture,
+  readNativeRequest,
+  nativeResponse,
+  nativeAnswer,
+  nativeToolCalls,
+  callOutput,
+} from "./run-attempt-native-fixtures.test-support.js";
 import { seedRunSessionOwnerForTest } from "./run-attempt-session-owners.test-support.js";
 import {
   bindProductionHarnessHostCapabilitiesForTest,
-  createParams,
   runCodexAppServerAttempt,
   setCodexTestModelSupportsTools,
   setupRunAttemptTestHooks,
-  tempDir,
 } from "./run-attempt-test-harness.js";
 import { setAgentWorkspaceForTest } from "./run-attempt-workspace.test-support.js";
-import {
-  createIsolatedCodexAppServerClient,
-  type CodexAppServerClientFactory,
-} from "./shared-client.js";
+import type { CodexAppServerClientFactory } from "./shared-client.js";
 
 const upstream = vi.hoisted(() => ({
   bodies: [] as JsonObject[],
@@ -41,55 +42,22 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => {
       if (args.url !== "https://api.openai.com/v1/responses") {
         return actual.fetchWithSsrFGuard(args);
       }
-      const bytes = Buffer.from(await new Response(args.init?.body).arrayBuffer());
-      const zstd = bytes.readUInt32LE(0) === 0xfd2fb528;
-      const body: unknown = JSON.parse((zstd ? zlib.zstdDecompressSync(bytes) : bytes).toString());
-      assert(isJsonObject(body));
+      const body = await readNativeRequest(args.init?.body, "zstd-or-json");
       upstream.bodies.push(body);
       args.beforeRequest?.();
       const id = `computer-deny-${upstream.bodies.length}`;
       const answered = JSON.stringify(body.input).includes('"function_call_output"');
       const items =
         !answered && upstream.calls.length > 0
-          ? upstream.calls.map((call, index) => ({
-              type: "function_call",
-              id: `fc-${index}`,
-              call_id: `call-${index}`,
-              ...call,
-              arguments: "{}",
-            }))
-          : [
-              {
-                type: "message",
-                role: "assistant",
-                id: `${id}-answer`,
-                content: [{ type: "output_text", text: "DONE" }],
-              },
-            ];
-      const events = [
-        { type: "response.created", response: { id } },
-        ...items.map((item) => ({ type: "response.output_item.done", item })),
-        {
-          type: "response.completed",
-          response: { id, usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } },
-        },
-      ];
-      return {
-        response: new Response(
-          events
-            .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
-            .join(""),
-          { headers: { "content-type": "text/event-stream" } },
-        ),
-        release: async () => {},
-      };
+          ? nativeToolCalls(upstream.calls)
+          : [nativeAnswer(`${id}-answer`)];
+      return nativeResponse(id, items);
     },
   };
 });
 
 setupRunAttemptTestHooks();
 
-const MODEL = "gpt-5.6-luna";
 const LEGACY_PLUGIN = "computer-use@openai-bundled";
 const UNIFIED_PLUGIN = "unified-computer-use@openai-bundled";
 const REMOTE_PLUGIN = "unified-computer-use@openai-curated-remote";
@@ -173,31 +141,9 @@ function deferredNamespaces(body: JsonObject | undefined): string[] {
   return [...visible];
 }
 
-function callOutput(body: JsonObject | undefined, callId: string): string {
-  const input = Array.isArray(body?.input) ? body.input : [];
-  const output = input.find(
-    (entry) =>
-      isJsonObject(entry) && entry.type === "function_call_output" && entry.call_id === callId,
-  );
-  return isJsonObject(output) && typeof output.output === "string"
-    ? output.output
-    : JSON.stringify(output);
-}
-
 describe("native Codex computer deny", () => {
   it("disables installed Computer Use plugins from the next turn and keeps shell, view_image and node_repl", async () => {
-    const native = await createCodexNativeTestState(path.join(tempDir, "native"));
-    const childEnv = Object.fromEntries(
-      Object.entries(native.env).filter(
-        (entry): entry is [string, string] => entry[1] !== undefined,
-      ),
-    );
-    for (const [name, value] of Object.entries(native.env)) {
-      if (name !== "PATH") {
-        vi.stubEnv(name, value);
-      }
-    }
-    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(tempDir, "state"));
+    const { native, startClient, runParams, writeConfig } = await createNativeRunFixture();
     await seedRunSessionOwnerForTest("session-1", "agent:main:session-1");
     const serverScript = path.join(native.tmp, "mcp-fixture.mjs");
     await fs.writeFile(serverScript, MCP_SERVER);
@@ -290,40 +236,27 @@ describe("native Codex computer deny", () => {
         last_refresh: new Date().toISOString(),
       }),
     );
-    await fs.writeFile(
-      path.join(native.codexHome, "config.toml"),
-      [
-        `model="${MODEL}"`,
-        'model_provider="computer-deny-fixture"',
-        `chatgpt_base_url="http://127.0.0.1:${backendAddress.port}"`,
-        'cli_auth_credentials_store="file"',
-        'web_search="disabled"',
-        'approval_policy="never"',
-        'sandbox_mode="read-only"',
-        "allow_login_shell=false",
-        "[features]",
-        "shell_snapshot=false",
-        "plugins=true",
-        "remote_plugin=true",
-        "[analytics]",
-        "enabled=false",
-        "[feedback]",
-        "enabled=false",
-        ...PLUGINS.flatMap((plugin) =>
-          plugin.remote || plugin.project ? [] : [`[plugins."${plugin.id}"]`, "enabled=true"],
-        ),
-        `[projects."${await fs.realpath(native.cwd)}"]`,
-        'trust_level="trusted"',
-        "[model_providers.computer-deny-fixture]",
-        'name="OpenAI"',
-        'base_url="https://api.openai.com/v1"',
-        'wire_api="responses"',
-        "requires_openai_auth=false",
-        "supports_websockets=false",
-        "request_max_retries=0",
-        "stream_max_retries=0",
-      ].join("\n"),
-    );
+    await writeConfig("computer-deny-fixture", [
+      `chatgpt_base_url="http://127.0.0.1:${backendAddress.port}"`,
+      'cli_auth_credentials_store="file"',
+      'web_search="disabled"',
+      'approval_policy="never"',
+      'sandbox_mode="read-only"',
+      "allow_login_shell=false",
+      "[features]",
+      "shell_snapshot=false",
+      "plugins=true",
+      "remote_plugin=true",
+      "[analytics]",
+      "enabled=false",
+      "[feedback]",
+      "enabled=false",
+      ...PLUGINS.flatMap((plugin) =>
+        plugin.remote || plugin.project ? [] : [`[plugins."${plugin.id}"]`, "enabled=true"],
+      ),
+      `[projects."${await fs.realpath(native.cwd)}"]`,
+      'trust_level="trusted"',
+    ]);
     await fs.mkdir(path.join(native.cwd, ".codex"), { recursive: true });
     await fs.writeFile(
       path.join(native.cwd, ".codex/config.toml"),
@@ -337,21 +270,7 @@ describe("native Codex computer deny", () => {
       if (client) {
         return client;
       }
-      const startOptions = options?.startOptions;
-      assert(startOptions);
-      const created = await createIsolatedCodexAppServerClient({
-        ...options,
-        startOptions: {
-          ...startOptions,
-          managedCommandOrder: "package-only",
-          transport: "stdio",
-          args: startOptions.args ?? ["app-server"],
-          cwd: native.cwd,
-          headers: {},
-          env: childEnv,
-          clearEnv: Object.keys(process.env).filter((name) => !(name in childEnv)),
-        },
-      });
+      const created = await startClient(options);
       const request = created.request.bind(created);
       for (const method of ["plugin/installed", "plugin/reconcile"]) {
         await (request as (...args: unknown[]) => Promise<unknown>)(method, {});
@@ -404,13 +323,7 @@ describe("native Codex computer deny", () => {
     };
 
     const run = async (deny: string[]) => {
-      const params = createParams(path.join(tempDir, "session.jsonl"), native.cwd, {
-        prompt: "Reply DONE.",
-      });
-      params.modelId = MODEL;
-      params.model = { ...params.model, id: MODEL, name: MODEL };
-      params.timeoutMs = 60_000;
-      params.permissionMode = "full";
+      const params = runParams("session.jsonl", "Reply DONE.");
       assert(params.config);
       params.config = { ...params.config, tools: { ...params.config.tools, deny } };
       params.pluginHarnessToolPolicyRestricted = false;

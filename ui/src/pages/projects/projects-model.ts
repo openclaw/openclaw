@@ -30,7 +30,7 @@ import { roleProjectsPatch } from "./project-access.ts";
 
 registerSessionOrganizationEnglish();
 
-export type ProjectsOperation = "register" | "clone" | "rename" | "remove" | "access";
+type ProjectsOperation = "register" | "clone" | "rename" | "remove" | "access";
 
 const byDisplayName = (left: ProjectRecord, right: ProjectRecord) =>
   left.displayName.localeCompare(right.displayName);

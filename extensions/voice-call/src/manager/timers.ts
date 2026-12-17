@@ -8,6 +8,7 @@ type TimerContext = Pick<
   CallManagerContext,
   | "activeCalls"
   | "maxDurationTimers"
+  | "endCallOperations"
   | "config"
   | "transcriptWaiters"
   | "trackCallWork"
@@ -15,7 +16,12 @@ type TimerContext = Pick<
 >;
 type MaxDurationTimerContext = Pick<
   TimerContext,
-  "activeCalls" | "maxDurationTimers" | "config" | "trackCallWork" | "isStopping"
+  | "activeCalls"
+  | "maxDurationTimers"
+  | "endCallOperations"
+  | "config"
+  | "trackCallWork"
+  | "isStopping"
 >;
 type TranscriptWaiterContext = Pick<TimerContext, "transcriptWaiters">;
 
@@ -70,7 +76,18 @@ export function startMaxDurationTimer(params: {
           `[voice-call] Max duration reached (${Math.ceil(maxDurationMs / 1000)}s), ending call ${params.callId}`,
         );
         try {
-          const result = await params.onTimeout(params.callId);
+          const joinedPendingEnd = params.ctx.endCallOperations.has(params.callId);
+          let result = await params.onTimeout(params.callId);
+          const current = params.ctx.activeCalls.get(params.callId);
+          if (
+            !result.success &&
+            joinedPendingEnd &&
+            !params.ctx.isStopping() &&
+            current &&
+            !TerminalStates.has(current.state)
+          ) {
+            result = await params.onTimeout(params.callId);
+          }
           if (!result.success) {
             console.warn(
               `[voice-call] Failed to end max-duration call ${params.callId}: ${result.error ?? "unknown error"}`,

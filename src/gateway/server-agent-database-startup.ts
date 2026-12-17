@@ -2,10 +2,7 @@ import { listAgentIds, resolveAgentDir } from "../agents/agent-scope-config.js";
 import { resolveAuthProfileDatabasePath } from "../agents/auth-profiles/sqlite.js";
 import { isPreparedModelRuntimePluginLifecycleFailure } from "../agents/prepared-model-runtime.errors.js";
 import { getRuntimeConfigSourceSnapshot } from "../config/runtime-snapshot.js";
-import {
-  isConfiguredAgentDatabaseTarget,
-  resolveConfiguredAgentDatabaseTargets,
-} from "../config/sessions/targets.js";
+import { assertAgentDatabaseConfiguration } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
@@ -20,18 +17,6 @@ import {
 import { isSameOpenClawAgentDatabasePath } from "../state/openclaw-agent-db.paths.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import type { GatewaySessionFactsBackfillScheduler } from "./server-startup-session-migration.js";
-
-function assertAgentDatabaseConfiguration(
-  cfg: OpenClawConfig,
-  agentId: string,
-  paths: readonly string[],
-  env: NodeJS.ProcessEnv,
-) {
-  const targets = resolveConfiguredAgentDatabaseTargets(cfg, { env, agentId });
-  if (paths.some((pathname) => !isConfiguredAgentDatabaseTarget(targets, agentId, pathname))) {
-    throw new Error(`Agent ${agentId} database configuration changed during startup inspection`);
-  }
-}
 
 export function activateGatewayAgentDatabaseStartup(params: {
   admission: ReturnType<typeof getAgentDatabaseStartupAdmission>;
@@ -73,23 +58,6 @@ export function activateGatewayAgentDatabaseStartup(params: {
     isCurrent: params.isCurrent,
     preparationReady: params.preparationReady,
     waitForPostReadyWork: params.waitForPostReadyWork,
-    verifyIntegrity: (input) =>
-      runWithSpawnBroker(broker, async () => {
-        const { verifyAgentDatabaseStartupIntegrity } =
-          await import("../state/agent-database-startup-verification.js");
-        await verifyAgentDatabaseStartupIntegrity({
-          ...input,
-          assertCurrent: input.configurationBound
-            ? createPreparationGuard(
-                input.agentId,
-                input.paths,
-                input.env,
-                input.signal,
-                input.assertCurrent,
-              )
-            : input.assertCurrent,
-        });
-      }),
     captureReadAdmission: ({ agentId, paths, env, signal, assertCurrent }) =>
       createPreparationGuard(agentId, paths, env, signal, assertCurrent),
     openAgent: ({ agentId, paths, env, signal, assertCurrent }) =>

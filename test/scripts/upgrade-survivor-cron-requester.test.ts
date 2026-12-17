@@ -491,14 +491,13 @@ import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 const root = process.env.UNIT_ROOT;
 const scopes = ["operator.read", "operator.sessions.read", "operator.sessions.write", "operator.cron"];
-const refusal = "I did not run this automation. The automation’s original Gateway access wasn’t saved, so it can’t be checked. Open it on the Automations page and enable it again while signed in.";
 const db = new DatabaseSync(path.join(root, "state/state/openclaw.sqlite"));
 let enabled = true, checked = true, revision = "initial", lastRunAtMs;
 let uiSocket, clickCount = 0, nextId = 0, enabledReads = 0, enabledRenderObserved = false;
 const events = [];
 const saveEvents = () => fs.writeFileSync(path.join(root, "events.json"), JSON.stringify(events));
 const hello = { auth: { scopes }, server: { version: "2026.12.6", commit: "dfd1af4", buildId: "candidate-build" } };
-const get = () => ({ id: "saved-job", enabled, configRevision: revision, state: lastRunAtMs ? { lastRunAtMs, lastRunStatus: "error", lastError: refusal } : {} });
+const get = () => ({ id: "saved-job", enabled, configRevision: revision, state: lastRunAtMs ? { lastRunAtMs, lastRunStatus: "ok" } : {} });
 const emit = (socket, event, frame) => socket.emit(event, event === "message" ? JSON.stringify(frame) : { payload: JSON.stringify(frame) });
 class WebSocket extends EventEmitter {
   static CLOSED = 3;
@@ -513,7 +512,10 @@ class WebSocket extends EventEmitter {
         return;
       }
       payload = get();
-    } else if (request.method === "cron.run" && !lastRunAtMs) { lastRunAtMs = 1; payload = {}; }
+    } else if (request.method === "cron.run" && !lastRunAtMs) {
+      lastRunAtMs = 1; payload = {};
+      fs.writeFileSync(path.join(root, "cron-requester-service.json"), JSON.stringify({ requests: 1, effects: 1, authorityResults: [] }));
+    }
     else throw Error("Unexpected fixture RPC " + request.method);
     queueMicrotask(() => emit(this, "message", { type: "res", id: request.id, ok: true, payload }));
   }
@@ -551,7 +553,7 @@ async function isChecked() {
 }
 const toggle = { waitFor: async () => {}, isChecked, click: async () => click(), uncheck: async () => { click(); throw Error("Clicking the checkbox did not change its state"); }, check: async () => { click(); throw Error("Clicking the checkbox did not change its state"); } };
 let onSocket;
-const page = { on: (event, callback) => { if (event === "websocket") onSocket = callback; }, goto: async () => { uiSocket = new EventEmitter(); onSocket(uiSocket); emit(uiSocket, "framesent", { type: "req", id: "hello", method: "connect" }); emit(uiSocket, "framereceived", { type: "res", id: "hello", ok: true, payload: hello }); }, locator: (selector) => selector.includes("cron-toggle-enabled") ? toggle : { click: async () => {}, textContent: async () => refusal }, screenshot: async () => {}, reload: async () => {} };
+const page = { on: (event, callback) => { if (event === "websocket") onSocket = callback; }, goto: async () => { uiSocket = new EventEmitter(); onSocket(uiSocket); emit(uiSocket, "framesent", { type: "req", id: "hello", method: "connect" }); emit(uiSocket, "framereceived", { type: "res", id: "hello", ok: true, payload: hello }); }, locator: (selector) => selector.includes("cron-toggle-enabled") ? toggle : { click: async () => {}, textContent: async () => "" }, screenshot: async () => {}, reload: async () => {} };
 globalThis.__cronUiFixture = { WebSocket, chromium: { launch: async () => ({ newPage: async () => page, close: async () => {} }) } };
 const ws = pathToFileURL(path.join(root, "ws.cjs")).href;
 const browser = pathToFileURL(path.join(root, "browser.cjs")).href;

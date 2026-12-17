@@ -27,11 +27,11 @@ import {
 import { disposeCodeModeResults } from "./code-mode-results.js";
 import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
 import { participationToolMatcher } from "./participation-ceiling.js";
+import { readToolInputHint, readToolOutputHint } from "./published-tool-schema-hints.js";
 import type { ToolDefinition } from "./sessions/index.js";
 import { isCoreCodingSurfaceToolName } from "./tool-catalog.js";
 import { filterToolEntries } from "./tool-operation-policy.js";
 import { normalizeToolPolicyName } from "./tool-policy-shared.js";
-import { compactToolInputHint, compactToolOutputHint } from "./tool-schema-hints.js";
 import { createFamilyVisibility, dispatchRepeatable } from "./tool-search-catalog-visibility.js";
 import {
   getToolSearchCatalogDescriptors,
@@ -101,15 +101,11 @@ function discoveryInputSchema(entry: ToolSearchCatalogDescriptor) {
 }
 
 export function describeToolSearchCatalogEntry(entry: ToolSearchCatalogDescriptor) {
-  const {
-    mcp,
-    input: _input,
-    ...descriptor
-  } = compactToolSearchCatalogEntry(entry, {
-    fullInstructions: true,
-  });
+  const { mcp, ...descriptor } = compactCatalogMetadata(entry, entry.mcp?.instructions);
+  const output = toolSearchCatalogOutputHint(entry);
   return {
     ...descriptor,
+    ...(output ? { output } : {}),
     ...(entry.listedMcpInputSchema === null
       ? {
           parameters: null,
@@ -262,7 +258,7 @@ export function isDirectVisibleCatalogTool(
 const MAX_DIRECT_MCP_SCHEMA_BYTES = 8_192;
 
 export function selectDirectMcpToolNames(
-  tools: readonly AnyAgentTool[],
+  tools: readonly CatalogTool[],
   pinnedToolNames: ReadonlySet<string> | undefined,
   selection?: ToolSearchSelection,
 ): Set<string> {
@@ -275,7 +271,9 @@ export function selectDirectMcpToolNames(
     const { source, mcp } = classifyAgentToolSource(tool);
     return (
       source === "mcp" &&
-      (explicitPlacement || !mcp?.instructions) &&
+      (explicitPlacement ||
+        !mcp?.instructions ||
+        (pinnedToolNames && getPluginToolMeta(tool)?.alwaysLoadedRank !== undefined)) &&
       nameCounts.get(tool.name) === 1
     );
   });
@@ -608,16 +606,15 @@ export function visibleCatalogEntries(
   );
 }
 
-export function compactToolSearchCatalogEntry(
-  entry: ToolSearchCatalogDescriptor,
-  options: { fullInstructions?: boolean } = {},
-) {
-  const output =
-    entry.source === "openclaw" ? compactToolOutputHint(entry.outputSchema) : undefined;
-  const fullInstructions = entry.mcp?.instructions;
-  const instructions = options.fullInstructions
-    ? fullInstructions
-    : compactMcpInstructions(fullInstructions);
+export function toolSearchCatalogInputHint(entry: ToolSearchCatalogDescriptor) {
+  return entry.source === "client" ? "unknown" : readToolInputHint(discoveryInputSchema(entry));
+}
+
+export function toolSearchCatalogOutputHint(entry: ToolSearchCatalogDescriptor) {
+  return entry.source === "openclaw" ? readToolOutputHint(entry.outputSchema) : undefined;
+}
+
+function compactCatalogMetadata(entry: ToolSearchCatalogDescriptor, instructions?: string) {
   const mcp = entry.mcp
     ? {
         serverName: entry.mcp.serverName,
@@ -627,7 +624,6 @@ export function compactToolSearchCatalogEntry(
         ...(instructions ? { instructions } : {}),
       }
     : undefined;
-  const instructionsHint = options.fullInstructions ? undefined : instructionsHintForEntry(entry);
   return {
     id: entry.id,
     source: entry.source,
@@ -636,8 +632,15 @@ export function compactToolSearchCatalogEntry(
     name: entry.name,
     label: entry.label,
     description: entry.description,
-    input:
-      entry.source === "client" ? "unknown" : compactToolInputHint(discoveryInputSchema(entry)),
+  };
+}
+
+export function compactToolSearchCatalogEntry(entry: ToolSearchCatalogDescriptor) {
+  const output = toolSearchCatalogOutputHint(entry);
+  const instructionsHint = instructionsHintForEntry(entry);
+  return {
+    ...compactCatalogMetadata(entry, compactMcpInstructions(entry.mcp?.instructions)),
+    input: toolSearchCatalogInputHint(entry),
     ...(instructionsHint ? { instructionsHint } : {}),
     ...(output ? { output } : {}),
   };
