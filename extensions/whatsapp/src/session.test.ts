@@ -343,6 +343,58 @@ describe("web session", () => {
     expect(logContent).not.toContain("upload failed, reason");
   });
 
+  it("inherits restrictive logging.level thresholds (error/fatal) and config reloads on non-verbose Baileys sockets", async () => {
+    const logPath = path.join(createTempAuthDir("openclaw-wa-threshold-log"), "session.log");
+    setLoggerOverride({ level: "error", file: logPath });
+    await createWaSocket(false, false, {
+      authDir: createTempAuthDir("openclaw-wa-threshold-auth"),
+    });
+    const passed = readLastSocketOptions();
+    const passedLogger = (
+      passed as {
+        logger?: {
+          warn?: (...args: unknown[]) => void;
+          error?: (...args: unknown[]) => void;
+          fatal?: (...args: unknown[]) => void;
+          child?: (bindings?: Record<string, unknown>) => {
+            warn?: (...args: unknown[]) => void;
+            error?: (...args: unknown[]) => void;
+            fatal?: (...args: unknown[]) => void;
+          };
+        };
+      }
+    ).logger;
+
+    const childLogger = passedLogger?.child?.({ class: "baileys" });
+    passedLogger?.warn?.({ opName: "GqlWarn" }, "suppressed-at-error-level-root-warn");
+    childLogger?.warn?.({ opName: "GqlWarn" }, "suppressed-at-error-level-child-warn");
+    childLogger?.error?.({ opName: "MexErr" }, "allowed-at-error-level-child-error");
+
+    await vi.waitFor(() => {
+      const content = fsSync.readFileSync(logPath, "utf8");
+      expect(content).toContain("allowed-at-error-level-child-error");
+    });
+
+    const atErrorLevel = fsSync.readFileSync(logPath, "utf8");
+    expect(atErrorLevel).not.toContain("suppressed-at-error-level-root-warn");
+    expect(atErrorLevel).not.toContain("suppressed-at-error-level-child-warn");
+
+    // Simulate config reload tightening logging.level to fatal on the existing socket logger
+    setLoggerOverride({ level: "fatal", file: logPath });
+    passedLogger?.warn?.("suppressed-after-reload-fatal-warn");
+    childLogger?.error?.("suppressed-after-reload-fatal-error");
+    childLogger?.fatal?.("allowed-after-reload-fatal");
+
+    await vi.waitFor(() => {
+      const content = fsSync.readFileSync(logPath, "utf8");
+      expect(content).toContain("allowed-after-reload-fatal");
+    });
+
+    const atFatalLevel = fsSync.readFileSync(logPath, "utf8");
+    expect(atFatalLevel).not.toContain("suppressed-after-reload-fatal-warn");
+    expect(atFatalLevel).not.toContain("suppressed-after-reload-fatal-error");
+  });
+
   it("advertises WhatsApp's live version over a stale Baileys pin, else logs the fallback", async () => {
     const logPath = path.join(createTempAuthDir("openclaw-wa-version-log"), "session.log");
     setLoggerOverride({ level: "warn", file: logPath });

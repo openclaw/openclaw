@@ -333,12 +333,9 @@ async function createWaSocketInternal(
   opts: NonNullable<Parameters<typeof createWaSocket>[2]>,
   receiveMode: "normal" | "directory",
 ): Promise<ReturnType<typeof makeWASocket>> {
-  const baseLogger = getChildLogger(
-    { module: "baileys" },
-    {
-      level: verbose ? "info" : "warn",
-    },
-  );
+  const baseLogger = verbose
+    ? getChildLogger({ module: "baileys" }, { level: "info" })
+    : getChildLogger({ module: "baileys" });
   const rawLogger = toPinoLikeLogger(baseLogger, verbose ? "info" : "warn");
   const logger = verbose ? rawLogger : wrapSanitizedBaileysLogger(rawLogger);
   const authDir = resolveUserPath(opts.authDir ?? resolveDefaultWebAuthDir());
