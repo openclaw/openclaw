@@ -486,8 +486,9 @@ export class TranscriptReadingPosition {
       this.syncColumn();
       this.syncVirtual();
     } else {
+      const target = element.scrollTop + drift;
       this.syncVirtual();
-      this.scrollTo(element.scrollTop + drift);
+      this.scrollTo(target);
     }
     const applied = this.logicalOffset(element) - logical;
     anchor.logical += applied;
