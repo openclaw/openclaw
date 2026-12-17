@@ -8,11 +8,11 @@
     },
     {
       "source": "/channels/telegram/rich-messages",
-      "destination": "/channels/telegram/messaging#rich-messages-and-approvals"
+      "destination": "/channels/telegram/rich-messages-and-media#rich-messages-and-approvals"
     },
     {
       "source": "/channels/telegram/media",
-      "destination": "/channels/telegram/messaging#media-and-attachments"
+      "destination": "/channels/telegram/rich-messages-and-media#media-and-attachments"
     },
     {
       "source": "/channels/telegram/events",
@@ -1696,6 +1696,7 @@
                       "channels/telegram/setup",
                       "channels/telegram/access-control",
                       "channels/telegram/messaging",
+                      "channels/telegram/rich-messages-and-media",
                       "channels/telegram/transports",
                       "channels/telegram/mini-app",
                       "channels/telegram/troubleshooting"
