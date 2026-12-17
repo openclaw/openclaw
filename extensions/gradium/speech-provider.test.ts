@@ -76,6 +76,42 @@ describe("gradium speech provider", () => {
     },
   );
 
+  it.each([
+    [undefined, undefined, "YTpq7expH9539ERJ"],
+    ["   ", " ", "YTpq7expH9539ERJ"],
+    [" configured ", " ", "configured"],
+    [" configured ", " override ", "override"],
+  ] as const)(
+    "resolves voiceId=%s and override=%s before synthesis",
+    async (configured, override, expected) => {
+      const gradium = {
+        ...request.providerConfig,
+        ...(configured !== undefined && { voiceId: configured }),
+      };
+      const providerConfig = provider.resolveConfig?.({
+        cfg: request.cfg,
+        rawConfig: { providers: { gradium } },
+        timeoutMs: request.timeoutMs,
+      });
+      assert(providerConfig);
+      await provider.synthesize({
+        ...request,
+        providerConfig,
+        ...(override !== undefined && { providerOverrides: { voiceId: override } }),
+      });
+      expectRequest({ voice_id: expected, output_format: "wav" });
+    },
+  );
+
+  it("uses Emma for telephony when no voice is configured", async () => {
+    await synthesizeTelephony(request);
+    expectRequest({ output_format: "ulaw_8000" });
+    expect(await provider.listVoices?.({})).toContainEqual({
+      id: "YTpq7expH9539ERJ",
+      name: "Emma",
+    });
+  });
+
   it("applies the configured media byte cap to synthesized audio", async () => {
     const streamed = createStreamingResponse({ chunkCount: 20, chunkSize: 1024, byte: 121 });
     fetchMock.mockResolvedValue(streamed.response);

@@ -699,11 +699,6 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
     })),
   }));
 
-  // mock-isolation: Compaction hooks use fixture tools without consulting the active channel registry.
-  vi.doMock("../channel-tools.js", () => ({
-    resolveChannelMessageToolHints: vi.fn(() => undefined),
-  }));
-
   mockCompactHooksTools(createOpenClawCodingToolsMock);
 
   vi.doMock("./replay-history.js", () => ({
@@ -834,16 +829,6 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
     resolveChannelCapabilities: vi.fn(() => undefined),
   }));
 
-  vi.doMock("../../utils/message-channel.js", async () => {
-    const actual = await vi.importActual<typeof import("../../utils/message-channel.js")>(
-      "../../utils/message-channel.js",
-    );
-    return {
-      ...actual,
-      normalizeMessageChannel: vi.fn(() => undefined),
-    };
-  });
-
   vi.doMock("../embedded-agent-helpers/turns.js", async () => {
     const actual = await vi.importActual<typeof import("../embedded-agent-helpers/turns.js")>(
       "../embedded-agent-helpers/turns.js",
@@ -873,7 +858,8 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
   }));
 
   // mock-isolation: Compaction fixtures capture prepared prompt inputs without loading ambient prompt owners.
-  vi.doMock("../system-prompt-config.js", () => ({
+  vi.doMock("../system-prompt-config.js", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("../system-prompt-config.js")>()),
     buildConfiguredAgentSystemPrompt: buildConfiguredAgentSystemPromptMock,
   }));
 

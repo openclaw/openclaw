@@ -404,6 +404,7 @@ export async function resolveMatrixIngressContent(config: {
   }
   if (
     preflightMedia &&
+    !filename?.trim() &&
     bodyText &&
     bodyText !== preflightMedia.placeholder &&
     isLikelyBareFilename(bodyText)

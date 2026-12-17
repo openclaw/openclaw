@@ -64,6 +64,9 @@ enum ClientCredentialStartup {
                 let sentence = result.stderr[start.lowerBound...].prefix(while: { !$0.isNewline })
                 throw GatewayServiceSchemaRefusal(message: String(sentence))
             }
+            if !result.timedOut, let invalidConfig = InvalidStartupConfigError(diagnostic: detail) {
+                throw invalidConfig
+            }
             throw OpenClawNativeStateError("Could not prepare local client credentials. " + detail.suffix(4000))
         }
     }

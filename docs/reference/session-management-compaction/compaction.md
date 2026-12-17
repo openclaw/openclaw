@@ -72,7 +72,11 @@ window together with the requested output; otherwise the cold request serves the
 checkpoint. The cold request uses the latest context measurement to scale its
 history budget only when the provider, model, and API match the summarizer.
 This leaves room for summary output even with dense content such as JSON or
-source code.
+source code. If the provider rejects a cold request for exceeding the context
+window without reporting an input token count, the next cold attempt applies
+the safety margin to the history it actually sent. This can shorten older tool
+results or omit earlier messages from the summary request. The stored transcript
+stays intact.
 
 ## Compaction settings
 

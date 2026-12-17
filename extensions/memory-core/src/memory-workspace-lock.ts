@@ -139,11 +139,6 @@ export async function withMemoryWorkspacePreparation<T>(
   return await inProcessMemoryWorkspaceLocks.enqueue(key, prepare);
 }
 
-export function bindMemoryWorkspaceLock<T>(task: () => Promise<T>): () => Promise<T> {
-  const scope = memoryWorkspaceLockScopes.getStore();
-  return scope ? () => memoryWorkspaceLockScopes.run(scope, task) : task;
-}
-
 export async function withMemoryWorkspaceLock<T>(
   workspaceDir: string,
   task: () => Promise<T>,

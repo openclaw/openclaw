@@ -1,6 +1,8 @@
-import { TOOL_NAME_SEPARATOR } from "../../agents/agent-bundle-mcp-names.js";
 import { runWithSessionMcpRequestSignal } from "../../agents/agent-bundle-mcp-request-context.js";
-import { loadSessionMcpConfig } from "../../agents/agent-bundle-mcp-runtime-config.js";
+import {
+  listSessionMcpNamespaces,
+  loadSessionMcpConfig,
+} from "../../agents/agent-bundle-mcp-runtime-config.js";
 import {
   acquireSessionMcpRuntime,
   materializeBundleMcpToolsForRun,
@@ -11,15 +13,16 @@ import {
 } from "../../agents/agent-bundle-mcp-webchat-requester.js";
 import { resolveAgentDir } from "../../agents/agent-scope-config.js";
 import {
-  applyEmbeddedAttemptToolsAllow,
-  shouldCreateBundleMcpRuntimeForAttempt,
-} from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+  applyEmbeddedToolGrant,
+  shouldCreateBundleMcpRuntimeForGrant,
+} from "../../agents/embedded-agent-runner/run/attempt-tool-grant.js";
 import { applyGatewayToolPolicy } from "../../agents/gateway-tool-policy.js";
 import type { AnyAgentTool } from "../../agents/tools/common.js";
 import type { SessionToolOverrides } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logInfo } from "../../logger.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
+import type { ToolGrant } from "../../shared/tool-grant.js";
 
 const MISSING_GATEWAY_ACTIONS_PREFIX = "Gateway tool policy requires tools.gatewayPolicy.actions.";
 
@@ -40,9 +43,9 @@ function omittedForMissingGatewayActions(error: unknown): boolean {
 
 export function selectWorkerMcpAppGrant(
   appTools: readonly AnyAgentTool[],
-  toolsAllow: string[] | undefined,
+  toolsAllow: ToolGrant | undefined,
 ): AnyAgentTool[] {
-  return applyEmbeddedAttemptToolsAllow([...appTools], toolsAllow, {
+  return applyEmbeddedToolGrant([...appTools], toolsAllow, {
     toolMeta: getPluginToolMeta,
   });
 }
@@ -70,7 +73,7 @@ export async function loadWorkerConfiguredMcpTools(params: {
   sessionKey?: string;
   workspaceDir: string;
   agentDir?: string;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   fixedListing?: boolean;
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;
   toolDenylist?: string[];
@@ -96,18 +99,11 @@ export async function loadWorkerConfiguredMcpTools(params: {
   };
   let resolved: ReturnType<typeof loadSessionMcpConfig> | undefined;
   const resolveMcp = () => (resolved ??= loadSessionMcpConfig(mcpConfig));
-  const allowed = shouldCreateBundleMcpRuntimeForAttempt({
+  const allowed = shouldCreateBundleMcpRuntimeForGrant({
     toolsEnabled: true,
     toolsAllow: params.fixedListing ? undefined : params.toolsAllow,
-    resolveConfiguredMcpNamespaces: () => {
-      const { loaded, safeServerNamesByServer } = resolveMcp();
-      return configuredServerNames(config).flatMap((name) => {
-        const safeName = Object.hasOwn(loaded.mcpServers, name)
-          ? safeServerNamesByServer.get(name)
-          : undefined;
-        return safeName ? [`${safeName}${TOOL_NAME_SEPARATOR}`] : [];
-      });
-    },
+    resolveConfiguredMcpNamespaces: () =>
+      listSessionMcpNamespaces(resolveMcp(), configuredServerNames(config)),
   });
   if (!allowed || Object.keys(resolveMcp().loaded.mcpServers).length === 0) {
     return undefined;

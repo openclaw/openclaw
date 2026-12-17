@@ -26,6 +26,7 @@ import { DefaultResourceLoader } from "../../src/agents/sessions/resource-loader
 import { SessionManager } from "../../src/agents/sessions/session-manager.js";
 import { SettingsManager } from "../../src/agents/sessions/settings-manager.js";
 import { createUserTurnTranscriptRecorder } from "../../src/sessions/user-turn-transcript.js";
+import { activateBenchmarkBaseline } from "../lib/benchmark-baseline.ts";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
@@ -44,10 +45,7 @@ const iterations = Number(values.iterations);
 assert(Number.isSafeInteger(iterations) && iterations > 0);
 assert(values.mode === "timing" || values.mode === "allocation");
 assert(["admission", "checkpoint", "tool-boundary"].includes(values.scenario));
-if (values["baseline-dir"]) {
-  process.env.OPENCLAW_BENCH_BASELINE_DIR = path.resolve(values["baseline-dir"]);
-  await import("./worker-retained-heap-preload.ts");
-}
+await activateBenchmarkBaseline(values["baseline-dir"]);
 const { steerActiveSessionWithOptionalDeliveryWait } =
   await import("../../src/agents/embedded-agent-runner/run/attempt-queue-message.js");
 const holdMs = Number(values["hold-ms"]);

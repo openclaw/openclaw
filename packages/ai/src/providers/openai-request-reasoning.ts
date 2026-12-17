@@ -3,12 +3,11 @@ import {
   resolveOpenAIThinkingApi,
 } from "@openclaw/model-catalog-core/model-catalog-types";
 import { clampThinkingLevel } from "../model-utils.js";
-import { isKnownOpenAIEndpoint } from "../transports/openai-completions-compat.js";
+import { resolveOpenAIRequestReasoningEfforts } from "../transports/openai-completions-compat.js";
 import { resolveOpenAIReasoningEffortMap } from "../transports/openai-reasoning-compat.js";
 import type { Api, Model, ModelThinkingLevel, SimpleStreamOptions } from "../types.js";
 import {
   normalizeOpenAIReasoningEffort,
-  resolveOpenAIModelReasoningEfforts,
   resolveOpenAIReasoningEffortForModel,
   resolveOpenAIReasoningEffortMapping,
   supportsOpenAIReasoningEffort,
@@ -42,13 +41,7 @@ export function resolveOpenAIRequestReasoning(
     mapped !== undefined ? mapped?.trim() : reasoning === undefined ? undefined : requested;
   const normalizedIntent = normalizeOpenAIReasoningEffort(intent ?? "off");
   const disabled = requested === "off" || requested === "none";
-  const supported = resolveOpenAIModelReasoningEfforts(
-    disabled &&
-      resolveOpenAIThinkingApi(model.api) !== "openai-chatgpt-responses" &&
-      !isKnownOpenAIEndpoint(model)
-      ? { compat: model.compat }
-      : model,
-  );
+  const supported = resolveOpenAIRequestReasoningEfforts(model, requested);
   const effort =
     !model.reasoning || supported?.length === 0 || intent === undefined
       ? undefined

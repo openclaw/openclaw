@@ -12,9 +12,8 @@ Who may talk to the Telegram bot, in DMs and in groups, and what they may make i
 
 Changes to `dmPolicy`, `allowFrom`, `groupAllowFrom`, and `groupPolicy` apply to
 new admissions without reconnecting Telegram, at both the channel root and under
-`accounts.<accountId>`. An already admitted turn keeps its captured settings.
-Account creation/removal, tokens, transport settings, and native command
-registration still refresh the channel.
+`accounts.<accountId>`. Account creation/removal, tokens, transport settings, and
+native command registration refresh the channel.
 
 ## Access control and activation
 
@@ -24,25 +23,13 @@ In groups and forum topics, an explicit mention of the configured bot handle add
 
 <Tabs>
   <Tab title="DM policy">
-    `channels.telegram.dmPolicy` controls direct message access:
+    `channels.telegram.dmPolicy` (default `pairing`) and `channels.telegram.allowFrom` follow the shared [DM policies](/channels/pairing#dm-policies). Telegram specifics:
 
-    - `pairing` (default)
-    - `allowlist` (requires at least one sender ID in `allowFrom`)
-    - `open` (requires `allowFrom` to include `"*"`)
-    - `disabled`
-
-    `dmPolicy: "open"` with `allowFrom: ["*"]` lets any Telegram account that finds or guesses the bot username command the bot. Use it only for intentionally public bots with tightly restricted tools. One-owner bots should use `allowlist` with numeric user IDs.
-
-    `channels.telegram.allowFrom` accepts numeric Telegram user IDs. `telegram:` / `tg:` prefixes are accepted and normalized.
-    In multi-account configs, a restrictive top-level `channels.telegram.allowFrom` is a safety boundary. An account-level `allowFrom: ["*"]` does not make that account public unless the merged effective allowlist still contains an explicit wildcard.
-    `dmPolicy: "allowlist"` with empty `allowFrom` blocks all DMs and is rejected by config validation.
-    Setup asks for numeric user IDs only. Older setups may have `@username` allowlist entries. Run `openclaw doctor --fix` to resolve them to numeric IDs. That resolution is best-effort and requires a Telegram bot token.
-    If you previously relied on pairing-store allowlist files, `openclaw doctor --fix` can recover entries into `channels.telegram.allowFrom` for allowlist flows. One such case is a `dmPolicy: "allowlist"` that has no explicit IDs yet.
-
-    For one-owner bots, prefer `dmPolicy: "allowlist"` with explicit numeric `allowFrom` IDs over depending on previous pairing approvals.
-
-    Common confusion: DM pairing approval does not mean "this sender is authorized everywhere." Pairing grants DM access only. To also set `commands.ownerAllowFrom` when no command owner exists yet, approve with `openclaw pairing approve telegram <code> --owner` or select the Control UI's explicit owner checkbox. That gives owner-only commands and exec approvals an explicit operator account. Group sender authorization still comes from explicit config allowlists.
-    To be authorized for both DMs and group commands with one identity, put your numeric Telegram user ID in `channels.telegram.allowFrom`. For owner-only commands, make sure `commands.ownerAllowFrom` contains `telegram:<your user id>`. If an already-approved sender lacks owner access, the refusal from an owner-only command shows the exact configuration command for the operator to run. The consumed pairing code cannot be reused.
+    - `allowFrom` accepts numeric Telegram user IDs. `telegram:` / `tg:` prefixes are accepted and normalized. Setup asks for numeric IDs only; `openclaw doctor --fix` resolves older `@username` entries to numeric IDs (best-effort, requires a bot token).
+    - `dmPolicy: "allowlist"` with empty `allowFrom` is rejected by config validation. `openclaw doctor --fix` can recover pairing-store entries into `allowFrom` for allowlist flows.
+    - `dmPolicy: "open"` lets any Telegram account that finds or guesses the bot username command the bot. Use it only for intentionally public bots with tightly restricted tools.
+    - In multi-account configs, a restrictive top-level `channels.telegram.allowFrom` is a safety boundary. An account-level `allowFrom: ["*"]` does not make that account public unless the merged effective allowlist still contains an explicit wildcard.
+    - To be authorized for both DMs and group commands with one identity, put your numeric user ID in `channels.telegram.allowFrom`. For owner-only commands, `commands.ownerAllowFrom` must contain `telegram:<your user id>`; see [Pairing](/channels/pairing#approve-from-the-cli) for `--owner`.
 
     Use `channels.telegram.direct.<chatId>.tools` to set the built-in tool policy for one DM. `toolsBySender` selects a sender-specific policy by typed sender key such as `channel:telegram:<userId>` or `id:<userId>`:
 
@@ -78,17 +65,9 @@ curl "https://api.telegram.org/bot<bot_token>/getUpdates"
   </Tab>
 
   <Tab title="Group policy and allowlists">
-    Two controls apply together:
+    Telegram follows the shared [group policy](/channels/groups#group-policy): `channels.telegram.groupPolicy` (`open` / `allowlist` (default) / `disabled`), the `channels.telegram.groups` allowlist (explicit IDs or `"*"`), and `groupAllowFrom` for senders. With no `groups` config, `groupPolicy: "allowlist"` blocks all groups and `groupPolicy: "open"` lets any group pass group-ID checks.
 
-    1. **Which groups are allowed** (`channels.telegram.groups`)
-       - no `groups` config, `groupPolicy: "open"`: any group passes group-ID checks
-       - no `groups` config, `groupPolicy: "allowlist"` (default): all groups blocked until you add `groups` entries (or `"*"`)
-       - `groups` configured: acts as an allowlist (explicit IDs or `"*"`)
-
-    2. **Which senders are allowed in groups** (`channels.telegram.groupPolicy`)
-       - `open` / `allowlist` (default) / `disabled`
-
-    `groupAllowFrom` filters group senders. If unset, Telegram falls back to `allowFrom`, not the pairing store. Group sender auth never inherits DM pairing-store approvals, a security boundary since `2026.2.25`.
+    If `groupAllowFrom` is unset, Telegram falls back to `allowFrom`, not the pairing store.
     `groupAllowFrom` entries should be numeric Telegram user IDs, and `telegram:` / `tg:` prefixes are normalized. Non-numeric entries are ignored. Do not put group or supergroup chat IDs here — negative chat IDs belong under `channels.telegram.groups`.
     In multi-account configs, root `channels.telegram.groups` is the shared default for accounts that omit `groups`. An account-level `groups` map replaces the root map for that account. It is not deep-merged. An explicit empty account map (`groups: {}`) keeps that account isolated from the shared groups.
     Practical pattern for one-owner bots: set your user ID in `channels.telegram.allowFrom`, leave `groupAllowFrom` unset, and allow the target groups under `channels.telegram.groups`.
@@ -162,12 +141,7 @@ curl "https://api.telegram.org/bot<bot_token>/getUpdates"
   </Tab>
 
   <Tab title="Mention behavior">
-    Group replies require mention by default. A mention can come from:
-
-    - a native `@botusername` mention, or
-    - a mention pattern in `agents.entries.*.groupChat.mentionPatterns` or `messages.groupChat.mentionPatterns`
-
-    Session-level toggles (state only, not persisted): `/activation always`, `/activation mention`. Use config for persistence:
+    Group replies require a native `@botusername` mention or a configured mention pattern by default; see [Mention gating](/channels/groups#mention-gating-default). `/activation always` and `/activation mention` change session state only. Use config for persistence:
 
 ```json5
 {
@@ -240,7 +214,7 @@ curl "https://api.telegram.org/bot<bot_token>/getUpdates"
 
     `disableAudioPreflight` applies only when audio arrives without accompanying text in a group that requires a mention. It is inherited the same way as `ingest`: a topic that leaves it unset uses the group's setting.
 
-    Group history context is bounded by `historyLimit` (default 50). Set `channels.telegram.historyLimit: 0` to disable the automatic window without deleting retained group messages or disabling explicit history reads. Permitted unmentioned messages are recorded without starting agent turns when mentions are required. See [Retained group history](/channels/telegram/messaging#retained-group-history). `openclaw doctor --fix` removes the retired `includeGroupHistoryContext` key.
+    Group history context is bounded by `historyLimit` (default 50). Set `channels.telegram.historyLimit: 0` to disable the automatic window without deleting retained group messages or disabling explicit history reads. See [Retained group history](/channels/telegram/messaging#retained-group-history). `openclaw doctor --fix` removes the retired `includeGroupHistoryContext` key.
 
     Getting the group chat ID: forward a group message to `@userinfobot` / `@getidsbot`, read `chat.id` from `openclaw logs --follow`, inspect Bot API `getUpdates`, or (once the group is allowed) run `/whoami@<bot_username>`.
 

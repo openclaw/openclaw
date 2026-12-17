@@ -21,7 +21,7 @@ import {
   resolvePullRequestProjectSource,
   resolveSessionProjectRootForRecord,
 } from "./session-project-source.js";
-import { describeSessionWorkspaceBlocker } from "./session-work-blocker.js";
+import { findSessionWorkspaceBlocker } from "./session-work-blocker.js";
 import { prepareSessionWorktree } from "./session-worktree-preparation.js";
 
 export async function adoptUnboundPullRequestWorkspace(params: {
@@ -65,14 +65,14 @@ export async function adoptUnboundPullRequestWorkspace(params: {
   const assertIdle = createWorkspaceFilesystemSource(filesystem, () => {
     params.signal?.throwIfAborted();
     params.assertCurrent();
-    const blocker = describeSessionWorkspaceBlocker({
+    const blocker = findSessionWorkspaceBlocker({
       context,
       target,
       sessionId: entry.sessionId,
     });
     if (blocker) {
       throw new Error(
-        `This conversation still has background work, a child or a terminal: ${blocker}. Finish that work, then retry workspace preparation; nothing was stopped or moved.`,
+        `This conversation still has background work, a child or a terminal: ${blocker.detail}. Finish that work, then retry workspace preparation; nothing was stopped or moved.`,
       );
     }
   });

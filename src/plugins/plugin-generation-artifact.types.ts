@@ -26,6 +26,7 @@ export type PluginGenerationArtifact = {
   captureRecoverySourceAsync?: () => Promise<PluginSourceCustodyFork["source"]>;
   retainSourceCustody: () => PluginSourceCustodyFork;
   describeSourceCustody?: () => PluginSourceCustodyTransfer;
+  takeSourceCustody?: () => PluginSourceCustodyFork;
   sourceForCaptured: (file: string) => string | undefined;
   moduleFacts: (importer: string) => Readonly<PluginModuleCapture> | undefined;
   moduleRoot: (filename: string) => string | undefined;
