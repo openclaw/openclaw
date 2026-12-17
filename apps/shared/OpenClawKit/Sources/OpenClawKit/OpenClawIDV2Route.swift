@@ -1,0 +1,115 @@
+import CryptoKit
+import Foundation
+
+@available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+struct OpenClawIDV2Route: Sendable {
+    private typealias JSON = OpenClawIDCanonicalJSON
+    private typealias Identity = OpenClawIDNodeIdentity
+
+    let serverKey: String
+    let routeDigest: String
+    let revision: Int64
+    let gatewayKey: String
+    let bindingDigest: String
+    let text: String
+
+    init(
+        binding: OpenClawIDCanonicalJSON,
+        bindingDigest: String,
+        context: OpenClawIDClientRecoveryContext,
+        hostname: String,
+        text: String,
+        previous: OpenClawIDV2Route?) throws
+    {
+        let gateway = try Self.verifyBinding(
+            binding, bindingDigest: bindingDigest, context: context, hostname: hostname)
+        if let previous {
+            guard previous.bindingDigest == bindingDigest else { throw OpenClawIDNodeEnrollmentError.rollback }
+            if previous.text.utf8.elementsEqual(text.utf8) {
+                self = previous
+                return
+            }
+        }
+
+        guard text.utf8.count <= 8192 else { throw OpenClawIDNodeEnrollmentError.responseTooLarge }
+        let data = Data(text.utf8)
+        guard case let .object(route) = try JSON.parse(data),
+              case let .string(serverKey) = route["serverKey"],
+              case let .string(signature) = route["signature"]
+        else { throw OpenClawIDNodeEnrollmentError.malformed }
+        _ = try Identity.unhex(serverKey, prefix: "iroh:")
+        let revision = (previous?.revision ?? -1) + 1
+        let predecessor: JSON = previous.map { .string($0.routeDigest) } ?? .null
+        guard route["revision"] == .integer(revision), route["predecessorDigest"] == predecessor else {
+            throw OpenClawIDNodeEnrollmentError.rollback
+        }
+        var body: [String: JSON] = [
+            "v": .integer(2), "kind": .string("discovery-route"),
+            "profile": .string(OpenClawIDOwnershipChallenge.profile),
+            "bindingDigest": .string(bindingDigest), "serverKey": .string(serverKey),
+            "revision": .integer(revision), "predecessorDigest": predecessor,
+        ]
+        let message = Data("openclaw/discovery-route/v2\0".utf8) + JSON.object(body).encoded
+        body["signature"] = .string(signature)
+        guard JSON.object(body).encoded == data else { throw OpenClawIDNodeEnrollmentError.malformed }
+        let proof = try Identity.decodeBase64URL(signature, count: 4627)
+        guard gateway.isValidSignature(proof, for: message) else { throw OpenClawIDNodeEnrollmentError.badSignature }
+
+        self.serverKey = serverKey
+        self.routeDigest = Self.digest(message)
+        self.revision = revision
+        self.gatewayKey = Identity.base64URL(gateway.rawRepresentation)
+        self.bindingDigest = bindingDigest
+        self.text = text
+    }
+
+    static func verifyBinding(
+        _ binding: OpenClawIDCanonicalJSON,
+        bindingDigest: String,
+        context: OpenClawIDClientRecoveryContext,
+        hostname: String) throws -> MLDSA87.PublicKey
+    {
+        guard OpenClawIDNodeEnrollmentLink.validHostname(hostname), !hostname.contains(":") else {
+            throw OpenClawIDNodeEnrollmentError.wrongHost
+        }
+        guard case let .object(fields) = binding,
+              case let .string(ownerID) = fields["accountId"],
+              case let .string(ownerKey) = fields["ownerKey"],
+              case let .string(gatewayKey) = fields["gatewayKey"],
+              case let .string(grantDigest) = fields["grantDigest"],
+              ownerKey != gatewayKey,
+              [ownerID, context.accountID, context.clawID, context.generation]
+                  .allSatisfy(OpenClawIDClientRecoveryContext.validField),
+              ownerID.utf8.elementsEqual(context.accountID.utf8) == (context.role == .owner)
+        else { throw OpenClawIDNodeEnrollmentError.malformed }
+        _ = try Identity.decodeBase64URL(grantDigest, count: 32)
+        let profile = JSON.string(OpenClawIDOwnershipChallenge.profile)
+        let expected = JSON.object([
+            "v": .integer(2), "kind": .string("claw-binding"), "profile": profile,
+            "role": .string("owner"), "clawId": .string(context.clawID), "generation": .string(context.generation),
+            "accountId": .string(ownerID), "rootPin": .string(context.rootPin), "hostname": .string(hostname),
+            "ownerKey": .string(ownerKey), "gatewayKey": .string(gatewayKey), "grantDigest": .string(grantDigest),
+            "revision": .integer(0), "keyRevision": .integer(0), "predecessorDigest": .null,
+        ]).encoded
+        let digest = Self.digest(Data("openclaw/claw-binding/v2\0".utf8) + expected)
+        guard binding.encoded == expected, digest.utf8.elementsEqual(bindingDigest.utf8)
+        else { throw OpenClawIDNodeEnrollmentError.rootMismatch }
+
+        let owner = try MLDSA87.PublicKey(rawRepresentation: Identity.decodeBase64URL(ownerKey, count: 2592))
+        let gateway = try MLDSA87.PublicKey(rawRepresentation: Identity.decodeBase64URL(gatewayKey, count: 2592))
+        let gatewayID = Self.digest(Data("openclaw/key-id/v2\0".utf8) + JSON.object([
+            "profile": profile, "purpose": .string("gateway"), "publicKey": .string(gatewayKey),
+        ]).encoded)
+        let pin = Self.digest(Data("openclaw/initial-trust/v2\0".utf8) + JSON.object([
+            "accountId": .string(ownerID), "clawId": .string(context.clawID), "generation": .string(context.generation),
+            "ownerKeyId": .string(OpenClawIDOwnershipChallenge.keyID(owner, purpose: .ownership)),
+            "gatewayKeyId": .string(gatewayID),
+        ]).encoded)
+        guard pin.utf8.elementsEqual(context.rootPin.utf8) else { throw OpenClawIDNodeEnrollmentError.rootMismatch }
+        return gateway
+    }
+
+    private static func digest(_ data: Data) -> String {
+        Identity.base64URL(Data(SHA256.hash(data: data)))
+    }
+}
