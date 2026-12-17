@@ -6,6 +6,8 @@ import { sql } from "kysely";
 import { getSessionKysely } from "../../../src/config/sessions/session-accessor.sqlite-scope.js";
 import { readTranscriptEventAtSeqInTransaction } from "../../../src/config/sessions/session-accessor.sqlite-transcript-metadata-read.js";
 import {
+  isCanonicalSessionTranscriptEntry,
+  isSessionTranscriptLeafControl,
   scanSessionTranscriptTree,
   selectSessionTranscriptTreePathNodes,
 } from "../../../src/config/sessions/transcript-tree.js";
@@ -344,12 +346,16 @@ function read(
       .limit(MAX + 1),
   ).rows;
   need(
-    seqs.length > 0 &&
-      seqs.length <= MAX &&
-      idx &&
-      num(idx.needs_rebuild) === 0 &&
-      num(idx.indexed_seq) === num(seqs[seqs.length - 1].seq),
+    idx && seqs.length > 0 && seqs.length <= MAX && seqs.every((row, i) => num(row.seq) === i),
     "history-incomplete",
+  );
+  const rawHighWater = num(seqs[seqs.length - 1].seq);
+  const indexedSeq = num(idx.indexed_seq);
+  const dirty = num(idx.needs_rebuild);
+  need(
+    (dirty === 0 && indexedSeq === rawHighWater) ||
+      (dirty === 1 && indexedSeq >= -1 && indexedSeq <= rawHighWater),
+    "projection-watermark-mismatch",
   );
   const sizes = seqs.map((v) => num(v.payload_bytes));
   need(
@@ -362,26 +368,35 @@ function read(
     return { seq: row.seq, e: row.event as Obj };
   });
   const seen = new Set<string>();
-  for (const { e } of rows) {
-    if (e.type === "session") {
-      need(e.id === s, "foreign-header");
+  const priorOrRoot = (value: unknown) => value === null || (id(value) && seen.has(value));
+  for (const { seq, e } of rows) {
+    if (seq === 0 || e.type === "session") {
+      need(seq === 0 && e.type === "session" && e.id === s, "invalid-session-header");
       continue;
     }
     need(
       id(e.id) &&
         !seen.has(e.id) &&
-        (e.parentId === null || (id(e.parentId) && seen.has(e.parentId))),
+        priorOrRoot(e.parentId) &&
+        (isCanonicalSessionTranscriptEntry(e) || isSessionTranscriptLeafControl(e)),
       "noncanonical-or-truncated-tree",
     );
+    if (e.type === "leaf") {
+      need(
+        priorOrRoot(e.targetId) &&
+          (e.appendParentId === undefined || priorOrRoot(e.appendParentId)),
+        "invalid-leaf-target",
+      );
+    }
     seen.add(e.id);
   }
   const tree = scanSessionTranscriptTree(rows.map((r) => r.e));
   need(
     !tree.hasInvalidLeafControl &&
       tree.leafId &&
-      tree.leafId === idx.leaf_event_id &&
+      (dirty === 1 || tree.leafId === idx.leaf_event_id) &&
       tree.nodes.length === seen.size &&
-      tree.nodes.every((v) => v.parentId === v.entry.parentId),
+      tree.byId.size === seen.size,
     "leaf-or-parent-mismatch",
   );
   const path = selectSessionTranscriptTreePathNodes(tree, tree.leafId);
@@ -731,7 +746,7 @@ function read(
     mainFile: f.identity,
     connection: f.incarnation,
     leaf: tree.leafId,
-    lastSequence: num(idx.indexed_seq),
+    lastSequence: rawHighWater,
     lineage,
     census,
     custody,
