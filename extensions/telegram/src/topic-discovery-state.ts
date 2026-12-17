@@ -83,7 +83,7 @@ export async function readDeletedTelegramTopics(
 ) {
   const ids = new Set<number>();
   const direct = !chatId.startsWith("-");
-  const botUserId = direct ? resolveTelegramAccountBotId(cfg, accountId) : undefined;
+  const botUserId = direct ? resolveTelegramAccountBotId(cfg, accountId, "inspect") : undefined;
   if (direct && !botUserId) {
     return ids;
   }

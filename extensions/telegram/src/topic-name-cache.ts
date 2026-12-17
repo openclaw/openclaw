@@ -124,7 +124,9 @@ export function resolveTelegramTopicNameCacheScope(params: {
     cacheId: topicCacheId(accountScope),
     owner: scope,
     botUserId:
-      "botUserId" in params ? params.botUserId : resolveTelegramAccountBotId(params.cfg, accountId),
+      "botUserId" in params
+        ? params.botUserId
+        : resolveTelegramAccountBotId(params.cfg, accountId, "strict"),
   };
 }
 
