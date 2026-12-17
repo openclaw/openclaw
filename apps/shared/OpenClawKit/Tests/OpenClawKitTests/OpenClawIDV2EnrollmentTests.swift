@@ -105,8 +105,12 @@ struct OpenClawIDV2EnrollmentTests {
         #expect(claw.route.checkpoint == route.checkpoint)
         let keys = try OpenClawIDV2Keys()
         let saved = OpenClawIDV2Channel(
-            device: keys.device, context: target.context, route: original, grantID: "owner-grant",
-            scopeDigest: Self.scope, clientKey: keys.peer.peerKey)
+            device: keys.device,
+            context: target.context,
+            route: original,
+            grantID: "owner-grant",
+            scopeDigest: Self.scope,
+            clientKey: keys.peer.peerKey)
         let resolver = OpenClawIDV2DialRoute(saved)
         let dial = try await resolver.resolve(session: session, discovery: discovery)
         #expect(dial.route.serverKey == server)
