@@ -43,6 +43,7 @@ export type PreparedRestartStore = {
   windows?: GatewayRestartResumeWindow[];
   entries: Awaited<ReturnType<typeof readSessionEntrySummariesInWorker>>;
   orphaned: Awaited<ReturnType<typeof listOrphanedSessionPendingInputTargets>>;
+  queuedInputDiscoveryComplete: boolean;
   outOfScope: Set<string>;
   sessions: Map<string, PreparedRestartSession>;
 };
@@ -88,9 +89,11 @@ async function prepareRestartStore(
 ): Promise<PreparedRestartStore | undefined> {
   const { signal, log } = params;
   let orphaned: PreparedRestartStore["orphaned"] = [];
+  let queuedInputDiscoveryComplete = false;
   try {
     orphaned = await listOrphanedSessionPendingInputTargets(target);
     signal.throwIfAborted();
+    queuedInputDiscoveryComplete = true;
   } catch (error) {
     signal.throwIfAborted();
     log.warn(`Skipped queued input recovery for agent ${target.agentId}: ${String(error)}`);
@@ -162,6 +165,7 @@ async function prepareRestartStore(
     target,
     ...selected,
     orphaned,
+    queuedInputDiscoveryComplete,
     sessions: new Map(
       [...selected.entries, ...orphaned].map(({ sessionKey }) => [
         sessionKey,
