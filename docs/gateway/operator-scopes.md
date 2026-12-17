@@ -29,19 +29,19 @@ require the `node` role.
 
 ## Scope levels
 
-| Scope                     | Meaning                                                                                                                                                                         |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `operator.read`           | Read-only status, lists, catalog, logs, session reads, retained audit and execution-identity diagnostics, and other non-mutating calls.                                         |
-| `operator.sessions.read`  | Read visible sessions, history, and session metadata without general Gateway read access.                                                                                       |
-| `operator.sessions.write` | Read visible sessions, organize owned sessions, and start or continue the authenticated person's own work.                                                                      |
-| `operator.write`          | Mutating operator actions: sending messages, invoking tools, updating talk/voice settings, node command relay. Also satisfies `operator.read`.                                  |
-| `operator.cron`           | Manage owned automations in the Control UI; create conversation-owned automations through an authenticated agent turn. Included in `operator.write`; not global administration. |
-| `operator.admin`          | Administrative access. Satisfies every `operator.*` scope. Required for config mutation, updates, native hooks, reserved namespaces, and high-risk approvals.                   |
-| `operator.pairing`        | Device and node pairing management: list, approve, reject, remove, rotate, revoke.                                                                                              |
-| `operator.approvals`      | Approval APIs, with an own-request restriction for invited session access.                                                                                                      |
-| `operator.questions`      | Listing, reading, answering, and resolving interactive questions.                                                                                                               |
-| `operator.talk`           | Creating, steering, and closing Talk sessions without general Gateway write access. `operator.write` also satisfies this scope.                                                 |
-| `operator.talk.secrets`   | Reading Talk configuration with secrets included.                                                                                                                               |
+| Scope                     | Meaning                                                                                                                                                       |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `operator.read`           | Read-only status, lists, catalog, logs, session reads, retained audit and execution-identity diagnostics, and other non-mutating calls.                       |
+| `operator.sessions.read`  | Read visible sessions, history, and session metadata without general Gateway read access.                                                                     |
+| `operator.sessions.write` | Read visible sessions, organize owned sessions, and start or continue the authenticated person's own work.                                                    |
+| `operator.write`          | Mutating operator actions: sending messages, invoking tools, updating talk/voice settings, node command relay. Also satisfies `operator.read`.                |
+| `operator.cron`           | Conversation-scoped automation access through an authenticated agent turn. Included in `operator.write`; not direct human mutation or global administration.  |
+| `operator.admin`          | Administrative access. Satisfies every `operator.*` scope. Required for config mutation, updates, native hooks, reserved namespaces, and high-risk approvals. |
+| `operator.pairing`        | Device and node pairing management: list, approve, reject, remove, rotate, revoke.                                                                            |
+| `operator.approvals`      | Approval APIs, with an own-request restriction for invited session access.                                                                                    |
+| `operator.questions`      | Listing, reading, answering, and resolving interactive questions.                                                                                             |
+| `operator.talk`           | Creating, steering, and closing Talk sessions without general Gateway write access. `operator.write` also satisfies this scope.                               |
+| `operator.talk.secrets`   | Reading Talk configuration with secrets included.                                                                                                             |
 
 `config.get` answers by scope. With `operator.admin`, it returns the redacted
 snapshot, including `raw` source text. Without it, it returns only a fixed set of
@@ -56,12 +56,15 @@ requester also needs permission to start a conversation; `operator.write` alread
 includes both capabilities. Read-only and session-only scopes do not imply
 `operator.cron`.
 
-The agent runtime supplies the authenticated conversation boundary. An authenticated
-human with `operator.cron` can also edit, pause, run, or delete their own automations
-in the Control UI. The Gateway checks the stored human owner again when the change
-is committed. Other people's automations remain read-only; global creation and
-administration still require `operator.admin`. Global scheduler status requires
-`operator.read`.
+The agent runtime supplies the authenticated conversation boundary. Direct human
+owner mutations require `operator.write`, including editing, pausing, running,
+deleting, and changing scratch through the Control UI, CLI, or Gateway API.
+`operator.read` or `operator.cron` alone does not authorize these mutations.
+Existing cron-only users need `operator.write` in their role and their paired
+device grant. Ownership alone does not grant write access. The Gateway checks
+the stored human owner again when the change commits. Other people's automations
+remain read-only without `operator.admin`. Global creation and administration
+still require `operator.admin`. Global scheduler status requires `operator.read`.
 
 Fresh authenticated admin chat turns from the Control UI or a native app UI can
 manage automations across conversations. Native UI identity alone is insufficient:

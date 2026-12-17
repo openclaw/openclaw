@@ -112,33 +112,37 @@ afterEach(async () => {
   savedKey.mockReset();
 });
 
-it("normalizes nested provider config and connects with its URL parameters", async () => {
-  const mistral = {
-    apiKey: "  sk-\r\nmistral│  ",
-    model: "fixture-model",
-    encoding: "g711_ulaw",
-    sample_rate: "8000",
-    target_streaming_delay_ms: "240",
-  };
-  const resolved = provider.resolveConfig?.({
-    cfg: {} as OpenClawConfig,
-    rawConfig: { providers: { mistral } },
-  });
+it.each([undefined, "requested-model"])(
+  "normalizes nested provider config and connects with its URL parameters (request %j)",
+  async (requestedModel) => {
+    const mistral = {
+      apiKey: "  sk-\r\nmistral│  ",
+      model: "fixture-model",
+      encoding: "g711_ulaw",
+      sample_rate: "8000",
+      target_streaming_delay_ms: "240",
+    };
+    const resolved = provider.resolveConfig?.({
+      cfg: {} as OpenClawConfig,
+      rawConfig: { providers: { mistral } },
+      requestedModel,
+    });
 
-  expect(resolved).toEqual({
-    apiKey: "sk-mistral",
-    baseUrl: undefined,
-    model: "fixture-model",
-    encoding: "pcm_mulaw",
-    sampleRate: 8000,
-    targetStreamingDelayMs: 240,
-  });
-  const { requests } = await createRealtimeServer([], resolved);
-  expect(requests).toHaveLength(1);
-  expect(requests[0]?.pathname).toBe("/v1/audio/transcriptions/realtime");
-  expect(requests[0]?.searchParams.get("model")).toBe("fixture-model");
-  expect(requests[0]?.searchParams.get("target_streaming_delay_ms")).toBe("240");
-});
+    expect(resolved).toEqual({
+      apiKey: "sk-mistral",
+      baseUrl: undefined,
+      model: requestedModel ?? "fixture-model",
+      encoding: "pcm_mulaw",
+      sampleRate: 8000,
+      targetStreamingDelayMs: 240,
+    });
+    const { requests } = await createRealtimeServer([], resolved);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.pathname).toBe("/v1/audio/transcriptions/realtime");
+    expect(requests[0]?.searchParams.get("model")).toBe(requestedModel ?? "fixture-model");
+    expect(requests[0]?.searchParams.get("target_streaming_delay_ms")).toBe("240");
+  },
+);
 
 it.each([
   [{}, "pcm_mulaw", 8000, "800"],

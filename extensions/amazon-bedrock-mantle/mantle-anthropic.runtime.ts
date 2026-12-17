@@ -61,6 +61,53 @@ function resolveMantleReasoning(
   return mythosPreview && (reasoning === "xhigh" || reasoning === "max") ? "high" : reasoning;
 }
 
+export function resolveMantleReply(model: Model, options?: SimpleStreamOptions) {
+  const reasoning = resolveMantleReasoning(model, options);
+  const opus5 = resolveClaudeOpus5ModelIdentity(model) !== undefined;
+  const sonnet5 = resolveClaudeSonnet5ModelIdentity(model) !== undefined;
+  const mythos5 = resolveClaudeMythos5ModelIdentity(model) !== undefined;
+  const nativeEffort = opus5 || sonnet5 || mythos5;
+  const maxTokens =
+    options?.maxTokens || (nativeEffort ? model.maxTokens : Math.min(model.maxTokens, 32_000));
+  if (!reasoning || reasoning === "off") {
+    return { maxTokens, thinkingEnabled: false };
+  }
+  if (nativeEffort) {
+    const effort =
+      opus5 || sonnet5
+        ? reasoning === "minimal" || reasoning === "low"
+          ? "low"
+          : reasoning === "medium" || reasoning === "xhigh" || reasoning === "max"
+            ? reasoning
+            : "high"
+        : reasoning;
+    return { maxTokens, thinkingEnabled: true, effort } as const;
+  }
+  if (supportsClaudeAdaptiveThinking(model)) {
+    return {
+      maxTokens,
+      thinkingEnabled: true,
+      // SAFETY: Mantle only registers this stream for Anthropic Messages.
+      effort: resolveAnthropicThinkingEffort(model as Model<"anthropic-messages">, reasoning),
+    };
+  }
+  const thinkingBudgets = {
+    max: 16384,
+    xhigh: 16384,
+    ...options?.thinkingBudgets,
+  };
+  const adjusted = adjustMaxTokensForThinking(maxTokens || 0, model.maxTokens, reasoning, {
+    ...thinkingBudgets,
+    ...(reasoning === "xhigh" ? { high: thinkingBudgets.xhigh } : {}),
+  });
+  const thinkingEnabled = adjusted.thinkingBudget >= 1024;
+  return {
+    maxTokens: adjusted.maxTokens,
+    thinkingEnabled,
+    ...(thinkingEnabled ? { thinkingBudgetTokens: adjusted.thinkingBudget } : {}),
+  };
+}
+
 export function createMantleAnthropicStreamFn(): StreamFn {
   return (model, context, options) => {
     const messagesModel = model as Model<"anthropic-messages">;
@@ -87,13 +134,7 @@ export function createMantleAnthropicStreamFn(): StreamFn {
     });
     const base = copyProviderAcceptanceObserver(options, {
       ...(requiresClaudeDefaultSampling(model) ? {} : { temperature: options?.temperature }),
-      maxTokens:
-        options?.maxTokens ||
-        (resolveClaudeOpus5ModelIdentity(model) ||
-        resolveClaudeSonnet5ModelIdentity(model) ||
-        resolveClaudeMythos5ModelIdentity(model)
-          ? model.maxTokens
-          : Math.min(model.maxTokens, 32_000)),
+      ...resolveMantleReply(model, options),
       signal: options?.signal,
       apiKey,
       cacheRetention: options?.cacheRetention,
@@ -103,60 +144,6 @@ export function createMantleAnthropicStreamFn(): StreamFn {
       maxRetryDelayMs: options?.maxRetryDelayMs,
       metadata: options?.metadata,
     });
-    const reasoning = resolveMantleReasoning(model, options);
-    const opus5 = resolveClaudeOpus5ModelIdentity(model) !== undefined;
-    const sonnet5 = resolveClaudeSonnet5ModelIdentity(model) !== undefined;
-    const mythos5 = resolveClaudeMythos5ModelIdentity(model) !== undefined;
-    if (!reasoning || reasoning === "off") {
-      return stream(messagesModel, context, {
-        ...base,
-        client,
-        thinkingEnabled: false,
-      });
-    }
-
-    if (opus5 || sonnet5 || mythos5) {
-      const effort =
-        opus5 || sonnet5
-          ? reasoning === "minimal" || reasoning === "low"
-            ? "low"
-            : reasoning === "medium" || reasoning === "xhigh" || reasoning === "max"
-              ? reasoning
-              : "high"
-          : reasoning;
-      return stream(messagesModel, context, {
-        ...base,
-        client,
-        thinkingEnabled: true,
-        effort,
-      });
-    }
-
-    if (supportsClaudeAdaptiveThinking(model)) {
-      return stream(messagesModel, context, {
-        ...base,
-        client,
-        thinkingEnabled: true,
-        effort: resolveAnthropicThinkingEffort(messagesModel, reasoning),
-      });
-    }
-
-    const thinkingBudgets = {
-      max: 16384,
-      xhigh: 16384,
-      ...options?.thinkingBudgets,
-    };
-    const adjusted = adjustMaxTokensForThinking(base.maxTokens || 0, model.maxTokens, reasoning, {
-      ...thinkingBudgets,
-      ...(reasoning === "xhigh" ? { high: thinkingBudgets.xhigh } : {}),
-    });
-    const thinkingEnabled = adjusted.thinkingBudget >= 1024;
-    return stream(messagesModel, context, {
-      ...base,
-      client,
-      maxTokens: adjusted.maxTokens,
-      thinkingEnabled,
-      ...(thinkingEnabled ? { thinkingBudgetTokens: adjusted.thinkingBudget } : {}),
-    });
+    return stream(messagesModel, context, { ...base, client });
   };
 }
