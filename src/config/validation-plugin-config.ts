@@ -1,4 +1,3 @@
-import { sanitizeForLog } from "../../packages/terminal-core/src/ansi-strip.js";
 import { normalizePluginsConfigWithResolverCore } from "../plugins/config-normalization-shared.js";
 import {
   normalizePluginId,
@@ -29,17 +28,11 @@ import { isRecord } from "../utils.js";
 import { GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA } from "./bundled-channel-config-metadata.generated.js";
 import { shouldSuppressMissingCodexPluginDiagnostics } from "./codex-plugin-diagnostics.js";
 import type { ConfigValidationIssue, OpenClawConfig } from "./types.js";
+import { mapJsonSchemaIssueToConfigIssue } from "./validation-issues.js";
 import {
   validatePreparedPluginSchemaValue,
   type PreparedPluginSchemaValidations,
 } from "./validation-prepared.js";
-
-export function formatChannelConfigIssueMessage(message: string, pluginId?: string): string {
-  const safePluginId = pluginId ? sanitizeForLog(pluginId).trim() : "";
-  return safePluginId
-    ? `invalid config for plugin ${safePluginId}: ${message}`
-    : `invalid config: ${message}`;
-}
 
 export function resolveDeferredChannelConfigWarning(params: {
   channelId: string;
@@ -336,13 +329,14 @@ export function validateExplicitPluginConfig(params: {
         );
         if (!result.ok) {
           for (const error of result.errors) {
-            const base = `plugins.entries.${entryId}.config`;
-            issues.push({
-              path: !error.path || error.path === "<root>" ? base : `${base}.${error.path}`,
-              message: `invalid config: ${error.message}`,
-              allowedValues: error.allowedValues,
-              allowedValuesHiddenCount: error.allowedValuesHiddenCount,
-            });
+            issues.push(
+              mapJsonSchemaIssueToConfigIssue(
+                error,
+                ["plugins", "entries", entryId, "config"],
+                entry?.config,
+                `invalid config: ${error.message}`,
+              ),
+            );
           }
         } else if (entryHasConfig || (applyDefaults && enabled)) {
           let nextValue = result.value as Record<string, unknown>;
