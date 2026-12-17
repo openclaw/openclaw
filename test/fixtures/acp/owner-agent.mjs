@@ -191,6 +191,11 @@ agent()
         .join(""),
     );
     await save(sessionId);
+    if (modelControls) {
+      const effectsDirectory = path.join(directory, "effects");
+      await fs.mkdir(effectsDirectory, { recursive: true });
+      await fs.writeFile(path.join(effectsDirectory, `${sessionId}.txt`), state.history.join("\n"));
+    }
     if (state.history.at(-1) === "terminal-parent") {
       const { terminalId } = await client.request(methods.client.terminal.create, {
         sessionId,
@@ -204,11 +209,6 @@ agent()
       });
       await client.request(methods.client.terminal.release, { sessionId, terminalId });
       state.parents = [process.ppid, Number(output.trim())];
-    }
-    if (modelControls) {
-      const effectsDirectory = path.join(directory, "effects");
-      await fs.mkdir(effectsDirectory, { recursive: true });
-      await fs.writeFile(path.join(effectsDirectory, `${sessionId}.txt`), state.history.join("\n"));
     }
     if (backendFailures > 0) {
       backendFailures -= 1;
