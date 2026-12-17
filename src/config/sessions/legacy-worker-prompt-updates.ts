@@ -295,7 +295,8 @@ function completedTurn(interval: Entry[], route: string[]): Entry | undefined {
       message.role !== "assistant" ||
       message.provider !== route[0] ||
       message.model !== route[1] ||
-      message.api !== route[2] ||
+      typeof message.api !== "string" ||
+      !message.api ||
       !["stop", "length", "toolUse"].includes(String(message.stopReason)) ||
       !Array.isArray(message.content)
     ) {

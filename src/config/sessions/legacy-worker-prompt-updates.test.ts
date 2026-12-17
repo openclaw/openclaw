@@ -26,7 +26,7 @@ const promptB = "Base\n## Rules\nRule B.\n<!-- OPENCLAW_CACHE_BOUNDARY -->\n";
 const updateA = `\n\n${header}\n\n## Rules\nRule A.\n`;
 const updateB = `\n\n${header}\n\n## Rules\nRule B.\n`;
 
-function fixture(compacted = false) {
+function fixture(compacted = false, assistantApi = "api") {
   const rows: LegacyWorkerPromptUpdateRow[] = [];
   let parentId: string | null = null;
   let historyId: string | null = null;
@@ -95,7 +95,7 @@ function fixture(compacted = false) {
         stopReason: "stop",
         provider: "provider",
         model: "model",
-        api: "api",
+        api: assistantApi,
         idempotencyKey: workerKey(id),
         __openclaw: { runId: `run-${id}` },
       },
@@ -156,7 +156,7 @@ function rewrite(
 }
 
 it("repairs completed legacy deltas once while preserving authored text, hook text and attachments", () => {
-  for (const rows of [fixture(), fixture(true)]) {
+  for (const rows of [fixture(), fixture(true), fixture(false, "worker-local-api")]) {
     const original = rows.map((row) => row.eventJson);
     const planned = planLegacyWorkerPromptUpdates(rows.toReversed());
     expect(planned.preservedIntervals).toBe(0);
@@ -222,6 +222,14 @@ it("preserves an entire series when checkpoint evidence or completed worker prov
     }),
     rewrite(rows, "b-answer", (event) => {
       delete record(event.message).idempotencyKey;
+    }),
+    ...["provider", "model"].map((field) =>
+      rewrite(rows, "b-answer", (event) => {
+        record(event.message)[field] = "different-route";
+      }),
+    ),
+    rewrite(rows, "b-answer", (event) => {
+      record(event.message).api = null;
     }),
     rewrite(rows, "b-answer", (event) => {
       record(event.message).stopReason = "error";
