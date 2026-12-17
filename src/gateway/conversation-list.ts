@@ -64,7 +64,9 @@ function projectThreadPage(
     ? sorted.findIndex(({ row }) => row.conversationRef === pageToken) + 1
     : 0;
   if (pageToken && start === 0) {
-    throw new ConversationInputError("This thread page token is no longer valid here. Start a new thread listing.");
+    throw new ConversationInputError(
+      "This thread page token is no longer valid here. Start a new thread listing.",
+    );
   }
   const conversations = sorted
     .slice(start, start + limit)
@@ -194,7 +196,9 @@ export async function runGatewayConversationList(params: {
           });
           assertScopeCurrent();
           if (!listing) {
-            throw new ConversationInputError("This channel does not support listing known threads.");
+            throw new ConversationInputError(
+              "This channel does not support listing known threads.",
+            );
           }
         }
         const listPeersLive = directory?.listPeersLive;
@@ -331,7 +335,9 @@ export async function runGatewayConversationList(params: {
     }
   }
   if (threads && !listing) {
-    throw new ConversationInputError("Select a configured and enabled account with a thread directory.");
+    throw new ConversationInputError(
+      "Select a configured and enabled account with a thread directory.",
+    );
   }
   const conversations =
     registeredConversations ??
