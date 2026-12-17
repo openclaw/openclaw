@@ -534,6 +534,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   const transforms: Array<(prompt: string) => string> = [];
   let toolPromptPreparation = {
     ...readToolPromptInputs(params.effectiveTools),
+    codeModeDirectory: params.codeModeActive ? toolSchemaDirectoryPrompt : undefined,
     promise: Promise.resolve<SystemPromptRefresh>((currentSystemPrompt) => currentSystemPrompt),
   };
 
@@ -628,9 +629,15 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       effectiveTools: PromptTools = params.effectiveTools,
       { permissionChanged = false }: { permissionChanged?: boolean } = {},
     ): Promise<SystemPromptRefresh> => {
-      const inputs = readToolPromptInputs(effectiveTools, permissionChanged);
+      // Code Mode can retain the same control schemas and catalog while a
+      // nested tool becomes inert. Compare the cached directory text too.
+      const inputs = {
+        ...readToolPromptInputs(effectiveTools, permissionChanged),
+        codeModeDirectory: params.codeModeActive ? resolveToolSchemaDirectoryPrompt() : undefined,
+      };
       const { mode, capabilities, catalogEntries, tools, directTools } = inputs;
       if (
+        toolPromptPreparation.codeModeDirectory === inputs.codeModeDirectory &&
         toolPromptPreparation.usageRanking === inputs.usageRanking &&
         toolPromptPreparation.mode === mode &&
         toolPromptPreparation.permissionChanged === permissionChanged &&
@@ -644,7 +651,9 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       ) {
         return toolPromptPreparation.promise;
       }
-      const refreshedToolSchemaDirectoryPrompt = resolveToolSchemaDirectoryPrompt();
+      const refreshedToolSchemaDirectoryPrompt = params.codeModeActive
+        ? inputs.codeModeDirectory
+        : resolveToolSchemaDirectoryPrompt();
       const sandboxInfoPreparation = resolveSandboxInfo();
       const promise = (async () => {
         const refreshedSandboxInfo = await sandboxInfoPreparation;
