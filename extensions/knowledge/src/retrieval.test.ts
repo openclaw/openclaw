@@ -356,6 +356,76 @@ it("keeps all query words already visible in the opening preview", async () => {
   }
 });
 
+it("centers a compact preview on the selected passage when the full preview starts at zero", async () => {
+  const f = await fixture();
+  const body =
+    "orchid".padEnd(90, ".") +
+    "deployment".padEnd(120, ".") +
+    "region".padEnd(10, ".") +
+    "orchid".padEnd(500, ".");
+  await f.put("orchid_notes", "Archive", body);
+  const input = { query: "orchid deployment region" };
+  const fullResult = await f.service.grep(input, f.owner);
+  const compactResult = await f.agent.grep(input, f.owner);
+  const [full] = fullResult.hits;
+  const [compact] = compactResult.hits;
+  expect(Check(contract.operations.grep.input, { ...input, includeMatchOffset: true })).toBe(false);
+  expect(Check(contract.operations.grep.output, fullResult)).toBe(true);
+  expect(Check(contract.operations.grep.output, compactResult)).toBe(true);
+  expect(full!.snippet.start).toBe(0);
+  expect(full).not.toHaveProperty("compactMatchOffset");
+  expect(compact).not.toHaveProperty("compactMatchOffset");
+  expect(compact.snippet).toBe(body.slice(50, 250));
+});
+
+it.each([40, 41, 80, 100])("keeps a complete 160-unit opening match at %i", async (at) => {
+  const f = await fixture();
+  const body =
+    (".".repeat(at) + "orchid").padEnd(at + 150, ".") +
+    "deployment" +
+    ".".repeat(700) +
+    "orchid deployment";
+  await f.put("orchid_notes", "Archive", body);
+  const [compact] = (await f.agent.grep({ query: "orchid deployment" }, f.owner)).hits;
+  expect(compact.snippet).toBe(body.slice(at - 40, at + 160));
+});
+
+it("keeps the whole match when both compact boundaries fall inside surrogate pairs", async () => {
+  const f = await fixture();
+  const body =
+    (".".repeat(39) + "🧭").padEnd(80, ".") +
+    "orchid".padEnd(150, ".") +
+    "deployment🧭" +
+    ".".repeat(700) +
+    "orchid deployment";
+  await f.put("orchid_notes", "Archive", body);
+  const [compact] = (await f.agent.grep({ query: "orchid deployment" }, f.owner)).hits;
+  expect(compact.snippet).toBe(body.slice(41, 240));
+  expect(compact.snippet.isWellFormed()).toBe(true);
+});
+
+it("retains the original compact opening for short pages, single words and phrases", async () => {
+  const f = await fixture();
+  const prefix = ".".repeat(80) + "orchid deployment";
+  const short = prefix.padEnd(240, ".");
+  await f.put("short_orchid_notes", "Archive", short);
+  await f.put("long_orchid_notes", "Archive", prefix.padEnd(600, "."));
+  for (const input of [
+    { query: "orchid" },
+    { query: "orchid deployment", mode: "phrase" as const },
+  ]) {
+    const { hits } = await f.agent.grep(input, f.owner);
+    expect(hits.map((h: { snippet: string }) => h.snippet)).toEqual([
+      short.slice(0, 200),
+      short.slice(0, 200),
+    ]);
+  }
+  const { hits } = await f.agent.grep({ query: "orchid deployment" }, f.owner);
+  expect(hits.find((h: { id: string }) => h.id === "short_orchid_notes")?.snippet).toBe(
+    short.slice(0, 200),
+  );
+});
+
 it.each([
   { opening: "Café deployed region.", later: "The cafe region.", keepOpening: true },
   { opening: "Café nearby.", later: "The cafe deploying region.", keepOpening: false },
