@@ -178,9 +178,13 @@ beforeEach(() => {
   });
 });
 
-export function setupInteractions(options?: Parameters<typeof createContext>[0]) {
+export function setupInteractions(
+  options?: Parameters<typeof createContext>[0],
+  beforeRegister?: () => void,
+) {
   const context = createContext(options);
   const handleSlackMessage = vi.fn<SlackMessageHandler>(async () => false);
+  beforeRegister?.();
   // SAFETY: createContext supplies the listener registration, policy, routing, and runtime fields exercised by these handlers; unrelated monitor services stay absent.
   registerSlackInteractionEvents({ ctx: context.ctx as never, handleSlackMessage });
   return { ...context, handleSlackMessage };

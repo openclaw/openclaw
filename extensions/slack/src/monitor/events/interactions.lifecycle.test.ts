@@ -96,8 +96,12 @@ describe("Slack interaction lifecycle", () => {
   it.each([false, true])(
     "refuses an unbound follow-up and offers recovery only for an unhandled button (handled: %s)",
     async (handled) => {
-      const { getHandler, runtimeLog } = setupInteractions();
-      Reflect.deleteProperty(getSlackRuntime().system, "captureChannelInteractionTargetV1");
+      const { getHandler, runtimeLog } = setupInteractions({}, () => {
+        Reflect.deleteProperty(getSlackRuntime().system, "captureChannelInteractionTargetV1");
+      });
+      expect(runtimeLog).toHaveBeenCalledWith(
+        expect.stringContaining("registered interaction capture"),
+      );
       dispatchPluginInteractiveHandlerMock.mockResolvedValueOnce({
         matched: handled,
         handled,
@@ -107,9 +111,6 @@ describe("Slack interaction lifecycle", () => {
       expect(ack).toHaveBeenCalledOnce();
       expect(capturePublicTarget).not.toHaveBeenCalled();
       expect(enqueueSessionEventMock).not.toHaveBeenCalled();
-      expect(runtimeLog).toHaveBeenCalledWith(
-        expect.stringContaining("registered interaction capture"),
-      );
       if (handled) {
         expect(respond).not.toHaveBeenCalled();
       } else {

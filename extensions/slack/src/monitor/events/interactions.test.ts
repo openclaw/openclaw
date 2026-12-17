@@ -1310,8 +1310,16 @@ describe("registerSlackInteractionEvents", () => {
     expect(enqueueEvent).not.toHaveBeenCalled();
   });
 
+  it("requires direct access for a workspace modal with only a user", async () => {
+    const { submit } = setupInteractions({ dmEnabled: false });
+    await submit(modalView({ callback_id: "openclaw:routing_form" }, { userId: "U444" }), "U444");
+    expect(ack).toHaveBeenCalledOnce();
+    expect(captureInteraction).not.toHaveBeenCalled();
+    expect(enqueueEvent).not.toHaveBeenCalled();
+  });
+
   it("captures typed modal inputs with normalized, UTF-16-safe rich text", async () => {
-    const { submit } = setupInteractions({ allowFrom: [] });
+    const { submit, ctx } = setupInteractions({ allowFrom: [] });
     await submit(
       modalView(
         { id: "V400", callback_id: "openclaw:routing_form" },
@@ -1330,6 +1338,12 @@ describe("registerSlackInteractionEvents", () => {
       ),
       "U444",
     );
+    const source = captureInteraction.mock.calls[0]?.[2];
+    expect(source?.context).toMatchObject({ ChatType: "direct", SenderId: "U444" });
+    expect(eventOptions().deliveryContext).not.toHaveProperty("to", expect.any(String));
+    await expect(source?.reauthorize()).resolves.toBeTruthy();
+    ctx.dmEnabled = false;
+    await expect(source?.reauthorize()).resolves.toBe(false);
     const inputs = interactionInputs(slackInteractionPayload());
     expectRecordFields(inputByActionId(inputs, "number_input"), {
       inputKind: "number",

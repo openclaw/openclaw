@@ -210,6 +210,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
     withOpenClawTestState({ label: "channel-interaction" }, async ({ env, stateDir }) => {
       let config: OpenClawConfig = {
         agents: { entries: { main: {} } },
+        channels: { slack: { groupPolicy: "open", allowFrom: ["U5"] } },
         tools: { toolsBySender: { "id:U1": { deny: ["write"] } } },
       };
       openOpenClawStateDatabase({ env });
@@ -282,7 +283,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
             deliveryContext: { channel, accountId, to: destination },
           });
       };
-      for (const sessionKey of [main, peer, modal]) {
+      for (const sessionKey of [main, peer, modal, "agent:main:slack:channel:c1"]) {
         writeSessionEntry(database, sessionKey, {
           lifecycleRevision: "original",
           sessionId: `interactions-${sessionKey.split(":").at(-1)}`,
@@ -291,6 +292,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       }
       const attempts: unknown[] = [];
       const starts: unknown[] = [];
+      let beforeShortcutStart: (() => void) | undefined;
       using boundary = vi
         .spyOn(dispatch, "dispatchInboundMessageWithRoutedChannelDispatcher")
         .mockImplementation(async ({ ctx, cfg, replyOptions }) => {
@@ -323,6 +325,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
             setRuntimeConfigSnapshot(config);
             execution?.assertCurrent?.();
           }
+          beforeShortcutStart?.();
           await execution?.beforeStart?.();
           execution?.onStarted?.("interaction-run");
           starts.push(attempt);
@@ -386,23 +389,21 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       if (!instance) {
         throw new Error("Missing registered Slack instance");
       }
-      const { receiveSlackShortcut } = await loadBundledPluginFacade<{
-        receiveSlackShortcut: (params: {
+      const { createSlackShortcut } = await loadBundledPluginFacade<{
+        createSlackShortcut: (params: {
           runtime: typeof runtime;
           cfg: OpenClawConfig;
           stateDir: string;
-          sessionKey: string;
-        }) => Promise<void>;
+          actionTs: string;
+          initialName?: string;
+        }) => {
+          receive: () => Promise<void>;
+          stop: () => void;
+          replace: () => void;
+          close: () => Promise<void>;
+        };
       }>({ pluginId: channel, artifactBasename: "interaction.test-api.js" });
       using enqueue = vi.spyOn(runtime.system, "enqueueSessionEvent");
-      await instance.run(() =>
-        receiveSlackShortcut({ runtime: api.runtime, cfg: config, stateDir, sessionKey: main }),
-      );
-      expect(enqueue).toHaveBeenCalledOnce();
-      const shortcut = enqueue.mock.results[0];
-      if (shortcut?.type !== "return") {
-        throw new Error("Missing Slack shortcut receipt");
-      }
       const expectCompleted = async (receipt: ReturnType<typeof system.enqueueSessionEvent>) => {
         const acceptance = await receipt.accepted;
         if (!acceptance.ok) {
@@ -413,14 +414,49 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
           executionStarted: true,
         });
       };
-      await expectCompleted(shortcut.value);
+      const retired = { ...stopped, error: expect.stringContaining("interaction access ended") };
+      const outcomes = [];
+      for (const scenario of ["recover", "rename", "stop", "replace"] as const) {
+        const shortcut = instance.run(() =>
+          createSlackShortcut({
+            runtime: api.runtime,
+            cfg: config,
+            stateDir,
+            actionTs: `1700000000.${String(attempts.length).padStart(6, "0")}`,
+            initialName: scenario === "recover" ? undefined : "Grace",
+          }),
+        );
+        try {
+          enqueue.mockClear();
+          const retiring = scenario === "stop" || scenario === "replace";
+          beforeShortcutStart = retiring ? shortcut[scenario] : undefined;
+          await instance.run(shortcut.receive);
+          expect(enqueue).toHaveBeenCalledOnce();
+          const receipt = enqueue.mock.results[0];
+          if (receipt?.type !== "return") {
+            throw new Error("Missing Slack shortcut receipt");
+          }
+          if (retiring) {
+            outcomes.push(await receipt.value.settled);
+          } else {
+            await expectCompleted(receipt.value);
+          }
+        } finally {
+          beforeShortcutStart = undefined;
+          await shortcut.close();
+        }
+      }
       const byId = await capture(main, "U1");
       profiles.set("U1", "Grace");
       await expectCompleted(byId());
-      expect(starts.slice(beforeRecovery)).toMatchObject([
-        { sender: "U5", roomPolicy: ["web_search"] },
-        { sender: "U1", senderPolicy: ["read"], roomPolicy: ["edit"] },
-      ]);
+      expect({ outcomes, started: starts.slice(beforeRecovery) }).toMatchObject({
+        outcomes: [retired, retired],
+        started: [
+          { sender: "U5", roomPolicy: ["web_search"] },
+          { sender: "U5", roomPolicy: ["web_search"] },
+          { sender: "U1", senderPolicy: ["read"], roomPolicy: ["edit"] },
+        ],
+      });
       const missing = await capture(main, "U4");
       profiles.delete("U4");
       await expect(missing().settled).resolves.toMatchObject(stopped);

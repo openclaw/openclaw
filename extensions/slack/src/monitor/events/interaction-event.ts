@@ -169,48 +169,51 @@ type SessionEventOptions = Parameters<PluginRuntime["system"]["enqueueSessionEve
 export type SlackInteractionEventRoute = Pick<SessionEventOptions, "agentId" | "sessionKey"> &
   Required<Pick<SessionEventOptions, "expectedTarget" | "deliveryContext">>;
 
-export async function captureSlackInteractionEventRoute(
+export function bindSlackInteractionCapture(ctx: SlackMonitorContext) {
+  const system: PluginRuntime["system"] & Partial<ChannelInteractionBindingV1> =
+    getSlackRuntime().system;
+  const capture = system?.captureChannelInteractionTargetV1;
+  if (!capture) {
+    ctx.runtime.log?.(
+      "Slack interaction follow-ups are disabled. Use the Slack plugin bundled with this host for registered interaction capture.",
+    );
+    return undefined;
+  }
+  return captureSlackInteractionEventRoute.bind(undefined, capture, ctx.readRuntimeContext);
+}
+
+export type SlackInteractionCapture = ReturnType<typeof bindSlackInteractionCapture>;
+
+async function captureSlackInteractionEventRoute(
+  capture: ChannelInteractionBindingV1["captureChannelInteractionTargetV1"],
+  readRuntimeContext: SlackMonitorContext["readRuntimeContext"],
   route: Pick<SessionEventOptions, "agentId" | "sessionKey">,
   source: {
     ctx: SlackMonitorContext;
-    readRuntimeContext: SlackMonitorContext["readRuntimeContext"];
     eventScope?: SlackEventScope;
     senderId: string;
     senderAuthentication: "verified" | "asserted";
     senderName?: string;
-    sessionChannelId?: string;
+    sessionOnly?: boolean;
     channelId?: string;
     channelType?: SlackMessageEvent["channel_type"];
     channelName?: string;
     threadTs?: string;
   },
 ): Promise<SlackInteractionEventRoute | undefined> {
-  const {
-    ctx,
-    eventScope,
-    senderId,
-    senderName,
-    channelType,
-    channelName,
-    threadTs,
-    readRuntimeContext,
-  } = source;
+  const { ctx, eventScope, senderId, senderName, channelType, channelName, threadTs, channelId } =
+    source;
   const { agentId, sessionKey } = route;
   const { accountId, installationIdentity } = ctx;
   const teamId = eventScope?.teamId ?? ctx.teamId;
   const kind = channelType === "im" ? "user" : "channel";
-  const id = kind === "user" ? senderId : source.channelId;
-  const channelId = source.channelId ?? source.sessionChannelId;
+  const id = source.sessionOnly ? undefined : kind === "user" ? senderId : channelId;
   const to = id ? resolveSlackDeferredActionTarget({ eventScope, kind, id }).target : undefined;
-  const ingressChannelType = channelId ? (channelType ?? "channel") : "im";
+  const ingressChannelType = channelType ?? "channel";
   const chatType = resolveSlackChatType(ingressChannelType);
   const conversationId = channelId ?? senderId;
   try {
     const runtime = getSlackRuntime();
-    const system: PluginRuntime["system"] & Partial<ChannelInteractionBindingV1> = runtime.system;
-    if (!system.captureChannelInteractionTargetV1) {
-      throw new Error("Slack interactions require a host with registered interaction capture");
-    }
     const channelIngress = await resolveSlackCommandIngress({
       ctx,
       senderId,
@@ -252,9 +255,12 @@ export async function captureSlackInteractionEventRoute(
       reply: { to: to ?? "" },
       message: { rawBody: "" },
     });
-    const expectedTarget = await system.captureChannelInteractionTargetV1(agentId, sessionKey, {
+    const expectedTarget = await capture(agentId, sessionKey, {
       context,
       reauthorize: async () => {
+        if (!ctx.isInstallationCurrent()) {
+          return false;
+        }
         const current = await readRuntimeContext();
         if (
           current.accountId !== accountId ||
@@ -270,11 +276,13 @@ export async function captureSlackInteractionEventRoute(
           channelType,
           expectedSenderId: senderId,
           interactiveEvent: true,
+          refreshSender: true,
         });
         if (
           !auth.allowed ||
           auth.channelType !== channelType ||
           (current.allowNameMatching && auth.channelName !== channelName) ||
+          !ctx.isInstallationCurrent() ||
           !current.isRuntimePolicyCurrent()
         ) {
           return false;

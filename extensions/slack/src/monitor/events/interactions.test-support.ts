@@ -180,6 +180,7 @@ export function createContext({
     app,
     accountId: "default",
     installationIdentity,
+    isInstallationCurrent: () => true,
     cfg,
     runtime: { log: runtimeLog },
     dmEnabled: policy.dmEnabled ?? true,

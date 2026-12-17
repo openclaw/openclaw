@@ -431,7 +431,7 @@ function createSlackMonitorContextFields(
   const resolveUserName = async (
     userId: string,
     eventScope?: SlackEventScope,
-    mode?: "cache-only",
+    mode?: "cache-only" | "fresh",
   ): Promise<SlackUserInfo> => {
     try {
       const scope = {
@@ -445,6 +445,7 @@ function createSlackMonitorContextFields(
           : await resolveSlackUserProfile({
               ...scope,
               userId,
+              refresh: mode === "fresh",
               client: eventScope?.client ?? params.app.client,
             });
       if (!profile) {
@@ -720,6 +721,7 @@ function createSlackMonitorContextFields(
 type SlackMonitorContextFields = ReturnType<typeof createSlackMonitorContextFields>["fields"];
 
 export type SlackMonitorContext = SlackMonitorContextFields & {
+  isInstallationCurrent: () => boolean;
   readRuntimeContext: () => Promise<SlackMonitorContext>;
   isRuntimePolicyCurrent: () => boolean;
 };
@@ -731,6 +733,7 @@ export function createSlackMonitorContext(
   const built = createSlackMonitorContextFields(contextParams);
   const ctx: SlackMonitorContext = {
     ...built.fields,
+    isInstallationCurrent: () => false,
     readRuntimeContext: async () => ctx,
     isRuntimePolicyCurrent: () => false,
   };

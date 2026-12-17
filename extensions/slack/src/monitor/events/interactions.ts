@@ -5,10 +5,7 @@ import type { SlackMonitorContext } from "../context.js";
 import { resolveSlackInteractionEventScope } from "../event-scope.js";
 import { resolveSlackSenderAuthentication } from "../ingress.js";
 import type { SlackMessageHandler } from "../message-handler.js";
-import {
-  captureSlackInteractionEventRoute,
-  enqueueSlackInteractionEvent,
-} from "./interaction-event.js";
+import { bindSlackInteractionCapture, enqueueSlackInteractionEvent } from "./interaction-event.js";
 import { registerSlackBlockActionHandler } from "./interactions.block-actions.js";
 import { registerModalLifecycleHandler } from "./interactions.modal.js";
 
@@ -21,10 +18,14 @@ export function registerSlackInteractionEvents(params: {
   trackEvent?: () => void;
 }) {
   const { ctx, trackEvent } = params;
-  registerSlackBlockActionHandler(params);
+  const captureRoute = bindSlackInteractionCapture(ctx);
+  registerSlackBlockActionHandler({ ...params, captureRoute });
   params.ctx.app.shortcut(/.+/, async (args: SlackShortcutHandlerArgs) => {
     const { ack, body } = args;
     await ack();
+    if (!captureRoute) {
+      return;
+    }
     const runtimeContext = await params.ctx.readRuntimeContext();
     const eventScope = resolveSlackInteractionEventScope(runtimeContext, args, "shortcut");
     if (eventScope === null) {
@@ -91,9 +92,8 @@ export function registerSlackInteractionEvents(params: {
       threadTs,
       eventScope,
     });
-    const route = await captureSlackInteractionEventRoute(destination, {
+    const route = await captureRoute(destination, {
       ctx: runtimeContext,
-      readRuntimeContext: ctx.readRuntimeContext,
       eventScope,
       senderId: userId,
       senderAuthentication: resolveSlackSenderAuthentication(args.context),
@@ -127,6 +127,7 @@ export function registerSlackInteractionEvents(params: {
   for (const interactionType of ["view_submission", "view_closed"] as const) {
     registerModalLifecycleHandler({
       ctx,
+      captureRoute,
       trackEvent,
       interactionType,
     });

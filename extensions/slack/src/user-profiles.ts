@@ -46,9 +46,9 @@ export function readCachedSlackUserProfile(
 }
 
 export async function resolveSlackUserProfile(
-  params: SlackUserProfileScope & { userId: string; client: WebClient },
+  params: SlackUserProfileScope & { userId: string; client: WebClient; refresh?: boolean },
 ): Promise<SlackUserProfile> {
-  const cached = readCachedSlackUserProfile(params, params.userId);
+  const cached = params.refresh ? undefined : readCachedSlackUserProfile(params, params.userId);
   if (cached) {
     return cached;
   }

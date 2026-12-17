@@ -43,10 +43,7 @@ import { resolveSlackInteractionEventScope } from "../event-scope.js";
 import { resolveSlackSenderAuthentication } from "../ingress.js";
 import type { SlackMessageHandler } from "../message-handler.js";
 import { escapeSlackMrkdwn } from "../mrkdwn.js";
-import {
-  captureSlackInteractionEventRoute,
-  enqueueSlackInteractionEvent,
-} from "./interaction-event.js";
+import { enqueueSlackInteractionEvent, type SlackInteractionCapture } from "./interaction-event.js";
 import { deliverSlackAgentButtonTap } from "./interactions.agent-button.js";
 import { resolveSlackPluginApprovalSender } from "./interactions.approval-sender.js";
 import {
@@ -446,6 +443,7 @@ async function updateSlackLegacyBlockAction(params: SlackBlockActionContext): Pr
 
 export function registerSlackBlockActionHandler(params: {
   ctx: SlackMonitorContext;
+  captureRoute: SlackInteractionCapture;
   handleSlackMessage: SlackMessageHandler;
   trackEvent?: () => void;
 }): void {
@@ -554,9 +552,8 @@ export function registerSlackBlockActionHandler(params: {
     });
     const route =
       agentText === undefined
-        ? await captureSlackInteractionEventRoute(destination, {
+        ? await params.captureRoute?.(destination, {
             ctx: runtimeContext,
-            readRuntimeContext: params.ctx.readRuntimeContext,
             eventScope,
             senderId: parsed.userId,
             senderAuthentication: resolveSlackSenderAuthentication(args.context),

@@ -292,6 +292,7 @@ export async function authorizeSlackSystemEventSender(params: {
   expectedSenderId?: string;
   retryNameLookup?: boolean;
   interactiveEvent?: boolean;
+  refreshSender?: boolean;
 }): Promise<SlackSystemEventAuthorization> {
   const senderId = params.senderId?.trim();
   if (!senderId) {
@@ -346,7 +347,9 @@ export async function authorizeSlackSystemEventSender(params: {
 
   const senderInfo = params.retryNameLookup
     ? undefined
-    : await params.ctx.resolveUserName(senderId, params.eventScope);
+    : params.refreshSender
+      ? await params.ctx.resolveUserName(senderId, params.eventScope, "fresh")
+      : await params.ctx.resolveUserName(senderId, params.eventScope);
   const ingressChannelType = channelType ?? "channel";
 
   if (ingressChannelType === "im") {

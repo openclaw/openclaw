@@ -14,10 +14,7 @@ import { authorizeSlackSystemEventSender } from "../auth.js";
 import type { SlackMonitorContext } from "../context.js";
 import { resolveSlackInteractionEventScope } from "../event-scope.js";
 import { resolveSlackSenderAuthentication } from "../ingress.js";
-import {
-  captureSlackInteractionEventRoute,
-  enqueueSlackInteractionEvent,
-} from "./interaction-event.js";
+import { enqueueSlackInteractionEvent, type SlackInteractionCapture } from "./interaction-event.js";
 import { summarizeSlackViewState } from "./modal-input-summary.js";
 
 type SlackModalBody = {
@@ -69,6 +66,7 @@ function resolveSlackPluginSystemEventPayload(
 
 export function registerModalLifecycleHandler(params: {
   ctx: SlackMonitorContext;
+  captureRoute: SlackInteractionCapture;
   trackEvent?: () => void;
   interactionType: SlackModalInteractionKind;
 }) {
@@ -268,12 +266,13 @@ export function registerModalLifecycleHandler(params: {
         !sessionRouting.channelId && !eventScope && metadata.sessionKey
           ? resolveSlackModalSessionChannel(metadata.sessionKey)
           : undefined;
+      const channelId = sessionRouting.channelId ?? sessionChannelId;
       const auth = await authorizeSlackSystemEventSender({
         ctx: runtimeCtx,
         eventScope,
         senderId: userId,
-        channelId: sessionRouting.channelId ?? sessionChannelId,
-        channelType: sessionChannelId ? undefined : sessionRouting.channelType,
+        channelId,
+        channelType: sessionChannelId ? undefined : channelId ? sessionRouting.channelType : "im",
         expectedSenderId: metadata.userId,
         interactiveEvent: true,
       });
@@ -284,17 +283,16 @@ export function registerModalLifecycleHandler(params: {
         return;
       }
 
-      const route = await captureSlackInteractionEventRoute(sessionRouting, {
+      const route = await params.captureRoute?.(sessionRouting, {
         ctx: runtimeCtx,
-        readRuntimeContext: params.ctx.readRuntimeContext,
         eventScope,
         senderId: userId,
         senderAuthentication: resolveSlackSenderAuthentication(args.context),
-        channelId: sessionRouting.channelId,
+        channelId,
         channelType: auth.channelType,
         channelName: auth.channelName,
         senderName: auth.senderName,
-        sessionChannelId,
+        sessionOnly: !sessionRouting.channelId && sessionRouting.channelType !== "im",
       });
       if (!runtimeCtx.isRuntimePolicyCurrent()) {
         return;
