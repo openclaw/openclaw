@@ -522,11 +522,11 @@ async function initializeThreadBindingManager(
 export async function unbindDeletedTelegramTopic(accountId: string, conversationId: string) {
   const active = await queueBindingWork(accountId, async () => {
     const manager = getTelegramThreadBindingManager(accountId);
-    if (!manager?.getByConversationId(conversationId)) {
+    const bound = manager?.getByConversationId(conversationId) ? manager : undefined;
+    if (!bound?.shouldPersistMutations()) {
       await removeStoredTelegramBinding(getTelegramRuntime(), accountId, conversationId);
-      return null;
     }
-    return manager;
+    return bound;
   });
   await active?.unbindConversation({
     conversationId,

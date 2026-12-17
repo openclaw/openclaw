@@ -36,8 +36,9 @@ import {
   resolveTelegramTestUpload,
   useTelegramHttpFixture,
 } from "./send.telegram-http.test-support.js";
+import { telegramThreadBindingSupport } from "./thread-bindings-channel.js";
 import { loadBindingsFromStore, persistBindingMutation } from "./thread-bindings-persistence.js";
-import { createTelegramThreadBindingManager } from "./thread-bindings.js";
+import { createTelegramThreadBindingManager, getTelegramThreadBindingManager } from "./thread-bindings.js";
 import {
   acknowledgeTelegramThreadNotice,
   prepareTelegramThreadListing,
@@ -394,9 +395,10 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(await readDeletedTelegramTopics("other", "-1001", cfg)).toEqual(new Set());
   });
 
-  it.each([true, false])(
-    "removes only a confirmed topic binding and filters its configured address (manager active=%s)",
-    async (running) => {
+  it.each(["persistent", "transient", "stopped"] as const)(
+    "removes only a confirmed topic binding and filters its configured address (manager %s)",
+    async (mode) => {
+      const running = mode !== "stopped";
       cfg.channels!.telegram!.actions = { deleteForumTopic: true };
       cfg.channels!.telegram!.groups = { "-1001": { topics: { "77": {}, "78": {} } } };
       fixture.responseFor = (method) =>
@@ -425,11 +427,16 @@ describe("Telegram registered action authority and input contracts", () => {
           },
         });
       }
-      const manager = running
-        ? await createTelegramThreadBindingManager({ cfg, accountId, enableSweeper: false })
-        : undefined;
+      if (mode === "transient") {
+        await telegramThreadBindingSupport.createManager!({ cfg, accountId });
+      } else if (mode === "persistent") {
+        await createTelegramThreadBindingManager({ cfg, accountId, enableSweeper: false });
+      }
+      const manager = getTelegramThreadBindingManager(accountId);
       try {
+        expect(Boolean(manager)).toBe(running);
         if (manager) {
+          expect(manager.shouldPersistMutations()).toBe(mode === "persistent");
           expect(manager.listBindings()).toHaveLength(2);
           const failOnce = vi
             .spyOn(manager, "unbindConversation")
@@ -472,6 +479,12 @@ describe("Telegram registered action authority and input contracts", () => {
         expect(listing.entries.map((row) => row.id)).toEqual([sibling]);
       } finally {
         await manager?.stop();
+      }
+      const restarted = await createTelegramThreadBindingManager({ cfg, accountId, enableSweeper: false });
+      try {
+        expect(restarted.listBindings().map((binding) => binding.conversationId)).toEqual([sibling]);
+      } finally {
+        await restarted.stop();
       }
     },
   );
