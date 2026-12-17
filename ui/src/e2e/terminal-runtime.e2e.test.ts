@@ -267,25 +267,26 @@ suite.define(() => {
           size: { columns: 80, rows: 24 },
           onData: (bytes) => input.push(new TextDecoder().decode(bytes)),
         });
-        const key = (value: string, ctrlKey = false, keyCode = 0) =>
+        const key = (value: string, ctrlKey = false, keyCode = 0, code?: string) =>
           host.dispatchEvent(
             new KeyboardEvent("keydown", {
               key: value,
               code:
-                value === "Unidentified"
+                code ??
+                (value === "Unidentified"
                   ? ""
                   : value === "Enter"
                     ? "Enter"
                     : value === "`"
                       ? "Backquote"
-                      : `Key${value.toUpperCase()}`,
+                      : `Key${value.toUpperCase()}`),
               keyCode,
               ctrlKey,
               bubbles: true,
               cancelable: true,
             }),
           );
-        const beforeInput = (data: string, inputType = "insertText", isComposing = false) =>
+        const beforeInput = (data: string | null, inputType = "insertText", isComposing = false) =>
           host.dispatchEvent(
             new InputEvent("beforeinput", {
               data,
@@ -315,10 +316,16 @@ suite.define(() => {
         const controls = input.splice(0);
         key("`", true);
         const unhandled = input.splice(0);
+        key("Enter", false, 13);
+        const hardwareEnter = input.splice(0);
+        key("Enter", false, 13, "");
+        beforeInput(null, "insertParagraph");
+        const logicalEnter = input.splice(0);
         for (const character of "ls abc123") {
           committedText(character);
         }
-        key("Enter");
+        key("Enter", false, 13, "");
+        beforeInput(null, "insertParagraph");
         const committed = input.splice(0);
         host.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
         key("Unidentified", false, 229);
@@ -344,6 +351,8 @@ suite.define(() => {
           handled,
           controls,
           unhandled,
+          hardwareEnter,
+          logicalEnter,
           committed,
           compositionAndPaste,
           readOnly,
@@ -353,6 +362,8 @@ suite.define(() => {
       expect(result.handled).toEqual([]);
       expect(result.controls).toEqual(["a", "\u0003"]);
       expect(result.unhandled.join("")).not.toBe("");
+      expect(result.hardwareEnter).toEqual(["\r"]);
+      expect(result.logicalEnter).toEqual(["\r"]);
       expect(result.committed.join("")).toBe("ls abc123\r");
       expect(result.compositionAndPaste).toEqual(["あ", "paste"]);
       expect(result.readOnly).toEqual([]);

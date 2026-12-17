@@ -1,5 +1,5 @@
 diff --git a/dist/ghostty-web.js b/dist/ghostty-web.js
-index a4ca427b95288e70c782ce303013cd644893dcec..54e0d82f1760a195902aae1212f850f1d720b9a2 100644
+index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e1660d4b7 100644
 --- a/dist/ghostty-web.js
 +++ b/dist/ghostty-web.js
 @@ -1,4 +1,4 @@
@@ -138,6 +138,15 @@ index a4ca427b95288e70c782ce303013cd644893dcec..54e0d82f1760a195902aae1212f850f1
      if (this.onKeyCallback && this.onKeyCallback({ key: A.key, domEvent: A }), this.customKeyEventHandler && this.customKeyEventHandler(A)) {
        A.preventDefault();
        return;
+@@ -860,7 +864,7 @@ class P {
+       A.preventDefault(), this.onDataCallback(A.key);
+       return;
+     }
+-    const B = this.mapKeyCode(A.code);
++    const B = this.mapKeyCode(A.code) ?? this.mapKeyCode(A.key);
+     if (B === null)
+       return;
+     const g = this.extractModifiers(A);
 @@ -943,7 +947,7 @@ class P {
      try {
        if (this.getModeCallback) {
