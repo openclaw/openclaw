@@ -1,6 +1,16 @@
+import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { buildGatewayExecAllowlistDeniedMessage } from "../agents/bash-tools.exec-host-gateway.output.js";
-import { evaluateSystemRunAllowlist } from "../node-host/invoke-system-run-allowlist.js";
+import { analyzeNodeApprovalRequirement } from "../agents/bash-tools.exec-host-node-phases.js";
+import {
+  evaluateSystemRunAllowlist,
+  resolveSystemRunExecArgv,
+} from "../node-host/invoke-system-run-allowlist.js";
+import {
+  buildSystemRunApprovalPlan,
+  revalidateApprovedExecutionPaths,
+} from "../node-host/invoke-system-run-plan.js";
+import { explainShellCommand } from "./command-explainer/extract.js";
 import { analyzeArgvCommand } from "./exec-approvals-analysis.js";
 import {
   makeExecutable,
@@ -16,13 +26,16 @@ import {
 } from "./exec-approvals.js";
 import { planExecAuthorization } from "./exec-authorization-plan.js";
 import { detectUnsafeExecControlShellCommand } from "./exec-control-command-guard.js";
+import { resolveExecSafeBinRuntimePolicy } from "./exec-safe-bin-runtime-policy.js";
 import { getTrustedSafeBinDirs } from "./exec-safe-bin-trust.js";
+import { buildNodeShellCommand } from "./node-shell.js";
 import {
   formatSystemRunBindingRecovery,
   prepareSystemRunMutableFileApproval,
   prepareSystemRunMutableFileBinding,
   revalidateSystemRunMutableFileBinding,
 } from "./system-run-approval-binding.js";
+import { normalizeSystemRunApprovalPlan } from "./system-run-approval-plan.js";
 import { resolveSystemRunCommandRequest } from "./system-run-command.js";
 import { revalidateApprovedMutableFileOperand } from "./system-run-file-snapshot.js";
 
@@ -207,6 +220,115 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect(await check("tool 'label '")).toMatchObject({ allowlistSatisfied: true });
   });
 
+  it("keeps the final escaped space during node safe-bin rewriting", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const executable = makeExecutable(cwd, "tr");
+    const safeBins = await resolveExecSafeBinRuntimePolicy({
+      global: { safeBins: ["tr"], safeBinTrustedDirs: [cwd] },
+    });
+    const approvals = resolveExecApprovalsFromFile({ file: { version: 1 } });
+    for (const payload of ["tr ab 'x '", "tr ab x\\ ", "tr ab x\\  \t"]) {
+      const request = resolveSystemRunCommandRequest({ command: ["sh", "-c", payload] });
+      if (!request.ok) {
+        throw new Error(request.message);
+      }
+      const shell = { argv: request.argv, shellCommand: request.shellPayload };
+      const analysis = await evaluateSystemRunAllowlist({
+        ...shell,
+        ...safeBins,
+        approvals,
+        security: "allowlist",
+        cwd,
+        env: { PATH: cwd },
+        skillBins: [],
+        autoAllowSkills: false,
+      });
+      expect(analysis.segmentSatisfiedBy).toEqual(["safeBins"]);
+      const rewritten = await resolveSystemRunExecArgv({
+        ...shell,
+        plannedAllowlistArgv: undefined,
+        security: "allowlist",
+        isWindows: false,
+        policy: {
+          approvedByAsk: false,
+          analysisOk: analysis.analysisOk,
+          allowlistSatisfied: analysis.allowlistSatisfied,
+        },
+        segments: analysis.segments,
+        segmentSatisfiedBy: analysis.segmentSatisfiedBy,
+        authorizationPlan: analysis.authorizationPlan,
+      });
+      expect(rewritten).toEqual(["sh", "-c", expect.any(String)]);
+      const result = await explainShellCommand(rewritten?.[2] ?? "");
+      expect(result).toMatchObject({
+        ok: true,
+        topLevelCommands: [{ argv: [executable, "ab", "x "] }],
+      });
+    }
+  });
+
+  it.each(["darwin", "linux"])(
+    "preserves escaped whitespace in %s node preflight",
+    async (platform) => {
+      const cwd = makeExecApprovalsTempDir();
+      const command = "true label\\ ";
+      const argv = buildNodeShellCommand(command, platform);
+      const prepared = await buildSystemRunApprovalPlan({
+        command: argv,
+        rawCommand: command,
+        cwd,
+      });
+      if (!prepared.ok) {
+        throw new Error(prepared.message);
+      }
+      const execPolicy = { security: "allowlist", ask: "on-miss" } as const;
+      const result = await analyzeNodeApprovalRequirement({
+        request: {
+          ...execPolicy,
+          command,
+          workdir: cwd,
+          env: {},
+          defaultTimeoutSec: 10,
+          warnings: [],
+          approvalRunningNoticeMs: 0,
+        },
+        target: {
+          platform,
+          argv,
+          nodeId: "test",
+          env: {},
+          supportsSystemRunPrepare: true,
+          invokeDeadlineMs: 10000,
+          invokeWaitMs: 10000,
+          runTimeoutMs: 10000,
+        },
+        prepared: {
+          plan: {
+            ...prepared.plan,
+            policySnapshot: {
+              ...execPolicy,
+              askFallback: "deny",
+              autoAllowSkills: false,
+              allowlistRules: [],
+            },
+          },
+          argv: prepared.plan.argv,
+          rawCommand: prepared.plan.commandText,
+          cwd,
+          agentId: undefined,
+          sessionKey: undefined,
+          execPolicy,
+        },
+        hostSecurity: execPolicy.security,
+        hostAsk: execPolicy.ask,
+      });
+      expect(result).toMatchObject({
+        allowlistSatisfied: true,
+        autoReviewArgv: ["true", "label "],
+      });
+    },
+  );
+
   it("keeps the legacy sh login match without exposing rawless login commands", () => {
     const payload = "tool label\\ ";
     const command = ["sh", "-lc", payload];
@@ -270,6 +392,33 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
       expect(await evaluate(quoted)).toMatchObject({ allowlistSatisfied: true });
     },
   );
+
+  it("preserves the exact script path when reading a prepared node approval plan", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const interpreter = makeExecutable(cwd, "python3");
+    const script = makeExecutable(cwd, "record.py ");
+    const prepared = await buildSystemRunApprovalPlan({
+      command: [interpreter, "record.py "],
+      cwd,
+    });
+    if (!prepared.ok) {
+      throw new Error(prepared.message);
+    }
+    const plan = normalizeSystemRunApprovalPlan(structuredClone(prepared.plan));
+    if (!plan) {
+      throw new Error("Expected a normalized approval plan");
+    }
+    expect(plan.mutableFileOperand?.path).toBe(script);
+    const recheck = () =>
+      revalidateApprovedExecutionPaths({
+        argv: plan.argv,
+        cwd: plan.cwd ?? undefined,
+        mutableFileOperand: plan.mutableFileOperand,
+      });
+    expect(await recheck()).toBeUndefined();
+    writeFileSync(script, "changed");
+    expect(await recheck()).toMatchObject({ kind: "script" });
+  });
 
   it("requires complete input before applying a safe-bin profile", async () => {
     const dir = makeExecApprovalsTempDir();

@@ -385,14 +385,19 @@ function payloadBaseFromArguments(
   args: CommandArgument[],
   parentBase: SpanBase,
 ): SpanBase | null {
-  const { payload, sourceArgvIndex, split } = wrapper;
+  const { payload, sourceArgvIndex, splitToken } = wrapper;
   const argument = sourceArgvIndex === null ? undefined : args[sourceArgvIndex - 1];
   if (!argument) {
     return null;
   }
-  const payloadOffset = split
-    ? argument.value.indexOf(payload)
-    : argument.value.lastIndexOf(payload);
+  const token = splitToken
+    ? argument.value.slice(splitToken.start, splitToken.end)
+    : argument.value;
+  const tokenOffset = token.lastIndexOf(payload);
+  if (tokenOffset < 0) {
+    return null;
+  }
+  const payloadOffset = (splitToken?.start ?? 0) + tokenOffset;
   const sourceOffsets = argumentSourceOffsets(argument);
   const rawPayloadOffset = sourceOffsets.start[payloadOffset];
   if (rawPayloadOffset === undefined) {

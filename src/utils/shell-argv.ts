@@ -52,6 +52,7 @@ export function hasTopLevelShellControlOperator(raw: string): boolean {
 type ShellSyntaxOptions = {
   rejectShellSyntax?: boolean;
   onUnquotedGlob?: (argvIndex: number) => void;
+  onToken?: (start: number, end: number) => void;
 };
 
 export function splitShellArgs(raw: string, options?: ShellSyntaxOptions): string[] | null {
@@ -83,12 +84,15 @@ function splitQuotedArgs(
   let quote: "'" | '"' | undefined;
   let escaped = false;
   let wordStarted = false;
+  let tokenStart = 0;
 
-  const pushToken = () => {
+  const pushToken = (end: number) => {
     if (buf.length > 0 || (rejectShellSyntax && wordStarted)) {
+      options?.onToken?.(tokenStart, end);
       tokens.push(buf);
       buf = "";
     }
+    tokenStart = end + 1;
     wordStarted = false;
   };
 
@@ -152,7 +156,7 @@ function splitQuotedArgs(
       if (rejectShellSyntax && ch !== " " && ch !== "\t") {
         return null;
       }
-      pushToken();
+      pushToken(i);
       continue;
     }
     buf += ch;
@@ -162,6 +166,6 @@ function splitQuotedArgs(
   if (escaped || (!allowUnclosedQuotes && quote)) {
     return null;
   }
-  pushToken();
+  pushToken(raw.length);
   return tokens;
 }

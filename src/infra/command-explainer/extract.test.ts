@@ -274,6 +274,24 @@ describe("command explainer tree-sitter runtime", () => {
     },
   );
 
+  it.each(["env -S ", "env --split-string=", "env LANG=C env -iS "])(
+    "locates the payload token among repeated split arguments in %s",
+    async (prefix) => {
+      const source = prefix + "\"TAG='true \\ # note' sh -c 'true \\ # note' 'true \\ # note'\"";
+      const explanation = await explainShellCommand(source);
+      const startIndex = source.indexOf("\\ ", source.indexOf(" -c "));
+      expectRisk(explanation.risks, {
+        kind: "unparsed-source",
+        span: {
+          startIndex,
+          endIndex: startIndex + 2,
+          startPosition: { row: 0, column: startIndex },
+          endPosition: { row: 0, column: startIndex + 2 },
+        },
+      });
+    },
+  );
+
   it("maps nested arguments after a long wrapper line", async () => {
     const inner = "true " + "word ".repeat(128) + "\\ label";
     const line = 'sh -c "' + inner + '"';

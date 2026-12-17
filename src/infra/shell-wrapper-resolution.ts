@@ -1,5 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { parseEnvInvocationPrelude } from "./command-carriers.js";
+import { parseEnvInvocationPrelude, type EnvSplitToken } from "./command-carriers.js";
 import {
   MAX_DISPATCH_WRAPPER_DEPTH,
   hasDispatchEnvManipulation,
@@ -92,6 +92,7 @@ const SHELL_WRAPPER_CANONICAL = new Set<string>([
 
 type ShellWrapperKind = "posix" | "cmd" | "powershell";
 type ShellWrapperInspection = "environment" | "source";
+type SplitSource = { trailing: number; tokens: EnvSplitToken[] };
 
 type ShellWrapperCommand = {
   isWrapper: boolean;
@@ -105,11 +106,11 @@ function resolveShellWrapperCandidate(
   argv: string[];
   token0: string;
   hasEnvManipulation: boolean;
-  unsplitTailLength: number;
+  splitSource?: SplitSource;
 } | null {
   let argv = inputArgv;
   let hasEnvManipulation = false;
-  let unsplitTailLength = inputArgv.length;
+  let splitSource: SplitSource | undefined;
   for (let depth = 0; depth <= MAX_DISPATCH_WRAPPER_DEPTH; depth++) {
     const token0 = argv[0]?.trim();
     if (!token0) {
@@ -126,15 +127,19 @@ function resolveShellWrapperCandidate(
     }
     if (wrapper.kind === "unwrapped") {
       if (inspection === "source" && wrapper.wrapper === "env") {
-        const env = parseEnvInvocationPrelude(argv);
+        const tokens: EnvSplitToken[] = [];
+        const env = parseEnvInvocationPrelude(argv, 0, tokens);
         if (env?.splitArgv) {
-          unsplitTailLength = Math.min(unsplitTailLength, argv.length - env.commandIndex);
+          const trailing = argv.length - env.commandIndex;
+          if (!splitSource || trailing < splitSource.trailing) {
+            splitSource = { trailing, tokens };
+          }
         }
       }
       argv = wrapper.argv;
       continue;
     }
-    return { argv, token0, hasEnvManipulation, unsplitTailLength };
+    return { argv, token0, hasEnvManipulation, splitSource };
   }
   return null;
 }
@@ -148,7 +153,7 @@ function resolveShellWrapperPayload(
   payload: string;
   baseExecutable: string;
   hasEnvManipulation: boolean;
-  unsplitTailLength: number;
+  splitSource?: SplitSource;
   valueTokenIndex: number | null;
 } | null {
   const candidate = resolveShellWrapperCandidate(argv, inspection);
@@ -508,12 +513,20 @@ export function resolveShellWrapperSource(inputArgv: string[]) {
   if (!wrapper) {
     return null;
   }
-  const { argv, payload, valueTokenIndex, unsplitTailLength } = wrapper;
-  const fromEnd = valueTokenIndex === null ? null : argv.length - valueTokenIndex;
-  const split = fromEnd !== null && fromEnd > unsplitTailLength;
-  const sourceArgvIndex =
-    fromEnd === null ? null : inputArgv.length - (split ? unsplitTailLength + 1 : fromEnd);
-  return { argv, payload, sourceArgvIndex, split };
+  const { argv, payload, valueTokenIndex, splitSource } = wrapper;
+  if (valueTokenIndex === null) {
+    return { argv, payload, sourceArgvIndex: null };
+  }
+  const fromEnd = argv.length - valueTokenIndex;
+  if (splitSource && fromEnd > splitSource.trailing) {
+    return {
+      argv,
+      payload,
+      sourceArgvIndex: inputArgv.length - splitSource.trailing - 1,
+      splitToken: splitSource.tokens.at(splitSource.trailing - fromEnd),
+    };
+  }
+  return { argv, payload, sourceArgvIndex: inputArgv.length - fromEnd };
 }
 
 export function resolveShellWrapperTransportArgv(argv: string[]): string[] | null {

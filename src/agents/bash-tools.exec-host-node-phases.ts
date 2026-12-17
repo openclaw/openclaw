@@ -38,6 +38,7 @@ import {
 } from "../infra/exec-wrapper-resolution.js";
 import { buildNodeShellCommand } from "../infra/node-shell.js";
 import { buildExecRoutingEnv } from "../infra/openclaw-exec-env.js";
+import { preserveEscapedTrailingBlank } from "../infra/shell-wrapper-resolution.js";
 import {
   parsePreparedSystemRunPayload,
   type PreparedRunExecPolicy,
@@ -116,9 +117,9 @@ function extractPreparedNodeShellPayload(argv: readonly string[]): string | null
   }
   const executable = argv[0]?.split(/[\\/]/).pop()?.toLowerCase();
   const flag = argv[1]?.trim();
-  const payload = argv[2]?.trim();
-  if (argv.length === 3 && executable === "sh" && flag === "-lc" && payload) {
-    return payload;
+  const payload = argv[2];
+  if (argv.length === 3 && executable === "sh" && flag === "-lc" && payload?.trim()) {
+    return preserveEscapedTrailingBlank(payload.trim(), payload);
   }
   return null;
 }
@@ -398,17 +399,16 @@ export async function analyzeNodeApprovalRequirement(params: {
     command: string | null | undefined,
     cwd: string | undefined,
   ) => {
-    const normalizedCommand = command?.trim();
-    if (!normalizedCommand) {
+    if (!command) {
       return;
     }
-    if (entries.some((entry) => entry.command.trim() === normalizedCommand && entry.cwd === cwd)) {
+    if (entries.some((entry) => entry.command.trim() === command && entry.cwd === cwd)) {
       return;
     }
     entries.push({
-      command: normalizedCommand,
+      command,
       cwd,
-      allowlistEval: await evaluateCommand(normalizedCommand, cwd),
+      allowlistEval: await evaluateCommand(command, cwd),
     });
   };
   const preparedCommand = resolveSystemRunCommandRequest({
@@ -419,15 +419,19 @@ export async function analyzeNodeApprovalRequirement(params: {
     extractPreparedNodeShellPayload(params.prepared.argv) ??
     (preparedCommand.ok ? preparedCommand.shellPayload : null);
   await addCommandEval(bindingCommandEvals, preparedShellPayload, approvalCwd);
-  const autoReviewBindingCommand = preparedShellPayload?.trim() || approvalCommand;
+  const autoReviewBindingCommand = preparedShellPayload || approvalCommand;
   const autoReviewBindingEval =
     bindingCommandEvals.find(
       (entry) =>
         entry.command.trim() === autoReviewBindingCommand.trim() && entry.cwd === approvalCwd,
     )?.allowlistEval ?? baseAllowlistEval;
   const policyCommandEvals = [...bindingCommandEvals];
-  await addCommandEval(policyCommandEvals, params.prepared.plan.commandPreview, approvalCwd);
-  await addCommandEval(policyCommandEvals, params.request.command, params.request.workdir);
+  await addCommandEval(
+    policyCommandEvals,
+    params.prepared.plan.commandPreview?.trim(),
+    approvalCwd,
+  );
+  await addCommandEval(policyCommandEvals, params.request.command.trim(), params.request.workdir);
   let analysisOk = baseAllowlistEval.analysisOk;
   let allowlistSatisfied = false;
   let remoteAllowlistSatisfied = false;

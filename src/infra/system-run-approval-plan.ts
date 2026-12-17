@@ -1,3 +1,4 @@
+import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot.js";
 import type { SystemRunApprovalFileOperand, SystemRunApprovalPlan } from "./exec-approvals.js";
@@ -22,14 +23,17 @@ function normalizeSystemRunApprovalFileOperand(
     candidate.argvIndex >= 0
       ? candidate.argvIndex
       : null;
-  const filePath = normalizeNonEmptyString(candidate.path);
+  const filePath = readNonBlankString(candidate.path);
   const sha256 = normalizeNonEmptyString(candidate.sha256);
   if (argvIndex === null || !filePath || !sha256) {
     return null;
   }
   return {
     argvIndex,
-    path: filePath,
+    path:
+      path.posix.isAbsolute(filePath) || path.win32.isAbsolute(filePath)
+        ? filePath
+        : filePath.trim(),
     sha256,
   };
 }

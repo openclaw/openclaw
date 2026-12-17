@@ -149,8 +149,9 @@ function resolveEnvSplitPayload(
   payload: string,
   trailingArgv: string[],
   depth: number,
+  onToken?: (start: number, end: number) => void,
 ): { argv: string[]; assignmentKeys: string[] } | null {
-  const innerArgv = splitShellArgs(payload);
+  const innerArgv = splitShellArgs(payload, onToken && { onToken });
   if (!innerArgv || innerArgv.length === 0) {
     return null;
   }
@@ -172,9 +173,12 @@ type ParsedEnvInvocationPrelude = {
   usesModifiers: boolean;
 };
 
+export type EnvSplitToken = { start: number; end: number };
+
 export function parseEnvInvocationPrelude(
   argv: string[],
   depth = 0,
+  splitTokens?: EnvSplitToken[],
 ): ParsedEnvInvocationPrelude | null {
   if (depth > MAX_ENV_SPLIT_PAYLOAD_DEPTH || normalizeExecutableToken(argv[0] ?? "") !== "env") {
     return null;
@@ -210,10 +214,17 @@ export function parseEnvInvocationPrelude(
         const payloadIndex = splitStringOption.inlineValue === undefined ? index + 1 : index;
         const payload = splitStringOption.inlineValue ?? argv[payloadIndex];
         const trailingIndex = payloadIndex + 1;
-        const split =
-          typeof payload === "string"
-            ? resolveEnvSplitPayload(payload, argv.slice(trailingIndex), depth)
-            : null;
+        if (typeof payload !== "string") {
+          return null;
+        }
+        const offset = payloadIndex === index ? token.length - payload.length : 0;
+        const split = resolveEnvSplitPayload(
+          payload,
+          argv.slice(trailingIndex),
+          depth,
+          splitTokens &&
+            ((start, end) => splitTokens.push({ start: offset + start, end: offset + end })),
+        );
         return split
           ? {
               assignmentKeys: [...assignmentKeys, ...split.assignmentKeys],
