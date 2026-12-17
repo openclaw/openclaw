@@ -587,14 +587,18 @@ describe("gateway send conversation ownership", () => {
         accountId ? "88" : initial,
       );
       registerTopicSendPlugin({ resolveAutoThreadId });
-      const request = await runMessageActionRequest({
-        channel: "telegram",
-        agentId: "qa",
-        sessionKey: "agent:qa:telegram:group:-1001",
-        params: { target: "-1001", message: "hi" },
-        toolContext: { currentMessageId: "123", replyToMode: "all" },
-        idempotencyKey: `thread-resolution-${initial ?? "parent"}`,
-      }, undefined, topicRoutingContext());
+      const request = await runMessageActionRequest(
+        {
+          channel: "telegram",
+          agentId: "qa",
+          sessionKey: "agent:qa:telegram:group:-1001",
+          params: { target: "-1001", message: "hi" },
+          toolContext: { currentMessageId: "123", replyToMode: "all" },
+          idempotencyKey: `thread-resolution-${initial ?? "parent"}`,
+        },
+        undefined,
+        topicRoutingContext(),
+      );
       expect(firstRespondCall(request.respond)[0]).toBe(true);
       expect(resolveAutoThreadId).toHaveBeenCalledOnce();
       expect(resolveAutoThreadId.mock.calls[0]?.[0].accountId).toBeUndefined();

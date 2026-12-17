@@ -440,7 +440,11 @@ export async function executeMessageSend(
     toolContext: input.toolContext,
     matchesToolContextTarget: channelPlugin.threading?.matchesToolContextTarget,
   });
-  const resolvedThreadId = resolveActionDeliveryThread(ctx, to, initialReply?.source === "explicit");
+  const resolvedThreadId = resolveActionDeliveryThread(
+    ctx,
+    to,
+    initialReply?.source === "explicit",
+  );
   const outboundRoute =
     agentId && !dryRun
       ? await resolveOutboundSessionRoute({

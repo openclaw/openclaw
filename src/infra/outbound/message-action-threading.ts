@@ -75,7 +75,8 @@ export function resolveActionDeliveryThread(
     accountId: ctx.accountId,
     toolContext: ctx.input.toolContext,
     resolveAutoThreadId: ctx.input.autoThreadResolved ? undefined : threading?.resolveAutoThreadId,
-    resolveReplyTransport: replyToIsExplicit === undefined ? undefined : threading?.resolveReplyTransport,
+    resolveReplyTransport:
+      replyToIsExplicit === undefined ? undefined : threading?.resolveReplyTransport,
     replyToIsExplicit,
   });
 }

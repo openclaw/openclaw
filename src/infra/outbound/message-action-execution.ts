@@ -228,9 +228,10 @@ export async function executeGatewayAction(
       action: params.action,
       // Reply selection is complete. Carry a parent decision across the RPC
       // with the existing no-inheritance value without suppressing the local reply.
-      params: ctx.input.autoThreadResolved && ctx.params.threadId === undefined
-        ? { ...ctx.params, threadId: null }
-        : ctx.params,
+      params:
+        ctx.input.autoThreadResolved && ctx.params.threadId === undefined
+          ? { ...ctx.params, threadId: null }
+          : ctx.params,
       ...(params.reply ? { reply: params.reply } : {}),
       accountId: ctx.accountId ?? undefined,
       senderIsOwner: ctx.input.senderIsOwner,
@@ -436,16 +437,8 @@ export async function executeMessagePoll(ctx: ResolvedActionContext): Promise<Me
 export async function executeMessagePlugin(
   ctx: ResolvedActionContext,
 ): Promise<MessageActionResult> {
-  const {
-    params,
-    channel,
-    channelPlugin,
-    mediaAccess,
-    accountId,
-    dryRun,
-    input,
-    abortSignal,
-  } = ctx;
+  const { params, channel, channelPlugin, mediaAccess, accountId, dryRun, input, abortSignal } =
+    ctx;
   throwIfAborted(abortSignal);
   const action = input.action as Exclude<ChannelMessageActionName, "send" | "poll" | "broadcast">;
   const actionResult = {
@@ -489,7 +482,11 @@ export async function executeMessagePlugin(
     normalizeOptionalString(params.channelId) ??
     "";
   if (targetForThreading && (!threadTarget || threadTarget === "delivery")) {
-    resolveActionDeliveryThread(ctx, targetForThreading, Boolean(readToolStringParam(params, "replyTo")));
+    resolveActionDeliveryThread(
+      ctx,
+      targetForThreading,
+      Boolean(readToolStringParam(params, "replyTo")),
+    );
   }
 
   const gatewayPluginAction = await executeGatewayAction(ctx, {

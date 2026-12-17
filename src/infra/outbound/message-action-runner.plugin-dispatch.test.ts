@@ -119,7 +119,9 @@ describe("runMessageAction plugin dispatch", () => {
     async (mode) => {
       const channel = "threadchat";
       const action = mode === "gateway" ? "send" : mode;
-      const handleAction = vi.fn<PluginOptions["handleAction"]>(async () => jsonResult({ ok: true }));
+      const handleAction = vi.fn<PluginOptions["handleAction"]>(async () =>
+        jsonResult({ ok: true }),
+      );
       const resolveAutoThreadId = vi.fn(({ accountId }: { accountId?: string | null }) =>
         accountId ? "77" : undefined,
       );
@@ -130,7 +132,7 @@ describe("runMessageAction plugin dispatch", () => {
           messaging: { targetResolver: { looksLikeId: () => true } },
           threading: {
             resolveAutoThreadId,
-            resolveCurrentChannelId: ({ to, threadId }) => threadId ? `${to}:${threadId}` : to,
+            resolveCurrentChannelId: ({ to, threadId }) => (threadId ? `${to}:${threadId}` : to),
           },
           handleAction,
         }),
@@ -140,26 +142,31 @@ describe("runMessageAction plugin dispatch", () => {
       if (mode === "gateway") {
         mocks.callGatewayLeastPrivilege.mockResolvedValueOnce({ ok: true });
       }
-      await runDelegated(channel, action, {
-        target: "room",
-        message: "Update",
-        ...(action === "poll" ? { pollQuestion: "Ready?", pollOption: ["Yes", "No"] } : {}),
-      }, {
-        cfg: {
-          ...createEnabledMessageActionConfig(channel),
-          bindings: [{ agentId: "main", match: { channel, accountId: "default" } }],
+      await runDelegated(
+        channel,
+        action,
+        {
+          target: "room",
+          message: "Update",
+          ...(action === "poll" ? { pollQuestion: "Ready?", pollOption: ["Yes", "No"] } : {}),
         },
-        agentId: "main",
-        defaultAccountId: undefined,
-        ...(mode === "gateway" ? { gateway: { clientName: "cli", mode: "cli" } } : {}),
-        toolContext: {
-          currentChannelId: "room",
-          currentChannelProvider: channel,
-          currentMessageId: "123",
-          replyToMode: "first",
-          hasRepliedRef,
+        {
+          cfg: {
+            ...createEnabledMessageActionConfig(channel),
+            bindings: [{ agentId: "main", match: { channel, accountId: "default" } }],
+          },
+          agentId: "main",
+          defaultAccountId: undefined,
+          ...(mode === "gateway" ? { gateway: { clientName: "cli", mode: "cli" } } : {}),
+          toolContext: {
+            currentChannelId: "room",
+            currentChannelProvider: channel,
+            currentMessageId: "123",
+            replyToMode: "first",
+            hasRepliedRef,
+          },
         },
-      });
+      );
       expect(resolveAutoThreadId).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ to: "room", accountId: undefined }),
       );
