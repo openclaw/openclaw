@@ -9,7 +9,11 @@ export type TelegramTopicCleanup = {
   bindings?: string[];
 };
 
-type TopicProgress = true | { displayUntil: number } | { cleanup: TelegramTopicCleanup };
+type TopicProgress =
+  | true
+  | { displayUntil: number }
+  | { cleanup: TelegramTopicCleanup }
+  | { retainedBinding: true };
 
 export function openTelegramTopicProgress(assertCurrent?: () => void) {
   return getTelegramRuntime().state.openKeyedStoreV2<TopicProgress>(
@@ -38,12 +42,15 @@ export function telegramTopicDeletionKey(
   return deletionPrefix(accountId, chatId, botUserId) + String(threadId);
 }
 
-export async function readTelegramTopicDeletions(keys: readonly string[]) {
+export async function readTelegramTopicDeletions(
+  keys: readonly string[],
+  assertCurrent?: () => void,
+) {
   const deleted = new Set<string>();
   if (keys.length === 0) {
     return deleted;
   }
-  const store = openTelegramTopicProgress();
+  const store = openTelegramTopicProgress(assertCurrent);
   const maxLookupKeys = 10_000;
   for (let offset = 0; offset < keys.length; offset += maxLookupKeys) {
     const batch = keys.slice(offset, offset + maxLookupKeys);
@@ -52,7 +59,10 @@ export async function readTelegramTopicDeletions(keys: readonly string[]) {
       if (!row.ok) {
         throw row.error;
       }
-      if (row.value === true || (row.value && "cleanup" in row.value)) {
+      if (
+        row.value === true ||
+        (row.value && ("cleanup" in row.value || "retainedBinding" in row.value))
+      ) {
         deleted.add(batch[index]!);
       }
     }

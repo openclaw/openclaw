@@ -1,5 +1,5 @@
-import type { Expression, ExpressionBuilder } from "kysely";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import type { Expression, ExpressionBuilder } from "kysely";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,

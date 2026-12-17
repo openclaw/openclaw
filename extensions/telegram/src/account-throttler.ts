@@ -57,6 +57,7 @@ type TelegramPreviewScope = {
   dispatched: boolean;
 };
 type TelegramRequestScope = {
+  directoryRead?: true;
   replaceable?: true;
   preview?: TelegramPreviewScope;
   assertCurrent?: () => void;
@@ -72,6 +73,19 @@ type GroupPreviewWaiter = {
   untracked: boolean;
 };
 const requestScopes = new AsyncLocalStorage<TelegramRequestScope>();
+
+// A directory RPC needs a timely result. Keep the shared call budget and
+// report the wait before the caller times out and leaves a queued lookup.
+export function runTelegramDirectoryRead<T>(run: () => Promise<T>): Promise<T> {
+  return requestScopes.run({ ...requestScopes.getStore(), directoryRead: true }, run);
+}
+
+function directoryWaitError(waitMs: number) {
+  const seconds = Math.ceil(waitMs / 1000);
+  return new Error(
+    `Telegram topic lookup is busy. Retry in ${seconds} ${seconds === 1 ? "second" : "seconds"}.`,
+  );
+}
 
 export function runReplaceableTelegramRequest<T>(
   run: () => Promise<T>,
@@ -210,6 +224,9 @@ function callThroughFloodGate(
     for (;;) {
       const waitMs = gate.remainingMs();
       if (waitMs > 0) {
+        if (requestScopes.getStore()?.directoryRead) {
+          throw directoryWaitError(waitMs);
+        }
         if (replaceable) {
           return flooded ?? skippedFloodResponse(waitMs, "flood wait active", true);
         }
@@ -263,8 +280,9 @@ type TelegramApiPayload = {
   message_thread_id?: unknown;
 };
 type QueuedApiRequest<T> = {
+  directoryRead: boolean;
   run: () => Promise<T>;
-  skip: ((waitMs: number, reason: string) => T) | undefined;
+  skip: ((waitMs: number) => void) | undefined;
   preview: GroupPreviewRequest | undefined;
   resolve: (value: T) => void;
   reject: (err: unknown) => void;
@@ -406,7 +424,30 @@ class GroupRequestScheduler {
       this.dropPreviewWaiter(preview.lane);
       this.lastPreviewAtMs = Date.now();
     }
-    return this.window.record();
+    const settle = this.window.record();
+    const waitMs = this.window.waitMs(Date.now(), TELEGRAM_GROUP_CALLS_PER_WINDOW);
+    if (waitMs > 0) {
+      this.rejectBlockedDirectoryReads(waitMs);
+    }
+    return settle;
+  }
+
+  private rejectBlockedDirectoryReads(waitMs: number) {
+    // A reply can consume the last slot while reads wait behind a second reply.
+    // Remove just the reads before waiting for the first reply to settle.
+    for (const [key, queue] of this.lanes) {
+      const reads = queue.filter((request) => request.directoryRead);
+      if (reads.length === 0) {
+        continue;
+      }
+      this.lanes.set(
+        key,
+        queue.filter((request) => !request.directoryRead),
+      );
+      for (const request of reads) {
+        request.reject(directoryWaitError(waitMs));
+      }
+    }
   }
 
   enqueue<T>(
@@ -418,6 +459,13 @@ class GroupRequestScheduler {
   ): Promise<T> {
     if (this.retiredReason) {
       return Promise.reject(this.retiredReason);
+    }
+    const directoryRead = requestScopes.getStore()?.directoryRead;
+    if (directoryRead) {
+      const waitMs = this.window.waitMs(Date.now(), TELEGRAM_GROUP_CALLS_PER_WINDOW);
+      if (waitMs > 0) {
+        return Promise.reject(directoryWaitError(waitMs));
+      }
     }
     const yieldToReply = (
       preview: GroupPreviewRequest,
@@ -431,13 +479,16 @@ class GroupRequestScheduler {
     }
     return new Promise<T>((resolve, reject) => {
       const request: QueuedApiRequest<unknown> = {
+        directoryRead: directoryRead === true,
         run: replaceable
           ? async () =>
               this.pendingPriority > 0
                 ? yieldToReply(replaceable.preview, replaceable.skip)
                 : await run()
           : run,
-        skip: replaceable?.skip,
+        skip: replaceable
+          ? (waitMs) => resolve(replaceable.skip(waitMs, "group budget wait"))
+          : undefined,
         preview: replaceable?.preview,
         resolve: resolve as (value: unknown) => void,
         reject,
@@ -474,7 +525,7 @@ class GroupRequestScheduler {
         }
         const { request, waitMs } = next;
         if (waitMs > 0 && request.skip) {
-          request.resolve(request.skip(waitMs, "group budget wait"));
+          request.skip(waitMs);
           continue;
         }
         try {

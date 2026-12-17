@@ -224,12 +224,15 @@ function canReconcileTelegramLegacyLane(params: {
   }
   const chatId = message?.chat?.id;
   const chatType = message?.chat?.type;
-  const threadId = message?.message_thread_id;
   const callbackData = typeof callback?.data === "string" ? callback.data : undefined;
   const typedApproval = parseTelegramApprovalCallbackData(callbackData);
   const isPrivateChat = chatType === "private" && typeof chatId === "number" && chatId > 0;
   const isGroupChat =
     (chatType === "group" || chatType === "supergroup") && typeof chatId === "number" && chatId < 0;
+  const threadId =
+    isPrivateChat && message.message_thread_id === undefined
+      ? readTelegramAdoptedDmThreadId(update)
+      : message.message_thread_id;
   const hasValidThreadId = isPositiveSafeInteger(threadId);
   const chatTypeHint =
     chatType === "channel" ||
@@ -249,14 +252,17 @@ function canReconcileTelegramLegacyLane(params: {
   if (typeof chatId !== "number" || !Number.isSafeInteger(chatId)) {
     return false;
   }
+  const { storedLaneKey, derivedLaneKey } = params;
+  if (telegramSpooledLaneKey(update, params.botInfo) !== derivedLaneKey) {
+    return false;
+  }
   const baseLaneKey = `telegram:${chatId}`;
   const controlLaneKey = `${baseLaneKey}:control`;
   if (
     callback === undefined &&
-    (params.derivedLaneKey === controlLaneKey ||
-      (params.storedLaneKey === controlLaneKey &&
-        isTelegramIngressLegacyControlText(message.text ?? message.caption))) &&
-    telegramSpooledLaneKey(update, params.botInfo) === params.derivedLaneKey
+    (derivedLaneKey === controlLaneKey ||
+      (storedLaneKey === controlLaneKey &&
+        isTelegramIngressLegacyControlText(message.text ?? message.caption)))
   ) {
     if (
       (!isPrivateChat && !isGroupChat && !(chatType === "channel" && chatId < 0)) ||
@@ -267,8 +273,7 @@ function canReconcileTelegramLegacyLane(params: {
     // SAFETY: The resolver reads the validated chat/thread fields and parses direct-message IDs itself.
     const thread = resolveTelegramMessageThreadSpec(message as Message, forumFlag);
     const topicLaneKey = thread.id === undefined ? undefined : `${baseLaneKey}:topic:${thread.id}`;
-    const ordinaryLaneKey =
-      params.derivedLaneKey === controlLaneKey ? params.storedLaneKey : params.derivedLaneKey;
+    const ordinaryLaneKey = derivedLaneKey === controlLaneKey ? storedLaneKey : derivedLaneKey;
     return ordinaryLaneKey === baseLaneKey || ordinaryLaneKey === topicLaneKey;
   }
   if (
@@ -287,21 +292,17 @@ function canReconcileTelegramLegacyLane(params: {
       ? threadId
       : undefined;
   const topicLaneKey = legacyThreadId ? `${baseLaneKey}:topic:${legacyThreadId}` : undefined;
-  const canonicalLaneKey = typedApproval
-    ? `${baseLaneKey}:approval`
-    : isForumGroup || params.botInfo?.has_topics_enabled === true
-      ? topicLaneKey
-      : baseLaneKey;
-  const previousLaneKey = canonicalLaneKey === baseLaneKey ? topicLaneKey : baseLaneKey;
-
+  if (typedApproval) {
+    return (
+      derivedLaneKey === `${baseLaneKey}:approval` &&
+      (storedLaneKey === baseLaneKey || storedLaneKey === topicLaneKey)
+    );
+  }
   return (
-    (typedApproval
-      ? params.storedLaneKey === baseLaneKey || params.storedLaneKey === topicLaneKey
-      : !hasTelegramApprovalCallbackPrefix(callbackData) &&
-        !hasTelegramQuestionCallbackPrefix(callbackData) &&
-        params.storedLaneKey === previousLaneKey) &&
-    params.derivedLaneKey === canonicalLaneKey &&
-    telegramSpooledLaneKey(update, params.botInfo) === canonicalLaneKey
+    !hasTelegramApprovalCallbackPrefix(callbackData) &&
+    !hasTelegramQuestionCallbackPrefix(callbackData) &&
+    ((storedLaneKey === baseLaneKey && derivedLaneKey === topicLaneKey) ||
+      (isPrivateChat && storedLaneKey === topicLaneKey && derivedLaneKey === baseLaneKey))
   );
 }
 

@@ -19,7 +19,23 @@ test("a Telegram topic keeps its address through operator actions and a General 
   const bot = { id: 424242, is_bot: true, first_name: "QA", username: "qa_forum_bot" };
   const token = `${bot.id}:${"A".repeat(35)}`;
   const chat = { id: -1001, type: "supergroup", title: "QA forum", is_forum: true };
-  const api = createTelegramApi({ token, bot, chat, topicId: 77 });
+  const archive = { ...chat, id: -1002, title: "Archive forum" };
+  const archiveParent = String(archive.id);
+  const api = createTelegramApi({
+    token,
+    bot,
+    chat,
+    topicId: 77,
+    getChat(chatId) {
+      if (chatId === archiveParent) {
+        return archive;
+      }
+      if (chatId === "-1004") {
+        throw new Error("Telegram unavailable");
+      }
+      return { ...chat, id: Number(chatId), is_forum: chatId === String(chat.id) };
+    },
+  });
   await withServer(telegramRequestHandler(api.handle), async (apiRoot) =>
     withTempDir("openclaw-telegram-forum-", async (workspace) => {
       const mock = await startQaMockOpenAiServer();
@@ -38,7 +54,7 @@ test("a Telegram topic keeps its address through operator actions and a General 
             telegram: telegramProofChannel(apiRoot, token, {
               commands: { native: false },
               actions: { manageForumTopics: true, deleteForumTopic: true },
-              groups: { "-1001": {} },
+              groups: { "-1001": {}, [archiveParent]: {}, "-1005": { enabled: false } },
             }),
             mutateConfig: (cfg) => {
               bindTelegramProof(cfg);
@@ -99,6 +115,21 @@ test("a Telegram topic keeps its address through operator actions and a General 
             channel: "telegram",
             threads: { accountId: "proof", parent },
           });
+        const start = api.calls.length;
+        for (const parent of [`${to}:topic:7`, "-1005", "-1003"]) {
+          await expect(list("qa", parent)).rejects.toMatchObject({
+            cause: { gatewayCode: "INVALID_REQUEST" },
+          });
+        }
+        expect(
+          api.calls
+            .slice(start)
+            .filter(({ method }) => method === "getChat")
+            .map(({ body }) => String(body.chat_id)),
+        ).toEqual(["-1003"]);
+        await expect(list("qa", "-1004")).rejects.toMatchObject({
+          cause: { gatewayCode: "UNAVAILABLE" },
+        });
         const bound = {
           conversations: [
             { target: "-1001:topic:7", threadId: "7", thread: { source: "binding" } },
@@ -138,20 +169,24 @@ test("a Telegram topic keeps its address through operator actions and a General 
         await act("thread-delete", { ...topic, confirmDelete: "proof:-1001:topic:77" });
         const remaining = (await list()) as { conversations: { target: string }[] };
         expect(remaining.conversations.map((row) => row.target)).not.toContain(topic.to);
-        const importBatch = (apply: boolean, id = "78") =>
+        const importBatch = (apply: boolean, id = "78", parent = to) =>
           gateway.call("conversations.list", {
             agentId: "qa",
             channel: "telegram",
             threads: {
               accountId: "proof",
-              parent: to,
+              parent,
               import: { apply, entries: [{ id, name: "Archive" }, { id }, { id: "79" }] },
             },
           });
-        await expect(importBatch(true, "77")).rejects.toThrow(/deleted/);
-        await expect(importBatch(true, "https://t.me/c/12345678901/88")).rejects.toThrow(
-          /selected chat/,
-        );
+        for (const [id, reason] of [
+          ["77", /deleted/],
+          ["https://t.me/c/12345678901/88", /selected chat/],
+        ] as const) {
+          await expect(importBatch(true, id)).rejects.toMatchObject({
+            cause: { gatewayCode: "INVALID_REQUEST", message: expect.stringMatching(reason) },
+          });
+        }
         expect(await importBatch(false)).toMatchObject({
           threads: {
             import: {
@@ -162,17 +197,39 @@ test("a Telegram topic keeps its address through operator actions and a General 
             },
           },
         });
-        expect(await list()).not.toMatchObject({
+        // The first forum has spent its shared group budget. A lookup must give
+        // retry guidance without sending another request or blocking the other forum.
+        const callsToFirst = () => api.calls.filter(({ body }) => String(body.chat_id) === to);
+        const beforeBusy = callsToFirst();
+        await expect(list()).rejects.toThrow(
+          /Telegram topic lookup is busy\. Retry in \d+ seconds?/,
+        );
+        expect(callsToFirst()).toEqual(beforeBusy);
+
+        const archiveBatch = (apply: boolean) => importBatch(apply, "78", archiveParent);
+        expect(await archiveBatch(false)).toMatchObject({
+          threads: {
+            import: {
+              targets: ["-1002:topic:78", "-1002:topic:79"],
+              duplicates: 1,
+              alreadyKnown: 0,
+              applied: false,
+            },
+          },
+        });
+        expect(await list("qa", archiveParent)).not.toMatchObject({
           conversations: expect.arrayContaining([
-            expect.objectContaining({ target: "-1001:topic:78" }),
+            expect.objectContaining({ target: "-1002:topic:78" }),
           ]),
         });
-        expect(await importBatch(true)).toMatchObject({ threads: { import: { applied: true } } });
-        expect(await importBatch(true)).toMatchObject({ threads: { import: { alreadyKnown: 2 } } });
-        expect(await list()).toMatchObject({
+        expect(await archiveBatch(true)).toMatchObject({ threads: { import: { applied: true } } });
+        expect(await archiveBatch(true)).toMatchObject({
+          threads: { import: { alreadyKnown: 2 } },
+        });
+        expect(await list("qa", archiveParent)).toMatchObject({
           conversations: expect.arrayContaining([
             expect.objectContaining({
-              target: "-1001:topic:78",
+              target: "-1002:topic:78",
               label: "Archive",
               thread: expect.objectContaining({ source: "imported" }),
             }),

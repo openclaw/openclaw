@@ -201,7 +201,10 @@ describe("conversation registry", () => {
     await register(base, 200);
     await closeOpenClawAgentDatabasesAsync(tempDir);
     expect(await read(base.conversationRef)).toMatchObject({
-      label: "Builds", importedThread: true, firstSeenAt: 100, lastSeenAt: 200,
+      label: "Builds",
+      importedThread: true,
+      firstSeenAt: 100,
+      lastSeenAt: 200,
     });
     await register({ ...base, label: "Releases" }, 300);
     const updated = await read(base.conversationRef);

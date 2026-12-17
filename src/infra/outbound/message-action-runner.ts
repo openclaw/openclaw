@@ -35,7 +35,7 @@ import {
   listConfiguredMessageChannels,
   resolveMessageChannelSelection,
 } from "./channel-selection.js";
-import { assertOutboundHandoffCurrent, OutboundHandoffRejectedError } from "./deliver-handoff.js";
+import { OutboundHandoffRejectedError } from "./deliver-handoff.js";
 import { shouldUseInternalSourceReplySink } from "./internal-source-reply.js";
 import { validateExplicitMessageAccountSelection } from "./message-account-selection.js";
 import {
@@ -47,7 +47,6 @@ import {
 } from "./message-action-contracts.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
 import {
-  captureMessageDeliveryAuthority,
   beforeMessageDeliveryAttempt,
   executeMessagePlugin,
   executeMessagePoll,
@@ -63,7 +62,12 @@ import {
   resolveAttachmentMediaPolicy,
   resolveExtraActionMediaSourceParamKeysAsync,
 } from "./message-action-params.js";
-import { prepareMessageRoute, resolveMessageTarget } from "./message-action-routing.js";
+import {
+  captureMessageDeliveryAuthority,
+  prepareMessageRoute,
+  resolveMessageTarget,
+  withMessageTargetPreparation,
+} from "./message-action-routing.js";
 import { withSendNormalization } from "./message-action-send-payload.js";
 import { buildMessagePayload, executeMessageSend } from "./message-action-send.js";
 import {
@@ -89,23 +93,6 @@ export function getToolResult(result: MessageActionResult): AgentToolResult<unkn
     ...response,
     details: { ...asOptionalRecord(response.details), accountId: result.accountId },
   };
-}
-
-function withMessageTargetPreparation<T>(
-  assertCallerCurrent: (() => void) | undefined,
-  prepare: () => Promise<T>,
-  signal?: AbortSignal,
-): Promise<T> {
-  const assertCurrent = signal
-    ? () => {
-        throwIfAborted(signal);
-        assertCallerCurrent?.();
-      }
-    : assertCallerCurrent;
-  return withChannelReadAuthority(assertCurrent, prepare, signal).catch((error: unknown) => {
-    assertOutboundHandoffCurrent(assertCurrent);
-    throw error;
-  });
 }
 
 async function handleBroadcastAction(
@@ -215,6 +202,7 @@ async function handleBroadcastAction(
               action: "send",
               args: targetArgs,
               accountId: targetAccountId,
+              lookupRestrictions: input.telegramPostingRestrictions,
               plugin: targetChannelPlugin,
             }),
           input.abortSignal,
@@ -669,7 +657,11 @@ export async function runMessageAction(
               args: params,
               action,
               dryRun,
-              preserveSendBuffer,
+              sendBufferHandoff: preserveSendBuffer
+                ? route.gatewaySelectsAccount && !accountId
+                  ? "defer-account"
+                  : "check-account"
+                : undefined,
               mediaPolicy,
               extraParamKeys: extraActionMediaSourceParamKeys,
             });
@@ -679,18 +671,25 @@ export async function runMessageAction(
             await hydrateActionAttachmentParams();
           }
 
-          const resolvedTarget = await resolveMessageTarget({
-            cfg,
-            channel,
-            action,
-            args: params,
-            accountId,
-            toolContext: input.toolContext,
-            agentId: resolvedAgentId,
-            deferExternalTargetResolution: defersExternalTargetResolution,
-            telegramPostingRestrictions: route.telegramPostingRestrictions,
-            plugin: channelPlugin,
-          });
+          const resolvedTarget =
+            route.preparedThreadTarget ??
+            (await resolveMessageTarget({
+              threadRecipient: route.threadRecipient,
+              cfg,
+              channel,
+              action,
+              args: params,
+              accountId,
+              toolContext: input.toolContext,
+              agentId: resolvedAgentId,
+              deferExternalTargetResolution: defersExternalTargetResolution,
+              telegramPostingRestrictions: route.telegramPostingRestrictions,
+              plugin: channelPlugin,
+            }));
+
+          if (route.threadRecipient?.resolveAutoThreadId) {
+            input.preparedThreadTarget = resolvedTarget;
+          }
 
           if (stagesBuffer) {
             await hydrateActionAttachmentParams();

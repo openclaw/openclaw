@@ -1,5 +1,28 @@
 import { describe, expect, it } from "vitest";
-import { parseTelegramTopicConversation } from "./topic-conversation.js";
+import { parseTelegramTopicConversation, telegramTargetForAccount } from "./topic-conversation.js";
+
+it.each([
+  ["channel:-1001", "-1001"],
+  ["CHANNEL:-1001:77", "-1001:77"],
+  ["tg:work:channel:-1001:Topic:77", "-1001:topic:77"],
+  ["telegram:work:channel:-1001:direct-topic:77", "-1001:direct-topic:77"],
+  ["telegram:other:channel:-1001:topic:77", undefined],
+  ["work:work:channel:-1001:77", undefined],
+  ["channel:77", "channel:77"],
+  ["channel:topic:77", "channel:topic:77"],
+  ["tg:work:channel:77", "channel:77"],
+  ["tg:other:channel:77", undefined],
+  ["channel:42001:topic:77", undefined],
+  ["channel:@other:77", undefined],
+  ["@channel:77", "@channel:77"],
+] as const)("normalizes channel addresses within one Telegram account for %s", (input, target) => {
+  expect(telegramTargetForAccount(input, "work")).toBe(target);
+});
+
+it("keeps channel as the account for qualified private peers", () => {
+  expect(telegramTargetForAccount("channel:42001:topic:77", "channel")).toBe("42001:topic:77");
+  expect(telegramTargetForAccount("channel:@other:77", "channel")).toBe("@other:77");
+});
 
 describe("parseTelegramTopicConversation", () => {
   it.each([

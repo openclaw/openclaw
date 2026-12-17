@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import * as configMutation from "openclaw/plugin-sdk/config-mutation";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { addChannelAllowFromStoreEntry } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import * as loginRuntime from "openclaw/plugin-sdk/provider-auth-login-flow-runtime";
 import * as replyRuntime from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import {
   getSessionEntry,
@@ -25,6 +26,7 @@ import {
   from,
   photo,
   apiCalls,
+  apiResponses,
   groupChat,
   groupCommand,
   deliverTelegramUpdate,
@@ -32,9 +34,16 @@ import {
   publishTelegramTestConfig,
 } from "./bot.create-telegram-bot.native-pipeline.test-support.js";
 import { startTelegramCallbackQueryAnswer } from "./callback-query-answer-state.js";
+import { resolveTelegramMessageCacheScope } from "./message-cache-persistence.js";
+import { createTelegramMessageCache } from "./message-cache.js";
+import { recordOutboundMessageForPromptContext } from "./outbound-message-context.js";
 import { getTelegramRuntime, setTelegramRuntime } from "./runtime.js";
 import { getCachedSticker } from "./sticker-cache.js";
-import { getTopicMetadata, resolveTelegramTopicNameCacheScope } from "./topic-name-cache.js";
+import {
+  getTopicMetadata,
+  readTelegramTopicSnapshot,
+  resolveTelegramTopicNameCacheScope,
+} from "./topic-name-cache.js";
 
 vi.mock("openclaw/plugin-sdk/agent-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/agent-runtime")>()),
@@ -119,6 +128,110 @@ it("still runs a directive the sender types", async () => {
   expect(ctx?.CommandInterpretationSuppressed).toBeUndefined();
   expect(ctx).toMatchObject({ CommandAuthorized: true, CommandBody: text });
 });
+
+it.each(["menu", "message"])(
+  "discovers an inbox topic from a registered %s without using the reply ID",
+  async (kind) => {
+    const telegram: TelegramConfig = {
+      ...openUnstreamed,
+      groupPolicy: "open",
+      groups: { [String(groupChat.id)]: { requireMention: false } },
+    };
+    const config = {
+      commands: { native: true as const, allowFrom: { telegram: [String(from.id)] } },
+    };
+    const bot = await configuredBot(telegram, config);
+    const scope = resolveTelegramTopicNameCacheScope({
+      cfg: { ...config, channels: { telegram } },
+      accountId: "default",
+      defaultAgentId: "main",
+    });
+    harness.replySpy.mockResolvedValue(undefined);
+    const inbox = {
+      id: groupChat.id,
+      type: "supergroup",
+      title: "Inbox",
+      is_direct_messages: true,
+    } as const;
+    await handleMessage(bot, nextTelegramTestMessageId(), {
+      ...commandMessage("/think"),
+      ...(kind === "message" ? { text: "Hello", entities: [] } : {}),
+      chat: inbox,
+      message_thread_id: 999,
+      direct_messages_topic: { topic_id: 77, user: from },
+    });
+    if (kind === "menu") {
+      expect(harness.replySpy).not.toHaveBeenCalled();
+      expect(apiPayloads("sendMessage")).toEqual([
+        expect.objectContaining({
+          direct_messages_topic_id: 77,
+          reply_markup: expect.objectContaining({ inline_keyboard: expect.any(Array) }),
+        }),
+      ]);
+      expect(apiPayloads("sendMessage")[0]).not.toHaveProperty("message_thread_id");
+    } else {
+      expect(harness.replySpy).toHaveBeenCalledOnce();
+    }
+    const snapshot = await readTelegramTopicSnapshot(String(inbox.id), scope, "direct-messages");
+    expect([...snapshot.keys()]).toEqual([77]);
+    expect(snapshot.get(77)?.observedAt).toEqual(expect.any(Number));
+    expect((await readTelegramTopicSnapshot(String(inbox.id), scope)).size).toBe(0);
+  },
+);
+
+it.each(["forum", "private topic", "private reply", "disabled forum"] as const)(
+  "records only an authorized topic when a native menu handles a %s command",
+  async (kind) => {
+    const direct = kind.startsWith("private");
+    const denied = kind === "disabled forum";
+    const telegram: TelegramConfig = {
+      ...openUnstreamed,
+      autoTopicLabel: false,
+      groups: { [String(groupChat.id)]: { enabled: !denied, requireMention: false } },
+    };
+    const config = {
+      commands: { native: true as const, allowFrom: { telegram: [String(from.id)] } },
+    };
+    const bot = await configuredBot(telegram, config, direct);
+    const scope = resolveTelegramTopicNameCacheScope({
+      cfg: { ...config, channels: { telegram } },
+      accountId: "default",
+      defaultAgentId: "main",
+    });
+    const parent = String(direct ? chat.id : groupChat.id);
+    expect((await readTelegramTopicSnapshot(parent, scope)).has(77)).toBe(false);
+    await handleMessage(
+      bot,
+      nextTelegramTestMessageId(),
+      direct
+        ? {
+            ...commandMessage("/think"),
+            message_thread_id: 77,
+            ...(kind === "private topic"
+              ? { is_topic_message: true as const }
+              : { reply_to_message: privateReplyTarget() }),
+          }
+        : groupCommand("/think", 77),
+    );
+    expect(harness.replySpy).not.toHaveBeenCalled();
+    if (denied) {
+      expect(apiPayloads("sendMessage")).toEqual([]);
+    } else {
+      expect(apiPayloads("sendMessage")).toEqual([
+        expect.objectContaining({
+          message_thread_id: 77,
+          reply_markup: expect.objectContaining({ inline_keyboard: expect.any(Array) }),
+        }),
+      ]);
+    }
+    const topic = (await readTelegramTopicSnapshot(parent, scope)).get(77);
+    if (kind === "forum" || kind === "private topic") {
+      expect(topic?.observedAt).toEqual(expect.any(Number));
+    } else {
+      expect(topic).toBeUndefined();
+    }
+  },
+);
 
 it.each(["forum", "DM"] as const)("routes native commands to the %s topic", async (kind) => {
   const dm = kind === "DM";
@@ -438,6 +551,348 @@ it("re-answers a durable callback after a new bot loses the prior admission stat
     answer.mockRestore();
   }
 });
+
+function privateReplyTarget() {
+  return { ...messageBase, message_id: 77, text: "earlier", reply_to_message: undefined };
+}
+
+function privateTopicRoutes(): OpenClawConfig {
+  const binding = (agentId: string, id: string) => ({
+    agentId,
+    match: { channel: "telegram", peer: { kind: "direct" as const, id } },
+  });
+  return {
+    commands: { native: true },
+    agents: { ownership: "explicit", entries: { owner: {}, main: {}, ops: {}, support: {} } },
+    bindings: [
+      { agentId: "owner", match: { channel: "telegram", accountId: "default" } },
+      binding("main", String(chat.id)),
+      binding("ops", `${chat.id}:topic:77`),
+    ],
+  };
+}
+
+it.each([
+  ["hello", false, false],
+  ["/status", false, false],
+  ["hello", true, false],
+  ["/status", true, false],
+  ["hello", false, true],
+  ["/status", false, true],
+  ["hello", true, true],
+  ["/status", true, true],
+  ["/reset", false, true],
+] as const)(
+  "distinguishes a private reply from a topic with the same ID for %s, override %s, capable %s",
+  async (text, override, enabled) => {
+    const bot = await configuredBot(
+      {
+        ...openUnstreamed,
+        ...(override && { direct: { [chat.id]: { topics: { "77": { agentId: "support" } } } } }),
+      },
+      privateTopicRoutes(),
+      enabled,
+    );
+    for (const topic of [false, true]) {
+      const message = commandMessage(text);
+      await handleMessage(bot, nextTelegramTestMessageId(), {
+        ...message,
+        entities: text.startsWith("/") ? message.entities : [],
+        message_thread_id: 77,
+        ...(topic
+          ? { is_topic_message: true as const }
+          : { reply_to_message: privateReplyTarget() }),
+      });
+    }
+    expect(
+      harness.replySpy.mock.calls.map(([ctx]) => [ctx.OriginatingTo, String(ctx.MessageThreadId)]),
+    ).toEqual([
+      [`telegram:${chat.id}`, "77"],
+      [`telegram:${chat.id}:topic:77`, "77"],
+    ]);
+    expect(harness.replySpy.mock.calls.map(([ctx]) => ctx.ConversationRoutePeerId)).toEqual([
+      String(chat.id),
+      `${chat.id}:topic:77`,
+    ]);
+    if (text === "/reset") {
+      expect(harness.replySpy.mock.calls.map(([ctx]) => ctx.CommandSource)).toEqual([
+        "native",
+        "native",
+      ]);
+    }
+    const suffix = `:thread:${chat.id}:77`;
+    expect(harness.replySpy.mock.calls.map(([ctx]) => ctx.SessionKey)).toEqual([
+      `agent:${override ? "support" : "main"}:main${enabled ? suffix : ""}`,
+      `agent:${override ? "support" : "ops"}:main${suffix}`,
+    ]);
+  },
+);
+
+it.each([
+  ["off", true, "ops"],
+  ["off", false, "main"],
+  ["partial", true, "ops"],
+  ["partial", false, "main"],
+] as const)(
+  "routes an unflagged callback after a %s reply with inbound topic evidence %s",
+  async (mode, topic, expected) => {
+    const bot = await configuredBot(
+      { ...openDm, streaming: { mode }, richMessages: false },
+      privateTopicRoutes(),
+      true,
+    );
+    const messageId = nextTelegramTestMessageId();
+    const text = "Choose which model to use for this conversation.";
+    apiResponses.set("sendMessage", {
+      ok: true,
+      result: { chat, message_id: messageId, date: messageBase.date, message_thread_id: 77, text },
+    });
+    let previewSent = false;
+    harness.replySpy.mockImplementationOnce(async (_ctx, options) => {
+      if (mode === "partial") {
+        await options?.onAssistantMessageStart?.();
+        await options?.onPartialReply?.({ text, delta: text });
+        await vi.waitFor(() => expect(apiPayloads("sendMessage")).toHaveLength(1));
+        previewSent = true;
+      }
+      return { text };
+    });
+    await handleMessage(bot, nextTelegramTestMessageId(), {
+      ...commandMessage("choose"),
+      entities: [],
+      message_thread_id: 77,
+      ...(topic ? { is_topic_message: true as const } : { reply_to_message: privateReplyTarget() }),
+    });
+    expect(previewSent).toBe(mode === "partial");
+    expect(apiPayloads("sendMessage")).toEqual([
+      expect.objectContaining({ message_thread_id: 77, text }),
+    ]);
+    apiResponses.delete("sendMessage");
+    const query = callback("reply-model", "mdl_prov", "dm", messageId);
+    await bot.handleUpdate({
+      update_id: nextTelegramTestMessageId(),
+      callback_query: { ...query, message: { ...query.message, message_thread_id: 77 } },
+    });
+    expect(harness.buildModelsProviderData.mock.calls.map(([, agentId]) => agentId)).toEqual([
+      expected,
+    ]);
+  },
+);
+
+async function cachedPrivateMenu(messageId: number) {
+  const cache = createTelegramMessageCache({
+    scope: resolveTelegramMessageCacheScope(resolveStorePath(undefined, { agentId: "owner" })),
+  });
+  return cache.get({ accountId: "default", chatId: chat.id, messageId: String(messageId) });
+}
+
+it("keeps routing evidence without private text for a directly sent native menu", async () => {
+  const cfg = privateTopicRoutes();
+  cfg.commands = { native: true, allowFrom: { telegram: [String(from.id)] } };
+  const bot = await configuredBot(openUnstreamed, cfg, true);
+  const messageId = nextTelegramTestMessageId();
+  apiResponses.set("sendMessage", {
+    ok: true,
+    result: {
+      chat,
+      message_id: messageId,
+      date: messageBase.date,
+      message_thread_id: 77,
+      text: "Choose a level",
+    },
+  });
+  await handleMessage(bot, nextTelegramTestMessageId(), {
+    ...commandMessage("/think"),
+    message_thread_id: 77,
+    is_topic_message: true,
+  });
+  expect(apiPayloads("sendMessage")).toHaveLength(1);
+  const receipt = await cachedPrivateMenu(messageId);
+  expect(receipt?.threadBinding?.confirmedDmTopic).toBe(true);
+  expect(receipt?.historyEligible).toBeUndefined();
+  expect(receipt?.sourceMessage.text).toBeUndefined();
+});
+
+it.each([
+  [true, "ops"],
+  [false, "main"],
+] as const)(
+  "keeps the native login continuation on its original agent with topic evidence %s",
+  async (topic, expected) => {
+    const cfg = privateTopicRoutes();
+    cfg.commands = {
+      native: true,
+      ownerAllowFrom: [String(from.id)],
+      allowFrom: { telegram: [String(from.id)] },
+    };
+    const bot = await configuredBot({ ...openUnstreamed, richMessages: false }, cfg, true);
+    const messageId = nextTelegramTestMessageId();
+    const choice = "/login oauth/sample/sample";
+    const menu = loginRuntime.buildProviderLoginChoicesReply({
+      status: "providers",
+      providers: [{ pluginId: "sample", providerId: "sample", label: "Sample" }],
+    });
+    const prepare = vi
+      .spyOn(loginRuntime, "prepareProviderChannelLogin")
+      .mockResolvedValueOnce({ status: "reply", reply: menu })
+      .mockResolvedValue({ status: "reply", reply: { text: "Done" } });
+    try {
+      apiResponses.set("sendMessage", {
+        ok: true,
+        result: {
+          chat,
+          message_id: messageId,
+          date: messageBase.date,
+          message_thread_id: 77,
+          text: "Choose a provider",
+        },
+      });
+      await handleMessage(bot, nextTelegramTestMessageId(), {
+        ...commandMessage("/login"),
+        message_thread_id: 77,
+        ...(topic
+          ? { is_topic_message: true as const }
+          : { reply_to_message: privateReplyTarget() }),
+      });
+      const reply_markup = {
+        inline_keyboard: [[{ text: "Sample", callback_data: `tgcmd:${choice}` }]],
+      };
+      expect(apiPayloads("sendMessage")).toEqual([
+        expect.objectContaining({ message_thread_id: 77, reply_markup }),
+      ]);
+      apiResponses.delete("sendMessage");
+      const pressed = callback("choose-login", `tgcmd:${choice}`, "dm", messageId);
+      await bot.handleUpdate({
+        update_id: nextTelegramTestMessageId(),
+        callback_query: {
+          ...pressed,
+          message: { ...pressed.message, message_thread_id: 77, reply_markup },
+        },
+      });
+      expect(
+        prepare.mock.calls.map(([{ commandText, agentId }]) => [commandText, agentId]),
+      ).toEqual([
+        ["/login", expected],
+        [choice, expected],
+      ]);
+      expect(harness.replySpy).not.toHaveBeenCalled();
+      const receipt = await cachedPrivateMenu(messageId);
+      expect(Boolean(receipt?.threadBinding?.confirmedDmTopic)).toBe(topic);
+      expect(receipt?.historyEligible).toBeUndefined();
+      expect(receipt?.sourceMessage.text).toBeUndefined();
+    } finally {
+      prepare.mockRestore();
+    }
+  },
+);
+
+it.each(["mdl_prov", "cmd:option_a"])(
+  "recovers only the confirmed private message for an unflagged callback %s",
+  async (data) => {
+    const cfg = privateTopicRoutes();
+    const bot = await configuredBot(openUnstreamed, cfg, true);
+    const messageId = nextTelegramTestMessageId();
+    const matched = await recordOutboundMessageForPromptContext({
+      cfg,
+      account: { accountId: "default" },
+      ownerAgentId: "owner",
+      chatId: chat.id,
+      messageId,
+      message: { chat, message_thread_id: 77, text: "Choose" },
+      successfulSendThread: { scope: "dm", id: 77 },
+    });
+    expect(matched).toBe(true);
+    for (const [id, threadId] of [
+      [nextTelegramTestMessageId(), 77],
+      [messageId, 88],
+      [messageId, 77],
+    ] as const) {
+      const query = callback(`pressed-${id}-${threadId}`, data, "dm", id);
+      await bot.handleUpdate({
+        update_id: nextTelegramTestMessageId(),
+        callback_query: {
+          ...query,
+          message: { ...query.message, message_thread_id: threadId },
+        },
+      });
+    }
+    if (data === "mdl_prov") {
+      expect(harness.buildModelsProviderData.mock.calls.map(([, agentId]) => agentId)).toEqual([
+        "main",
+        "main",
+        "ops",
+      ]);
+    } else {
+      expect(harness.replySpy.mock.calls.map(([ctx]) => ctx.OriginatingTo)).toEqual([
+        `telegram:${chat.id}`,
+        `telegram:${chat.id}`,
+        `telegram:${chat.id}:topic:77`,
+      ]);
+    }
+  },
+);
+
+it("uses the native private topic flag for model callbacks on a capable bot", async () => {
+  const bot = await configuredBot(openUnstreamed, privateTopicRoutes(), true);
+  for (const native of [false, true]) {
+    const query = callback(`model-${native}`, "mdl_prov", "dm", nextTelegramTestMessageId());
+    await bot.handleUpdate({
+      update_id: nextTelegramTestMessageId(),
+      callback_query: {
+        ...query,
+        message: {
+          ...query.message,
+          message_thread_id: 77,
+          ...(native && { is_topic_message: true as const }),
+        },
+      },
+    });
+  }
+  expect(harness.buildModelsProviderData.mock.calls.map(([, agentId]) => agentId)).toEqual([
+    "main",
+    "ops",
+  ]);
+});
+
+it.each([
+  { enabled: false, reply: true },
+  { enabled: true, reply: false },
+  { enabled: true, reply: true },
+])(
+  "keeps a private reply ID out of discovery and automatic labels (capable $enabled, reply $reply)",
+  async ({ enabled, reply }) => {
+    const telegram = { ...openUnstreamed, autoTopicLabel: true };
+    const cfg = { channels: { telegram } };
+    const generated = vi.spyOn(replyRuntime, "generateConversationLabel").mockResolvedValue(null);
+    try {
+      const bot = await configuredBot(telegram, {}, enabled);
+      await handleMessage(bot, nextTelegramTestMessageId(), {
+        ...commandMessage("hello"),
+        entities: [],
+        message_thread_id: 77,
+        ...(reply && { reply_to_message: privateReplyTarget() }),
+      });
+      expect(
+        harness.replySpy.mock.calls.map(([ctx]) => [
+          ctx.OriginatingTo,
+          String(ctx.MessageThreadId),
+        ]),
+      ).toEqual([[`telegram:${chat.id}`, "77"]]);
+      expect(apiPayloads("sendMessage")).toEqual([
+        expect.objectContaining({ message_thread_id: 77 }),
+      ]);
+      const scope = resolveTelegramTopicNameCacheScope({
+        cfg,
+        accountId: "default",
+        defaultAgentId: "main",
+      });
+      expect((await readTelegramTopicSnapshot(String(chat.id), scope)).has(77)).toBe(false);
+      expect(generated).not.toHaveBeenCalled();
+    } finally {
+      generated.mockRestore();
+    }
+  },
+);
 
 it("reloads native command routing bindings without recreating the registered bot", async () => {
   const config: OpenClawConfig = {

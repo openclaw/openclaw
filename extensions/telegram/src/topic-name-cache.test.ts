@@ -1,40 +1,24 @@
+import { createHash } from "node:crypto";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
-import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resolveTelegramForumTopicMetadata } from "./forum-topic-metadata.js";
-import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
-import { getTelegramRuntime } from "./runtime.js";
 import {
-  clearTelegramRuntimeForTest,
-  resetTelegramTopicNameCacheForTest,
-} from "./runtime.test-support.js";
+  createPluginStateKeyedStoreForTests,
+  resetPluginStateStoreForTests,
+} from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveTelegramForumTopicMetadata } from "./forum-topic-metadata.js";
+import { setupTelegramTopicCacheForTest } from "./runtime-state.test-support.js";
+import { getTelegramRuntime } from "./runtime.js";
+import { resetTelegramTopicNameCacheForTest } from "./runtime.test-support.js";
 import {
   getTopicMetadata,
   readTelegramTopicSnapshot,
   resolveTelegramAccountTopicCacheScope,
+  resolveTelegramTopicNameCacheScope,
   updateTopicMetadata,
 } from "./topic-name-cache.js";
 
 describe("topic-name-cache", () => {
-  let state: OpenClawTestState;
-
-  beforeEach(async () => {
-    state = await createOpenClawTestState({
-      prefix: "telegram-topic-names-",
-      layout: "state-only",
-      applyEnv: true,
-    });
-    setTelegramPluginStateRuntimeForTests();
-    resetTelegramTopicNameCacheForTest();
-  });
-
-  afterEach(async () => {
-    resetTelegramTopicNameCacheForTest();
-    clearTelegramRuntimeForTest();
-    resetPluginStateStoreForTests();
-    await state.cleanup();
-  });
+  beforeEach(setupTelegramTopicCacheForTest);
 
   it("keeps the creator when reading cold observations fails and retries on the next message", async () => {
     const chat = {
@@ -158,6 +142,53 @@ describe("topic-name-cache", () => {
     }
   });
 
+  it("isolates a failed private observation from the previous bot and retries cleanly", async () => {
+    const original = resolveTelegramTopicNameCacheScope({
+      cfg: {},
+      ownerAgentId: "main",
+      accountId: "work",
+      botUserId: 123456,
+    });
+    const current = { ...original, botUserId: 654321 };
+    const open = vi.spyOn(getTelegramRuntime().state, "openKeyedStoreV2");
+    try {
+      await updateTopicMetadata(456, 77, { name: "Original" }, original);
+      const opened = open.mock.results[0];
+      if (opened?.type !== "return") {
+        throw new Error("Missing topic store");
+      }
+      const register = vi
+        .spyOn(opened.value, "register")
+        .mockRejectedValueOnce(new Error("write unavailable"));
+      expect(await getTopicMetadata(456, 77, current, "observe")).toBeUndefined();
+      expect(register).toHaveBeenCalledTimes(1);
+      expect((await readTelegramTopicSnapshot("456", original)).get(77)?.name).toBe("Original");
+      const entry = await getTopicMetadata(456, 77, current, "observe");
+      expect(entry).toMatchObject({ botUserId: 654321, observedAt: expect.any(Number) });
+      expect(entry?.name).toBeUndefined();
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it("does not let an earlier bot's delayed label claim a replacement observation", async () => {
+    const original = resolveTelegramTopicNameCacheScope({
+      cfg: {},
+      ownerAgentId: "main",
+      accountId: "work",
+      botUserId: 123456,
+    });
+    const current = { ...original, botUserId: 654321 };
+    const replacement = await updateTopicMetadata(456, 77, {}, current, "edit", "observe");
+    expect(replacement?.botUserId).toBe(654321);
+    expect(
+      await updateTopicMetadata(456, 77, { name: "Late", nameSource: "automatic" }, original, {
+        generatedFrom: undefined,
+      }),
+    ).toBeUndefined();
+    expect((await readTelegramTopicSnapshot("456", current)).get(77)).toEqual(replacement);
+  });
+
   it("retains status while waiting for a topic name", async () => {
     await updateTopicMetadata(-100123, 42, { name: "Deployments", creatorUserId: 7 });
     await updateTopicMetadata(-100123, 42, { name: "CI/CD" });
@@ -193,6 +224,7 @@ describe("topic-name-cache", () => {
           date: 3,
           chat,
           reply_to_message: {
+            reply_to_message: undefined,
             message_id: 7,
             date: 1,
             chat,
@@ -215,9 +247,12 @@ describe("topic-name-cache", () => {
     { chatId: 42, messageId: 8, implicit: false },
     { chatId: 42, messageId: 8, implicit: true },
     { chatId: 43, messageId: 7, implicit: false },
+    { chatId: 43, messageId: 8, replyThreadId: 7, implicit: false },
+    { chatId: 42, messageId: 7, replyThreadId: 8, implicit: false },
+    { chatId: 42, messageId: 7, replyThreadId: 8, implicit: true },
   ])(
-    "ignores a foreign creation reply ($chatId, $messageId, implicit $implicit)",
-    async ({ chatId, messageId, implicit }) => {
+    "ignores a foreign creation reply ($chatId, $messageId, thread $replyThreadId, implicit $implicit)",
+    async ({ chatId, messageId, replyThreadId, implicit }) => {
       const chat = { id: 42, type: "private" as const, first_name: "User" };
       const scope = "current";
       await updateTopicMetadata(chat.id, 7, { closed: true, iconCustomEmojiId: "456" }, scope);
@@ -230,7 +265,9 @@ describe("topic-name-cache", () => {
           chat,
           text: "Continue",
           reply_to_message: {
+            reply_to_message: undefined,
             message_id: messageId,
+            message_thread_id: replyThreadId,
             date: 1,
             chat: { ...chat, id: chatId },
             from: { id: 55, is_bot: false, first_name: "Other" },
@@ -298,27 +335,62 @@ describe("topic-name-cache", () => {
     expect(persisted?.nameSource).toBeUndefined();
   });
 
-  it("does not revive an old automatic DM name from a creation reply after eviction", async () => {
-    const chat = { id: 42, type: "private" as const, first_name: "User" };
-    const recovered = await resolveTelegramForumTopicMetadata({
-      msg: {
-        message_id: 9,
-        date: 2,
-        chat,
-        text: "follow up",
-        reply_to_message: {
-          message_id: 7,
-          date: 1,
+  it.each([
+    { message_id: 7 },
+    { message_id: 8, message_thread_id: 7, is_topic_message: true as const },
+  ])(
+    "does not revive an old automatic DM name from creation message $message_id after eviction",
+    async (service) => {
+      const chat = { id: 42, type: "private" as const, first_name: "User" };
+      const recovered = await resolveTelegramForumTopicMetadata({
+        msg: {
+          message_id: 9,
+          date: 2,
           chat,
-          forum_topic_created: { name: "Old draft", icon_color: 7322096, is_name_implicit: true },
+          text: "follow up",
+          reply_to_message: {
+            reply_to_message: undefined,
+            ...service,
+            date: 1,
+            chat,
+            forum_topic_created: { name: "Old draft", icon_color: 7322096, is_name_implicit: true },
+          },
         },
-      },
-      scope: "expired",
-      threadId: 7,
+        scope: "expired",
+        threadId: 7,
+      });
+      expect(recovered.topicName).toBeUndefined();
+      expect(recovered.nameSource).toBe("quoted");
+      expect(await getTopicMetadata(42, 7, "expired")).toBeUndefined();
+    },
+  );
+
+  it("keeps existing General metadata across a visibility update and store reopen", async () => {
+    const scope = "general-upgrade";
+    const chat = { id: -1001, type: "supergroup" as const, title: "Build" };
+    // Use the previous store API and key format so the reader cannot seed its own fixture.
+    const hash = createHash("sha256").update(scope).digest("hex").slice(0, 16);
+    const cache = createPluginStateKeyedStoreForTests("telegram", {
+      namespace: `telegram.topic-name-cache.${hash}`,
+      maxEntries: 2048,
     });
-    expect(recovered.topicName).toBeUndefined();
-    expect(recovered.nameSource).toBe("quoted");
-    expect(await getTopicMetadata(42, 7, "expired")).toBeUndefined();
+    const saved = {
+      name: "Builds",
+      creatorUserId: 42,
+      iconColor: 7322096,
+      iconCustomEmojiId: "123",
+      closed: true,
+    };
+    await cache.register("-1001:1", { ...saved, updatedAt: 1 });
+    resetPluginStateStoreForTests();
+    await resolveTelegramForumTopicMetadata({
+      scope,
+      threadId: 1,
+      msg: { message_id: 2, date: 1, chat, general_forum_topic_hidden: {} },
+    });
+    resetTelegramTopicNameCacheForTest();
+    resetPluginStateStoreForTests();
+    expect(await getTopicMetadata(chat.id, 1, scope)).toMatchObject({ ...saved, hidden: true });
   });
 
   it("records General visibility and closure independently from Telegram service events", async () => {
@@ -350,6 +422,7 @@ describe("topic-name-cache", () => {
         chat,
         forum_topic_edited: { icon_custom_emoji_id: "" },
         reply_to_message: {
+          reply_to_message: undefined,
           message_id: 7,
           date: 1,
           chat,

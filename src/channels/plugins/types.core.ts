@@ -285,10 +285,13 @@ export type ChannelThreadingAdapter = {
     context: ChannelThreadingContext;
     hasRepliedRef?: { value: boolean };
   }) => ChannelThreadingToolContext | undefined;
+  /** Select before binding. Return a resolver only for a thread scoped to a recipient. */
   deliveryThreadIds?: Partial<
     Record<
       ChannelMessageActionName,
-      (args: Readonly<Record<string, unknown>>) => string | number | undefined
+      (
+        args: Readonly<Record<string, unknown>>,
+      ) => string | number | undefined | ((to: string) => string | number)
     >
   >;
   resolveAutoThreadId?: (params: {

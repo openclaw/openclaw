@@ -1,7 +1,9 @@
 import type { ChannelDirectoryAdapter } from "openclaw/plugin-sdk/channel-contract";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
+import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
+import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import {
   configuredTopicIds,
   resolveTelegramDirectoryConfig,
@@ -15,8 +17,7 @@ import {
 } from "./thread-bindings-state.js";
 import {
   buildTelegramConversationId,
-  resolveTelegramConversationRef,
-  telegramTargetForAccount,
+  resolveTelegramStoredConversation,
 } from "./topic-conversation.js";
 import { openTelegramTopicProgress, readDeletedTelegramTopics } from "./topic-discovery-state.js";
 import { parseTelegramTopicImport } from "./topic-links.js";
@@ -35,8 +36,8 @@ function noticeKey(accountId: string, chatId: string, operatorId: string) {
 
 export const acknowledgeTelegramThreadNotice: NonNullable<
   ChannelDirectoryAdapter["acknowledgeThreadNotice"]
-> = async ({ accountId, parent, operatorId, assertCurrent }) => {
-  const key = noticeKey(accountId, telegramThreadParent(parent), operatorId);
+> = async ({ accountId, parent, operatorId, assertCurrent, inputError }) => {
+  const key = noticeKey(accountId, telegramThreadParent(parent, inputError), operatorId);
   const progress = openTelegramTopicProgress(assertCurrent);
   const pending = await progress.lookup(key);
   if (pending && pending !== true && "displayUntil" in pending) {
@@ -50,45 +51,60 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   accountId,
   parent,
   assertCurrent,
+  inputError,
 }) => {
-  const chatId = telegramThreadParent(parent);
+  const chatId = telegramThreadParent(parent, inputError);
   const direct = !chatId.startsWith("-");
   const config = resolveTelegramDirectoryConfig(cfg, accountId);
   if (resolveTelegramScopedGroupConfig(config, chatId).groupConfig?.enabled === false) {
-    throw new Error("This Telegram conversation is disabled for the selected account.");
+    throw inputError(
+      "This Telegram chat is disabled for the selected account. Check the account or choose an enabled chat.",
+    );
   }
-  const group = direct ? undefined : await resolveTelegramThreadParent({ cfg, accountId }, chatId);
+  const ownerAgentId = resolveTelegramAccountOwnerAgentId({
+    cfg,
+    accountId,
+    defaultAgentId: agentId,
+  });
+  const group = direct
+    ? undefined
+    : await resolveTelegramThreadParent({ cfg, accountId }, chatId, ownerAgentId);
   const kind = direct ? "dm" : group?.scope;
   if (!kind) {
-    throw new Error("Select a Telegram forum or a private chat with topics.");
+    throw inputError("Select a Telegram forum or a private chat with topics.");
   }
-  const inbox = kind === "direct-messages";
-  const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId });
+  const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, ownerAgentId });
   const progress = openTelegramTopicProgress(assertCurrent);
+  const inbox = kind === "direct-messages";
   const deleted = inbox
     ? new Set<number>()
     : await readDeletedTelegramTopics(accountId, chatId, cfg);
-  const snapshot = inbox ? undefined : await readTelegramTopicSnapshot(chatId, scope);
+  const snapshot = await readTelegramTopicSnapshot(chatId, scope, kind);
   const allowed = (id: number) =>
     !deleted.has(id) &&
     resolveTelegramScopedGroupConfig(config, chatId, id).topicConfig?.enabled !== false;
   const address = (id: number) =>
     buildTelegramConversationId({ chatId, thread: { id, scope: kind } });
-  function match(target: string, threadId?: string) {
-    const conversationId = telegramTargetForAccount(target, accountId);
-    // Route ownership treats a separate ID on a group as a forum topic.
-    // Only an explicit inbox address can select the channel's direct messages.
-    const parsed = conversationId ? resolveTelegramConversationRef({ conversationId, threadId }) : null;
-    if (parsed?.chatId !== chatId || parsed.thread.scope !== kind) {
+  const sources = new Map<number, "binding" | "observed" | "configured">();
+  function match(target: string, threadId?: string, peerId?: string) {
+    const stored = resolveTelegramStoredConversation(
+      { target, threadId, peerId },
+      accountId,
+      direct,
+    );
+    if (
+      stored?.chatId !== chatId ||
+      stored.threadSpec.scope !== kind ||
+      (direct && !stored.isDmTopic)
+    ) {
       return undefined;
     }
-    const id = parsed.thread.id;
+    const id = stored.threadSpec.id;
     if (!id || (threadId && id !== parseStrictPositiveInteger(threadId))) {
       return undefined;
     }
     return allowed(id) ? id : undefined;
   }
-  const sources = new Map<number, "binding" | "observed" | "configured">();
   for (const id of configuredTopicIds(config, chatId)) {
     if (allowed(id)) {
       sources.set(id, "configured");
@@ -109,18 +125,24 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
     includeBoundTopic(binding.conversationId);
   }
   const legacy: number[] = [];
-  for (const [id, topic] of snapshot ?? []) {
+  for (const [id, topic] of snapshot) {
     if (topic.observedAt && allowed(id)) {
       sources.set(id, "observed");
-    } else if (direct && !topic.observedAt) {
+    } else if (direct && !topic.observedAt && !deleted.has(id)) {
       legacy.push(id);
     }
   }
   let onRegistered: (() => Promise<void>) | undefined;
   if (legacy.length) {
     const store = resolveStorePath(cfg.session?.store, { agentId });
-    const key = sha256Hex(`backfill.v1\0${scope}\0${chatId}\0${agentId}\0${store}`);
-    if (!(await progress.lookup(key))) {
+    // Keep the original store and account key across the cache metadata upgrade.
+    const key = sha256Hex(`backfill.v1\0${scope.accountScope}\0${chatId}\0${agentId}\0${store}`);
+    const registered = await progress.lookup(key).catch(() => {
+      assertCurrent();
+      logVerbose("telegram: could not read topic backfill progress, rechecking known topics");
+      return false;
+    });
+    if (!registered) {
       const enabled = legacy.filter(allowed);
       for (const id of enabled) {
         sources.set(id, "observed");
@@ -135,19 +157,21 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
     entries: [...sources.keys()].map((id) => ({
       kind: direct ? "user" : "group",
       id: address(id),
-      name: snapshot?.get(id)?.name,
+      name: snapshot.get(id)?.name,
     })),
     async resolveImport(entries) {
       if (
         inbox ||
-        (direct && (await resolveTelegramThreadParent({ cfg, accountId }, chatId))?.scope !== "dm")
+        (direct &&
+          (await resolveTelegramThreadParent({ cfg, accountId }, chatId, ownerAgentId))?.scope !==
+            "dm")
       ) {
-        throw new Error("Select a Telegram forum or a private bot chat before importing topics.");
+        throw inputError("Select a Telegram forum or a private bot chat before importing topics.");
       }
       return entries.map(({ id: value, name }) => {
         const id = parseTelegramTopicImport(value, chatId, group?.username);
         if (!id || !allowed(id)) {
-          throw new Error(
+          throw inputError(
             direct
               ? "Choose an enabled numeric topic ID from this private chat. Check for deleted topics."
               : "Choose an enabled topic ID or a Telegram topic link from the selected chat. Check for deleted topics.",
@@ -156,12 +180,12 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
         return { kind: direct ? "user" : "group", id: address(id), name };
       });
     },
-    resolve({ target, threadId }) {
-      const id = match(target, threadId);
+    resolve({ target, threadId, peerId }) {
+      const id = match(target, threadId, peerId);
       if (!id) {
         return undefined;
       }
-      const topic = snapshot?.get(id);
+      const topic = snapshot.get(id);
       return {
         target: address(id),
         threadId: String(id),
