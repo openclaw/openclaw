@@ -69,9 +69,7 @@ export function pickSessionParent(
           if (result.hasMore && next <= (offset ?? 0)) {
             throw new Error("Session list pagination did not advance.");
           }
-          const more = result.hasMore
-            ? () => setRequest({ text, previous: result, offset: next })
-            : undefined;
+          const more = result.hasMore ? { text, previous: result, offset: next } : undefined;
           const rows = new Map(
             [...(scope.sessions.state.result?.sessions ?? []), ...result.sessions].map((row) => [
               row.key,
@@ -164,7 +162,16 @@ export function pickSessionParent(
                           )}
                         </For>
                         <Show when={candidates().more}>
-                          <button type="button" class="btn" onClick={() => candidates().more?.()}>
+                          <button
+                            type="button"
+                            class="btn"
+                            onClick={() => {
+                              const next = candidates().more;
+                              if (next && query() === next.text) {
+                                setRequest(next);
+                              }
+                            }}
+                          >
                             {t("sessionsView.loadMore")}
                           </button>
                         </Show>

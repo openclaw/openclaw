@@ -166,15 +166,6 @@ export function canApplySessionListSnapshot(
       return false;
     }
     const parent = options.spawnedBy;
-    if (
-      parent &&
-      options.sidebarChildren &&
-      !existing &&
-      typeof source.sidebarParentKey === "string" &&
-      areUiSessionKeysEquivalent(source.sidebarParentKey, parent)
-    ) {
-      return false;
-    }
     if (parent && areUiSessionKeysEquivalent(info.key, parent)) {
       if (snapshot === payload) {
         const children = options.sidebarChildren
@@ -211,6 +202,15 @@ export function canApplySessionListSnapshot(
       result.sessions.find(
         createExistingSessionMatcher(info.key, info.agentId ?? options.agentId ?? null),
       ) ?? (countsOnly ? observedRow?.(info.key, info.agentId) : undefined);
+    if (
+      parent &&
+      options.sidebarChildren &&
+      !existing &&
+      typeof source.sidebarParentKey === "string" &&
+      areUiSessionKeysEquivalent(source.sidebarParentKey, parent)
+    ) {
+      return false;
+    }
     const subagentExcluded = options.excludeSubagents === true && isSubagentSessionKey(info.key);
     const parentKeys = [
       existing?.spawnedBy ?? source.spawnedBy,
