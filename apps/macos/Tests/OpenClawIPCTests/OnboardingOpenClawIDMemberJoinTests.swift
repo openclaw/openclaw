@@ -371,6 +371,7 @@ struct OnboardingOpenClawIDMemberJoinTests {
                     "session": .string("ds_member"), "account_id": .string(self.account),
                     "email": .string("bob@example.test"), "expires_at": .integer(9_999_999_999),
                 ]))
+            case ("GET", "/v2/account/claws"): return json(.array([]))
             case ("GET", "/v1/claws"):
                 self.claws += 1
                 let claws: [OpenClawIDCanonicalJSON] = listed || self.member ? [.object([
