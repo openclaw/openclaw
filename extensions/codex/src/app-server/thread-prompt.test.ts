@@ -156,7 +156,6 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
     }
   });
 
-  // The base carries this policy unless it is identity-only (none) or empty (ring zero).
   it.each<[string, Partial<CodexThreadPromptContext>, number]>([
     ["full", {}, 0],
     ["minimal", { promptMode: "minimal" }, 0],
@@ -166,6 +165,27 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
     const instructions = render(params, { dynamicTools: [], hostSystemAgentActive: true });
     expect(instructions.match(/Permission blocks:/g) ?? []).toHaveLength(count);
   });
+
+  it.each(["full", "minimal"] as const)(
+    "keeps native JavaScript distinct from OpenClaw shell access (%s)",
+    (promptMode) => {
+      const params = { agentId: "main", config: {}, modelId: "gpt-5.5", promptMode };
+      const native = resolveCodexOpenClawBaseInstructions(params, {
+        dynamicTools: [tool("message")],
+      });
+      expect(native).toContain("functions.exec");
+      expect(native).not.toContain("Use exec or SSH");
+      expect(native).toContain("verify the target is not this Gateway");
+      expect(native).toContain("the `openclaw` control tool targets only this Gateway");
+      const direct = resolveCodexOpenClawBaseInstructions(params, {
+        nativeCodeModeEnabled: false,
+        dynamicTools: [namespace([tool("exec")])],
+      });
+      expect(direct).not.toContain("functions.exec");
+      expect(direct).toContain("Use exec or SSH");
+      expect(direct?.match(/verify the target is not this Gateway/gu)).toHaveLength(1);
+    },
+  );
 
   it("renders the provider's stable policy into the base instructions", () => {
     const base = resolveCodexOpenClawBaseInstructions(
@@ -202,7 +222,6 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
     });
     expect(openai).toContain("<execution_policy>");
     expect(openai).not.toContain("## Interaction Style");
-    // Only OpenAI-family threads read the OpenAI plugin's personality, as on the regular engine.
     expect(
       resolveCodexOpenClawBaseInstructions(supervised, {
         nativeModelProvider: "custom-native",
@@ -293,7 +312,9 @@ describe("buildDeveloperInstructions delegation guidance", () => {
         .split("\n")
         .find((line) => line.includes("`sessions_spawn`"));
       expect(helperRoute).toContain('`sessions_spawn` with `runtime="subagent"`');
-      expect(instructions).toContain("`openclaw.suggest_task`");
+      expect(instructions).toContain(
+        "`openclaw.suggest_task` for follow-up proposals only when available this turn",
+      );
       expect(instructions).not.toContain("## Delegation");
       expect(renderCreation(false)).not.toContain("`openclaw.sessions_create`");
     },

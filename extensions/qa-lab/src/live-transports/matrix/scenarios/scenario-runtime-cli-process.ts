@@ -36,9 +36,7 @@ export function killMatrixQaCliChild(
     try {
       process.kill(-child.pid, signal);
       return;
-    } catch {
-      // Fall back to the direct child if process-group signaling is unavailable.
-    }
+    } catch {}
   }
   child.kill(signal);
 }

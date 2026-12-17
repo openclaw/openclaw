@@ -32,9 +32,6 @@ export async function resolveSandboxFileIdentity(params: {
       signal: params.signal,
     });
   }
-  // Shipped plugin bridges may predate physical identity support. Normalize
-  // equivalent lexical spellings without claiming to resolve remote aliases;
-  // current bridges supply their own physical identity above.
   const resolved = params.bridge.resolvePath({ filePath: params.filePath, cwd: params.cwd });
   const containerPath = resolved.containerPath;
   return resolved.hostPath
@@ -42,6 +39,16 @@ export async function resolveSandboxFileIdentity(params: {
     : !containerPath.startsWith("/") && path.win32.isAbsolute(containerPath)
       ? normalizeWindowsPathForComparison(containerPath)
       : path.posix.normalize(containerPath);
+}
+
+export async function resolveSandboxHostFileIdentity(
+  params: Parameters<typeof resolveSandboxFileIdentity>[0],
+): Promise<string | undefined> {
+  if (!params.bridge.resolvePath({ filePath: params.filePath, cwd: params.cwd }).hostPath) {
+    return undefined;
+  }
+  const identity = await resolveSandboxFileIdentity(params);
+  return path.isAbsolute(identity) ? identity : undefined;
 }
 
 export async function resolveSandboxFileMutationQueueKey(params: {

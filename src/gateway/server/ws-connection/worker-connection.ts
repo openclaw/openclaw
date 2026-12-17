@@ -38,6 +38,11 @@ import {
   WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
 } from "../../../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
 import { WORKER_TURN_ADMISSION_METHOD } from "../../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
+import {
+  WORKER_TURN_STEER_PROTOCOL_FEATURE,
+  WORKER_TURN_STEER_RECEIPT_METHOD,
+  WORKER_TURN_STEER_RECEIPT_PROTOCOL_FEATURE,
+} from "../../../../packages/gateway-protocol/src/schema/worker-turn-steer.js";
 import { GATEWAY_STARTUP_RETRY_AFTER_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { isWorkerTranscriptFrameWithinBudget } from "../../../../packages/gateway-protocol/src/worker-transcript-budget.js";
 import { wantsToolAttemptEvents } from "../../../agents/tool-attempt-events.js";
@@ -60,6 +65,7 @@ import {
   runWorkerTurnAdmissionContinuation,
 } from "../../worker-environments/placement-turn-claim-events.js";
 import { isReplayableWorkerTranscriptCommitError } from "../../worker-environments/transcript-commit-failure.js";
+import { captureWorkerTurnSteering } from "../../worker-environments/worker-turn-run-owner.js";
 import type { PublicWorkerIngressContext } from "../public-worker-ingress-context.js";
 import { createWorkerFrameWriteObserver } from "../worker-frame-write.js";
 import { raiseGatewayReceiverPayloadLimit } from "../ws-receiver.js";
@@ -97,6 +103,7 @@ const workerMethods = new Set<string>([
   WORKER_TOOL_ADMISSION_METHOD,
   WORKER_TOOL_ADMISSION_CANCEL_METHOD,
   WORKER_MODEL_OBSERVATION_METHOD,
+  WORKER_TURN_STEER_RECEIPT_METHOD,
 ]);
 
 type WorkerWsMessageHandlerParams = {
@@ -121,12 +128,12 @@ type WorkerWsMessageHandlerParams = {
   publicAdmission?: PublicWorkerIngressContext;
 };
 
-/** Dedicated ingress handler: worker frames never enter the generic message handler. */
 export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParams): () => void {
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
   let modelReportsSupported = false;
   let transcriptCommitFailed = false;
+  let releaseSteerSink: (() => void) | undefined;
   const toolOperations = new Set<string>();
   const toolAdmissionOperations = new Map<string, (reason: "cancelled" | "timed_out") => boolean>();
   const connectionToolLifetime = new AbortController();
@@ -135,6 +142,7 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
       return;
     }
     disposed = true;
+    releaseSteerSink?.();
     connectionToolLifetime.abort(new Error("Worker tool connection closed"));
     clearTimeout(expiryTimer);
     toolOperations.clear();
@@ -218,7 +226,6 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
       rejectAdmission({ id, reason: "protocol-mismatch" });
       return;
     }
-    /** Serialize public credential checks and charge only failed admission attempts. */
     const workerAdmissionInput = {
       service: params.service,
       admission: connect.admission,
@@ -248,8 +255,6 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
       },
     };
     const { clientIp, rateLimiter } = workerAdmissionInput.publicAdmission;
-    // Admission checks the credential before environment state, so an unavailable environment
-    // (Gateway starting, worker service absent, teardown) is a server-side outage, not a bad credential.
     const chargeFailure = (reason: WorkerProtocolCloseReason) => {
       if (reason !== "environment-unavailable") {
         rateLimiter?.recordFailure(clientIp, AUTH_RATE_LIMIT_SCOPE_WORKER_ADMISSION);
@@ -296,8 +301,6 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
       return;
     }
     if (!raiseGatewayReceiverPayloadLimit(params.socket, workerMaxPayload(admission.identity))) {
-      // Worker frames may exceed the pre-auth cap; without a writable receiver
-      // limit they would close mid-frame later instead of failing visibly here.
       rejectAdmission({
         id,
         reason: "gateway-unavailable",
@@ -317,8 +320,6 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
     if (supportsModelReports && getWorkerTurnModelObserver(admission.identity)) {
       hello.reportModelCalls = true;
     }
-    // Paired node hosts parse the launch assignment with their own installed schema.
-    // Negotiate optional observation directly with the admitted worker.
     if (
       admission.identity.sessionId !== null &&
       admission.identity.protocolFeatures.includes(WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE) &&
@@ -409,11 +410,17 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
       return;
     }
     params.advanceHandshakePhase("ready");
+    if (
+      admission.identity.sessionId !== null &&
+      admission.identity.protocolFeatures.includes(WORKER_TURN_STEER_PROTOCOL_FEATURE)
+    ) {
+      releaseSteerSink = captureWorkerTurnSteering(admission.identity)?.attach(
+        (frame) => !disposed && !params.isClosed() && params.send(frame).kind === "sent",
+        admission.identity.protocolFeatures.includes(WORKER_TURN_STEER_RECEIPT_PROTOCOL_FEATURE),
+      );
+    }
     expiryTimer = setTimeout(
       () => {
-        // Credential TTL fences unattached workers. An exact durable turn may
-        // remain connected (and reconnect with the same claim-bound secret)
-        // until terminal ACK releases its placement claim.
         const failure = params.service?.validateWorkerConnection(admission.identity);
         if (failure) {
           closeWorker(1008, failure);
@@ -517,7 +524,6 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
       if (!ok && parsed.method === "worker.transcript.commit") {
         transcriptCommitFailed = true;
       }
-      // An admission can answer cancellation before a slow policy returns.
       if (parsed.method === WORKER_TOOL_ADMISSION_METHOD) {
         if (replied) {
           return;
@@ -538,7 +544,6 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
         result.kind === "sent" ? result.bytes : undefined,
       );
     };
-    // FIFO settles the commit first; a rejected input must not buy provider work.
     if (transcriptCommitFailed && parsed.method === WORKER_INFERENCE_METHODS[0]) {
       respond(false, undefined, workerProtocolError("gateway-unavailable"));
       diagnostics?.finish("rejected");
@@ -625,8 +630,6 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
         toolOperations.add(parsed.id);
       }
       let outcome: "returned" | "threw" = "returned";
-      // Desktop input, live reads, and tool admission belong to this socket; durable session work
-      // survives response-transport loss. Neither may block the heartbeat queue.
       void params.connectionWork.track(() =>
         runWithGatewayIndependentRootWorkContinuation(() => dispatch(signal), "worker:dispatch")
           .catch(() => {
@@ -634,12 +637,8 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
             respond(false, undefined, workerProtocolError("gateway-unavailable"));
           })
           .finally(() => {
-            // Hold the slot and request ID until the operation actually settles,
-            // even if its caller has cancelled and already received a reply.
             clearTimeout(deadline);
             detachedOperations.delete(parsed.id);
-            // A socket abort can follow successful execution. Record the actual
-            // dispatch settlement separately from suppressed/unavailable delivery.
             diagnostics?.finish(outcome);
           }),
       );
@@ -659,7 +658,6 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
         );
         throw error;
       }
-      // A settled persistence failure must not masquerade as a lost ACK and replay forever.
       params.logGateway.warn(`worker transcript commit failed: ${formatErrorMessage(error)}`);
       respond(
         false,
@@ -681,13 +679,10 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
   let warnedObservationOverflow = false;
   let pendingBytes = 0;
   function onMessage(data: RawData) {
-    // Drain already-received frames without admitting new work from an open socket.
     if (disposed || params.connectionWork.isClosing) {
       return;
     }
     const frameBytes = rawDataByteLength(data);
-    // Small reports share the socket and ordering, but cannot consume the
-    // ordinary RPC budget. Malformed frames still go through normal validation.
     let preDecoded: { value: unknown } | undefined;
     if (modelReportsSupported && frameBytes <= WORKER_MODEL_OBSERVATION_MAX_BYTES) {
       try {
@@ -726,7 +721,6 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
     queue = params.connectionWork.track(() =>
       previous
         .then(async () => {
-          // Measure the FIFO wait from the socket callback to dispatch.
           const timing =
             receivedAt === undefined ? undefined : { receivedAt, dequeuedAt: performance.now() };
           if (disposed || params.isClosed()) {

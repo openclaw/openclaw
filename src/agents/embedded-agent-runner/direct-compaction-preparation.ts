@@ -1,5 +1,5 @@
 import fs from "node:fs/promises";
-import type { ThinkLevel, ThinkingCatalogEntry } from "../../auto-reply/thinking.js";
+import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import {
   createDiagnosticTraceContext,
   freezeDiagnosticTraceContext,
@@ -21,7 +21,7 @@ import { hasAgentRosterProperty, resolveAgentWorkspaceDir } from "../agent-scope
 import { resolveAgentDir, resolveSessionAgentIds } from "../agent-scope.js";
 import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
 import { MissingProviderAuthError } from "../model-auth.js";
-import { projectModelThinkingCompat } from "../model-catalog-lookup.js";
+import { projectRuntimeThinkingEntry } from "../model-thinking-compat.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
 import { applyPreparedRuntimeAuthToModel } from "../provider-request-config.js";
 import { protectPreparedProviderRuntimeAuth } from "../provider-runtime-auth-protection.js";
@@ -59,8 +59,6 @@ export type PreparedCompactEmbeddedAgentSessionParams = CompactEmbeddedAgentSess
   sandbox?: SandboxContext | null;
 };
 
-// Persistence intentionally drops runtime catalogs. Restore them before sandbox
-// selection and delivery, while already-prepared turns keep their exact snapshot.
 export async function hydratePersistedCompactionSkillsSnapshot(
   params: CompactEmbeddedAgentSessionParams,
   sessionAgentId: string,
@@ -113,11 +111,6 @@ export async function prepareDirectCompactionAttempt(
   const attempt = params.attempt ?? 1;
   const maxAttempts = params.maxAttempts ?? 1;
   const runId = params.runId ?? params.sessionId;
-  // Parent compaction model-call spans to the active run/harness trace when one
-  // exists, otherwise start a fresh root. Compaction emits no intermediate span
-  // of its own (unlike the run lifecycle, which backs its run trace with a
-  // run.started span), so a child trace here would orphan the model call under a
-  // phantom parent. The :compaction: runId/callId already distinguishes the span.
   const compactionModelCallTrace = freezeDiagnosticTraceContext(
     getActiveDiagnosticTraceContext() ?? createDiagnosticTraceContext(),
   );
@@ -146,9 +139,6 @@ export async function prepareDirectCompactionAttempt(
     boundHarnessRuntime: params.agentHarnessId,
     preparedRuntimePlan: params.runtimePlan,
   });
-  // Keep the configured provider for harness policy, while auth/model loading below can
-  // route OpenAI compaction through Codex OAuth when that runtime owns the session credentials.
-  // Ensure the policy-selected harness plugin so selection can pick implicit codex.
   await ensureSelectedAgentHarnessPlugin({
     config: params.config,
     provider,
@@ -212,9 +202,6 @@ export async function prepareDirectCompactionAttempt(
       result: fail(reason, undefined, "compaction_model_unresolved"),
     };
   }
-  // Overrides stay unset when no bound/planned/explicit harness resolved so auth-aware
-  // selection can pick the credential-owning harness (codex for ChatGPT OAuth); native
-  // transcript compaction stays gated on the selected prepared harness.
   const harnessAuth = await prepareCompactionHarnessAuth({
     ...params,
     provider,
@@ -342,22 +329,12 @@ export async function prepareDirectCompactionAttempt(
   } catch (err) {
     return { ok: false as const, result: fail(formatErrorMessage(err), err) };
   }
-  const thinkingCompat = projectModelThinkingCompat(runtimeModel.compat);
-  const thinkingCatalogEntry = {
-    provider: runtimeModel.provider,
-    id: runtimeModel.id,
-    api: runtimeModel.api,
-    reasoning: runtimeModel.reasoning,
-    ...(runtimeModel.thinkingLevelMap ? { thinkingLevelMap: runtimeModel.thinkingLevelMap } : {}),
-    params: runtimeModel.params,
-    ...(thinkingCompat ? { compat: thinkingCompat } : {}),
-  } satisfies ThinkingCatalogEntry;
   const thinkLevel = resolveEmbeddedCompactionThinkingLevel({
     config: params.config,
     provider: runtimeModel.provider,
     modelId: runtimeModel.id,
     compactionThinkingDefault: runtimeModel.compactionThinkingDefault,
-    catalog: [thinkingCatalogEntry],
+    catalog: [projectRuntimeThinkingEntry(runtimeModel)],
     agentId: runtimePolicyAgentId,
     sessionKey: runtimePolicySessionKey,
     agentRuntime: preparedHarnessRuntime,
@@ -435,6 +412,7 @@ export async function prepareDirectCompactionAttempt(
         runtimeModel,
         apiKeyInfo,
         runtimeApiKey,
+        runtimeAuthProfileStore,
         resolvedRuntimeAuthPlan,
         hasRuntimeAuthExchange,
         resolvedWorkspace,

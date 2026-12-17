@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Settings and Lobsterdex share this copy; neither is needed for startup.
 const enPreferences = {
   quickSettings: {
     language: "Language",
@@ -21,6 +20,7 @@ const enPreferences = {
         adaptive: "Adaptive",
         max: "Max",
         ultra: "Ultra",
+        persistent: "Persistent",
       },
       fastModes: {
         auto: "Auto",

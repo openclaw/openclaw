@@ -1,4 +1,3 @@
-// End-to-end prompt reuse through the admitted runner, durable transcript and real serializers.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
@@ -54,10 +53,7 @@ const cases = [
   ["anthropic-messages", "anthropic", "claude-opus-5", "in-history"],
 ] satisfies Array<[WireApi, string, string, string]>;
 const PNG = createSolidPngBuffer(1, 1, { r: 12, g: 34, b: 56 }).toString("base64");
-// Just over the 32,000-character live cap at this fixture's context size.
 const OVERSIZED_TOOL_RESULT_REPEATS = 1_600;
-// On a contended CPU, the first admitted turn took 80s (cold runtime and
-// five tool calls); the remaining ten turns took 15s together.
 const FIRST_TURN_TIMEOUT_MS = 120_000;
 const PROMPT_CACHE_TEST_TIMEOUT_MS = 180_000;
 const FAILED_ASSISTANT_TEXT = "partial assistant output before provider error";
@@ -135,8 +131,6 @@ it.for(cases)(
         const sessionId = `cache-${route}`;
         const sessionKey = `agent:main:telegram:direct:${sessionId}`;
         const config = cacheRunnerConfig({
-          // Room for the full journey below the compaction trigger: this proof covers prefix
-          // stability. agent-runner-compaction-fallback.test.ts owns the warm summary shape.
           contextWindow: 131_072,
           api,
           provider,
@@ -146,7 +140,7 @@ it.for(cases)(
           pluginDir,
           apiKey: "synthetic-cache-proof",
           input: ["text", "image"],
-          tools: ["cache_probe", "cache_fixture__probe", "message"],
+          tools: ["read", "cache_probe", "cache_fixture__probe", "message"],
           modelSettings: {
             params: { transport: "sse", openaiWsWarmup: false, cacheRetention: "short" },
           },
@@ -221,7 +215,6 @@ it.for(cases)(
                           .flatMap((block) => (block.type === "text" ? [block.text] : []))
                           .join("\n");
                   const textDigest = digest(text);
-                  // Anchor identical carriers to their preceding user, retaining each occurrence.
                   const identity = message.runtimeContextCarrier
                     ? `${userAnchor}:${textDigest}`
                     : (userAnchor = textDigest);
@@ -246,7 +239,6 @@ it.for(cases)(
                 const previousId =
                   "previous_response_id" in payload ? payload.previous_response_id : undefined;
                 if (requests.length === 1) {
-                  // Runtime context may accompany the tool results on the wire.
                   firstContinuation = {
                     previousResponseId: previousId,
                     toolOutputs: payload.input.filter(
@@ -269,7 +261,6 @@ it.for(cases)(
               }
               const prefix = snapshotProviderPrefix(api, effectivePayload);
               if (route === "messages") {
-                // Runtime-context carriers stay in history, so they may carry a checkpoint.
                 expect(prefix.breakpoints.length).toBeGreaterThan(0);
               }
               expect(prefix.tools, "advertised tool").toContain('"name":"cache_probe"');
@@ -286,11 +277,9 @@ it.for(cases)(
               if (requestsThisTurn > 4) {
                 throw new Error(`Unexpected provider retry in synthetic turn ${turn}`);
               }
-              // A rate-limited tool continuation retries the same model from the transcript.
               if (turn === 10 && requestsThisTurn === 2) {
                 return rateLimitResponse(api);
               }
-              // Replay the error in turn 6, then verify those sent bytes after reopen in turn 7.
               const failure = responses && turn === 5 && requestsThisTurn === 1;
               const result = responseFor(
                 api,
@@ -300,8 +289,6 @@ it.for(cases)(
                 failure,
               );
               if (effectiveInput) {
-                // Full replay omits provider item IDs. Function calls also omit
-                // status; assistant messages retain their completed status.
                 const output = result.output.map((item) =>
                   omitWireFields(item, item.type === "function_call" ? ["id", "status"] : ["id"]),
                 );
@@ -318,6 +305,16 @@ it.for(cases)(
           for (turn = 1; turn <= 11; turn++) {
             signal.throwIfAborted();
             requestsThisTurn = 0;
+            const instructionRevision =
+              (route === "responses" || route === "in-history") && turn >= 4 ? 2 : 1;
+            if (turn === 1 || (turn === 4 && instructionRevision === 2)) {
+              await fs.writeFile(
+                path.join(state.workspaceDir, "AGENTS.md"),
+                `# Rules\n- Synthetic workspace rule ${instructionRevision}\n`,
+              );
+            }
+            const toolListRevision =
+              (route === "responses" || route === "in-history") && turn >= 6 ? 2 : 1;
             if (turn === 3) {
               const runtime = peekSessionMcpRuntime({ sessionKey });
               expect(runtime).toBeDefined();
@@ -333,7 +330,6 @@ it.for(cases)(
               await withinTest(mcp.reconnectListed, signal);
             }
             if (turn === 7) {
-              // Simulate the durable runner lifecycle after Gateway restart, without a second server boot.
               clearEmbeddedSessionPromptStates([sessionId]);
               await closeOpenClawAgentDatabasesAsync(state.stateDir);
             }
@@ -366,8 +362,6 @@ it.for(cases)(
             const transcriptPrompt = provenance
               ? RUNTIME_EVENT_USER_PROMPT
               : `visible turn ${turn}`;
-            const instructionRevision =
-              (route === "responses" || route === "in-history") && turn >= 4 ? 2 : 1;
             const admission = prepareSystemAgentRunAdmission(
               config,
               runId,
@@ -383,8 +377,6 @@ it.for(cases)(
                 idempotencyKey: `${runId}:user`,
               },
             });
-            // Alternate real WebChat prompt authority with ordinary follow-up runs.
-            // Tool presentation must not depend on this one-turn capability.
             const source = {
               agentId: "main",
               sessionKey,
@@ -402,7 +394,6 @@ it.for(cases)(
                 ? mintMessageActionTurnCapability({
                     ...target,
                     runId,
-                    expiresWithRun: true,
                     promptReactionSource: { source, recorder },
                   })
                 : undefined;
@@ -416,7 +407,6 @@ it.for(cases)(
                 internalEvents,
                 preparedRunAdmission: admission,
                 onExecutionPhase: ({ phase }) => {
-                  // Responses keeps real continuation state; the other fixtures are stateless.
                   if (phase === "model_call_started" && !responses) {
                     cleanupSessionResources(sessionId);
                   }
@@ -434,7 +424,10 @@ it.for(cases)(
                 modelSelectionLocked: true,
                 codeModeOverride: false,
                 thinkLevel: "off",
-                toolsAllow: ["cache_probe", "cache_fixture__probe", "message"],
+                toolsAllow:
+                  toolListRevision === 2
+                    ? ["read", "cache_probe", "message"]
+                    : ["read", "cache_probe", "cache_fixture__probe", "message"],
                 runId,
                 timeoutMs: turn === 1 ? FIRST_TURN_TIMEOUT_MS : 20_000,
                 prompt: provenance
@@ -503,11 +496,32 @@ it.for(cases)(
             segment.includes("synthetic tool result"),
           );
           expect(toolResults.length).toBe(5);
-          // Oversized tool results must remain frozen after they have reached the provider.
           expect(toolResults.reduce((bytes, segment) => bytes + segment.length, 0)).toBeGreaterThan(
             65_536,
           );
           expect(historyAt(8)).toContain("Synthetic child verification completed");
+          if (route === "responses" || route === "in-history") {
+            const updates = (value: number) =>
+              requests
+                .find((request) => request.turn === value)!
+                .prefix.history.filter((segment) => segment.includes("System prompt update."));
+            expect(requests[0]!.prefix.system, "the skill catalog renders").toContain(
+              "synthetic skill revision 1",
+            );
+            expect(updates(3), "no update before the edit").toEqual([]);
+            const [edit] = updates(4);
+            expect(edit, "workspace edit arrives in history").toContain(
+              "Synthetic workspace rule 2",
+            );
+            expect(edit, "skill change arrives in history").toContain("synthetic skill revision 2");
+            expect(updates(5), "an intact history is not sent the update again").toEqual(
+              updates(4),
+            );
+            expect(updates(6).length, "tool-list change arrives in history").toBe(
+              updates(5).length + 1,
+            );
+            expect(requests.at(-1)!.prefix.system).toContain("Synthetic workspace rule 1");
+          }
           const recoveredMcpResult = await peekSessionMcpRuntime({ sessionKey })!.callTool(
             "cache_fixture",
             "probe",
@@ -547,17 +561,14 @@ it.for(cases)(
               expect(retainedUserIndex).toBeGreaterThan(firstUserIndex);
             }
             let previousPrefix = previous.prefix;
-            if (route === "completions" && pruning) {
-              // Legacy Chat Completions moves the same Runtime facts to the new
-              // first user when the history window retires its original carrier.
+            if ((route === "completions" || route === "responses") && pruning) {
               const retired: unknown = JSON.parse(previous.prefix.history[firstUserIndex]!);
               const retained: unknown = JSON.parse(previous.prefix.history[retainedUserIndex]!);
               assert(isRecord(retired) && Array.isArray(retired.content));
-              assert(isRecord(retained) && typeof retained.content === "string");
+              assert(isRecord(retained));
               const runtime: unknown = retired.content.at(-1);
               assert(
                 isRecord(runtime) &&
-                  runtime.type === "text" &&
                   typeof runtime.text === "string" &&
                   runtime.text.startsWith("Runtime: "),
               );
@@ -567,7 +578,10 @@ it.for(cases)(
                   retainedUserIndex,
                   JSON.stringify({
                     ...retained,
-                    content: `${retained.content}\n\n${runtime.text}`,
+                    content:
+                      typeof retained.content === "string"
+                        ? `${retained.content}\n\n${runtime.text}`
+                        : [...(retained.content as unknown[]), runtime],
                   }),
                 ),
               };
@@ -600,8 +614,6 @@ it.for(cases)(
         await mcp.close();
       }
     });
-    // Vitest can time out before the runner unwinds. Join fixture disposal before
-    // the next route writes its process-wide config, transport, and plugin state.
     onTestFinished(async () => {
       await Promise.allSettled([journey]);
       await clearActivePluginRegistry();

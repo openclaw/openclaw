@@ -143,7 +143,6 @@ it.each([
       ]);
       const project = await registerProjectRegistry({ path: repoRoot, name: "carry" });
 
-      // The conversation cloned the project into its own workspace and kept working there.
       const clone = path.join(state.workspaceDir, "work");
       await requireGit(state.workspaceDir, ["clone", "--quiet", repoRoot, clone]);
       await requireGit(clone, ["remote", "set-url", "origin", origin]);
@@ -154,7 +153,6 @@ it.each([
       await expect(requireGit(clone, ["cat-file", "-e", projectTip])).rejects.toThrow();
       await fs.writeFile(path.join(clone, "feature.txt"), "committed work\n");
       await requireGit(clone, ["add", "feature.txt"]);
-      // A committed link to a host file, replaced by a plain file before the move.
       const victim = path.join(state.root, "victim.txt");
       await fs.writeFile(victim, "host file\n");
       await fs.symlink(victim, path.join(clone, "link"));
@@ -166,8 +164,6 @@ it.each([
       await fs.writeFile(path.join(clone, "kept.txt"), "edited, not saved\n");
       await fs.writeFile(path.join(clone, "draft.txt"), "new, not saved\n");
       await fs.rm(path.join(clone, "removed.txt"));
-      // Unsaved attributes name a filter that the agent's clone, the project and the
-      // user's Git config each define; the host must run none of them.
       const markers = ["clone", "project", "global"].map((scope) =>
         path.join(state.root, `filter-ran-${scope}`),
       );
@@ -197,8 +193,6 @@ it.each([
         state.workspaceDir,
       );
       await manager.appendMessageAsync(makeUserMessage("Publish my work", 1));
-      // A fake sandbox runs the in-sandbox script on this machine, where its container path
-      // is the workspace. Its git sees only an empty global config, like a fresh container.
       const sandboxGit = path.join(state.root, "sandbox.gitconfig");
       await fs.writeFile(sandboxGit, "");
       let turnActive = true;
@@ -329,7 +323,6 @@ it.each([
             settled.resolve();
             const message = await resumed.promise;
             const completed = enqueue.mock.calls[0]?.[1].completedToolCall;
-            // The resume follows the move but keeps the initiating turn's ceilings.
             expect(enqueue.mock.calls[0]?.[1].expectedTarget).toMatchObject({
               toolsAllow: ["read", "session_project"],
               deliver: false,
@@ -396,11 +389,9 @@ it.each([
           },
         });
         expect(await requireGit(worktree.path, ["rev-parse", "HEAD"])).toBe(carriedCommit);
-        // In a sandbox the clone's own filter runs there, as the agent; never on the host.
         for (const marker of where === "host" ? markers : markers.slice(1)) {
           await expect(fs.stat(marker), marker).rejects.toMatchObject({ code: "ENOENT" });
         }
-        // The new checkout replaces its committed link; it never writes through it.
         expect(await fs.readFile(victim, "utf8")).toBe("host file\n");
         for (const [file, text] of [
           ["link", "replaced, not saved\n"],
@@ -412,7 +403,6 @@ it.each([
         await expect(fs.stat(path.join(worktree.path, "removed.txt"))).rejects.toMatchObject({
           code: "ENOENT",
         });
-        // Unsaved work stays unsaved, and the private transfer refs are gone.
         expect(await requireGit(worktree.path, ["status", "--porcelain"])).toContain("draft.txt");
         for (const repo of [repoRoot, clone]) {
           expect(

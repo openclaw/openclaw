@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { resolveDaemonRuntimePinStorePath } from "./runtime-pin-paths.js";
 import {
   assertDaemonRuntimePinCurrent,
   commitDaemonRuntimePin,
@@ -10,7 +11,6 @@ import {
   readDaemonRuntimePinForInstall,
   withDaemonRuntimePinMigration,
 } from "./runtime-pin-state.js";
-import { resolveDaemonRuntimePinStorePath } from "./runtime-pin-store.js";
 
 const runtimePath = "/runtime tools/node";
 const command = { programArguments: [runtimePath, "/app/openclaw.mjs", "gateway"] };

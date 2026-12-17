@@ -58,7 +58,6 @@ function fixture(value: unknown = { terminal: pointer() }) {
 }
 
 function seedPointer(stateDir: string, updatedAt: number): void {
-  // Seed historical timestamps; the runtime writer stamps Date.now().
   runOpenClawStateWriteTransaction(
     ({ db }) =>
       db

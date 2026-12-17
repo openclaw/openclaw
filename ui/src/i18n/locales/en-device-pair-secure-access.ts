@@ -1,8 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Only the pairing dialog shows this, and only for a loopback-only Gateway, so it
-// loads with the dialog instead of the devices copy that startup registers.
 const enDevicePairSecureAccess = {
   devices: {
     pairing: {

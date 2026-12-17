@@ -85,7 +85,6 @@ describe("node workspace invocation ownership", () => {
           lease = await context!.acquireManagedWorkspaceAsync!(request);
           const environment = lease.processEnvironment!;
           if (ending === "settled") {
-            // Project credentials once per admission mode; lifecycle rows share the same owner.
             expect(lease.homeDir).toBe(created.stdout);
             expect(lease.homeDir).toBe(path.dirname(created.workspaceDir));
             expect(JSON.stringify(lease)).not.toContain(header);
@@ -123,7 +122,6 @@ describe("node workspace invocation ownership", () => {
         },
       );
       expect(() => lease!.processEnvironment!.prepare({})).toThrow();
-      // Redaction survives admission closure while already-started cleanup joins.
       expect(lease!.processEnvironment!.redactOutput(header)).toBe(
         dedicated ? "[REDACTED]" : header,
       );

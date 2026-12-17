@@ -209,6 +209,112 @@ it("retains an authoritative absent policy across all default and clamp reads", 
   expect(otherPolicy).not.toHaveBeenCalled();
 });
 
+it("marks fallback effort levels per route without touching the saved level", () => {
+  const catalog = [
+    catalogEntry("custom", "confirmed", {
+      reasoning: true,
+      compat: { thinkingLevels: ["medium", "high"] },
+    }),
+    catalogEntry("custom", "unknown", { reasoning: true }),
+    catalogEntry("custom", "declared", {
+      api: "openai-completions",
+      reasoning: true,
+      compat: { supportedReasoningEfforts: ["none", "low", "medium", "high"] },
+    }),
+    catalogEntry("custom", "opted-out", {
+      api: "openai-completions",
+      reasoning: true,
+      compat: { supportsReasoningEffort: false, supportedReasoningEfforts: ["low", "high"] },
+    }),
+    catalogEntry("custom", "opted-out-advanced", {
+      api: "openai-completions",
+      reasoning: true,
+      compat: {
+        supportsReasoningEffort: false,
+        supportedReasoningEfforts: ["high", "xhigh", "max"],
+      },
+      thinkingLevelMap: { xhigh: "xhigh" },
+    }),
+    catalogEntry("custom", "chat-template-unlisted", {
+      api: "openai-completions",
+      reasoning: true,
+      compat: { thinkingFormat: "qwen-chat-template" },
+      thinkingLevelMap: { low: "low", high: "high" },
+    }),
+    catalogEntry("custom", "chat-template-opted-out", {
+      api: "openai-completions",
+      reasoning: true,
+      compat: {
+        thinkingFormat: "qwen-chat-template",
+        supportsReasoningEffort: false,
+        supportedReasoningEfforts: ["low", "high"],
+      },
+    }),
+    catalogEntry("custom", "chat-template", {
+      api: "openai-completions",
+      reasoning: true,
+      compat: {
+        thinkingFormat: "qwen-chat-template",
+        supportedReasoningEfforts: ["low", "medium"],
+      },
+    }),
+    catalogEntry("custom", "aliased", {
+      api: "openai-completions",
+      reasoning: true,
+      compat: { supportedReasoningEfforts: ["on", "high"] },
+    }),
+  ];
+  const entry = session("route-switch", { thinkingLevel: "high" });
+  const project = (model: string) => {
+    const projection = thinkingProjection({
+      cfg: {},
+      agentId: "main",
+      sessionKey: "agent:main:route-switch",
+      provider: "custom",
+      model,
+      entry,
+      modelCatalog: catalog,
+    });
+    expect(projection.thinkingLevel).toBe("high");
+    return projection.thinkingLevels.map(({ id, fallback }) => (fallback ? `${id}?` : id));
+  };
+
+  expect(project("confirmed")).toEqual(["medium", "high", "ultra"]);
+  expect(project("unknown")).toEqual(["off?", "minimal?", "low?", "medium?", "high?", "ultra"]);
+  expect(project("confirmed")).toEqual(["medium", "high", "ultra"]);
+  expect(project("declared")).toEqual(["off", "minimal?", "low", "medium", "high", "ultra"]);
+  expect(project("opted-out")).toEqual(["off?", "minimal?", "low?", "medium?", "high?", "ultra"]);
+  expect(project("opted-out-advanced")).toEqual([
+    "off?",
+    "minimal?",
+    "low?",
+    "medium?",
+    "high?",
+    "xhigh?",
+    "max?",
+    "ultra",
+  ]);
+  expect(project("chat-template-unlisted")).toEqual([
+    "off?",
+    "minimal?",
+    "low?",
+    "medium?",
+    "high?",
+    "ultra",
+  ]);
+  expect(project("chat-template-opted-out")).toEqual([
+    "off?",
+    "minimal?",
+    "low?",
+    "medium?",
+    "high?",
+    "ultra",
+  ]);
+  expect(project("chat-template")).toEqual(["off?", "minimal?", "low", "medium", "high?", "ultra"]);
+  expect(project("aliased")).toEqual(["off?", "minimal?", "low?", "medium?", "high", "ultra"]);
+  expect(entry.thinkingLevel).toBe("high");
+});
+
 describe("resolveGatewaySessionThinkingProjectionInternal", () => {
   const registeredHarnesses = listRegisteredAgentHarnesses();
   beforeEach(clearAgentHarnesses);

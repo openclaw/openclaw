@@ -2,7 +2,6 @@ import type { TranslationMap } from "../lib/types.ts";
 import { registerSessionSkillLibraryEnglish } from "./en-session-skill-library.ts";
 import { en } from "./en.ts";
 
-// Editor copy stays with the lazy Skills surface; sessions load only their subset.
 const enSkillLibrary = {
   skillGroups: {
     workspace: "Workspace skills",

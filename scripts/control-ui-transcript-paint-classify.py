@@ -208,8 +208,6 @@ def assess(sample, offset, crop):
                 "wholeTextRectArea": whole_text_rect_area}
     if uncertain:
         return {**evidence, "cause": "d", "reason": "; ".join(sorted(set(uncertain)))}
-    # A clipped line can expose only blank font padding or a few painted pixels.
-    # Whole bounds still do not establish painted glyphs; C remains an association.
     if glyphs and whole_text_rect_area < MIN_C_TEXT_RECT_AREA:
         return {**evidence, "cause": "d", "reason": "only partial or negligible text rectangle coverage"}
     if glyphs:
@@ -250,8 +248,6 @@ def calibrate(audit, directory, conf, width, height):
             continue
         extent_changed = before["scrollHeight"] != after["scrollHeight"]
         if extent_changed:
-            # Fixed-pixel local backgrounds depend on offset, not tail height.
-            # Retain the extent gate near clamps; the three phases must still agree.
             margin = conf["quantum"]
             viewport_height = conf["bottom"] - conf["top"]
             if not (margin < before["scrollTop"]

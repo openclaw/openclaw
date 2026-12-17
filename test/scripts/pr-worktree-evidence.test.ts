@@ -353,7 +353,6 @@ process.stdout.write(JSON.stringify({
       await unchanged();
       const actual = await f.run(["gc_pr_worktrees false"]);
       expect(actual.status, actual.output).toBe(0);
-      // Check the original path first: moving evidence to Trash also violates recovery.
       for (const [index, dir] of protectedDirs.entries()) {
         expect(evidence(dir, captureName)).toEqual(before[index]);
         expect.soft(actual.output).not.toContain(`removed .worktrees/pr-${910001 + index}`);

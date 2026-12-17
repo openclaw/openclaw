@@ -10,6 +10,78 @@ import { nativeAuth, terminalSession } from "./workspace-terminal.test-support.t
 const suite = createControlUiE2eSuite({ name: "main terminal page" });
 
 suite.define(() => {
+  it("scrolls retained terminal output with a touch drag without sending input", async () => {
+    await suite.withPage(
+      { hasTouch: true, viewport: { width: 390, height: 844 } },
+      async ({ page }) => {
+        const session = terminalSession("replay", { title: "Replay" });
+        const gateway = await installMockGateway(page, {
+          terminalEnabled: true,
+          featureMethods: [...defaultControlUiFeatureMethods, "terminal.open"],
+          methodResponses: {
+            "terminal.attach": { ...session, buffer: "", seq: 0 },
+            "terminal.list": { sessions: [{ ...session, attached: true, createdAtMs: 1 }] },
+          },
+        });
+        await page.goto(new URL("terminal/replay", suite.server.baseUrl).href);
+        const terminal = page.locator("openclaw-terminal-page");
+        const canvas = terminal.locator(".tp-host canvas:visible").first();
+        await canvas.waitFor();
+        const bounds = await canvas.boundingBox();
+        if (!bounds) {
+          throw new Error("Missing retained output canvas");
+        }
+        const clip = { x: bounds.x + 4, y: bounds.y + 2, width: 190, height: 160 };
+        const capture = () => page.screenshot({ clip, animations: "disabled" });
+        const empty = await capture();
+        const data = Array.from(
+          { length: 180 },
+          (_, i) => "Retained line " + String(i + 1).padStart(3, "0"),
+        ).join("\r\n");
+        await gateway.emitGatewayEvent("terminal.data", {
+          sessionId: session.sessionId,
+          seq: data.length,
+          data,
+        });
+        await gateway.emitGatewayEvent("terminal.exit", {
+          sessionId: session.sessionId,
+          reason: "process_exit",
+          exitCode: 17,
+          signal: null,
+        });
+        await terminal.getByText("exited (17)", { exact: true }).waitFor();
+        await expect.poll(async () => (await capture()).equals(empty)).toBe(false);
+        const before = await capture();
+        const touch = await page.context().newCDPSession(page);
+        const x = Math.round(bounds.x + bounds.width / 2);
+        const y = Math.round(bounds.y + bounds.height / 3);
+        const swipe = async (direction: 1 | -1) => {
+          const start = direction === 1 ? y : y + 180;
+          await touch.send("Input.dispatchTouchEvent", {
+            type: "touchStart",
+            touchPoints: [{ x, y: start }],
+          });
+          for (const offset of [30, 60, 90, 120, 150, 180]) {
+            await touch.send("Input.dispatchTouchEvent", {
+              type: "touchMove",
+              touchPoints: [{ x, y: start + offset * direction }],
+            });
+          }
+          await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        };
+        try {
+          await swipe(1);
+          await expect.poll(async () => (await capture()).equals(before)).toBe(false);
+          await swipe(-1);
+          await expect.poll(async () => (await capture()).equals(before)).toBe(true);
+        } finally {
+          await touch.detach();
+        }
+        expect(await gateway.getRequests("terminal.input")).toHaveLength(0);
+      },
+    );
+  });
+
   it("returns to the sessions button on a phone and keeps the desktop picker on resize", async () => {
     await suite.withPage(
       { serviceWorkers: "block", viewport: { width: 390, height: 844 } },

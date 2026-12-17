@@ -1,5 +1,3 @@
-// Control UI startup English. Lazy fragments retain empty namespace anchors here
-// so host-side composition preserves grouped translation-memory source order.
 import type { TranslationMap } from "../lib/types.ts";
 import * as agentEn from "./en-agents.ts";
 
@@ -92,11 +90,7 @@ type EnglishCatalog = TranslationMap & {
       sessionSharing: TranslationMap & Record<"draft", string>;
       workspaceFiles: TranslationMap & Record<"copyPath", string>;
       toolCards: TranslationMap & Record<"activity" | "review" | "verbs", TranslationMap>;
-      systemNotice: TranslationMap &
-        Record<
-          "guardian" | "automationRecovery" | "gatewayRestarted" | "claudeCliTaskNotification",
-          TranslationMap
-        >;
+      systemNotice: TranslationMap & { guardian: TranslationMap };
       mermaid: TranslationMap;
       questions: TranslationMap;
       imageLightbox: TranslationMap;
@@ -205,7 +199,6 @@ type EnglishCatalog = TranslationMap & {
         >
       >;
   };
-  // Lazy en-devices.ts assigns into this namespace.
   devices: TranslationMap & { pairing: TranslationMap };
   desktop: TranslationMap &
     Record<"title" | "openWindow" | "unavailable" | "toggle" | "reconnect" | "connecting", string>;
@@ -260,6 +253,7 @@ type EnglishCatalog = TranslationMap & {
       | "movePermissionDenied"
       | "createPermissionDenied"
       | "actionRequiresOwnership"
+      | "archivedSessionNameInUse"
       | "draftCleanupFailed"
       | "createdBy"
       | "ownedBy"
@@ -284,14 +278,9 @@ type EnglishCatalog = TranslationMap & {
       | "all"
       | "snoozed"
       | "statusLive"
-      | "statusIdle"
-      | "statusUnknown"
       | "statusQueued"
       | "statusRunning"
-      | "statusDone"
       | "statusFailed"
-      | "statusInterrupted"
-      | "statusKilled"
       | "statusTimeout"
       | "waitingForAnswer"
       | "waitingForApproval"
@@ -303,7 +292,6 @@ type EnglishCatalog = TranslationMap & {
       | "runErrorUnknown"
       | "attentionRequired"
       | "openSession"
-      | "provider"
       | "lastActive"
       | "activeRun"
       | "subagentsWorking"
@@ -420,7 +408,6 @@ const startupEnglish = {
     remove: "Remove",
     dismiss: "Dismiss",
     dismissAndDontShowAgain: "Dismiss and don't show again",
-    unselect: "Unselect",
     enabled: "Enabled",
     disabled: "Disabled",
     failed: "Failed",
@@ -598,31 +585,32 @@ const startupEnglish = {
     page: {},
     error: "Couldn’t update OpenClaw. {error}",
     checkError: "Couldn’t check for updates. {error}",
+    runStatusReadError: "Couldn’t check the update status. {error}",
     status: "Update {status}: {reason}. {guidance}",
     outcomeUnknown:
-      "Couldn’t confirm the update outcome. Run `openclaw triage` on the computer running OpenClaw and inspect the result before retrying.",
+      "Couldn’t confirm the update outcome. Check the update status when connected, or ask whoever runs the Gateway to check it.",
     triage: {
       hostHint:
         "If Ask OpenClaw is unavailable, run `openclaw triage` on the computer running OpenClaw to open a local coding agent for diagnosis and repair. Diagnose the cause before retrying.",
     },
     report: {},
     failureReasons: {
-      dirty: "Commit or stash changes, then retry.",
-      noUpstream: "Set an upstream branch, then retry.",
+      dirty: "Git couldn’t confirm a clean checkout.",
+      noUpstream:
+        "Check this branch’s update source. OpenClaw skipped the update because it couldn’t use a Git source.",
       notGitInstall: "Use the original install method to update OpenClaw.",
       notOpenclawRoot: "Ask the maintainer to locate OpenClaw on the Gateway host.",
       depsInstallFailed: "Couldn’t install dependencies. Fix the install error and retry.",
       buildFailed: "Couldn’t build the update. Fix the build error and retry.",
-      buildDirty:
-        "The selected revision's build changed checkout files. Retry with a revision that includes its generated artifacts.",
+      buildDirty: "Git reported changes after the build.",
       uiBuildFailed:
         "OpenClaw couldn’t rebuild the Control UI. Fix the build error before trying the update again.",
       globalInstallFailed:
-        "The global package install did not verify on disk. Retry or reinstall from the CLI.",
+        "Check the update details. OpenClaw couldn’t complete the package update. If no failed step is shown, ask whoever maintains this installation to investigate.",
       restartDisabled:
         "The update was not applied because Gateway restarts are disabled. Enable restarts in config, then retry.",
       restartUnavailable:
-        "This global install cannot be safely replaced while restarts are disabled and no supervisor is present.",
+        "Ask whoever runs this Gateway for help. OpenClaw skipped this update because automatic restart wasn’t available.",
       externalSupervisorUpdateRequired:
         "Ask whoever manages this deployment to update OpenClaw. The Gateway skipped this attempt because it was externally managed.",
       restartUnhealthy:
@@ -642,14 +630,13 @@ const startupEnglish = {
       managedServiceHandoffSpawnFailed:
         "The update command didn’t start. Ask whoever manages this Gateway to check this installation’s update logs.",
       managedServiceHandoffParentTimeout:
-        "The Gateway stayed up too long for the update helper. Start the update again, or run `openclaw update`.",
+        "Check this installation and profile. The updater timed out waiting for the old Gateway to exit.",
       default: "See the Gateway logs for the exact failure and retry once the cause is fixed.",
     },
     failedAtStep: "Couldn’t complete {step}: {cause}.",
   },
   devices: {
     readOnly: {},
-    // The trigger and load failure stay eager; dialog copy follows its lazy renderer.
     pairing: {
       button: "Connect a device",
       adminRequired: "You need admin access to create setup codes.",
@@ -658,7 +645,6 @@ const startupEnglish = {
     },
     binding: {},
     inventory: {},
-    // Lazy: en-devices.ts registers this subtree when the Devices page renders chips.
     capabilities: {},
     execApprovals: {},
   },
@@ -689,6 +675,7 @@ const startupEnglish = {
     movePermissionDenied: "You don’t have permission to move this session.",
     createPermissionDenied: "You don’t have permission to create a session.",
     actionRequiresOwnership: "Only the session creator or an admin can make this change.",
+    archivedSessionNameInUse: "An archived session uses this name. Look in Sessions → Archived.",
     draftCleanupFailed: "Session deleted; browser draft remains. Clear site data.",
     createdBy: "Created by {name}",
     ownedBy: "Owned by {name}",
@@ -713,14 +700,9 @@ const startupEnglish = {
     all: "All",
     snoozed: "Snoozed",
     statusLive: "Live",
-    statusIdle: "Idle",
-    statusUnknown: "Unknown",
     statusQueued: "Queued",
     statusRunning: "Running",
-    statusDone: "Done",
     statusFailed: "Failed",
-    statusInterrupted: "Interrupted",
-    statusKilled: "Killed",
     statusTimeout: "Timed out",
     waitingForAnswer: "Waiting for your answer",
     waitingForApproval: "Waiting for approval",
@@ -732,7 +714,6 @@ const startupEnglish = {
     runErrorUnknown: "Unknown error",
     attentionRequired: "Session needs attention",
     openSession: "Open session",
-    provider: "Provider",
     lastActive: "Last active {time}",
     activeRun: "Active run",
     waitingForBackgroundProcess: "Waiting for a background command",
@@ -828,9 +809,6 @@ const startupEnglish = {
     defaultValue: "Default: {value}",
     sections: {},
   },
-  // Historical namespace from the pre-restructure "quick settings" page; its
-  // keys now serve Models, Privacy & Security, Appearance, and Profile.
-  // Renaming would force retranslation of every key, so the name stays.
   quickSettings: {
     appearance: {
       lobsterVisits: "Lobster visits",
@@ -870,6 +848,8 @@ const startupEnglish = {
       messageSend: "Sends to {count} recipient(s) via {target}",
       payment: "Pays {amount} {currency} to {target}",
       externalPost: "Posts externally to {target}",
+      participantSessionGrant:
+        "Allow for this session lets {participant} use {tool} on their later messages here, until revoked or the session is reset",
     },
 
     reviewOnly: "You can review this request, but you don’t have permission to approve or deny it.",
@@ -1095,7 +1075,7 @@ const startupEnglish = {
     title: "Assistant sidebar",
     home: "Home",
     toggle: "Talk to your Home agent",
-    openHome: "Open Home full page",
+    openSessionChat: "Open {title} chat",
     close: "Close assistant sidebar",
     resize: "Resize assistant sidebar",
     dockBottom: "Dock assistant sidebar at bottom",
@@ -1253,8 +1233,6 @@ const startupEnglish = {
     modelAccounts: {},
   },
   skillWorkshop: {},
-  // Chat swarm summaries render before the lazy Activity catalog loads.
-  // Keep their shared label in startup English; Activity replaces the full namespace on entry.
   activity: {
     status: {
       done: "Done",
@@ -1322,7 +1300,7 @@ const startupEnglish = {
       },
       reconnecting: {
         title: "Still connecting",
-        description: "No answer from the Gateway yet. We’ll keep trying.",
+        description: "The Gateway hasn’t answered yet. Retrying automatically.",
       },
       pausing: {
         title: "OpenClaw is pausing",
@@ -1358,7 +1336,6 @@ const startupEnglish = {
     sessionOperationCompletedPreviousConnectionWithRefreshError:
       "Couldn’t refresh sessions. The operation completed on the previous connection. Try again. {error}",
     scopeUpgrade: {},
-    // Settings → Gateway copy lives in the lazy en-settings catalog; the anchor keeps its merge target.
     access: {},
     switchGateway: {},
     help: {
@@ -1371,7 +1348,6 @@ const startupEnglish = {
       copyCommandAria: "Copy command: {command}",
     },
   },
-  // The Notifications loader renders before its diagnostics catalog loads.
   attention: {
     issues: "Notifications",
   },
@@ -1382,7 +1358,6 @@ const startupEnglish = {
     placeholder: "Search or start a task…",
     modeLabel: "Command palette mode",
     modes: { search: "Search", compose: "Compose" },
-    // Footer key hint: "Tab compose" switches to the other mode.
     modeSwitch: { search: "search", compose: "compose" },
     searchPlaceholder: "Search…",
     composePlaceholder: "Ask me anything, or hand me something to do",
@@ -1398,7 +1373,6 @@ const startupEnglish = {
     },
     loading: {},
     metrics: {},
-    // Settings search uses these headings before the Usage route loads.
     heatmap: {
       title: "Token activity",
       subtitle: "Daily token intensity in this range, up to one year.",
@@ -1422,7 +1396,6 @@ const startupEnglish = {
       title: "Usage overview",
     },
     sessions: {},
-    // Sidebar collapse stays eager; Usage registers the remaining detail copy.
     details: {
       noUsageData: {},
       duration: {},
@@ -1458,7 +1431,6 @@ const startupEnglish = {
       loadedIntervalMessages: {},
     },
   },
-  // Login copy lives in the lazy en-login catalog; the anchor keeps its merge target.
   login: {},
   chat: {
     sessionAutomation: {},
@@ -1504,13 +1476,12 @@ const startupEnglish = {
       credentialsRejected: "{provider} didn’t accept the saved credentials",
       billingProblem: "{provider} reports a billing problem",
       openModels: "Open Models",
+      chooseAnotherModel: "Choose another model",
       failedRepeatCount: "{count} times",
       tryAgain: "Try again",
       startNewSession: "Start a new session",
       harnessUpdatePrompt:
         "My last message in another session failed with this error:\n\n{summary}\n\nDo the update it asks for on this machine, confirm the installed version, and tell me if I still need to restart the OpenClaw Gateway.",
-      continuePrompt:
-        "Continue from where you stopped. Check which actions already completed before retrying anything.",
     },
     errorStartSummary: "Session setup needs attention.",
     checkStatus: "Check status",
@@ -1688,9 +1659,6 @@ const startupEnglish = {
     newIncognitoSession: "New Incognito session",
     systemNotice: {
       guardian: {},
-      automationRecovery: {},
-      gatewayRestarted: {},
-      claudeCliTaskNotification: {},
     },
     skillLearned: {},
     progressLabels: {},
@@ -1722,6 +1690,8 @@ const startupEnglish = {
       threads: "Sessions",
       pinned: "Pinned",
       otherSessions: "Other",
+      multiAgent: "Multi-agent",
+      agentSessions: "Sessions for {agent}",
       groups: "Groups",
       coding: "Coding",
       catalogViewOptions: "View options",
@@ -1894,7 +1864,6 @@ const startupEnglish = {
   },
 
   languages: {},
-  // Navigation and in-chat secret requests render before the Secrets page loads.
   secretsStore: {
     allowedHosts: "Allowed hosts",
     allowedHostsPlaceholder: "api.example.com",

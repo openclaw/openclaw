@@ -16,8 +16,11 @@
 3. Generate the complete contribution record and editorial manifest before
    writing grouped prose:
 
+   From the release worktree, set `TOOLING_ROOT` to the absolute path of a
+   trusted, current `main` checkout.
+
    ```bash
-   node --import tsx .agents/skills/openclaw-changelog-update/scripts/verify-release-notes.mjs \
+   node "$TOOLING_ROOT/.agents/skills/openclaw-changelog-update/scripts/verify-release-notes.mjs" \
      --base <base-tag> \
      --target <target-ref> \
      --release-branch <canonical-release-branch> \
@@ -174,7 +177,7 @@
    - if `Unreleased` contains release-bound notes, fold them into the target
      section instead of deleting them
 5. Section shape:
-   - `### Highlights`: 5-8 bullets for stable, 0-8 for a beta delta; do not invent highlights for small hotfix betas
+   - `### Highlights`: 5-8 bullets for stable, 0-8 for a beta delta; do not invent highlights for small backport betas
      - include only a clear user-visible capability or workflow unlock, a
        material reliability/safety fix, a broad cross-surface improvement, or
        a release-defining integration/compatibility milestone
@@ -275,7 +278,7 @@
 - after the manifest-driven rewrite, regenerate and verify the complete
   contribution record before committing:
   ```bash
-  node --import tsx .agents/skills/openclaw-changelog-update/scripts/verify-release-notes.mjs \
+  node "$TOOLING_ROOT/.agents/skills/openclaw-changelog-update/scripts/verify-release-notes.mjs" \
     --base <base-tag> \
     --target <target-ref> \
     --main-ref origin/main \
@@ -306,7 +309,7 @@
 - after the GitHub release or prerelease is published, verify every matching
   release page against the same source section:
   ```bash
-  node --import tsx .agents/skills/openclaw-changelog-update/scripts/verify-release-notes.mjs \
+  node "$TOOLING_ROOT/.agents/skills/openclaw-changelog-update/scripts/verify-release-notes.mjs" \
     --base <base-tag> \
     --target <target-ref> \
     --version <YYYY.M.PATCH> \

@@ -158,6 +158,35 @@ describe("applyProviderAuthConfigPatchWithNormalization", () => {
     expect(next.models?.providers?.fixture?.request?.headers).toEqual({ "X-Route": "keep" });
   });
 
+  it("projects catalog rows to config without changing the source or authored metadata", () => {
+    const authored = model({ id: "local-model", name: "Local", params: { family: "custom" } });
+    const row = Object.freeze({
+      ...authored,
+      family: "local",
+      parameterCount: 4_000_000_000,
+      inference: { chat: true },
+      catalogReasoningEfforts: true,
+    });
+    const config = providerPatch({ fixture: { baseUrl: "http://127.0.0.1:8000/v1", models: [] } });
+    const next = applySdkAuthPatch(config, providerPatch({ fixture: { models: [row] } }));
+    expect(next.models?.providers?.fixture?.models).toStrictEqual([authored]);
+    expect(row.inference.chat).toBe(true);
+    expect(config.models.providers.fixture.models).toEqual([]);
+  });
+
+  it.each([{ chat: false }, { chat: true, chatEvidence: "unlikely" }] as const)(
+    "keeps an authored row intact after a rejected catalog patch %j",
+    (inference) => {
+      const config = providerPatch({
+        fixture: { baseUrl: "http://localhost:8080/v1", models: [model({ id: "same" })] },
+      });
+      const before = structuredClone(config);
+      const patch = providerPatch({ fixture: { models: [model({ id: "same", inference })] } });
+      expect(() => applySdkAuthPatch(config, patch)).toThrow("Cannot seed fixture/same");
+      expect(config).toStrictEqual(before);
+    },
+  );
+
   it("accepts input-only model overrides without materializing catalog defaults", () => {
     const result: ProviderAuthResult = {
       profiles: [],
@@ -228,7 +257,6 @@ describe("applyProviderAuthConfigPatchWithNormalization", () => {
       };
       const baseLocal = providerPatch({ litellm: canonical, LiteLLM: alias });
       const sourceRow = baseLocal.models.providers[updatedKey];
-      // Auth plugins may return the whole config, including unchanged duplicate rows.
       const patch = providerPatch({
         ...baseLocal.models.providers,
         [updatedKey]: {

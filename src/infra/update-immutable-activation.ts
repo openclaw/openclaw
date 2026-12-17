@@ -106,7 +106,6 @@ async function verifyGeneration(
   assertCurrent();
 }
 
-/** Same-schema activation never migrates or rewinds live databases; startup is verified live. */
 async function checkGeneration(
   record: ImmutableInstallRecord,
   root: string,
@@ -381,8 +380,6 @@ function activationOwner(
       ...protectionContext(service),
     });
     verifyProtection(service);
-    // The predecessor's check reads these exact accepted bytes. A write during
-    // the awaited check cannot become a new trusted protection baseline.
     await checkGeneration(record, operation().previous.path, service, options, assertCurrent);
     verifyProtection(service);
     assertImmutableProtectionUnchanged(protection, protectionContext(service));
@@ -411,8 +408,6 @@ function activationOwner(
       );
     } catch (error) {
       assertCurrent();
-      // A failed start whose effect is definitely stopped is a real startup failure.
-      // Uncertain publication, observation or custody stays with explicit recovery.
       if (operation().phase === "starting") {
         const service = await inspect(true);
         assertService(service);
@@ -536,7 +531,6 @@ export async function activateImmutableUpdate(
     options.onReceipt?.("immutable:candidate-check");
     await checkGeneration(record, candidate.path, service, options, assertCurrent);
     if (await fs.stat(path.join(candidate.path, "dist", "gateway-prewarm.js")).catch(() => null)) {
-      // Warm only final release paths, as the service user.
       assertCurrent();
       try {
         const result = await runCommandWithTimeout(

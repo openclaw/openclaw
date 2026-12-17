@@ -183,7 +183,6 @@ function buildDetail(session: TranscriptSessionSummary): TranscriptsGetResult {
   };
 }
 
-/** Saved meetings for `--fixture meetings`: a live capture, silent and summary-less rows, a second page. */
 export function buildMeetingsMocks(now: number) {
   const firstPage = SEEDS.map((seed) => buildSummary(seed, now));
   const olderPage = OLDER_SEEDS.map((seed) => buildSummary(seed, now));

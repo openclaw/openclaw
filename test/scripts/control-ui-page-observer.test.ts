@@ -99,7 +99,6 @@ it("counts only interval assets completed by route readiness and retains the lat
   ]);
   await installControlUiPageObserver(page);
   await resetControlUiPageObserver(page);
-  // A navigation task begins before its own browser-local asset timestamp.
   TaskObserver.current.pending.push(task(150, 100));
   clock.mockReturnValue(400);
   await finishControlUiPageObserver(page);

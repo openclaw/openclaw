@@ -1,5 +1,4 @@
 import { expectDefined } from "@openclaw/normalization-core";
-// Root-owned integration may combine public plugin surfaces with Gateway-owned runtime.
 import { questionGatewayRuntime } from "openclaw/plugin-sdk/question-gateway-runtime";
 import { afterEach, expect, it, vi } from "vitest";
 import { telegramOutbound } from "../extensions/telegram/api.js";

@@ -67,18 +67,18 @@ async function runCodexAppServerAttemptOnce(
     }),
   );
   try {
-    // The connection owns execution placement, so its preparer decides whether
-    // the full request can become a file this runtime can read.
     const fittedPrompt =
       (await connection.params.hostCapabilities.fitCurrentInput?.({
         prompt: connection.params.prompt,
         maxChars: CODEX_TURN_START_TEXT_INPUT_MAX_CHARS,
-        stageAttachment: (maxChars, media) =>
-          connection.prepareInputAttachments({
-            maxChars,
-            turn: { media },
-            assertCurrent: () => {},
-          }),
+        stageAttachment: async (maxChars, media) =>
+          (
+            await connection.prepareInputAttachments({
+              maxChars,
+              turn: { media },
+              assertCurrent: () => {},
+            })
+          )?.text,
       })) ?? connection.params.prompt;
     const fittedConnection =
       fittedPrompt === connection.params.prompt
@@ -98,7 +98,6 @@ async function runCodexAppServerAttemptOnce(
       const attemptTools = await preparation.measure("tools", () =>
         prepareCodexAttemptTools(runtime),
       );
-      // Tool preparation transfers these leases before context or native startup can fail.
       try {
         const attemptContext = await preparation.measure("context", () =>
           prepareCodexAttemptContext(runtime, attemptTools),
@@ -121,8 +120,6 @@ async function runCodexAppServerAttemptOnce(
           });
         }
         const resources = prepareCodexAttemptResources(attemptPrompt);
-        // This turn's claimed children make the yield; otherwise report native
-        // children of earlier turns, whose completion still resumes the session.
         attemptTools.runtimeYieldCompletionClaim.current = () => {
           if (resources.state.nativeHookRelay?.hasClaimedDirectChild()) {
             return true;
@@ -218,14 +215,10 @@ async function runCodexAppServerAttemptOnce(
                 );
               }
             } catch (error) {
-              // Rejected cleanup admission must not hide the model permission loss
-              // behind a secondary subscription-release error.
               connection.assertModelExecutionCurrent();
               if (!finalizedResult || !turnRuntime.state.pluginRuntimeRefreshStop) {
                 throw error;
               }
-              // A failed handoff still owns completed effects. Return their replay
-              // evidence rather than throwing them away at the cleanup boundary.
               const original = attemptTerminal.project(finalizedResult.terminal).promptError;
               finalizedResult.terminal = attemptTerminal.merge(finalizedResult.terminal, {
                 kind: "failed",
@@ -238,8 +231,6 @@ async function runCodexAppServerAttemptOnce(
               delete finalizedResult.pluginRuntimeRefreshMessages;
               delete finalizedResult.settledTurnFinalizationContext;
             }
-            // Cleanup retires the execution lease; only then can device loss no longer
-            // race the final result captured during asynchronous terminal processing.
             if (
               startedResources.state.executionDisconnectError &&
               !connection.terminalState.explicitCancellationObserved
@@ -268,7 +259,6 @@ async function runCodexAppServerAttemptOnce(
   } catch (error) {
     throw codexPrewriteRejectionCause(error);
   } finally {
-    // Preparation can fail before the active turn installs its terminal freeze.
     try {
       connection.cancellation.dispose();
       connection.releaseModelExecution();

@@ -327,7 +327,7 @@ Set `OPENCLAW_DEBUG=1` to include stack traces.
 ## Automatic updates
 
 Long-running packaged `node run` processes and installed node services check
-hourly for updates by default. A new version is prepared in a separate node
+hourly for updates by default, and again whenever they reconnect to the Gateway. A new version is prepared in a separate node
 runtime, leaving the global CLI package and a co-located Gateway in place.
 Activation waits until commands, terminals, workers, plugin work, pending output,
 and cleanup are idle. The node then restarts with its existing identity, pairing,
@@ -477,8 +477,10 @@ the existing keypair and pairing tokens. Retained credential JSON stays consumed
 even if an older release recreates it; an existing valid stored identity remains
 authoritative. Malformed or conflicting sources remain unchanged and require the
 repair described in the diagnostic. Keep `client/credentials.sqlite` private;
-it contains the device keypair and auth tokens. Other retired node state remains
-part of `openclaw doctor --fix`.
+it contains the device keypair and auth tokens. A retired setting in
+`openclaw.json` is repaired at node startup when
+[Doctor's migration](/gateway/doctor/config-migrations) allows it. Other retired
+node state remains part of `openclaw doctor --fix`.
 
 Retired `node.json` and interrupted Doctor claims must contain valid UTF-8.
 Doctor reports malformed text as a recoverable warning and preserves its bytes

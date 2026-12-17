@@ -121,7 +121,7 @@ rehosting is needed:
 [embed url="https://www.youtube.com/watch?v=VIDEO_ID" title="Trailer" /]
 ```
 
-The Control UI renders a thumbnail card and loads the YouTube player when the user
+The Control UI and iOS render a thumbnail card and load the YouTube player when the user
 presses **Play**. This dedicated card does not require
 `gateway.controlUi.allowExternalEmbedUrls`; it does not allow arbitrary external
 pages or YouTube iframes inside `show_widget`. In strict embed mode it offers a

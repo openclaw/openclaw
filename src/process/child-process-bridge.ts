@@ -6,7 +6,6 @@ const defaultSignals: NodeJS.Signals[] =
     ? ["SIGTERM", "SIGINT", "SIGBREAK"]
     : ["SIGTERM", "SIGINT", "SIGHUP", "SIGQUIT"];
 
-/** Forwards process termination signals to a child and detaches on terminal lifecycle events. */
 export function attachChildProcessBridge(
   child: ChildProcess,
   onSignal?: (signal: NodeJS.Signals) => void,
@@ -26,9 +25,7 @@ export function attachChildProcessBridge(
     try {
       process.on(signal, listener);
       listeners.set(signal, listener);
-    } catch {
-      // Unsupported signal on this platform.
-    }
+    } catch {}
   }
 
   const detach = (): void => {
@@ -38,9 +35,6 @@ export function attachChildProcessBridge(
     listeners.clear();
   };
 
-  // Child errors can report failed signal/IPC operations while the PID stays live.
-  // Stop forwarding at exit, but retain the handlers while final pipes drain so
-  // a second signal cannot terminate the parent before its close boundary.
   child.once("exit", () => {
     childExited = true;
   });

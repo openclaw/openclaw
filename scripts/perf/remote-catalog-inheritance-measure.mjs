@@ -1,10 +1,3 @@
-/**
- * node --expose-gc scripts/perf/remote-catalog-inheritance-measure.mjs
- *   [--samples 5] [--workers 8] [--models 10000] [--readers 1]
- * Fresh processes alternate the previous environment-data representation and the
- * production snapshot owner. Workers exercise Node's actual inheritance boundary.
- * This measures catalog inheritance, not whole-Gateway RSS or provider discovery.
- */
 /* oxlint-disable unicorn/require-post-message-target-origin -- Node worker ports have no browser target origin. */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";

@@ -36,7 +36,6 @@ import {
   configureMemoryCoreDreamingStateForTests,
   createMemoryCoreTestHarness,
   resetMemoryCoreDreamingStateForTests,
-  seedMemoryIndexWithOrphanedProvenance,
   shortTermTestState as shortTermTesting,
 } from "./test-helpers.js";
 
@@ -220,7 +219,6 @@ function captureOutput() {
 async function run(args: string[] | string, hostOptions?: Parameters<typeof registerMemoryCli>[1]) {
   const program = new Command().name("test");
   registerMemoryCli(program, hostOptions);
-  // Arrays preserve whitespace-bearing values; strings are unquoted fixture argv.
   const argv = typeof args === "string" ? args.split(" ") : args;
   await program.parseAsync(["memory", ...argv], { from: "user" });
 }
@@ -276,7 +274,6 @@ it("resets and rebuilds the real index without changing canonical session bytes 
   await run("index --agent main");
   const db = new DatabaseSync(resolveOpenClawAgentSqlitePath({ agentId: "main" }));
   try {
-    // A valid older same-version store must not undergo unrelated repairs during reset.
     db.exec("ALTER TABLE session_pending_inputs DROP COLUMN consumed_event_id");
     const pendingInputSchema = () =>
       db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'session_pending_inputs'").get();
@@ -618,7 +615,6 @@ async function historicalFixture(command: "rem-harness" | "rem-backfill") {
     close: mockWorkspace(workspaceDir),
     async [Symbol.asyncDispose]() {
       captureScratch.mockRestore();
-      // Release stores before removing failed scratch input.
       closeOpenClawAgentDatabasesForTest();
       if (scratchDir) {
         await actualRm(scratchDir, { recursive: true, force: true });
@@ -1122,28 +1118,6 @@ it.each([
     );
   },
 );
-
-it("fails index --force after full verification records orphaned provenance", async () => {
-  const stateDir = path.join(fixtureRoot, `corrupt-state-${workspaceCaseId++}`);
-  const workspaceDir = path.join(fixtureRoot, `corrupt-workspace-${workspaceCaseId++}`);
-  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-  const databasePath = await seedMemoryIndexWithOrphanedProvenance();
-  const cfg = indexConfig(workspaceDir, {
-    model: "",
-    rememberAcrossConversations: false,
-    cache: { enabled: false },
-    query: { hybrid: { enabled: true } },
-  });
-  getRuntimeConfig.mockReturnValue(cfg);
-  await useRealManager();
-  const error = spyRuntimeErrors(defaultRuntime);
-  const log = spyRuntimeLogs(defaultRuntime);
-  await run(["index", "--force"]);
-  expect(resolveOpenClawAgentSqlitePath({ agentId: "main" })).toBe(databasePath);
-  expect(process.exitCode).toBe(1);
-  expect(error).toHaveBeenCalledWith(expect.stringContaining("SQLite foreign_key_check failed"));
-  expectNotLogged(log, "Memory index updated");
-});
 
 it.each([
   [

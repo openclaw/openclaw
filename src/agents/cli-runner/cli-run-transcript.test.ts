@@ -17,6 +17,7 @@ import {
   readSessionTranscriptRunId,
   type InternalSessionTranscriptUpdate,
 } from "../../sessions/transcript-events.js";
+import { latestRunCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { isIntermediateAssistantTranscriptMessage } from "../embedded-agent-runner/message-visibility.js";
 import { resolveCliAssistantRows } from "./assistant-identity.js";
@@ -169,13 +170,37 @@ it.each([
   },
 );
 
+it.each([
+  { name: "unmeasured", fields: {}, rate: null },
+  { name: "measured miss", fields: { cacheRead: 0 }, rate: 0 },
+  {
+    name: "unavailable placeholder",
+    fields: { cacheRead: 0, cacheTelemetry: { state: "unavailable" as const } },
+    rate: null,
+  },
+  { name: "hit", fields: { cacheRead: 30 }, rate: 0.75 },
+  { name: "terminal only", fields: { cacheRead: 30 }, rate: 0.75 },
+])("keeps $name cache usage on persisted CLI rows", async ({ name, fields, rate }) => {
+  const { target, runParams, persist } = await transcriptFixture("cache");
+  const priced = await buildCliAssistantTranscriptUsage({
+    runParams,
+    modelId: "unpriced-cli-test-model",
+    ...(name === "terminal only"
+      ? { turnUsage: { input: 10, output: 2, ...fields } }
+      : { usage: { input: 10, output: 2, ...fields } }),
+  });
+  await persist({ usage: priced.usage });
+  const rows = await transcriptMessages(target);
+  expect(rows).toMatchObject([{ usage: { input: 10, output: 2 } }]);
+  expect(latestRunCacheHitRate(rows)).toBe(rate);
+});
+
 it.each([false, true])("persists CLI usage with separate turn total=%s", async (turnTotal) => {
   const { target, runParams, persist } = await transcriptFixture("usage");
   const rates = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 };
   const pricedRunParams = {
     ...runParams,
     provider: turnTotal ? "claude-cli" : "codex-cli",
-    // The synthetic model has no vendor catalog price: the other turn stays unpriced, never $0.
     config: sourcePricing("claude-cli", "claude-opus-4-8", rates),
   };
   const modelId = turnTotal ? "claude-opus-4-8" : "unpriced-cli-test-model";
@@ -189,7 +214,6 @@ it.each([false, true])("persists CLI usage with separate turn total=%s", async (
   await persist({ runParams: pricedRunParams, modelId, usage: priced.usage });
   const messages = await transcriptMessages(target);
   expect(messages).toHaveLength(1);
-  // One-hour cache writes bill at twice the input rate.
   const turnCost = (4418 * rates.input + 534 * rates.output + 36955 * rates.input * 2) / 1e6;
   expect((messages[0] as AssistantMessage).usage).toEqual(
     turnTotal
@@ -202,7 +226,6 @@ it.each([false, true])("persists CLI usage with separate turn total=%s", async (
       : expect.objectContaining({ input: 10, output: 5, cacheRead: 100, cacheWrite: 0 }),
   );
   expect(priced.costUsd).toEqual(turnTotal ? expect.closeTo(turnCost, 12) : undefined);
-  // Known rates cannot make an unmeasured turn free; a measured zero turn still prices at $0.
   if (turnTotal) {
     for (const reported of [undefined, { input: 0 }]) {
       const empty = await buildCliAssistantTranscriptUsage({

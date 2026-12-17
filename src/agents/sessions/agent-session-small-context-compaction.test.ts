@@ -252,48 +252,124 @@ describe("AgentSession small-context compaction", () => {
     );
   });
 
-  it("fits the summary request to a recovery window smaller than the catalog window", async () => {
-    // The catalog advertises 128k; overflow recovery learned the endpoint serves 8k.
-    const model = { ...testModel, contextWindow: 128_000, maxTokens: 1_024 };
-    const servingWindow = 8_000;
-    const settingsManager = smallSettings();
-    const sessionManager = SessionManager.inMemory();
-    for (let turn = 0; turn < 10; turn += 1) {
-      sessionManager.appendMessage(
-        makeUserMessage(`Request ${turn}. ${"detail ".repeat(1_000)}`, turn + 1),
-      );
-      sessionManager.appendMessage(createAssistant(model, `Answer ${turn}.`));
-    }
-    sessionManager.appendMessage(makeUserMessage("Latest request.", 11));
-    const { session } = await createTestSession({ model, settingsManager, sessionManager });
-    const requestChars: number[] = [];
-    streamMocks.streamSimple.mockImplementation(
-      (activeModel: Model, context: { messages: unknown[] }) => {
-        requestChars.push(JSON.stringify(context.messages).length);
-        return createAssistantResultStream(
-          createAssistant(activeModel, [{ type: "text", text: checkpointText() }]),
-        );
+  const servingContextLimit = {
+    id: testModel.id,
+    api: testModel.api,
+    baseUrl: testModel.baseUrl,
+    tokens: 8_000,
+  };
+  it.each([
+    { source: "recovery request", requestWindow: 8_000, limits: {}, servingWindow: 8_000 },
+    {
+      source: "fallback model",
+      requestWindow: 128_000,
+      limits: { contextWindow: 8_000 },
+      servingWindow: 8_000,
+    },
+    {
+      source: "model token cap",
+      requestWindow: 128_000,
+      limits: { contextTokens: 8_000 },
+      servingWindow: 8_000,
+    },
+    {
+      source: "active endpoint",
+      requestWindow: 128_000,
+      limits: { servingContextLimit },
+      servingWindow: 8_000,
+    },
+    {
+      source: "unrelated endpoint",
+      requestWindow: 128_000,
+      limits: {
+        servingContextLimit: { ...servingContextLimit, baseUrl: "https://other.example.test" },
       },
-    );
+      servingWindow: 128_000,
+    },
+  ])(
+    "fits checkpoint history to the active window with a limit from the $source",
+    async ({ requestWindow, limits, servingWindow }) => {
+      const model = { ...testModel, contextWindow: 128_000, maxTokens: 1_024, ...limits };
+      const settingsManager = smallSettings();
+      const sessionManager = SessionManager.inMemory();
+      for (let turn = 0; turn < 10; turn += 1) {
+        sessionManager.appendMessage(
+          makeUserMessage(`Request ${turn}. ${"detail ".repeat(1_000)}`, turn + 1),
+        );
+        sessionManager.appendMessage(createAssistant(model, `Answer ${turn}.`));
+      }
+      sessionManager.appendMessage(makeUserMessage("Latest request.", 11));
+      const { session } = await createTestSession({ model, settingsManager, sessionManager });
+      const requestChars: number[] = [];
+      streamMocks.streamSimple.mockImplementation(
+        (activeModel: Model, context: { messages: unknown[] }) => {
+          requestChars.push(JSON.stringify(context.messages).length);
+          return createAssistantResultStream(
+            createAssistant(activeModel, [{ type: "text", text: checkpointText() }]),
+          );
+        },
+      );
 
-    await session[agentSessionAutomaticCompaction](undefined, "unresolved", {
-      requestBudget: createCompactionRequestBudget({
-        contextWindow: servingWindow,
-        reserveTokens: 1_024,
-        systemPrompt: session.agent.state.systemPrompt,
-        tools: session.agent.state.tools,
-      }),
-    });
+      await session[agentSessionAutomaticCompaction](undefined, "unresolved", {
+        requestBudget: createCompactionRequestBudget({
+          contextWindow: requestWindow,
+          reserveTokens: 1_024,
+          systemPrompt: session.agent.state.systemPrompt,
+          tools: session.agent.state.tools,
+        }),
+      });
 
-    expect(sessionManager.getBranch().filter((entry) => entry.type === "compaction")).toHaveLength(
-      1,
-    );
-    expect(requestChars.length).toBeGreaterThan(0);
-    // About four characters per token: every summary request fits the serving window.
-    for (const chars of requestChars) {
-      expect(chars / 4).toBeLessThan(servingWindow);
-    }
-  });
+      expect(
+        sessionManager.getBranch().filter((entry) => entry.type === "compaction"),
+      ).toHaveLength(1);
+      expect(requestChars.length).toBeGreaterThan(0);
+      for (const chars of requestChars) {
+        expect(chars / 4).toBeLessThan(servingWindow);
+        if (servingWindow === 128_000) {
+          expect(chars / 4).toBeGreaterThan(8_000);
+        }
+      }
+    },
+  );
+
+  it.each([
+    { route: "same route", override: {}, scales: true },
+    { route: "different provider", override: { provider: "previous-provider" }, scales: false },
+    { route: "different model", override: { id: "previous-model" }, scales: false },
+    { route: "different API", override: { api: "openai-completions" as const }, scales: false },
+  ])(
+    "uses cold checkpoint calibration only for the same route ($route)",
+    async ({ override, scales }) => {
+      const model = { ...testModel, contextWindow: 8_192, maxTokens: 1_024 };
+      const sessionManager = SessionManager.inMemory();
+      await sessionManager.appendMessageAsync(makeUserMessage("Earlier project requirements.", 1));
+      await sessionManager.appendMessageAsync(
+        createAssistant({ ...model, ...override }, "Earlier answer.", "stop", 7_000),
+      );
+      await sessionManager.appendMessageAsync(makeUserMessage("Latest request.", 3));
+      const { session } = await createTestSession({
+        model,
+        sessionManager,
+        settingsManager: smallSettings(),
+      });
+      streamMocks.streamSimple.mockImplementation((activeModel: Model) =>
+        createAssistantResultStream(
+          createAssistant(activeModel, [{ type: "text", text: checkpointText() }]),
+        ),
+      );
+
+      const compact = session.compact();
+
+      if (scales) {
+        await expect(compact).rejects.toThrow("leave no room for history in the context window");
+        expect(streamMocks.streamSimple).not.toHaveBeenCalled();
+        return;
+      }
+      await compact;
+      const request = streamMocks.streamSimple.mock.calls[0]?.[1];
+      expect(JSON.stringify(request?.messages[0])).toContain("Earlier project requirements.");
+    },
+  );
 
   it("fits a manual checkpoint's quotes to the model window", async () => {
     const model = { ...testModel, contextWindow: 8_192, maxTokens: 1_024 };
@@ -318,7 +394,6 @@ describe("AgentSession small-context compaction", () => {
 
     const result = await session.compact();
 
-    // The human messages total about 22k tokens; the stored summary still fits the window.
     expect(result.summary).toContain("Ask 19.");
     expect(result.summary.length / 4).toBeLessThan(model.contextWindow - 1_024);
   });

@@ -230,7 +230,6 @@ describe("WebChat automation creation through the tool and Gateway", () => {
       );
       expect(await cron.list({ includeDisabled: true })).toEqual([]);
 
-      // This main-session reminder needs no separate delivery destination.
       const retry = { ...args, job: { ...args.job, delivery: undefined } };
       await expect(tool.execute("incompatible-trigger", retry)).rejects.toThrow(
         'schedule.kind="at" cannot include trigger. Remove trigger for a one-time reminder, or use a recurring every/cron schedule. No changes were saved. Retry with corrected arguments; do not report success unless the retry succeeds.',

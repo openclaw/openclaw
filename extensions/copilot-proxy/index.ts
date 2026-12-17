@@ -48,7 +48,6 @@ export default definePluginEntry({
           run: async (ctx) => {
             const baseUrlInput = await ctx.prompter.text({
               message: "Copilot Proxy base URL",
-              // Prefilling the default makes typed input append to it; blank input keeps it.
               placeholder: DEFAULT_BASE_URL,
               validate: validateBaseUrl,
             });

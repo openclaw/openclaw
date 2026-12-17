@@ -15,7 +15,6 @@ import { SessionMetadataUnavailableError } from "../state/session-metadata-unava
 import type { SessionTranscriptReadScope } from "./session-transcript-readers.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-worker.js";
 
-/** Serving keeps discovery and physical readers alive through response publication. */
 export async function withManagedImageSessionRead<T>(
   params: {
     cfg: OpenClawConfig;
@@ -29,7 +28,6 @@ export async function withManagedImageSessionRead<T>(
 ): Promise<T | null> {
   const { cfg, sessionKey, agentId, stateDir } = params;
   params.assertCurrent();
-  // Store discovery also expands home-relative paths and observes external supervision.
   const env = {
     OPENCLAW_STATE_DIR: stateDir,
     OPENCLAW_PROFILE: process.env.OPENCLAW_PROFILE,

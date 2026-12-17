@@ -31,6 +31,7 @@ import {
 } from "../../../lib/chat/canvas-embed-policy.ts";
 import { createCanvasFramePresentation } from "../../../lib/chat/canvas-frame-presentation.ts";
 import { getCanvasWidgetFrameConnectionGeneration } from "../../../lib/chat/canvas-widget-frame-generation.ts";
+import { isLoaderUncarriedFrame } from "../../../lib/chat/loader-frame.ts";
 import type {
   CanvasToolPreview,
   ToolPreview as ToolPreviewModel,
@@ -43,6 +44,7 @@ import { postWidgetTheme, registerWidgetThemeFrame } from "../../../lib/widget-t
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { RawOutputToggle } from "./chat-tool-content.solid.tsx";
 import { TranscriptRowKeyContext } from "./chat-transcript-layout.ts";
+import type { LoaderCanvasExportSource } from "./loader-canvas-frame.tsx";
 import { widgetActionsPlacementRef } from "./widget-actions-placement.ts";
 import { WidgetCardMenu, type WidgetRawDetailsLabel } from "./widget-card-menu.tsx";
 import {
@@ -59,6 +61,10 @@ import {
 
 registerEnglishCatalog(registerChatToolWidgetsEnglish);
 
+const LoaderCanvasFrame = lazy(() => import("./loader-canvas-frame.tsx"), {
+  export: "LoaderCanvasFrame",
+});
+
 registerEnglishCatalog(registerChatSessionEnglish);
 
 registerMcpAppEnglish();
@@ -73,7 +79,6 @@ const CanvasWidgetMount = lazy(() => import("./canvas-widget-mount.tsx"), {
 
 const McpAppPreview = lazy(async () => {
   await import("../../../components/mcp-app-view.tsx");
-  // Native hosts retain their context admission when a transcript is detached.
   return { default: McpAppHost };
 });
 
@@ -105,30 +110,23 @@ type WidgetCardOptions = {
   widgetLayout?: import("../session-message-cache.ts").ChatWidgetLayout;
 };
 
-type WidgetExportSource = HTMLIFrameElement | OpenClawCanvasWidgetView | undefined;
+type WidgetExportSource =
+  | HTMLIFrameElement
+  | OpenClawCanvasWidgetView
+  | LoaderCanvasExportSource
+  | undefined;
 
-// Sandboxed widget documents report their content height via postMessage so the
-// preview iframe can fit short/tall widgets. The event source must be one of our
-// preview frames and the height is clamped, so widget code can only resize its
-// own frame within the same bounds the preview contract allows.
 const WIDGET_SIZE_MESSAGE_TYPE = "openclaw:widget-size";
 const WIDGET_PROMPT_OFFER_MESSAGE_TYPE = "openclaw:widget-prompt-offer";
 const WIDGET_PROMPT_MESSAGE_TYPE = "openclaw:widget-prompt";
 const WIDGET_PROMPT_HOST_READY_MESSAGE_TYPE = "openclaw:widget-prompt-host-ready";
 const WIDGET_CHAT_HOST_MESSAGE_TYPE = "openclaw:widget-chat-host";
 const WIDGET_FRAME_MIN_HEIGHT = 48;
-// The ceiling is an abuse bound, not a layout preference: a widget that reports
-// a runaway size cannot blow up the transcript, but ordinary tall widgets must
-// fit their content here — a frame shorter than its document scrolls inside the
-// row, which hides content behind a nested scrollbar the transcript cannot see.
 const WIDGET_FRAME_MAX_HEIGHT = 8000;
-// Frames register on load so messages can be matched to their owning preview.
 const widgetFrameRegistry = new Set<HTMLIFrameElement>();
 const widgetFrameResize = new WeakMap<HTMLIFrameElement, (height: number) => void>();
 const widgetFramePromptActive = new WeakMap<HTMLIFrameElement, () => boolean>();
 const loadedWidgetFrames = new WeakSet<HTMLIFrameElement>();
-// Keyed by window, not a module boolean: non-isolated test workers swap the
-// global window between files while module state persists.
 const widgetSizeListenerWindows = new WeakSet<Window>();
 
 function handleWidgetPromptMessage(frame: HTMLIFrameElement, data: unknown) {
@@ -142,20 +140,10 @@ function handleWidgetPromptMessage(frame: HTMLIFrameElement, data: unknown) {
   void dispatchWidgetPrompt(frame, data.prompt, frame.getAttribute("src") ?? "");
 }
 
-// Prompt authority is a MessagePort OFFERED by the trusted bridge script that
-// wraps every hosted widget document. The bridge posts its offer at document
-// parse time — before any widget code can run, steal the endpoint, or navigate
-// the frame — so buffering only the FIRST offer per content window and adopting
-// it once, at the frame's first load, binds the capability to the genuine
-// widget document. A document that navigates away closes its ports with it,
-// externally allowed embed URLs are never adopted, and later offers or loads
-// cannot re-arm a consumed frame.
 const pendingWidgetPromptPorts = new WeakMap<object, MessagePort>();
 const offeredWidgetPromptSources = new WeakSet<object>();
 const promptEligibleFrames = new WeakSet<HTMLIFrameElement>();
 const adoptedWidgetPromptFrames = new WeakSet<HTMLIFrameElement>();
-// Keyed by window, not a module boolean: non-isolated test workers swap the
-// global window between files while module state persists.
 const widgetPromptOfferListenerWindows = new WeakSet<Window>();
 
 function tryAdoptWidgetPromptPort(frame: HTMLIFrameElement) {
@@ -173,8 +161,6 @@ function tryAdoptWidgetPromptPort(frame: HTMLIFrameElement) {
     handleWidgetPromptMessage(frame, message.data);
   });
   port.start();
-  // The wrapper waits for this trusted adoption signal before using the
-  // legacy inline channel, so board widgets can wait for their view ticket.
   port.postMessage({ type: WIDGET_PROMPT_HOST_READY_MESSAGE_TYPE });
 }
 
@@ -183,7 +169,6 @@ function installWidgetPromptOfferListener() {
     return;
   }
   widgetPromptOfferListenerWindows.add(window);
-  // Window-lifetime transport: offers can arrive before any preview frame mounts.
   listen(window, "message", (event) => {
     const data: unknown = event.data;
     if (!isRecord(data) || data.type !== WIDGET_PROMPT_OFFER_MESSAGE_TYPE) {
@@ -191,22 +176,15 @@ function installWidgetPromptOfferListener() {
     }
     const source = event.source;
     const port = event.ports[0];
-    // Hosted widget documents run in an opaque origin; anything else is not a
-    // Canvas widget bridge.
     if (!source || !port || event.origin !== "null") {
       return;
     }
     if (offeredWidgetPromptSources.has(source)) {
-      // Only the first offer per content window can win; a replacement
-      // document's offer must never displace the genuine bridge's.
       port.close();
       return;
     }
     offeredWidgetPromptSources.add(source);
     pendingWidgetPromptPorts.set(source, port);
-    // Posted-message and iframe-load tasks have no guaranteed cross-source
-    // ordering, so the offer may arrive after the eligible frame's load;
-    // adopt for it now instead of stranding the widget without a channel.
     for (const frame of widgetFrameRegistry) {
       if (frame.contentWindow === source) {
         tryAdoptWidgetPromptPort(frame);
@@ -221,7 +199,6 @@ function installWidgetSizeListener() {
     return;
   }
   widgetSizeListenerWindows.add(window);
-  // Window-lifetime transport shared by the registered iframe islands.
   listen(window, "message", (event) => {
     const data: unknown = event.data;
     if (
@@ -266,11 +243,8 @@ function WidgetFrame(props: {
 }) {
   let frame: HTMLIFrameElement | undefined;
   const [reportedHeight, setReportedHeight] = createSignal<number>();
-  // Prompt policy is fixed by the outer URL/sandbox identity.
   const initialPromptCapable = untrack(() => props.params.promptCapable);
   installWidgetSizeListener();
-  // A hosted bridge keeps the initialized document through capability refreshes.
-  // Failed HTTP documents never adopt a bridge and can be replaced on refresh.
   const src = createMemo(() => {
     const requested = props.params.src ?? "";
     return frame && adoptedWidgetPromptFrames.has(frame)
@@ -324,7 +298,6 @@ function WidgetFrame(props: {
   if (initialPromptCapable) {
     installWidgetPromptOfferListener();
   }
-  // Use a truthy tuple because an empty src still renders the sandboxed frame.
   const identity = createMemo(() => [src()] as const);
   return (
     <Show when={identity()} keyed>
@@ -379,6 +352,13 @@ function WidgetContent(props: {
     (props.preview.sandbox !== "strict" && isManagedCanvasDocumentPreview(props.preview));
   const layoutKey = () => widgetPreviewLayoutKey(props.preview);
   const height = () => widgetPreviewHeight(props.preview, props.options?.widgetLayout);
+  const frameSrc = createMemo(() =>
+    resolveCanvasIframeUrl(
+      props.preview.url,
+      props.options?.canvasPluginSurfaceUrl,
+      props.options?.allowExternalEmbedUrls ?? false,
+    ),
+  );
   return (
     <Show
       when={props.options?.mediaReadAllowed !== false}
@@ -390,23 +370,41 @@ function WidgetContent(props: {
           <Show
             when={managed()}
             fallback={
-              <PreviewFrame
-                onExportSource={props.onExportSource}
-                params={{
-                  title: props.preview.title?.trim() || t("chat.toolCards.canvas"),
-                  src: resolveCanvasIframeUrl(
-                    props.preview.url,
-                    props.options?.canvasPluginSurfaceUrl,
-                    props.options?.allowExternalEmbedUrls ?? false,
-                  ),
-                  frameKey: props.preview.url?.trim() || props.preview.viewId?.trim(),
-                  height: height(),
-                  onHeightChange: (nextHeight, settled) =>
-                    props.options?.widgetLayout?.write(layoutKey(), nextHeight, rowKey(), settled),
-                  sandbox: props.sandbox,
-                  promptCapable: isInternalCanvasEntryUrl(props.preview.url),
-                }}
-              />
+              <Show
+                when={!isLoaderUncarriedFrame(frameSrc(), props.sandbox)}
+                fallback={
+                  <ChatLazyBoundary
+                    fallback={<div style={{ display: "block", "min-height": `${height()}px` }} />}
+                  >
+                    <LoaderCanvasFrame
+                      onExportSource={props.onExportSource}
+                      src={frameSrc() ?? ""}
+                      title={props.preview.title?.trim() || t("chat.toolCards.canvas")}
+                      sandbox={props.sandbox}
+                      height={height()}
+                    />
+                  </ChatLazyBoundary>
+                }
+              >
+                <PreviewFrame
+                  onExportSource={props.onExportSource}
+                  params={{
+                    title: props.preview.title?.trim() || t("chat.toolCards.canvas"),
+                    src: frameSrc(),
+                    frameKey: props.preview.url?.trim() || props.preview.viewId?.trim(),
+                    height: height(),
+                    onHeightChange: (nextHeight, settled) =>
+                      props.options?.widgetLayout?.write(
+                        layoutKey(),
+                        nextHeight,
+                        rowKey(),
+                        settled,
+                      ),
+                    sandbox: props.sandbox,
+                    promptCapable: isInternalCanvasEntryUrl(props.preview.url),
+                  }}
+                />
+              </Show>
             }
           >
             {(_managed) => {
@@ -508,7 +506,9 @@ function CanvasPreview(props: {
   const mediaAllowed = () => props.options?.mediaReadAllowed !== false;
   const annotationSource = () => {
     const source = exportSource();
-    return source instanceof HTMLIFrameElement ? undefined : source;
+    return source instanceof HTMLElement && !(source instanceof HTMLIFrameElement)
+      ? source
+      : undefined;
   };
   const annotation = createWidgetCommentInteraction({
     enabled: () => mediaAllowed() && canAnnotate(),
@@ -577,19 +577,23 @@ function CanvasPreview(props: {
                 const source = exportSource();
                 const title = props.preview.title;
                 const toggleRawDetails = props.options?.toggleRawDetails;
-                // Raw details belong to the enclosing tool card; canvas islands own their iframe DOM.
                 if (value === "raw-details") {
                   return toggleRawDetails?.()
                     ? "chat.toolCards.hideRawDetails"
                     : "chat.toolCards.showRawDetails";
                 }
-                const frame = source instanceof HTMLIFrameElement ? source : source?.previewFrame;
-                if (!frame) {
+                const frame =
+                  source instanceof HTMLIFrameElement
+                    ? source
+                    : source && "previewFrame" in source
+                      ? source.previewFrame
+                      : undefined;
+                const documentHtml =
+                  source instanceof HTMLIFrameElement ? undefined : source?.documentHtml;
+                if (!frame && documentHtml === undefined) {
                   showToast({ severity: "error", message: t("chat.toolCards.widgetExportFailed") });
                   return;
                 }
-                const documentHtml =
-                  source instanceof HTMLIFrameElement ? undefined : source?.documentHtml;
                 void exportWidget(value, frame, title, { documentHtml })
                   .then((result) => {
                     if (result === "rerender-required") {
@@ -717,7 +721,6 @@ declare module "@solidjs/web" {
   }
 }
 
-/** Widget actions and their raw disclosure share the existing deferred renderer. */
 export function AssistantViewPreview(props: ToolPreviewProps) {
   let rawToggle: HTMLButtonElement | undefined;
   return (

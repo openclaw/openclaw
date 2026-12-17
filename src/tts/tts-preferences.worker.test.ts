@@ -55,7 +55,6 @@ it("persists TTS RPC changes without main-thread flushes and preserves queued se
   vi.stubEnv("OPENCLAW_TTS_PREFS", prefsPath);
   const flush = vi.mocked(fs.fsyncSync).mockClear();
   const { default: nativeFs } = await vi.importActual<{ default: typeof fs }>("node:fs");
-  // Cover native-loaded and Vitest-imported main-thread calls with the same observer.
   vi.spyOn(nativeFs, "fsyncSync").mockImplementation(flush);
   const respond = vi.fn();
   await expectDefined(
@@ -126,7 +125,6 @@ it("carries the worker-read path through delivery and plugin prompts without cal
   const nextPath = path.join(root, "next.json");
   writeFileSync(firstPath, JSON.stringify({ tts: { auto: "always", maxLength: 321 } }));
   writeFileSync(nextPath, JSON.stringify({ tts: { auto: "off" } }));
-  // Seed persisted startup state before any path admission has been published.
   runOpenClawStateWriteTransaction(({ db }) => {
     db.prepare("INSERT INTO config_machine_state VALUES (?, ?, ?)").run(
       "tts.prefsPath",
@@ -157,7 +155,6 @@ it("carries the worker-read path through delivery and plugin prompts without cal
   const sql = observeMainThreadSql();
   sql.calibrate();
   try {
-    // Deprecated synchronous calls never open SQLite to discover an unprepared path.
     expect(resolveTtsPrefsPath(config)).toBe(path.join(root, "settings", "tts.json"));
     sql.expectIdle();
     const hint = await buildHint(cfg, "main", { messageToolOnly: true });
@@ -197,7 +194,6 @@ it("carries the worker-read path through delivery and plugin prompts without cal
     vi.stubEnv("OPENCLAW_TTS_PREFS", "");
     sql.expectIdle();
 
-    // A later turn observes the writer; callbacks of this turn retain its selected path.
     writeConfigMachineState("tts.prefsPath", nextPath);
     sql.clear();
     expect(resolveTtsPrefsPath(config)).toBe(nextPath);
@@ -207,7 +203,6 @@ it("carries the worker-read path through delivery and plugin prompts without cal
     expect(reads).toHaveBeenCalledTimes(1);
     expect(await shouldAttemptTtsPayload({ cfg, preparedTtsPreferences: next })).toBe(false);
     expect(buildTtsSystemPromptHint(cfg, "main", { preparedTtsPreferences: next })).toBeUndefined();
-    // File preferences remain live within the captured path.
     writeFileSync(firstPath, JSON.stringify({ tts: { auto: "off" } }));
     expect(await shouldAttemptTtsPayload(input)).toBe(false);
     sql.expectIdle();
@@ -218,7 +213,6 @@ it("carries the worker-read path through delivery and plugin prompts without cal
         throw new Error("roll back preference change");
       }),
     ).toThrow("roll back preference change");
-    // Rollback retires staged coverage; one owner read restores the committed path.
     expect(await prepareTtsPreferences()).toEqual(next);
     expect(reads).toHaveBeenCalledTimes(2);
     expect(await prepareTtsPreferences()).toEqual(next);

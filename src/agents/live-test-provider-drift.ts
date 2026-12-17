@@ -1,9 +1,3 @@
-/**
- * Live-provider drift classifiers for tests and probes.
- *
- * Live lanes call real providers, so these helpers separate acceptable account,
- * quota, model, or upstream drift from product regressions.
- */
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { isCloudflareOrHtmlErrorPage } from "../shared/assistant-error-format.js";
 import {
@@ -24,13 +18,11 @@ type LiveProviderDriftReason =
   | "rate-limit"
   | "timeout";
 
-/** A normalized reason for skipping or soft-failing live provider drift. */
 type LiveProviderDriftDecision = {
   label: string;
   reason: LiveProviderDriftReason;
 };
 
-/** Classifier options that control which live-provider drift reasons are allowed. */
 type LiveProviderDriftOptions = {
   allowAuth?: boolean;
   allowBilling?: boolean;
@@ -41,7 +33,6 @@ type LiveProviderDriftOptions = {
   error: unknown;
 };
 
-/** Converts arbitrary thrown values into text for provider drift matchers. */
 function liveProviderErrorText(error: unknown): string {
   return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
 }
@@ -61,7 +52,6 @@ function isAnthropicBillingError(message: string): boolean {
   );
 }
 
-/** Returns whether an error is expected live auth/account drift. */
 function isLiveAuthDrift(error: unknown): boolean {
   const raw = liveProviderErrorText(error);
   const message = normalizeLowercaseStringOrEmpty(raw);
@@ -72,13 +62,11 @@ function isLiveAuthDrift(error: unknown): boolean {
   );
 }
 
-/** Returns whether an error is expected live billing/quota drift. */
 function isLiveBillingDrift(error: unknown): boolean {
   const raw = liveProviderErrorText(error);
   return isBillingErrorMessage(raw) || isAnthropicBillingError(raw);
 }
 
-/** Returns whether an error is expected upstream/provider availability drift. */
 function isLiveProviderUnavailableDrift(error: unknown): boolean {
   const raw = liveProviderErrorText(error);
   const htmlCandidate = raw.trim().replace(/^error:\s*/i, "");
@@ -107,7 +95,6 @@ function isRawHtmlProviderErrorPage(raw: string): boolean {
   return /^(?:<!doctype\s+html\b|<html\b)/i.test(raw) && /<\/html>/i.test(raw);
 }
 
-/** Returns the allowed live drift decision for an error, or `undefined` for regressions. */
 export function shouldSkipLiveProviderDrift(
   options: LiveProviderDriftOptions,
 ): LiveProviderDriftDecision | undefined {

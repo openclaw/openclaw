@@ -11,6 +11,7 @@ import {
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import { resolveAgentHarnessOperatorPolicyError } from "../../agents/operator-access-program.js";
 import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-status.js";
+import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { persistStickyModelSelectionBestEffort } from "../../agents/sticky-model-selection.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
@@ -23,9 +24,11 @@ import {
   isModelSelectionLocked,
   MODEL_SELECTION_LOCKED_MESSAGE,
 } from "../../sessions/model-overrides.js";
+import { resolveFollowupSessionTarget } from "../../sessions/session-controller.mailbox.js";
 import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { readSessionInputProfileId } from "../../sessions/session-participant-input.js";
 import { formatFastModeConfirmation } from "../../shared/fast-mode.js";
+import { sameModelRoute } from "../../shared/model-key.js";
 import {
   formatThinkingLevels,
   isThinkingLevelSupported,
@@ -184,7 +187,6 @@ export async function handleDirectiveOnly(
 
   const resolvedProvider = modelSelection?.provider ?? provider;
   const resolvedModel = modelSelection?.model ?? model;
-  // Thinking and fast mode are capabilities of a model; the other session settings apply without one.
   if (!resolvedModel && (directives.hasThinkDirective || directives.hasFastDirective)) {
     return rejectModelTransaction(NO_MODEL_CONFIGURED_MESSAGE);
   }
@@ -240,16 +242,20 @@ export async function handleDirectiveOnly(
     catalog: thinkingCatalog,
     agentRuntime: thinkingRuntime,
   };
+  const speedModel = resolveSessionSpeedModelRef(params.cfg, sessionEntry, activeAgentId);
+  const speedModelChanged =
+    modelSelection && speedModel && !sameModelRoute(modelSelection, speedModel);
   const fastModeState = resolveFastModeState({
     cfg: params.cfg,
     provider: resolvedProvider,
     model: resolvedModel,
     agentId: activeAgentId,
     sessionEntry: directives.clearFastMode ? undefined : sessionEntry,
+    sessionModel: speedModel,
   });
   const effectiveFastMode =
     directives.fastMode ??
-    (directives.clearFastMode ? fastModeState.mode : currentFastMode) ??
+    (directives.clearFastMode || speedModelChanged ? fastModeState.mode : currentFastMode) ??
     fastModeState.mode;
 
   if (directives.hasThinkDirective && !directives.thinkLevel && !directives.clearThinkLevel) {
@@ -415,7 +421,6 @@ export async function handleDirectiveOnly(
       directives.fastMode !== undefined &&
       directives.fastMode !== currentFastMode) ||
     (directives.clearFastMode && currentFastMode !== fastModeState.mode);
-  // Validated, authorized directives have already named every field they can mutate.
   if (touchedSessionFields.length > 0) {
     const pinnedProfile =
       modelSelection && !profileOverride && sessionEntry.authProfileOverride?.trim();
@@ -436,6 +441,12 @@ export async function handleDirectiveOnly(
         allowElevatedPersistence: elevatedEnabled && elevatedAllowed,
       });
     if (modelSelection) {
+      if (speedModelChanged && (params.persistenceState || !directives.hasFastDirective)) {
+        delete sessionEntry.fastMode;
+        if (!touchedSessionFields.includes("fastMode")) {
+          touchedSessionFields.push("fastMode");
+        }
+      }
       const applied = applyModelOverrideWithAuthProfileCompatibility({
         cfg: params.cfg,
         agentDir,
@@ -493,7 +504,6 @@ export async function handleDirectiveOnly(
         target: params.stickyModelSelectionTarget,
       });
     }
-    // List projections must observe committed settings, not only model selections.
     if (sessionKey && (directiveFieldsUpdated || modelSelectionUpdated)) {
       emitSessionLifecycleEvent({
         sessionKey,
@@ -515,13 +525,15 @@ export async function handleDirectiveOnly(
       });
     }
     if (
-      sessionKey &&
+      sessionKey?.trim() &&
       ((modelSelection && modelSelectionUpdated) || touchedSessionFields.includes("thinkingLevel"))
     ) {
-      // Publish committed preferences to waiting turns without interrupting the
-      // active run. Thinking-only edits retain queued model/auth/fallback state.
       refreshQueuedFollowupSession({
-        key: sessionKey,
+        target: resolveFollowupSessionTarget(
+          sessionKey,
+          { config: params.cfg, agentId: activeAgentId },
+          storePath,
+        ),
         ...(modelSelection && modelSelectionUpdated
           ? {
               nextProvider: modelSelection.provider,
@@ -549,8 +561,6 @@ export async function handleDirectiveOnly(
       });
     }
   }
-  // Reasoning visibility is display-only, so a /reasoning change queues no model-facing event:
-  // telling a native-thinking model to write out its reasoning gets the turn refused.
   if (!params.persistenceState && elevatedChanged) {
     enqueueSystemEvent(formatElevatedEvent(sessionEntry.elevatedLevel), {
       sessionKey: resolveSystemEventQueueKey(sessionKey, activeAgentId),

@@ -25,8 +25,6 @@ suite.define(() => {
       await pauseVirtualClock(page);
       expect(await gateway.getSocketCount()).toBe(1);
 
-      // The mock continues normal 30-second ticks while withholding only this
-      // acknowledgment. Its operation deadline and existing retry delay both elapse.
       await page.clock.runFor(60_000);
       const declarations = await gateway.getRequests("sessions.viewers.set");
       expect(declarations).toHaveLength(2);
