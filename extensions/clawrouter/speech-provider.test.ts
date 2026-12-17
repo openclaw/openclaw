@@ -394,6 +394,33 @@ describe("ClawRouter native speech", () => {
     },
   );
 
+  it("resolves the first selected model before applying the OpenAI speech default", async () => {
+    await withFixture(async ({ cfg, catalog, requests, request }) => {
+      const provider = speech(cfg);
+      const model = "openai/gpt-4o-mini-tts";
+      catalog.model = "gpt-4o-mini-tts";
+      for (const [base, talkProviderConfig] of [
+        [{ model }, { modelId: " " }],
+        [{ model: "", modelId: model }, {}],
+        [{}, { modelId: "", model }],
+        [{}, { modelId: model, model: "openai/tts-1" }],
+      ] as const) {
+        const selected = provider.resolveTalkConfig!({
+          cfg,
+          baseTtsConfig: { providers: { clawrouter: base } },
+          talkProviderConfig,
+          timeoutMs: 5000,
+        });
+        await provider.synthesize(request(selected));
+      }
+      await provider.synthesize({
+        ...request(),
+        providerOverrides: { model: " ", modelId: model },
+      });
+      expect(requests.map((r) => r.body.model)).toEqual(Array(5).fill(model));
+    });
+  });
+
   it("applies Talk config, canonical speaker selection and per-call overrides through TTS", async () => {
     await withFixture(
       async ({ cfg, tts, requests }) => {
@@ -699,6 +726,41 @@ describe("ClawRouter native Gradium speech", () => {
       expect(fixture.requests.map((request) => request.body)).toEqual([
         routeKind === "manifest" ? { body } : body,
       ]);
+    }, respondGradium);
+  });
+
+  it("keeps the selected upstream and voice on a blank Talk update", async () => {
+    await withFixture(async (fixture) => {
+      const cfg = selectGradium(fixture);
+      const provider = speech(cfg);
+      const baseTtsConfig = cfg.tts;
+      for (const talkProviderConfig of [
+        {},
+        { upstreamProvider: undefined },
+        { upstreamProvider: "" },
+        { upstreamProvider: "  " },
+        { upstreamProvider: " gradium " },
+      ]) {
+        const selected = provider.resolveTalkConfig!({
+          cfg,
+          baseTtsConfig,
+          talkProviderConfig,
+          timeoutMs: 5000,
+        });
+        expect(selected).toMatchObject({ upstreamProvider: "gradium", voice: "synthetic-voice" });
+        await provider.synthesize({ ...fixture.request(selected), cfg });
+      }
+      expect(fixture.requests.map((r) => r.body.voice_id)).toEqual(
+        Array(5).fill("synthetic-voice"),
+      );
+      expect(() =>
+        provider.resolveTalkConfig!({
+          cfg,
+          baseTtsConfig,
+          talkProviderConfig: { upstreamProvider: "missing" },
+          timeoutMs: 5000,
+        }),
+      ).toThrow("Unsupported ClawRouter speech upstreamProvider");
     }, respondGradium);
   });
 

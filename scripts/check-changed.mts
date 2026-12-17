@@ -45,7 +45,7 @@ import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { runWithFailedTrailer } from "./lib/failed-trailer.mts";
 import { chunkFormatFilesForCommand } from "./lib/format-command-batches.mts";
 import { resolveLocalCheckEnv } from "./lib/local-check-runtime.mts";
-import { runManagedCommand } from "./lib/managed-child-process.mts";
+import { hasUnjoinedWork, runManagedCommand } from "./lib/managed-child-process.mts";
 import { readNativeTypeScriptConfig } from "./lib/native-typescript-config.mts";
 import { isRecord } from "./lib/record-shared.mjs";
 import { listGeneratedExtensionAssetSources } from "./lib/static-extension-assets.mts";
@@ -1921,6 +1921,9 @@ async function runCommand(
           env: command.env ?? resolveLocalCheckEnv(),
         });
   } catch (error) {
+    if (hasUnjoinedWork(error)) {
+      throw error;
+    }
     console.error(error);
   }
 
