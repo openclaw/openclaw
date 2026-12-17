@@ -151,7 +151,7 @@ it.each(["\\bSean\\b", "\\bSean\\b\\s*"])(
     });
     expect(await handleInlineActions(input("Sean!poll"))).toMatchObject({
       kind: "reply",
-      reply: { text: "⚙️ No active bash job." },
+      reply: { text: expect.stringContaining("bash is disabled") },
     });
     expect(execute).not.toHaveBeenCalled();
   },
