@@ -40,7 +40,7 @@ type ChatAttachmentReadDestination = {
 
 type AttachmentRecoveryBudget = {
   goalMode: () => ChatGoalDraftMode | null | undefined;
-  missingBytes: (ready: readonly ChatAttachment[]) => number;
+  missingAttachments: (ready: readonly ChatAttachment[]) => readonly ChatAttachment[] | undefined;
 };
 
 export type ChatAttachmentRead = {
@@ -107,11 +107,7 @@ export class ChatAttachmentReadLifecycle {
     return undefined;
   }
 
-  stagedBytes(
-    attachments: readonly ChatAttachment[],
-    limits: ChatAttachmentLimits | undefined,
-    replacingId?: string,
-  ): number {
+  private retainedAttachments(attachments: readonly ChatAttachment[]): Map<string, ChatAttachment> {
     const goal = this.recoveryBudget?.goalMode();
     const ready = new Map(attachments.map((attachment) => [attachment.id, attachment]));
     if (goal?.action === "edit") {
@@ -121,7 +117,49 @@ export class ChatAttachmentReadLifecycle {
         }
       }
     }
-    const missingBytes = this.recoveryBudget?.missingBytes([...ready.values()]) ?? 0;
+    return ready;
+  }
+
+  annotationAttachments(
+    attachments: readonly ChatAttachment[],
+    admittingId?: string,
+  ): readonly ChatAttachment[] {
+    const retained = this.retainedAttachments(attachments);
+    for (const attachment of this.recoveryBudget?.missingAttachments([...retained.values()]) ??
+      []) {
+      retained.set(attachment.id, attachment);
+    }
+    const entries = this.project(attachments);
+    const position = entries.findIndex(({ attachment }) => attachment.id === admittingId);
+    entries.forEach(({ attachment, state }, index) => {
+      if (state === "reading" || (state === "waiting" && (position < 0 || index < position))) {
+        retained.set(attachment.id, attachment);
+      }
+    });
+    const goal = this.recoveryBudget?.goalMode();
+    const slots = goal?.action === "edit" ? goalEditAttachmentReads.get(goal) : undefined;
+    for (const { id, selection } of slots ?? []) {
+      if (selection && !retained.has(id)) {
+        retained.set(id, this.newAttachment(selection, id));
+      }
+    }
+    if (admittingId !== undefined) {
+      retained.delete(admittingId);
+    }
+    return [...retained.values()];
+  }
+
+  stagedBytes(
+    attachments: readonly ChatAttachment[],
+    limits: ChatAttachmentLimits | undefined,
+    replacingId?: string,
+  ): number {
+    const goal = this.recoveryBudget?.goalMode();
+    const ready = this.retainedAttachments(attachments);
+    const missing = this.recoveryBudget
+      ? this.recoveryBudget.missingAttachments([...ready.values()])
+      : [];
+    const missingBytes = missing === undefined ? Infinity : chatAttachmentBatchBytes(missing);
     if (replacingId !== undefined) {
       ready.delete(replacingId);
     }
@@ -235,12 +273,7 @@ export class ChatAttachmentReadLifecycle {
           !uploadsEnabled(destination.uploadConfig) ||
           (browserAnnotation &&
             !canAdmitBrowserAnnotation(
-              [
-                ...ready,
-                ...this.entries.flatMap((item) =>
-                  item.state === "reading" ? [item.attachment] : [],
-                ),
-              ],
+              this.annotationAttachments(ready, entry.attachment.id),
               browserAnnotation.modelContext,
             )) ||
           !admitAttachmentFiles(

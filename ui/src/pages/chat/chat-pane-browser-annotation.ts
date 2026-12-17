@@ -54,12 +54,7 @@ export function receiveBrowserAnnotation(
   }
   const reads = destination.attachmentReads;
   const attachments = state.chatAttachments;
-  if (
-    !canAdmitBrowserAnnotation(
-      reads.project(attachments).map(({ attachment }) => attachment),
-      detail.modelContext,
-    )
-  ) {
+  if (!canAdmitBrowserAnnotation(reads.annotationAttachments(attachments), detail.modelContext)) {
     (event as BrowserAnnotationEvent).rejection = "limit";
     return false;
   }

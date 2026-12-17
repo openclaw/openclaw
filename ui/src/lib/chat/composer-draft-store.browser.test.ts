@@ -41,6 +41,29 @@ import { storageTargetForComposer } from "./outbox-store.ts";
 
 const namespace = `native-composer-draft-store:${crypto.randomUUID()}`;
 
+function browserCapture(modelContext: string, dataUrl: string, fileName = "annotated-page.png") {
+  return {
+    modelContext,
+    dataUrl,
+    fileName,
+    card: {
+      title: "Page",
+      displayUrl: "example.com",
+      markedRegionCount: 2,
+      inspectedElement: true,
+    },
+  };
+}
+
+function receiveBrowserCaptures(pane: ReturnType<typeof createTestChatPane>["pane"]) {
+  const receive = (pane as typeof pane & { receiveBrowserAnnotation: (event: Event) => void })
+    .receiveBrowserAnnotation;
+  window.addEventListener(BROWSER_ANNOTATION_EVENT, receive);
+  pane.active = true;
+  onTestFinished(() => window.removeEventListener(BROWSER_ANNOTATION_EVENT, receive));
+  return () => window.removeEventListener(BROWSER_ANNOTATION_EVENT, receive);
+}
+
 function holdComposerDraftLookup() {
   const completion = createDeferred<() => void>();
   let lookup: IDBTransaction | null = null;
@@ -97,7 +120,7 @@ function holdOriginalAttachmentPreviews() {
     blob: Blob,
   ) {
     if (
-      !(blob instanceof File) &&
+      (!(blob instanceof File) || blob.name === "original.png") &&
       blob.type === "image/png" &&
       blob.size === "original bytes".length
     ) {
@@ -240,6 +263,10 @@ const pendingRecoveryCases = [
   "live attachment during a storage outage",
   "live Goal attachment during a storage outage",
   "browser annotation before attachment metadata",
+  "hidden Goal annotation card limit",
+  "hidden Goal annotation context limit",
+  "hidden Goal annotation metadata before preview",
+  "hidden Goal annotation read restart",
   "waiting selection direct handoff",
   "Goal exit after removing an original waiting for metadata",
   "Goal exit after removing an original admitted after metadata",
@@ -666,6 +693,145 @@ it.each(pendingRecoveryCases)(
       ]);
       return;
     }
+    if (
+      flow === "hidden Goal annotation card limit" ||
+      flow === "hidden Goal annotation context limit"
+    ) {
+      receiveBrowserCaptures(first.pane);
+      const context = flow === "hidden Goal annotation context limit";
+      const originalCapture = browserCapture(
+        context ? "o".repeat(4_500) : "Original page",
+        original,
+      );
+      expect(dispatchBrowserAnnotation(originalCapture)).toBe("accepted");
+      const retained = first.state.chatAttachments[0]!;
+      enterGoal(first);
+      first.owner.attachmentInputProps(first.state).onAttachmentsChange([]);
+      if (context) {
+        expect(dispatchBrowserAnnotation(browserCapture("n".repeat(4_500), added))).toBe(
+          "rejected",
+        );
+      }
+      const additions = context ? ["n".repeat(3_500)] : ["Page 1", "Page 2", "Page 3"];
+      for (const text of additions) {
+        expect(dispatchBrowserAnnotation(browserCapture(text, added))).toBe("accepted");
+      }
+      expect(dispatchBrowserAnnotation(browserCapture("x", added))).toBe("rejected");
+      first.owner.setGoalDraftMode(null);
+      expect(
+        first.state.chatAttachments.map(({ browserAnnotation }) => browserAnnotation?.modelContext),
+      ).toEqual([originalCapture.modelContext, ...additions]);
+      expect(first.state.chatAttachments[0]).toMatchObject(retained);
+      expect(first.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([
+        original,
+        ...additions.map(() => added),
+      ]);
+      return;
+    }
+    if (
+      flow === "hidden Goal annotation metadata before preview" ||
+      flow === "hidden Goal annotation read restart"
+    ) {
+      const restart = flow === "hidden Goal annotation read restart";
+      const stopReceiving = receiveBrowserCaptures(first.pane);
+      expect(
+        dispatchBrowserAnnotation(browserCapture("o".repeat(4_500), original, "original.png")),
+      ).toBe("accepted");
+      first.state.handleChatDraftChange("Original caption");
+      if (!restart) {
+        enterGoal(first);
+        first.owner.attachmentInputProps(first.state).onAttachmentsChange([]);
+      }
+      first.persistence.persistNow();
+      await expect
+        .poll(() => draftApi.readDurableComposerDraft(scope))
+        .toMatchObject({
+          status: "found",
+          draft: restart
+            ? { attachments: [{ browserAnnotation: { modelContext: "o".repeat(4_500) } }] }
+            : {
+                attachments: [],
+                goalAttachments: [{ browserAnnotation: { modelContext: "o".repeat(4_500) } }],
+              },
+        });
+      first.persistence.stop();
+      stopReceiving();
+      sessionStorage.removeItem(storageTargetForComposer(first.state).key);
+      const lookup = holdComposerDraftLookup();
+      const previews = holdOriginalAttachmentPreviews();
+      const view = open();
+      receiveBrowserCaptures(view.pane);
+      const releaseLookup = await lookup;
+      if (restart) {
+        expect(dispatchBrowserAnnotation(browserCapture("c".repeat(3_000), added))).toBe(
+          "accepted",
+        );
+        const reads = view.owner.attachmentReads;
+        const selected = reads.project(view.state.chatAttachments)[0]!;
+        expect(selected.state).toBe("waiting");
+        enterGoal(view);
+        reads.remove(selected);
+        removeDraftAttachment(selected.attachment, view.owner.attachmentInputProps(view.state));
+        expect(dispatchBrowserAnnotation(browserCapture("n".repeat(5_001), added))).toBe(
+          "rejected",
+        );
+      } else {
+        expect(dispatchBrowserAnnotation(browserCapture("n".repeat(3_500), added))).toBe(
+          "accepted",
+        );
+        expect(dispatchBrowserAnnotation(browserCapture("x", added))).toBe("accepted");
+        expect(view.owner.attachmentReads.pendingReads).toBe(2);
+      }
+      releaseLookup();
+      await previews.started;
+      if (!restart) {
+        await expect.poll(() => view.owner.attachmentReads.pendingReads).toBe(0);
+        expect(
+          view.state.chatAttachments.map(
+            ({ browserAnnotation }) => browserAnnotation?.modelContext,
+          ),
+        ).toEqual(["n".repeat(3_500)]);
+        expect(dispatchBrowserAnnotation(browserCapture("x", added))).toBe("rejected");
+      }
+      previews.release();
+      await view.persistence.restoring;
+      if (restart) {
+        const held = createDeferred<() => void>();
+        const nativeRead = Object.getOwnPropertyDescriptor(FileReader.prototype, "readAsDataURL")
+          ?.value as FileReader["readAsDataURL"];
+        const reader = vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(function (
+          this: FileReader,
+          blob: Blob,
+        ) {
+          held.resolve(() => nativeRead.call(this, blob));
+        });
+        onTestFinished(() => reader.mockRestore());
+        view.owner.setGoalDraftMode(null);
+        const finish = await held.promise;
+        enterGoal(view);
+        const selected = view.owner.attachmentReads
+          .project(view.state.chatAttachments)
+          .find(
+            ({ attachment }) => attachment.browserAnnotation?.modelContext === "c".repeat(3_000),
+          )!;
+        expect(selected.state).toBe("reading");
+        view.owner.attachmentReads.remove(selected);
+        removeDraftAttachment(selected.attachment, view.owner.attachmentInputProps(view.state));
+        expect(dispatchBrowserAnnotation(browserCapture("n".repeat(501), added))).toBe("rejected");
+        reader.mockRestore();
+        finish();
+      }
+      view.owner.setGoalDraftMode(null);
+      await expect
+        .poll(() =>
+          view.state.chatAttachments.map(
+            ({ browserAnnotation }) => browserAnnotation?.modelContext,
+          ),
+        )
+        .toEqual(["o".repeat(4_500), restart ? "c".repeat(3_000) : "n".repeat(3_500)]);
+      expect(view.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([original, added]);
+      return;
+    }
     if (flow === "browser annotation before attachment metadata") {
       first.state.chatAttachments = [{ id: "original", mimeType: "image/png", dataUrl: original }];
       first.state.handleChatDraftChange("Original caption");
@@ -680,17 +846,10 @@ it.each(pendingRecoveryCases)(
       sessionStorage.removeItem(storageTargetForComposer(first.state).key);
       const lookup = holdComposerDraftLookup();
       const view = open();
-      const receive = (
-        view.pane as typeof view.pane & {
-          receiveBrowserAnnotation: (event: Event) => void;
-        }
-      ).receiveBrowserAnnotation;
-      window.addEventListener(BROWSER_ANNOTATION_EVENT, receive);
-      view.pane.active = true;
+      receiveBrowserCaptures(view.pane);
       const toastHost = document.createElement("openclaw-toast-host");
       document.body.append(toastHost);
       onTestFinished(() => {
-        window.removeEventListener(BROWSER_ANNOTATION_EVENT, receive);
         toastHost.remove();
       });
       const annotation = {

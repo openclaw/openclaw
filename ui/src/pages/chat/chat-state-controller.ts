@@ -92,8 +92,8 @@ export function createChatState<TState extends ChatPageHost>(
   };
   const attachmentRecoveryBudget = {
     goalMode: () => stateValue?.chatGoalDraftMode,
-    missingBytes: (ready: Parameters<ChatComposerPersistence["unresolvedAttachmentBytes"]>[0]) =>
-      composerPersistence.unresolvedAttachmentBytes(ready),
+    missingAttachments: (ready: Parameters<ChatComposerPersistence["unresolvedAttachments"]>[0]) =>
+      composerPersistence.unresolvedAttachments(ready),
   };
   let attachmentReadsValue = new ChatAttachmentReadLifecycle(
     attachmentChanged,

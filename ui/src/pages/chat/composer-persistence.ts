@@ -58,7 +58,7 @@ type UnresolvedComposerAttachments = {
   scope: string;
   manifest?: ComposerAttachmentManifest;
   version?: string;
-  sizes?: ReadonlyMap<string, number>;
+  attachments?: ReadonlyMap<string, ChatAttachment>;
   retire?: (attachment: ChatAttachment) => boolean;
 };
 type ComposerAttachmentMembership =
@@ -242,26 +242,30 @@ export class ChatComposerPersistence {
     );
   }
 
-  unresolvedAttachmentBytes(ready: readonly ChatAttachment[]): number {
+  unresolvedAttachments(ready: readonly ChatAttachment[]): readonly ChatAttachment[] | undefined {
     const scope = this.durableScope;
     const pending = this.#unresolvedFor(scope);
     if (!scope || !pending) {
-      return 0;
+      return [];
     }
     if (!pending.manifest) {
       return this.#durablePersistence.metadataUnavailable(scope) &&
         this.#canUseLiveAttachments(pending, true)
-        ? 0
-        : Infinity;
+        ? []
+        : undefined;
     }
     const live = new Set(ready.map(chatAttachmentDraftId));
-    let bytes = 0;
+    const missing: ChatAttachment[] = [];
     for (const id of composerAttachmentIds(pending.manifest)) {
       if (!live.has(id)) {
-        bytes += pending.sizes?.get(id) ?? Infinity;
+        const attachment = pending.attachments?.get(id);
+        if (!attachment) {
+          return undefined;
+        }
+        missing.push(attachment);
       }
     }
-    return bytes;
+    return missing;
   }
 
   waitForAttachmentMetadata(): Promise<boolean> | undefined {
@@ -944,7 +948,7 @@ export class ChatComposerPersistence {
           unresolvedAttachments: unresolved !== undefined,
           signature: this.#currentContentSignature(state),
           inputGeneration: this.#observeEditableInput(state),
-          onAttachmentsFound: ({ version, manifest, editing, input, sizes }) => {
+          onAttachmentsFound: ({ version, manifest, editing, input, attachments }) => {
             const queued = this.#pending;
             const previous = queued ?? (this.#isUnchanged(state) ? this.#lastPersisted : null);
             if (input) {
@@ -952,7 +956,7 @@ export class ChatComposerPersistence {
             }
             const pending = this.#retainUnresolved(scope);
             pending.version ??= version;
-            pending.sizes = sizes;
+            pending.attachments = attachments;
             if (pending.manifest === undefined && manifest) {
               pending.manifest = manifest;
               const nowEditing = state.chatGoalDraftMode?.action === "edit";

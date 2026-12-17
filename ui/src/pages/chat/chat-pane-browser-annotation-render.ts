@@ -87,7 +87,12 @@ export abstract class ChatPaneBrowserAnnotationRender extends ChatPaneHeader {
           settled = true;
           return;
         }
-        if (!canAdmitBrowserAnnotation(latest, modelContext)) {
+        if (
+          !canAdmitBrowserAnnotation(
+            this.chatState.attachmentReads.annotationAttachments(latest, attachment.id),
+            modelContext,
+          )
+        ) {
           finalizeRemoval();
           showToast({ severity: "error", message: labels.undoUnavailable });
           return;

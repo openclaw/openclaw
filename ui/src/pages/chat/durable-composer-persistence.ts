@@ -18,7 +18,6 @@ import {
   chatAttachmentDraftId,
   rememberChatAttachmentDraftPayload,
 } from "./attachment-payload-store.ts";
-import { isPastedTextAttachment } from "./pasted-text-card.ts";
 
 export type DurableChatComposerSnapshot = Omit<
   DurableComposerDraft,
@@ -298,7 +297,7 @@ export class DurableChatComposerPersistence {
         manifest?: ComposerAttachmentManifest;
         editing: boolean;
         input?: RestoredComposerInput;
-        sizes: ReadonlyMap<string, number>;
+        attachments: ReadonlyMap<string, ChatAttachment>;
       }) => { writeId: string; settling: Promise<boolean> } | undefined;
     },
     current: () => {
@@ -409,11 +408,21 @@ export class DurableChatComposerPersistence {
               manifest: admitted ? attachmentManifest : undefined,
               editing: draft.goalMode?.action === "edit",
               input: admittedInput,
-              sizes: new Map(
-                stored.map((attachment, index) => [
-                  durableComposerAttachmentId(attachment, index, draft.writeId),
-                  isPastedTextAttachment(attachment) ? 0 : attachment.blob.size,
-                ]),
+              attachments: new Map(
+                stored.map((attachment, index) => {
+                  const id = durableComposerAttachmentId(attachment, index, draft.writeId);
+                  return [
+                    id,
+                    {
+                      id,
+                      mimeType: attachment.mimeType,
+                      fileName: attachment.fileName,
+                      origin: attachment.origin,
+                      sizeBytes: attachment.blob.size,
+                      browserAnnotation: attachment.browserAnnotation,
+                    },
+                  ];
+                }),
               ),
             })
           : undefined;
