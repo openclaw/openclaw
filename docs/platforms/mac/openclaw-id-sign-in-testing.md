@@ -225,18 +225,20 @@ dashboard access, not permission to run tools.
    require anyone to register the Mac's relay peer manually.
 4. For each method, open the remote dashboard through the loopback proxy and
    send a chat. In **Settings > Connection**, confirm **Remote Gateway direct**
-   shows **Connected** and **Test** succeeds. Both check the authenticated
-   tunnel, not a native operator session. Quit and reopen the app and verify
-   the same device reconnects. Disconnect the Gateway and check that the
-   status clears.
-5. Interrupt the response after the Gateway commits the device. Reopen sign-in
+   shows **Connected** and **Test** returns **Remote gateway ready**. The
+   enrolled OpenClaw ID card should offer only **Open Dashboard**. Quit and
+   reopen the app and verify the same device reconnects. Disconnect the
+   Gateway and check that the status clears.
+5. With the Mac connected and signed in, publish a new signed server route.
+   The next probe or dial should pick it up from `/v2/account/claws` without
+   asking for a file or another approval. Make Discovery unavailable and
+   check that the live tunnel keeps using the last verified route. Confirm
+   that a new connection still requires mutual channel proof.
+6. Interrupt the response after the Gateway commits the device. Reopen sign-in
    and choose **Check access**. The same device must authenticate without a
    second enrollment, including when the lost reply contained the next signed
-   route. In Settings, choose **Check Discovery**. Confirm that the Mac reads
-   `/v2/claws/:clawId/route` without a bearer or registration holder and
-   verifies the route against the saved binding. It must reject stale or
-   skipped revisions. A wrong kit, a changed challenge, or a missing device
-   key must not open the dashboard or fall back to tunnel/1.
+   route. A wrong kit, a changed challenge, or a missing device key must not
+   open the dashboard or fall back to tunnel/1.
 
 The `OpenClawIDV2` tests exercise cryptographic vectors, an in-memory Discovery
 relay and an in-memory tunnel peer. They do not prove a live sign-in, an owner
