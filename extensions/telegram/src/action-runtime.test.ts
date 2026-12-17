@@ -1648,14 +1648,23 @@ describe("Telegram registered action authority and input contracts", () => {
 
   it("completes private backfill alongside a deleted legacy topic", async () => {
     cfg.channels!.telegram!.botToken = "123456:original";
-    const input = { cfg, agentId: "main", accountId: "default", parent: "456", assertCurrent: () => {} };
+    const input = {
+      cfg,
+      agentId: "main",
+      accountId: "default",
+      parent: "456",
+      assertCurrent: () => {},
+    };
     const scope = resolveTelegramAccountTopicCacheScope(
       resolveStorePath(cfg.session?.store, { agentId: input.agentId }),
       input.accountId,
     );
     await updateTopicMetadata("456", 77, { name: "Deleted" }, scope);
     await updateTopicMetadata("456", 78, { name: "Live" }, scope);
-    await openTelegramTopicProgress().register(telegramTopicDeletionKey("default", "456", 77, 123456), true);
+    await openTelegramTopicProgress().register(
+      telegramTopicDeletionKey("default", "456", 77, 123456),
+      true,
+    );
     const page = await prepareTelegramThreadListing(input);
     expect(page.entries.map(({ id }) => id)).toEqual(["456:topic:78"]);
     await page.onRegistered?.();

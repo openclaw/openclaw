@@ -43,7 +43,12 @@ type TopicEntry = {
 
 type TopicNameStore = Map<string, TopicEntry>;
 
-type AccountTopicScope = { accountScope: string; cacheId: string; owner: string; botUserId?: number };
+type AccountTopicScope = {
+  accountScope: string;
+  cacheId: string;
+  owner: string;
+  botUserId?: number;
+};
 export type TelegramTopicCacheScope = string | AccountTopicScope;
 
 export type TelegramTopicCacheObservation = {
