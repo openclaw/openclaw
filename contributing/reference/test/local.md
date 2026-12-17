@@ -408,7 +408,8 @@ directory; later runs never adopt it.
 
 Every preparation compiles current source; checkout `dist/` is neither an input
 nor a fallback. Build errors, missing artifacts, and changes to recorded build
-inputs fail the run. Compilation includes the native subprocess fixtures before
+inputs fail the run. Optional locale inputs are recorded even while absent;
+creating one invalidates cached compilation. Compilation includes the native subprocess fixtures before
 they impose resource limits. Third-party dependencies remain external except for
 the always-bundled OpenClaw packages. fs-safe remains external so its native loader
 resolves the optional platform package from fs-safe's own dependency scope, including

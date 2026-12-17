@@ -185,6 +185,9 @@ agent()
   )
   .onRequest(methods.agent.session.prompt, async ({ client, params: { sessionId, prompt } }) => {
     const state = sessions.get(sessionId);
+    if (offerCompact) {
+      (state.promptModes ??= []).push(state.mode);
+    }
     state.history.push(
       prompt
         .filter((block) => block.type === "text")

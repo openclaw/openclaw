@@ -1330,7 +1330,7 @@ export async function generateModelProfileModules(sources = profileSources) {
       throw new Error(`Duplicate model profile output ${hostTarget} from ${source}`);
     }
     const declaration = [
-      `export const ${exportStem}_MODEL_PROFILE = JSON.parse(`,
+      `const ${exportStem}_MODEL_PROFILE = JSON.parse(`,
       "  '" + JSON.stringify(profile).replaceAll("\\", "\\\\").replaceAll("'", "\\'") + "',",
       ") as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.",
       "",
@@ -1341,7 +1341,7 @@ export async function generateModelProfileModules(sources = profileSources) {
         header,
         'import type { AgentProfileV2Resource } from "agentprofiles";',
         "",
-        declaration,
+        `export ${declaration}`,
       ].join("\n"),
     );
     // The shared GPT-5 prompt class is bound by the host. Only the full inventory
