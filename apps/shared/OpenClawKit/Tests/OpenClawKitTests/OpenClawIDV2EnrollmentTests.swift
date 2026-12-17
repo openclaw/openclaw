@@ -69,13 +69,14 @@ struct OpenClawIDV2EnrollmentTests {
     }
 
     private struct AccountRead: OpenClawIDNodeEnrollmentHTTP {
-        let item: JSON
+        let item: JSON?
 
         func send(_ request: URLRequest) throws -> OpenClawIDNodeEnrollmentHTTPResponse {
             #expect(request.url?.path == "/v2/account/claws")
             #expect(request.httpMethod == "GET")
             #expect(request.value(forHTTPHeaderField: "authorization") == "Bearer ds_owner")
-            return .init(status: 200, body: JSON.array([self.item]).encoded)
+            guard let item else { throw URLError(.notConnectedToInternet) }
+            return .init(status: 200, body: JSON.array([item]).encoded)
         }
     }
 
@@ -103,21 +104,21 @@ struct OpenClawIDV2EnrollmentTests {
         #expect(claw.hostname == "claw.example.test")
         #expect(claw.route.checkpoint == route.checkpoint)
         let keys = try OpenClawIDV2Keys()
-        let saved = OpenClawIDV2Credential(
-            identity: keys.peer,
-            channel: OpenClawIDV2Channel(
-                device: keys.device, context: target.context, route: original, grantID: "owner-grant",
-                scopeDigest: Self.scope, clientKey: keys.peer.peerKey),
-            serverKey: original.serverKey,
-            relayURL: origin)
-        let dial = try await saved.refreshRoute(session: session, discovery: discovery)
-        #expect(dial.serverKey == server)
-        #expect(dial.channel.route.checkpoint == route.checkpoint)
-        #expect(dial.identity.peerKey == saved.identity.peerKey)
-        #expect(dial.channel.grantID == saved.channel.grantID)
-        #expect(dial.channel.scopeDigest == saved.channel.scopeDigest)
-        let offline = try await saved.refreshRoute(session: nil, discovery: discovery)
-        #expect(offline.serverKey == original.serverKey)
+        let saved = OpenClawIDV2Channel(
+            device: keys.device, context: target.context, route: original, grantID: "owner-grant",
+            scopeDigest: Self.scope, clientKey: keys.peer.peerKey)
+        let resolver = OpenClawIDV2DialRoute(saved)
+        let dial = try await resolver.resolve(session: session, discovery: discovery)
+        #expect(dial.route.serverKey == server)
+        #expect(dial.route.checkpoint == route.checkpoint)
+        #expect(dial.clientKey == saved.clientKey)
+        #expect(dial.grantID == saved.grantID)
+        #expect(dial.scopeDigest == saved.scopeDigest)
+        let expired = try await resolver.resolve(session: nil, discovery: discovery)
+        #expect(expired.route.serverKey == server)
+        let offline = OpenClawIDDiscoveryAccount(origin: origin, http: AccountRead(item: nil))
+        let retained = try await resolver.resolve(session: session, discovery: offline)
+        #expect(retained.route.checkpoint == route.checkpoint)
         #expect(throws: Failure.self) { try OpenClawIDV2Claw(item, accountID: "someone-else") }
     }
 
