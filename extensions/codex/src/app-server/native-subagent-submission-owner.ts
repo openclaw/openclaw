@@ -1,6 +1,7 @@
 import type { AgentHarnessCompletionCustody } from "openclaw/plugin-sdk/agent-harness-completion";
 import { embeddedAgentLog, formatErrorMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { CodexNativeSubagentAdmissionCustody } from "./native-subagent-admission-custody.js";
 import {
   codexNativeSubagentRunId,
   findCodexNativeSuccessorTurn,
@@ -41,8 +42,10 @@ type SubmissionCustody = {
   phase: "captured" | "detached" | "promoting" | "settled";
   attempt: number;
   timer?: ReturnType<typeof setTimeout>;
+  resumeExecution?: () => boolean;
 };
 type SubmissionDependencies = NativeSubmissionCallDependencies & {
+  admissionCustody: Pick<CodexNativeSubagentAdmissionCustody, "submissionInteraction">;
   isCurrent: (state: ParentState) => boolean;
   assertPersistenceCurrent: (state: ParentState) => void;
   client: NativeSubagentMonitorClient;
@@ -101,10 +104,11 @@ export class CodexNativeSubagentSubmissionOwner {
     }
     if (
       custody.phase === "detached" &&
-      !this.dependencies.hasObservationBacking?.(
+      (!this.dependencies.hasObservationBacking?.(
         state.parentThreadId,
         custody.receipt.childThreadId,
-      )
+      ) ||
+        custody.completionCustody?.isCurrent() === false)
     ) {
       this.finishCustody(state, custody);
       return false;
@@ -248,7 +252,9 @@ export class CodexNativeSubagentSubmissionOwner {
           custody.owner = undefined;
           custody.release();
         }
-        this.isObserving(state, custody);
+        if (this.isObserving(state, custody)) {
+          this.pauseWhileWaiting(state, custody);
+        }
       }
     }
   }
@@ -354,16 +360,81 @@ export class CodexNativeSubagentSubmissionOwner {
     }
   }
 
+  // Model inference and turn starts can admit work before receipt reconciliation.
+  // Resume the exact receipt first so neither can skip Gateway admission.
+  resumeTurn(threadId: string | undefined, turnId: string | undefined): boolean {
+    if (!threadId || !turnId) {
+      return true;
+    }
+    const known = this.dependencies.knownChildren.get(threadId);
+    if (!known) {
+      return true;
+    }
+    const state = known.parent;
+    let waiting = false;
+    for (const custody of this.pending.get(state)?.values() ?? []) {
+      if (custody.phase !== "detached" || custody.receipt.childThreadId !== threadId) {
+        continue;
+      }
+      if (custody.receipt.submissionId === turnId) {
+        return this.beginObservation(state, custody);
+      }
+      waiting = true;
+    }
+    // A warm subscription alone cannot admit another turn. Queuing it ahead
+    // of the accepted follow-up would strand the result when it arrives.
+    return (
+      !waiting ||
+      state.owners.size > 0 ||
+      Boolean(state.pendingRegistrations?.size) ||
+      !known.assignment.terminal ||
+      known.pendingTurns.length > 0 ||
+      [...(this.calls.get(state)?.values() ?? [])].some((call) =>
+        call.targets.some((target) => target.childThreadId === threadId),
+      )
+    );
+  }
+
+  // Detachment and the first retry can arrive in either order. The receipt and
+  // its pending model input are idle together, but a running read is still work.
+  private pauseWhileWaiting(state: ParentState, custody: SubmissionCustody): void {
+    if (custody.phase !== "detached" || !custody.timer || custody.resumeExecution) {
+      return;
+    }
+    const resumeModel = this.dependencies.admissionCustody
+      .submissionInteraction(state, custody.receipt)
+      ?.pause();
+    const resume = custody.completionCustody?.pauseExecution?.();
+    if (resume || resumeModel) {
+      custody.resumeExecution = () => (!resume || resume()) && (!resumeModel || resumeModel());
+    }
+  }
+
+  private beginObservation(state: ParentState, custody: SubmissionCustody): boolean {
+    if (!this.isObserving(state, custody)) {
+      return false;
+    }
+    const resume = custody.resumeExecution;
+    if (resume && !resume()) {
+      // Leave the receipt in the binding for recovery after restart.
+      this.finishCustody(state, custody);
+      return false;
+    }
+    custody.resumeExecution = undefined;
+    return true;
+  }
+
   private promote(
     state: ParentState,
     custody: SubmissionCustody,
     turn: JsonObject,
     historyValidated = false,
   ): void {
-    if (
-      !this.isObserving(state, custody) ||
-      !this.admitTurn(state, custody, turn, historyValidated)
-    ) {
+    if (!this.beginObservation(state, custody)) {
+      return;
+    }
+    if (!this.admitTurn(state, custody, turn, historyValidated)) {
+      this.pauseWhileWaiting(state, custody);
       return;
     }
     custody.phase = "promoting";
@@ -479,7 +550,7 @@ export class CodexNativeSubagentSubmissionOwner {
   }
 
   private async reconcile(state: ParentState, custody: SubmissionCustody): Promise<void> {
-    if (!this.isObserving(state, custody)) {
+    if (!this.beginObservation(state, custody)) {
       return;
     }
     try {
@@ -503,6 +574,7 @@ export class CodexNativeSubagentSubmissionOwner {
       delayForAttempt(DEFAULT_RECOVERY_POLL_DELAYS_MS, custody.attempt++),
     );
     custody.timer.unref();
+    this.pauseWhileWaiting(state, custody);
   }
 
   private finishCustody(state: ParentState, custody: SubmissionCustody): void {
@@ -519,6 +591,7 @@ export class CodexNativeSubagentSubmissionOwner {
     }
     custody.release();
     custody.completionCustody?.release();
+    this.dependencies.admissionCustody.submissionInteraction(state, custody.receipt)?.release();
     this.dependencies.onSettled(state);
   }
 

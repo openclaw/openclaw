@@ -39,7 +39,7 @@ function withRetainedSource(
     runId: string;
     closeGateway: () => void;
     replaceSource: () => void;
-  }) => Promise<void> | void,
+  }) => void,
 ) {
   return withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot({});
@@ -84,7 +84,7 @@ function withRetainedSource(
       });
       root.release();
       callerCurrent = false;
-      await run({
+      run({
         custody,
         scope,
         emit,
@@ -131,7 +131,7 @@ it.each(["source-replaced", "released", "gateway-closed", "settled"] as const)(
 );
 
 it("releases idle root work and restores only the paused caller's execution", () =>
-  withRetainedSource(async ({ custody, scope, emit, received, runId }) => {
+  withRetainedSource(({ custody, scope, emit, received, runId }) => {
     const resume = custody.pauseExecution?.();
     expect(getActiveGatewayRootWorkCount()).toBe(0);
     assert.ok(resume);
@@ -146,7 +146,7 @@ it("releases idle root work and restores only the paused caller's execution", ()
       isSourceCurrent: () => true,
     });
     try {
-      expect(await Promise.all([resume(), resume()])).toEqual([true, false]);
+      expect([resume(), resume()]).toEqual([true, false]);
       expect(getActiveGatewayRootWorkCount()).toBe(1);
       emit(event);
       expect(() => passiveEmit(event)).toThrow();
@@ -154,8 +154,8 @@ it("releases idle root work and restores only the paused caller's execution", ()
       const next = custody.pauseExecution?.();
       assert.ok(next);
       expect(getActiveGatewayRootWorkCount()).toBe(0);
-      expect(await resume()).toBe(false);
-      expect(await next()).toBe(true);
+      expect(resume()).toBe(false);
+      expect(next()).toBe(true);
       const child = custody.retain();
       try {
         custody.settleExecution();
@@ -173,7 +173,7 @@ it("releases idle root work and restores only the paused caller's execution", ()
 it.each(["drain", "released", "gateway-closed", "settled"] as const)(
   "refuses to resume paused execution after %s",
   (ending) =>
-    withRetainedSource(async ({ custody, emit, received, closeGateway }) => {
+    withRetainedSource(({ custody, emit, received, closeGateway }) => {
       const resume = custody.pauseExecution?.();
       expect(getActiveGatewayRootWorkCount()).toBe(0);
       assert.ok(resume);
@@ -186,7 +186,7 @@ it.each(["drain", "released", "gateway-closed", "settled"] as const)(
       } else {
         custody.settleExecution();
       }
-      expect(await resume()).toBe(false);
+      expect(resume()).toBe(false);
       expect(getActiveGatewayRootWorkCount()).toBe(0);
       expect(() => emit({ stream: "assistant", data: { text: "Late" } })).toThrow();
       expect(received).not.toHaveBeenCalled();
@@ -196,7 +196,7 @@ it.each(["drain", "released", "gateway-closed", "settled"] as const)(
 it.each([false, true])(
   "keeps a running sibling when paused work requests admission (draining: %s)",
   (draining) =>
-    withRetainedSource(async ({ custody, scope, runId, received }) => {
+    withRetainedSource(({ custody, scope, runId, received }) => {
       const sibling = custody.retain();
       try {
         const resume = custody.pauseExecution?.();
@@ -205,7 +205,7 @@ it.each([false, true])(
         if (draining) {
           markGatewayRestartDraining();
         }
-        expect(await resume()).toBe(!draining);
+        expect(resume()).toBe(!draining);
         const emit = createAgentHarnessCompletionEventSink({
           scope,
           completionCustody: sibling,
@@ -223,7 +223,7 @@ it.each([false, true])(
 );
 
 it("keeps a settlement made by the root release listener during pause", () =>
-  withRetainedSource(async ({ custody, scope }) => {
+  withRetainedSource(({ custody, scope }) => {
     const observe = runWithAgentHarnessCompletionCustody(
       custody,
       scope,
@@ -236,7 +236,7 @@ it("keeps a settlement made by the root release listener during pause", () =>
       const resume = custody.pauseExecution?.();
       assert.ok(resume);
       expect(settle).toHaveBeenCalledExactlyOnceWith("settled");
-      expect(await resume()).toBe(false);
+      expect(resume()).toBe(false);
       expect(getActiveGatewayRootWorkCount()).toBe(0);
     } finally {
       stop();

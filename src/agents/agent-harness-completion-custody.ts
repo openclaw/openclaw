@@ -16,7 +16,7 @@ import {
 import {
   isGatewayWorkAdmissionClosed,
   retainGatewayRootWorkAdmissionContinuationScope,
-  tryBeginGatewayIndependentRootWorkAdmission,
+  tryBeginGatewayIndependentRootWorkContinuationScope,
 } from "../process/gateway-work-admission.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -35,7 +35,7 @@ export type AgentHarnessCompletionCustody = {
   readonly signal: AbortSignal;
   isCurrent(): boolean;
   retain(): AgentHarnessCompletionCustody;
-  pauseExecution?(): (() => Promise<boolean>) | undefined;
+  pauseExecution?(): (() => boolean) | undefined;
   settleExecution(): void;
   release(): void;
 };
@@ -254,8 +254,8 @@ async function captureAgentHarnessCompletionCustodyOwner(
     }
     const lifetime = new AbortController();
     let executionSettled = settled;
-    let resumeExecution: (() => Promise<boolean>) | undefined;
-    const stopExecution = (resume?: () => Promise<boolean>) => {
+    let resumeExecution: (() => boolean) | undefined;
+    const stopExecution = (resume?: () => boolean) => {
       resumeExecution = resume;
       if (!executionSettled) {
         executionSettled = true;
@@ -282,7 +282,7 @@ async function captureAgentHarnessCompletionCustodyOwner(
         if (executionSettled || !root) {
           return undefined;
         }
-        const resume = async (): Promise<boolean> => {
+        const resume = (): boolean => {
           if (
             !custody.isCurrent() ||
             resumeExecution !== resume ||
@@ -290,30 +290,18 @@ async function captureAgentHarnessCompletionCustodyOwner(
           ) {
             return false;
           }
-          const activate = () => {
-            executionSettled = false;
-            resumeExecution = undefined;
-            executions += 1;
-            return true;
-          };
-          if (executions > 0) {
-            return activate();
+          if (executions === 0) {
+            const next = tryBeginGatewayIndependentRootWorkContinuationScope("harness-observation");
+            if (!next) {
+              return false;
+            }
+            root = next;
+            captured.signal.addEventListener("abort", releaseRoot, { once: true });
           }
-          const admission = tryBeginGatewayIndependentRootWorkAdmission("harness-observation");
-          if (!admission) {
-            return false;
-          }
-          return admission
-            .run(async () => {
-              const next = retainGatewayRootWorkAdmissionContinuationScope();
-              if (!next) {
-                return false;
-              }
-              root = next;
-              captured.signal.addEventListener("abort", releaseRoot, { once: true });
-              return activate();
-            })
-            .finally(admission.release);
+          executionSettled = false;
+          resumeExecution = undefined;
+          executions += 1;
+          return true;
         };
         stopExecution(resume);
         return resume;

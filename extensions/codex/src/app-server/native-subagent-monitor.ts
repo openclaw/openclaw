@@ -239,6 +239,7 @@ class Monitor {
       }
     });
     this.submissions = new CodexNativeSubagentSubmissionOwner({
+      admissionCustody: this.admissionCustody,
       isCurrent: (state) => {
         if (!this.isCurrentParent(state)) {
           return false;
@@ -798,6 +799,9 @@ class Monitor {
   async captureModelSource(
     request: NativeModelSourceRequest,
   ): Promise<NativeModelSourceCapture | undefined> {
+    if (!this.submissions.resumeTurn(request.threadId, request.turnId)) {
+      return undefined;
+    }
     const capture = await captureNativeModelSource(request, {
       parents: this.parentStates,
       children: this.childStates,
@@ -1027,7 +1031,11 @@ class Monitor {
     if (
       notification.method === "turn/started" &&
       params &&
-      !this.observeNativeChildTurnStart(params)
+      (!this.submissions.resumeTurn(
+        threadId,
+        isJsonObject(params.turn) ? readString(params.turn, "id") : undefined,
+      ) ||
+        !this.observeNativeChildTurnStart(params))
     ) {
       return;
     }

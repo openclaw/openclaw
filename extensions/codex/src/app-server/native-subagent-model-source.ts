@@ -363,6 +363,7 @@ export function associateNativeChildInteraction(
         evidence.kind === "interaction" &&
         evidence.parentThreadId === known.parent.parentThreadId &&
         evidence.childThreadId === threadId &&
+        (!evidence.modelSourceTurnId || evidence.modelSourceTurnId === nativeTurnId) &&
         !evidence.nativeTurnId,
     );
     if (interaction?.kind !== "interaction") {

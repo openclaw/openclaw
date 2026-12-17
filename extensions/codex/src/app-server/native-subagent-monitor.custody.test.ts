@@ -380,7 +380,11 @@ describe("Codex native parent retirement", () => {
   );
 });
 
-async function createSubmissionFixture(acknowledgePredecessor = true) {
+async function createSubmissionFixture(
+  acknowledgePredecessor = true,
+  completionCustody?: AgentHarnessCompletionCustody,
+  withModelSource = false,
+) {
   const identity = { kind: "session" as const, agentId: "main", sessionId: "parent-session" };
   const binding = {
     threadId: "parent-thread",
@@ -405,6 +409,9 @@ async function createSubmissionFixture(acknowledgePredecessor = true) {
     await retainCodexAppServerLiveThread(client.client, id, unsubscribe);
   }
   const runtime = createRuntime();
+  if (completionCustody) {
+    runtime.captureAgentHarnessCompletionCustody.mockResolvedValueOnce(completionCustody);
+  }
   const holds = { client: 0, parent: 0, child: 0 };
   const submissionStore = createNativeSubagentSubmissionStore({
     bindingStore,
@@ -421,6 +428,7 @@ async function createSubmissionFixture(acknowledgePredecessor = true) {
   const consume = vi.spyOn(submissionStore, "consume");
   const parent = await registerCodexNativeSubagentMonitor({
     client: client.client,
+    ...(withModelSource ? { modelSource: undefined } : {}),
     parentThreadId: binding.threadId,
     requesterSessionKey: "agent:main:main",
     completionScope: createCompletionScope("agent:main:main"),
@@ -597,6 +605,136 @@ it("admits a delayed exact start under warm backing and retains its completion o
     expect.objectContaining({ childSessionKey: runId, result: "result B" }),
   );
   expect(holds).toEqual({ client: 0, parent: 0, child: 0 });
+});
+
+it.each([
+  "notification",
+  "history",
+  "busy",
+  "refused notification",
+  "refused read",
+  "refused model",
+  "unloaded",
+  "unrelated",
+] as const)(
+  "counts detached receipt work only while checking or following the exact turn (%s)",
+  async (mode) => {
+    vi.useFakeTimers();
+    const admit = vi.fn(() => !mode.startsWith("refused"));
+    const custody = createCustody(admit);
+    const fixture = await createSubmissionFixture(true, custody.root, true);
+    const { client, runtime, submissionStore, consume } = fixture;
+    await fixture.submit("turn-b");
+    const receipt = await submissionStore.read();
+    if (mode === "unrelated") {
+      await startTurn(client, "different-turn");
+      expect(admit).not.toHaveBeenCalled();
+      expect(isCodexAppServerLiveThreadClaimed(client.client, "child-thread")).toBe(false);
+    }
+    expect(custody.executions.size).toBe(0);
+    expect(custody.live().length).toBeGreaterThan(0);
+    const historyA = threadRead({ turnId: "turn-a", result: "result A" });
+    const activeReads: number[] = [];
+    const reads = vi.fn(() => {
+      activeReads.push(custody.executions.size);
+      return historyA;
+    });
+    client.setThreadReadFactory("child-thread", reads);
+    if (mode.startsWith("refused")) {
+      if (mode === "refused model") {
+        const capture = await codexNativeSubagentMonitorRuntime.captureModelSource({
+          client: client.client,
+          threadId: "child-thread",
+          turnId: "turn-b",
+          parentThreadId: "parent-thread",
+          parentTurnId: "parent-turn-b",
+          rootTurnId: "parent-turn-b",
+        });
+        expect(capture).toBeUndefined();
+      }
+      if (mode === "refused read") {
+        await vi.advanceTimersByTimeAsync(2_000);
+      }
+      await startTurn(client, "turn-b");
+      await startTurn(client, "turn-b");
+      await completeTurn(client, "turn-b", "result B");
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(admit).toHaveBeenCalledOnce();
+      expect(reads).not.toHaveBeenCalled();
+      expect(custody.live()).toEqual([]);
+      expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+      expect(consume).not.toHaveBeenCalled();
+      expect(await submissionStore.read()).toEqual(receipt);
+      return;
+    }
+    const held = createDeferred<ReturnType<typeof threadRead>>();
+    if (mode === "busy") {
+      client.setThreadReadFactory("child-thread", () => held.promise);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(custody.executions.size).toBeGreaterThan(0);
+    } else {
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(activeReads).toHaveLength(1);
+      expect(activeReads[0]).toBeGreaterThan(0);
+      expect(custody.executions.size).toBe(0);
+    }
+    if (mode === "history" || mode === "unloaded") {
+      if (mode === "unloaded") {
+        await client.notify({ method: "thread/closed", params: { threadId: "child-thread" } });
+        expect(hasCodexAppServerLiveThread(client.client, "parent-thread")).toBe(true);
+      }
+      const history = threadRead({
+        turnId: "turn-b",
+        result: "result B",
+        resultPhase: "final_answer",
+      });
+      history.thread.turns?.unshift(...(historyA.thread.turns ?? []));
+      client.setThreadRead("child-thread", history);
+      await vi.advanceTimersByTimeAsync(5_000);
+    } else {
+      await startTurn(client, "turn-b");
+      if (mode === "busy") {
+        held.resolve(historyA);
+        await setImmediate();
+      }
+      expect(custody.executions.size).toBeGreaterThan(0);
+      await completeTurn(client, "turn-b", "result B");
+    }
+    await vi.waitFor(async () => expect(await submissionStore.read()).toEqual([]));
+    expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ result: "result B", childSessionKey: followupRunId }),
+    );
+    expect(consume).toHaveBeenCalledOnce();
+    expect(custody.live()).toEqual([]);
+  },
+);
+
+it("does not queue an unrelated turn ahead of a saved follow-up while a sibling delays delivery", async () => {
+  vi.useFakeTimers();
+  const custody = createCustody(() => true);
+  const fixture = await createSubmissionFixture(false, custody.root, true);
+  const { client, runtime, submissionStore, consume, parent } = fixture;
+  await client.spawn("sibling", "parent-turn-a");
+  await notifyChildStarted(client, "parent-thread", "sibling");
+  await client.startTurn("sibling-turn", { threadId: "sibling" });
+  await fixture.submit("turn-b", false);
+  await parent.unregister();
+  expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+  await startTurn(client, "different-turn");
+  await startTurn(client, "turn-b");
+  await completeTurn(client, "turn-b", "result B");
+  await client.completeTurn({
+    status: "completed",
+    turnId: "sibling-turn",
+    threadId: "sibling",
+    items: [{ type: "agentMessage", id: "sibling", phase: "final_answer", text: "Sibling" }],
+  });
+  await vi.waitFor(async () => expect(await submissionStore.read()).toEqual([]));
+  expect(
+    runtime.deliverAgentHarnessCompletion.mock.calls.map(([input]) => input.result).toSorted(),
+  ).toEqual(["Sibling", "result A", "result B"]);
+  expect(consume).toHaveBeenCalledOnce();
+  expect(custody.live()).toEqual([]);
 });
 
 const initialRunId = "codex-thread:child-thread";

@@ -1,7 +1,7 @@
 import type { AgentHarnessCompletionCustody } from "openclaw/plugin-sdk/agent-harness-completion";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 
-export function createNativeSubagentCompletionCustodyFixture() {
+export function createNativeSubagentCompletionCustodyFixture(admit?: () => boolean) {
   const holds: AgentHarnessCompletionCustody[] = [];
   const executions = new Set<AgentHarnessCompletionCustody>();
   const released = createDeferred<void>();
@@ -13,6 +13,18 @@ export function createNativeSubagentCompletionCustodyFixture() {
       retain() {
         lifetime.signal.throwIfAborted();
         return retain(!executions.has(hold));
+      },
+      pauseExecution() {
+        if (!admit || !executions.delete(hold)) {
+          return undefined;
+        }
+        return () => {
+          if (!hold.isCurrent() || !admit()) {
+            return false;
+          }
+          executions.add(hold);
+          return true;
+        };
       },
       settleExecution: () => {
         executions.delete(hold);

@@ -159,7 +159,7 @@ export type NativeChildAdmissionEvidence = DirectSpawnEvidence &
         itemId?: string;
         owner?: ParentOwner;
         admittedOwner?: ParentOwner;
-        modelSource?: NativeModelSourceCustody;
+        modelSource?: NativeModelSourceCustody | NativeModelExecution;
         modelOwner?: ParentOwner;
         modelSourceTurnId?: string;
         modelSourceConsumed?: true;
