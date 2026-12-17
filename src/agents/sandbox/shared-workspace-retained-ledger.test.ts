@@ -30,7 +30,7 @@ const target = {
   globalArgs: ["--host", "unix:///tmp/openclaw-retained-test.sock"],
 };
 
-it.each(["parent", "descendant"])(
+it.each(["parent", "descendant", "configured-checkout"])(
   "starts retention after the original parent's replacement when admitting a %s and never removes the new registry generation",
   async (admission) => {
     using owner = acquireSandboxGatewayOwner(state.root);
@@ -120,6 +120,7 @@ it.each(["parent", "descendant"])(
     const config = {
       agents: {
         defaults: {
+          ...(admission === "configured-checkout" ? { workspace: rootDir } : {}),
           sandbox: { workspaceRoot: rootDir, prune: { idleHours: 1, maxAgeDays: 7 } },
         },
       },
@@ -131,10 +132,17 @@ it.each(["parent", "descendant"])(
     clearRuntimeConfigSnapshot();
     await runRetainedSharedWorkspacePrune(config, guard);
     expect(vi.mocked(execContainer)).not.toHaveBeenCalled();
-    await markRetainedSharedWorkspaceReplaced(replacementRoot, guard, owner.assertCurrent);
-    expect((await readSharedWorkspaceMigrations(undefined, true))[0]?.replacementReadyAtMs).toBe(
-      undefined,
+    await markRetainedSharedWorkspaceReplaced(
+      admission === "configured-checkout" ? rootDir : replacementRoot,
+      guard,
+      owner.assertCurrent,
     );
+    const pending = (await readSharedWorkspaceMigrations(undefined, true))[0];
+    if (admission === "configured-checkout") {
+      expect(pending?.replacementReadyAtMs).toEqual(expect.any(Number));
+    } else {
+      expect(pending?.replacementReadyAtMs).toBeUndefined();
+    }
     const workspaceDir = path.join(rootDir, "shared-a4d26868");
     await fs.mkdir(workspaceDir, { recursive: true });
     await migrateSharedWorkspaceFiles({ rootDir, workspaceDir, config, guard });

@@ -62,7 +62,10 @@ export async function markRetainedSharedWorkspaceReplaced(
       migration.runtime.entry.sessionKey === "shared" && !checkouts.has(recordedWorkspace)
         ? managedRoots.get(recordedWorkspace)
         : undefined;
-    if (replacementRoot !== root && (!managed || recordedWorkspace !== root)) {
+    if (
+      replacementRoot !== root &&
+      (migration.runtime.entry.sessionKey !== "shared" || recordedWorkspace !== root)
+    ) {
       continue;
     }
     let sharedFilesReady = managed ? readyRoots.get(recordedWorkspace) : true;
