@@ -3,7 +3,8 @@ import { GrammyError } from "grammy";
 import { AsyncWorkScope, getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
 import { createPluginStateKeyedStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
-import { afterEach, expect, it, vi } from "vitest";
+import * as sessionRuntime from "openclaw/plugin-sdk/session-store-runtime";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   appendAssistantMirrorMessageByIdentity,
   createBot,
@@ -44,6 +45,9 @@ const replyWith = (text: string) =>
   });
 
 describeTelegramDispatch("DM topic label recovery", () => {
+  beforeEach(() => {
+    vi.spyOn(sessionRuntime, "recordSessionMetaFromInbound").mockResolvedValue(null);
+  });
   afterEach(() => vi.restoreAllMocks());
   const http = useTelegramHttpFixture();
   it("names from the first real message after a command, outside the closed turn scope", async () => {
@@ -303,31 +307,50 @@ describeTelegramDispatch("DM topic label recovery", () => {
     expect(generateTopicLabel).not.toHaveBeenCalled();
   });
 
-  it("records a confirmed automatic rename even if the topic cache write fails", async () => {
-    const context = topicContext("Review an invoice", "New Thread");
-    const bot = createBot();
-    const edit = vi.spyOn(bot.api, "editForumTopic");
-    const persist = vi
-      .spyOn(await import("./topic-name-cache.js"), "updateTopicMetadata")
-      .mockRejectedValueOnce(new Error("cache busy"));
-    generateTopicLabel.mockResolvedValue("Invoice review");
-    replyWith("Done");
-    await dispatchWithContext({ context, bot, streamMode: "off" });
-    await vi.waitFor(() =>
-      expect(context.turn.recordInboundSession).toHaveBeenCalledWith(
-        expect.objectContaining({
-          createIfMissing: false,
+  it.each(["reset", "cache failure"] as const)(
+    "records only the topic name after a confirmed rename across a %s",
+    async (event) => {
+      const entry = { topicName: "New Thread", topicNameSource: "automatic" };
+      mockDefaultSessionEntry({ ...entry, sessionId: "first" });
+      const context = topicContext("Review an invoice", "New Thread");
+      const bot = createBot();
+      const edit = vi.spyOn(bot.api, "editForumTopic").mockImplementationOnce(async () => {
+        if (event === "reset") {
+          mockDefaultSessionEntry({ ...entry, sessionId: "next" });
+        }
+        return true as const;
+      });
+      const persist = vi.spyOn(await import("./topic-name-cache.js"), "updateTopicMetadata");
+      if (event === "cache failure") {
+        persist.mockRejectedValueOnce(new Error("cache busy"));
+      }
+      generateTopicLabel.mockResolvedValue("Invoice review");
+      replyWith("Done");
+      await dispatchWithContext({ context, bot, streamMode: "off" });
+      await vi.waitFor(() =>
+        expect(sessionRuntime.recordSessionMetaFromInbound).toHaveBeenCalledExactlyOnceWith({
+          storePath: context.turn.storePath,
           sessionKey: context.ctxPayload.SessionKey,
-          ctx: expect.objectContaining({
+          createIfMissing: false,
+          keepDeliveryRoute: true,
+          ctx: {
+            Provider: "telegram",
+            ChatType: "direct",
+            AccountId: "default",
+            To: "telegram:123",
+            MessageThreadId: 777,
             ThreadLabel: "Invoice review",
             ThreadLabelSource: "explicit",
-          }),
+          },
         }),
-      ),
-    );
-    expect(persist).toHaveBeenCalledOnce();
-    expect(edit).toHaveBeenCalledOnce();
-  });
+      );
+      expect(context.turn.recordInboundSession).not.toHaveBeenCalledWith(
+        expect.objectContaining({ ctx: expect.objectContaining({ ThreadLabel: "Invoice review" }) }),
+      );
+      expect(persist).toHaveBeenCalledOnce();
+      expect(edit).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each(["cached", "session"] as const)(
     "does not overwrite a newer %s title during a confirmed automatic rename",
@@ -362,6 +385,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
       if (owner === "cached") {
         expect((await getTopicMetadata(123, 777, scope))?.name).toBe("Personal");
       }
+      expect(sessionRuntime.recordSessionMetaFromInbound).not.toHaveBeenCalled();
       expect(context.turn.recordInboundSession).not.toHaveBeenCalledWith(
         expect.objectContaining({
           ctx: expect.objectContaining({ ThreadLabel: "Invoice review" }),

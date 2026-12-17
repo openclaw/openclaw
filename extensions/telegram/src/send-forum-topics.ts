@@ -1,10 +1,7 @@
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
-import {
-  recordSessionMetaFromInbound,
-  resolveStorePath,
-} from "openclaw/plugin-sdk/session-store-runtime";
-import { buildTelegramInboundOriginTarget, TELEGRAM_GENERAL_TOPIC_ID } from "./bot/helpers.js";
+import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
+import { TELEGRAM_GENERAL_TOPIC_ID } from "./bot/helpers.js";
 import {
   hasTelegramDmThreadSession,
   inspectTelegramConversationRouteAsync,
@@ -12,6 +9,7 @@ import {
 } from "./conversation-route.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { isTelegramTopicNotModifiedError } from "./network-errors.js";
+import { recordTelegramPrivateTopicTitle } from "./private-topic-title.js";
 import { withTelegramApiContext, type TelegramApiContext } from "./send-context.js";
 import type { TelegramApiCallOpts, TelegramMessageActionOpts } from "./send-message-types.js";
 import { prepareTelegramOutbound, withTelegramMessageAction } from "./send-outbound.js";
@@ -68,20 +66,13 @@ async function recordPrivateTopicRename(
     return;
   }
   const sessionKey = resolveTelegramTargetSession(target);
-  await recordSessionMetaFromInbound({
+  await recordTelegramPrivateTopicTitle({
     sessionKey,
     storePath: resolveStorePath(cfg.session?.store, { agentId: route.agentId }),
-    createIfMissing: false,
-    keepDeliveryRoute: true,
-    ctx: {
-      Provider: "telegram",
-      ChatType: "direct",
-      AccountId: account.accountId,
-      To: buildTelegramInboundOriginTarget(chatId),
-      MessageThreadId: id,
-      ThreadLabel: name,
-      ThreadLabelSource: "explicit",
-    },
+    accountId: account.accountId,
+    chatId,
+    threadId: id,
+    name,
   });
 }
 
