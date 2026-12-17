@@ -275,7 +275,7 @@ suite.define(() => {
                                   paint.backgroundColor !== "rgba(0, 0, 0, 0)")
                               );
                             });
-                            return !!hit && block.contains(hit);
+                            return hit !== undefined && block.contains(hit);
                           }),
                         );
                       });
