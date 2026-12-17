@@ -1,12 +1,8 @@
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
-import {
-  recordSessionMetaFromInbound,
-  resolveStorePath,
-} from "openclaw/plugin-sdk/session-store-runtime";
+import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import type { TelegramThreadControl } from "./action-names.js";
-import { buildTelegramInboundOriginTarget } from "./bot/helpers.js";
 import {
   hasTelegramDmThreadSession,
   inspectTelegramConversationRouteAsync,
@@ -28,7 +24,11 @@ import { prepareTelegramOutbound, withTelegramMessageAction } from "./send-outbo
 import { resolveTelegramTargetChatType } from "./targets.js";
 import { TELEGRAM_GENERAL_TOPIC_ID } from "./thread-spec.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
-import { openTelegramTopicProgress, telegramTopicDeletionKey, type TelegramTopicCleanup } from "./topic-discovery-state.js";
+import {
+  openTelegramTopicProgress,
+  telegramTopicDeletionKey,
+  type TelegramTopicCleanup,
+} from "./topic-discovery-state.js";
 import {
   forgetTelegramTopic,
   observeTelegramTopicForDeletion,
@@ -37,6 +37,7 @@ import {
   topicControlMetadata,
   updateTopicMetadata,
 } from "./topic-name-cache.js";
+import { recordTelegramTopicTitle } from "./topic-title.js";
 
 export async function getTelegramForumTopicIcons(opts: TelegramApiCallOpts) {
   return withTelegramApiContext(opts, async ({ api }) =>
@@ -76,6 +77,7 @@ async function recordPrivateTopicRename(
     ...peer,
     accountId: account.accountId,
     threadSpec: { scope: "dm", id },
+    isDmTopic: true,
     topicAgentId: topicConfig?.agentId,
   });
   const target = { ...peer, route, bindingMode, dmThreadId: id, botHasTopicsEnabled: true };
@@ -83,20 +85,14 @@ async function recordPrivateTopicRename(
     return;
   }
   const sessionKey = resolveTelegramTargetSession(target);
-  await recordSessionMetaFromInbound({
+  await recordTelegramTopicTitle({
+    scope: "dm",
     sessionKey,
     storePath: resolveStorePath(cfg.session?.store, { agentId: route.agentId }),
-    createIfMissing: false,
-    keepDeliveryRoute: true,
-    ctx: {
-      Provider: "telegram",
-      ChatType: "direct",
-      AccountId: account.accountId,
-      To: buildTelegramInboundOriginTarget(chatId),
-      MessageThreadId: id,
-      ThreadLabel: name,
-      ThreadLabelSource: "explicit",
-    },
+    accountId: account.accountId,
+    chatId,
+    threadId: id,
+    name,
   });
 }
 
@@ -267,6 +263,9 @@ async function requestTopicMutation<T>(
   }
 }
 
+const RETAINED_BINDING_WARNING =
+  "OpenClaw kept a private binding without a bot ID. Check the account, bot and topic before detaching it. Repeating the delete command will leave it in place.";
+
 export async function deleteForumTopicTelegram(
   { chatId, threadId }: { chatId: string; threadId: number },
   opts: TelegramMessageActionOpts,
@@ -290,8 +289,14 @@ export async function deleteForumTopicTelegram(
     let recorded = Boolean(alreadyDeleted);
     if (alreadyDeleted) {
       opts.assertPlatformSendAuthorized?.();
-      if (alreadyDeleted === true) {
-        return { ok: true, chatId, threadId, alreadyDeleted: true };
+      if (alreadyDeleted === true || "retainedBinding" in alreadyDeleted) {
+        return {
+          ok: true,
+          chatId,
+          threadId,
+          alreadyDeleted: true,
+          ...(alreadyDeleted !== true ? { warning: RETAINED_BINDING_WARNING } : {}),
+        };
       }
       if (!("cleanup" in alreadyDeleted) || direct !== Boolean(alreadyDeleted.cleanup.bindings)) {
         throw new Error("Check the saved Telegram deletion record before retrying local cleanup.");
@@ -321,11 +326,17 @@ export async function deleteForumTopicTelegram(
           );
         }
       }
-      cleanup = { cache: await observeTelegramTopicForDeletion(chatId, threadId, topicScope(context)) };
+      cleanup = {
+        cache: await observeTelegramTopicForDeletion(chatId, threadId, topicScope(context)),
+      };
       if (direct) {
         // Another bot can reuse the same private topic address on this account.
         const { observeTelegramTopicBindings } = await import("./thread-bindings.js");
-        cleanup.bindings = await observeTelegramTopicBindings(account.accountId, conversationId, userId);
+        cleanup.bindings = await observeTelegramTopicBindings(
+          account.accountId,
+          conversationId,
+          userId,
+        );
       }
       const request = createTelegramNonIdempotentRequestWithDiag({
         cfg: context.cfg,
@@ -352,15 +363,20 @@ export async function deleteForumTopicTelegram(
     } catch {
       warnings.push("The cached topic name could not be cleared. Check local storage.");
     }
+    let retainedBinding = false;
     try {
       const { unbindDeletedTelegramTopic } = await import("./thread-bindings.js");
-      await unbindDeletedTelegramTopic(account.accountId, conversationId, cleanup.bindings);
+      retainedBinding = await unbindDeletedTelegramTopic(
+        account.accountId,
+        conversationId,
+        cleanup.bindings,
+      );
     } catch {
       warnings.push("The topic binding could not be removed. Check the account’s bindings.");
     }
     if (recorded && !warnings.length) {
       try {
-        await progress.register(key, true);
+        await progress.register(key, retainedBinding ? { retainedBinding: true } : true);
       } catch {
         warnings.push("OpenClaw could not mark local cleanup complete. Check local storage.");
       }
@@ -371,6 +387,9 @@ export async function deleteForumTopicTelegram(
           ? "Telegram deleted the topic. Repeat the same command with the same bot to retry local cleanup only. Do not retry after replacing the bot."
           : "Telegram deleted the topic. Repeat the same confirmed command to retry local cleanup only.",
       );
+    }
+    if (retainedBinding) {
+      warnings.push(RETAINED_BINDING_WARNING);
     }
     return {
       ok: true,

@@ -19,7 +19,7 @@ How inbound and outbound Telegram messages are routed, previewed, acknowledged, 
 - Dice rolls carry neither text nor a downloadable file. They fold into the message body as a one-line marker (`[Dice 🎲 = 4]`) instead of normalizing to an empty body and being dropped; the envelope supplies the sender as it does for any other message. Group mention policy is unchanged. A dice message has no text to mention the bot with, so in a mention-required group a bare roll follows the usual unmentioned path and is kept in the group history window when one is configured (`historyLimit: 0` disables that window). A roll sent as a reply to the bot counts as an implicit mention and starts a turn like any other reply.
 - Group sessions are isolated by group ID. Forum topics append `:topic:<threadId>`.
 - When the bot joins an allowed group or supergroup, it posts one introduction grounded in available room metadata: the group title, description, and pinned message. The Telegram Bot API cannot read group messages from before the bot joined, so introductions never claim to use prior chat history. Introductions are enabled by default, never run in private chats, and can be disabled with `channels.telegram.joinIntro: false` or overridden per account with `channels.telegram.accounts.<accountId>.joinIntro`. See [group join introductions](/channels#group-join-introductions) for once-per-room behavior and untrusted-content handling.
-- DM messages can carry `message_thread_id`; OpenClaw preserves it for replies. DM topic sessions split only when Telegram `getMe` reports `has_topics_enabled: true` for the bot; otherwise DMs stay on the flat session.
+- OpenClaw preserves `message_thread_id` for DM replies. A reply ID alone does not select a topic binding. The chat's agent handles ordinary replies unless you set `direct.<chatId>.topics.<id>.agentId`.
 - Long polling runs in an isolated worker. Updates are saved to a durable queue and processed in order for each chat and topic.
 - Multi-account startup bounds concurrent `getMe` checks so large bot fleets do not fan out every account check at once.
 - Each gateway process guards long polling so only one active poller can use a bot token at a time. Persistent `getUpdates` 409 conflicts point to another OpenClaw gateway, script, or external poller using the same token.
@@ -48,7 +48,7 @@ excluded from this restored context.
 </Note>
 
 <Note>
-  `channels.telegram.dm.threadReplies` and `channels.telegram.direct.<chatId>.threadReplies` were removed. Run `openclaw doctor --fix` after upgrading if your config still has those keys. DM topic routing now follows Telegram `getMe.has_topics_enabled` (controlled by BotFather threaded mode): topics-enabled bots use thread-scoped DM sessions when Telegram sends `message_thread_id`; other DMs stay on the flat session.
+  Run `openclaw doctor --fix` to remove `channels.telegram.dm.threadReplies` and `channels.telegram.direct.<chatId>.threadReplies`. When `getMe.has_topics_enabled` is true, OpenClaw uses a separate session for each DM thread ID. `is_topic_message`, a topic service event or a [first message matched to a new topic](/channels/telegram/threads-and-sessions) also identifies a topic when cached settings are stale.
 </Note>
 
 Changes to `replyToMode`, `streaming`, and `textChunkLimit` apply to the next
@@ -269,17 +269,15 @@ Ordinary text batches are bounded to 12 messages and 50,000 characters. Their co
   </Accordion>
 
   <Accordion title="Topic auto-naming">
-    For private chats with bot topics enabled, OpenClaw can generate a topic name from the first eligible non-command message. `channels.telegram.autoTopicLabel` is enabled by default and applies to private chats only.
+    In DMs with topics, `channels.telegram.autoTopicLabel` defaults to `true`. OpenClaw uses the first eligible non-command message to replace an automatic Telegram title. It can retry after failure.
 
-    OpenClaw preserves explicit session labels and titles you or the bot chose. When Telegram marks a title as automatic, OpenClaw can replace it after your first message and retry if naming fails.
-
-    If you choose `New Thread` yourself, the session remembers that choice even after the topic leaves the cache. Older records can lack that information. OpenClaw treats an unmarked `New Thread` as a placeholder. Set a session label to keep that title on an older session.
+    Explicit session labels and chosen titles survive cache eviction. Older sessions may treat an unmarked `New Thread` as a placeholder. Set a session label to keep it.
 
     - `false` disables automatic naming.
     - `true` uses the built-in naming prompt.
     - `{ enabled: false }` also disables naming; `{ prompt: "..." }` enables it with a custom prompt.
 
-    Account settings use `channels.telegram.accounts.<accountId>.autoTopicLabel`. A per-chat `direct.<chatId>.autoTopicLabel` setting overrides the account setting. For example, disable naming by default and enable it for one DM:
+    `direct.<chatId>.autoTopicLabel` overrides `channels.telegram.accounts.<accountId>.autoTopicLabel`. This example enables naming for one DM.
 
 ```json5
 {
@@ -296,12 +294,9 @@ Ordinary text batches are bounded to 12 messages and 50,000 characters. Their co
 }
 ```
 
-    For a forum group, set `channels.telegram.groups.<chatId>.autoTopicLabel` to `true` or `{ prompt: "..." }` to opt in.
-    The bot needs permission to edit the topic. Group naming only runs when Telegram marked the name as automatic
-    and OpenClaw saw that creation. It skips General, channel inboxes and manually named topics.
-    Setting `actions.editForumTopic` to `false` disables group naming.
+    For forums, opt in with `channels.telegram.groups.<chatId>.autoTopicLabel` set to `true` or `{ prompt: "..." }`. The bot needs edit permission and must have seen Telegram create the topic with an automatic title. General, inboxes and manual titles are excluded. `actions.editForumTopic: false` disables forum naming.
 
-    Naming runs in the background without delaying reply delivery. An empty result or a naming failure leaves the topic name unchanged.
+    Naming runs in the background. Failed or empty results leave the name unchanged.
 
   </Accordion>
 

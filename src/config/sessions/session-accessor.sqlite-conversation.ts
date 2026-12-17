@@ -22,7 +22,7 @@ import {
   type ConversationAssociationRow,
   type ConversationPublication,
 } from "./session-accessor.sqlite-conversation-publication.js";
-import { conversationThreadSource } from "./session-accessor.sqlite-conversation-read.js";
+import { conversationThreadMetadata } from "./session-accessor.sqlite-conversation-read.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import type { SessionEntryWindowRow } from "./session-entry-window.types.js";
 import type { SessionEntry } from "./types.js";
@@ -259,29 +259,92 @@ export function upsertConversationIdentities(
     )
     .onConflict((conflict) =>
       preserveExisting
-        ? conflict.column("conversation_id").doNothing()
+        ? conflict
+            .column("conversation_id")
+            .doUpdateSet((eb) => ({
+              label: eb.ref("excluded.label"),
+              metadata_json: eb.ref("excluded.metadata_json"),
+              updated_at: updatedAt,
+            }))
+            // SQL inequality excludes NULL. Only two known, different owners
+            // can replace a saved import during an insert-only registration.
+            .where((eb) =>
+              eb(
+                conversationThreadMetadata(
+                  eb,
+                  eb.ref("conversations.metadata_json"),
+                  "threadOwnerId",
+                ),
+                "!=",
+                conversationThreadMetadata(eb, eb.ref("excluded.metadata_json"), "threadOwnerId"),
+              ),
+            )
         : conflict.column("conversation_id").doUpdateSet((eb) => {
             // An address-only directory refresh has no evidence to replace
             // an imported title. Keep the label and its source together.
             const keepImport = eb.and([
               eb("excluded.label", "is", null),
-              eb("excluded.metadata_json", "is", null),
-              eb(conversationThreadSource(eb, eb.ref("conversations.metadata_json")), "=", "imported"),
+              eb.or([
+                eb("excluded.metadata_json", "is", null),
+                eb.and([
+                  eb(
+                    conversationThreadMetadata(
+                      eb,
+                      eb.ref("excluded.metadata_json"),
+                      "threadSource",
+                    ),
+                    "is",
+                    null,
+                  ),
+                  eb(
+                    conversationThreadMetadata(
+                      eb,
+                      eb.ref("excluded.metadata_json"),
+                      "threadOwnerId",
+                    ),
+                    "=",
+                    conversationThreadMetadata(
+                      eb,
+                      eb.ref("conversations.metadata_json"),
+                      "threadOwnerId",
+                    ),
+                  ),
+                ]),
+              ]),
+              eb(
+                conversationThreadMetadata(
+                  eb,
+                  eb.ref("conversations.metadata_json"),
+                  "threadSource",
+                ),
+                "=",
+                "imported",
+              ),
             ]);
             return {
-            channel: eb.ref("excluded.channel"),
-            account_id: eb.ref("excluded.account_id"),
-            kind: eb.ref("excluded.kind"),
-            peer_id: eb.ref("excluded.peer_id"),
-            delivery_target: eb.ref("excluded.delivery_target"),
-            parent_conversation_id: eb.ref("excluded.parent_conversation_id"),
-            thread_id: eb.ref("excluded.thread_id"),
-            native_channel_id: eb.ref("excluded.native_channel_id"),
-            native_direct_user_id: eb.ref("excluded.native_direct_user_id"),
-            label: eb.case().when(keepImport).then(eb.ref("conversations.label")).else(eb.ref("excluded.label")).end(),
-            metadata_json: eb.case().when(keepImport).then(eb.ref("conversations.metadata_json")).else(eb.ref("excluded.metadata_json")).end(),
-            updated_at: updatedAt,
-          };
+              channel: eb.ref("excluded.channel"),
+              account_id: eb.ref("excluded.account_id"),
+              kind: eb.ref("excluded.kind"),
+              peer_id: eb.ref("excluded.peer_id"),
+              delivery_target: eb.ref("excluded.delivery_target"),
+              parent_conversation_id: eb.ref("excluded.parent_conversation_id"),
+              thread_id: eb.ref("excluded.thread_id"),
+              native_channel_id: eb.ref("excluded.native_channel_id"),
+              native_direct_user_id: eb.ref("excluded.native_direct_user_id"),
+              label: eb
+                .case()
+                .when(keepImport)
+                .then(eb.ref("conversations.label"))
+                .else(eb.ref("excluded.label"))
+                .end(),
+              metadata_json: eb
+                .case()
+                .when(keepImport)
+                .then(eb.ref("conversations.metadata_json"))
+                .else(eb.ref("excluded.metadata_json"))
+                .end(),
+              updated_at: updatedAt,
+            };
           }),
     );
   if (preserveExisting) {

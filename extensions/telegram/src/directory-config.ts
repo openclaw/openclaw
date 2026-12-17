@@ -37,16 +37,16 @@ export function configuredTopicIds(config: TelegramAccountConfig, chatId: string
   });
 }
 
-async function excludeDeleted(params: DirectoryConfigParams, chatId: string, ids: number[]) {
+async function visibleTopics(params: DirectoryConfigParams, chatId: string, ids: number[]) {
   if (!ids.length || !getOptionalTelegramRuntime()) {
-    return ids;
+    return { ids, botUserId: undefined };
   }
   const { readDeletedTelegramTopics } = await import("./topic-discovery-state.js");
   const accountId = params.accountId?.trim()
     ? normalizeAccountId(params.accountId)
     : resolveDefaultTelegramAccountSelection(params.cfg).accountId;
-  const deleted = await readDeletedTelegramTopics(accountId, chatId, params.cfg);
-  return ids.filter((id) => !deleted.has(id));
+  const { deleted, botUserId } = await readDeletedTelegramTopics(accountId, chatId, params.cfg);
+  return { ids: ids.filter((id) => !deleted.has(id)), botUserId };
 }
 
 function topicQuery(params: DirectoryConfigParams) {
@@ -88,12 +88,12 @@ export async function listTelegramDirectoryPeersFromConfig(params: DirectoryConf
     resolveTelegramDirectoryConfig(params.cfg, params.accountId),
     chatId,
   );
-  return (await excludeDeleted(params, chatId, ids))
-    .slice(0, params.limit ?? undefined)
-    .map((id) => ({
-      kind: "user" as const,
-      id: buildTelegramConversationId({ chatId, thread: { id, scope: "dm" } }),
-    }));
+  const visible = await visibleTopics(params, chatId, ids);
+  return visible.ids.slice(0, params.limit ?? undefined).map((id) => ({
+    kind: "user" as const,
+    ...(visible.botUserId ? { threadOwnerId: String(visible.botUserId) } : {}),
+    id: buildTelegramConversationId({ chatId, thread: { id, scope: "dm" } }),
+  }));
 }
 
 export const listTelegramDirectoryGroupsFromConfig =
@@ -118,7 +118,7 @@ export async function listTelegramDirectoryGroupsLive(params: DirectoryConfigPar
   if (!scope) {
     return [];
   }
-  return (scope === "forum" ? await excludeDeleted(params, chatId, ids) : ids)
+  return (scope === "forum" ? (await visibleTopics(params, chatId, ids)).ids : ids)
     .map((id) => buildTelegramConversationId({ chatId, thread: { id, scope } }))
     .slice(0, params.limit ?? undefined)
     .map((id) => ({ kind: "group" as const, id }));
@@ -127,11 +127,16 @@ export async function listTelegramDirectoryGroupsLive(params: DirectoryConfigPar
 export async function resolveTelegramThreadParent(
   params: Pick<DirectoryConfigParams, "cfg" | "accountId">,
   chatId: string,
+  ownerAgentId?: string,
 ) {
-  const { withTelegramApiContext } = await import("./send-context.js");
+  const [{ withTelegramApiContext }, { runTelegramDirectoryRead }] = await Promise.all([
+    import("./send-context.js"),
+    import("./account-throttler.js"),
+  ]);
   const chat = await withTelegramApiContext(
     { cfg: params.cfg, accountId: params.accountId ?? undefined },
-    ({ api }) => api.getChat(chatId),
+    ({ api }) => runTelegramDirectoryRead(() => api.getChat(chatId)),
+    ownerAgentId,
   );
   if (String(chat.id) !== chatId) {
     return undefined;

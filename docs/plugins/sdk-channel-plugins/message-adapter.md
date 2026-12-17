@@ -136,17 +136,25 @@ Use `actions.describeOperatorThreadActions` to report enabled administrator oper
 
 ### Selecting the thread account
 
-For each action that accepts a native thread parameter, register a parser
-in `threading.deliveryThreadIds`. Return the effective ID or `undefined`
-when absent. Follow transport precedence. A Telegram poll with
-`messageThreadId: 88` and `threadId: 77` goes to topic 88. Reject conflicting
-IDs for explicit controls like closing a forum topic.
+Use `threading.deliveryThreadIds` for delivery actions and explicit thread
+controls. A parser implies delivery unless a built-in policy takes precedence.
+OpenClaw skips parsers for `thread-create` and `topic-create` (parent chat)
+and for `thread-list` and `download-file` (no inheritance).
+
+Return the effective ID or `undefined`. A Telegram poll with
+`messageThreadId: 88` and `threadId: 77` targets topic 88. Reject conflicting
+IDs for explicit controls.
+
+Chat-scoped parsers can return a function that validates the resolved
+recipient and returns the ID. This requires `threading.resolveCurrentChannelId`
+and a single `to` target.
 
 If `threading.resolveCurrentChannelId` projects topic addresses, OpenClaw
 calls `threading.resolveAutoThreadId` before choosing a delivery account.
 The account ID can be unset. The inherited thread determines binding,
-policy and delivery. Set `topLevel: true` or `threadId: null` to suppress
-inheritance.
+policy and delivery, including scheduled posts. The directory lookup uses
+the original account. Posting limits apply to the selected sender and topic.
+Set `topLevel: true` or `threadId: null` to suppress inheritance.
 
 Creation uses the parent returned by
 `conversationBindings.resolveConversationRef`. An explicit account
@@ -154,9 +162,13 @@ selection still takes precedence.
 
 ### Known threads
 
-Use `directory.prepareThreadListing` when the channel can identify threads from an address but the platform cannot return a complete directory. The adapter takes one account and parent. Return candidate directory entries and a synchronous `resolve` function that rejects addresses outside that parent and maps valid conversations to an explicit delivery target and thread ID. Keep native filters and identifiers in the plugin. Return the current thread name from `resolve`. The Gateway stores the address separately so a stale directory name cannot overwrite a session label.
+Use `directory.prepareThreadListing` when the channel can identify threads from an address but the platform cannot return a complete directory. The adapter takes one account and parent. Return candidate directory entries and a synchronous `resolve` function that rejects addresses outside that parent and maps valid conversations to an explicit delivery target and thread ID. Check the saved `peerId` and delivery `target` when a `threadId` could also identify a reply chain. Return the current thread name from `resolve`. The Gateway stores the address separately so a stale directory name cannot overwrite a session label.
 
 The Gateway resolves each route and inserts authorized missing addresses into the conversation registry without creating sessions. It checks access before pagination. An operator can request a scoped page with `conversations.list` and `threads: { accountId, parent, pageToken? }` alongside `agentId` and `channel`. A partial result may have no more pages.
+
+When a replacement account identity can reuse private thread IDs, return `threadOwnerId` from `prepareThreadListing`. If `listPeers` or `listGroups` also returns these threads, include the same ID on each thread entry. Use a stable, non-secret ID that survives credential rotation. The Gateway uses it to scope saved thread names and duplicate checks. The channel must check the same ID when resolving saved routes for general conversation searches.
+
+For a malformed parent or a disabled chat, throw `params.inputError(message)` from either directory callback. The Gateway returns `INVALID_REQUEST`. Let provider and storage failures propagate so callers receive `UNAVAILABLE` and can retry.
 
 Open plugin state stores inside `prepareThreadListing` and pass its `assertCurrent` guard to `openKeyedStoreV2`. The Gateway runs the returned callbacks after the plugin call ends. Use the prepared store in `onRegistered` to record successful backfill and in `notice` to claim a reminder for the authenticated operator. The Gateway calls `onRegistered` only after it resolves every in-scope candidate to the expected thread and verifies that the agent can see every address, including those beyond the current page.
 

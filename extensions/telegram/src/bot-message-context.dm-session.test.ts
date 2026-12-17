@@ -53,6 +53,7 @@ import {
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
 import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
 import { resetTelegramTopicNameCacheForTest } from "./runtime.test-support.js";
+import { resolveTelegramAccountTopicCacheScope, updateTopicMetadata } from "./topic-name-cache.js";
 
 let cfg: OpenClawConfig;
 let storePath: string;
@@ -381,7 +382,23 @@ describe("Telegram recorded session destinations", () => {
         .mockResolvedValue("Invoice review");
       onTestFinished(() => generate.mockRestore());
       const bot = await createBot(false, true, cfg, true);
-      await seedLegacyPrivateTitle(title);
+      // A public SDK title write now means an explicit name. Seed the
+      // unattributed inbound title that an upgraded session actually has.
+      const saved = await recordSessionMetaFromInbound({
+        storePath,
+        sessionKey: privateTopicKey,
+        ctx: {
+          AccountId: "default",
+          Provider: "telegram",
+          ChatType: "direct",
+          From: "telegram:direct:42001",
+          To: "telegram:42001",
+          MessageThreadId: 77,
+          ThreadLabel: title,
+        },
+      });
+      expect(saved?.topicName).toBe(title);
+      expect(saved?.topicNameSource).toBeUndefined();
       const topic = { message_thread_id: 77, is_topic_message: true };
       await receive(
         bot,
@@ -409,6 +426,59 @@ describe("Telegram recorded session destinations", () => {
       expect(apiCalls.mock.calls.filter(([method]) => method === "editForumTopic")).toHaveLength(
         retry ? 1 : 0,
       );
+    },
+  );
+
+  it.each([
+    ["Review an i...", "automatic", "Invoice review", "Invoice review", "explicit"],
+    ["New Thread", "automatic", "New Thread", "New Thread", "explicit"],
+    ["New Thread", undefined, "Invoice review", "Invoice review", "explicit"],
+    ["New Thread", "explicit", "Invoice review", "New Thread", "explicit"],
+    ["My account", undefined, "Invoice review", "My account", undefined],
+  ] as const)(
+    "recovers a confirmed automatic rename after reopen from %s (%s) with cached %s",
+    async (saved, source, confirmed, name, expectedSource) => {
+      cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
+      const generate = vi
+        .spyOn(replyRuntime, "generateConversationLabel")
+        .mockResolvedValue("Unexpected");
+      onTestFinished(() => generate.mockRestore());
+      const bot = await createBot(false, true, cfg, true);
+      await recordSessionMetaFromInbound({
+        storePath,
+        sessionKey: privateTopicKey,
+        ctx: {
+          AccountId: "default",
+          Provider: "telegram",
+          ChatType: "direct",
+          From: "telegram:direct:42001",
+          To: "telegram:42001",
+          MessageThreadId: 77,
+          ThreadLabel: saved,
+          ThreadLabelSource: source,
+        },
+      });
+      const scope = resolveTelegramAccountTopicCacheScope(storePath, "default");
+      await updateTopicMetadata(chat.id, 77, { name: confirmed }, scope);
+      await bot.stop();
+      await closeOpenClawStateDatabaseAsync();
+      resetPluginStateStoreForTests();
+      resetTelegramTopicNameCacheForTest();
+      setTelegramPluginStateRuntimeForTests();
+      const reopened = await createBot(false, true, cfg, true);
+      await receive(reopened, {
+        ...commandMessage("Continue"),
+        chat,
+        message_thread_id: 77,
+        is_topic_message: true,
+      });
+      const ctx = harness.replySpy.mock.calls.at(-1)?.[0];
+      expect(ctx?.ThreadLabel).toBe(name);
+      expect(ctx?.ThreadLabelSource).toBe(expectedSource);
+      expect(entry(privateTopicKey)?.topicName).toBe(name);
+      expect(entry(privateTopicKey)?.topicNameSource).toBe(expectedSource);
+      expect(generate).not.toHaveBeenCalled();
+      expect(apiCalls.mock.calls.filter(([method]) => method === "editForumTopic")).toHaveLength(0);
     },
   );
 
@@ -614,31 +684,37 @@ describe("Telegram recorded session destinations", () => {
     expect(apiCalls.mock.calls.some(([method]) => method === "editForumTopic")).toBe(false);
   });
 
-  it("keeps a quoted explicit placeholder on a first message without a session", async () => {
-    cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
-    const label = vi
-      .spyOn(replyRuntime, "generateConversationLabel")
-      .mockResolvedValue("Invoice review");
-    onTestFinished(() => label.mockRestore());
-    const bot = await createBot(false, true, cfg, true);
-    expect(entry(privateTopicKey)).toBeUndefined();
-    for (const text of ["Review an invoice", "Read the total"]) {
-      await receive(bot, {
-        ...commandMessage(text),
-        chat,
-        message_thread_id: 77,
-        is_topic_message: true,
-        reply_to_message: { ...topicReply("New Thread", 77), chat },
-      });
-      expect(harness.replySpy.mock.calls.at(-1)?.[0].ThreadLabel).toBe("New Thread");
-      expect(entry(privateTopicKey)).toMatchObject({
-        topicName: "New Thread",
-        topicNameSource: "quoted",
-      });
-    }
-    expect(label).not.toHaveBeenCalled();
-    expect(apiCalls.mock.calls.some(([method]) => method === "editForumTopic")).toBe(false);
-  });
+  it.each([
+    { serviceId: 77, topic: {} },
+    { serviceId: 154, topic: { message_thread_id: 77, is_topic_message: true as const } },
+  ])(
+    "keeps a quoted explicit placeholder on first contact with service message $serviceId",
+    async ({ serviceId, topic }) => {
+      cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
+      const label = vi
+        .spyOn(replyRuntime, "generateConversationLabel")
+        .mockResolvedValue("Invoice review");
+      onTestFinished(() => label.mockRestore());
+      const bot = await createBot(false, true, cfg, true);
+      expect(entry(privateTopicKey)).toBeUndefined();
+      for (const text of ["Review an invoice", "Read the total"]) {
+        await receive(bot, {
+          ...commandMessage(text),
+          chat,
+          message_thread_id: 77,
+          is_topic_message: true,
+          reply_to_message: { ...topicReply("New Thread", serviceId), chat, ...topic },
+        });
+        expect(harness.replySpy.mock.calls.at(-1)?.[0].ThreadLabel).toBe("New Thread");
+        expect(entry(privateTopicKey)).toMatchObject({
+          topicName: "New Thread",
+          topicNameSource: "quoted",
+        });
+      }
+      expect(label).not.toHaveBeenCalled();
+      expect(apiCalls.mock.calls.some(([method]) => method === "editForumTopic")).toBe(false);
+    },
+  );
 
   it.each([
     { implicit: true, initialName: "Review an i...", expected: "Invoice review" },

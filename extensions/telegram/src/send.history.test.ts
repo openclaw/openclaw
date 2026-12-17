@@ -37,6 +37,10 @@ import {
 import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
 import { recordSentMessage, wasSentByBot } from "./sent-message-cache.js";
 import type * as SentMessageCache from "./sent-message-cache.js";
+import {
+  readTelegramTopicSnapshot,
+  resolveTelegramTopicNameCacheScope,
+} from "./topic-name-cache.js";
 
 describe("Telegram outbound history over HTTP and SQLite", () => {
   const fixture = useTelegramHttpFixture();
@@ -284,6 +288,86 @@ describe("Telegram outbound history over HTTP and SQLite", () => {
       true,
     );
   });
+
+  it.each([
+    { editMode: "text", isTopic: false },
+    { editMode: "caption", isTopic: false },
+    { editMode: "text", isTopic: true },
+    { editMode: "caption", isTopic: true },
+  ] as const)(
+    "requires private topic evidence for a $editMode edit (topic $isTopic)",
+    async ({ editMode, isTopic }) => {
+      const text = "edited private reply";
+      fixture.responseFor = () =>
+        providerMessage(123, text, {
+          message_thread_id: 77,
+          ...(isTopic ? { is_topic_message: true } : {}),
+          ...(editMode === "caption" ? { text: undefined, caption: text } : {}),
+        });
+      await editMessageTelegram("123", 902, text, { ...sendOptions(), editMode });
+      resetTelegramMessageCacheForTest();
+      const cached = await getCached("902");
+      expect(cached).toMatchObject({ threadId: "77", body: text });
+      expect(hasProviderObservedTelegramThreadBinding(cached, 77)).toBe(true);
+      const history = await cache().readHistory({
+        accountId: "default",
+        chatId: 123,
+        threadId: 77,
+        limit: 50,
+      });
+      expect(history.messages).toMatchObject([{ messageId: "902", body: text }]);
+      const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
+      const snapshot = await readTelegramTopicSnapshot("123", scope);
+      expect(Boolean(snapshot.get(77)?.observedAt)).toBe(isTopic);
+    },
+  );
+
+  it.each([
+    ["text", "123", false, false],
+    ["photo", "123", false, false],
+    ["location", "123", false, false],
+    ["text", "123:topic:88", false, false],
+    ["text", "123:topic:77", false, true],
+    ["photo", "123:77", false, true],
+    ["location", "123:topic:77", false, true],
+    ["text", "123", true, true],
+    ["location", "123", true, true],
+  ] as const)(
+    "keeps private send history separate from discovery for %s to %s (topic flag %s)",
+    async (kind, target, flagged, discover) => {
+      const text = "hello";
+      fixture.responseFor = () =>
+        providerMessage(123, text, {
+          message_thread_id: 77,
+          ...(flagged && { is_topic_message: true }),
+          ...(kind === "photo" && { text: undefined, caption: text }),
+        });
+      const opts = { ...sendOptions(), messageThreadId: 77 };
+      if (kind === "location") {
+        await sendLocationTelegram(target, { latitude: 48.858844, longitude: 2.294351 }, opts);
+      } else {
+        await sendMessageTelegram(target, text, {
+          ...opts,
+          ...(kind === "photo" && {
+            mediaUrl: fixture.photoPath,
+            mediaLocalRoots: [fixture.mediaDir],
+          }),
+        });
+      }
+      expect(fixture.requests).toMatchObject([
+        { fields: { message_thread_id: kind === "photo" ? "77" : 77 } },
+      ]);
+      resetTelegramMessageCacheForTest();
+      const cached = await getCached("902");
+      expect(hasProviderObservedTelegramThreadBinding(cached, 77)).toBe(true);
+      expect(cached?.threadBinding?.confirmedDmTopic === true).toBe(discover);
+      expect(cached?.sourceMessage.is_topic_message === true).toBe(flagged);
+      const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
+      const snapshot = await readTelegramTopicSnapshot("123", scope);
+      expect(Boolean(snapshot.get(77)?.observedAt)).toBe(discover);
+      expect(snapshot.has(88)).toBe(false);
+    },
+  );
 
   it("keeps an edited non-forum reply-chain message in unthreaded group history", async () => {
     fixture.responseFor = () =>

@@ -51,7 +51,11 @@ const GUARDED_ACTION = {
   crossContext: "guard",
 } as const;
 const BOUND_THREAD_ACTION = { ...GUARDED_ACTION, bindThreadAccount: true } as const;
-const THREAD_CREATE = { ...BOUND_THREAD_ACTION, threadTarget: "parent" } as const;
+const THREAD_CREATE = {
+  ...BOUND_THREAD_ACTION,
+  threadTarget: "parent",
+  preferChannelId: true,
+} as const;
 const THREAD_CONTROL = { ...BOUND_THREAD_ACTION, threadTarget: "explicit" } as const;
 const TARGETED_ACTION = { ...NO_CONVERSATION_READ, targetMode: "to" } as const;
 const CHANNEL_TARGETED_ACTION = { ...NO_CONVERSATION_READ, targetMode: "channelId" } as const;
@@ -84,7 +88,7 @@ const CHANNEL_MESSAGE_ACTION_DEFINITIONS = [
   { name: "unpin", ...PROVIDER_WRITE },
   { name: "list-pins", ...TARGETED_RETRIEVAL },
   { name: "permissions", ...TARGETED_RETRIEVAL },
-  { name: "thread-create", ...THREAD_CREATE, preferChannelId: true },
+  { name: "thread-create", ...THREAD_CREATE },
   { name: "thread-list", ...RETRIEVAL, threadTarget: "no-inherit", optionalTarget: true },
   { name: "thread-reply", ...CONTENT_SEND, threadTarget: "delivery", preferChannelId: true },
   { name: "thread-close", ...THREAD_CONTROL },
@@ -117,7 +121,7 @@ const CHANNEL_MESSAGE_ACTION_DEFINITIONS = [
   { name: "category-edit", ...NO_CONVERSATION_READ },
   { name: "category-delete", ...NO_CONVERSATION_READ },
   { name: "topic-create", ...THREAD_CREATE },
-  { name: "topic-edit", ...BOUND_THREAD_ACTION },
+  { name: "topic-edit", ...BOUND_THREAD_ACTION, preferChannelId: true },
   { name: "voice-status", ...RETRIEVAL },
   { name: "event-list", ...RETRIEVAL },
   { name: "event-create", ...NO_CONVERSATION_READ },
@@ -143,6 +147,24 @@ export const CHANNEL_MESSAGE_ACTION_NAMES: Readonly<
   >;
 
 export type ChannelMessageActionName = (typeof CHANNEL_MESSAGE_ACTION_NAMES)[number];
+
+export const CHANNEL_THREAD_COMMANDS = Object.freeze({
+  create: "thread-create",
+  list: "thread-list",
+  reply: "thread-reply",
+  edit: "topic-edit",
+  close: "thread-close",
+  reopen: "thread-reopen",
+  hide: "thread-hide",
+  unhide: "thread-unhide",
+  delete: "thread-delete",
+} as const satisfies Record<string, ChannelMessageActionName>);
+
+export type ChannelThreadActions = {
+  [K in keyof typeof CHANNEL_THREAD_COMMANDS]?:
+    | (typeof CHANNEL_THREAD_COMMANDS)[K]
+    | (K extends "create" ? "topic-create" : K extends "reply" ? "send" | "reply" : never);
+};
 
 const CHANNEL_MESSAGE_ACTION_FACTS = new Map<string, ChannelMessageActionFacts>(
   CHANNEL_MESSAGE_ACTION_DEFINITIONS.map((action) => [action.name, action]),

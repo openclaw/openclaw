@@ -8,6 +8,7 @@ import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-co
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { captureChannelReadAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
+import { parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { inspectTelegramAccount } from "./account-inspect.js";
@@ -23,6 +24,7 @@ import { resolveTelegramMessageCacheScope } from "./message-cache-persistence.js
 import { createTelegramMessageCache } from "./message-cache.js";
 import { parseTelegramTarget } from "./targets.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
+import { readTelegramTopicDeletions, telegramTopicDeletionKey } from "./topic-discovery-state.js";
 import {
   readTelegramTopicSnapshot,
   resolveTelegramTopicNameCacheScope,
@@ -37,8 +39,13 @@ type TelegramHistoryReadContext = Pick<
   | "assertDirectAdapterHandoff"
 >;
 
-const HISTORY_SCOPE_ERROR =
-  "Telegram history read requires the authenticated current group session, account, chat, and exact topic.";
+function scopeError(listing: boolean) {
+  return new Error(
+    listing
+      ? "Telegram thread listing requires the authenticated account, chat, and exact topic. Omit the target to list the current topic."
+      : "Telegram history read requires the authenticated current group session, account, chat, and exact topic.",
+  );
+}
 
 function resolveReadScope(
   params: Record<string, unknown>,
@@ -60,7 +67,7 @@ function resolveReadScope(
       toolContext.currentChatType !== "group" &&
       !(listing && toolContext.currentChatType === "direct"))
   ) {
-    throw new Error(HISTORY_SCOPE_ERROR);
+    throw scopeError(listing);
   }
   const currentTargets = [toolContext.currentChannelId, toolContext.currentMessagingTarget]
     .filter((value): value is string => typeof value === "string" && Boolean(value.trim()))
@@ -68,7 +75,7 @@ function resolveReadScope(
   const chatId = currentTargets[0]?.chatId;
   const contextThread = parseStrictPositiveInteger(toolContext.currentThreadTs);
   if (toolContext.currentThreadTs != null && contextThread === undefined) {
-    throw new Error(HISTORY_SCOPE_ERROR);
+    throw scopeError(listing);
   }
   // A channel inbox and a forum can use the same numeric topic ID. Only an
   // authenticated inbox address can select that scope, and only for listing.
@@ -76,25 +83,27 @@ function resolveReadScope(
     ? currentTargets.find((target) => target.directMessagesTopicId !== undefined)
         ?.directMessagesTopicId
     : undefined;
+  const direct = listing && chatId === senderId && toolContext.currentChatType === "direct";
+  // In a DM only the authenticated origin distinguishes a native topic
+  // from an ordinary reply chain with the same delivery ID.
   const threadId =
     inboxId ??
     currentTargets.find((target) => target.messageThreadId !== undefined)?.messageThreadId ??
-    contextThread;
+    (direct ? undefined : contextThread);
   const matches = (target: ReturnType<typeof parseTelegramTarget>) =>
     target.chatId === chatId &&
     (target.directMessagesTopicId === undefined || target.directMessagesTopicId === inboxId) &&
     (target.messageThreadId === undefined ||
       (inboxId === undefined && target.messageThreadId === threadId));
-  const direct = listing && chatId === senderId && toolContext.currentChatType === "direct";
   if (
     !chatId ||
     (!direct && !/^-\d+$/.test(chatId)) ||
     (direct && inboxId !== undefined) ||
     !currentTargets.every(matches) ||
     (threadId !== undefined && threadId <= 0) ||
-    (contextThread !== undefined && contextThread !== threadId)
+    (contextThread !== undefined && threadId !== undefined && contextThread !== threadId)
   ) {
-    throw new Error(HISTORY_SCOPE_ERROR);
+    throw scopeError(listing);
   }
   for (const key of ["target", "to", "chatId", "channelId"]) {
     const requested = readStringOrNumberParam(params, key);
@@ -102,7 +111,7 @@ function resolveReadScope(
       continue;
     }
     if (!matches(parseTelegramTarget(requested))) {
-      throw new Error(HISTORY_SCOPE_ERROR);
+      throw scopeError(listing);
     }
   }
   for (const [key, expected] of [
@@ -112,7 +121,7 @@ function resolveReadScope(
   ] as const) {
     const requested = readPositiveIntegerParam(params, key);
     if (requested !== undefined && requested !== expected) {
-      throw new Error(HISTORY_SCOPE_ERROR);
+      throw scopeError(listing);
     }
   }
   return {
@@ -123,6 +132,7 @@ function resolveReadScope(
     sessionKey: context.sessionKey,
     direct,
     inbox: inboxId !== undefined,
+    listing,
     currentMessageId: parseStrictPositiveInteger(toolContext.currentMessageId),
   };
 }
@@ -157,7 +167,7 @@ export async function readTelegramHistoryAction(
       current?.currentThreadTs !== currentToolContext.currentThreadTs ||
       current?.currentMessageId !== currentToolContext.currentMessageId
     ) {
-      throw new Error(HISTORY_SCOPE_ERROR);
+      throw scopeError(scope.listing);
     }
   };
   const account = inspectTelegramAccount({ cfg: currentConfig, accountId: scope.accountId });
@@ -178,16 +188,20 @@ export async function readTelegramHistoryAction(
       scope.chatId,
       scope.threadId,
     );
+    if (groupConfig?.enabled === false) {
+      throw new Error("This Telegram chat is disabled. Try an enabled conversation.");
+    }
     if (
-      topicConfig?.enabled === false ||
-      groupConfig?.enabled === false ||
       resolveTelegramEffectiveDmPolicy({
         isGroup: false,
         groupConfig,
         dmPolicy: account.config.dmPolicy,
       }) === "disabled"
     ) {
-      throw new Error("This private topic is disabled for the current Telegram account.");
+      throw new Error("The Telegram DM policy blocks this chat. Try an enabled conversation.");
+    }
+    if (topicConfig?.enabled === false) {
+      throw new Error("This private Telegram topic is disabled. Switch to an enabled topic.");
     }
   }
   const assertAllowed = async () => {
@@ -200,7 +214,7 @@ export async function readTelegramHistoryAction(
     assertCurrent();
   };
   await assertAllowed();
-  if (params.action === "thread-list") {
+  if (scope.listing) {
     if (
       params.pageToken ||
       params.guildId ||
@@ -215,11 +229,30 @@ export async function readTelegramHistoryAction(
     const cacheScope = resolveTelegramTopicNameCacheScope({
       cfg: currentConfig,
       accountId: scope.accountId,
+      defaultAgentId: parseAgentSessionKey(scope.sessionKey)?.agentId,
+      botUserId: policy.botUserId,
     });
     const topic =
       scope.threadId === undefined || scope.inbox
         ? undefined
-        : (await readTelegramTopicSnapshot(scope.chatId, cacheScope)).get(scope.threadId);
+        : (
+            await readTelegramTopicSnapshot(scope.chatId, cacheScope, scope.direct ? "dm" : "forum")
+          ).get(scope.threadId);
+    assertCurrent();
+    // A retained session still has its delivery ID after deletion. Check the
+    // current bot's record last, including while local cleanup is pending.
+    const deletionKey =
+      scope.threadId !== undefined && !scope.inbox && (!scope.direct || cacheScope.botUserId)
+        ? telegramTopicDeletionKey(
+            scope.accountId,
+            scope.chatId,
+            scope.threadId,
+            cacheScope.botUserId,
+          )
+        : undefined;
+    const deleted =
+      deletionKey !== undefined &&
+      (await readTelegramTopicDeletions([deletionKey], assertCurrent)).has(deletionKey);
     assertCurrent();
     return jsonResult({
       ok: true,
@@ -228,7 +261,7 @@ export async function readTelegramHistoryAction(
       hasMore: false,
       scope: "current",
       threads:
-        scope.threadId === undefined
+        scope.threadId === undefined || deleted
           ? []
           : [
               {
