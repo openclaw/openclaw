@@ -135,6 +135,10 @@ return their process handle so the guest can resume inline.
 `exec` returns `completed` only when the guest VM has no pending work and the
 final value is JSON-compatible after OpenClaw's output adapter runs.
 
+If a completed cell called a tool but showed no result, check for effects before
+retrying. The warning does not mean the tool failed. Return or emit the receipt
+with `json()` to make the outcome visible.
+
 New `exec` and `wait` result text uses compact JSON to leave more of the context
 budget for tool data. Status, continuation, replay safety, telemetry, and
 structured `details` fields are preserved. Text inside JSON strings keeps its
