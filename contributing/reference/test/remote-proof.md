@@ -399,8 +399,9 @@ unknown, and interrupted copies stay protected.
 Each foreground pass removes at most four copies and starts no further inspection
 after five seconds. An inspection already started retains its native 60-second
 timeout, and a started deletion finishes before returning. A large copy can therefore
-extend the pass beyond five seconds without being skipped forever. The next command
-can continue trimming. Payload sizes, including private Git data, are recorded during
+extend the pass beyond five seconds. Timed-out or incomplete holder checks retain
+the copy; a busy host can delay cleanup on subsequent commands too. The next command
+can continue trimming once verification succeeds. Payload sizes, including private Git data, are recorded during
 normal preparation without scanning every cached tree. Older mirrors with unknown
 sizes still qualify by age, vanished source, or disk/capacity pressure; unknown size
 is reported separately from measured bytes. Older wrappers reject the additional

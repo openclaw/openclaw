@@ -1219,9 +1219,12 @@ for(let i=0;i<2;i++){
 const report=await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0});
 console.log(JSON.stringify({report,surviving:roots.map(root=>fs.existsSync(root))}));`,
         `const {registerHooks}=await import('node:module');
+const {performance}=await import('node:perf_hooks');
+globalThis.inspectionClock=0;
+Object.defineProperty(performance,'now',{value:()=>globalThis.inspectionClock});
 registerHooks({load(url,context,next){
   if(/[/]crabbox-staging-users[.](?:mjs|mts|js)$/.test(new URL(url).pathname))return {format:'module',shortCircuit:true,source:${JSON.stringify(
-    `import {setTimeout} from 'node:timers/promises';export async function verifyNoStagingUsers({signal}){await setTimeout(6000,undefined,{signal});return {ok:true};}`,
+    `export async function verifyNoStagingUsers(){globalThis.inspectionClock+=6000;return {ok:true};}`,
   )}};
   return next(url,context);
 }});`,
