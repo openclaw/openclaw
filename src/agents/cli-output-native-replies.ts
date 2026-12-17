@@ -21,7 +21,7 @@ export function createClaudeNativeReplies(
   const ids = new Set<string>();
   const replies = new Map<
     string,
-    { reply: CliNativeReply; sourceText: string; preToolAnswerStart?: number }
+    { reply: CliNativeReply; messageId?: string; sourceText: string; preToolAnswerStart?: number }
   >();
   let segmentHasReplies = false;
   const startSegment = () => {
@@ -68,7 +68,12 @@ export function createClaudeNativeReplies(
       }
     },
     acceptHeldAnswer(text: string) {
-      const candidates = [...replies.values()];
+      const candidates = [...replies.values()].filter(
+        (candidate) =>
+          messageId === undefined ||
+          candidate.messageId === undefined ||
+          candidate.messageId === messageId,
+      );
       const accepted = text.trim();
       if (
         !candidates.some(
@@ -229,7 +234,7 @@ export function createClaudeNativeReplies(
             continue;
           }
           if (isClaudeToolUseBlockType(block.type)) {
-            preToolText = segmentText || preToolText;
+            preToolText = claudeVisibleText(segmentText) || preToolText;
             segmentText = "";
           } else if (block.type === "text" && typeof block.text === "string") {
             raw += block.text;
@@ -246,7 +251,7 @@ export function createClaudeNativeReplies(
       const sourceText = text + raw.slice(raw.trimEnd().length);
       const answerText = claudeVisibleText(segmentText);
       const answerStart = text.length - answerText.length;
-      const preToolAnswer = answerText ? "" : claudeVisibleText(preToolText);
+      const preToolAnswer = answerText ? "" : preToolText;
       const reply: CliNativeReply = {
         text,
         ...(answerText && answerStart > 0 && text.endsWith(answerText) ? { answerStart } : {}),
@@ -270,11 +275,11 @@ export function createClaudeNativeReplies(
         }
         replies.set(externalId, {
           reply,
+          messageId: typeof id === "string" ? id : undefined,
           ...(preToolAnswer && text.endsWith(preToolAnswer)
             ? { preToolAnswerStart: text.length - preToolAnswer.length }
             : {}),
-          sourceText:
-            claudeVisibleText(segmentText) + segmentText.slice(segmentText.trimEnd().length),
+          sourceText: answerText + segmentText.slice(segmentText.trimEnd().length),
         });
       }
       return raw;

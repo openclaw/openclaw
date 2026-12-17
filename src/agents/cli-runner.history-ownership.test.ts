@@ -153,88 +153,118 @@ it.each([true, false])(
   },
 );
 
-it("keeps stale notes hidden when a native-only tool snapshot is accepted", async () => {
-  const { target, context } = await prepareHistoryRun("current-native", "current-native-run");
-  const replies: CliNativeReply[] = [];
-  const tools: string[] = [];
-  const rejected: string[] = [];
-  const parser = createClaudeParser({
-    onNativeReply: (reply) => replies.push(reply),
-    onNativeReplyRejected: (id) => rejected.push(id),
-    onToolUseStart: ({ toolCallId }) => tools.push(toolCallId),
-  });
-  const note = { type: "text", text: "Checking." };
-  const answer = { type: "text", text: "The answer is 42." };
-  const snapshot = (uuid: string, id: string, content: unknown[]) => ({
-    type: "assistant",
-    uuid,
-    message: { id, role: "assistant", stop_reason: null, content },
-  });
-  const toolResult = (id: string) => ({
-    type: "user",
-    uuid: `${id}-result`,
-    message: {
-      role: "user",
-      content: [{ type: "tool_result", tool_use_id: id, content: "Read." }],
-    },
-  });
-  parser.push(
-    joinJsonlFrames(
-      { type: "system", subtype: "init", session_id: "native-current" },
-      snapshot("note-A", "message-A", [note]),
-      snapshot("tool-A", "message-A", [
-        { type: "tool_use", id: "read-first", name: "Read", input: {} },
-      ]),
-      toolResult("read-first"),
-      snapshot("answer-B", "message-B", [
-        answer,
-        { type: "tool_use", id: "read-next", name: "Read", input: {} },
-      ]),
-      toolResult("read-next"),
-      { type: "result", subtype: "success", result: answer.text, openclaw_interim_result: true },
-      snapshot("final", "message-final", [{ type: "text", text: "Done." }]),
-      { type: "result", subtype: "success", result: "Done." },
-      "",
-    ),
-  );
-  parser.finish();
-  expect(parser.getErrorText()).toBeNull();
-  const output = parser.getOutput();
-  expect(output).not.toBeNull();
-  expect(output?.errorText).toBeUndefined();
-  expect(tools).toEqual(["read-first", "read-next"]);
-  expect(rejected).toEqual([]);
-  execute.mockImplementationOnce(async (_context, _session, options) => {
-    for (const reply of replies) {
-      options?.onNativeReply?.(reply);
+it.each([
+  { label: "streamed whole row", stopReason: null, mixed: false },
+  { label: "terminal whole row", stopReason: "tool_use", mixed: false },
+  { label: "terminal pre-tool group", stopReason: "tool_use", mixed: true },
+])(
+  "keeps stale notes hidden when a native-only tool snapshot is accepted ($label)",
+  async ({ stopReason, mixed }) => {
+    const { target, context } = await prepareHistoryRun("current-native", "current-native-run");
+    const replies: CliNativeReply[] = [];
+    const tools: string[] = [];
+    const rejected: string[] = [];
+    const parser = createClaudeParser({
+      onNativeReply: (reply) => replies.push(reply),
+      onNativeReplyRejected: (id) => rejected.push(id),
+      onToolUseStart: ({ toolCallId }) => tools.push(toolCallId),
+    });
+    const note = { type: "text", text: "Checking." };
+    const answer = { type: "text", text: "The answer is 42." };
+    const currentNote = { type: "text", text: "Looking." };
+    const noteText = note.text + (mixed ? answer.text : "");
+    const currentText = (mixed ? currentNote.text : "") + answer.text;
+    const snapshot = (uuid: string, id: string, content: unknown[]) => ({
+      type: "assistant",
+      uuid,
+      message: { id, role: "assistant", stop_reason: stopReason, content },
+    });
+    const toolResult = (id: string) => ({
+      type: "user",
+      uuid: `${id}-result`,
+      message: {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: id, content: "Read." }],
+      },
+    });
+    parser.push(
+      joinJsonlFrames(
+        { type: "system", subtype: "init", session_id: "native-current" },
+        ...(mixed
+          ? [
+              snapshot("note-A", "message-A", [
+                note,
+                { type: "tool_use", id: "read-first", name: "Read", input: {} },
+                answer,
+                { type: "tool_use", id: "after-first", name: "Read", input: {} },
+              ]),
+            ]
+          : [
+              snapshot("note-A", "message-A", [note]),
+              snapshot("tool-A", "message-A", [
+                { type: "tool_use", id: "read-first", name: "Read", input: {} },
+              ]),
+            ]),
+        toolResult("read-first"),
+        ...(mixed ? [toolResult("after-first")] : []),
+        snapshot("answer-B", "message-B", [
+          ...(mixed
+            ? [currentNote, { type: "tool_use", id: "before-next", name: "Read", input: {} }]
+            : []),
+          answer,
+          { type: "tool_use", id: "read-next", name: "Read", input: {} },
+        ]),
+        ...(mixed ? [toolResult("before-next")] : []),
+        toolResult("read-next"),
+        { type: "result", subtype: "success", result: answer.text, openclaw_interim_result: true },
+        snapshot("final", "message-final", [{ type: "text", text: "Done." }]),
+        { type: "result", subtype: "success", result: "Done." },
+        "",
+      ),
+    );
+    parser.finish();
+    expect(parser.getErrorText()).toBeNull();
+    const output = parser.getOutput();
+    expect(output).not.toBeNull();
+    expect(output?.errorText).toBeUndefined();
+    expect(tools).toEqual([
+      "read-first",
+      ...(mixed ? ["after-first", "before-next"] : []),
+      "read-next",
+    ]);
+    expect(rejected).toEqual([]);
+    execute.mockImplementationOnce(async (_context, _session, options) => {
+      for (const reply of replies) {
+        options?.onNativeReply?.(reply);
+      }
+      return output;
+    });
+    await runPreparedCliAgent(context);
+    const history = await loadCliSessionHistoryMessages({ sessionTarget: target });
+    expect(history).toHaveLength(3);
+    expect(history).toMatchObject(
+      ["note-A", "answer-B", "final"].map((externalId, index) => ({
+        __openclaw: { cliSessionId: "native-current", externalId },
+        content: [{ type: "text", text: [noteText, currentText, "Done."][index] }],
+      })),
+    );
+    expect(
+      history.map((row) => projectSessionDisplayMessage(row, { view: "model-context" })?.text),
+    ).toEqual([noteText, currentText, "Done."]);
+    expect(
+      projectChatDisplayMessages(history, { includeCommentaryFallbacks: true })
+        .map(asOptionalRecord)
+        .filter((row) => row && !row.openclawStreamFallback)
+        .map((row) => projectSessionDisplayMessage(row, { view: "display" })?.text),
+    ).toEqual([answer.text, "Done."]);
+    expect(history[0]).toMatchObject({
+      openclawStreamFallback: { source: "segment", replacementText: noteText },
+    });
+    for (const row of history.slice(1)) {
+      expect(row).not.toHaveProperty("openclawStreamFallback");
     }
-    return output;
-  });
-  await runPreparedCliAgent(context);
-  const history = await loadCliSessionHistoryMessages({ sessionTarget: target });
-  expect(history).toHaveLength(3);
-  expect(history).toMatchObject(
-    ["note-A", "answer-B", "final"].map((externalId, index) => ({
-      __openclaw: { cliSessionId: "native-current", externalId },
-      content: [{ type: "text", text: [note.text, answer.text, "Done."][index] }],
-    })),
-  );
-  expect(
-    history.map((row) => projectSessionDisplayMessage(row, { view: "model-context" })?.text),
-  ).toEqual([note.text, answer.text, "Done."]);
-  expect(
-    projectChatDisplayMessages(history, { includeCommentaryFallbacks: true })
-      .map(asOptionalRecord)
-      .filter((row) => row && !row.openclawStreamFallback)
-      .map((row) => projectSessionDisplayMessage(row, { view: "display" })?.text),
-  ).toEqual([answer.text, "Done."]);
-  expect(history[0]).toMatchObject({
-    openclawStreamFallback: { source: "segment", replacementText: note.text },
-  });
-  for (const row of history.slice(1)) {
-    expect(row).not.toHaveProperty("openclawStreamFallback");
-  }
-});
+  },
+);
 
 it.each([
   { label: "identical streamed blocks", texts: ["ha", "ha"], streamed: true, answer: "haha" },
@@ -665,9 +695,21 @@ it.each([
   },
 );
 
-it.each<[boolean, boolean?, boolean?]>([[false], [true], [false, true], [false, true, true]])(
-  "keeps a mixed native answer (separate tool snapshot=%s, late tool snapshot=%s, missing answer snapshot=%s)",
-  async (separateToolSnapshot, lateToolSnapshot = false, missingAnswerSnapshot = false) => {
+it.each<[boolean, boolean?, boolean?, boolean?]>([
+  [false],
+  [true],
+  [false, true],
+  [false, true, true],
+  [false, true, true, true],
+  [false, false, false, true],
+])(
+  "keeps a mixed native answer (separate tool snapshot=%s, late tool snapshot=%s, missing answer snapshot=%s, blank pre-tool group=%s)",
+  async (
+    separateToolSnapshot,
+    lateToolSnapshot = false,
+    missingAnswerSnapshot = false,
+    blankPreToolGroup = false,
+  ) => {
     const { target, context } = await prepareHistoryRun("mixed-held", "mixed-held-run");
     const replies: CliNativeReply[] = [];
     const tools: string[] = [];
@@ -681,6 +723,8 @@ it.each<[boolean, boolean?, boolean?]>([[false], [true], [false, true], [false, 
     const tool = { type: "tool_use", id: "read", name: "Read", input: {} };
     const answer = { type: "text", text: "The answer is 42." };
     const afterAnswerTool = { type: "tool_use", id: "after-answer", name: "Read", input: {} };
+    const blank = { type: "text", text: " \n" };
+    const afterBlankTool = { type: "tool_use", id: "after-blank", name: "Read", input: {} };
     const snapshot = (uuid: string, content: unknown[], id = "parent") => ({
       type: "assistant",
       uuid,
@@ -709,7 +753,26 @@ it.each<[boolean, boolean?, boolean?]>([[false], [true], [false, true], [false, 
           },
         },
         { type: "stream_event", event: { type: "content_block_stop", index: 3 } },
-        ...(lateToolSnapshot ? [snapshot("late", [note, tool, answer, afterAnswerTool])] : []),
+        ...(blankPreToolGroup
+          ? [
+              claudeBlockStart({ type: "text", text: "" }, 4),
+              claudeTextDelta(blank.text, 4),
+              claudeBlockStop(4),
+              claudeBlockStart(afterBlankTool, 5),
+              claudeBlockStop(5),
+            ]
+          : []),
+        ...(lateToolSnapshot
+          ? [
+              snapshot("late", [
+                note,
+                tool,
+                answer,
+                afterAnswerTool,
+                ...(blankPreToolGroup ? [blank, afterBlankTool] : []),
+              ]),
+            ]
+          : []),
         { type: "result", subtype: "success", result: answer.text, openclaw_interim_result: true },
         snapshot("final", [{ type: "text", text: "Done." }], "child"),
         { type: "result", subtype: "success", result: "Done." },
@@ -721,10 +784,10 @@ it.each<[boolean, boolean?, boolean?]>([[false], [true], [false, true], [false, 
     const output = parser.getOutput();
     expect(output).not.toBeNull();
     expect(output?.errorText).toBeUndefined();
-    if (missingAnswerSnapshot) {
+    if (missingAnswerSnapshot && !blankPreToolGroup) {
       expect(output?.textParts).toEqual([`${note.text}\n\n${answer.text}`, "Done."]);
     }
-    expect(tools).toEqual(["read", "after-answer"]);
+    expect(tools).toEqual(["read", "after-answer", ...(blankPreToolGroup ? ["after-blank"] : [])]);
     expect(rejected).toEqual([]);
     execute.mockImplementationOnce(async (_context, _session, options) => {
       for (const reply of replies) {
