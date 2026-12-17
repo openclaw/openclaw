@@ -142,6 +142,10 @@ vi.mock("../gateway/update-run-watcher.js", async (importOriginal) => ({
   ...(await importOriginal<typeof watcherModule>()),
   wakeUpdateRunWatcher: (_runId?: string, advisoryWork?: () => Promise<void>) => {
     if (advisoryWork) {
+      // The real watcher always owns an update lifecycle before it admits maintenance.
+      if (!mockWatcherLifecycle) {
+        mockWatcherLifecycle = createGatewayUpdateLifecycle(createTestGatewayScheduler());
+      }
       backgroundWork.push(trackAsyncWork(advisoryWork));
     }
     return true;
@@ -150,6 +154,7 @@ vi.mock("../gateway/update-run-watcher.js", async (importOriginal) => ({
 
 const bootPlugins = process.platform === "win32" ? "plugins-on-boot" : "plugins";
 const directories: string[] = [];
+let mockWatcherLifecycle: ReturnType<typeof createGatewayUpdateLifecycle> | undefined;
 
 async function useState(prefix: string) {
   const state = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
@@ -188,7 +193,16 @@ beforeEach(() => {
   vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "");
 });
 afterEach(async () => {
-  await Promise.all(backgroundWork.splice(0));
+  try {
+    await Promise.all(backgroundWork.splice(0));
+  } finally {
+    const lifecycle = mockWatcherLifecycle;
+    mockWatcherLifecycle = undefined;
+    if (lifecycle) {
+      await lifecycle.stop();
+      await lifecycle.scheduler.stop();
+    }
+  }
   await closeOpenClawStateDatabaseAsync();
   closeOpenClawStateDatabaseForTest();
   vi.unstubAllEnvs();
