@@ -1644,7 +1644,7 @@ function activationSnapshot({ candidate, serving, rpcOk, trial }) {
           ...activationBuild(trial),
           runId: activationId(trial.runId),
           phase: known(trial.phase, ["pending", "trial", "restoring", "rolled-back", "committed"]),
-          outcome: known(trial.outcome, ["succeeded", "failed"]),
+          outcome: known(trial.outcome, ["succeeded", "rolled-back"]),
         }
       : null,
   };

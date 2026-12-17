@@ -182,6 +182,26 @@ it.each([false, true])("uses the published beta observation (release marker: %s)
   });
 });
 
+it.each([
+  ["status", "rolled-back", "rolled-back"],
+  ["gateway-status", "rolled-back", "rolled-back"],
+  ["status", "succeeded", "succeeded"],
+  ["status", "failed", null],
+  ["gateway-status", privateBody, null],
+] as const)("retains only launcher outcomes in %s diagnostics %#", (phase, status, expected) => {
+  const f = fixture();
+  write(path.join(f.state, "git-install/releases/.trial"), {
+    phase: status === "succeeded" ? "committed" : "rolled-back",
+    outcome: { status, reason: privateBody, stderrTail: secret },
+  });
+  const published = capture(f, "failed", phase);
+  const raw = fs.readFileSync(path.join(f.artifacts, "diagnostics/raw.json"), "utf8");
+  expect(raw).not.toContain(privateBody);
+  expect(raw).not.toContain(secret);
+  expect(JSON.parse(raw).activation.trial.outcome).toBe(expected);
+  expect(published.activation.trial.outcome).toBe(expected);
+});
+
 it("does not attribute a foreign observation or malformed identity to the candidate", () => {
   const f = fixture();
   const foreign = path.join(f.root, "update-observation.Xy12ab");
