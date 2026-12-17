@@ -71,6 +71,9 @@ export function runServiceChildGroupAnchor(): void {
   let lineageClosed: boolean | undefined;
   let markHostLineageClosed: (() => void) | undefined;
   let forceCleanup = false;
+  let nativeDrainSleepId = 0;
+  let nativeDrainSleeping = false;
+  let nativeDrainSleepPath: "startup-error" | "cleanup" | undefined;
   let forcedAtCompletion = false;
   let parentLost = false;
   const forceCleanupRequested = createDeferredCore();
@@ -98,6 +101,10 @@ export function runServiceChildGroupAnchor(): void {
     stderrSettled: !pendingOutput.has("stderr"),
     lineageClosed,
     descendantsReaped,
+    forceCleanup,
+    nativeDrainSleepId,
+    nativeDrainSleeping,
+    nativeDrainSleepPath,
     parentLost,
   }));
 
@@ -203,7 +210,13 @@ export function runServiceChildGroupAnchor(): void {
     await Promise.race([startupErrorAcknowledged.promise, retirementReady.promise]);
     if (subreaper) {
       while (!(descendantsReaped = subreaper.drain("SIGKILL"))) {
+        nativeDrainSleepId += 1;
+        nativeDrainSleepPath = "startup-error";
+        nativeDrainSleeping = true;
+        traceCleanup("native-sleep-start");
         await delay(10, true);
+        nativeDrainSleeping = false;
+        traceCleanup("native-sleep-resume");
       }
     }
     await closeAuthority("lineage-lost", hardKill);
@@ -232,6 +245,7 @@ export function runServiceChildGroupAnchor(): void {
       if (forceCleanup) {
         groupStop?.force();
         forceCleanupRequested.resolve();
+        traceCleanup("force-cleanup-requested", signal);
       }
       return;
     }
@@ -270,7 +284,13 @@ export function runServiceChildGroupAnchor(): void {
       try {
         traceCleanup("descendants-wait");
         while (!subreaper.drain(forceCleanup || left(deadline) <= 0 ? "SIGKILL" : "SIGTERM")) {
+          nativeDrainSleepId += 1;
+          nativeDrainSleepPath = "cleanup";
+          nativeDrainSleeping = true;
+          traceCleanup("native-sleep-start");
           await delay(10, true);
+          nativeDrainSleeping = false;
+          traceCleanup("native-sleep-resume");
         }
         descendantsReaped = true;
         traceCleanup("root-result-output-wait");
