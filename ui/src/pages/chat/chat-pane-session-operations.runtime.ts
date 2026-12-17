@@ -118,6 +118,18 @@ export async function createCapturedChatSession({
   const { clearChatHistory } = preservesBoard
     ? await import("./chat-history-clear.runtime.ts")
     : {};
+  const recovery = !preservesBoard && state.waitForSubmissionAttachments?.("copy");
+  if (recovery && !(await recovery)) {
+    if (
+      !signal.aborted &&
+      isCurrent() &&
+      areUiSessionKeysEquivalent(state.sessionKey, previousSessionKey) &&
+      !state.chatError
+    ) {
+      setChatError(state, t("chat.outboxRecoveryAttachmentMissing"));
+    }
+    return false;
+  }
   if (
     signal.aborted ||
     !isCurrent() ||

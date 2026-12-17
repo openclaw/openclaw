@@ -220,7 +220,7 @@ it("reuses the held batch reservation when retrying an original Goal video", asy
       onPendingReadsChange: props.onPendingReadsChange,
     },
     vi.fn(),
-    () => goal,
+    { goalMode: () => goal, missingBytes: () => 0 },
   );
   worker.reply({ type: "error", reason: "failed" });
   await vi.waitFor(() => expect(entry.state).toBe("error"));

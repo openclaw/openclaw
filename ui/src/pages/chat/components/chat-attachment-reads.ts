@@ -29,7 +29,10 @@ type ChatAttachmentReadDestination = {
   onPendingReadsChange?: (delta: 1 | -1) => void;
 };
 
-type ReadGoalMode = () => ChatGoalDraftMode | null | undefined;
+type AttachmentRecoveryBudget = {
+  goalMode: () => ChatGoalDraftMode | null | undefined;
+  missingBytes: (ready: readonly ChatAttachment[]) => number;
+};
 
 export type ChatAttachmentRead = {
   attachment: ChatAttachment;
@@ -53,17 +56,17 @@ export class ChatAttachmentReadLifecycle {
 
   constructor(
     private onChange: () => void,
-    private readGoalMode?: ReadGoalMode,
+    private recoveryBudget?: AttachmentRecoveryBudget,
   ) {}
 
   retarget(
     destination: ChatAttachmentReadDestination,
     notify: () => void,
-    readGoalMode?: ReadGoalMode,
+    recoveryBudget?: AttachmentRecoveryBudget,
   ): void {
     this.onChange = notify;
     this.ownerDestination = destination;
-    this.readGoalMode = readGoalMode;
+    this.recoveryBudget = recoveryBudget;
   }
 
   get destination(): ChatAttachmentReadDestination | undefined {
@@ -94,7 +97,7 @@ export class ChatAttachmentReadLifecycle {
     limits: ChatAttachmentLimits | undefined,
     replacingId?: string,
   ): number {
-    const goal = this.readGoalMode?.();
+    const goal = this.recoveryBudget?.goalMode();
     const ready = new Map(attachments.map((attachment) => [attachment.id, attachment]));
     if (goal?.action === "edit") {
       for (const original of goal.previousDraft.chatAttachments ?? []) {
@@ -103,6 +106,7 @@ export class ChatAttachmentReadLifecycle {
         }
       }
     }
+    const missingBytes = this.recoveryBudget?.missingBytes([...ready.values()]) ?? 0;
     if (replacingId !== undefined) {
       ready.delete(replacingId);
     }
@@ -110,7 +114,7 @@ export class ChatAttachmentReadLifecycle {
     if (replacingId !== undefined) {
       admitted.add(replacingId);
     }
-    let bytes = chatAttachmentBatchBytes([...ready.values()]);
+    let bytes = missingBytes + chatAttachmentBatchBytes([...ready.values()]);
     for (const { attachment, state, reservedBytes } of this.entries) {
       if (state === "reading" && !admitted.has(attachment.id)) {
         bytes +=

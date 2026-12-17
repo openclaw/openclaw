@@ -16,6 +16,8 @@ export type ChatComposerRecoveryOwner = {
   retainedAttachmentIds: (attachments: readonly ChatAttachment[]) => ReadonlySet<string>;
 };
 
+export type ChatAttachmentRecoveryPolicy = "plain-text" | "known" | "copy";
+
 export type ChatSendSubmitOptions = {
   recoveryRunId?: string;
   asyncQuestionItemId?: string;
@@ -35,7 +37,7 @@ export type ChatHost = ToolStreamHost &
     outboxRecovery?: ChatOutboxReloadBinding;
     canRestoreComposer?: () => boolean;
     waitForSubmissionAttachments?: (
-      policy?: "plain-text" | "known",
+      policy?: ChatAttachmentRecoveryPolicy,
     ) => Promise<boolean> | undefined;
     cancelScheduledRetry?: () => void;
     captureComposerRecoveryOwner?: () => ChatComposerRecoveryOwner | undefined;

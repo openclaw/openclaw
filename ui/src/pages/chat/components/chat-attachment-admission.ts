@@ -47,6 +47,12 @@ export function admitAttachmentFiles(
     notify?: boolean;
   } = {},
 ): File[] {
+  if (!Number.isFinite(stagedBytes)) {
+    if (candidates.length && options.notify !== false) {
+      showToast({ message: t("chat.composer.preparingAttachments"), severity: "error" });
+    }
+    return [];
+  }
   const admitted: File[] = [];
   const empty: File[] = [];
   const oversized: File[] = [];

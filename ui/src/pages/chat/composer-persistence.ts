@@ -1,4 +1,5 @@
 import type { ChatAttachment, ComposerAttachmentManifest } from "../../lib/chat/chat-types.ts";
+import { composerAttachmentIds } from "../../lib/chat/composer-attachment-manifest.ts";
 import type { DurableComposerDraftScope } from "../../lib/chat/composer-draft-store.runtime.ts";
 import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { nextDraftRevision } from "../../lib/chat/outbox-store-draft-state.ts";
@@ -11,6 +12,7 @@ import {
   releaseChatAttachmentPayloads,
 } from "./attachment-payload-store.ts";
 import { replaceChatOutboxQueue } from "./chat-outbox-queue.ts";
+import type { ChatAttachmentRecoveryPolicy } from "./chat-send-contract.ts";
 import type {
   ComposerDictationRecoveryTarget,
   DictationDraftResult,
@@ -40,6 +42,7 @@ import {
 } from "./composer-persistence-state.ts";
 import {
   DurableChatComposerPersistence,
+  type DurableChatComposerSnapshot,
   durableComposerScopeIdentity,
   loadDurableComposerStore,
   type RestoredComposerInput,
@@ -54,6 +57,7 @@ type UnresolvedComposerAttachments = {
   scope: string;
   manifest?: ComposerAttachmentManifest;
   version?: string;
+  sizes?: ReadonlyMap<string, number>;
   retire?: (attachment: ChatAttachment) => boolean;
 };
 type ComposerAttachmentMembership =
@@ -178,7 +182,9 @@ export class ChatComposerPersistence {
     return this.#durablePersistence.restoring;
   }
 
-  waitForSubmissionAttachments(policy?: "plain-text" | "known"): Promise<boolean> | undefined {
+  waitForSubmissionAttachments(
+    policy?: ChatAttachmentRecoveryPolicy,
+  ): Promise<boolean> | undefined {
     const state = this.#getState();
     const scope = state && this.#resolveDurableScope(state);
     const pending = scope && this.#unresolvedFor(scope);
@@ -189,12 +195,21 @@ export class ChatComposerPersistence {
       unresolved.manifest === undefined &&
       unresolved.version === undefined &&
       !state.chatGoalDraftMode;
-    if (policy === "known" && hasNoAttachmentReferences(pending)) {
+    if ((policy === "known" || policy === "copy") && hasNoAttachmentReferences(pending)) {
       return undefined;
     }
     if (pending.manifest) {
       const live = new Set(state.chatAttachments?.map(chatAttachmentDraftId));
-      if (pending.manifest.visible.every((id) => live.has(id))) {
+      const goal = state.chatGoalDraftMode;
+      const originalsAvailable =
+        policy !== "copy" ||
+        goal?.action !== "edit" ||
+        (pending.manifest.original ?? pending.manifest.visible).every((id) =>
+          goal.previousDraft.chatAttachments?.some(
+            (attachment) => chatAttachmentDraftId(attachment) === id,
+          ),
+        );
+      if (originalsAvailable && pending.manifest.visible.every((id) => live.has(id))) {
         return undefined;
       }
     }
@@ -220,6 +235,25 @@ export class ChatComposerPersistence {
             hasNoAttachmentReferences(unresolved)))
       );
     });
+  }
+
+  unresolvedAttachmentBytes(ready: readonly ChatAttachment[]): number {
+    const pending = this.#unresolvedFor(this.durableScope);
+    if (!pending) {
+      return 0;
+    }
+    const editing = this.#getState()?.chatGoalDraftMode?.action === "edit";
+    if (!pending.manifest) {
+      return editing ? Infinity : 0;
+    }
+    const live = new Set(ready.map(chatAttachmentDraftId));
+    let bytes = 0;
+    for (const id of composerAttachmentIds(pending.manifest)) {
+      if (!live.has(id)) {
+        bytes += pending.sizes?.get(id) ?? (editing ? Infinity : 0);
+      }
+    }
+    return bytes;
   }
 
   retireUnresolvedAttachments(retire: (attachment: ChatAttachment) => boolean) {
@@ -608,13 +642,8 @@ export class ChatComposerPersistence {
           isIncognitoComposerScope(state, snapshot.scope))
       ) {
         this.#retireDurableScope(snapshot.durable.scope, snapshot.draftRevision);
-      } else if (!this.#unresolvedFor(snapshot.durable.scope)) {
-        void this.#durablePersistence.persist(snapshot.durable);
-      } else if (snapshot.durable.attachmentManifest) {
-        const fence = this.#durablePersistence.pendingRestoreFence(snapshot.durable.scope);
-        if (fence && snapshot.draftRevision > fence.expectedRevision) {
-          void this.#durablePersistence.persist({ ...snapshot.durable, ...fence });
-        }
+      } else {
+        void this.#persistDurable(snapshot.durable);
       }
     }
     if (status === "persisted" && this.#pending === snapshot) {
@@ -632,6 +661,18 @@ export class ChatComposerPersistence {
       };
     }
     return { status };
+  }
+
+  #persistDurable(snapshot: DurableChatComposerSnapshot) {
+    if (!this.#unresolvedFor(snapshot.scope)) {
+      return this.#durablePersistence.persist(snapshot);
+    }
+    if (snapshot.attachmentManifest) {
+      const fence = this.#durablePersistence.pendingRestoreFence(snapshot.scope);
+      if (fence && snapshot.revision > fence.expectedRevision) {
+        return this.#durablePersistence.persist({ ...snapshot, ...fence });
+      }
+    }
   }
 
   #clearTimer() {
@@ -858,15 +899,15 @@ export class ChatComposerPersistence {
           unresolvedAttachments: unresolved !== undefined,
           signature: this.#currentContentSignature(state),
           inputGeneration: this.#observeEditableInput(state),
-          onAttachmentsFound: (version, manifest, editing, input) => {
+          onAttachmentsFound: ({ version, manifest, editing, input, sizes }) => {
             const queued = this.#pending;
-            const previous =
-              queued ?? (input && this.#isUnchanged(state) ? this.#lastPersisted : null);
+            const previous = queued ?? (this.#isUnchanged(state) ? this.#lastPersisted : null);
             if (input) {
               this.#restoreEditableInput(state, input, this.#forceDurableOwnerRestore);
             }
             const pending = this.#retainUnresolved(scope);
             pending.version ??= version;
+            pending.sizes = sizes;
             if (pending.manifest === undefined && manifest) {
               pending.manifest = manifest;
               const nowEditing = state.chatGoalDraftMode?.action === "edit";
@@ -874,25 +915,37 @@ export class ChatComposerPersistence {
                 this.setUnresolvedGoalAttachmentVisibility(nowEditing);
               }
             }
-            if (input) {
-              if (
-                previous?.durable &&
-                isChatComposerOwnerCurrent(state, previous.owner) &&
-                durableComposerScopeIdentity(previous.durable.scope) === pending.scope
-              ) {
-                const snapshot = this.#snapshot(
-                  state,
-                  previous.draftRevision,
-                  previous.expectedDraftRevision,
-                );
-                if (queued) {
-                  this.#pending = snapshot;
-                } else {
-                  this.#lastPersisted = snapshot;
+            let receipt: { writeId: string; settling: Promise<boolean> } | undefined;
+            if (
+              previous?.durable &&
+              !previous.incognito &&
+              isChatComposerOwnerCurrent(state, previous.owner) &&
+              durableComposerScopeIdentity(previous.durable.scope) === pending.scope
+            ) {
+              const snapshot = this.#snapshot(
+                state,
+                previous.draftRevision,
+                previous.expectedDraftRevision,
+              );
+              if (snapshot.durable) {
+                snapshot.durable.writeId = previous.durable.writeId;
+              }
+              if (queued) {
+                this.#pending = snapshot;
+              } else {
+                this.#lastPersisted = snapshot;
+                if (snapshot.durable && snapshot.draftRevision > snapshot.expectedDraftRevision) {
+                  const settling = this.#persistDurable(snapshot.durable);
+                  if (settling) {
+                    receipt = { writeId: snapshot.durable.writeId, settling };
+                  }
                 }
               }
+            }
+            if (input) {
               this.#onRestored();
             }
+            return receipt;
           },
           onCurrentWins: (storedRevision, storedWriteId) => {
             const pending = this.#unresolvedFor(scope);
@@ -1004,8 +1057,19 @@ export class ChatComposerPersistence {
           expectedRevision: draft.revision,
           expectedWriteId: draft.writeId,
         };
+        const committed = this.#lastPersisted?.durable;
+        const committedWriteId =
+          !forceOwnerRestore &&
+          !retired &&
+          localWins &&
+          committed?.revision === latest &&
+          committed.writeId === draft.committedWriteId
+            ? draft.committedWriteId
+            : undefined;
         const adoptedRevision =
-          forceOwnerRestore || retired || (localWins && latest <= fence.expectedRevision)
+          forceOwnerRestore ||
+          retired ||
+          (localWins && !committedWriteId && latest <= fence.expectedRevision)
             ? nextDraftRevision(latest)
             : latest;
         this.#committedDraftRevision = adoptedRevision;
@@ -1016,11 +1080,19 @@ export class ChatComposerPersistence {
           adoptedRevision,
           attachmentVersion,
         );
-        if (!forceOwnerRestore && !localWins && this.#lastPersisted.durable && draft.writeId) {
-          this.#lastPersisted.durable.writeId = draft.writeId;
+        if (this.#lastPersisted.durable) {
+          if (committedWriteId) {
+            this.#lastPersisted.durable.writeId = committedWriteId;
+          } else if (!forceOwnerRestore && !localWins && draft.writeId) {
+            this.#lastPersisted.durable.writeId = draft.writeId;
+          }
         }
         writeTabSnapshot(state, this.#lastPersisted, attachmentVersion);
-        if ((forceOwnerRestore || localWins || retired) && this.#lastPersisted.durable) {
+        if (
+          !committedWriteId &&
+          (forceOwnerRestore || localWins || retired) &&
+          this.#lastPersisted.durable
+        ) {
           void this.#durablePersistence.persist({
             ...this.#lastPersisted.durable,
             ...fence,

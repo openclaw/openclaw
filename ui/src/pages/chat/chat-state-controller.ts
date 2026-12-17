@@ -90,8 +90,15 @@ export function createChatState<TState extends ChatPageHost>(
     }
     publishStateEffects();
   };
-  const readGoalMode = () => stateValue?.chatGoalDraftMode;
-  let attachmentReadsValue = new ChatAttachmentReadLifecycle(attachmentChanged, readGoalMode);
+  const attachmentRecoveryBudget = {
+    goalMode: () => stateValue?.chatGoalDraftMode,
+    missingBytes: (ready: Parameters<ChatComposerPersistence["unresolvedAttachmentBytes"]>[0]) =>
+      composerPersistence.unresolvedAttachmentBytes(ready),
+  };
+  let attachmentReadsValue = new ChatAttachmentReadLifecycle(
+    attachmentChanged,
+    attachmentRecoveryBudget,
+  );
   let attachmentDestination: ReturnType<typeof captureAttachmentDestination> | undefined;
   let publishedDraft: ReturnType<typeof composerDraft.read> | undefined;
   let publishedAttachmentReads: ChatAttachmentReadLifecycle | undefined;
@@ -228,14 +235,17 @@ export function createChatState<TState extends ChatPageHost>(
 
     takeAttachmentReads(): ChatAttachmentReadLifecycle {
       const reads = attachmentReadsValue;
-      attachmentReadsValue = new ChatAttachmentReadLifecycle(attachmentChanged, readGoalMode);
+      attachmentReadsValue = new ChatAttachmentReadLifecycle(
+        attachmentChanged,
+        attachmentRecoveryBudget,
+      );
       return reads;
     },
 
     adoptAttachmentReads(reads: ChatAttachmentReadLifecycle, state: TState): void {
       attachmentReadsValue.abortReads();
       attachmentReadsValue = reads;
-      reads.retarget(api.attachmentInputProps(state), attachmentChanged, readGoalMode);
+      reads.retarget(api.attachmentInputProps(state), attachmentChanged, attachmentRecoveryBudget);
     },
 
     attachmentInputProps(state: TState) {

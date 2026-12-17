@@ -18,6 +18,7 @@ import {
   chatAttachmentDraftId,
   rememberChatAttachmentDraftPayload,
 } from "./attachment-payload-store.ts";
+import { isPastedTextAttachment } from "./pasted-text-card.ts";
 
 export type DurableChatComposerSnapshot = Omit<
   DurableComposerDraft,
@@ -50,6 +51,7 @@ type RestoredDraft = Pick<
   attachments: ChatAttachment[];
   input?: RestoredComposerInput;
   preserveInput?: boolean;
+  committedWriteId?: string;
   writeId?: string;
 };
 
@@ -217,10 +219,7 @@ export class DurableChatComposerPersistence {
       this.resetRestoreScope();
       this.onConflict();
     }
-    return (
-      !payloadUnavailable &&
-      (result.status === "persisted" || result.status === "payload-too-large")
-    );
+    return !payloadUnavailable && result.status === "persisted";
   }
 
   async retire(scope: DurableComposerDraftScope, minimumRevision: number) {
@@ -236,12 +235,13 @@ export class DurableChatComposerPersistence {
     scope: DurableComposerDraftScope,
     prepare: () => Omit<RestoreBaseline, "scope"> & {
       onCurrentWins: (storedRevision: number, storedWriteId?: string) => void;
-      onAttachmentsFound: (
-        version: string,
-        manifest?: ComposerAttachmentManifest,
-        editing?: boolean,
-        input?: RestoredComposerInput,
-      ) => void;
+      onAttachmentsFound: (found: {
+        version: string;
+        manifest?: ComposerAttachmentManifest;
+        editing: boolean;
+        input?: RestoredComposerInput;
+        sizes: ReadonlyMap<string, number>;
+      }) => { writeId: string; settling: Promise<boolean> } | undefined;
     },
     current: () => {
       scope: DurableComposerDraftScope | null;
@@ -335,14 +335,22 @@ export class DurableChatComposerPersistence {
         draft.revision >= baseline.latestRevision
           ? draft
           : undefined;
-      if (hasAttachments && attachmentVersion !== undefined) {
-        onAttachmentsFound(
-          attachmentVersion,
-          admitted ? attachmentManifest : undefined,
-          draft?.goalMode?.action === "edit",
-          admittedInput,
-        );
-      }
+      const stored = draft ? [...draft.attachments, ...(draft.goalAttachments ?? [])] : [];
+      const receipt =
+        hasAttachments && draft && attachmentVersion !== undefined
+          ? onAttachmentsFound({
+              version: attachmentVersion,
+              manifest: admitted ? attachmentManifest : undefined,
+              editing: draft.goalMode?.action === "edit",
+              input: admittedInput,
+              sizes: new Map(
+                stored.map((attachment, index) => [
+                  durableComposerAttachmentId(attachment, index, draft.writeId),
+                  isPastedTextAttachment(attachment) ? 0 : attachment.blob.size,
+                ]),
+              ),
+            })
+          : undefined;
       const active = current();
       const writeId = result.status === "found" ? result.draft.writeId : result.writeId;
       if (
@@ -373,15 +381,13 @@ export class DurableChatComposerPersistence {
         )
       ) {
         try {
-          attachments = await hydrateDurableComposerAttachments(
-            [...draft.attachments, ...(draft.goalAttachments ?? [])],
-            draft.writeId,
-          );
+          attachments = await hydrateDurableComposerAttachments(stored, draft.writeId);
         } catch {
           restoreFailed();
           return undefined;
         }
       }
+      const committedWriteId = receipt && (await receipt.settling) ? receipt.writeId : undefined;
       const hydrated = current();
       if (!isCurrent(hydrated)) {
         return undefined;
@@ -394,6 +400,7 @@ export class DurableChatComposerPersistence {
             hydrated.inputGeneration !==
               (admittedInput ? active.inputGeneration : baseline.inputGeneration)),
         writeId,
+        committedWriteId,
         attachmentVersion,
         attachmentManifest,
         ...(admittedInput ? {} : { input: draft ?? { text: "" } }),

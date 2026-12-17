@@ -78,6 +78,20 @@ function holdComposerDraftLookup() {
   });
 }
 
+function holdNextAttachmentPreview() {
+  const held = createDeferred<() => void>();
+  const read = Object.getOwnPropertyDescriptor(FileReader.prototype, "readAsDataURL")
+    ?.value as FileReader["readAsDataURL"];
+  const reader = vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementationOnce(function (
+    this: FileReader,
+    blob: Blob,
+  ) {
+    held.resolve(() => read.call(this, blob));
+  });
+  onTestFinished(() => reader.mockRestore());
+  return held.promise;
+}
+
 it.each(["rewind", "retry", "retry without tab"] as const)(
   "settles saved attachment hydration with %s and reopens the expected bytes",
   async (operation) => {
@@ -188,6 +202,9 @@ const pendingRecoveryCases = [
   "staged Goal read restart",
   "commands without draft storage",
   "ordinary creation and durable reload",
+  "ordinary creation with an unread Goal original",
+  "file completed before metadata",
+  "reserved original before preview",
 ] as const;
 
 it.each(pendingRecoveryCases)(
@@ -222,7 +239,106 @@ it.each(pendingRecoveryCases)(
     const first = open();
     await first.persistence.restoring;
     const scope = first.persistence.durableScope!;
-    if (flow === "ordinary creation and durable reload") {
+    if (flow === "file completed before metadata" || flow === "reserved original before preview") {
+      first.state.chatAttachments = [{ id: "original", mimeType: "image/png", dataUrl: original }];
+      first.state.handleChatDraftChange("Original caption");
+      if (flow === "reserved original before preview") {
+        enterGoal(first);
+        first.owner.attachmentInputProps(first.state).onAttachmentsChange([]);
+      }
+      first.persistence.persistNow();
+      await expect
+        .poll(async () => {
+          const result = await draftApi.readDurableComposerDraft(scope);
+          return result.status === "found"
+            ? Promise.all(
+                [...result.draft.attachments, ...(result.draft.goalAttachments ?? [])].map(
+                  ({ blob }) => blob.text(),
+                ),
+              )
+            : result.status;
+        })
+        .toEqual(["original bytes"]);
+      if (flow === "reserved original before preview") {
+        await expect
+          .poll(() => draftApi.readDurableComposerDraft(scope))
+          .toMatchObject({
+            status: "found",
+            draft: {
+              goalMode: { action: "edit" },
+              attachments: [],
+              goalAttachments: [expect.anything()],
+            },
+          });
+      }
+      first.persistence.stop();
+      const lookup = holdComposerDraftLookup();
+      const view = open();
+      const releaseLookup = await lookup;
+      const bytes = () => view.state.chatAttachments.map(getChatAttachmentDataUrl);
+      const add = (text: string, name: string) =>
+        appendChatAttachmentFiles(
+          [new File([text], name, { type: "image/png" })],
+          view.owner.attachmentInputProps(view.state),
+        );
+      if (flow === "file completed before metadata") {
+        expect(add("added bytes", "added.png")).toBe(1);
+        await expect.poll(bytes).toEqual([added]);
+        view.state.chatReplyTarget = { messageId: "new-reply", text: "Newest reply" };
+        view.state.handleChatDraftChange("Newest caption");
+        view.persistence.persistNow();
+      } else {
+        view.state.hello = {
+          ...view.state.hello!,
+          policy: { maxPayload: 256 * 1024 + 34, attachments: { maxBytes: 25, maxImageBytes: 25 } },
+        };
+      }
+      const preview = holdNextAttachmentPreview();
+      releaseLookup();
+      const releasePreview = await preview;
+      try {
+        if (flow === "reserved original before preview") {
+          expect(add("individually fits", "too-big.png")).toBe(0);
+          expect(add("added bytes", "added.png")).toBe(1);
+          await expect.poll(bytes).toEqual([added]);
+          view.persistence.persistNow();
+        }
+        view.persistence.stop();
+        let reopened = open();
+        await reopened.persistence.restoring;
+        if (flow === "file completed before metadata") {
+          expect(reopened.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([
+            original,
+            added,
+          ]);
+          reopened.persistence.stop();
+          sessionStorage.removeItem(storageTargetForComposer(view.state).key);
+          reopened = open();
+          await reopened.persistence.restoring;
+        }
+        if (flow === "reserved original before preview") {
+          expect(reopened.state.chatGoalDraftMode?.action).toBe("edit");
+          reopened.owner.setGoalDraftMode(null);
+        } else {
+          expect(reopened.state.chatMessage).toBe("Newest caption");
+          expect(reopened.state.chatReplyTarget).toEqual({
+            messageId: "new-reply",
+            text: "Newest reply",
+          });
+        }
+        expect(reopened.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([
+          original,
+          added,
+        ]);
+      } finally {
+        releasePreview();
+      }
+      return;
+    }
+    if (
+      flow === "ordinary creation and durable reload" ||
+      flow === "ordinary creation with an unread Goal original"
+    ) {
       const pasted = "original notes";
       const pastedUrl = "data:text/plain;base64," + btoa(pasted);
       first.state.chatAttachments = [
@@ -239,43 +355,96 @@ it.each(pendingRecoveryCases)(
       await expect
         .poll(() => first.state.chatAttachments.map(getChatAttachmentDataUrl))
         .toEqual([pastedUrl, added]);
+      let source = first;
+      let releasePreview: (() => void) | undefined;
+      if (flow === "ordinary creation with an unread Goal original") {
+        first.owner
+          .attachmentInputProps(first.state)
+          .onAttachmentsChange(
+            first.state.chatAttachments.filter(({ id }) => id !== "original-card"),
+          );
+        first.persistence.persistNow();
+        await expect
+          .poll(() => draftApi.readDurableComposerDraft(scope))
+          .toMatchObject({
+            status: "found",
+            draft: {
+              attachments: [expect.objectContaining({ fileName: "added.png" })],
+              goalAttachments: [expect.anything()],
+            },
+          });
+        first.persistence.stop();
+        const lookup = holdComposerDraftLookup();
+        source = open();
+        const releaseLookup = await lookup;
+        const preview = createDeferred<() => void>();
+        const read = Object.getOwnPropertyDescriptor(FileReader.prototype, "readAsDataURL")
+          ?.value as FileReader["readAsDataURL"];
+        const reader = vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(function (
+          this: FileReader,
+          blob: Blob,
+        ) {
+          if (blob.type === "text/plain") {
+            preview.resolve(() => read.call(this, blob));
+          } else {
+            read.call(this, blob);
+          }
+        });
+        onTestFinished(() => reader.mockRestore());
+        releaseLookup();
+        releasePreview = await preview.promise;
+        reader.mockRestore();
+      }
+      reader.mockRestore();
       const nextKey = "agent:main:created-goal-draft";
-      const sessions = first.pane.context.sessions;
+      const sessions = source.pane.context.sessions;
       const create = vi.spyOn(sessions, "create").mockResolvedValue(nextKey);
       onTestFinished(() => create.mockRestore());
       const onSessionChange = vi.fn();
-      await expect(
-        createCapturedChatSession({
-          state: first.state,
-          context: first.pane.context,
-          sessions,
-          paneId: first.pane.paneId,
-          previousSessionKey: first.state.sessionKey,
-          expiredIncognito: false,
-          preservesBoard: false,
-          createParams: { agentId: "main", currentSessionKey: first.state.sessionKey },
-          readCreateAccess: () => ({ allowed: true, requiredScope: "operator.write" }),
-          confirmReset: async () => true,
-          isCurrent: () => true,
-          signal: new AbortController().signal,
-          onSessionChange,
-        }),
-      ).resolves.toBe(true);
+      const confirmed = createDeferred();
+      const creating = createCapturedChatSession({
+        state: source.state,
+        context: source.pane.context,
+        sessions,
+        paneId: source.pane.paneId,
+        previousSessionKey: source.state.sessionKey,
+        expiredIncognito: false,
+        preservesBoard: false,
+        createParams: { agentId: "main", currentSessionKey: source.state.sessionKey },
+        readCreateAccess: () => ({ allowed: true, requiredScope: "operator.write" }),
+        confirmReset: async () => {
+          confirmed.resolve();
+          return true;
+        },
+        isCurrent: () => true,
+        signal: new AbortController().signal,
+        onSessionChange,
+      });
+      await confirmed.promise;
+      await Promise.resolve();
+      try {
+        if (create.mock.calls.length) {
+          await creating;
+        }
+      } finally {
+        releasePreview?.();
+      }
+      await expect(creating).resolves.toBe(true);
       expect(onSessionChange).toHaveBeenCalledExactlyOnceWith(nextKey);
-      first.pane.sessionKey = nextKey;
-      getPaneTestRuntime(first.pane).synchronizeInputs({ sessionKey: true });
-      expect(first.state.sessionKey).toBe(nextKey);
-      const destination = first.persistence.durableScope!;
+      source.pane.sessionKey = nextKey;
+      getPaneTestRuntime(source.pane).synchronizeInputs({ sessionKey: true });
+      expect(source.state.sessionKey).toBe(nextKey);
+      const destination = source.persistence.durableScope!;
       expect(destination.scopeKey).not.toBe(scope.scopeKey);
-      first.persistence.persistChangedState();
+      source.persistence.persistChangedState();
       await expect
         .poll(() => draftApi.readDurableComposerDraft(destination))
         .toMatchObject({
           status: "found",
           draft: { text: "Goal objective", goalMode: { action: "edit" } },
         });
-      first.persistence.stop();
-      sessionStorage.removeItem(storageTargetForComposer(first.state).key);
+      source.persistence.stop();
+      sessionStorage.removeItem(storageTargetForComposer(source.state).key);
       const reopened = open(false);
       reopened.state.sessionKey = nextKey;
       reopened.persistence.restore();
