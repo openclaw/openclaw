@@ -298,26 +298,49 @@ describe("web session", () => {
       {
         payloadNode: { tag: "plaintext", content: "secret-child-node" },
         err: mexParseError,
+        opName: "NotificationUserReachoutTimelockUpdate",
+        isSessionRecordError: true,
       },
       "baileys child error summary",
+    );
+
+    const uploadResult = { message: "secret-note", detail: "secret-upload-detail" };
+    const uploadFailure = new Error(`upload failed, reason: ${JSON.stringify(uploadResult)}`);
+    childLogger?.warn?.(
+      {
+        trace: uploadFailure.stack ?? uploadFailure.message,
+        uploadResult,
+        response: { body: "secret-response" },
+        errors: [{ message: "secret-gql", reason: "secret-gql-reason" }],
+        error: `Error: secret-sync-stack\n    at sync`,
+        err: "secret-tctoken-message",
+        uploadError: "Error: secret-prekey-upload",
+        errorType: "Error",
+        count: 3,
+      },
+      "Error in uploading to media.example , retrying...",
     );
 
     await vi.waitFor(() => {
       const content = fsSync.readFileSync(logPath, "utf8");
       expect(content).toContain("baileys warning summary");
       expect(content).toContain("baileys child error summary");
+      expect(content).toContain("Error in uploading to media.example , retrying...");
     });
 
     const logContent = fsSync.readFileSync(logPath, "utf8");
     expect(logContent).toContain("ERR_DECRYPT");
     expect(logContent).toContain("422");
     expect(logContent).toContain("SyntaxError");
+    expect(logContent).toContain("NotificationUserReachoutTimelockUpdate");
+    expect(logContent).toContain("isSessionRecordError");
     expect(logContent).not.toContain("decrypt failed");
     expect(logContent).not.toContain("suppressed-debug");
     expect(logContent).not.toContain("suppressed-info");
     expect(logContent).not.toContain("suppressed-child-info");
     expect(logContent).not.toContain("secret");
     expect(logContent).not.toContain("plaintext");
+    expect(logContent).not.toContain("upload failed, reason");
   });
 
   it("advertises WhatsApp's live version over a stale Baileys pin, else logs the fallback", async () => {

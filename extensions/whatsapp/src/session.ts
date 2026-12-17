@@ -150,26 +150,42 @@ const BAILEYS_REDACTED_LOG_KEYS = new Set([
   "frame",
   "buffer",
   "bytes",
+  "trace",
+  "stack",
+  "result",
+  "uploadresult",
+  "response",
+  "res",
+  "errors",
 ]);
+
+const BAILEYS_ERROR_VALUE_KEYS = new Set(["err", "error", "e"]);
 
 const BAILEYS_LOG_MAX_DEPTH = 4;
 
 type BaileysPinoLogger = ReturnType<typeof toPinoLikeLogger>;
 
-function sanitizeBaileysErrorValue(value: Error): Record<string, unknown> {
-  const errRecord = value as Error & {
+function sanitizeBaileysErrorRecord(
+  value: Record<string, unknown>,
+  fallbackName?: string,
+): Record<string, unknown> | undefined {
+  const errRecord = value as {
+    name?: unknown;
     code?: unknown;
     errno?: unknown;
     syscall?: unknown;
     statusCode?: unknown;
     output?: { statusCode?: unknown };
   };
-  // Omit Error.message in non-verbose mode: parsers (e.g. JSON.parse SyntaxError on
-  // malformed protocol frames) can echo raw payload excerpts into exception text, while
-  // Baileys' own fixed log string and structured error metadata preserve diagnostics.
-  const out: Record<string, unknown> = {
-    name: value.name,
-  };
+  // Omit Error.message and Error.stack in non-verbose mode: parsers (e.g. JSON.parse
+  // SyntaxError on malformed protocol frames) and Baileys upload errors (which embed
+  // JSON.stringify(result) in Error.message/stack) can echo raw payloads into exception
+  // text, while Baileys' own fixed log string and structured error metadata preserve diagnostics.
+  const out: Record<string, unknown> = {};
+  const name = typeof errRecord.name === "string" ? errRecord.name : fallbackName;
+  if (name) {
+    out.name = name;
+  }
   if (typeof errRecord.code === "string" || typeof errRecord.code === "number") {
     out.code = errRecord.code;
   }
@@ -188,19 +204,42 @@ function sanitizeBaileysErrorValue(value: Error): Record<string, unknown> {
   if (statusCode !== undefined) {
     out.statusCode = statusCode;
   }
-  return out;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeBaileysErrorValue(value: Error): Record<string, unknown> {
+  return (
+    sanitizeBaileysErrorRecord(value as unknown as Record<string, unknown>, value.name) ?? {
+      name: value.name,
+    }
+  );
 }
 
 function shouldStripBaileysLogKey(key: string): boolean {
   const normalized = key.toLowerCase();
-  return BAILEYS_REDACTED_LOG_KEYS.has(normalized) || normalized.endsWith("node");
+  return (
+    BAILEYS_REDACTED_LOG_KEYS.has(normalized) ||
+    normalized.endsWith("node") ||
+    normalized.endsWith("trace") ||
+    normalized.endsWith("stack") ||
+    normalized.endsWith("result") ||
+    normalized.endsWith("response")
+  );
 }
 
-function sanitizeBaileysLogValue(
-  value: unknown,
-  depth: number,
-  seen: WeakSet<object>,
-): unknown {
+function isBaileysErrorValueKey(key: string): boolean {
+  const normalized = key.toLowerCase();
+  if (normalized.startsWith("is")) {
+    return false;
+  }
+  return (
+    BAILEYS_ERROR_VALUE_KEYS.has(normalized) ||
+    normalized.endsWith("err") ||
+    normalized.endsWith("error")
+  );
+}
+
+function sanitizeBaileysLogValue(value: unknown, depth: number, seen: WeakSet<object>): unknown {
   if (value === null || typeof value !== "object") {
     return value;
   }
@@ -223,6 +262,24 @@ function sanitizeBaileysLogValue(
   const sanitized: Record<string, unknown> = {};
   for (const [key, entryValue] of Object.entries(value)) {
     if (shouldStripBaileysLogKey(key)) {
+      continue;
+    }
+    if (isBaileysErrorValueKey(key)) {
+      if (entryValue instanceof Error) {
+        sanitized[key] = sanitizeBaileysErrorValue(entryValue);
+      } else if (
+        entryValue !== null &&
+        typeof entryValue === "object" &&
+        !Array.isArray(entryValue) &&
+        !(entryValue instanceof Uint8Array) &&
+        !ArrayBuffer.isView(entryValue) &&
+        !(entryValue instanceof ArrayBuffer)
+      ) {
+        const sanitizedErr = sanitizeBaileysErrorRecord(entryValue as Record<string, unknown>);
+        if (sanitizedErr) {
+          sanitized[key] = sanitizedErr;
+        }
+      }
       continue;
     }
     const nextValue = sanitizeBaileysLogValue(entryValue, depth + 1, seen);
