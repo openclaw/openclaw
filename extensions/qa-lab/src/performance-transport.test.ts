@@ -1,0 +1,353 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, expect, it } from "vitest";
+import { runQaGatewayCliCommand } from "./gateway-child-command.js";
+import { QaGatewayChildLifecycle } from "./gateway-child-lifecycle.js";
+import { resolveQaNodeExecPath } from "./node-exec.js";
+import { createQaPerformanceTransport } from "./performance-transport.js";
+
+const nodeExecPath = await resolveQaNodeExecPath();
+
+const cleanups: Array<() => Promise<unknown>> = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).toReversed()) {
+    await cleanup();
+  }
+});
+
+async function directory() {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "qa-native-transport-test-"));
+  cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
+  return root;
+}
+
+it(
+  "projects bootstrap stdin, fixture writes, imports and profiles through a real target CLI",
+  { timeout: 30_000 },
+  async () => {
+    const root = await directory();
+    const outputDir = path.join(root, "output");
+    const tempRoot = path.join(root, "runtime");
+    const candidateHome = path.join(root, "candidate");
+    await Promise.all([outputDir, tempRoot, candidateHome].map((dir) => fs.mkdir(dir)));
+    const configPath = path.join(tempRoot, "openclaw.json");
+    const stateDir = path.join(tempRoot, "state");
+    await fs.mkdir(stateDir);
+    await fs.mkdir(path.join(tempRoot, "workspace"));
+    await fs.symlink(root, path.join(tempRoot, "workspace/repo"), "dir");
+    await fs.writeFile(configPath, JSON.stringify({ workspace: tempRoot }));
+    const observer = fileURLToPath(new URL("./performance-observer.mjs", import.meta.url));
+    const profiler = fileURLToPath(new URL("./performance-profiler.mjs", import.meta.url));
+    const pids: number[] = [];
+    const transport = await createQaPerformanceTransport({
+      outputDir,
+      imports: [observer, profiler],
+      onProcessSpawn: (pid) => pids.push(pid),
+      transport: {
+        prefix: ["/usr/bin/env"],
+        binary: nodeExecPath,
+        cwd: candidateHome,
+        env: { HOME: candidateHome, PATH: "/usr/bin:/bin" },
+        gatewayProxy: ["unused"],
+        cleanupProxy: ["unused"],
+      },
+    });
+    expect(transport).toBeDefined();
+    cleanups.push(() => transport!.stop());
+    const cli = path.join(root, "openclaw.mjs");
+    await fs.writeFile(
+      cli,
+      `
+import fs from "node:fs";
+import assert from "node:assert/strict";
+assert.equal(process.env.GH_TOKEN,undefined);
+assert.equal(process.env.AWS_SECRET_ACCESS_KEY,undefined);
+assert.equal(process.env.OPENCLAW_QA_SOURCE_DRIVER_TOKEN,undefined);
+assert.equal(process.env.NODE_OPTIONS,undefined);
+assert.notEqual(process.env.OPENCLAW_CONFIG_PATH,${JSON.stringify(configPath)});
+const config=JSON.parse(fs.readFileSync(process.env.OPENCLAW_CONFIG_PATH,"utf8"));
+assert.equal(config.workspace,process.env.OPENCLAW_QA_TEMP_ROOT);
+assert.equal(fs.existsSync(process.env.OPENCLAW_QA_TEMP_ROOT+'/workspace/repo'),false);
+let input=""; for await(const chunk of process.stdin) input+=chunk;
+config.fixture={input,pid:process.pid};
+fs.writeFileSync(process.env.OPENCLAW_CONFIG_PATH,JSON.stringify(config));
+fs.writeFileSync(process.env.OPENCLAW_STATE_DIR+"/auth-profiles.json",JSON.stringify({mock:input}));
+await new Promise(resolve=>setTimeout(resolve,100));
+process.stdout.write(JSON.stringify({pid:process.pid,config:process.env.OPENCLAW_CONFIG_PATH,args:process.argv.slice(2)}));
+`,
+    );
+    const lifetime = new QaGatewayChildLifecycle();
+    cleanups.push(() => lifetime.stop());
+    const command = transport!.wrapCommand({
+      executablePath: nodeExecPath,
+      argsPrefix: [cli],
+      cwd: root,
+    });
+    const result = await runQaGatewayCliCommand({
+      lifetime,
+      executablePath: command.executablePath,
+      argsPrefix: ["--import", profiler, "--import", observer, ...command.argsPrefix!],
+      args: ["agent", "--local", "fixture"],
+      cwd: root,
+      stdin: "sk-qa-mock-only\n",
+      env: {
+        ...process.env,
+        GH_TOKEN: "do-not-forward",
+        AWS_SECRET_ACCESS_KEY: "do-not-forward",
+        OPENCLAW_QA_SOURCE_DRIVER_TOKEN: "do-not-forward",
+        OPENCLAW_CONFIG_PATH: configPath,
+        OPENCLAW_STATE_DIR: stateDir,
+        OPENCLAW_QA_TEMP_ROOT: tempRoot,
+        OPENCLAW_QA_PERFORMANCE_RUNTIME_SAMPLES: path.join(outputDir, "observations.jsonl"),
+        OPENCLAW_QA_PERFORMANCE_PROFILE_DIR: path.join(outputDir, "profiling"),
+      },
+    });
+    const target = JSON.parse(result);
+    expect(target.args).toEqual(["agent", "--local", "fixture"]);
+    expect(pids).toContain(target.pid);
+    const config = JSON.parse(await fs.readFile(configPath, "utf8"));
+    expect(config.fixture.input).toBe("sk-qa-mock-only\n");
+    expect(config.workspace).toBe(tempRoot);
+    expect(
+      JSON.parse(await fs.readFile(path.join(stateDir, "auth-profiles.json"), "utf8")),
+    ).toEqual({ mock: "sk-qa-mock-only\n" });
+    const profiles = await fs.readdir(path.join(outputDir, "profiling"));
+    expect(profiles.some((file) => file.endsWith(".cpuprofile"))).toBe(true);
+    expect(profiles.some((file) => file.endsWith(".heapsnapshot.br"))).toBe(true);
+    expect(target.pid).toBeGreaterThan(1);
+    await transport!.stop({ keepTemp: true });
+    expect((await fs.stat(transport!.project(tempRoot))).isDirectory()).toBe(true);
+  },
+);
+
+it("rejects credential-bearing transport environments before launch", async () => {
+  const root = await directory();
+  await expect(
+    createQaPerformanceTransport({
+      outputDir: root,
+      imports: [],
+      onProcessSpawn: () => {},
+      transport: {
+        prefix: ["/usr/bin/env"],
+        binary: nodeExecPath,
+        cwd: root,
+        env: { HOME: root, GH_TOKEN: "secret" },
+        gatewayProxy: ["unused"],
+        cleanupProxy: ["unused"],
+      },
+    }),
+  ).rejects.toThrow("secretless minimal environment");
+});
+
+it(
+  "does not follow a candidate readback symlink into evaluator files",
+  { timeout: 10_000 },
+  async () => {
+    const root = await directory();
+    const tempRoot = path.join(root, "runtime");
+    await fs.mkdir(tempRoot);
+    const protectedFile = path.join(root, "protected");
+    await fs.writeFile(protectedFile, "evaluator-only");
+    const transport = await createQaPerformanceTransport({
+      outputDir: path.join(root, "output"),
+      imports: [],
+      onProcessSpawn: () => {},
+      transport: {
+        prefix: ["/usr/bin/env"],
+        binary: nodeExecPath,
+        cwd: root,
+        env: { HOME: root, PATH: "/usr/bin:/bin" },
+        gatewayProxy: ["unused"],
+        cleanupProxy: ["unused"],
+      },
+    });
+    cleanups.push(() => transport!.stop());
+    transport!.stage(tempRoot);
+    await transport!.run(
+      nodeExecPath,
+      [
+        "-e",
+        `require("node:fs").symlinkSync(${JSON.stringify(protectedFile)},process.env.OPENCLAW_QA_TEMP_ROOT+"/escape")`,
+      ],
+      { OPENCLAW_QA_TEMP_ROOT: tempRoot },
+      root,
+    );
+    await expect(fs.lstat(path.join(tempRoot, "escape"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(protectedFile, "utf8")).toBe("evaluator-only");
+  },
+);
+
+it(
+  "leaves persistent Gateway lifetime to the owning lifecycle, not the CLI deadline",
+  { timeout: 15000 },
+  async () => {
+    const root = await directory();
+    const tempRoot = path.join(root, "runtime");
+    const candidate = path.join(root, "candidate");
+    await fs.mkdir(tempRoot);
+    await fs.mkdir(candidate);
+    const clock = path.join(root, "clock.mjs");
+    await fs.writeFile(
+      clock,
+      "const native = globalThis.setTimeout; globalThis.setTimeout = (callback, delay, ...args) => native(callback, Math.min(delay, 30), ...args);\n",
+    );
+    const transport = await createQaPerformanceTransport({
+      outputDir: path.join(root, "output"),
+      imports: [],
+      onProcessSpawn: () => {},
+      transport: {
+        prefix: ["/usr/bin/env"],
+        binary: nodeExecPath,
+        cwd: root,
+        env: { HOME: candidate, PATH: "/usr/bin:/bin" },
+        gatewayProxy: ["unused"],
+        cleanupProxy: ["unused"],
+      },
+    });
+    cleanups.push(() => transport!.stop());
+    const lifetime = new QaGatewayChildLifecycle();
+    cleanups.push(() => lifetime.stop());
+    const command = transport!.wrapCommand({ executablePath: nodeExecPath, cwd: root });
+    const child = spawn(
+      nodeExecPath,
+      [
+        "--import",
+        clock,
+        command.executablePath,
+        "-e",
+        "process.stdout.write('ready');setInterval(()=>{},1000)",
+        "gateway",
+        "run",
+      ],
+      {
+        cwd: root,
+        env: { OPENCLAW_QA_TEMP_ROOT: tempRoot },
+        detached: true,
+        stdio: ["pipe", "pipe", "pipe"],
+      },
+    );
+    lifetime.register(child, null);
+    let diagnostics = "";
+    child.stderr.on("data", (chunk) => {
+      diagnostics += chunk.toString();
+    });
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(
+        () => reject(new Error("fixture Gateway startup timed out")),
+        5000,
+      );
+      child.stdout.once("data", () => {
+        clearTimeout(timeout);
+        resolve();
+      });
+      child.once("close", (code) => {
+        clearTimeout(timeout);
+        reject(new Error(`fixture Gateway exited ${code}`));
+      });
+    });
+    await new Promise((resolve) => {
+      setTimeout(resolve, 120);
+    });
+    expect(child.exitCode).toBeNull();
+    expect(diagnostics).toBe("");
+    expect((await lifetime.stop()).process).toBe("confirmed-stopped");
+  },
+);
+
+it("exports final artifacts without recreating an already finalized runtime", async () => {
+  const root = await directory();
+  const tempRoot = path.join(root, "runtime");
+  const outputDir = path.join(root, "output");
+  const artifact = path.join(outputDir, "final.json");
+  await fs.mkdir(tempRoot);
+  await fs.writeFile(path.join(tempRoot, "config.json"), '{"fixture":true}');
+  const transport = await createQaPerformanceTransport({
+    outputDir,
+    imports: [],
+    onProcessSpawn: () => {},
+    transport: {
+      prefix: ["/usr/bin/env"],
+      binary: nodeExecPath,
+      cwd: root,
+      env: { HOME: root, PATH: "/usr/bin:/bin" },
+      gatewayProxy: ["unused"],
+      cleanupProxy: ["unused"],
+    },
+  });
+  let stopped = false;
+  cleanups.push(() => (stopped ? Promise.resolve() : transport!.stop()));
+  await transport!.run(
+    nodeExecPath,
+    ["-e", "require('node:fs').writeFileSync(process.argv[1],'final evidence')", artifact],
+    { OPENCLAW_QA_TEMP_ROOT: tempRoot },
+    root,
+  );
+  await fs.rm(tempRoot, { recursive: true });
+  await fs.rm(artifact);
+  await transport!.stop();
+  stopped = true;
+  await expect(fs.stat(tempRoot)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await fs.readFile(artifact, "utf8")).toBe("final evidence");
+});
+
+it(
+  "reads diagnostic contents individually instead of embedding them in the manifest",
+  { timeout: 30_000 },
+  async () => {
+    const root = await directory();
+    const outputDir = path.join(root, "output");
+    const tempRoot = path.join(root, "runtime");
+    const recorder = path.join(root, "record.mjs");
+    const requests = path.join(root, "requests.jsonl");
+    await fs.mkdir(tempRoot);
+    await fs.writeFile(
+      recorder,
+      `
+import fs from "node:fs";
+import { spawnSync } from "node:child_process";
+const input = fs.readFileSync(0);
+const request = JSON.parse(input.toString());
+fs.appendFileSync(${JSON.stringify(requests)}, JSON.stringify({op:request.op,path:request.path})+"\\n");
+const result = spawnSync(process.argv[2],process.argv.slice(3),{input,stdio:["pipe","inherit","inherit"]});
+process.exitCode = result.status ?? 1;
+`,
+    );
+    const transport = await createQaPerformanceTransport({
+      outputDir,
+      imports: [],
+      onProcessSpawn: () => {},
+      transport: {
+        prefix: [nodeExecPath, recorder],
+        binary: nodeExecPath,
+        cwd: root,
+        env: { HOME: root, PATH: "/usr/bin:/bin" },
+        gatewayProxy: ["unused"],
+        cleanupProxy: ["unused"],
+      },
+    });
+    cleanups.push(() => transport!.stop());
+    const artifact = path.join(outputDir, "diagnostic.bin");
+    const result = await transport!.run(
+      nodeExecPath,
+      [
+        "-e",
+        "require('node:fs').writeFileSync(process.argv[1], Buffer.alloc(32 * 1024, 0xab))",
+        artifact,
+      ],
+      { OPENCLAW_QA_TEMP_ROOT: tempRoot },
+      root,
+    );
+    expect(result.code).toBe(0);
+    const bytes = await fs.readFile(artifact);
+    expect(bytes.length).toBe(32 * 1024);
+    expect(bytes.every((value) => value === 0xab)).toBe(true);
+    const recorded = (await fs.readFile(requests, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(recorded).toContainEqual({ op: "read", path: "artifacts/diagnostic.bin" });
+  },
+);

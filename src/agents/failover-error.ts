@@ -539,6 +539,8 @@ export function describeFailoverError(err: unknown): {
   message: string;
   rawError?: string;
   agentResponse?: FailoverError["agentResponse"];
+  timeout?: FailoverError["timeout"];
+  cliTimeout?: CliTimeoutContext;
   rateLimitRetriesExhausted?: number;
   rateLimitResetAt?: number;
   rateLimitAccounts?: FailoverError["rateLimitAccounts"];
@@ -564,6 +566,8 @@ export function describeFailoverError(err: unknown): {
       message: err.message,
       rawError: err.rawError,
       agentResponse: err instanceof FailoverError ? err.agentResponse : undefined,
+      timeout: err.timeout,
+      cliTimeout: err.cliTimeout,
       rateLimitRetriesExhausted: err.rateLimitRetriesExhausted,
       rateLimitResetAt: err.rateLimitResetAt,
       rateLimitAccounts: err.rateLimitAccounts,

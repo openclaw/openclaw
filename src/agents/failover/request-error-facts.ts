@@ -5,6 +5,7 @@ import {
   extractErrorHttpStatus,
   formatTransportErrorCopy,
 } from "../../shared/assistant-error-format.js";
+import { classifyProviderRuntimeFailureKind } from "../embedded-agent-helpers/provider-runtime-failure.js";
 import { describeFailoverError } from "../failover-error.js";
 import { AgentHarnessModelRequestPolicyError } from "../harness/errors.js";
 import { MODEL_FALLBACK_SKIPPED_CODE } from "../model-fallback.types.js";
@@ -45,7 +46,20 @@ export function resolveReplyFailoverFacts(
       ? undefined
       : (agentMessage ??
         (!route ? summary.rawError : route.errorIsProviderDiagnostic ? routeError : undefined));
-  const providerStatus = described.status ?? extractErrorHttpStatus(providerDiagnostic ?? "")?.code;
+  const diagnosticStatus = extractErrorHttpStatus(providerDiagnostic ?? "")?.code;
+  const providerStatus = described.status ?? diagnosticStatus;
+  const providerRuntimeFailureKind =
+    route &&
+    agentResponse !== null &&
+    classifyProviderRuntimeFailureKind(
+      {
+        provider: route.provider,
+        message: providerDiagnostic,
+        code: described.code,
+        status: providerStatus === 408 ? diagnosticStatus : providerStatus,
+      },
+      { providerPlugin: null },
+    );
   const status = extractErrorHttpStatus(rawError)?.code ?? described.status;
   const reason =
     described.reason ?? classifyFailoverReason(rawError, { provider: described.provider });
@@ -82,6 +96,9 @@ export function resolveReplyFailoverFacts(
       provider: route.provider,
       model: route.model,
       failoverReason: reason || undefined,
+      ...((providerRuntimeFailureKind === "connection" || providerRuntimeFailureKind === "dns") && {
+        providerRuntimeFailureKind,
+      }),
       httpStatus: providerStatus,
       rateLimitResetAt,
       providerErrorCode:

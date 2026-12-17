@@ -51,6 +51,8 @@ export type FallbackAttemptRecord = {
   agentResponse?: FailoverError["agentResponse"];
   /** The attempt's error is the underlying provider diagnostic, not a formatted failure. */
   errorIsProviderDiagnostic?: true;
+  timeout?: FailoverError["timeout"];
+  cliTimeout?: CliTimeoutContext;
   rateLimitRetriesExhausted?: number;
   rateLimitResetAt?: number;
   rateLimitAccounts?: RateLimitAccountResets;
@@ -75,7 +77,9 @@ export class FailoverError extends Error {
   readonly lane?: string;
   readonly suspend?: boolean;
   readonly cliTimeout?: CliTimeoutContext;
-  readonly timeout?: Pick<AgentRunTerminalOutcome, "timeoutPhase" | "providerStarted">;
+  readonly timeout?: Pick<AgentRunTerminalOutcome, "timeoutPhase" | "providerStarted"> & {
+    retryCount?: number;
+  };
   readonly attempts?: readonly FallbackAttemptRecord[];
   readonly requested?: { provider: string; model: string };
   readonly soonestCooldownExpiry?: number | null;

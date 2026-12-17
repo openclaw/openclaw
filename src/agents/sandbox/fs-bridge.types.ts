@@ -32,16 +32,6 @@ export type SandboxFsStat = {
 };
 
 export type SandboxFsBridge = {
-  resolveMemoryResource?(params: {
-    filePath: string;
-    cwd?: string;
-    signal?: AbortSignal;
-  }):
-    | { version: 1; id: string; relativePath: string }
-    | undefined
-    | Promise<{ version: 1; id: string; relativePath: string } | undefined>;
-  withMemoryMutation?<T>(operation: () => Promise<T>, signal?: AbortSignal): Promise<T>;
-  readMemoryResource?(params: Parameters<SandboxFsBridge["readFile"]>[0]): Promise<Buffer>;
   readonly pathMappings?: readonly { readonly hostRoot: string; readonly containerRoot: string }[];
   resolvePath(params: { filePath: string; cwd?: string }): SandboxResolvedPath;
   resolveReadPolicyPath?(params: {

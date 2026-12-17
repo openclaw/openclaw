@@ -350,7 +350,9 @@ export async function detectAppGuidedLmstudioAvailability(
     return false;
   }
   const discovery = await fetchLmstudioModels(connection.discoveryRequest);
-  return discovery.reachable && !discovery.invalidModelList;
+  // Other servers share this port. A missing native route would prompt
+  // the operator to load a model into the wrong server.
+  return discovery.reachable && discovery.status !== 404 && !discovery.invalidModelList;
 }
 
 export async function promptAndConfigureLmstudioInteractive(params: {

@@ -165,6 +165,7 @@ export function createReadonlySessionHistoryReader(
             maxBytes,
             maxLines: 1000,
             maxMessages: 1000,
+            sinceUsageBoundary: true,
           }).events.map(({ event }) => asOptionalRecord(event)?.message),
         ),
       ),
