@@ -126,6 +126,29 @@ fails the run. `OpenClawUITests` selectors run through their own scheme. Set
 failures and counts; the full log and `.xcresult` stay in
 `apps/ios/build/TestResults`.
 
+The **iOS Release E2E** workflow's manual `capability_fidelity` option runs one fresh
+stock/SimSlim pair through `OpenClawUITests/SimulatorCapabilityFidelityUITests`.
+It checks a satisfied network path and an owned loopback response, then actual
+Notification Center delivery and exact-request removal in the foreground app,
+preserving a separate delivered notification and a pending probe request.
+The UI tests launch the app with isolated fixture data and observe a Debug-only
+probe; they do not grant permissions or dismiss permission prompts. Notification permission
+is provisional, so this does not qualify alerts, sounds, Health, StoreKit, or
+paired Watch behavior. The workflow owns and deletes both simulators; do not run
+the opt-in suite against a daily-use simulator. Its proof is functional evidence,
+not a performance comparison or release UI qualification.
+Simulator boot/readiness and cleanup remain required. CPU-idle admission belongs
+to the timing runs; this functional card can run while the host is busy.
+The capability card owns a loopback mock and does not install or start a Gateway.
+Cold notification-service admission allows up to 60 seconds for the initial
+settings read and requires an undecided permission state. Authorization and each
+delivery/removal operation retain their 10-second limits. The notification UI
+test allows 160 seconds to observe the complete sequence. The manual workflow
+counts setup against a 75-minute execution budget from its first step, leaving
+headroom within the 90-minute job for cancellation, owned cleanup and upload.
+Setup steps are individually bounded; their combined capability-mode limits are
+under 70 minutes, so a stalled installer cannot consume the finalization window.
+
 Run `OpenClawWatchTests` through the `OpenClawWatchApp` scheme for configuration,
 call lifecycle, and native codec coverage. These tests and signed simulator
 builds do not prove a real Watch microphone/speaker route, background audio,

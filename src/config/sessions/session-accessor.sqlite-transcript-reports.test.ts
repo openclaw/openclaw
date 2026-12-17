@@ -47,7 +47,10 @@ import {
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { createRetainedSkillsSnapshotFixture } from "./session-skills-snapshot.test-support.js";
 import { readSessionTranscriptAnchorsAsync } from "./session-transcript-anchor-read.js";
-import { readTranscriptReportEvent } from "./session-transcript-report-read.js";
+import {
+  canRuleOutTranscriptReport,
+  readTranscriptReportEvent,
+} from "./session-transcript-report-read.js";
 import { messageEvent } from "./transcript-message.test-support.js";
 import {
   createTranscriptEventInserter,
@@ -261,6 +264,24 @@ describe("SQLite report payload selection", () => {
       },
     );
     expect(transcriptSnapshot(db)).toEqual(before);
+  });
+
+  it("checks the active branch when another branch has a matching report", async () => {
+    const db = await seedEvents([
+      messageEvent("root", null, { role: "user", content: "start" }),
+      { type: "custom_message", id: "off-branch", parentId: "root", ...statusReport("other") },
+      messageEvent("tail", "root", { role: "user", content: "active" }),
+    ]);
+    expect(canRuleOutTranscriptReport({ db }, scope.sessionId, ["absent"])).toBe(true);
+    expect(canRuleOutTranscriptReport({ db }, scope.sessionId, ["absent", "status"])).toBe(false);
+    expect(await readLatestSessionTranscriptReport(scope, ["status"])).toEqual({
+      ok: true,
+      value: undefined,
+    });
+    db.prepare(
+      "UPDATE transcript_events SET event_json = '{' WHERE session_id = ? AND seq = 1",
+    ).run(scope.sessionId);
+    await expect(readLatestSessionTranscriptReport(scope, ["absent"])).rejects.toThrow();
   });
 
   it("reuses the compiled payload read across sessions and sequences", async () => {
@@ -682,6 +703,9 @@ describe("SQLite report payload selection", () => {
         selectReport.mockClear();
       }
       const before = transcriptSnapshot(db);
+      await expect(readLatestSessionTranscriptReport(scope, ["absent"])).rejects.toThrow(
+        kind === "compressed facts" ? "Invalid compressed transcript report facts" : SyntaxError,
+      );
       await expect(appendSessionTranscriptReport(scope, report)).rejects.toThrow(
         kind === "compressed facts" ? "Invalid compressed transcript report facts" : SyntaxError,
       );

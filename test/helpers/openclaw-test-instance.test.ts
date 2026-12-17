@@ -361,7 +361,8 @@ if (kind === "late-refuse") {
   process.exit(1);
 }
 if (kind === "terminal-drain" || kind === "refusal-drain") {
-  const draining = spawn(process.execPath, ["-e", 'const fs = require("node:fs");const release = process.argv[1];const deadline = Date.now() + 5_000;const timer = setInterval(() => { if (fs.existsSync(release) || Date.now() >= deadline) clearInterval(timer); }, 10);', tracePath + ".draining-release"], { detached: true, stdio: ["ignore", "ignore", "inherit"] });
+  // Only Linux's subreaper adopts a setsid child. Other POSIX custody is the process group, so the reaped writer stays in it there.
+  const draining = spawn(process.execPath, ["-e", 'const fs = require("node:fs");const release = process.argv[1];const deadline = Date.now() + 5_000;const timer = setInterval(() => { if (fs.existsSync(release) || Date.now() >= deadline) clearInterval(timer); }, 10);', tracePath + ".draining-release"], { detached: kind === "refusal-drain" || process.platform === "linux", stdio: ["ignore", "ignore", "inherit"] });
   draining.unref();
   recordFixtureProcess(draining.pid);
   writeFileSync(tracePath + ".draining-pid", String(draining.pid));
@@ -581,7 +582,9 @@ describe("openclaw test instance", () => {
   it("reserves its idle port through refusal, CLI work, and stopped restarts", async ({
     signal,
   }) => {
-    const { instance, readAttempts } = await createFakeGateway("unrelated,cli,ready,ready");
+    const { instance, readAttempts } = await createFakeGateway("unrelated,cli,ready,ready", {
+      signal,
+    });
     const reserved = {
       created: await isPortReserved(instance.port),
       refused: false,
@@ -636,7 +639,7 @@ describe("openclaw test instance", () => {
   it("releases reservation probe connections before startup and terminal cleanup", async ({
     signal,
   }) => {
-    const { instance } = await createFakeGateway("ready");
+    const { instance } = await createFakeGateway("ready", { signal });
     const serverSpy = vi.spyOn(net, "createServer");
     const probe = net.connect(instance.port, "127.0.0.1");
     try {

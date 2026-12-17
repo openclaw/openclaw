@@ -74,7 +74,7 @@ Rules:
 
 - First non-empty line only. The JSON line is stripped before TTS playback.
 - Unknown keys are ignored.
-- `once: true` applies to the current reply only. Without it, the voice becomes the new Talk mode default.
+- `once: true` applies to the current reply only. Without it, the voice becomes the new Talk mode default. On macOS and iOS, persistent voice and model overrides last until the speech provider changes; refreshing the same provider keeps them.
 
 Supported keys: `voice` / `voice_id` / `voiceId`, `model` / `model_id` / `modelId`, `speed`, `rate` (WPM), `stability`, `similarity`, `style`, `speakerBoost`, `seed`, `normalize`, `lang`, `output_format`, `latency_tier`, `once`.
 
@@ -203,6 +203,12 @@ Platform fallback for browser and Gateway-owned WebRTC, including Android Talk
 and Discord. Public GPT-Live, direct backend sockets, and unlisted GPT-Live routes remain
 Platform-key-only.
 
+For Gateway-backed Talk speech, a model supplied with the request takes precedence
+over the Talk provider's model setting, then its TTS model setting. When neither
+setting pins a model, Talk uses the first supported model for that provider in
+`agents.defaults.voiceModel` before falling back to the provider's default.
+The resolved `talk.config` response uses the same selection.
+
 | Key                                      | Default                                     | Notes                                                                                                                                                                                                                                                          |
 | ---------------------------------------- | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `agentId`                                | configured default agent                    | Owns Talk sessions created without an explicit agent-scoped session key.                                                                                                                                                                                       |
@@ -233,7 +239,7 @@ settings from Voice Call, Doctor copies them into Talk while preserving explicit
 Talk settings and backing up the config. Later Voice Call edits no longer change
 realtime Talk. See [Talk realtime migration](/gateway/doctor/config-migrations#talk-realtime-inheritance).
 
-`talk.catalog` exposes primary provider ids and registry aliases. It exposes each provider's valid modes/transports/brain strategies/realtime audio formats/capability flags. It exposes the runtime-selected readiness result. First-party Talk clients should read that catalog instead of maintaining provider aliases locally. For ordinary browser Live Talk, a provider can report `authRoute` as `api-key` or `chatgpt-sign-in` for the effective model and Talk agent. The catalog does not resolve or refresh credentials. It omits this field if the route cannot be determined from configured inputs. Treat an older Gateway that omits group readiness as unverified rather than definitively unconfigured. Streaming transcription providers are discovered through `talk.catalog.transcription`. Set `talk.transcription.provider` to a streaming provider ID or to the exact value `media-understanding` to use configured audio models. This path uses the media model settings, not the session request's model override. If the media path is selected but unavailable, Talk does not fall back to streaming. When unset, Talk keeps its existing selection order, including the Voice Call streaming provider. This setting does not change Voice Call or voice notes. An explicitly selected streaming provider can use its saved API key (auth profile). Automatic selection counts only config and environment keys for Deepgram, ElevenLabs, and Mistral.
+`talk.catalog` exposes primary provider ids and registry aliases. It exposes each provider's valid modes/transports/brain strategies/realtime audio formats/capability flags. It exposes the runtime-selected readiness result. First-party Talk clients should read that catalog instead of maintaining provider aliases locally. For ordinary browser Live Talk, a provider can report `authRoute` as `api-key` or `chatgpt-sign-in` for the effective model and Talk agent. The catalog does not resolve or refresh credentials. It omits this field if the route cannot be determined from configured inputs. Treat an older Gateway that omits group readiness as unverified rather than definitively unconfigured. `talk.catalog.transcription` lists enabled streaming transcription providers even before they load for a session. When media transcription is active, look under `streamingProviders` instead of `providers`. Set `talk.transcription.provider` to a streaming provider ID or to the exact value `media-understanding` to use configured audio models. This path uses the media model settings, not the session request's model override. If the media path is selected but unavailable, Talk does not fall back to streaming. When unset, Talk keeps its existing selection order, including the Voice Call streaming provider. This setting does not change Voice Call or voice notes. An explicitly selected streaming provider can use its saved API key (auth profile). Automatic selection counts only config and environment keys for Deepgram, ElevenLabs, and Mistral.
 
 The `speech.ready` flag reflects the selected speech provider's configured state,
 not whether any other speech provider is available. Speech provider entries

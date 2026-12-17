@@ -129,7 +129,7 @@ the shared [thread mention policy](/plugins/sdk-channel-plugins/mention-policy).
 
 For normal group/channel requests, OpenClaw defaults to `messages.groupChat.visibleReplies: "automatic"`: the final assistant text posts to the room as the visible reply.
 
-Failed replies in groups use generic failure copy. Set `messages.groupChat.providerErrorDetails: true` to also post a short, redacted `Error details:` line with the provider's own error message.
+Failed replies in groups use generic failure copy. Set `messages.providerErrorDetails.group: true` to also post a short, redacted `Error details:` line with the provider's own error message. The older `messages.groupChat.providerErrorDetails` key remains an alias; the new key takes precedence.
 
 Use `messages.groupChat.visibleReplies: "message_tool"` when visible answers must go through `message(action=send)`. This selects the delivery method, not whether a reply is required. It works best with models that reliably follow tool-only delivery. If the model misses the tool and returns substantive final text, OpenClaw keeps that text private and attempts a bounded delivery recovery rather than posting it directly. Claude CLI runs call the registered tool as `mcp__openclaw__message`; the backend explains this mapping and how to discover deferred tools in the system prompt.
 

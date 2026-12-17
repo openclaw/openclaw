@@ -514,7 +514,7 @@ export abstract class MemoryManagerSyncBase {
 
   protected resolveCurrentIndexIdentityState(params: {
     meta?: MemoryIndexMeta | null;
-    provider?: { id: string; model: string } | null;
+    provider?: { id: string; model: string; dimensions?: number } | null;
     providerKeyKnown?: boolean;
     vectorReady?: boolean;
     hasIndexedChunks?: boolean;
@@ -532,11 +532,7 @@ export abstract class MemoryManagerSyncBase {
             model:
               (configuredIndexIdentity?.provider.model ?? this.settings.model.trim()) || undefined,
           };
-    const provider = hasProviderOverride
-      ? params.provider!
-      : this.provider
-        ? { id: this.provider.id, model: this.provider.model }
-        : configuredProvider;
+    const provider = hasProviderOverride ? params.provider! : (this.provider ?? configuredProvider);
     const vectorReady = params.vectorReady ?? this.vector.available === true;
     const initializedProviderIdentities =
       provider &&

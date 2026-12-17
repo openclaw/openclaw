@@ -27,6 +27,7 @@ type UsageTokenFields = {
   cacheWrite1h?: number;
   cacheWrite5m?: number;
   cacheTelemetry?: Usage["cacheTelemetry"];
+  cacheUnmeasuredInput?: number;
   contextUsage?: ContextUsage;
   usageReport?: Usage["usageReport"];
   reasoningTokens?: number;
@@ -144,6 +145,31 @@ export function normalizeContextUsage(value: unknown): ContextUsage | undefined 
   return promptTokens !== undefined && totalTokens !== undefined && totalTokens >= promptTokens
     ? { state: "available", promptTokens, totalTokens }
     : undefined;
+}
+
+// A missing read is different from a measured zero. A prior aggregate can
+// already include measured calls, so carry its exact gap through nested sums.
+export function unmeasuredCacheInput(usage: UsageTokenFields): number {
+  if (usage.cacheTelemetry?.state === "unavailable") {
+    return usage.cacheUnmeasuredInput ?? (usage.input ?? 0) + (usage.cacheWrite ?? 0);
+  }
+  return usage.cacheRead === undefined && !usage.cacheTelemetry
+    ? (usage.input ?? 0) + (usage.cacheWrite ?? 0)
+    : 0;
+}
+
+export function cacheCoverageFields(
+  usage: Pick<UsageTokenFields, "input" | "cacheRead" | "cacheWrite">,
+  unmeasured: number,
+) {
+  if (!unmeasured) {
+    return {};
+  }
+  const prompt = (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
+  return {
+    cacheTelemetry: { state: "unavailable" as const },
+    ...(unmeasured < prompt ? { cacheUnmeasuredInput: unmeasured } : {}),
+  };
 }
 
 export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefined {
@@ -270,6 +296,14 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
     cacheWrite,
     ...(cacheWrite1h !== undefined ? { cacheWrite1h } : {}),
     ...(cacheWrite5m !== undefined ? { cacheWrite5m } : {}),
+    ...(raw.cacheTelemetry?.state === "unavailable" &&
+    cacheRead !== undefined &&
+    raw.cacheUnmeasuredInput !== undefined &&
+    Number.isSafeInteger(raw.cacheUnmeasuredInput) &&
+    raw.cacheUnmeasuredInput > 0 &&
+    raw.cacheUnmeasuredInput <= (input ?? 0) + (cacheWrite ?? 0)
+      ? { cacheUnmeasuredInput: raw.cacheUnmeasuredInput }
+      : {}),
     ...(raw.cacheTelemetry?.state === "available" || raw.cacheTelemetry?.state === "unavailable"
       ? { cacheTelemetry: { state: raw.cacheTelemetry.state } }
       : {}),

@@ -7,6 +7,8 @@ export const databaseWorkerExtensionTestRoots = [
 ];
 
 export const databaseWorkerExtensionTestFiles = [
+  "extensions/file-transfer/src/workspace-service.test.ts",
+  "extensions/openshell/src/backend.memory-resource.test.ts",
   "extensions/google/research-gateway.test.ts",
   "extensions/deep-research/src/jobs.test.ts",
   "extensions/deep-research/src/jobs.cancel.test.ts",
@@ -341,6 +343,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/codex/src/app-server/run-attempt.reasoning-effort.test.ts",
   "extensions/codex/src/app-server/run-attempt.remote-skills.test.ts",
   "extensions/codex/src/app-server/run-attempt.retry-continuation.test.ts",
+  "extensions/codex/src/app-server/run-attempt.scheduler-notice.test.ts",
   "extensions/codex/src/app-server/run-attempt-runtime.authority.test.ts",
   "extensions/codex/src/app-server/run-attempt.settlement.test.ts",
   "extensions/codex/src/app-server/run-attempt.steering.test.ts",
