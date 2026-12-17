@@ -31,13 +31,18 @@ vi.mock("./registry.js", async (importOriginal) => {
         return entries;
       }
       receiptReads.current++;
-      return entries.map((entry) => ({
-        ...entry,
-        get engineTarget() {
-          receiptReads.target++;
-          return entry.engineTarget;
-        },
-      }));
+      for (const entry of entries) {
+        const engineTarget = entry.engineTarget;
+        Object.defineProperty(entry, "engineTarget", {
+          configurable: true,
+          enumerable: true,
+          get() {
+            receiptReads.target++;
+            return engineTarget;
+          },
+        });
+      }
+      return entries;
     },
   };
 });

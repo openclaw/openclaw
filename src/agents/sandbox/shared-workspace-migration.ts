@@ -625,11 +625,15 @@ export async function assertLegacySharedWorkspaceRetired(
       selected: { id: string } | { runtime: SharedWorkspaceRuntime },
     ): Promise<boolean> => {
       currentMigrations ??= (async () => {
-        const pending = await readSharedWorkspaceMigrations(undefined, false, { current: true });
-        const retained = await readSharedWorkspaceMigrations(undefined, true, { current: true });
+        const currentPending = await readSharedWorkspaceMigrations(undefined, false, {
+          current: true,
+        });
+        const currentRetained = await readSharedWorkspaceMigrations(undefined, true, {
+          current: true,
+        });
         const byId = new Map<string, SharedWorkspaceMigration>();
         const byRuntime = new Map<string, SharedWorkspaceMigration>();
-        for (const entry of [...pending, ...retained]) {
+        for (const entry of [...currentPending, ...currentRetained]) {
           if (
             entry.runtime &&
             entry.engineId === engine.id &&
@@ -655,44 +659,42 @@ export async function assertLegacySharedWorkspaceRetired(
       if (migration.phase === "retained") {
         await checkRetained(engine, migration);
         return true;
-      } else {
-        let runtime = migration.runtime;
-        if (runtime.kind === "container") {
-          const current = await readRegistryEntry(runtime.entry.containerName, { current: true });
-          if (current) {
-            const { runtimeState: _currentState, ...currentGeneration } = current;
-            const { runtimeState: _recordedState, ...recordedGeneration } = runtime.entry;
-            if (sameSandboxRegistryGeneration(currentGeneration, recordedGeneration)) {
-              runtime = { kind: "container", entry: current };
-            }
-          }
-        } else {
-          const current = (await readBrowserRegistry({ current: true })).entries.find((entry) =>
-            sameSandboxRegistryGeneration(entry, runtime.entry),
-          );
-          if (current) {
-            runtime = { kind: "browser", entry: current };
-          }
-        }
-        if (
-          !relevant(runtime, migration) &&
-          (await containerState(engine, migration.id, { strict: true, signal: probeSignal() }))
-            .exists
-        ) {
-          reconciledOwners.set(migration.id, { runtime, migration });
-          return true;
-        }
-        await retireLegacySharedWorkspaceRuntime({
-          runtime,
-          engine,
-          id: migration.id,
-          rootDir: migration.rootDir,
-          guard: params.guard,
-          assertCurrent: params.assertCurrent,
-          signal: params.signal,
-          pending: engine.id === "docker" ? { ...migration, engineTarget: target } : migration,
-        });
       }
+      let runtime = migration.runtime;
+      if (runtime.kind === "container") {
+        const current = await readRegistryEntry(runtime.entry.containerName, { current: true });
+        if (current) {
+          const { runtimeState: _currentState, ...currentGeneration } = current;
+          const { runtimeState: _recordedState, ...recordedGeneration } = runtime.entry;
+          if (sameSandboxRegistryGeneration(currentGeneration, recordedGeneration)) {
+            runtime = { kind: "container", entry: current };
+          }
+        }
+      } else {
+        const current = (await readBrowserRegistry({ current: true })).entries.find((entry) =>
+          sameSandboxRegistryGeneration(entry, runtime.entry),
+        );
+        if (current) {
+          runtime = { kind: "browser", entry: current };
+        }
+      }
+      if (
+        !relevant(runtime, migration) &&
+        (await containerState(engine, migration.id, { strict: true, signal: probeSignal() })).exists
+      ) {
+        reconciledOwners.set(migration.id, { runtime, migration });
+        return true;
+      }
+      await retireLegacySharedWorkspaceRuntime({
+        runtime,
+        engine,
+        id: migration.id,
+        rootDir: migration.rootDir,
+        guard: params.guard,
+        assertCurrent: params.assertCurrent,
+        signal: params.signal,
+        pending: engine.id === "docker" ? { ...migration, engineTarget: target } : migration,
+      });
       params.assertCurrent();
       inventory.retire(engine, migration.id, replacementRoot(migration));
       return true;
