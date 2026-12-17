@@ -319,6 +319,32 @@ it("runs a supplied release candidate from its own checkout without repacking or
   expect(observed?.launch.source.ref).toBe(toolingSha);
 });
 
+it("skips a lane the frozen target does not support but fails one that silently vanished", async () => {
+  const repoRoot = await makeTempRepo("qa-docker-omitted-");
+  const result = await run(repoRoot, {
+    scenarios: [
+      makeDockerE2eScenario("omitted", "update-corrupt-plugin"),
+      makeDockerE2eScenario("vanished", "plugin-update"),
+    ],
+    runCommand: async (command) => {
+      await fs.writeFile(
+        path.join(command.env.OPENCLAW_DOCKER_ALL_LOG_DIR!, "summary.json"),
+        JSON.stringify({
+          failures: [],
+          lanes: [],
+          selectedLanes: ["update-corrupt-plugin", "plugin-update"],
+          omittedUnsupportedLanes: ["update-corrupt-plugin"],
+        }),
+      );
+      return commandResult();
+    },
+  });
+  expect(result.results.map(({ status, failureMessage }) => [status, failureMessage])).toEqual([
+    ["skipped", "The selected target does not support update-corrupt-plugin"],
+    ["fail", "Docker E2E scheduler returned no result for plugin-update"],
+  ]);
+});
+
 it("refuses a supplied manifest without a package instead of packing the checkout", async () => {
   const repoRoot = await makeTempRepo("qa-docker-supplied-empty-");
   const manifestPath = path.join(repoRoot, "manifest.json");

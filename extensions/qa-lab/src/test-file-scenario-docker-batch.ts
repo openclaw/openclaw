@@ -81,7 +81,7 @@ type QaDockerBatchResult = {
   failureMessage?: string;
   logPath: string;
   scenario: QaDockerScenario;
-  status: "fail" | "pass";
+  status: "fail" | "pass" | "skipped";
 };
 
 export function dockerE2eLaneName(scenario: QaSeedScenarioWithSource) {
@@ -321,6 +321,7 @@ export async function runDockerE2eBatch(params: {
     | {
         failures?: Array<{ name?: string }>;
         lanes?: Array<{ elapsedSeconds?: number; name?: string; status?: number }>;
+        omittedUnsupportedLanes?: string[];
         selectedLanes?: string[];
       }
     | undefined;
@@ -342,13 +343,21 @@ export async function runDockerE2eBatch(params: {
       laneMatches(lane, result.name, resolvedLaneNames),
     );
     const failedLane = matchingLanes.find((result) => result.status !== 0);
+    const unsupported =
+      commandResult.exitCode === 0 &&
+      matchingLanes.length === 0 &&
+      summary?.omittedUnsupportedLanes?.some(
+        (name) => name === lane || name.startsWith(`${lane}-`),
+      ) === true;
     const failureMessage = unexplainedFailure
       ? commandResult.failureMessage || "Docker E2E scheduler failed before reporting lane results"
       : failedLane
         ? `${failedLane.name ?? lane} exited with ${String(failedLane.status ?? 1)}`
-        : matchingLanes.length === 0
-          ? `Docker E2E scheduler returned no result for ${lane}`
-          : undefined;
+        : unsupported
+          ? `The selected target does not support ${lane}`
+          : matchingLanes.length === 0
+            ? `Docker E2E scheduler returned no result for ${lane}`
+            : undefined;
     const result: QaDockerBatchResult = {
       durationMs: Math.max(
         1,
@@ -356,7 +365,7 @@ export async function runDockerE2eBatch(params: {
       ),
       logPath,
       scenario,
-      status: failureMessage ? "fail" : "pass",
+      status: unsupported ? "skipped" : failureMessage ? "fail" : "pass",
     };
     if (failureMessage) {
       result.failureMessage = failureMessage;
