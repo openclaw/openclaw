@@ -289,15 +289,18 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
   let attemptMediaTaskIds = liveSwitchMediaTaskIds;
   const currentAttemptCommittedCronMedia = () =>
     hasNewGeneratedMediaTaskForSessionKey(sessionKey, attemptMediaTaskIds, sessionAgentId);
-  const resolveAttemptSessionEntry = (candidateProvider: string, candidateModel: string) =>
+  const resolveAttemptAuthContext = (candidateProvider: string, candidateModel: string) =>
     autoFallbackPrimaryProbe &&
     candidateProvider === autoFallbackPrimaryProbe.fallbackProvider &&
     !(
       candidateProvider === autoFallbackPrimaryProbe.provider &&
       candidateModel === autoFallbackPrimaryProbe.model
     )
-      ? sessionEntry
-      : sessionEntryForAttempt;
+      ? { sessionEntry, authProfileProvider: autoFallbackPrimaryProbe.fallbackProvider }
+      : {
+          sessionEntry: sessionEntryForAttempt,
+          authProfileProvider: providerForAuthProfileValidation,
+        };
   for (;;) {
     try {
       liveSwitchMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(sessionKey, sessionAgentId);
@@ -423,7 +426,10 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
             }),
           resolveAuthProfileId: (candidateProvider, candidateModel, configuredFallbackProfileId) =>
             resolveCommandAuthProfileSelection({
-              sessionEntry: resolveAttemptSessionEntry(candidateProvider, candidateModel),
+              ...resolveAttemptAuthContext(candidateProvider, candidateModel),
+              providerOverride: candidateProvider,
+              cfg,
+              workspaceDir,
               configuredAuthProfileId:
                 configuredFallbackProfileId ??
                 resolveConfiguredAuthProfileId(candidateProvider, candidateModel),
@@ -488,7 +494,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
             autoFallbackPrimaryProbe &&
             providerOverride === autoFallbackPrimaryProbe.provider &&
             modelOverride === autoFallbackPrimaryProbe.model;
-          const attemptSessionEntry = resolveAttemptSessionEntry(providerOverride, modelOverride);
+          const attemptAuthContext = resolveAttemptAuthContext(providerOverride, modelOverride);
           if (isAutoFallbackPrimaryProbeCandidate) {
             markAutoFallbackPrimaryProbe({ probe: autoFallbackPrimaryProbe, sessionKey });
           }
@@ -524,7 +530,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               modelFallbacksOverride: runOptions.modelFallbacksOverride,
               originalProvider: provider,
               cfg,
-              sessionEntry: attemptSessionEntry,
+              sessionEntry: attemptAuthContext.sessionEntry,
               sessionId: attemptSessionTarget?.sessionId ?? sessionId,
               sessionKey,
               ...(attemptSessionTarget ? { sessionTarget: attemptSessionTarget } : {}),
@@ -554,7 +560,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               skillsSnapshot,
               resolvedVerboseLevel,
               agentDir,
-              authProfileProvider: providerForAuthProfileValidation,
+              authProfileProvider: attemptAuthContext.authProfileProvider,
               sessionStore: params.suppressVisibleSessionEffects ? undefined : sessionStore,
               storePath: params.suppressVisibleSessionEffects ? undefined : storePath,
               pluginsEnabled,

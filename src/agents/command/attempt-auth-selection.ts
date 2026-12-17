@@ -5,6 +5,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { resolveAuthProfileOrder } from "../auth-profiles/order.js";
 import { ensureAuthProfileStoreAsync } from "../auth-profiles/store-runtime.js";
+import { providersShareAuthScope } from "../provider-auth-aliases.js";
 import { buildAgentRuntimeAuthPlan } from "../runtime-plan/auth.js";
 import type { AgentAttemptParams, CommandMaintenanceProfiles } from "./attempt-execution.types.js";
 
@@ -36,8 +37,20 @@ export function createCommandSuccessfulAuthProfileCallback(
 export function resolveCommandAuthProfileSelection(params: {
   sessionEntry?: SessionEntry;
   configuredAuthProfileId?: string;
+  providerOverride?: string;
+  authProfileProvider?: string;
+  cfg?: OpenClawConfig;
+  workspaceDir?: string;
 }): { id: string; source: "auto" | "user" | undefined } | undefined {
-  const sessionAuthProfileId = params.sessionEntry?.authProfileOverride?.trim();
+  const sessionAuthProfileId =
+    !params.providerOverride ||
+    !params.authProfileProvider ||
+    providersShareAuthScope(params.providerOverride, params.authProfileProvider, {
+      config: params.cfg,
+      workspaceDir: params.workspaceDir,
+    })
+      ? params.sessionEntry?.authProfileOverride?.trim()
+      : undefined;
   const sessionAuthProfileSource = resolveCollapsedSessionAuthPinSource(params.sessionEntry);
   return sessionAuthProfileId && sessionAuthProfileSource !== "auto"
     ? { id: sessionAuthProfileId, source: sessionAuthProfileSource }
