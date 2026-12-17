@@ -94,6 +94,13 @@ it("keeps a slash command's line breaks and indentation when it strips mentions"
   );
 });
 
+it("does not turn punctuation attached to a mention into a command prefix", () => {
+  const cfg = { messages: { groupChat: { mentionPatterns: ["\\bSean\\b"] } } };
+  expect(stripMentions("Sean! What happened?", {}, cfg)).toBe("What happened?");
+  expect(stripMentions("Sean ! echo hello", {}, cfg)).toBe("! echo hello");
+  expect(stripMentions("Sean!poll", {}, cfg)).toBe("!poll");
+});
+
 it("keeps explicit configured patterns on their existing regex flags", () => {
   const regexes = buildMentionRegexes({
     messages: { groupChat: { mentionPatterns: ["\\bopenclaw\\b"] } },

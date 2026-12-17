@@ -113,6 +113,7 @@ it.each([
   { body: "![diagram](https://example.com/diagram.png)", enabled: false },
   { body: "![nested [diagram]][figure]", enabled: true },
   { body: "![nested [diagram]][figure]", enabled: false },
+  { body: "@bot! What happened?", enabled: false },
   { body: "ordinary message" },
   { body: "hello ! poll" },
   { body: "explain !poll" },
