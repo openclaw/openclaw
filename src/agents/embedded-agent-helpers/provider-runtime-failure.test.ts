@@ -17,7 +17,7 @@ describe("classifyProviderRuntimeFailureKind", () => {
     ["403 <!DOCTYPE html><html><body>Access denied</body></html>", "auth_html"],
     ["407 Proxy Authentication Required", "proxy"],
     ["dial tcp: lookup api.example.com: no such host", "dns"],
-    ["socket hang up", "timeout"],
+    ["socket hang up", "connection"],
     [{ code: "CERT_HAS_EXPIRED", message: "certificate has expired" }, "tls_certificate"],
     [{ code: "CERT_REVOKED", message: "TLS validation failed" }, "tls_certificate"],
     [

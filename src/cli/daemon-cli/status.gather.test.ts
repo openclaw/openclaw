@@ -23,6 +23,7 @@ import {
   sendMinimalGatewayConnectChallenge,
   sendMinimalGatewayResponse,
 } from "../../gateway/minimal-gateway.test-helpers.js";
+import * as hostMemory from "../../infra/host-memory.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import { SqliteSnapshotCapacityError } from "../../infra/sqlite-snapshot-capacity-error.js";
 import * as snapshots from "../../infra/sqlite-snapshot-source.js";
@@ -418,6 +419,11 @@ describe("gatherDaemonStatus", () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
+    const memory = vi.spyOn(hostMemory, "readProcessMemory").mockReturnValue({
+      limitBytes: 8 * 1024 ** 3,
+      availableBytes: 8 * 1024 ** 3,
+    });
+    onTestFinished(() => memory.mockRestore());
     readGatewayLastShutdownAsync.mockResolvedValue(undefined);
     readGatewayRecentCrashesAsync.mockResolvedValue([]);
     formatPortDiagnostics.mockReturnValue(["port diagnostics"]);
