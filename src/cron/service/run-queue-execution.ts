@@ -186,6 +186,9 @@ export async function launchCronRun(
     admittedJob.enabled = false;
   }
   const executionJob = structuredClone(admittedJob);
+  if (manual && executionJob.state.restartRetryConsumed) {
+    executionJob.state.restartRetryConsumed = true;
+  }
   executionJob.payload = options.event
     ? cronEventPayload(entry.job, options.event.input)
     : (options.onExit?.payload?.(structuredClone(entry.job)) ??

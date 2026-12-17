@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi, type Mock } from "vitest";
 import {
   awaitGateBeforeSettlement,
   createDeferred,
@@ -320,7 +320,10 @@ it.for([
     const cancel = scenario === "explicit cancel";
     const editInFlight = scenario.endsWith("in-flight edit");
     const restart = scenario !== "unattributed abort";
-    const run = vi.fn(async () => {
+    const seen: unknown[] = [];
+    const run: Mock<CronServiceDeps["runIsolatedAgentJob"]> = vi.fn(async ({ job }) => {
+      const m = job.state.restartRetryConsumed;
+      seen.push(typeof m === "object" ? m.sessionId : m);
       if (scenario.includes("provider backoff") && run.mock.calls.length === 2) {
         return { status: "error" as const, error: "429 rate limit exceeded" };
       }
@@ -334,6 +337,7 @@ it.for([
       }
       return {
         status: "error" as const,
+        sessionId: `s${run.mock.calls.length}`,
         error: restart ? "Gateway restarting." : "Aborted",
         errorClassification: { kind: "aborted" as const },
         interruptedByRestart: restart,
@@ -452,6 +456,14 @@ it.for([
       if (editInFlight) {
         expect(ended?.payload).toMatchObject({ message: "new task" });
         expect(ended?.state.restartRetryConsumed).toBeUndefined();
+      }
+      const want: Partial<Record<string, unknown[]>> = {
+        "manual before retry": [undefined, true, "s1"],
+        "provider backoff": [undefined, "s1", true],
+        "cold original": [undefined, true],
+      };
+      if (want[scenario]) {
+        expect(seen).toEqual(want[scenario]);
       }
     } finally {
       current.cron.stop();

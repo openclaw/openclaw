@@ -199,6 +199,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
     let operatorAuthority = await admitOperator();
     const now = Date.now();
     const usesExactRunSession = usesDetachedRunSession || baseSessionKey.startsWith("cron:");
+    const retry = input.job.state?.restartRetryConsumed;
     const cronSession: MutableCronSession = await prepareCronSession({
       cfg: runtimeCfg,
       sessionKey: agentSessionKey,
@@ -208,6 +209,10 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
       agentId,
       nowMs: now,
       forceNew: usesDetachedRunSession,
+      resumeSessionId:
+        usesDetachedRunSession && input.trigger === "cron" && !input.manualRun && retry !== true
+          ? retry?.sessionId
+          : undefined,
       exactRunSession: usesExactRunSession,
       hookExternalContentSource,
     });

@@ -12,6 +12,7 @@ import { createStubSessionHarness } from "../../agents/embedded-agent-subscribe.
 import { FailoverError } from "../../agents/failover-error.js";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
+import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { AuthStorage } from "../../agents/sessions/auth-storage.js";
 import { ModelRegistry } from "../../agents/sessions/model-registry.js";
 import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant-message-fixtures.js";
@@ -103,6 +104,52 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
   beforeEach(() => {
     resetRunCronIsolatedAgentTurnHarness();
     mockRunCronFallbackPassthrough();
+  });
+
+  it("resumes the original detached session after a restart abort and intervening manual run", async () => {
+    const actualSession = await vi.importActual<typeof import("./session.js")>("./session.js");
+    resolveCronSessionMock.mockImplementation(actualSession.prepareCronSession);
+    loadSessionEntryMock.mockImplementation(actualSession.loadCronSessionEntryLatest);
+    const storePath = path.join(sessionDirs.make(), "openclaw-agent.sqlite");
+    const jobId = "restart-resume";
+    const baseKey = `agent:main:cron:${jobId}`;
+    const run = (state?: Record<string, unknown>, manualRun?: boolean) =>
+      runCronIsolatedAgentTurn(
+        makeIsolatedAgentParamsFixture({
+          agentId: "main",
+          cfg: { session: { store: storePath } },
+          sessionKey: `cron:${jobId}`,
+          trigger: "cron",
+          manualRun,
+          job: makeIsolatedAgentJobFixture({
+            id: jobId,
+            delivery: { mode: "none" },
+            ...(state ? { state: state as never } : {}),
+          }),
+        }),
+      );
+    runEmbeddedAgentMock
+      .mockRejectedValueOnce(createAgentRunRestartAbortError())
+      .mockResolvedValue({ payloads: [{ text: "ok" }], meta: { durationMs: 1 } });
+
+    const aborted = await run();
+    expect(aborted.interruptedByRestart).toBe(true);
+    expect(aborted.sessionId).toBeTruthy();
+
+    const manual = await run({ restartRetryConsumed: true }, true);
+    expect(manual.status).toBe("ok");
+    expect(manual.sessionId).not.toBe(aborted.sessionId);
+
+    const resumed = await run({
+      restartRetryConsumed: { sessionId: aborted.sessionId! },
+    });
+    expect(resumed.status).toBe("ok");
+    expect(resumed.sessionId).toBe(aborted.sessionId);
+    expect(resumed.sessionKey).toBe(`${baseKey}:run:${aborted.sessionId}`);
+    expect(
+      accessor.loadSessionEntry({ agentId: "main", storePath, sessionKey: baseKey })
+        ?.cronRunContinuation,
+    ).toBeUndefined();
   });
 
   it("persists current-session CLI prompt provenance in the detached transcript", async () => {

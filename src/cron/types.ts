@@ -290,7 +290,7 @@ export type CronJobState = Omit<
     activeHoursEligibleAtMs?: number;
   };
   startupCatchupAtMs?: number;
-  restartRetryConsumed?: true;
+  restartRetryConsumed?: true | { sessionId: string };
   pacedNextRunAtMs?: number;
   forcePreservedNextRunAtMs?: number;
   unreadNoticeThroughMs?: number;
