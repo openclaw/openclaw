@@ -40,7 +40,7 @@ When debugging real providers/models (requires real creds):
   turns across 32 agents with 1,000 seeded sessions, concurrent session activity,
   and load-phase CPU profiles. Dreaming is disabled while ordinary indexing and
   recaps remain enabled. Results stay in Actions artifacts. See
-  [Gateway concurrency benchmark](/ci/scheduled-workflows#gateway-concurrency-benchmark).
+  [Gateway concurrency benchmark](https://docs.openclaw.ai/ci/scheduled-workflows#gateway-concurrency-benchmark).
 - Runtime performance reports: dispatch `OpenClaw Performance` with
   `live_openai_candidate=true` for a real `openai/gpt-5.6-luna` agent turn or
   `deep_profile=true` for Kova CPU/heap/trace artifacts. Daily scheduled runs
@@ -131,5 +131,5 @@ When debugging real providers/models (requires real creds):
   assistant transcript stores normalized `usage.cost`.
 
 <Tip>
-When you only need one failing case, prefer narrowing live tests via the [allowlist env vars](/help/testing/docker).
+When you only need one failing case, prefer narrowing live tests via the [allowlist env vars](docker.md).
 </Tip>

@@ -955,7 +955,7 @@ prefixes and real agent turns across instruction refresh, prompt hooks, and
 persisted-session reopen. Offline coverage includes authenticated Gateway chat
 around a spawned child's private completion and an in-process server stop/start, without
 restarting the OS process. See
-[Prompt-cache regression coverage](/help/testing/suites#prompt-cache-regression-coverage)
+[Prompt-cache regression coverage](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/suites.md#prompt-cache-regression-coverage)
 for the exact boundaries, commands, and estimated cost.
 
 - `src/agents/live-cache-regression.live.test.ts`
