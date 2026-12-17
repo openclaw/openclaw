@@ -95,6 +95,7 @@ export async function runEmbeddedFallbackCandidate(
     cooldownProbe: params,
     model: params.model,
     agentRuntime: params.plan.runtime,
+    modelFallbackAvailability: params.modelFallbackAvailability,
   });
   if (sourceReplyDeliveryRuntime) {
     bindSourceReplyDeliveryRuntime(runBaseParams, sourceReplyDeliveryRuntime);

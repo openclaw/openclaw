@@ -12,6 +12,7 @@ import type { ModelFallbackStepFields } from "../model-fallback-observation.js";
 import type {
   FallbackAttempt,
   ModelFallbackAttemptProvenance,
+  ModelFallbackAvailability,
   ModelFallbackResultClassification,
   ModelFallbackRouteResolution,
 } from "../model-fallback.types.js";
@@ -47,6 +48,7 @@ export type ResolvedRunEntryModelSelection = {
 export type RunEntryCandidateOptions = ModelFallbackProbeOptions & {
   resolvedModelSelection?: ResolvedRunEntryModelSelection;
   modelFallbacksOverride?: string[];
+  modelFallbackAvailability?: ModelFallbackAvailability;
   agentHarnessRuntimeOverride: string | undefined;
   route: RunEntryCandidateRoute;
   plan: RunEntryCandidatePlan;
@@ -84,6 +86,7 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
     model: string;
     requestedRouteResolution?: ModelFallbackRouteResolution;
     fallbacksOverride?: string[];
+    modelFallbackAvailability?: ModelFallbackAvailability;
     agentDir?: string;
     sessionEntry?: SessionEntry;
     userLockedAuthProfileId?: string;

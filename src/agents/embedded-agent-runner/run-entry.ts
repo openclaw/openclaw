@@ -35,6 +35,7 @@ import {
   type FallbackAttempt,
   type ModelFallbackResultClassification,
 } from "../model-fallback.types.js";
+import { resolveModelFallbackAvailability } from "../model-selection-config.js";
 import { isOperatorAccessProgramAllowed } from "../operator-access-program.js";
 import { withAgentPromptProjects } from "../prompt-projects.js";
 import { settleFailedRequesterRun, settleRequesterRun } from "../requester-run-settlement.js";
@@ -172,13 +173,14 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       (hookSelection.provider === params.selection.provider &&
         hookSelection.modelId === params.selection.model));
   const runSelection = params.modelResolve?.modelSelectionLocked
-    ? { ...params.selection, fallbacksOverride: [] }
+    ? { ...params.selection, fallbacksOverride: [], modelFallbackAvailability: undefined }
     : hookOwnsFallbacks && hookSelection
       ? {
           ...params.selection,
           provider: hookSelection.provider,
           model: hookSelection.modelId,
           fallbacksOverride: hookSelection.fallbacksOverride,
+          modelFallbackAvailability: undefined,
           requestedRouteResolution:
             hookSelection.provider !== params.selection.provider ||
             hookSelection.modelId !== params.selection.model
@@ -344,6 +346,16 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         authProfileId?: string;
       } = {},
     ) => {
+      const effectiveFallbackAvailability =
+        selection.modelFallbackAvailability ??
+        resolveModelFallbackAvailability({
+          cfg: selection.cfg,
+          agentId: params.identity.agentId,
+          sessionKey: params.identity.sessionKey,
+          hasSessionModelOverride: false,
+          modelSelectionLocked: params.modelResolve?.modelSelectionLocked,
+          modelFallbacksOverride: selection.fallbacksOverride,
+        });
       const resolveCandidateRuntime = runOptions.forceFallbackRetry
         ? () => "openclaw"
         : resolveRuntimeOverride;
@@ -566,6 +578,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 },
                 resolvedModelSelection,
                 modelFallbacksOverride: selection.fallbacksOverride,
+                modelFallbackAvailability: effectiveFallbackAvailability,
                 agentHarnessRuntimeOverride,
                 plan,
                 route,
@@ -759,6 +772,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             requestedRouteResolution: "resolved",
             userLockedAuthProfileId: authProfileId,
             fallbacksOverride: [],
+            modelFallbackAvailability: undefined,
           },
           { forceFallbackRetry: true, authProfileId },
         );

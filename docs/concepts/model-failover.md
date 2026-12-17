@@ -531,7 +531,16 @@ Gateway transcript-validation failures are local format errors. They do not rota
 
 Provider overloads and HTTP 5xx failures use transient recovery guidance. A message saying only that a model is "not available" does not establish that it was retired or that your configuration needs to change. Configuration guidance requires a missing-model response or an explicit account/model restriction. Codex turn errors retain their overload and HTTP-status information even after Codex stops retrying the turn.
 
-A chat reply can use the agent's configured fallbacks even when you pick a different API model, such as `/model ollama/qwen3.5:27b`. OpenClaw only tries the agent's primary model as a backup if you include it in the fallback list. One-off CLI model overrides remain strict.
+API models picked in chat can use the agent's configured fallbacks. The agent's
+primary is only a backup when listed explicitly. One-off CLI model overrides
+remain strict.
+
+An explicit non-CLI model chosen when launching a hidden native subagent keeps
+its configured child backups on launch and later turns. Child fallback settings
+win over default child settings, then agent settings, then the default model
+chain. An explicit list, including `[]`, is exhaustive. Existing saved user pins
+without launch provenance stay strict on host-generated turns; direct human chat
+replies retain the chat policy above.
 
 ### Candidate chain rules
 
@@ -542,9 +551,8 @@ OpenClaw builds the candidate list from the currently requested `provider/model`
     - The requested model is first unless rate-limit session stickiness temporarily tries a fallback ahead of it.
     - Explicit configured fallbacks are deduplicated by provider, model, and named account, but not filtered by the model allowlist. They are treated as explicit operator intent. A same-model fallback such as `anthropic/claude-sonnet-4-6@anthropic:backup` remains separate from a primary without a named account.
     - If the current run is already on a configured fallback in the same provider family, OpenClaw keeps using the full configured chain.
-    - When no explicit fallback override is supplied, configured fallbacks are tried before the configured primary even if the requested model uses a different provider.
-    - When no explicit fallback override is supplied to the fallback runner, the configured primary is appended at the end. The chain can then settle back onto the normal default once earlier candidates are exhausted.
-    - When a caller supplies `fallbacksOverride`, the runner uses exactly the requested model plus that override list. An empty list disables model fallback and prevents the configured primary from being appended as a hidden retry target.
+    - An inherited default chain tries configured fallbacks before appending the configured primary, even across providers.
+    - A supplied `fallbacksOverride` is exhaustive: only the requested model plus that list. An empty list disables model fallback; no explicit list appends a hidden primary.
     - Plugins can return `fallbacksOverride` from `before_model_resolve` to select a run-scoped chain, including `[]` to fail on the selected model instead of trying configured fallbacks. See [local model routing](/plugins/hooks/prompt-and-session#restrict-a-run-to-local-models).
     - After context overflow recovery is exhausted, remaining candidates with known sufficient context are preferred, preserving configured order within each group. Effective `contextTokens` caps apply. If the provider supplies no token count, a larger known window is preferred; metadata is a hint, and each candidate still performs its own context checks. Unknown or smaller-window candidates remain eligible afterward.
 

@@ -645,6 +645,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     preparedModelProfile: params.preparedModelProfile,
     modelThinkingCapability: params.modelThinkingCapability,
     modelFallbacksOverride: params.modelFallbacksOverride,
+    modelFallbackAvailability: params.modelFallbackAvailability,
     authProfileId,
     authProfileIdSource: authProfileId ? harnessAuthSelection.authProfileIdSource : undefined,
     isFinalFallbackAttempt: params.isFinalFallbackAttempt,

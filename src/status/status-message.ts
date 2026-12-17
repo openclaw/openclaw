@@ -10,6 +10,7 @@ import {
   summarizeDecisionReason,
 } from "../../packages/media-understanding-common/src/format.js";
 import type { MediaUnderstandingDecision } from "../../packages/media-understanding-common/src/types.js";
+import { resolveSessionAgentIds } from "../agents/agent-scope.js";
 import { resolveAuthoredModelContextTokens } from "../agents/context-resolution.js";
 import { resolveContextTokensForModel } from "../agents/context.js";
 import { resolveCronStyleNow } from "../agents/current-time.js";
@@ -17,10 +18,15 @@ import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { resolveFastModeState } from "../agents/fast-mode.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { resolveModelContextWindowProfile } from "../agents/model-context-window.js";
+import { resolveModelCandidateChain } from "../agents/model-fallback-candidates.js";
 import {
   areRuntimeModelRefsEquivalent,
   shouldPreferActiveRuntimeAliasAuthLabel,
 } from "../agents/model-runtime-aliases.js";
+import {
+  modelFallbackOverrideFromAvailability,
+  resolveSessionModelFallbackAvailability,
+} from "../agents/model-selection-config.js";
 import { buildModelAliasIndex, resolveModelRefFromString } from "../agents/model-selection.js";
 import type { OpenAITextVerbosity } from "../agents/openai-text-verbosity.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
@@ -623,13 +629,32 @@ export function buildStatusMessageParts(args: StatusArgs) {
   const modelValue = `${selectedModelLabel}${modelNote}${overrideLabel}${liveSwitchNote}`;
 
   const selectedEndpoint = formatStatusEndpoint(args.selectedEndpoint, args.selectedCacheKey);
-  const configuredFallbacks = (() => {
-    const modelConfig = args.agent?.model;
-    if (typeof modelConfig === "object" && modelConfig) {
-      return sessionHasPersistedModelSelection ? undefined : modelConfig.fallbacks;
-    }
-    return undefined;
-  })();
+  const fallbackAgentId =
+    args.agentId ??
+    resolveSessionAgentIds({
+      config: contextConfig,
+      sessionKey: args.sessionKey,
+    }).sessionAgentId;
+  const fallbackAvailability = resolveSessionModelFallbackAvailability(
+    contextConfig,
+    fallbackAgentId,
+    args.sessionKey,
+    entry,
+    modelRefs.selected,
+  );
+  const configuredFallbacks = resolveModelCandidateChain({
+    cfg: contextConfig,
+    agentId: fallbackAgentId,
+    ...modelRefs.selected,
+    requestedRouteResolution: "resolved",
+    allowPluginNormalization: false,
+    fallbacksOverride: modelFallbackOverrideFromAvailability(fallbackAvailability),
+  })
+    .slice(1)
+    .map(({ provider, model, configuredFallbackProfileId }) => {
+      const ref = buildModelCatalogRef(provider, model);
+      return configuredFallbackProfileId ? `${ref}@${configuredFallbackProfileId}` : ref;
+    });
   const configuredFallbacksLine = configuredFallbacks?.length
     ? `🔄 Fallbacks: ${configuredFallbacks.join(", ")}`
     : null;

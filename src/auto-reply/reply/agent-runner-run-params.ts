@@ -7,7 +7,6 @@ import {
   modelFallbackOverrideFromAvailability,
   resolveModelFallbackAvailability,
 } from "../../agents/model-selection-config.js";
-import { resolveConfiguredModelFallbacks } from "../../agents/model-selection-resolve.js";
 import { resolveScheduledToolPolicyContext } from "../../agents/scheduled-tool-policy.js";
 import {
   findConfiguredProviderModel,
@@ -52,6 +51,7 @@ export function resolveReplyScheduledToolPolicy(
 export function resolveModelSelectionFallbackPolicy(
   run: FollowupRun["run"],
   config: FollowupRun["run"]["config"] = run.config,
+  selectionContext?: "chat",
 ) {
   const automation =
     run.scheduledAutomation?.job.payload.kind === "agentTurn" ? run.scheduledAutomation : undefined;
@@ -61,6 +61,7 @@ export function resolveModelSelectionFallbackPolicy(
     sessionKey: run.sessionKey,
     selectedModel: { provider: run.provider, model: run.model },
     modelSelectionLocked: run.modelSelectionLocked,
+    selectionContext,
     ...(automation
       ? {
           hasSessionModelOverride: false,
@@ -85,20 +86,14 @@ export function resolveModelFallbackOptions(
   run: FollowupRun["run"],
   config: FollowupRun["run"]["config"] = run.config,
 ) {
-  let modelFallbackAvailability = resolveModelSelectionFallbackPolicy(run, config);
-  if (
-    modelFallbackAvailability.kind === "disabled_by_model_override" &&
-    run.modelOverrideSource === "user" &&
-    // A parent can pin a different model on a visible child. Only a direct chat
-    // turn can use the chat picker's backups for that otherwise strict pin.
+  const modelFallbackAvailability = resolveModelSelectionFallbackPolicy(
+    run,
+    config,
     !isHostGeneratedInputProvenance(run.inputProvenance) &&
-    resolveReplyRunTrigger({ followupRun: { run } }) === "user"
-  ) {
-    const models = resolveConfiguredModelFallbacks({ cfg: config, agentId: run.agentId });
-    if (models.length > 0) {
-      modelFallbackAvailability = { kind: "active", models, source: "explicit" };
-    }
-  }
+      resolveReplyRunTrigger({ followupRun: { run } }) === "user"
+      ? "chat"
+      : undefined,
+  );
   return {
     cfg: config,
     provider: run.provider,
@@ -123,6 +118,7 @@ export function buildRunEntrySelection(
     requestedRouteResolution: selection.requestedRouteResolution,
     agentDir: selection.agentDir,
     fallbacksOverride: selection.fallbacksOverride,
+    modelFallbackAvailability: selection.modelFallbackAvailability,
     cyberAccessProgram: run.cyberAccessProgram,
     userLockedAuthProfileId: run.authProfileIdSource === "user" ? run.authProfileId : undefined,
   };
@@ -197,6 +193,7 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
     resolvedModelSelection: params.resolvedModelSelection,
     modelRoutingProvenance: params.modelRoutingProvenance,
     modelFallbacksOverride: params.modelFallbacksOverride,
+    modelFallbackAvailability: params.modelFallbackAvailability,
     prompt,
     finalizePromptForResolvedTools:
       turn.followupRun.run.scheduledAutomation?.finalizePromptForResolvedTools,

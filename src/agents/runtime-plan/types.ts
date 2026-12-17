@@ -145,6 +145,10 @@ export type PreparedAgentRuntimeAuth = {
   attempts: readonly PreparedAgentRuntimeAuthAttempt[];
 };
 
+export type AgentRuntimeAuthPreparation =
+  | { kind: "usable"; auth: PreparedAgentRuntimeAuth }
+  | { kind: "unusable"; error: Error };
+
 type AgentRuntimePreparedMetadataSnapshot = object;
 
 type AgentRuntimeModelOverrides = {
