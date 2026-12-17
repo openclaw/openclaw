@@ -35,7361 +35,2155 @@ function CodePointCount(value) {
   }
   return result;
 }
-var isCodexDynamicToolCallParams = (() => {
-    let External = [],
-      check_0 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "arguments" in value &&
-        "callId" in value &&
-        "threadId" in value &&
-        "tool" in value &&
-        "turnId" in value &&
-        typeof value.callId == "string" &&
-        (value.namespace === void 0 ||
-          !("namespace" in value) ||
-          typeof value.namespace == "string" ||
-          value.namespace === null) &&
-        (value.supportedResultFormat === void 0 ||
-          !("supportedResultFormat" in value) ||
-          check_1(value.supportedResultFormat) ||
-          value.supportedResultFormat === null) &&
-        typeof value.threadId == "string" &&
-        typeof value.tool == "string" &&
-        typeof value.turnId == "string",
-      check_1 = (value) => typeof value == "string" && value === "structuredContent";
-    return (value) => check_0(value);
-  })(),
-  isCodexErrorNotification = (() => {
-    let External = [],
-      check_0 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "error" in value &&
-        "threadId" in value &&
-        "turnId" in value &&
-        "willRetry" in value &&
-        check_1(value.error) &&
-        typeof value.threadId == "string" &&
-        typeof value.turnId == "string" &&
-        typeof value.willRetry == "boolean",
-      check_1 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "message" in value &&
-        (value.additionalDetails === void 0 ||
-          !("additionalDetails" in value) ||
-          typeof value.additionalDetails == "string" ||
-          value.additionalDetails === null) &&
-        (value.codexErrorInfo === void 0 ||
-          !("codexErrorInfo" in value) ||
-          check_2(value.codexErrorInfo) ||
-          value.codexErrorInfo === null) &&
-        typeof value.message == "string" &&
-        (value.misalignment === void 0 ||
-          !("misalignment" in value) ||
-          check_4(value.misalignment) ||
-          value.misalignment === null),
-      check_2 = (value) =>
-        (!(
-          typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "httpConnectionFailed" in value
-        ) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "httpConnectionFailed" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.httpConnectionFailed == "object" &&
-            value.httpConnectionFailed !== null &&
-            !Array.isArray(value.httpConnectionFailed) &&
-            (value.httpConnectionFailed.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.httpConnectionFailed) ||
-              (Number.isInteger(value.httpConnectionFailed.httpStatusCode) &&
-                (typeof value.httpConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.httpConnectionFailed.httpStatusCode) ||
-                  typeof value.httpConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.httpConnectionFailed.httpStatusCode >= 0)) ||
-              (value.httpConnectionFailed.httpStatusCode === null &&
-                (typeof value.httpConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.httpConnectionFailed.httpStatusCode) ||
-                  typeof value.httpConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.httpConnectionFailed.httpStatusCode >= 0))))) &&
-        (!(
-          typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "responseStreamConnectionFailed" in value
-        ) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseStreamConnectionFailed" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseStreamConnectionFailed == "object" &&
-            value.responseStreamConnectionFailed !== null &&
-            !Array.isArray(value.responseStreamConnectionFailed) &&
-            (value.responseStreamConnectionFailed.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseStreamConnectionFailed) ||
-              (Number.isInteger(value.responseStreamConnectionFailed.httpStatusCode) &&
-                (typeof value.responseStreamConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamConnectionFailed.httpStatusCode) ||
-                  typeof value.responseStreamConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamConnectionFailed.httpStatusCode >= 0)) ||
-              (value.responseStreamConnectionFailed.httpStatusCode === null &&
-                (typeof value.responseStreamConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamConnectionFailed.httpStatusCode) ||
-                  typeof value.responseStreamConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamConnectionFailed.httpStatusCode >= 0))))) &&
-        (!(
-          typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "responseStreamDisconnected" in value
-        ) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseStreamDisconnected" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseStreamDisconnected == "object" &&
-            value.responseStreamDisconnected !== null &&
-            !Array.isArray(value.responseStreamDisconnected) &&
-            (value.responseStreamDisconnected.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseStreamDisconnected) ||
-              (Number.isInteger(value.responseStreamDisconnected.httpStatusCode) &&
-                (typeof value.responseStreamDisconnected.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamDisconnected.httpStatusCode) ||
-                  typeof value.responseStreamDisconnected.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamDisconnected.httpStatusCode >= 0)) ||
-              (value.responseStreamDisconnected.httpStatusCode === null &&
-                (typeof value.responseStreamDisconnected.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamDisconnected.httpStatusCode) ||
-                  typeof value.responseStreamDisconnected.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamDisconnected.httpStatusCode >= 0))))) &&
-        (!(
-          typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "responseTooManyFailedAttempts" in value
-        ) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseTooManyFailedAttempts" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseTooManyFailedAttempts == "object" &&
-            value.responseTooManyFailedAttempts !== null &&
-            !Array.isArray(value.responseTooManyFailedAttempts) &&
-            (value.responseTooManyFailedAttempts.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseTooManyFailedAttempts) ||
-              (Number.isInteger(value.responseTooManyFailedAttempts.httpStatusCode) &&
-                (typeof value.responseTooManyFailedAttempts.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseTooManyFailedAttempts.httpStatusCode) ||
-                  typeof value.responseTooManyFailedAttempts.httpStatusCode == "bigint"
-                ) ||
-                  value.responseTooManyFailedAttempts.httpStatusCode >= 0)) ||
-              (value.responseTooManyFailedAttempts.httpStatusCode === null &&
-                (typeof value.responseTooManyFailedAttempts.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseTooManyFailedAttempts.httpStatusCode) ||
-                  typeof value.responseTooManyFailedAttempts.httpStatusCode == "bigint"
-                ) ||
-                  value.responseTooManyFailedAttempts.httpStatusCode >= 0))))) &&
-        (!(
-          typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "activeTurnNotSteerable" in value
-        ) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "activeTurnNotSteerable" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.activeTurnNotSteerable == "object" &&
-            value.activeTurnNotSteerable !== null &&
-            !Array.isArray(value.activeTurnNotSteerable) &&
-            "turnKind" in value.activeTurnNotSteerable &&
-            check_3(value.activeTurnNotSteerable.turnKind))) &&
-        ((typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "httpConnectionFailed" in value &&
-          Object.getOwnPropertyNames(value).length === 1 &&
-          typeof value.httpConnectionFailed == "object" &&
-          value.httpConnectionFailed !== null &&
-          !Array.isArray(value.httpConnectionFailed) &&
-          (value.httpConnectionFailed.httpStatusCode === void 0 ||
-            !("httpStatusCode" in value.httpConnectionFailed) ||
-            (Number.isInteger(value.httpConnectionFailed.httpStatusCode) &&
-              (typeof value.httpConnectionFailed.httpStatusCode != "string" || !0) &&
-              (!(
-                Number.isFinite(value.httpConnectionFailed.httpStatusCode) ||
-                typeof value.httpConnectionFailed.httpStatusCode == "bigint"
-              ) ||
-                value.httpConnectionFailed.httpStatusCode >= 0)) ||
-            (value.httpConnectionFailed.httpStatusCode === null &&
-              (typeof value.httpConnectionFailed.httpStatusCode != "string" || !0) &&
-              (!(
-                Number.isFinite(value.httpConnectionFailed.httpStatusCode) ||
-                typeof value.httpConnectionFailed.httpStatusCode == "bigint"
-              ) ||
-                value.httpConnectionFailed.httpStatusCode >= 0)))) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseStreamConnectionFailed" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseStreamConnectionFailed == "object" &&
-            value.responseStreamConnectionFailed !== null &&
-            !Array.isArray(value.responseStreamConnectionFailed) &&
-            (value.responseStreamConnectionFailed.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseStreamConnectionFailed) ||
-              (Number.isInteger(value.responseStreamConnectionFailed.httpStatusCode) &&
-                (typeof value.responseStreamConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamConnectionFailed.httpStatusCode) ||
-                  typeof value.responseStreamConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamConnectionFailed.httpStatusCode >= 0)) ||
-              (value.responseStreamConnectionFailed.httpStatusCode === null &&
-                (typeof value.responseStreamConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamConnectionFailed.httpStatusCode) ||
-                  typeof value.responseStreamConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamConnectionFailed.httpStatusCode >= 0)))) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseStreamDisconnected" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseStreamDisconnected == "object" &&
-            value.responseStreamDisconnected !== null &&
-            !Array.isArray(value.responseStreamDisconnected) &&
-            (value.responseStreamDisconnected.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseStreamDisconnected) ||
-              (Number.isInteger(value.responseStreamDisconnected.httpStatusCode) &&
-                (typeof value.responseStreamDisconnected.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamDisconnected.httpStatusCode) ||
-                  typeof value.responseStreamDisconnected.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamDisconnected.httpStatusCode >= 0)) ||
-              (value.responseStreamDisconnected.httpStatusCode === null &&
-                (typeof value.responseStreamDisconnected.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamDisconnected.httpStatusCode) ||
-                  typeof value.responseStreamDisconnected.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamDisconnected.httpStatusCode >= 0)))) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseTooManyFailedAttempts" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseTooManyFailedAttempts == "object" &&
-            value.responseTooManyFailedAttempts !== null &&
-            !Array.isArray(value.responseTooManyFailedAttempts) &&
-            (value.responseTooManyFailedAttempts.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseTooManyFailedAttempts) ||
-              (Number.isInteger(value.responseTooManyFailedAttempts.httpStatusCode) &&
-                (typeof value.responseTooManyFailedAttempts.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseTooManyFailedAttempts.httpStatusCode) ||
-                  typeof value.responseTooManyFailedAttempts.httpStatusCode == "bigint"
-                ) ||
-                  value.responseTooManyFailedAttempts.httpStatusCode >= 0)) ||
-              (value.responseTooManyFailedAttempts.httpStatusCode === null &&
-                (typeof value.responseTooManyFailedAttempts.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseTooManyFailedAttempts.httpStatusCode) ||
-                  typeof value.responseTooManyFailedAttempts.httpStatusCode == "bigint"
-                ) ||
-                  value.responseTooManyFailedAttempts.httpStatusCode >= 0)))) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "activeTurnNotSteerable" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.activeTurnNotSteerable == "object" &&
-            value.activeTurnNotSteerable !== null &&
-            !Array.isArray(value.activeTurnNotSteerable) &&
-            "turnKind" in value.activeTurnNotSteerable &&
-            check_3(value.activeTurnNotSteerable.turnKind)) ||
-          (typeof value == "string" &&
-            (value === "contextWindowExceeded" ||
-              value === "sessionBudgetExceeded" ||
-              value === "usageLimitExceeded" ||
-              value === "apiKeySpendLimitExceeded" ||
-              value === "projectSpendLimitExceeded" ||
-              value === "organizationSpendLimitExceeded" ||
-              value === "gatewaySpendLimitExceeded" ||
-              value === "rateLimitExceeded" ||
-              value === "flexUnavailable" ||
-              value === "serverOverloaded" ||
-              value === "modelNotFound" ||
-              value === "policyCapacityUnavailable" ||
-              value === "cyberPolicy" ||
-              value === "bioPolicy" ||
-              value === "misalignmentPolicyViolation" ||
-              value === "tooManyDenials" ||
-              value === "internalServerError" ||
-              value === "unauthorized" ||
-              value === "badRequest" ||
-              value === "threadRollbackFailed" ||
-              value === "sandboxError" ||
-              value === "other")) ||
-          (typeof value == "string" && value === "inferenceHookDenied") ||
-          typeof value == "string" ||
-          (typeof value == "object" && value !== null && !Array.isArray(value))),
-      check_3 = (value) => typeof value == "string" && (value === "review" || value === "compact"),
-      check_4 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        (value.detailedExplanation === void 0 ||
-          !("detailedExplanation" in value) ||
-          typeof value.detailedExplanation == "string" ||
-          value.detailedExplanation === null) &&
-        (value.errorType === void 0 ||
-          !("errorType" in value) ||
-          typeof value.errorType == "string" ||
-          value.errorType === null) &&
-        (value.reviewTarget === void 0 ||
-          !("reviewTarget" in value) ||
-          typeof value.reviewTarget == "string" ||
-          value.reviewTarget === null) &&
-        (value.steer === void 0 ||
-          !("steer" in value) ||
-          check_5(value.steer) ||
-          value.steer === null),
-      check_5 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "message" in value &&
-        typeof value.message == "string";
-    return (value) => check_0(value);
-  })(),
-  isCodexModelListResponse = (() => {
-    let External = [],
-      check_0 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "data" in value &&
-        Array.isArray(value.data) &&
-        value.data.every((unique_0, index) => check_1(unique_0)) &&
-        (value.nextCursor === void 0 ||
-          !("nextCursor" in value) ||
-          typeof value.nextCursor == "string" ||
-          value.nextCursor === null),
-      check_1 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "defaultReasoningEffort" in value &&
-        "description" in value &&
-        "displayName" in value &&
-        "hidden" in value &&
-        "id" in value &&
-        "isDefault" in value &&
-        "model" in value &&
-        "supportedReasoningEfforts" in value &&
-        (value.additionalSpeedTiers === void 0 ||
-          !("additionalSpeedTiers" in value) ||
-          (Array.isArray(value.additionalSpeedTiers) &&
-            value.additionalSpeedTiers.every((unique_1, index) => typeof unique_1 == "string"))) &&
-        (value.availabilityNux === void 0 ||
-          !("availabilityNux" in value) ||
-          check_2(value.availabilityNux) ||
-          value.availabilityNux === null) &&
-        (value.availableAccessPrograms === void 0 ||
-          !("availableAccessPrograms" in value) ||
-          check_3(value.availableAccessPrograms) ||
-          value.availableAccessPrograms === null) &&
-        check_6(value.defaultReasoningEffort) &&
-        (value.defaultServiceTier === void 0 ||
-          !("defaultServiceTier" in value) ||
-          typeof value.defaultServiceTier == "string" ||
-          value.defaultServiceTier === null) &&
-        typeof value.description == "string" &&
-        typeof value.displayName == "string" &&
-        typeof value.hidden == "boolean" &&
-        typeof value.id == "string" &&
-        (value.inputModalities === void 0 ||
-          !("inputModalities" in value) ||
-          (Array.isArray(value.inputModalities) &&
-            value.inputModalities.every((unique_3, index) => check_7(unique_3)))) &&
-        typeof value.isDefault == "boolean" &&
-        typeof value.model == "string" &&
-        (value.modelSpecialty === void 0 ||
-          !("modelSpecialty" in value) ||
-          typeof value.modelSpecialty == "string" ||
-          value.modelSpecialty === null) &&
-        (value.multiAgentVersion === void 0 ||
-          !("multiAgentVersion" in value) ||
-          check_8(value.multiAgentVersion) ||
-          value.multiAgentVersion === null) &&
-        (value.serviceTiers === void 0 ||
-          !("serviceTiers" in value) ||
-          (Array.isArray(value.serviceTiers) &&
-            value.serviceTiers.every((unique_5, index) => check_9(unique_5)))) &&
-        Array.isArray(value.supportedReasoningEfforts) &&
-        value.supportedReasoningEfforts.every((unique_6, index) => check_10(unique_6)) &&
-        (value.supportsPersonality === void 0 ||
-          !("supportsPersonality" in value) ||
-          typeof value.supportsPersonality == "boolean") &&
-        (value.upgrade === void 0 ||
-          !("upgrade" in value) ||
-          typeof value.upgrade == "string" ||
-          value.upgrade === null) &&
-        (value.upgradeInfo === void 0 ||
-          !("upgradeInfo" in value) ||
-          check_11(value.upgradeInfo) ||
-          value.upgradeInfo === null),
-      check_2 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "message" in value &&
-        typeof value.message == "string",
-      check_3 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "cyber" in value &&
-        Array.isArray(value.cyber) &&
-        value.cyber.every((unique_2, index) => check_4(unique_2)) &&
-        (value.daybreakAvailability === void 0 ||
-          !("daybreakAvailability" in value) ||
-          check_5(value.daybreakAvailability)),
-      check_4 = (value) =>
-        typeof value == "string" &&
-        (value === "standard" || value === "daybreakBlue" || value === "daybreakRed"),
-      check_5 = (value) =>
-        typeof value == "string" &&
-        (value === "available" ||
-          value === "enrollmentRequired" ||
-          value === "unavailableForModel" ||
-          value === "default"),
-      check_6 = (value) =>
-        typeof value == "string" &&
-        (value.length >= 2 || (value.length >= 1 && CodePointCount(value) >= 1)),
-      check_7 = (value) =>
-        [
-          typeof value == "string" && value === "text",
-          typeof value == "string" && value === "image",
-          typeof value == "string" && value === "audio",
-        ].reduce((result, unique_4, _) => (unique_4 === !0 ? result + 1 : result), 0) === 1,
-      check_8 = (value) =>
-        typeof value == "string" && (value === "disabled" || value === "v1" || value === "v2"),
-      check_9 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "description" in value &&
-        "id" in value &&
-        "name" in value &&
-        typeof value.description == "string" &&
-        typeof value.id == "string" &&
-        typeof value.name == "string",
-      check_10 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "description" in value &&
-        "reasoningEffort" in value &&
-        typeof value.description == "string" &&
-        check_6(value.reasoningEffort),
-      check_11 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "model" in value &&
-        (value.migrationMarkdown === void 0 ||
-          !("migrationMarkdown" in value) ||
-          typeof value.migrationMarkdown == "string" ||
-          value.migrationMarkdown === null) &&
-        typeof value.model == "string" &&
-        (value.modelLink === void 0 ||
-          !("modelLink" in value) ||
-          typeof value.modelLink == "string" ||
-          value.modelLink === null) &&
-        (value.retirementAt === void 0 ||
-          !("retirementAt" in value) ||
-          (Number.isInteger(value.retirementAt) && (typeof value.retirementAt != "string" || !0)) ||
-          (value.retirementAt === null && (typeof value.retirementAt != "string" || !0))) &&
-        (value.upgradeCopy === void 0 ||
-          !("upgradeCopy" in value) ||
-          typeof value.upgradeCopy == "string" ||
-          value.upgradeCopy === null);
-    return (value) => check_0(value);
-  })(),
-  isCodexThreadResumeResponse = (() => {
-    let External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
-      check_0 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "approvalPolicy" in value &&
-        "approvalsReviewer" in value &&
-        "cwd" in value &&
-        "model" in value &&
-        "modelProvider" in value &&
-        "sandbox" in value &&
-        "thread" in value &&
-        (value.activePermissionProfile === void 0 ||
-          !("activePermissionProfile" in value) ||
-          check_1(value.activePermissionProfile) ||
-          value.activePermissionProfile === null) &&
-        check_2(value.approvalPolicy) &&
-        check_3(value.approvalsReviewer) &&
-        (value.collaborationMode === void 0 ||
-          !("collaborationMode" in value) ||
-          check_4(value.collaborationMode) ||
-          value.collaborationMode === null) &&
-        check_8(value.cwd) &&
-        (value.disabledPluginIds === void 0 ||
-          !("disabledPluginIds" in value) ||
-          (Array.isArray(value.disabledPluginIds) &&
-            value.disabledPluginIds.every((unique_1, index) => typeof unique_1 == "string"))) &&
-        (value.initialTurnsPage === void 0 ||
-          !("initialTurnsPage" in value) ||
-          check_9(value.initialTurnsPage) ||
-          value.initialTurnsPage === null) &&
-        (value.instructionSources === void 0 ||
-          !("instructionSources" in value) ||
-          (Array.isArray(value.instructionSources) &&
-            value.instructionSources.every((unique_54, index) => check_38(unique_54)))) &&
-        (value.itemsBackwardsCursor === void 0 ||
-          !("itemsBackwardsCursor" in value) ||
-          typeof value.itemsBackwardsCursor == "string" ||
-          value.itemsBackwardsCursor === null) &&
-        (value.itemsRevision === void 0 ||
-          !("itemsRevision" in value) ||
-          typeof value.itemsRevision == "string" ||
-          value.itemsRevision === null) &&
-        typeof value.model == "string" &&
-        typeof value.modelProvider == "string" &&
-        (value.multiAgentMode === void 0 ||
-          !("multiAgentMode" in value) ||
-          check_62(value.multiAgentMode)) &&
-        (value.reasoningEffort === void 0 ||
-          !("reasoningEffort" in value) ||
-          check_7(value.reasoningEffort) ||
-          value.reasoningEffort === null) &&
-        (value.runtimeWorkspaceRoots === void 0 ||
-          !("runtimeWorkspaceRoots" in value) ||
-          (Array.isArray(value.runtimeWorkspaceRoots) &&
-            value.runtimeWorkspaceRoots.every((unique_56, index) => check_8(unique_56)))) &&
-        check_63(value.sandbox) &&
-        (value.serviceTier === void 0 ||
-          !("serviceTier" in value) ||
-          typeof value.serviceTier == "string" ||
-          value.serviceTier === null) &&
-        check_65(value.thread) &&
-        (value.turnsBackwardsCursor === void 0 ||
-          !("turnsBackwardsCursor" in value) ||
-          typeof value.turnsBackwardsCursor == "string" ||
-          value.turnsBackwardsCursor === null),
-      check_1 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "id" in value &&
-        (value.extends === void 0 ||
-          !("extends" in value) ||
-          typeof value.extends == "string" ||
-          value.extends === null) &&
-        typeof value.id == "string",
-      check_2 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "granular" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.granular == "object" &&
-            value.granular !== null &&
-            !Array.isArray(value.granular) &&
-            "mcp_elicitations" in value.granular &&
-            "rules" in value.granular &&
-            "sandbox_approval" in value.granular &&
-            typeof value.granular.mcp_elicitations == "boolean" &&
-            (value.granular.request_permissions === void 0 ||
-              !("request_permissions" in value.granular) ||
-              typeof value.granular.request_permissions == "boolean") &&
-            typeof value.granular.rules == "boolean" &&
-            typeof value.granular.sandbox_approval == "boolean" &&
-            (value.granular.skill_approval === void 0 ||
-              !("skill_approval" in value.granular) ||
-              typeof value.granular.skill_approval == "boolean"),
-          typeof value == "string" &&
-            (value === "untrusted" || value === "on-request" || value === "never"),
-        ].reduce((result, unique_0, _) => (unique_0 === !0 ? result + 1 : result), 0) === 1,
-      check_3 = (value) =>
-        typeof value == "string" &&
-        (value === "user" || value === "auto_review" || value === "guardian_subagent"),
-      check_4 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "mode" in value &&
-        "settings" in value &&
-        check_5(value.mode) &&
-        check_6(value.settings),
-      check_5 = (value) => typeof value == "string" && (value === "plan" || value === "default"),
-      check_6 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "model" in value &&
-        (value.developer_instructions === void 0 ||
-          !("developer_instructions" in value) ||
-          typeof value.developer_instructions == "string" ||
-          value.developer_instructions === null) &&
-        typeof value.model == "string" &&
-        (value.reasoning_effort === void 0 ||
-          !("reasoning_effort" in value) ||
-          check_7(value.reasoning_effort) ||
-          value.reasoning_effort === null),
-      check_7 = (value) =>
-        typeof value == "string" &&
-        (value.length >= 2 || (value.length >= 1 && CodePointCount(value) >= 1)),
-      check_8 = (value) => typeof value == "string",
-      check_9 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "data" in value &&
-        (value.backwardsCursor === void 0 ||
-          !("backwardsCursor" in value) ||
-          typeof value.backwardsCursor == "string" ||
-          value.backwardsCursor === null) &&
-        Array.isArray(value.data) &&
-        value.data.every((unique_2, index) => check_10(unique_2)) &&
-        (value.nextCursor === void 0 ||
-          !("nextCursor" in value) ||
-          typeof value.nextCursor == "string" ||
-          value.nextCursor === null),
-      check_10 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "id" in value &&
-        "items" in value &&
-        "status" in value &&
-        (value.clientTurnId === void 0 ||
-          !("clientTurnId" in value) ||
-          typeof value.clientTurnId == "string" ||
-          value.clientTurnId === null) &&
-        (value.completedAt === void 0 ||
-          !("completedAt" in value) ||
-          (Number.isInteger(value.completedAt) && (typeof value.completedAt != "string" || !0)) ||
-          (value.completedAt === null && (typeof value.completedAt != "string" || !0))) &&
-        (value.durationMs === void 0 ||
-          !("durationMs" in value) ||
-          (Number.isInteger(value.durationMs) && (typeof value.durationMs != "string" || !0)) ||
-          (value.durationMs === null && (typeof value.durationMs != "string" || !0))) &&
-        (value.error === void 0 ||
-          !("error" in value) ||
-          check_11(value.error) ||
-          value.error === null) &&
-        typeof value.id == "string" &&
-        Array.isArray(value.items) &&
-        value.items.every((unique_3, index) => check_16(unique_3)) &&
-        (value.itemsView === void 0 || !("itemsView" in value) || check_60(value.itemsView)) &&
-        (value.rootTurnId === void 0 ||
-          !("rootTurnId" in value) ||
-          typeof value.rootTurnId == "string" ||
-          value.rootTurnId === null) &&
-        (value.startedAt === void 0 ||
-          !("startedAt" in value) ||
-          (Number.isInteger(value.startedAt) && (typeof value.startedAt != "string" || !0)) ||
-          (value.startedAt === null && (typeof value.startedAt != "string" || !0))) &&
-        check_61(value.status),
-      check_11 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "message" in value &&
-        (value.additionalDetails === void 0 ||
-          !("additionalDetails" in value) ||
-          typeof value.additionalDetails == "string" ||
-          value.additionalDetails === null) &&
-        (value.codexErrorInfo === void 0 ||
-          !("codexErrorInfo" in value) ||
-          check_12(value.codexErrorInfo) ||
-          value.codexErrorInfo === null) &&
-        typeof value.message == "string" &&
-        (value.misalignment === void 0 ||
-          !("misalignment" in value) ||
-          check_14(value.misalignment) ||
-          value.misalignment === null),
-      check_12 = (value) =>
-        (!(
-          typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "httpConnectionFailed" in value
-        ) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "httpConnectionFailed" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.httpConnectionFailed == "object" &&
-            value.httpConnectionFailed !== null &&
-            !Array.isArray(value.httpConnectionFailed) &&
-            (value.httpConnectionFailed.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.httpConnectionFailed) ||
-              (Number.isInteger(value.httpConnectionFailed.httpStatusCode) &&
-                (typeof value.httpConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.httpConnectionFailed.httpStatusCode) ||
-                  typeof value.httpConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.httpConnectionFailed.httpStatusCode >= 0)) ||
-              (value.httpConnectionFailed.httpStatusCode === null &&
-                (typeof value.httpConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.httpConnectionFailed.httpStatusCode) ||
-                  typeof value.httpConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.httpConnectionFailed.httpStatusCode >= 0))))) &&
-        (!(
-          typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "responseStreamConnectionFailed" in value
-        ) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseStreamConnectionFailed" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseStreamConnectionFailed == "object" &&
-            value.responseStreamConnectionFailed !== null &&
-            !Array.isArray(value.responseStreamConnectionFailed) &&
-            (value.responseStreamConnectionFailed.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseStreamConnectionFailed) ||
-              (Number.isInteger(value.responseStreamConnectionFailed.httpStatusCode) &&
-                (typeof value.responseStreamConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamConnectionFailed.httpStatusCode) ||
-                  typeof value.responseStreamConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamConnectionFailed.httpStatusCode >= 0)) ||
-              (value.responseStreamConnectionFailed.httpStatusCode === null &&
-                (typeof value.responseStreamConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamConnectionFailed.httpStatusCode) ||
-                  typeof value.responseStreamConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamConnectionFailed.httpStatusCode >= 0))))) &&
-        (!(
-          typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "responseStreamDisconnected" in value
-        ) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseStreamDisconnected" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseStreamDisconnected == "object" &&
-            value.responseStreamDisconnected !== null &&
-            !Array.isArray(value.responseStreamDisconnected) &&
-            (value.responseStreamDisconnected.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseStreamDisconnected) ||
-              (Number.isInteger(value.responseStreamDisconnected.httpStatusCode) &&
-                (typeof value.responseStreamDisconnected.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamDisconnected.httpStatusCode) ||
-                  typeof value.responseStreamDisconnected.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamDisconnected.httpStatusCode >= 0)) ||
-              (value.responseStreamDisconnected.httpStatusCode === null &&
-                (typeof value.responseStreamDisconnected.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamDisconnected.httpStatusCode) ||
-                  typeof value.responseStreamDisconnected.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamDisconnected.httpStatusCode >= 0))))) &&
-        (!(
-          typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "responseTooManyFailedAttempts" in value
-        ) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseTooManyFailedAttempts" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseTooManyFailedAttempts == "object" &&
-            value.responseTooManyFailedAttempts !== null &&
-            !Array.isArray(value.responseTooManyFailedAttempts) &&
-            (value.responseTooManyFailedAttempts.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseTooManyFailedAttempts) ||
-              (Number.isInteger(value.responseTooManyFailedAttempts.httpStatusCode) &&
-                (typeof value.responseTooManyFailedAttempts.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseTooManyFailedAttempts.httpStatusCode) ||
-                  typeof value.responseTooManyFailedAttempts.httpStatusCode == "bigint"
-                ) ||
-                  value.responseTooManyFailedAttempts.httpStatusCode >= 0)) ||
-              (value.responseTooManyFailedAttempts.httpStatusCode === null &&
-                (typeof value.responseTooManyFailedAttempts.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseTooManyFailedAttempts.httpStatusCode) ||
-                  typeof value.responseTooManyFailedAttempts.httpStatusCode == "bigint"
-                ) ||
-                  value.responseTooManyFailedAttempts.httpStatusCode >= 0))))) &&
-        (!(
-          typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "activeTurnNotSteerable" in value
-        ) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "activeTurnNotSteerable" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.activeTurnNotSteerable == "object" &&
-            value.activeTurnNotSteerable !== null &&
-            !Array.isArray(value.activeTurnNotSteerable) &&
-            "turnKind" in value.activeTurnNotSteerable &&
-            check_13(value.activeTurnNotSteerable.turnKind))) &&
-        ((typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "httpConnectionFailed" in value &&
-          Object.getOwnPropertyNames(value).length === 1 &&
-          typeof value.httpConnectionFailed == "object" &&
-          value.httpConnectionFailed !== null &&
-          !Array.isArray(value.httpConnectionFailed) &&
-          (value.httpConnectionFailed.httpStatusCode === void 0 ||
-            !("httpStatusCode" in value.httpConnectionFailed) ||
-            (Number.isInteger(value.httpConnectionFailed.httpStatusCode) &&
-              (typeof value.httpConnectionFailed.httpStatusCode != "string" || !0) &&
-              (!(
-                Number.isFinite(value.httpConnectionFailed.httpStatusCode) ||
-                typeof value.httpConnectionFailed.httpStatusCode == "bigint"
-              ) ||
-                value.httpConnectionFailed.httpStatusCode >= 0)) ||
-            (value.httpConnectionFailed.httpStatusCode === null &&
-              (typeof value.httpConnectionFailed.httpStatusCode != "string" || !0) &&
-              (!(
-                Number.isFinite(value.httpConnectionFailed.httpStatusCode) ||
-                typeof value.httpConnectionFailed.httpStatusCode == "bigint"
-              ) ||
-                value.httpConnectionFailed.httpStatusCode >= 0)))) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseStreamConnectionFailed" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseStreamConnectionFailed == "object" &&
-            value.responseStreamConnectionFailed !== null &&
-            !Array.isArray(value.responseStreamConnectionFailed) &&
-            (value.responseStreamConnectionFailed.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseStreamConnectionFailed) ||
-              (Number.isInteger(value.responseStreamConnectionFailed.httpStatusCode) &&
-                (typeof value.responseStreamConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamConnectionFailed.httpStatusCode) ||
-                  typeof value.responseStreamConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamConnectionFailed.httpStatusCode >= 0)) ||
-              (value.responseStreamConnectionFailed.httpStatusCode === null &&
-                (typeof value.responseStreamConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamConnectionFailed.httpStatusCode) ||
-                  typeof value.responseStreamConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamConnectionFailed.httpStatusCode >= 0)))) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseStreamDisconnected" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseStreamDisconnected == "object" &&
-            value.responseStreamDisconnected !== null &&
-            !Array.isArray(value.responseStreamDisconnected) &&
-            (value.responseStreamDisconnected.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseStreamDisconnected) ||
-              (Number.isInteger(value.responseStreamDisconnected.httpStatusCode) &&
-                (typeof value.responseStreamDisconnected.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamDisconnected.httpStatusCode) ||
-                  typeof value.responseStreamDisconnected.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamDisconnected.httpStatusCode >= 0)) ||
-              (value.responseStreamDisconnected.httpStatusCode === null &&
-                (typeof value.responseStreamDisconnected.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamDisconnected.httpStatusCode) ||
-                  typeof value.responseStreamDisconnected.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamDisconnected.httpStatusCode >= 0)))) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseTooManyFailedAttempts" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseTooManyFailedAttempts == "object" &&
-            value.responseTooManyFailedAttempts !== null &&
-            !Array.isArray(value.responseTooManyFailedAttempts) &&
-            (value.responseTooManyFailedAttempts.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseTooManyFailedAttempts) ||
-              (Number.isInteger(value.responseTooManyFailedAttempts.httpStatusCode) &&
-                (typeof value.responseTooManyFailedAttempts.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseTooManyFailedAttempts.httpStatusCode) ||
-                  typeof value.responseTooManyFailedAttempts.httpStatusCode == "bigint"
-                ) ||
-                  value.responseTooManyFailedAttempts.httpStatusCode >= 0)) ||
-              (value.responseTooManyFailedAttempts.httpStatusCode === null &&
-                (typeof value.responseTooManyFailedAttempts.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseTooManyFailedAttempts.httpStatusCode) ||
-                  typeof value.responseTooManyFailedAttempts.httpStatusCode == "bigint"
-                ) ||
-                  value.responseTooManyFailedAttempts.httpStatusCode >= 0)))) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "activeTurnNotSteerable" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.activeTurnNotSteerable == "object" &&
-            value.activeTurnNotSteerable !== null &&
-            !Array.isArray(value.activeTurnNotSteerable) &&
-            "turnKind" in value.activeTurnNotSteerable &&
-            check_13(value.activeTurnNotSteerable.turnKind)) ||
-          (typeof value == "string" &&
-            (value === "contextWindowExceeded" ||
-              value === "sessionBudgetExceeded" ||
-              value === "usageLimitExceeded" ||
-              value === "apiKeySpendLimitExceeded" ||
-              value === "projectSpendLimitExceeded" ||
-              value === "organizationSpendLimitExceeded" ||
-              value === "gatewaySpendLimitExceeded" ||
-              value === "rateLimitExceeded" ||
-              value === "flexUnavailable" ||
-              value === "serverOverloaded" ||
-              value === "modelNotFound" ||
-              value === "policyCapacityUnavailable" ||
-              value === "cyberPolicy" ||
-              value === "bioPolicy" ||
-              value === "misalignmentPolicyViolation" ||
-              value === "tooManyDenials" ||
-              value === "internalServerError" ||
-              value === "unauthorized" ||
-              value === "badRequest" ||
-              value === "threadRollbackFailed" ||
-              value === "sandboxError" ||
-              value === "other")) ||
-          (typeof value == "string" && value === "inferenceHookDenied") ||
-          typeof value == "string" ||
-          (typeof value == "object" && value !== null && !Array.isArray(value))),
-      check_13 = (value) => typeof value == "string" && (value === "review" || value === "compact"),
-      check_14 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        (value.detailedExplanation === void 0 ||
-          !("detailedExplanation" in value) ||
-          typeof value.detailedExplanation == "string" ||
-          value.detailedExplanation === null) &&
-        (value.errorType === void 0 ||
-          !("errorType" in value) ||
-          typeof value.errorType == "string" ||
-          value.errorType === null) &&
-        (value.reviewTarget === void 0 ||
-          !("reviewTarget" in value) ||
-          typeof value.reviewTarget == "string" ||
-          value.reviewTarget === null) &&
-        (value.steer === void 0 ||
-          !("steer" in value) ||
-          check_15(value.steer) ||
-          value.steer === null),
-      check_15 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "message" in value &&
-        typeof value.message == "string",
-      check_16 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        (value.completedAtMs === void 0 ||
-          !("completedAtMs" in value) ||
-          (Number.isInteger(value.completedAtMs) &&
-            (typeof value.completedAtMs != "string" || !0)) ||
-          (value.completedAtMs === null && (typeof value.completedAtMs != "string" || !0))) &&
-        (value.startedAtMs === void 0 ||
-          !("startedAtMs" in value) ||
-          (Number.isInteger(value.startedAtMs) && (typeof value.startedAtMs != "string" || !0)) ||
-          (value.startedAtMs === null && (typeof value.startedAtMs != "string" || !0))) &&
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "content" in value &&
-            "id" in value &&
-            "type" in value &&
-            (value.clientId === void 0 ||
-              !("clientId" in value) ||
-              typeof value.clientId == "string" ||
-              value.clientId === null) &&
-            Array.isArray(value.content) &&
-            value.content.every((unique_5, index) => check_17(unique_5)) &&
-            typeof value.id == "string" &&
-            typeof value.type == "string" &&
-            value.type === "userMessage",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "fragments" in value &&
-            "id" in value &&
-            "type" in value &&
-            Array.isArray(value.fragments) &&
-            value.fragments.every((unique_8, index) => check_21(unique_8)) &&
-            typeof value.id == "string" &&
-            typeof value.type == "string" &&
-            value.type === "hookPrompt",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "text" in value &&
-            "type" in value &&
-            (value.delivery === void 0 ||
-              !("delivery" in value) ||
-              check_22(value.delivery) ||
-              value.delivery === null) &&
-            typeof value.id == "string" &&
-            (value.memoryCitation === void 0 ||
-              !("memoryCitation" in value) ||
-              check_23(value.memoryCitation) ||
-              value.memoryCitation === null) &&
-            (value.moderation === void 0 ||
-              !("moderation" in value) ||
-              check_25(value.moderation) ||
-              value.moderation === null) &&
-            (value.phase === void 0 ||
-              !("phase" in value) ||
-              check_33(value.phase) ||
-              value.phase === null) &&
-            (value.questions === void 0 ||
-              !("questions" in value) ||
-              (Array.isArray(value.questions) &&
-                value.questions.every((unique_23, index) => check_34(unique_23))) ||
-              (value.questions === null &&
-                (!Array.isArray(value.questions) ||
-                  value.questions.every((unique_28, index) => check_34(unique_28))))) &&
-            typeof value.text == "string" &&
-            typeof value.type == "string" &&
-            value.type === "agentMessage",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "name" in value &&
-            "output" in value &&
-            "type" in value &&
-            typeof value.id == "string" &&
-            typeof value.name == "string" &&
-            (value.namespace === void 0 ||
-              !("namespace" in value) ||
-              typeof value.namespace == "string" ||
-              value.namespace === null) &&
-            check_35(value.output) &&
-            typeof value.type == "string" &&
-            value.type === "functionCallOutput",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "text" in value &&
-            "type" in value &&
-            typeof value.id == "string" &&
-            typeof value.text == "string" &&
-            typeof value.type == "string" &&
-            value.type === "plan",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "type" in value &&
-            (value.content === void 0 ||
-              !("content" in value) ||
-              (Array.isArray(value.content) &&
-                value.content.every((unique_31, index) => typeof unique_31 == "string"))) &&
-            typeof value.id == "string" &&
-            (value.summary === void 0 ||
-              !("summary" in value) ||
-              (Array.isArray(value.summary) &&
-                value.summary.every((unique_32, index) => typeof unique_32 == "string"))) &&
-            typeof value.type == "string" &&
-            value.type === "reasoning",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "command" in value &&
-            "commandActions" in value &&
-            "cwd" in value &&
-            "id" in value &&
-            "status" in value &&
-            "type" in value &&
-            (value.aggregatedOutput === void 0 ||
-              !("aggregatedOutput" in value) ||
-              typeof value.aggregatedOutput == "string" ||
-              value.aggregatedOutput === null) &&
-            typeof value.command == "string" &&
-            Array.isArray(value.commandActions) &&
-            value.commandActions.every((unique_33, index) => check_37(unique_33)) &&
-            check_38(value.cwd) &&
-            (value.durationMs === void 0 ||
-              !("durationMs" in value) ||
-              (Number.isInteger(value.durationMs) && (typeof value.durationMs != "string" || !0)) ||
-              (value.durationMs === null && (typeof value.durationMs != "string" || !0))) &&
-            (value.exitCode === void 0 ||
-              !("exitCode" in value) ||
-              (Number.isInteger(value.exitCode) && (typeof value.exitCode != "string" || !0)) ||
-              (value.exitCode === null && (typeof value.exitCode != "string" || !0))) &&
-            typeof value.id == "string" &&
-            (value.pluginId === void 0 ||
-              !("pluginId" in value) ||
-              typeof value.pluginId == "string" ||
-              value.pluginId === null) &&
-            (value.processId === void 0 ||
-              !("processId" in value) ||
-              typeof value.processId == "string" ||
-              value.processId === null) &&
-            (value.scriptPath === void 0 ||
-              !("scriptPath" in value) ||
-              typeof value.scriptPath == "string" ||
-              value.scriptPath === null) &&
-            (value.source === void 0 || !("source" in value) || check_39(value.source)) &&
-            check_40(value.status) &&
-            typeof value.type == "string" &&
-            value.type === "commandExecution",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "changes" in value &&
-            "id" in value &&
-            "status" in value &&
-            "type" in value &&
-            Array.isArray(value.changes) &&
-            value.changes.every((unique_35, index) => check_41(unique_35)) &&
-            typeof value.id == "string" &&
-            check_43(value.status) &&
-            typeof value.type == "string" &&
-            value.type === "fileChange",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "arguments" in value &&
-            "id" in value &&
-            "server" in value &&
-            "status" in value &&
-            "tool" in value &&
-            "type" in value &&
-            (value.appContext === void 0 ||
-              !("appContext" in value) ||
-              check_44(value.appContext) ||
-              value.appContext === null) &&
-            !0 &&
-            (value.durationMs === void 0 ||
-              !("durationMs" in value) ||
-              (Number.isInteger(value.durationMs) && (typeof value.durationMs != "string" || !0)) ||
-              (value.durationMs === null && (typeof value.durationMs != "string" || !0))) &&
-            (value.environmentId === void 0 ||
-              !("environmentId" in value) ||
-              typeof value.environmentId == "string" ||
-              value.environmentId === null) &&
-            (value.error === void 0 ||
-              !("error" in value) ||
-              check_45(value.error) ||
-              value.error === null) &&
-            typeof value.id == "string" &&
-            (value.mcpAppResourceUri === void 0 ||
-              !("mcpAppResourceUri" in value) ||
-              typeof value.mcpAppResourceUri == "string" ||
-              value.mcpAppResourceUri === null) &&
-            (value.mcpAppUi === void 0 ||
-              !("mcpAppUi" in value) ||
-              check_46(value.mcpAppUi) ||
-              value.mcpAppUi === null) &&
-            (value.pluginId === void 0 ||
-              !("pluginId" in value) ||
-              typeof value.pluginId == "string" ||
-              value.pluginId === null) &&
-            (value.readOnlyHint === void 0 ||
-              !("readOnlyHint" in value) ||
-              typeof value.readOnlyHint == "boolean" ||
-              value.readOnlyHint === null) &&
-            (value.result === void 0 ||
-              !("result" in value) ||
-              check_48(value.result) ||
-              value.result === null) &&
-            typeof value.server == "string" &&
-            check_49(value.status) &&
-            typeof value.tool == "string" &&
-            typeof value.type == "string" &&
-            value.type === "mcpToolCall",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "arguments" in value &&
-            "id" in value &&
-            "status" in value &&
-            "tool" in value &&
-            "type" in value &&
-            (value.contentItems === void 0 ||
-              !("contentItems" in value) ||
-              (Array.isArray(value.contentItems) &&
-                value.contentItems.every((unique_38, index) => check_50(unique_38))) ||
-              (value.contentItems === null &&
-                (!Array.isArray(value.contentItems) ||
-                  value.contentItems.every((unique_40, index) => check_50(unique_40))))) &&
-            (value.durationMs === void 0 ||
-              !("durationMs" in value) ||
-              (Number.isInteger(value.durationMs) && (typeof value.durationMs != "string" || !0)) ||
-              (value.durationMs === null && (typeof value.durationMs != "string" || !0))) &&
-            typeof value.id == "string" &&
-            (value.namespace === void 0 ||
-              !("namespace" in value) ||
-              typeof value.namespace == "string" ||
-              value.namespace === null) &&
-            check_51(value.status) &&
-            (value.success === void 0 ||
-              !("success" in value) ||
-              typeof value.success == "boolean" ||
-              value.success === null) &&
-            typeof value.tool == "string" &&
-            typeof value.type == "string" &&
-            value.type === "dynamicToolCall",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "agentsStates" in value &&
-            "id" in value &&
-            "receiverThreadIds" in value &&
-            "senderThreadId" in value &&
-            "status" in value &&
-            "tool" in value &&
-            "type" in value &&
-            typeof value.agentsStates == "object" &&
-            value.agentsStates !== null &&
-            !Array.isArray(value.agentsStates) &&
-            Object.getOwnPropertyNames(value.agentsStates).every(
-              (unique_41, unique_42) => External[3].test(unique_41) || !1,
-            ) &&
-            Object.entries(value.agentsStates).every(
-              ([unique_43, unique_44], _) => !External[4].test(unique_43) || check_52(unique_44),
-            ) &&
-            typeof value.id == "string" &&
-            (value.model === void 0 ||
-              !("model" in value) ||
-              typeof value.model == "string" ||
-              value.model === null) &&
-            (value.prompt === void 0 ||
-              !("prompt" in value) ||
-              typeof value.prompt == "string" ||
-              value.prompt === null) &&
-            (value.reasoningEffort === void 0 ||
-              !("reasoningEffort" in value) ||
-              check_7(value.reasoningEffort) ||
-              value.reasoningEffort === null) &&
-            Array.isArray(value.receiverThreadIds) &&
-            value.receiverThreadIds.every((unique_45, index) => typeof unique_45 == "string") &&
-            typeof value.senderThreadId == "string" &&
-            check_54(value.status) &&
-            check_55(value.tool) &&
-            typeof value.type == "string" &&
-            value.type === "collabAgentToolCall",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "agentPath" in value &&
-            "agentThreadId" in value &&
-            "id" in value &&
-            "kind" in value &&
-            "type" in value &&
-            typeof value.agentPath == "string" &&
-            typeof value.agentThreadId == "string" &&
-            typeof value.id == "string" &&
-            check_56(value.kind) &&
-            (value.model === void 0 ||
-              !("model" in value) ||
-              typeof value.model == "string" ||
-              value.model === null) &&
-            (value.reasoningEffort === void 0 ||
-              !("reasoningEffort" in value) ||
-              check_7(value.reasoningEffort) ||
-              value.reasoningEffort === null) &&
-            typeof value.type == "string" &&
-            value.type === "subAgentActivity",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "query" in value &&
-            "type" in value &&
-            (value.action === void 0 ||
-              !("action" in value) ||
-              check_57(value.action) ||
-              value.action === null) &&
-            typeof value.id == "string" &&
-            typeof value.query == "string" &&
-            (value.results === void 0 ||
-              !("results" in value) ||
-              (Array.isArray(value.results) && value.results.every((unique_49, index) => !0)) ||
-              (value.results === null &&
-                (!Array.isArray(value.results) ||
-                  value.results.every((unique_50, index) => !0)))) &&
-            typeof value.type == "string" &&
-            value.type === "webSearch",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "path" in value &&
-            "type" in value &&
-            typeof value.id == "string" &&
-            check_38(value.path) &&
-            typeof value.type == "string" &&
-            value.type === "imageView",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "durationMs" in value &&
-            "id" in value &&
-            "type" in value &&
-            Number.isInteger(value.durationMs) &&
-            (typeof value.durationMs != "string" || !0) &&
-            (!(Number.isFinite(value.durationMs) || typeof value.durationMs == "bigint") ||
-              value.durationMs >= 0) &&
-            typeof value.id == "string" &&
-            typeof value.type == "string" &&
-            value.type === "sleep",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "status" in value &&
-            "type" in value &&
-            (value.failure === void 0 ||
-              !("failure" in value) ||
-              check_58(value.failure) ||
-              value.failure === null) &&
-            (value.generationId === void 0 ||
-              !("generationId" in value) ||
-              typeof value.generationId == "string" ||
-              value.generationId === null) &&
-            typeof value.id == "string" &&
-            (value.imageMetadata === void 0 ||
-              !("imageMetadata" in value) ||
-              (typeof value.imageMetadata == "object" &&
-                value.imageMetadata !== null &&
-                !Array.isArray(value.imageMetadata) &&
-                !0)) &&
-            (value.inputImages === void 0 ||
-              !("inputImages" in value) ||
-              (Array.isArray(value.inputImages) &&
-                value.inputImages.every((unique_52, index) => check_59(unique_52)))) &&
-            (value.revisedPrompt === void 0 ||
-              !("revisedPrompt" in value) ||
-              typeof value.revisedPrompt == "string" ||
-              value.revisedPrompt === null) &&
-            (value.savedPath === void 0 ||
-              !("savedPath" in value) ||
-              check_8(value.savedPath) ||
-              value.savedPath === null) &&
-            typeof value.status == "string" &&
-            (value.transparentBackground === void 0 ||
-              !("transparentBackground" in value) ||
-              typeof value.transparentBackground == "boolean" ||
-              value.transparentBackground === null) &&
-            typeof value.type == "string" &&
-            value.type === "imageGeneration" &&
-            ((typeof value == "object" &&
-              value !== null &&
-              !Array.isArray(value) &&
-              "fileId" in value &&
-              typeof value.fileId == "string") ||
-              (typeof value == "object" &&
-                value !== null &&
-                !Array.isArray(value) &&
-                "result" in value &&
-                typeof value.result == "string")),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "review" in value &&
-            "type" in value &&
-            typeof value.id == "string" &&
-            typeof value.review == "string" &&
-            typeof value.type == "string" &&
-            value.type === "enteredReviewMode",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "review" in value &&
-            "type" in value &&
-            typeof value.id == "string" &&
-            typeof value.review == "string" &&
-            typeof value.type == "string" &&
-            value.type === "exitedReviewMode",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "type" in value &&
-            typeof value.id == "string" &&
-            typeof value.type == "string" &&
-            value.type === "contextCompaction",
-        ].reduce((result, unique_4, _) => (unique_4 === !0 ? result + 1 : result), 0) === 1,
-      check_17 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "text" in value &&
-            "type" in value &&
-            typeof value.text == "string" &&
-            (value.text_elements === void 0 ||
-              !("text_elements" in value) ||
-              (Array.isArray(value.text_elements) &&
-                value.text_elements.every((unique_7, index) => check_18(unique_7)))) &&
-            typeof value.type == "string" &&
-            value.type === "text",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            (value.detail === void 0 ||
-              !("detail" in value) ||
-              check_20(value.detail) ||
-              value.detail === null) &&
-            typeof value.type == "string" &&
-            value.type === "image" &&
-            ((typeof value == "object" &&
-              value !== null &&
-              !Array.isArray(value) &&
-              "url" in value &&
-              typeof value.url == "string") ||
-              (typeof value == "object" &&
-                value !== null &&
-                !Array.isArray(value) &&
-                "fileId" in value &&
-                typeof value.fileId == "string")),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "path" in value &&
-            "type" in value &&
-            (value.detail === void 0 ||
-              !("detail" in value) ||
-              check_20(value.detail) ||
-              value.detail === null) &&
-            typeof value.path == "string" &&
-            typeof value.type == "string" &&
-            value.type === "localImage",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "audio" &&
-            ((typeof value == "object" &&
-              value !== null &&
-              !Array.isArray(value) &&
-              "url" in value &&
-              typeof value.url == "string") ||
-              (typeof value == "object" &&
-                value !== null &&
-                !Array.isArray(value) &&
-                "fileId" in value &&
-                typeof value.fileId == "string")),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "path" in value &&
-            "type" in value &&
-            typeof value.path == "string" &&
-            typeof value.type == "string" &&
-            value.type === "localAudio",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "name" in value &&
-            "path" in value &&
-            "type" in value &&
-            typeof value.name == "string" &&
-            typeof value.path == "string" &&
-            typeof value.type == "string" &&
-            value.type === "skill",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "name" in value &&
-            "path" in value &&
-            "type" in value &&
-            typeof value.name == "string" &&
-            typeof value.path == "string" &&
-            typeof value.type == "string" &&
-            value.type === "mention",
-        ].reduce((result, unique_6, _) => (unique_6 === !0 ? result + 1 : result), 0) === 1,
-      check_18 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "byteRange" in value &&
-        check_19(value.byteRange) &&
-        (value.placeholder === void 0 ||
-          !("placeholder" in value) ||
-          typeof value.placeholder == "string" ||
-          value.placeholder === null),
-      check_19 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "end" in value &&
-        "start" in value &&
-        Number.isInteger(value.end) &&
-        (typeof value.end != "string" || !0) &&
-        (!(Number.isFinite(value.end) || typeof value.end == "bigint") || value.end >= 0) &&
-        Number.isInteger(value.start) &&
-        (typeof value.start != "string" || !0) &&
-        (!(Number.isFinite(value.start) || typeof value.start == "bigint") || value.start >= 0),
-      check_20 = (value) =>
-        typeof value == "string" &&
-        (value === "auto" || value === "low" || value === "high" || value === "original"),
-      check_21 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "hookRunId" in value &&
-        "text" in value &&
-        typeof value.hookRunId == "string" &&
-        typeof value.text == "string",
-      check_22 = (value) => typeof value == "string" && value === "async",
-      check_23 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "entries" in value &&
-        "threadIds" in value &&
-        Array.isArray(value.entries) &&
-        value.entries.every((unique_9, index) => check_24(unique_9)) &&
-        Array.isArray(value.threadIds) &&
-        value.threadIds.every((unique_10, index) => typeof unique_10 == "string"),
-      check_24 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "lineEnd" in value &&
-        "lineStart" in value &&
-        "note" in value &&
-        "path" in value &&
-        Number.isInteger(value.lineEnd) &&
-        (typeof value.lineEnd != "string" || !0) &&
-        (!(Number.isFinite(value.lineEnd) || typeof value.lineEnd == "bigint") ||
-          value.lineEnd >= 0) &&
-        Number.isInteger(value.lineStart) &&
-        (typeof value.lineStart != "string" || !0) &&
-        (!(Number.isFinite(value.lineStart) || typeof value.lineStart == "bigint") ||
-          value.lineStart >= 0) &&
-        typeof value.note == "string" &&
-        typeof value.path == "string",
-      check_25 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "moderated" in value &&
-        (value.display === void 0 ||
-          !("display" in value) ||
-          check_26(value.display) ||
-          value.display === null) &&
-        typeof value.moderated == "boolean" &&
-        (value.promptWellbeingResults === void 0 ||
-          !("promptWellbeingResults" in value) ||
-          (Array.isArray(value.promptWellbeingResults) &&
-            value.promptWellbeingResults.every((unique_15, index) => check_32(unique_15))) ||
-          (value.promptWellbeingResults === null &&
-            (!Array.isArray(value.promptWellbeingResults) ||
-              value.promptWellbeingResults.every((unique_21, index) => check_32(unique_21))))),
-      check_26 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "mode" in value &&
-            "trustedContacts" in value &&
-            "version" in value &&
-            (value.annotation === void 0 ||
-              !("annotation" in value) ||
-              check_27(value.annotation) ||
-              value.annotation === null) &&
-            typeof value.mode == "string" &&
-            value.mode === "show" &&
-            check_29(value.trustedContacts) &&
-            Number.isInteger(value.version) &&
-            (typeof value.version != "string" || !0) &&
-            (!(Number.isFinite(value.version) || typeof value.version == "bigint") ||
-              value.version >= 0) &&
-            value.version === 1,
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "mode" in value &&
-            "replacement" in value &&
-            "version" in value &&
-            typeof value.mode == "string" &&
-            value.mode === "hide" &&
-            check_30(value.replacement) &&
-            Number.isInteger(value.version) &&
-            (typeof value.version != "string" || !0) &&
-            (!(Number.isFinite(value.version) || typeof value.version == "bigint") ||
-              value.version >= 0) &&
-            value.version === 1,
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "mode" in value &&
-            "reason" in value &&
-            "version" in value &&
-            typeof value.mode == "string" &&
-            value.mode === "block" &&
-            check_31(value.reason) &&
-            Number.isInteger(value.version) &&
-            (typeof value.version != "string" || !0) &&
-            (!(Number.isFinite(value.version) || typeof value.version == "bigint") ||
-              value.version >= 0) &&
-            value.version === 1,
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "action" in value &&
-            typeof value.action == "string" &&
-            (value.blockType === void 0 ||
-              !("blockType" in value) ||
-              typeof value.blockType == "string" ||
-              value.blockType === null) &&
-            (value.checkTrustedContacts === void 0 ||
-              !("checkTrustedContacts" in value) ||
-              typeof value.checkTrustedContacts == "boolean" ||
-              value.checkTrustedContacts === null) &&
-            (value.cyberTrustedAccess === void 0 ||
-              !("cyberTrustedAccess" in value) ||
-              typeof value.cyberTrustedAccess == "boolean" ||
-              value.cyberTrustedAccess === null) &&
-            (value.mode === void 0 || !("mode" in value) || !1) &&
-            (value.version === void 0 || !("version" in value) || !1),
-        ].reduce((result, unique_11, _) => (unique_11 === !0 ? result + 1 : result), 0) === 1,
-      check_27 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "kind" in value &&
-            "subject" in value &&
-            typeof value.kind == "string" &&
-            value.kind === "wellbeingHelpline" &&
-            check_28(value.subject),
-        ].reduce((result, unique_12, _) => (unique_12 === !0 ? result + 1 : result), 0) === 1,
-      check_28 = (value) => typeof value == "string" && (value === "answer" || value === "prompt"),
-      check_29 = (value) => typeof value == "string" && (value === "check" || value === "skip"),
-      check_30 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "kind" in value &&
-            typeof value.kind == "string" &&
-            value.kind === "wellbeingPromptHelpline",
-        ].reduce((result, unique_13, _) => (unique_13 === !0 ? result + 1 : result), 0) === 1,
-      check_31 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "kind" in value &&
-            "protectionType" in value &&
-            typeof value.kind == "string" &&
-            value.kind === "protection" &&
-            typeof value.protectionType == "string",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "kind" in value &&
-            typeof value.kind == "string" &&
-            value.kind === "cyber" &&
-            (value.trustedAccess === void 0 ||
-              !("trustedAccess" in value) ||
-              typeof value.trustedAccess == "boolean" ||
-              value.trustedAccess === null),
-        ].reduce((result, unique_14, _) => (unique_14 === !0 ? result + 1 : result), 0) === 1,
-      check_32 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "inputItemId" in value &&
-        "labels" in value &&
-        "scores" in value &&
-        typeof value.inputItemId == "string" &&
-        Array.isArray(value.labels) &&
-        value.labels.every((unique_16, index) => typeof unique_16 == "string") &&
-        typeof value.scores == "object" &&
-        value.scores !== null &&
-        !Array.isArray(value.scores) &&
-        Object.getOwnPropertyNames(value.scores).every(
-          (unique_17, unique_18) => External[0].test(unique_17) || !1,
-        ) &&
-        Object.entries(value.scores).every(
-          ([unique_19, unique_20], _) =>
-            !External[1].test(unique_19) ||
-            (Number.isFinite(unique_20) && (typeof unique_20 != "string" || !0)),
-        ),
-      check_33 = (value) =>
-        [
-          typeof value == "string" && value === "commentary",
-          typeof value == "string" && value === "partial_answer",
-          typeof value == "string" && value === "final_answer",
-        ].reduce((result, unique_22, _) => (unique_22 === !0 ? result + 1 : result), 0) === 1,
-      check_34 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "title" in value &&
-        Object.getOwnPropertyNames(value).every(
-          (unique_24, unique_25) => External[2].test(unique_24) || !1,
-        ) &&
-        (value.options === void 0 ||
-          !("options" in value) ||
-          (Array.isArray(value.options) &&
-            value.options.every((unique_26, index) => typeof unique_26 == "string")) ||
-          (value.options === null &&
-            (!Array.isArray(value.options) ||
-              value.options.every((unique_27, index) => typeof unique_27 == "string")))) &&
-        typeof value.title == "string",
-      check_35 = (value) =>
-        (Array.isArray(value) && value.every((unique_29, index) => check_36(unique_29))) ||
-        typeof value == "string",
-      check_36 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "text" in value &&
-            "type" in value &&
-            typeof value.text == "string" &&
-            typeof value.type == "string" &&
-            value.type === "input_text",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            (value.detail === void 0 ||
-              !("detail" in value) ||
-              check_20(value.detail) ||
-              value.detail === null) &&
-            typeof value.type == "string" &&
-            value.type === "input_image" &&
-            ((typeof value == "object" &&
-              value !== null &&
-              !Array.isArray(value) &&
-              "image_url" in value &&
-              typeof value.image_url == "string") ||
-              (typeof value == "object" &&
-                value !== null &&
-                !Array.isArray(value) &&
-                "file_id" in value &&
-                typeof value.file_id == "string")),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "input_audio" &&
-            ((typeof value == "object" &&
-              value !== null &&
-              !Array.isArray(value) &&
-              "audio_url" in value &&
-              typeof value.audio_url == "string") ||
-              (typeof value == "object" &&
-                value !== null &&
-                !Array.isArray(value) &&
-                "file_id" in value &&
-                typeof value.file_id == "string")),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "encrypted_content" in value &&
-            "type" in value &&
-            typeof value.encrypted_content == "string" &&
-            typeof value.type == "string" &&
-            value.type === "encrypted_content",
-        ].reduce((result, unique_30, _) => (unique_30 === !0 ? result + 1 : result), 0) === 1,
-      check_37 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "command" in value &&
-            "name" in value &&
-            "path" in value &&
-            "type" in value &&
-            typeof value.command == "string" &&
-            typeof value.name == "string" &&
-            check_38(value.path) &&
-            typeof value.type == "string" &&
-            value.type === "read",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "command" in value &&
-            "type" in value &&
-            typeof value.command == "string" &&
-            (value.path === void 0 ||
-              !("path" in value) ||
-              typeof value.path == "string" ||
-              value.path === null) &&
-            typeof value.type == "string" &&
-            value.type === "listFiles",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "command" in value &&
-            "type" in value &&
-            typeof value.command == "string" &&
-            (value.path === void 0 ||
-              !("path" in value) ||
-              typeof value.path == "string" ||
-              value.path === null) &&
-            (value.query === void 0 ||
-              !("query" in value) ||
-              typeof value.query == "string" ||
-              value.query === null) &&
-            typeof value.type == "string" &&
-            value.type === "search",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "command" in value &&
-            "type" in value &&
-            typeof value.command == "string" &&
-            typeof value.type == "string" &&
-            value.type === "unknown",
-        ].reduce((result, unique_34, _) => (unique_34 === !0 ? result + 1 : result), 0) === 1,
-      check_38 = (value) => typeof value == "string",
-      check_39 = (value) =>
-        typeof value == "string" &&
-        (value === "agent" ||
-          value === "userShell" ||
-          value === "unifiedExecStartup" ||
-          value === "unifiedExecInteraction"),
-      check_40 = (value) =>
-        typeof value == "string" &&
-        (value === "inProgress" ||
-          value === "completed" ||
-          value === "failed" ||
-          value === "declined"),
-      check_41 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "diff" in value &&
-        "kind" in value &&
-        "path" in value &&
-        typeof value.diff == "string" &&
-        check_42(value.kind) &&
-        typeof value.path == "string",
-      check_42 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "add",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "delete",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            (value.move_path === void 0 ||
-              !("move_path" in value) ||
-              typeof value.move_path == "string" ||
-              value.move_path === null) &&
-            typeof value.type == "string" &&
-            value.type === "update",
-        ].reduce((result, unique_36, _) => (unique_36 === !0 ? result + 1 : result), 0) === 1,
-      check_43 = (value) =>
-        typeof value == "string" &&
-        (value === "inProgress" ||
-          value === "completed" ||
-          value === "failed" ||
-          value === "declined"),
-      check_44 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "connectorId" in value &&
-        (value.actionName === void 0 ||
-          !("actionName" in value) ||
-          typeof value.actionName == "string" ||
-          value.actionName === null) &&
-        (value.appName === void 0 ||
-          !("appName" in value) ||
-          typeof value.appName == "string" ||
-          value.appName === null) &&
-        typeof value.connectorId == "string" &&
-        (value.linkId === void 0 ||
-          !("linkId" in value) ||
-          typeof value.linkId == "string" ||
-          value.linkId === null) &&
-        (value.resourceUri === void 0 ||
-          !("resourceUri" in value) ||
-          typeof value.resourceUri == "string" ||
-          value.resourceUri === null),
-      check_45 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "message" in value &&
-        typeof value.message == "string",
-      check_46 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "preferredModelDisplayMode" in value &&
-        "resourceUri" in value &&
-        check_47(value.preferredModelDisplayMode) &&
-        typeof value.resourceUri == "string",
-      check_47 = (value) =>
-        typeof value == "string" && (value === "inline" || value === "fullscreen"),
-      check_48 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "content" in value &&
-        (value._meta === void 0 || !("_meta" in value) || !0) &&
-        Array.isArray(value.content) &&
-        value.content.every((unique_37, index) => !0) &&
-        (value.structuredContent === void 0 || !("structuredContent" in value) || !0),
-      check_49 = (value) =>
-        typeof value == "string" &&
-        (value === "inProgress" || value === "completed" || value === "failed"),
-      check_50 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "text" in value &&
-            "type" in value &&
-            typeof value.text == "string" &&
-            typeof value.type == "string" &&
-            value.type === "inputText",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "imageUrl" in value &&
-            "type" in value &&
-            typeof value.imageUrl == "string" &&
-            typeof value.type == "string" &&
-            value.type === "inputImage",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "audioUrl" in value &&
-            "type" in value &&
-            typeof value.audioUrl == "string" &&
-            typeof value.type == "string" &&
-            value.type === "inputAudio",
-        ].reduce((result, unique_39, _) => (unique_39 === !0 ? result + 1 : result), 0) === 1,
-      check_51 = (value) =>
-        typeof value == "string" &&
-        (value === "inProgress" || value === "completed" || value === "failed"),
-      check_52 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "status" in value &&
-        (value.message === void 0 ||
-          !("message" in value) ||
-          typeof value.message == "string" ||
-          value.message === null) &&
-        check_53(value.status),
-      check_53 = (value) =>
-        typeof value == "string" &&
-        (value === "pendingInit" ||
-          value === "running" ||
-          value === "interrupted" ||
-          value === "completed" ||
-          value === "errored" ||
-          value === "shutdown" ||
-          value === "notFound"),
-      check_54 = (value) =>
-        typeof value == "string" &&
-        (value === "inProgress" ||
-          value === "completed" ||
-          value === "failed" ||
-          value === "interrupted"),
-      check_55 = (value) =>
-        typeof value == "string" &&
-        (value === "spawnAgent" ||
-          value === "sendInput" ||
-          value === "resumeAgent" ||
-          value === "wait" ||
-          value === "closeAgent" ||
-          value === "sendMessage" ||
-          value === "followupTask" ||
-          value === "interruptAgent" ||
-          value === "listAgents"),
-      check_56 = (value) =>
-        typeof value == "string" &&
-        (value === "started" ||
-          value === "interacted" ||
-          value === "interrupted" ||
-          value === "completed"),
-      check_57 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            (value.queries === void 0 ||
-              !("queries" in value) ||
-              (Array.isArray(value.queries) &&
-                value.queries.every((unique_47, index) => typeof unique_47 == "string")) ||
-              (value.queries === null &&
-                (!Array.isArray(value.queries) ||
-                  value.queries.every((unique_48, index) => typeof unique_48 == "string")))) &&
-            (value.query === void 0 ||
-              !("query" in value) ||
-              typeof value.query == "string" ||
-              value.query === null) &&
-            typeof value.type == "string" &&
-            value.type === "search",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "openPage" &&
-            (value.url === void 0 ||
-              !("url" in value) ||
-              typeof value.url == "string" ||
-              value.url === null),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            (value.pattern === void 0 ||
-              !("pattern" in value) ||
-              typeof value.pattern == "string" ||
-              value.pattern === null) &&
-            typeof value.type == "string" &&
-            value.type === "findInPage" &&
-            (value.url === void 0 ||
-              !("url" in value) ||
-              typeof value.url == "string" ||
-              value.url === null),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "other",
-        ].reduce((result, unique_46, _) => (unique_46 === !0 ? result + 1 : result), 0) === 1,
-      check_58 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "limitId" in value &&
-            "type" in value &&
-            typeof value.limitId == "string" &&
-            (value.resetsAt === void 0 ||
-              !("resetsAt" in value) ||
-              (Number.isInteger(value.resetsAt) && (typeof value.resetsAt != "string" || !0)) ||
-              (value.resetsAt === null && (typeof value.resetsAt != "string" || !0))) &&
-            typeof value.type == "string" &&
-            value.type === "usageLimitExceeded",
-        ].reduce((result, unique_51, _) => (unique_51 === !0 ? result + 1 : result), 0) === 1,
-      check_59 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "path" in value &&
-        "sha256" in value &&
-        check_38(value.path) &&
-        typeof value.sha256 == "string",
-      check_60 = (value) =>
-        [
-          typeof value == "string" && value === "notLoaded",
-          typeof value == "string" && value === "summary",
-          typeof value == "string" && value === "full",
-        ].reduce((result, unique_53, _) => (unique_53 === !0 ? result + 1 : result), 0) === 1,
-      check_61 = (value) =>
-        typeof value == "string" &&
-        (value === "completed" ||
-          value === "interrupted" ||
-          value === "failed" ||
-          value === "inProgress"),
-      check_62 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "custom" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.custom == "string",
-          typeof value == "string" && (value === "explicitRequestOnly" || value === "proactive"),
-        ].reduce((result, unique_55, _) => (unique_55 === !0 ? result + 1 : result), 0) === 1,
-      check_63 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "dangerFullAccess",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            (value.networkAccess === void 0 ||
-              !("networkAccess" in value) ||
-              typeof value.networkAccess == "boolean") &&
-            typeof value.type == "string" &&
-            value.type === "readOnly",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            (value.networkAccess === void 0 ||
-              !("networkAccess" in value) ||
-              check_64(value.networkAccess)) &&
-            typeof value.type == "string" &&
-            value.type === "externalSandbox",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            (value.excludeSlashTmp === void 0 ||
-              !("excludeSlashTmp" in value) ||
-              typeof value.excludeSlashTmp == "boolean") &&
-            (value.excludeTmpdirEnvVar === void 0 ||
-              !("excludeTmpdirEnvVar" in value) ||
-              typeof value.excludeTmpdirEnvVar == "boolean") &&
-            (value.networkAccess === void 0 ||
-              !("networkAccess" in value) ||
-              typeof value.networkAccess == "boolean") &&
-            typeof value.type == "string" &&
-            value.type === "workspaceWrite" &&
-            (value.writableRoots === void 0 ||
-              !("writableRoots" in value) ||
-              (Array.isArray(value.writableRoots) &&
-                value.writableRoots.every((unique_58, index) => check_8(unique_58)))),
-        ].reduce((result, unique_57, _) => (unique_57 === !0 ? result + 1 : result), 0) === 1,
-      check_64 = (value) =>
-        typeof value == "string" && (value === "restricted" || value === "enabled"),
-      check_65 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "cliVersion" in value &&
-        "createdAt" in value &&
-        "cwd" in value &&
-        "ephemeral" in value &&
-        "id" in value &&
-        "modelProvider" in value &&
-        "preview" in value &&
-        "projectId" in value &&
-        "sessionId" in value &&
-        "source" in value &&
-        "status" in value &&
-        "turns" in value &&
-        "updatedAt" in value &&
-        (value.agentNickname === void 0 ||
-          !("agentNickname" in value) ||
-          typeof value.agentNickname == "string" ||
-          value.agentNickname === null) &&
-        (value.agentRole === void 0 ||
-          !("agentRole" in value) ||
-          typeof value.agentRole == "string" ||
-          value.agentRole === null) &&
-        (value.attachedToThreadId === void 0 ||
-          !("attachedToThreadId" in value) ||
-          typeof value.attachedToThreadId == "string" ||
-          value.attachedToThreadId === null) &&
-        (value.canAcceptDirectInput === void 0 ||
-          !("canAcceptDirectInput" in value) ||
-          typeof value.canAcceptDirectInput == "boolean" ||
-          value.canAcceptDirectInput === null) &&
-        typeof value.cliVersion == "string" &&
-        Number.isInteger(value.createdAt) &&
-        (typeof value.createdAt != "string" || !0) &&
-        check_8(value.cwd) &&
-        (value.daybreakEnabled === void 0 ||
-          !("daybreakEnabled" in value) ||
-          typeof value.daybreakEnabled == "boolean" ||
-          value.daybreakEnabled === null) &&
-        (value.daybreakProgramPropagationEnrolled === void 0 ||
-          !("daybreakProgramPropagationEnrolled" in value) ||
-          typeof value.daybreakProgramPropagationEnrolled == "boolean" ||
-          value.daybreakProgramPropagationEnrolled === null) &&
-        (value.environments === void 0 ||
-          !("environments" in value) ||
-          (Array.isArray(value.environments) &&
-            value.environments.every((unique_59, index) => check_66(unique_59))) ||
-          (value.environments === null &&
-            (!Array.isArray(value.environments) ||
-              value.environments.every((unique_61, index) => check_66(unique_61))))) &&
-        typeof value.ephemeral == "boolean" &&
-        (value.extra === void 0 ||
-          !("extra" in value) ||
-          check_67(value.extra) ||
-          value.extra === null) &&
-        (value.forkedFromId === void 0 ||
-          !("forkedFromId" in value) ||
-          typeof value.forkedFromId == "string" ||
-          value.forkedFromId === null) &&
-        (value.gitInfo === void 0 ||
-          !("gitInfo" in value) ||
-          check_68(value.gitInfo) ||
-          value.gitInfo === null) &&
-        (value.historyMode === void 0 ||
-          !("historyMode" in value) ||
-          check_69(value.historyMode)) &&
-        typeof value.id == "string" &&
-        (value.model === void 0 ||
-          !("model" in value) ||
-          typeof value.model == "string" ||
-          value.model === null) &&
-        typeof value.modelProvider == "string" &&
-        (value.name === void 0 ||
-          !("name" in value) ||
-          typeof value.name == "string" ||
-          value.name === null) &&
-        (value.originator === void 0 ||
-          !("originator" in value) ||
-          typeof value.originator == "string" ||
-          value.originator === null) &&
-        (value.parentThreadId === void 0 ||
-          !("parentThreadId" in value) ||
-          typeof value.parentThreadId == "string" ||
-          value.parentThreadId === null) &&
-        (value.path === void 0 ||
-          !("path" in value) ||
-          typeof value.path == "string" ||
-          value.path === null) &&
-        typeof value.preview == "string" &&
-        (typeof value.projectId == "string" || value.projectId === null) &&
-        (value.reasoningEffort === void 0 ||
-          !("reasoningEffort" in value) ||
-          check_7(value.reasoningEffort) ||
-          value.reasoningEffort === null) &&
-        (value.recencyAt === void 0 ||
-          !("recencyAt" in value) ||
-          (Number.isInteger(value.recencyAt) && (typeof value.recencyAt != "string" || !0)) ||
-          (value.recencyAt === null && (typeof value.recencyAt != "string" || !0))) &&
-        (value.section === void 0 ||
-          !("section" in value) ||
-          check_70(value.section) ||
-          value.section === null) &&
-        (value.sectionEnteredAt === void 0 ||
-          !("sectionEnteredAt" in value) ||
-          (Number.isInteger(value.sectionEnteredAt) &&
-            (typeof value.sectionEnteredAt != "string" || !0)) ||
-          (value.sectionEnteredAt === null && (typeof value.sectionEnteredAt != "string" || !0))) &&
-        typeof value.sessionId == "string" &&
-        check_72(value.source) &&
-        check_76(value.status) &&
-        (value.threadSource === void 0 ||
-          !("threadSource" in value) ||
-          check_78(value.threadSource) ||
-          value.threadSource === null) &&
-        Array.isArray(value.turns) &&
-        value.turns.every((unique_66, index) => check_10(unique_66)) &&
-        Number.isInteger(value.updatedAt) &&
-        (typeof value.updatedAt != "string" || !0),
-      check_66 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "cwd" in value &&
-        "environmentId" in value &&
-        "runtimeWorkspaceRoots" in value &&
-        check_38(value.cwd) &&
-        typeof value.environmentId == "string" &&
-        Array.isArray(value.runtimeWorkspaceRoots) &&
-        value.runtimeWorkspaceRoots.every((unique_60, index) => check_38(unique_60)),
-      check_67 = (value) => typeof value == "object" && value !== null && !Array.isArray(value),
-      check_68 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        (value.branch === void 0 ||
-          !("branch" in value) ||
-          typeof value.branch == "string" ||
-          value.branch === null) &&
-        (value.originUrl === void 0 ||
-          !("originUrl" in value) ||
-          typeof value.originUrl == "string" ||
-          value.originUrl === null) &&
-        (value.sha === void 0 ||
-          !("sha" in value) ||
-          typeof value.sha == "string" ||
-          value.sha === null),
-      check_69 = (value) =>
-        typeof value == "string" && (value === "legacy" || value === "paginated"),
-      check_70 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "id" in value &&
-        "name" in value &&
-        (value.appearance === void 0 ||
-          !("appearance" in value) ||
-          check_71(value.appearance) ||
-          value.appearance === null) &&
-        typeof value.id == "string" &&
-        typeof value.name == "string",
-      check_71 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        (value.color === void 0 ||
-          !("color" in value) ||
-          typeof value.color == "string" ||
-          value.color === null) &&
-        (value.icon === void 0 ||
-          !("icon" in value) ||
-          typeof value.icon == "string" ||
-          value.icon === null),
-      check_72 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "custom" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.custom == "string",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "subAgent" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            check_73(value.subAgent),
-          typeof value == "string" &&
-            (value === "cli" ||
-              value === "vscode" ||
-              value === "exec" ||
-              value === "appServer" ||
-              value === "unknown"),
-        ].reduce((result, unique_62, _) => (unique_62 === !0 ? result + 1 : result), 0) === 1,
-      check_73 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "thread_spawn" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.thread_spawn == "object" &&
-            value.thread_spawn !== null &&
-            !Array.isArray(value.thread_spawn) &&
-            "depth" in value.thread_spawn &&
-            "parent_thread_id" in value.thread_spawn &&
-            (value.thread_spawn.agent_nickname === void 0 ||
-              !("agent_nickname" in value.thread_spawn) ||
-              typeof value.thread_spawn.agent_nickname == "string" ||
-              value.thread_spawn.agent_nickname === null) &&
-            (value.thread_spawn.agent_path === void 0 ||
-              !("agent_path" in value.thread_spawn) ||
-              check_74(value.thread_spawn.agent_path) ||
-              value.thread_spawn.agent_path === null) &&
-            (value.thread_spawn.agent_role === void 0 ||
-              !("agent_role" in value.thread_spawn) ||
-              typeof value.thread_spawn.agent_role == "string" ||
-              value.thread_spawn.agent_role === null) &&
-            Number.isInteger(value.thread_spawn.depth) &&
-            (typeof value.thread_spawn.depth != "string" || !0) &&
-            check_75(value.thread_spawn.parent_thread_id),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "other" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.other == "string",
-          typeof value == "string" &&
-            (value === "review" || value === "compact" || value === "memory_consolidation"),
-        ].reduce((result, unique_63, _) => (unique_63 === !0 ? result + 1 : result), 0) === 1,
-      check_74 = (value) => typeof value == "string",
-      check_75 = (value) => typeof value == "string",
-      check_76 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "notLoaded",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "idle",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "systemError",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "activeFlags" in value &&
-            "type" in value &&
-            Array.isArray(value.activeFlags) &&
-            value.activeFlags.every((unique_65, index) => check_77(unique_65)) &&
-            typeof value.type == "string" &&
-            value.type === "active",
-        ].reduce((result, unique_64, _) => (unique_64 === !0 ? result + 1 : result), 0) === 1,
-      check_77 = (value) =>
-        typeof value == "string" &&
-        (value === "waitingOnApproval" || value === "waitingOnUserInput"),
-      check_78 = (value) => typeof value == "string";
-    return (value) => check_0(value);
-  })(),
-  isCodexThreadStartResponse = (() => {
-    let External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
-      check_0 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "approvalPolicy" in value &&
-        "approvalsReviewer" in value &&
-        "cwd" in value &&
-        "model" in value &&
-        "modelProvider" in value &&
-        "sandbox" in value &&
-        "thread" in value &&
-        (value.activePermissionProfile === void 0 ||
-          !("activePermissionProfile" in value) ||
-          check_1(value.activePermissionProfile) ||
-          value.activePermissionProfile === null) &&
-        check_2(value.approvalPolicy) &&
-        check_3(value.approvalsReviewer) &&
-        check_4(value.cwd) &&
-        (value.disabledPluginIds === void 0 ||
-          !("disabledPluginIds" in value) ||
-          (Array.isArray(value.disabledPluginIds) &&
-            value.disabledPluginIds.every((unique_1, index) => typeof unique_1 == "string"))) &&
-        (value.instructionSources === void 0 ||
-          !("instructionSources" in value) ||
-          (Array.isArray(value.instructionSources) &&
-            value.instructionSources.every((unique_2, index) => check_5(unique_2)))) &&
-        typeof value.model == "string" &&
-        typeof value.modelProvider == "string" &&
-        (value.multiAgentMode === void 0 ||
-          !("multiAgentMode" in value) ||
-          check_6(value.multiAgentMode)) &&
-        (value.reasoningEffort === void 0 ||
-          !("reasoningEffort" in value) ||
-          check_7(value.reasoningEffort) ||
-          value.reasoningEffort === null) &&
-        (value.runtimeWorkspaceRoots === void 0 ||
-          !("runtimeWorkspaceRoots" in value) ||
-          (Array.isArray(value.runtimeWorkspaceRoots) &&
-            value.runtimeWorkspaceRoots.every((unique_4, index) => check_4(unique_4)))) &&
-        check_8(value.sandbox) &&
-        (value.serviceTier === void 0 ||
-          !("serviceTier" in value) ||
-          typeof value.serviceTier == "string" ||
-          value.serviceTier === null) &&
-        check_10(value.thread),
-      check_1 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "id" in value &&
-        (value.extends === void 0 ||
-          !("extends" in value) ||
-          typeof value.extends == "string" ||
-          value.extends === null) &&
-        typeof value.id == "string",
-      check_2 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "granular" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.granular == "object" &&
-            value.granular !== null &&
-            !Array.isArray(value.granular) &&
-            "mcp_elicitations" in value.granular &&
-            "rules" in value.granular &&
-            "sandbox_approval" in value.granular &&
-            typeof value.granular.mcp_elicitations == "boolean" &&
-            (value.granular.request_permissions === void 0 ||
-              !("request_permissions" in value.granular) ||
-              typeof value.granular.request_permissions == "boolean") &&
-            typeof value.granular.rules == "boolean" &&
-            typeof value.granular.sandbox_approval == "boolean" &&
-            (value.granular.skill_approval === void 0 ||
-              !("skill_approval" in value.granular) ||
-              typeof value.granular.skill_approval == "boolean"),
-          typeof value == "string" &&
-            (value === "untrusted" || value === "on-request" || value === "never"),
-        ].reduce((result, unique_0, _) => (unique_0 === !0 ? result + 1 : result), 0) === 1,
-      check_3 = (value) =>
-        typeof value == "string" &&
-        (value === "user" || value === "auto_review" || value === "guardian_subagent"),
-      check_4 = (value) => typeof value == "string",
-      check_5 = (value) => typeof value == "string",
-      check_6 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "custom" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.custom == "string",
-          typeof value == "string" && (value === "explicitRequestOnly" || value === "proactive"),
-        ].reduce((result, unique_3, _) => (unique_3 === !0 ? result + 1 : result), 0) === 1,
-      check_7 = (value) =>
-        typeof value == "string" &&
-        (value.length >= 2 || (value.length >= 1 && CodePointCount(value) >= 1)),
-      check_8 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "dangerFullAccess",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            (value.networkAccess === void 0 ||
-              !("networkAccess" in value) ||
-              typeof value.networkAccess == "boolean") &&
-            typeof value.type == "string" &&
-            value.type === "readOnly",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            (value.networkAccess === void 0 ||
-              !("networkAccess" in value) ||
-              check_9(value.networkAccess)) &&
-            typeof value.type == "string" &&
-            value.type === "externalSandbox",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            (value.excludeSlashTmp === void 0 ||
-              !("excludeSlashTmp" in value) ||
-              typeof value.excludeSlashTmp == "boolean") &&
-            (value.excludeTmpdirEnvVar === void 0 ||
-              !("excludeTmpdirEnvVar" in value) ||
-              typeof value.excludeTmpdirEnvVar == "boolean") &&
-            (value.networkAccess === void 0 ||
-              !("networkAccess" in value) ||
-              typeof value.networkAccess == "boolean") &&
-            typeof value.type == "string" &&
-            value.type === "workspaceWrite" &&
-            (value.writableRoots === void 0 ||
-              !("writableRoots" in value) ||
-              (Array.isArray(value.writableRoots) &&
-                value.writableRoots.every((unique_6, index) => check_4(unique_6)))),
-        ].reduce((result, unique_5, _) => (unique_5 === !0 ? result + 1 : result), 0) === 1,
-      check_9 = (value) =>
-        typeof value == "string" && (value === "restricted" || value === "enabled"),
-      check_10 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "cliVersion" in value &&
-        "createdAt" in value &&
-        "cwd" in value &&
-        "ephemeral" in value &&
-        "id" in value &&
-        "modelProvider" in value &&
-        "preview" in value &&
-        "projectId" in value &&
-        "sessionId" in value &&
-        "source" in value &&
-        "status" in value &&
-        "turns" in value &&
-        "updatedAt" in value &&
-        (value.agentNickname === void 0 ||
-          !("agentNickname" in value) ||
-          typeof value.agentNickname == "string" ||
-          value.agentNickname === null) &&
-        (value.agentRole === void 0 ||
-          !("agentRole" in value) ||
-          typeof value.agentRole == "string" ||
-          value.agentRole === null) &&
-        (value.attachedToThreadId === void 0 ||
-          !("attachedToThreadId" in value) ||
-          typeof value.attachedToThreadId == "string" ||
-          value.attachedToThreadId === null) &&
-        (value.canAcceptDirectInput === void 0 ||
-          !("canAcceptDirectInput" in value) ||
-          typeof value.canAcceptDirectInput == "boolean" ||
-          value.canAcceptDirectInput === null) &&
-        typeof value.cliVersion == "string" &&
-        Number.isInteger(value.createdAt) &&
-        (typeof value.createdAt != "string" || !0) &&
-        check_4(value.cwd) &&
-        (value.daybreakEnabled === void 0 ||
-          !("daybreakEnabled" in value) ||
-          typeof value.daybreakEnabled == "boolean" ||
-          value.daybreakEnabled === null) &&
-        (value.daybreakProgramPropagationEnrolled === void 0 ||
-          !("daybreakProgramPropagationEnrolled" in value) ||
-          typeof value.daybreakProgramPropagationEnrolled == "boolean" ||
-          value.daybreakProgramPropagationEnrolled === null) &&
-        (value.environments === void 0 ||
-          !("environments" in value) ||
-          (Array.isArray(value.environments) &&
-            value.environments.every((unique_7, index) => check_11(unique_7))) ||
-          (value.environments === null &&
-            (!Array.isArray(value.environments) ||
-              value.environments.every((unique_9, index) => check_11(unique_9))))) &&
-        typeof value.ephemeral == "boolean" &&
-        (value.extra === void 0 ||
-          !("extra" in value) ||
-          check_12(value.extra) ||
-          value.extra === null) &&
-        (value.forkedFromId === void 0 ||
-          !("forkedFromId" in value) ||
-          typeof value.forkedFromId == "string" ||
-          value.forkedFromId === null) &&
-        (value.gitInfo === void 0 ||
-          !("gitInfo" in value) ||
-          check_13(value.gitInfo) ||
-          value.gitInfo === null) &&
-        (value.historyMode === void 0 ||
-          !("historyMode" in value) ||
-          check_14(value.historyMode)) &&
-        typeof value.id == "string" &&
-        (value.model === void 0 ||
-          !("model" in value) ||
-          typeof value.model == "string" ||
-          value.model === null) &&
-        typeof value.modelProvider == "string" &&
-        (value.name === void 0 ||
-          !("name" in value) ||
-          typeof value.name == "string" ||
-          value.name === null) &&
-        (value.originator === void 0 ||
-          !("originator" in value) ||
-          typeof value.originator == "string" ||
-          value.originator === null) &&
-        (value.parentThreadId === void 0 ||
-          !("parentThreadId" in value) ||
-          typeof value.parentThreadId == "string" ||
-          value.parentThreadId === null) &&
-        (value.path === void 0 ||
-          !("path" in value) ||
-          typeof value.path == "string" ||
-          value.path === null) &&
-        typeof value.preview == "string" &&
-        (typeof value.projectId == "string" || value.projectId === null) &&
-        (value.reasoningEffort === void 0 ||
-          !("reasoningEffort" in value) ||
-          check_7(value.reasoningEffort) ||
-          value.reasoningEffort === null) &&
-        (value.recencyAt === void 0 ||
-          !("recencyAt" in value) ||
-          (Number.isInteger(value.recencyAt) && (typeof value.recencyAt != "string" || !0)) ||
-          (value.recencyAt === null && (typeof value.recencyAt != "string" || !0))) &&
-        (value.section === void 0 ||
-          !("section" in value) ||
-          check_15(value.section) ||
-          value.section === null) &&
-        (value.sectionEnteredAt === void 0 ||
-          !("sectionEnteredAt" in value) ||
-          (Number.isInteger(value.sectionEnteredAt) &&
-            (typeof value.sectionEnteredAt != "string" || !0)) ||
-          (value.sectionEnteredAt === null && (typeof value.sectionEnteredAt != "string" || !0))) &&
-        typeof value.sessionId == "string" &&
-        check_17(value.source) &&
-        check_21(value.status) &&
-        (value.threadSource === void 0 ||
-          !("threadSource" in value) ||
-          check_23(value.threadSource) ||
-          value.threadSource === null) &&
-        Array.isArray(value.turns) &&
-        value.turns.every((unique_14, index) => check_24(unique_14)) &&
-        Number.isInteger(value.updatedAt) &&
-        (typeof value.updatedAt != "string" || !0),
-      check_11 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "cwd" in value &&
-        "environmentId" in value &&
-        "runtimeWorkspaceRoots" in value &&
-        check_5(value.cwd) &&
-        typeof value.environmentId == "string" &&
-        Array.isArray(value.runtimeWorkspaceRoots) &&
-        value.runtimeWorkspaceRoots.every((unique_8, index) => check_5(unique_8)),
-      check_12 = (value) => typeof value == "object" && value !== null && !Array.isArray(value),
-      check_13 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        (value.branch === void 0 ||
-          !("branch" in value) ||
-          typeof value.branch == "string" ||
-          value.branch === null) &&
-        (value.originUrl === void 0 ||
-          !("originUrl" in value) ||
-          typeof value.originUrl == "string" ||
-          value.originUrl === null) &&
-        (value.sha === void 0 ||
-          !("sha" in value) ||
-          typeof value.sha == "string" ||
-          value.sha === null),
-      check_14 = (value) =>
-        typeof value == "string" && (value === "legacy" || value === "paginated"),
-      check_15 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "id" in value &&
-        "name" in value &&
-        (value.appearance === void 0 ||
-          !("appearance" in value) ||
-          check_16(value.appearance) ||
-          value.appearance === null) &&
-        typeof value.id == "string" &&
-        typeof value.name == "string",
-      check_16 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        (value.color === void 0 ||
-          !("color" in value) ||
-          typeof value.color == "string" ||
-          value.color === null) &&
-        (value.icon === void 0 ||
-          !("icon" in value) ||
-          typeof value.icon == "string" ||
-          value.icon === null),
-      check_17 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "custom" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.custom == "string",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "subAgent" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            check_18(value.subAgent),
-          typeof value == "string" &&
-            (value === "cli" ||
-              value === "vscode" ||
-              value === "exec" ||
-              value === "appServer" ||
-              value === "unknown"),
-        ].reduce((result, unique_10, _) => (unique_10 === !0 ? result + 1 : result), 0) === 1,
-      check_18 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "thread_spawn" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.thread_spawn == "object" &&
-            value.thread_spawn !== null &&
-            !Array.isArray(value.thread_spawn) &&
-            "depth" in value.thread_spawn &&
-            "parent_thread_id" in value.thread_spawn &&
-            (value.thread_spawn.agent_nickname === void 0 ||
-              !("agent_nickname" in value.thread_spawn) ||
-              typeof value.thread_spawn.agent_nickname == "string" ||
-              value.thread_spawn.agent_nickname === null) &&
-            (value.thread_spawn.agent_path === void 0 ||
-              !("agent_path" in value.thread_spawn) ||
-              check_19(value.thread_spawn.agent_path) ||
-              value.thread_spawn.agent_path === null) &&
-            (value.thread_spawn.agent_role === void 0 ||
-              !("agent_role" in value.thread_spawn) ||
-              typeof value.thread_spawn.agent_role == "string" ||
-              value.thread_spawn.agent_role === null) &&
-            Number.isInteger(value.thread_spawn.depth) &&
-            (typeof value.thread_spawn.depth != "string" || !0) &&
-            check_20(value.thread_spawn.parent_thread_id),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "other" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.other == "string",
-          typeof value == "string" &&
-            (value === "review" || value === "compact" || value === "memory_consolidation"),
-        ].reduce((result, unique_11, _) => (unique_11 === !0 ? result + 1 : result), 0) === 1,
-      check_19 = (value) => typeof value == "string",
-      check_20 = (value) => typeof value == "string",
-      check_21 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "notLoaded",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "idle",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "systemError",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "activeFlags" in value &&
-            "type" in value &&
-            Array.isArray(value.activeFlags) &&
-            value.activeFlags.every((unique_13, index) => check_22(unique_13)) &&
-            typeof value.type == "string" &&
-            value.type === "active",
-        ].reduce((result, unique_12, _) => (unique_12 === !0 ? result + 1 : result), 0) === 1,
-      check_22 = (value) =>
-        typeof value == "string" &&
-        (value === "waitingOnApproval" || value === "waitingOnUserInput"),
-      check_23 = (value) => typeof value == "string",
-      check_24 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "id" in value &&
-        "items" in value &&
-        "status" in value &&
-        (value.clientTurnId === void 0 ||
-          !("clientTurnId" in value) ||
-          typeof value.clientTurnId == "string" ||
-          value.clientTurnId === null) &&
-        (value.completedAt === void 0 ||
-          !("completedAt" in value) ||
-          (Number.isInteger(value.completedAt) && (typeof value.completedAt != "string" || !0)) ||
-          (value.completedAt === null && (typeof value.completedAt != "string" || !0))) &&
-        (value.durationMs === void 0 ||
-          !("durationMs" in value) ||
-          (Number.isInteger(value.durationMs) && (typeof value.durationMs != "string" || !0)) ||
-          (value.durationMs === null && (typeof value.durationMs != "string" || !0))) &&
-        (value.error === void 0 ||
-          !("error" in value) ||
-          check_25(value.error) ||
-          value.error === null) &&
-        typeof value.id == "string" &&
-        Array.isArray(value.items) &&
-        value.items.every((unique_15, index) => check_30(unique_15)) &&
-        (value.itemsView === void 0 || !("itemsView" in value) || check_73(value.itemsView)) &&
-        (value.rootTurnId === void 0 ||
-          !("rootTurnId" in value) ||
-          typeof value.rootTurnId == "string" ||
-          value.rootTurnId === null) &&
-        (value.startedAt === void 0 ||
-          !("startedAt" in value) ||
-          (Number.isInteger(value.startedAt) && (typeof value.startedAt != "string" || !0)) ||
-          (value.startedAt === null && (typeof value.startedAt != "string" || !0))) &&
-        check_74(value.status),
-      check_25 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "message" in value &&
-        (value.additionalDetails === void 0 ||
-          !("additionalDetails" in value) ||
-          typeof value.additionalDetails == "string" ||
-          value.additionalDetails === null) &&
-        (value.codexErrorInfo === void 0 ||
-          !("codexErrorInfo" in value) ||
-          check_26(value.codexErrorInfo) ||
-          value.codexErrorInfo === null) &&
-        typeof value.message == "string" &&
-        (value.misalignment === void 0 ||
-          !("misalignment" in value) ||
-          check_28(value.misalignment) ||
-          value.misalignment === null),
-      check_26 = (value) =>
-        (!(
-          typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "httpConnectionFailed" in value
-        ) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "httpConnectionFailed" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.httpConnectionFailed == "object" &&
-            value.httpConnectionFailed !== null &&
-            !Array.isArray(value.httpConnectionFailed) &&
-            (value.httpConnectionFailed.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.httpConnectionFailed) ||
-              (Number.isInteger(value.httpConnectionFailed.httpStatusCode) &&
-                (typeof value.httpConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.httpConnectionFailed.httpStatusCode) ||
-                  typeof value.httpConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.httpConnectionFailed.httpStatusCode >= 0)) ||
-              (value.httpConnectionFailed.httpStatusCode === null &&
-                (typeof value.httpConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.httpConnectionFailed.httpStatusCode) ||
-                  typeof value.httpConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.httpConnectionFailed.httpStatusCode >= 0))))) &&
-        (!(
-          typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "responseStreamConnectionFailed" in value
-        ) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseStreamConnectionFailed" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseStreamConnectionFailed == "object" &&
-            value.responseStreamConnectionFailed !== null &&
-            !Array.isArray(value.responseStreamConnectionFailed) &&
-            (value.responseStreamConnectionFailed.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseStreamConnectionFailed) ||
-              (Number.isInteger(value.responseStreamConnectionFailed.httpStatusCode) &&
-                (typeof value.responseStreamConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamConnectionFailed.httpStatusCode) ||
-                  typeof value.responseStreamConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamConnectionFailed.httpStatusCode >= 0)) ||
-              (value.responseStreamConnectionFailed.httpStatusCode === null &&
-                (typeof value.responseStreamConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamConnectionFailed.httpStatusCode) ||
-                  typeof value.responseStreamConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamConnectionFailed.httpStatusCode >= 0))))) &&
-        (!(
-          typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "responseStreamDisconnected" in value
-        ) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseStreamDisconnected" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseStreamDisconnected == "object" &&
-            value.responseStreamDisconnected !== null &&
-            !Array.isArray(value.responseStreamDisconnected) &&
-            (value.responseStreamDisconnected.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseStreamDisconnected) ||
-              (Number.isInteger(value.responseStreamDisconnected.httpStatusCode) &&
-                (typeof value.responseStreamDisconnected.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamDisconnected.httpStatusCode) ||
-                  typeof value.responseStreamDisconnected.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamDisconnected.httpStatusCode >= 0)) ||
-              (value.responseStreamDisconnected.httpStatusCode === null &&
-                (typeof value.responseStreamDisconnected.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamDisconnected.httpStatusCode) ||
-                  typeof value.responseStreamDisconnected.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamDisconnected.httpStatusCode >= 0))))) &&
-        (!(
-          typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "responseTooManyFailedAttempts" in value
-        ) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseTooManyFailedAttempts" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseTooManyFailedAttempts == "object" &&
-            value.responseTooManyFailedAttempts !== null &&
-            !Array.isArray(value.responseTooManyFailedAttempts) &&
-            (value.responseTooManyFailedAttempts.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseTooManyFailedAttempts) ||
-              (Number.isInteger(value.responseTooManyFailedAttempts.httpStatusCode) &&
-                (typeof value.responseTooManyFailedAttempts.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseTooManyFailedAttempts.httpStatusCode) ||
-                  typeof value.responseTooManyFailedAttempts.httpStatusCode == "bigint"
-                ) ||
-                  value.responseTooManyFailedAttempts.httpStatusCode >= 0)) ||
-              (value.responseTooManyFailedAttempts.httpStatusCode === null &&
-                (typeof value.responseTooManyFailedAttempts.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseTooManyFailedAttempts.httpStatusCode) ||
-                  typeof value.responseTooManyFailedAttempts.httpStatusCode == "bigint"
-                ) ||
-                  value.responseTooManyFailedAttempts.httpStatusCode >= 0))))) &&
-        (!(
-          typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "activeTurnNotSteerable" in value
-        ) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "activeTurnNotSteerable" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.activeTurnNotSteerable == "object" &&
-            value.activeTurnNotSteerable !== null &&
-            !Array.isArray(value.activeTurnNotSteerable) &&
-            "turnKind" in value.activeTurnNotSteerable &&
-            check_27(value.activeTurnNotSteerable.turnKind))) &&
-        ((typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "httpConnectionFailed" in value &&
-          Object.getOwnPropertyNames(value).length === 1 &&
-          typeof value.httpConnectionFailed == "object" &&
-          value.httpConnectionFailed !== null &&
-          !Array.isArray(value.httpConnectionFailed) &&
-          (value.httpConnectionFailed.httpStatusCode === void 0 ||
-            !("httpStatusCode" in value.httpConnectionFailed) ||
-            (Number.isInteger(value.httpConnectionFailed.httpStatusCode) &&
-              (typeof value.httpConnectionFailed.httpStatusCode != "string" || !0) &&
-              (!(
-                Number.isFinite(value.httpConnectionFailed.httpStatusCode) ||
-                typeof value.httpConnectionFailed.httpStatusCode == "bigint"
-              ) ||
-                value.httpConnectionFailed.httpStatusCode >= 0)) ||
-            (value.httpConnectionFailed.httpStatusCode === null &&
-              (typeof value.httpConnectionFailed.httpStatusCode != "string" || !0) &&
-              (!(
-                Number.isFinite(value.httpConnectionFailed.httpStatusCode) ||
-                typeof value.httpConnectionFailed.httpStatusCode == "bigint"
-              ) ||
-                value.httpConnectionFailed.httpStatusCode >= 0)))) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseStreamConnectionFailed" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseStreamConnectionFailed == "object" &&
-            value.responseStreamConnectionFailed !== null &&
-            !Array.isArray(value.responseStreamConnectionFailed) &&
-            (value.responseStreamConnectionFailed.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseStreamConnectionFailed) ||
-              (Number.isInteger(value.responseStreamConnectionFailed.httpStatusCode) &&
-                (typeof value.responseStreamConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamConnectionFailed.httpStatusCode) ||
-                  typeof value.responseStreamConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamConnectionFailed.httpStatusCode >= 0)) ||
-              (value.responseStreamConnectionFailed.httpStatusCode === null &&
-                (typeof value.responseStreamConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamConnectionFailed.httpStatusCode) ||
-                  typeof value.responseStreamConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamConnectionFailed.httpStatusCode >= 0)))) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseStreamDisconnected" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseStreamDisconnected == "object" &&
-            value.responseStreamDisconnected !== null &&
-            !Array.isArray(value.responseStreamDisconnected) &&
-            (value.responseStreamDisconnected.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseStreamDisconnected) ||
-              (Number.isInteger(value.responseStreamDisconnected.httpStatusCode) &&
-                (typeof value.responseStreamDisconnected.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamDisconnected.httpStatusCode) ||
-                  typeof value.responseStreamDisconnected.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamDisconnected.httpStatusCode >= 0)) ||
-              (value.responseStreamDisconnected.httpStatusCode === null &&
-                (typeof value.responseStreamDisconnected.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamDisconnected.httpStatusCode) ||
-                  typeof value.responseStreamDisconnected.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamDisconnected.httpStatusCode >= 0)))) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseTooManyFailedAttempts" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseTooManyFailedAttempts == "object" &&
-            value.responseTooManyFailedAttempts !== null &&
-            !Array.isArray(value.responseTooManyFailedAttempts) &&
-            (value.responseTooManyFailedAttempts.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseTooManyFailedAttempts) ||
-              (Number.isInteger(value.responseTooManyFailedAttempts.httpStatusCode) &&
-                (typeof value.responseTooManyFailedAttempts.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseTooManyFailedAttempts.httpStatusCode) ||
-                  typeof value.responseTooManyFailedAttempts.httpStatusCode == "bigint"
-                ) ||
-                  value.responseTooManyFailedAttempts.httpStatusCode >= 0)) ||
-              (value.responseTooManyFailedAttempts.httpStatusCode === null &&
-                (typeof value.responseTooManyFailedAttempts.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseTooManyFailedAttempts.httpStatusCode) ||
-                  typeof value.responseTooManyFailedAttempts.httpStatusCode == "bigint"
-                ) ||
-                  value.responseTooManyFailedAttempts.httpStatusCode >= 0)))) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "activeTurnNotSteerable" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.activeTurnNotSteerable == "object" &&
-            value.activeTurnNotSteerable !== null &&
-            !Array.isArray(value.activeTurnNotSteerable) &&
-            "turnKind" in value.activeTurnNotSteerable &&
-            check_27(value.activeTurnNotSteerable.turnKind)) ||
-          (typeof value == "string" &&
-            (value === "contextWindowExceeded" ||
-              value === "sessionBudgetExceeded" ||
-              value === "usageLimitExceeded" ||
-              value === "apiKeySpendLimitExceeded" ||
-              value === "projectSpendLimitExceeded" ||
-              value === "organizationSpendLimitExceeded" ||
-              value === "gatewaySpendLimitExceeded" ||
-              value === "rateLimitExceeded" ||
-              value === "flexUnavailable" ||
-              value === "serverOverloaded" ||
-              value === "modelNotFound" ||
-              value === "policyCapacityUnavailable" ||
-              value === "cyberPolicy" ||
-              value === "bioPolicy" ||
-              value === "misalignmentPolicyViolation" ||
-              value === "tooManyDenials" ||
-              value === "internalServerError" ||
-              value === "unauthorized" ||
-              value === "badRequest" ||
-              value === "threadRollbackFailed" ||
-              value === "sandboxError" ||
-              value === "other")) ||
-          (typeof value == "string" && value === "inferenceHookDenied") ||
-          typeof value == "string" ||
-          (typeof value == "object" && value !== null && !Array.isArray(value))),
-      check_27 = (value) => typeof value == "string" && (value === "review" || value === "compact"),
-      check_28 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        (value.detailedExplanation === void 0 ||
-          !("detailedExplanation" in value) ||
-          typeof value.detailedExplanation == "string" ||
-          value.detailedExplanation === null) &&
-        (value.errorType === void 0 ||
-          !("errorType" in value) ||
-          typeof value.errorType == "string" ||
-          value.errorType === null) &&
-        (value.reviewTarget === void 0 ||
-          !("reviewTarget" in value) ||
-          typeof value.reviewTarget == "string" ||
-          value.reviewTarget === null) &&
-        (value.steer === void 0 ||
-          !("steer" in value) ||
-          check_29(value.steer) ||
-          value.steer === null),
-      check_29 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "message" in value &&
-        typeof value.message == "string",
-      check_30 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        (value.completedAtMs === void 0 ||
-          !("completedAtMs" in value) ||
-          (Number.isInteger(value.completedAtMs) &&
-            (typeof value.completedAtMs != "string" || !0)) ||
-          (value.completedAtMs === null && (typeof value.completedAtMs != "string" || !0))) &&
-        (value.startedAtMs === void 0 ||
-          !("startedAtMs" in value) ||
-          (Number.isInteger(value.startedAtMs) && (typeof value.startedAtMs != "string" || !0)) ||
-          (value.startedAtMs === null && (typeof value.startedAtMs != "string" || !0))) &&
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "content" in value &&
-            "id" in value &&
-            "type" in value &&
-            (value.clientId === void 0 ||
-              !("clientId" in value) ||
-              typeof value.clientId == "string" ||
-              value.clientId === null) &&
-            Array.isArray(value.content) &&
-            value.content.every((unique_17, index) => check_31(unique_17)) &&
-            typeof value.id == "string" &&
-            typeof value.type == "string" &&
-            value.type === "userMessage",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "fragments" in value &&
-            "id" in value &&
-            "type" in value &&
-            Array.isArray(value.fragments) &&
-            value.fragments.every((unique_20, index) => check_35(unique_20)) &&
-            typeof value.id == "string" &&
-            typeof value.type == "string" &&
-            value.type === "hookPrompt",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "text" in value &&
-            "type" in value &&
-            (value.delivery === void 0 ||
-              !("delivery" in value) ||
-              check_36(value.delivery) ||
-              value.delivery === null) &&
-            typeof value.id == "string" &&
-            (value.memoryCitation === void 0 ||
-              !("memoryCitation" in value) ||
-              check_37(value.memoryCitation) ||
-              value.memoryCitation === null) &&
-            (value.moderation === void 0 ||
-              !("moderation" in value) ||
-              check_39(value.moderation) ||
-              value.moderation === null) &&
-            (value.phase === void 0 ||
-              !("phase" in value) ||
-              check_47(value.phase) ||
-              value.phase === null) &&
-            (value.questions === void 0 ||
-              !("questions" in value) ||
-              (Array.isArray(value.questions) &&
-                value.questions.every((unique_35, index) => check_48(unique_35))) ||
-              (value.questions === null &&
-                (!Array.isArray(value.questions) ||
-                  value.questions.every((unique_40, index) => check_48(unique_40))))) &&
-            typeof value.text == "string" &&
-            typeof value.type == "string" &&
-            value.type === "agentMessage",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "name" in value &&
-            "output" in value &&
-            "type" in value &&
-            typeof value.id == "string" &&
-            typeof value.name == "string" &&
-            (value.namespace === void 0 ||
-              !("namespace" in value) ||
-              typeof value.namespace == "string" ||
-              value.namespace === null) &&
-            check_49(value.output) &&
-            typeof value.type == "string" &&
-            value.type === "functionCallOutput",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "text" in value &&
-            "type" in value &&
-            typeof value.id == "string" &&
-            typeof value.text == "string" &&
-            typeof value.type == "string" &&
-            value.type === "plan",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "type" in value &&
-            (value.content === void 0 ||
-              !("content" in value) ||
-              (Array.isArray(value.content) &&
-                value.content.every((unique_43, index) => typeof unique_43 == "string"))) &&
-            typeof value.id == "string" &&
-            (value.summary === void 0 ||
-              !("summary" in value) ||
-              (Array.isArray(value.summary) &&
-                value.summary.every((unique_44, index) => typeof unique_44 == "string"))) &&
-            typeof value.type == "string" &&
-            value.type === "reasoning",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "command" in value &&
-            "commandActions" in value &&
-            "cwd" in value &&
-            "id" in value &&
-            "status" in value &&
-            "type" in value &&
-            (value.aggregatedOutput === void 0 ||
-              !("aggregatedOutput" in value) ||
-              typeof value.aggregatedOutput == "string" ||
-              value.aggregatedOutput === null) &&
-            typeof value.command == "string" &&
-            Array.isArray(value.commandActions) &&
-            value.commandActions.every((unique_45, index) => check_51(unique_45)) &&
-            check_5(value.cwd) &&
-            (value.durationMs === void 0 ||
-              !("durationMs" in value) ||
-              (Number.isInteger(value.durationMs) && (typeof value.durationMs != "string" || !0)) ||
-              (value.durationMs === null && (typeof value.durationMs != "string" || !0))) &&
-            (value.exitCode === void 0 ||
-              !("exitCode" in value) ||
-              (Number.isInteger(value.exitCode) && (typeof value.exitCode != "string" || !0)) ||
-              (value.exitCode === null && (typeof value.exitCode != "string" || !0))) &&
-            typeof value.id == "string" &&
-            (value.pluginId === void 0 ||
-              !("pluginId" in value) ||
-              typeof value.pluginId == "string" ||
-              value.pluginId === null) &&
-            (value.processId === void 0 ||
-              !("processId" in value) ||
-              typeof value.processId == "string" ||
-              value.processId === null) &&
-            (value.scriptPath === void 0 ||
-              !("scriptPath" in value) ||
-              typeof value.scriptPath == "string" ||
-              value.scriptPath === null) &&
-            (value.source === void 0 || !("source" in value) || check_52(value.source)) &&
-            check_53(value.status) &&
-            typeof value.type == "string" &&
-            value.type === "commandExecution",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "changes" in value &&
-            "id" in value &&
-            "status" in value &&
-            "type" in value &&
-            Array.isArray(value.changes) &&
-            value.changes.every((unique_47, index) => check_54(unique_47)) &&
-            typeof value.id == "string" &&
-            check_56(value.status) &&
-            typeof value.type == "string" &&
-            value.type === "fileChange",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "arguments" in value &&
-            "id" in value &&
-            "server" in value &&
-            "status" in value &&
-            "tool" in value &&
-            "type" in value &&
-            (value.appContext === void 0 ||
-              !("appContext" in value) ||
-              check_57(value.appContext) ||
-              value.appContext === null) &&
-            !0 &&
-            (value.durationMs === void 0 ||
-              !("durationMs" in value) ||
-              (Number.isInteger(value.durationMs) && (typeof value.durationMs != "string" || !0)) ||
-              (value.durationMs === null && (typeof value.durationMs != "string" || !0))) &&
-            (value.environmentId === void 0 ||
-              !("environmentId" in value) ||
-              typeof value.environmentId == "string" ||
-              value.environmentId === null) &&
-            (value.error === void 0 ||
-              !("error" in value) ||
-              check_58(value.error) ||
-              value.error === null) &&
-            typeof value.id == "string" &&
-            (value.mcpAppResourceUri === void 0 ||
-              !("mcpAppResourceUri" in value) ||
-              typeof value.mcpAppResourceUri == "string" ||
-              value.mcpAppResourceUri === null) &&
-            (value.mcpAppUi === void 0 ||
-              !("mcpAppUi" in value) ||
-              check_59(value.mcpAppUi) ||
-              value.mcpAppUi === null) &&
-            (value.pluginId === void 0 ||
-              !("pluginId" in value) ||
-              typeof value.pluginId == "string" ||
-              value.pluginId === null) &&
-            (value.readOnlyHint === void 0 ||
-              !("readOnlyHint" in value) ||
-              typeof value.readOnlyHint == "boolean" ||
-              value.readOnlyHint === null) &&
-            (value.result === void 0 ||
-              !("result" in value) ||
-              check_61(value.result) ||
-              value.result === null) &&
-            typeof value.server == "string" &&
-            check_62(value.status) &&
-            typeof value.tool == "string" &&
-            typeof value.type == "string" &&
-            value.type === "mcpToolCall",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "arguments" in value &&
-            "id" in value &&
-            "status" in value &&
-            "tool" in value &&
-            "type" in value &&
-            (value.contentItems === void 0 ||
-              !("contentItems" in value) ||
-              (Array.isArray(value.contentItems) &&
-                value.contentItems.every((unique_50, index) => check_63(unique_50))) ||
-              (value.contentItems === null &&
-                (!Array.isArray(value.contentItems) ||
-                  value.contentItems.every((unique_52, index) => check_63(unique_52))))) &&
-            (value.durationMs === void 0 ||
-              !("durationMs" in value) ||
-              (Number.isInteger(value.durationMs) && (typeof value.durationMs != "string" || !0)) ||
-              (value.durationMs === null && (typeof value.durationMs != "string" || !0))) &&
-            typeof value.id == "string" &&
-            (value.namespace === void 0 ||
-              !("namespace" in value) ||
-              typeof value.namespace == "string" ||
-              value.namespace === null) &&
-            check_64(value.status) &&
-            (value.success === void 0 ||
-              !("success" in value) ||
-              typeof value.success == "boolean" ||
-              value.success === null) &&
-            typeof value.tool == "string" &&
-            typeof value.type == "string" &&
-            value.type === "dynamicToolCall",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "agentsStates" in value &&
-            "id" in value &&
-            "receiverThreadIds" in value &&
-            "senderThreadId" in value &&
-            "status" in value &&
-            "tool" in value &&
-            "type" in value &&
-            typeof value.agentsStates == "object" &&
-            value.agentsStates !== null &&
-            !Array.isArray(value.agentsStates) &&
-            Object.getOwnPropertyNames(value.agentsStates).every(
-              (unique_53, unique_54) => External[3].test(unique_53) || !1,
-            ) &&
-            Object.entries(value.agentsStates).every(
-              ([unique_55, unique_56], _) => !External[4].test(unique_55) || check_65(unique_56),
-            ) &&
-            typeof value.id == "string" &&
-            (value.model === void 0 ||
-              !("model" in value) ||
-              typeof value.model == "string" ||
-              value.model === null) &&
-            (value.prompt === void 0 ||
-              !("prompt" in value) ||
-              typeof value.prompt == "string" ||
-              value.prompt === null) &&
-            (value.reasoningEffort === void 0 ||
-              !("reasoningEffort" in value) ||
-              check_7(value.reasoningEffort) ||
-              value.reasoningEffort === null) &&
-            Array.isArray(value.receiverThreadIds) &&
-            value.receiverThreadIds.every((unique_57, index) => typeof unique_57 == "string") &&
-            typeof value.senderThreadId == "string" &&
-            check_67(value.status) &&
-            check_68(value.tool) &&
-            typeof value.type == "string" &&
-            value.type === "collabAgentToolCall",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "agentPath" in value &&
-            "agentThreadId" in value &&
-            "id" in value &&
-            "kind" in value &&
-            "type" in value &&
-            typeof value.agentPath == "string" &&
-            typeof value.agentThreadId == "string" &&
-            typeof value.id == "string" &&
-            check_69(value.kind) &&
-            (value.model === void 0 ||
-              !("model" in value) ||
-              typeof value.model == "string" ||
-              value.model === null) &&
-            (value.reasoningEffort === void 0 ||
-              !("reasoningEffort" in value) ||
-              check_7(value.reasoningEffort) ||
-              value.reasoningEffort === null) &&
-            typeof value.type == "string" &&
-            value.type === "subAgentActivity",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "query" in value &&
-            "type" in value &&
-            (value.action === void 0 ||
-              !("action" in value) ||
-              check_70(value.action) ||
-              value.action === null) &&
-            typeof value.id == "string" &&
-            typeof value.query == "string" &&
-            (value.results === void 0 ||
-              !("results" in value) ||
-              (Array.isArray(value.results) && value.results.every((unique_61, index) => !0)) ||
-              (value.results === null &&
-                (!Array.isArray(value.results) ||
-                  value.results.every((unique_62, index) => !0)))) &&
-            typeof value.type == "string" &&
-            value.type === "webSearch",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "path" in value &&
-            "type" in value &&
-            typeof value.id == "string" &&
-            check_5(value.path) &&
-            typeof value.type == "string" &&
-            value.type === "imageView",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "durationMs" in value &&
-            "id" in value &&
-            "type" in value &&
-            Number.isInteger(value.durationMs) &&
-            (typeof value.durationMs != "string" || !0) &&
-            (!(Number.isFinite(value.durationMs) || typeof value.durationMs == "bigint") ||
-              value.durationMs >= 0) &&
-            typeof value.id == "string" &&
-            typeof value.type == "string" &&
-            value.type === "sleep",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "status" in value &&
-            "type" in value &&
-            (value.failure === void 0 ||
-              !("failure" in value) ||
-              check_71(value.failure) ||
-              value.failure === null) &&
-            (value.generationId === void 0 ||
-              !("generationId" in value) ||
-              typeof value.generationId == "string" ||
-              value.generationId === null) &&
-            typeof value.id == "string" &&
-            (value.imageMetadata === void 0 ||
-              !("imageMetadata" in value) ||
-              (typeof value.imageMetadata == "object" &&
-                value.imageMetadata !== null &&
-                !Array.isArray(value.imageMetadata) &&
-                !0)) &&
-            (value.inputImages === void 0 ||
-              !("inputImages" in value) ||
-              (Array.isArray(value.inputImages) &&
-                value.inputImages.every((unique_64, index) => check_72(unique_64)))) &&
-            (value.revisedPrompt === void 0 ||
-              !("revisedPrompt" in value) ||
-              typeof value.revisedPrompt == "string" ||
-              value.revisedPrompt === null) &&
-            (value.savedPath === void 0 ||
-              !("savedPath" in value) ||
-              check_4(value.savedPath) ||
-              value.savedPath === null) &&
-            typeof value.status == "string" &&
-            (value.transparentBackground === void 0 ||
-              !("transparentBackground" in value) ||
-              typeof value.transparentBackground == "boolean" ||
-              value.transparentBackground === null) &&
-            typeof value.type == "string" &&
-            value.type === "imageGeneration" &&
-            ((typeof value == "object" &&
-              value !== null &&
-              !Array.isArray(value) &&
-              "fileId" in value &&
-              typeof value.fileId == "string") ||
-              (typeof value == "object" &&
-                value !== null &&
-                !Array.isArray(value) &&
-                "result" in value &&
-                typeof value.result == "string")),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "review" in value &&
-            "type" in value &&
-            typeof value.id == "string" &&
-            typeof value.review == "string" &&
-            typeof value.type == "string" &&
-            value.type === "enteredReviewMode",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "review" in value &&
-            "type" in value &&
-            typeof value.id == "string" &&
-            typeof value.review == "string" &&
-            typeof value.type == "string" &&
-            value.type === "exitedReviewMode",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "type" in value &&
-            typeof value.id == "string" &&
-            typeof value.type == "string" &&
-            value.type === "contextCompaction",
-        ].reduce((result, unique_16, _) => (unique_16 === !0 ? result + 1 : result), 0) === 1,
-      check_31 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "text" in value &&
-            "type" in value &&
-            typeof value.text == "string" &&
-            (value.text_elements === void 0 ||
-              !("text_elements" in value) ||
-              (Array.isArray(value.text_elements) &&
-                value.text_elements.every((unique_19, index) => check_32(unique_19)))) &&
-            typeof value.type == "string" &&
-            value.type === "text",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            (value.detail === void 0 ||
-              !("detail" in value) ||
-              check_34(value.detail) ||
-              value.detail === null) &&
-            typeof value.type == "string" &&
-            value.type === "image" &&
-            ((typeof value == "object" &&
-              value !== null &&
-              !Array.isArray(value) &&
-              "url" in value &&
-              typeof value.url == "string") ||
-              (typeof value == "object" &&
-                value !== null &&
-                !Array.isArray(value) &&
-                "fileId" in value &&
-                typeof value.fileId == "string")),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "path" in value &&
-            "type" in value &&
-            (value.detail === void 0 ||
-              !("detail" in value) ||
-              check_34(value.detail) ||
-              value.detail === null) &&
-            typeof value.path == "string" &&
-            typeof value.type == "string" &&
-            value.type === "localImage",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "audio" &&
-            ((typeof value == "object" &&
-              value !== null &&
-              !Array.isArray(value) &&
-              "url" in value &&
-              typeof value.url == "string") ||
-              (typeof value == "object" &&
-                value !== null &&
-                !Array.isArray(value) &&
-                "fileId" in value &&
-                typeof value.fileId == "string")),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "path" in value &&
-            "type" in value &&
-            typeof value.path == "string" &&
-            typeof value.type == "string" &&
-            value.type === "localAudio",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "name" in value &&
-            "path" in value &&
-            "type" in value &&
-            typeof value.name == "string" &&
-            typeof value.path == "string" &&
-            typeof value.type == "string" &&
-            value.type === "skill",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "name" in value &&
-            "path" in value &&
-            "type" in value &&
-            typeof value.name == "string" &&
-            typeof value.path == "string" &&
-            typeof value.type == "string" &&
-            value.type === "mention",
-        ].reduce((result, unique_18, _) => (unique_18 === !0 ? result + 1 : result), 0) === 1,
-      check_32 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "byteRange" in value &&
-        check_33(value.byteRange) &&
-        (value.placeholder === void 0 ||
-          !("placeholder" in value) ||
-          typeof value.placeholder == "string" ||
-          value.placeholder === null),
-      check_33 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "end" in value &&
-        "start" in value &&
-        Number.isInteger(value.end) &&
-        (typeof value.end != "string" || !0) &&
-        (!(Number.isFinite(value.end) || typeof value.end == "bigint") || value.end >= 0) &&
-        Number.isInteger(value.start) &&
-        (typeof value.start != "string" || !0) &&
-        (!(Number.isFinite(value.start) || typeof value.start == "bigint") || value.start >= 0),
-      check_34 = (value) =>
-        typeof value == "string" &&
-        (value === "auto" || value === "low" || value === "high" || value === "original"),
-      check_35 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "hookRunId" in value &&
-        "text" in value &&
-        typeof value.hookRunId == "string" &&
-        typeof value.text == "string",
-      check_36 = (value) => typeof value == "string" && value === "async",
-      check_37 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "entries" in value &&
-        "threadIds" in value &&
-        Array.isArray(value.entries) &&
-        value.entries.every((unique_21, index) => check_38(unique_21)) &&
-        Array.isArray(value.threadIds) &&
-        value.threadIds.every((unique_22, index) => typeof unique_22 == "string"),
-      check_38 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "lineEnd" in value &&
-        "lineStart" in value &&
-        "note" in value &&
-        "path" in value &&
-        Number.isInteger(value.lineEnd) &&
-        (typeof value.lineEnd != "string" || !0) &&
-        (!(Number.isFinite(value.lineEnd) || typeof value.lineEnd == "bigint") ||
-          value.lineEnd >= 0) &&
-        Number.isInteger(value.lineStart) &&
-        (typeof value.lineStart != "string" || !0) &&
-        (!(Number.isFinite(value.lineStart) || typeof value.lineStart == "bigint") ||
-          value.lineStart >= 0) &&
-        typeof value.note == "string" &&
-        typeof value.path == "string",
-      check_39 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "moderated" in value &&
-        (value.display === void 0 ||
-          !("display" in value) ||
-          check_40(value.display) ||
-          value.display === null) &&
-        typeof value.moderated == "boolean" &&
-        (value.promptWellbeingResults === void 0 ||
-          !("promptWellbeingResults" in value) ||
-          (Array.isArray(value.promptWellbeingResults) &&
-            value.promptWellbeingResults.every((unique_27, index) => check_46(unique_27))) ||
-          (value.promptWellbeingResults === null &&
-            (!Array.isArray(value.promptWellbeingResults) ||
-              value.promptWellbeingResults.every((unique_33, index) => check_46(unique_33))))),
-      check_40 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "mode" in value &&
-            "trustedContacts" in value &&
-            "version" in value &&
-            (value.annotation === void 0 ||
-              !("annotation" in value) ||
-              check_41(value.annotation) ||
-              value.annotation === null) &&
-            typeof value.mode == "string" &&
-            value.mode === "show" &&
-            check_43(value.trustedContacts) &&
-            Number.isInteger(value.version) &&
-            (typeof value.version != "string" || !0) &&
-            (!(Number.isFinite(value.version) || typeof value.version == "bigint") ||
-              value.version >= 0) &&
-            value.version === 1,
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "mode" in value &&
-            "replacement" in value &&
-            "version" in value &&
-            typeof value.mode == "string" &&
-            value.mode === "hide" &&
-            check_44(value.replacement) &&
-            Number.isInteger(value.version) &&
-            (typeof value.version != "string" || !0) &&
-            (!(Number.isFinite(value.version) || typeof value.version == "bigint") ||
-              value.version >= 0) &&
-            value.version === 1,
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "mode" in value &&
-            "reason" in value &&
-            "version" in value &&
-            typeof value.mode == "string" &&
-            value.mode === "block" &&
-            check_45(value.reason) &&
-            Number.isInteger(value.version) &&
-            (typeof value.version != "string" || !0) &&
-            (!(Number.isFinite(value.version) || typeof value.version == "bigint") ||
-              value.version >= 0) &&
-            value.version === 1,
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "action" in value &&
-            typeof value.action == "string" &&
-            (value.blockType === void 0 ||
-              !("blockType" in value) ||
-              typeof value.blockType == "string" ||
-              value.blockType === null) &&
-            (value.checkTrustedContacts === void 0 ||
-              !("checkTrustedContacts" in value) ||
-              typeof value.checkTrustedContacts == "boolean" ||
-              value.checkTrustedContacts === null) &&
-            (value.cyberTrustedAccess === void 0 ||
-              !("cyberTrustedAccess" in value) ||
-              typeof value.cyberTrustedAccess == "boolean" ||
-              value.cyberTrustedAccess === null) &&
-            (value.mode === void 0 || !("mode" in value) || !1) &&
-            (value.version === void 0 || !("version" in value) || !1),
-        ].reduce((result, unique_23, _) => (unique_23 === !0 ? result + 1 : result), 0) === 1,
-      check_41 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "kind" in value &&
-            "subject" in value &&
-            typeof value.kind == "string" &&
-            value.kind === "wellbeingHelpline" &&
-            check_42(value.subject),
-        ].reduce((result, unique_24, _) => (unique_24 === !0 ? result + 1 : result), 0) === 1,
-      check_42 = (value) => typeof value == "string" && (value === "answer" || value === "prompt"),
-      check_43 = (value) => typeof value == "string" && (value === "check" || value === "skip"),
-      check_44 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "kind" in value &&
-            typeof value.kind == "string" &&
-            value.kind === "wellbeingPromptHelpline",
-        ].reduce((result, unique_25, _) => (unique_25 === !0 ? result + 1 : result), 0) === 1,
-      check_45 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "kind" in value &&
-            "protectionType" in value &&
-            typeof value.kind == "string" &&
-            value.kind === "protection" &&
-            typeof value.protectionType == "string",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "kind" in value &&
-            typeof value.kind == "string" &&
-            value.kind === "cyber" &&
-            (value.trustedAccess === void 0 ||
-              !("trustedAccess" in value) ||
-              typeof value.trustedAccess == "boolean" ||
-              value.trustedAccess === null),
-        ].reduce((result, unique_26, _) => (unique_26 === !0 ? result + 1 : result), 0) === 1,
-      check_46 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "inputItemId" in value &&
-        "labels" in value &&
-        "scores" in value &&
-        typeof value.inputItemId == "string" &&
-        Array.isArray(value.labels) &&
-        value.labels.every((unique_28, index) => typeof unique_28 == "string") &&
-        typeof value.scores == "object" &&
-        value.scores !== null &&
-        !Array.isArray(value.scores) &&
-        Object.getOwnPropertyNames(value.scores).every(
-          (unique_29, unique_30) => External[0].test(unique_29) || !1,
-        ) &&
-        Object.entries(value.scores).every(
-          ([unique_31, unique_32], _) =>
-            !External[1].test(unique_31) ||
-            (Number.isFinite(unique_32) && (typeof unique_32 != "string" || !0)),
-        ),
-      check_47 = (value) =>
-        [
-          typeof value == "string" && value === "commentary",
-          typeof value == "string" && value === "partial_answer",
-          typeof value == "string" && value === "final_answer",
-        ].reduce((result, unique_34, _) => (unique_34 === !0 ? result + 1 : result), 0) === 1,
-      check_48 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "title" in value &&
-        Object.getOwnPropertyNames(value).every(
-          (unique_36, unique_37) => External[2].test(unique_36) || !1,
-        ) &&
-        (value.options === void 0 ||
-          !("options" in value) ||
-          (Array.isArray(value.options) &&
-            value.options.every((unique_38, index) => typeof unique_38 == "string")) ||
-          (value.options === null &&
-            (!Array.isArray(value.options) ||
-              value.options.every((unique_39, index) => typeof unique_39 == "string")))) &&
-        typeof value.title == "string",
-      check_49 = (value) =>
-        (Array.isArray(value) && value.every((unique_41, index) => check_50(unique_41))) ||
-        typeof value == "string",
-      check_50 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "text" in value &&
-            "type" in value &&
-            typeof value.text == "string" &&
-            typeof value.type == "string" &&
-            value.type === "input_text",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            (value.detail === void 0 ||
-              !("detail" in value) ||
-              check_34(value.detail) ||
-              value.detail === null) &&
-            typeof value.type == "string" &&
-            value.type === "input_image" &&
-            ((typeof value == "object" &&
-              value !== null &&
-              !Array.isArray(value) &&
-              "image_url" in value &&
-              typeof value.image_url == "string") ||
-              (typeof value == "object" &&
-                value !== null &&
-                !Array.isArray(value) &&
-                "file_id" in value &&
-                typeof value.file_id == "string")),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "input_audio" &&
-            ((typeof value == "object" &&
-              value !== null &&
-              !Array.isArray(value) &&
-              "audio_url" in value &&
-              typeof value.audio_url == "string") ||
-              (typeof value == "object" &&
-                value !== null &&
-                !Array.isArray(value) &&
-                "file_id" in value &&
-                typeof value.file_id == "string")),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "encrypted_content" in value &&
-            "type" in value &&
-            typeof value.encrypted_content == "string" &&
-            typeof value.type == "string" &&
-            value.type === "encrypted_content",
-        ].reduce((result, unique_42, _) => (unique_42 === !0 ? result + 1 : result), 0) === 1,
-      check_51 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "command" in value &&
-            "name" in value &&
-            "path" in value &&
-            "type" in value &&
-            typeof value.command == "string" &&
-            typeof value.name == "string" &&
-            check_5(value.path) &&
-            typeof value.type == "string" &&
-            value.type === "read",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "command" in value &&
-            "type" in value &&
-            typeof value.command == "string" &&
-            (value.path === void 0 ||
-              !("path" in value) ||
-              typeof value.path == "string" ||
-              value.path === null) &&
-            typeof value.type == "string" &&
-            value.type === "listFiles",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "command" in value &&
-            "type" in value &&
-            typeof value.command == "string" &&
-            (value.path === void 0 ||
-              !("path" in value) ||
-              typeof value.path == "string" ||
-              value.path === null) &&
-            (value.query === void 0 ||
-              !("query" in value) ||
-              typeof value.query == "string" ||
-              value.query === null) &&
-            typeof value.type == "string" &&
-            value.type === "search",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "command" in value &&
-            "type" in value &&
-            typeof value.command == "string" &&
-            typeof value.type == "string" &&
-            value.type === "unknown",
-        ].reduce((result, unique_46, _) => (unique_46 === !0 ? result + 1 : result), 0) === 1,
-      check_52 = (value) =>
-        typeof value == "string" &&
-        (value === "agent" ||
-          value === "userShell" ||
-          value === "unifiedExecStartup" ||
-          value === "unifiedExecInteraction"),
-      check_53 = (value) =>
-        typeof value == "string" &&
-        (value === "inProgress" ||
-          value === "completed" ||
-          value === "failed" ||
-          value === "declined"),
-      check_54 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "diff" in value &&
-        "kind" in value &&
-        "path" in value &&
-        typeof value.diff == "string" &&
-        check_55(value.kind) &&
-        typeof value.path == "string",
-      check_55 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "add",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "delete",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            (value.move_path === void 0 ||
-              !("move_path" in value) ||
-              typeof value.move_path == "string" ||
-              value.move_path === null) &&
-            typeof value.type == "string" &&
-            value.type === "update",
-        ].reduce((result, unique_48, _) => (unique_48 === !0 ? result + 1 : result), 0) === 1,
-      check_56 = (value) =>
-        typeof value == "string" &&
-        (value === "inProgress" ||
-          value === "completed" ||
-          value === "failed" ||
-          value === "declined"),
-      check_57 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "connectorId" in value &&
-        (value.actionName === void 0 ||
-          !("actionName" in value) ||
-          typeof value.actionName == "string" ||
-          value.actionName === null) &&
-        (value.appName === void 0 ||
-          !("appName" in value) ||
-          typeof value.appName == "string" ||
-          value.appName === null) &&
-        typeof value.connectorId == "string" &&
-        (value.linkId === void 0 ||
-          !("linkId" in value) ||
-          typeof value.linkId == "string" ||
-          value.linkId === null) &&
-        (value.resourceUri === void 0 ||
-          !("resourceUri" in value) ||
-          typeof value.resourceUri == "string" ||
-          value.resourceUri === null),
-      check_58 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "message" in value &&
-        typeof value.message == "string",
-      check_59 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "preferredModelDisplayMode" in value &&
-        "resourceUri" in value &&
-        check_60(value.preferredModelDisplayMode) &&
-        typeof value.resourceUri == "string",
-      check_60 = (value) =>
-        typeof value == "string" && (value === "inline" || value === "fullscreen"),
-      check_61 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "content" in value &&
-        (value._meta === void 0 || !("_meta" in value) || !0) &&
-        Array.isArray(value.content) &&
-        value.content.every((unique_49, index) => !0) &&
-        (value.structuredContent === void 0 || !("structuredContent" in value) || !0),
-      check_62 = (value) =>
-        typeof value == "string" &&
-        (value === "inProgress" || value === "completed" || value === "failed"),
-      check_63 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "text" in value &&
-            "type" in value &&
-            typeof value.text == "string" &&
-            typeof value.type == "string" &&
-            value.type === "inputText",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "imageUrl" in value &&
-            "type" in value &&
-            typeof value.imageUrl == "string" &&
-            typeof value.type == "string" &&
-            value.type === "inputImage",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "audioUrl" in value &&
-            "type" in value &&
-            typeof value.audioUrl == "string" &&
-            typeof value.type == "string" &&
-            value.type === "inputAudio",
-        ].reduce((result, unique_51, _) => (unique_51 === !0 ? result + 1 : result), 0) === 1,
-      check_64 = (value) =>
-        typeof value == "string" &&
-        (value === "inProgress" || value === "completed" || value === "failed"),
-      check_65 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "status" in value &&
-        (value.message === void 0 ||
-          !("message" in value) ||
-          typeof value.message == "string" ||
-          value.message === null) &&
-        check_66(value.status),
-      check_66 = (value) =>
-        typeof value == "string" &&
-        (value === "pendingInit" ||
-          value === "running" ||
-          value === "interrupted" ||
-          value === "completed" ||
-          value === "errored" ||
-          value === "shutdown" ||
-          value === "notFound"),
-      check_67 = (value) =>
-        typeof value == "string" &&
-        (value === "inProgress" ||
-          value === "completed" ||
-          value === "failed" ||
-          value === "interrupted"),
-      check_68 = (value) =>
-        typeof value == "string" &&
-        (value === "spawnAgent" ||
-          value === "sendInput" ||
-          value === "resumeAgent" ||
-          value === "wait" ||
-          value === "closeAgent" ||
-          value === "sendMessage" ||
-          value === "followupTask" ||
-          value === "interruptAgent" ||
-          value === "listAgents"),
-      check_69 = (value) =>
-        typeof value == "string" &&
-        (value === "started" ||
-          value === "interacted" ||
-          value === "interrupted" ||
-          value === "completed"),
-      check_70 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            (value.queries === void 0 ||
-              !("queries" in value) ||
-              (Array.isArray(value.queries) &&
-                value.queries.every((unique_59, index) => typeof unique_59 == "string")) ||
-              (value.queries === null &&
-                (!Array.isArray(value.queries) ||
-                  value.queries.every((unique_60, index) => typeof unique_60 == "string")))) &&
-            (value.query === void 0 ||
-              !("query" in value) ||
-              typeof value.query == "string" ||
-              value.query === null) &&
-            typeof value.type == "string" &&
-            value.type === "search",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "openPage" &&
-            (value.url === void 0 ||
-              !("url" in value) ||
-              typeof value.url == "string" ||
-              value.url === null),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            (value.pattern === void 0 ||
-              !("pattern" in value) ||
-              typeof value.pattern == "string" ||
-              value.pattern === null) &&
-            typeof value.type == "string" &&
-            value.type === "findInPage" &&
-            (value.url === void 0 ||
-              !("url" in value) ||
-              typeof value.url == "string" ||
-              value.url === null),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "other",
-        ].reduce((result, unique_58, _) => (unique_58 === !0 ? result + 1 : result), 0) === 1,
-      check_71 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "limitId" in value &&
-            "type" in value &&
-            typeof value.limitId == "string" &&
-            (value.resetsAt === void 0 ||
-              !("resetsAt" in value) ||
-              (Number.isInteger(value.resetsAt) && (typeof value.resetsAt != "string" || !0)) ||
-              (value.resetsAt === null && (typeof value.resetsAt != "string" || !0))) &&
-            typeof value.type == "string" &&
-            value.type === "usageLimitExceeded",
-        ].reduce((result, unique_63, _) => (unique_63 === !0 ? result + 1 : result), 0) === 1,
-      check_72 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "path" in value &&
-        "sha256" in value &&
-        check_5(value.path) &&
-        typeof value.sha256 == "string",
-      check_73 = (value) =>
-        [
-          typeof value == "string" && value === "notLoaded",
-          typeof value == "string" && value === "summary",
-          typeof value == "string" && value === "full",
-        ].reduce((result, unique_65, _) => (unique_65 === !0 ? result + 1 : result), 0) === 1,
-      check_74 = (value) =>
-        typeof value == "string" &&
-        (value === "completed" ||
-          value === "interrupted" ||
-          value === "failed" ||
-          value === "inProgress");
-    return (value) => check_0(value);
-  })(),
-  isCodexTurnCompletedNotification = (() => {
-    let External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
-      check_0 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "threadId" in value &&
-        "turn" in value &&
-        typeof value.threadId == "string" &&
-        check_1(value.turn),
-      check_1 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "id" in value &&
-        "items" in value &&
-        "status" in value &&
-        (value.clientTurnId === void 0 ||
-          !("clientTurnId" in value) ||
-          typeof value.clientTurnId == "string" ||
-          value.clientTurnId === null) &&
-        (value.completedAt === void 0 ||
-          !("completedAt" in value) ||
-          (Number.isInteger(value.completedAt) && (typeof value.completedAt != "string" || !0)) ||
-          (value.completedAt === null && (typeof value.completedAt != "string" || !0))) &&
-        (value.durationMs === void 0 ||
-          !("durationMs" in value) ||
-          (Number.isInteger(value.durationMs) && (typeof value.durationMs != "string" || !0)) ||
-          (value.durationMs === null && (typeof value.durationMs != "string" || !0))) &&
-        (value.error === void 0 ||
-          !("error" in value) ||
-          check_2(value.error) ||
-          value.error === null) &&
-        typeof value.id == "string" &&
-        Array.isArray(value.items) &&
-        value.items.every((unique_0, index) => check_7(unique_0)) &&
-        (value.itemsView === void 0 || !("itemsView" in value) || check_53(value.itemsView)) &&
-        (value.rootTurnId === void 0 ||
-          !("rootTurnId" in value) ||
-          typeof value.rootTurnId == "string" ||
-          value.rootTurnId === null) &&
-        (value.startedAt === void 0 ||
-          !("startedAt" in value) ||
-          (Number.isInteger(value.startedAt) && (typeof value.startedAt != "string" || !0)) ||
-          (value.startedAt === null && (typeof value.startedAt != "string" || !0))) &&
-        check_54(value.status),
-      check_2 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "message" in value &&
-        (value.additionalDetails === void 0 ||
-          !("additionalDetails" in value) ||
-          typeof value.additionalDetails == "string" ||
-          value.additionalDetails === null) &&
-        (value.codexErrorInfo === void 0 ||
-          !("codexErrorInfo" in value) ||
-          check_3(value.codexErrorInfo) ||
-          value.codexErrorInfo === null) &&
-        typeof value.message == "string" &&
-        (value.misalignment === void 0 ||
-          !("misalignment" in value) ||
-          check_5(value.misalignment) ||
-          value.misalignment === null),
-      check_3 = (value) =>
-        (!(
-          typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "httpConnectionFailed" in value
-        ) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "httpConnectionFailed" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.httpConnectionFailed == "object" &&
-            value.httpConnectionFailed !== null &&
-            !Array.isArray(value.httpConnectionFailed) &&
-            (value.httpConnectionFailed.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.httpConnectionFailed) ||
-              (Number.isInteger(value.httpConnectionFailed.httpStatusCode) &&
-                (typeof value.httpConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.httpConnectionFailed.httpStatusCode) ||
-                  typeof value.httpConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.httpConnectionFailed.httpStatusCode >= 0)) ||
-              (value.httpConnectionFailed.httpStatusCode === null &&
-                (typeof value.httpConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.httpConnectionFailed.httpStatusCode) ||
-                  typeof value.httpConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.httpConnectionFailed.httpStatusCode >= 0))))) &&
-        (!(
-          typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "responseStreamConnectionFailed" in value
-        ) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseStreamConnectionFailed" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseStreamConnectionFailed == "object" &&
-            value.responseStreamConnectionFailed !== null &&
-            !Array.isArray(value.responseStreamConnectionFailed) &&
-            (value.responseStreamConnectionFailed.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseStreamConnectionFailed) ||
-              (Number.isInteger(value.responseStreamConnectionFailed.httpStatusCode) &&
-                (typeof value.responseStreamConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamConnectionFailed.httpStatusCode) ||
-                  typeof value.responseStreamConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamConnectionFailed.httpStatusCode >= 0)) ||
-              (value.responseStreamConnectionFailed.httpStatusCode === null &&
-                (typeof value.responseStreamConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamConnectionFailed.httpStatusCode) ||
-                  typeof value.responseStreamConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamConnectionFailed.httpStatusCode >= 0))))) &&
-        (!(
-          typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "responseStreamDisconnected" in value
-        ) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseStreamDisconnected" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseStreamDisconnected == "object" &&
-            value.responseStreamDisconnected !== null &&
-            !Array.isArray(value.responseStreamDisconnected) &&
-            (value.responseStreamDisconnected.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseStreamDisconnected) ||
-              (Number.isInteger(value.responseStreamDisconnected.httpStatusCode) &&
-                (typeof value.responseStreamDisconnected.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamDisconnected.httpStatusCode) ||
-                  typeof value.responseStreamDisconnected.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamDisconnected.httpStatusCode >= 0)) ||
-              (value.responseStreamDisconnected.httpStatusCode === null &&
-                (typeof value.responseStreamDisconnected.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamDisconnected.httpStatusCode) ||
-                  typeof value.responseStreamDisconnected.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamDisconnected.httpStatusCode >= 0))))) &&
-        (!(
-          typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "responseTooManyFailedAttempts" in value
-        ) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseTooManyFailedAttempts" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseTooManyFailedAttempts == "object" &&
-            value.responseTooManyFailedAttempts !== null &&
-            !Array.isArray(value.responseTooManyFailedAttempts) &&
-            (value.responseTooManyFailedAttempts.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseTooManyFailedAttempts) ||
-              (Number.isInteger(value.responseTooManyFailedAttempts.httpStatusCode) &&
-                (typeof value.responseTooManyFailedAttempts.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseTooManyFailedAttempts.httpStatusCode) ||
-                  typeof value.responseTooManyFailedAttempts.httpStatusCode == "bigint"
-                ) ||
-                  value.responseTooManyFailedAttempts.httpStatusCode >= 0)) ||
-              (value.responseTooManyFailedAttempts.httpStatusCode === null &&
-                (typeof value.responseTooManyFailedAttempts.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseTooManyFailedAttempts.httpStatusCode) ||
-                  typeof value.responseTooManyFailedAttempts.httpStatusCode == "bigint"
-                ) ||
-                  value.responseTooManyFailedAttempts.httpStatusCode >= 0))))) &&
-        (!(
-          typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "activeTurnNotSteerable" in value
-        ) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "activeTurnNotSteerable" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.activeTurnNotSteerable == "object" &&
-            value.activeTurnNotSteerable !== null &&
-            !Array.isArray(value.activeTurnNotSteerable) &&
-            "turnKind" in value.activeTurnNotSteerable &&
-            check_4(value.activeTurnNotSteerable.turnKind))) &&
-        ((typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "httpConnectionFailed" in value &&
-          Object.getOwnPropertyNames(value).length === 1 &&
-          typeof value.httpConnectionFailed == "object" &&
-          value.httpConnectionFailed !== null &&
-          !Array.isArray(value.httpConnectionFailed) &&
-          (value.httpConnectionFailed.httpStatusCode === void 0 ||
-            !("httpStatusCode" in value.httpConnectionFailed) ||
-            (Number.isInteger(value.httpConnectionFailed.httpStatusCode) &&
-              (typeof value.httpConnectionFailed.httpStatusCode != "string" || !0) &&
-              (!(
-                Number.isFinite(value.httpConnectionFailed.httpStatusCode) ||
-                typeof value.httpConnectionFailed.httpStatusCode == "bigint"
-              ) ||
-                value.httpConnectionFailed.httpStatusCode >= 0)) ||
-            (value.httpConnectionFailed.httpStatusCode === null &&
-              (typeof value.httpConnectionFailed.httpStatusCode != "string" || !0) &&
-              (!(
-                Number.isFinite(value.httpConnectionFailed.httpStatusCode) ||
-                typeof value.httpConnectionFailed.httpStatusCode == "bigint"
-              ) ||
-                value.httpConnectionFailed.httpStatusCode >= 0)))) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseStreamConnectionFailed" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseStreamConnectionFailed == "object" &&
-            value.responseStreamConnectionFailed !== null &&
-            !Array.isArray(value.responseStreamConnectionFailed) &&
-            (value.responseStreamConnectionFailed.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseStreamConnectionFailed) ||
-              (Number.isInteger(value.responseStreamConnectionFailed.httpStatusCode) &&
-                (typeof value.responseStreamConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamConnectionFailed.httpStatusCode) ||
-                  typeof value.responseStreamConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamConnectionFailed.httpStatusCode >= 0)) ||
-              (value.responseStreamConnectionFailed.httpStatusCode === null &&
-                (typeof value.responseStreamConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamConnectionFailed.httpStatusCode) ||
-                  typeof value.responseStreamConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamConnectionFailed.httpStatusCode >= 0)))) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseStreamDisconnected" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseStreamDisconnected == "object" &&
-            value.responseStreamDisconnected !== null &&
-            !Array.isArray(value.responseStreamDisconnected) &&
-            (value.responseStreamDisconnected.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseStreamDisconnected) ||
-              (Number.isInteger(value.responseStreamDisconnected.httpStatusCode) &&
-                (typeof value.responseStreamDisconnected.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamDisconnected.httpStatusCode) ||
-                  typeof value.responseStreamDisconnected.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamDisconnected.httpStatusCode >= 0)) ||
-              (value.responseStreamDisconnected.httpStatusCode === null &&
-                (typeof value.responseStreamDisconnected.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamDisconnected.httpStatusCode) ||
-                  typeof value.responseStreamDisconnected.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamDisconnected.httpStatusCode >= 0)))) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseTooManyFailedAttempts" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseTooManyFailedAttempts == "object" &&
-            value.responseTooManyFailedAttempts !== null &&
-            !Array.isArray(value.responseTooManyFailedAttempts) &&
-            (value.responseTooManyFailedAttempts.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseTooManyFailedAttempts) ||
-              (Number.isInteger(value.responseTooManyFailedAttempts.httpStatusCode) &&
-                (typeof value.responseTooManyFailedAttempts.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseTooManyFailedAttempts.httpStatusCode) ||
-                  typeof value.responseTooManyFailedAttempts.httpStatusCode == "bigint"
-                ) ||
-                  value.responseTooManyFailedAttempts.httpStatusCode >= 0)) ||
-              (value.responseTooManyFailedAttempts.httpStatusCode === null &&
-                (typeof value.responseTooManyFailedAttempts.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseTooManyFailedAttempts.httpStatusCode) ||
-                  typeof value.responseTooManyFailedAttempts.httpStatusCode == "bigint"
-                ) ||
-                  value.responseTooManyFailedAttempts.httpStatusCode >= 0)))) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "activeTurnNotSteerable" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.activeTurnNotSteerable == "object" &&
-            value.activeTurnNotSteerable !== null &&
-            !Array.isArray(value.activeTurnNotSteerable) &&
-            "turnKind" in value.activeTurnNotSteerable &&
-            check_4(value.activeTurnNotSteerable.turnKind)) ||
-          (typeof value == "string" &&
-            (value === "contextWindowExceeded" ||
-              value === "sessionBudgetExceeded" ||
-              value === "usageLimitExceeded" ||
-              value === "apiKeySpendLimitExceeded" ||
-              value === "projectSpendLimitExceeded" ||
-              value === "organizationSpendLimitExceeded" ||
-              value === "gatewaySpendLimitExceeded" ||
-              value === "rateLimitExceeded" ||
-              value === "flexUnavailable" ||
-              value === "serverOverloaded" ||
-              value === "modelNotFound" ||
-              value === "policyCapacityUnavailable" ||
-              value === "cyberPolicy" ||
-              value === "bioPolicy" ||
-              value === "misalignmentPolicyViolation" ||
-              value === "tooManyDenials" ||
-              value === "internalServerError" ||
-              value === "unauthorized" ||
-              value === "badRequest" ||
-              value === "threadRollbackFailed" ||
-              value === "sandboxError" ||
-              value === "other")) ||
-          (typeof value == "string" && value === "inferenceHookDenied") ||
-          typeof value == "string" ||
-          (typeof value == "object" && value !== null && !Array.isArray(value))),
-      check_4 = (value) => typeof value == "string" && (value === "review" || value === "compact"),
-      check_5 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        (value.detailedExplanation === void 0 ||
-          !("detailedExplanation" in value) ||
-          typeof value.detailedExplanation == "string" ||
-          value.detailedExplanation === null) &&
-        (value.errorType === void 0 ||
-          !("errorType" in value) ||
-          typeof value.errorType == "string" ||
-          value.errorType === null) &&
-        (value.reviewTarget === void 0 ||
-          !("reviewTarget" in value) ||
-          typeof value.reviewTarget == "string" ||
-          value.reviewTarget === null) &&
-        (value.steer === void 0 ||
-          !("steer" in value) ||
-          check_6(value.steer) ||
-          value.steer === null),
-      check_6 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "message" in value &&
-        typeof value.message == "string",
-      check_7 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        (value.completedAtMs === void 0 ||
-          !("completedAtMs" in value) ||
-          (Number.isInteger(value.completedAtMs) &&
-            (typeof value.completedAtMs != "string" || !0)) ||
-          (value.completedAtMs === null && (typeof value.completedAtMs != "string" || !0))) &&
-        (value.startedAtMs === void 0 ||
-          !("startedAtMs" in value) ||
-          (Number.isInteger(value.startedAtMs) && (typeof value.startedAtMs != "string" || !0)) ||
-          (value.startedAtMs === null && (typeof value.startedAtMs != "string" || !0))) &&
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "content" in value &&
-            "id" in value &&
-            "type" in value &&
-            (value.clientId === void 0 ||
-              !("clientId" in value) ||
-              typeof value.clientId == "string" ||
-              value.clientId === null) &&
-            Array.isArray(value.content) &&
-            value.content.every((unique_2, index) => check_8(unique_2)) &&
-            typeof value.id == "string" &&
-            typeof value.type == "string" &&
-            value.type === "userMessage",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "fragments" in value &&
-            "id" in value &&
-            "type" in value &&
-            Array.isArray(value.fragments) &&
-            value.fragments.every((unique_5, index) => check_12(unique_5)) &&
-            typeof value.id == "string" &&
-            typeof value.type == "string" &&
-            value.type === "hookPrompt",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "text" in value &&
-            "type" in value &&
-            (value.delivery === void 0 ||
-              !("delivery" in value) ||
-              check_13(value.delivery) ||
-              value.delivery === null) &&
-            typeof value.id == "string" &&
-            (value.memoryCitation === void 0 ||
-              !("memoryCitation" in value) ||
-              check_14(value.memoryCitation) ||
-              value.memoryCitation === null) &&
-            (value.moderation === void 0 ||
-              !("moderation" in value) ||
-              check_16(value.moderation) ||
-              value.moderation === null) &&
-            (value.phase === void 0 ||
-              !("phase" in value) ||
-              check_24(value.phase) ||
-              value.phase === null) &&
-            (value.questions === void 0 ||
-              !("questions" in value) ||
-              (Array.isArray(value.questions) &&
-                value.questions.every((unique_20, index) => check_25(unique_20))) ||
-              (value.questions === null &&
-                (!Array.isArray(value.questions) ||
-                  value.questions.every((unique_25, index) => check_25(unique_25))))) &&
-            typeof value.text == "string" &&
-            typeof value.type == "string" &&
-            value.type === "agentMessage",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "name" in value &&
-            "output" in value &&
-            "type" in value &&
-            typeof value.id == "string" &&
-            typeof value.name == "string" &&
-            (value.namespace === void 0 ||
-              !("namespace" in value) ||
-              typeof value.namespace == "string" ||
-              value.namespace === null) &&
-            check_26(value.output) &&
-            typeof value.type == "string" &&
-            value.type === "functionCallOutput",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "text" in value &&
-            "type" in value &&
-            typeof value.id == "string" &&
-            typeof value.text == "string" &&
-            typeof value.type == "string" &&
-            value.type === "plan",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "type" in value &&
-            (value.content === void 0 ||
-              !("content" in value) ||
-              (Array.isArray(value.content) &&
-                value.content.every((unique_28, index) => typeof unique_28 == "string"))) &&
-            typeof value.id == "string" &&
-            (value.summary === void 0 ||
-              !("summary" in value) ||
-              (Array.isArray(value.summary) &&
-                value.summary.every((unique_29, index) => typeof unique_29 == "string"))) &&
-            typeof value.type == "string" &&
-            value.type === "reasoning",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "command" in value &&
-            "commandActions" in value &&
-            "cwd" in value &&
-            "id" in value &&
-            "status" in value &&
-            "type" in value &&
-            (value.aggregatedOutput === void 0 ||
-              !("aggregatedOutput" in value) ||
-              typeof value.aggregatedOutput == "string" ||
-              value.aggregatedOutput === null) &&
-            typeof value.command == "string" &&
-            Array.isArray(value.commandActions) &&
-            value.commandActions.every((unique_30, index) => check_28(unique_30)) &&
-            check_29(value.cwd) &&
-            (value.durationMs === void 0 ||
-              !("durationMs" in value) ||
-              (Number.isInteger(value.durationMs) && (typeof value.durationMs != "string" || !0)) ||
-              (value.durationMs === null && (typeof value.durationMs != "string" || !0))) &&
-            (value.exitCode === void 0 ||
-              !("exitCode" in value) ||
-              (Number.isInteger(value.exitCode) && (typeof value.exitCode != "string" || !0)) ||
-              (value.exitCode === null && (typeof value.exitCode != "string" || !0))) &&
-            typeof value.id == "string" &&
-            (value.pluginId === void 0 ||
-              !("pluginId" in value) ||
-              typeof value.pluginId == "string" ||
-              value.pluginId === null) &&
-            (value.processId === void 0 ||
-              !("processId" in value) ||
-              typeof value.processId == "string" ||
-              value.processId === null) &&
-            (value.scriptPath === void 0 ||
-              !("scriptPath" in value) ||
-              typeof value.scriptPath == "string" ||
-              value.scriptPath === null) &&
-            (value.source === void 0 || !("source" in value) || check_30(value.source)) &&
-            check_31(value.status) &&
-            typeof value.type == "string" &&
-            value.type === "commandExecution",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "changes" in value &&
-            "id" in value &&
-            "status" in value &&
-            "type" in value &&
-            Array.isArray(value.changes) &&
-            value.changes.every((unique_32, index) => check_32(unique_32)) &&
-            typeof value.id == "string" &&
-            check_34(value.status) &&
-            typeof value.type == "string" &&
-            value.type === "fileChange",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "arguments" in value &&
-            "id" in value &&
-            "server" in value &&
-            "status" in value &&
-            "tool" in value &&
-            "type" in value &&
-            (value.appContext === void 0 ||
-              !("appContext" in value) ||
-              check_35(value.appContext) ||
-              value.appContext === null) &&
-            !0 &&
-            (value.durationMs === void 0 ||
-              !("durationMs" in value) ||
-              (Number.isInteger(value.durationMs) && (typeof value.durationMs != "string" || !0)) ||
-              (value.durationMs === null && (typeof value.durationMs != "string" || !0))) &&
-            (value.environmentId === void 0 ||
-              !("environmentId" in value) ||
-              typeof value.environmentId == "string" ||
-              value.environmentId === null) &&
-            (value.error === void 0 ||
-              !("error" in value) ||
-              check_36(value.error) ||
-              value.error === null) &&
-            typeof value.id == "string" &&
-            (value.mcpAppResourceUri === void 0 ||
-              !("mcpAppResourceUri" in value) ||
-              typeof value.mcpAppResourceUri == "string" ||
-              value.mcpAppResourceUri === null) &&
-            (value.mcpAppUi === void 0 ||
-              !("mcpAppUi" in value) ||
-              check_37(value.mcpAppUi) ||
-              value.mcpAppUi === null) &&
-            (value.pluginId === void 0 ||
-              !("pluginId" in value) ||
-              typeof value.pluginId == "string" ||
-              value.pluginId === null) &&
-            (value.readOnlyHint === void 0 ||
-              !("readOnlyHint" in value) ||
-              typeof value.readOnlyHint == "boolean" ||
-              value.readOnlyHint === null) &&
-            (value.result === void 0 ||
-              !("result" in value) ||
-              check_39(value.result) ||
-              value.result === null) &&
-            typeof value.server == "string" &&
-            check_40(value.status) &&
-            typeof value.tool == "string" &&
-            typeof value.type == "string" &&
-            value.type === "mcpToolCall",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "arguments" in value &&
-            "id" in value &&
-            "status" in value &&
-            "tool" in value &&
-            "type" in value &&
-            (value.contentItems === void 0 ||
-              !("contentItems" in value) ||
-              (Array.isArray(value.contentItems) &&
-                value.contentItems.every((unique_35, index) => check_41(unique_35))) ||
-              (value.contentItems === null &&
-                (!Array.isArray(value.contentItems) ||
-                  value.contentItems.every((unique_37, index) => check_41(unique_37))))) &&
-            (value.durationMs === void 0 ||
-              !("durationMs" in value) ||
-              (Number.isInteger(value.durationMs) && (typeof value.durationMs != "string" || !0)) ||
-              (value.durationMs === null && (typeof value.durationMs != "string" || !0))) &&
-            typeof value.id == "string" &&
-            (value.namespace === void 0 ||
-              !("namespace" in value) ||
-              typeof value.namespace == "string" ||
-              value.namespace === null) &&
-            check_42(value.status) &&
-            (value.success === void 0 ||
-              !("success" in value) ||
-              typeof value.success == "boolean" ||
-              value.success === null) &&
-            typeof value.tool == "string" &&
-            typeof value.type == "string" &&
-            value.type === "dynamicToolCall",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "agentsStates" in value &&
-            "id" in value &&
-            "receiverThreadIds" in value &&
-            "senderThreadId" in value &&
-            "status" in value &&
-            "tool" in value &&
-            "type" in value &&
-            typeof value.agentsStates == "object" &&
-            value.agentsStates !== null &&
-            !Array.isArray(value.agentsStates) &&
-            Object.getOwnPropertyNames(value.agentsStates).every(
-              (unique_38, unique_39) => External[3].test(unique_38) || !1,
-            ) &&
-            Object.entries(value.agentsStates).every(
-              ([unique_40, unique_41], _) => !External[4].test(unique_40) || check_43(unique_41),
-            ) &&
-            typeof value.id == "string" &&
-            (value.model === void 0 ||
-              !("model" in value) ||
-              typeof value.model == "string" ||
-              value.model === null) &&
-            (value.prompt === void 0 ||
-              !("prompt" in value) ||
-              typeof value.prompt == "string" ||
-              value.prompt === null) &&
-            (value.reasoningEffort === void 0 ||
-              !("reasoningEffort" in value) ||
-              check_45(value.reasoningEffort) ||
-              value.reasoningEffort === null) &&
-            Array.isArray(value.receiverThreadIds) &&
-            value.receiverThreadIds.every((unique_42, index) => typeof unique_42 == "string") &&
-            typeof value.senderThreadId == "string" &&
-            check_46(value.status) &&
-            check_47(value.tool) &&
-            typeof value.type == "string" &&
-            value.type === "collabAgentToolCall",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "agentPath" in value &&
-            "agentThreadId" in value &&
-            "id" in value &&
-            "kind" in value &&
-            "type" in value &&
-            typeof value.agentPath == "string" &&
-            typeof value.agentThreadId == "string" &&
-            typeof value.id == "string" &&
-            check_48(value.kind) &&
-            (value.model === void 0 ||
-              !("model" in value) ||
-              typeof value.model == "string" ||
-              value.model === null) &&
-            (value.reasoningEffort === void 0 ||
-              !("reasoningEffort" in value) ||
-              check_45(value.reasoningEffort) ||
-              value.reasoningEffort === null) &&
-            typeof value.type == "string" &&
-            value.type === "subAgentActivity",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "query" in value &&
-            "type" in value &&
-            (value.action === void 0 ||
-              !("action" in value) ||
-              check_49(value.action) ||
-              value.action === null) &&
-            typeof value.id == "string" &&
-            typeof value.query == "string" &&
-            (value.results === void 0 ||
-              !("results" in value) ||
-              (Array.isArray(value.results) && value.results.every((unique_46, index) => !0)) ||
-              (value.results === null &&
-                (!Array.isArray(value.results) ||
-                  value.results.every((unique_47, index) => !0)))) &&
-            typeof value.type == "string" &&
-            value.type === "webSearch",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "path" in value &&
-            "type" in value &&
-            typeof value.id == "string" &&
-            check_29(value.path) &&
-            typeof value.type == "string" &&
-            value.type === "imageView",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "durationMs" in value &&
-            "id" in value &&
-            "type" in value &&
-            Number.isInteger(value.durationMs) &&
-            (typeof value.durationMs != "string" || !0) &&
-            (!(Number.isFinite(value.durationMs) || typeof value.durationMs == "bigint") ||
-              value.durationMs >= 0) &&
-            typeof value.id == "string" &&
-            typeof value.type == "string" &&
-            value.type === "sleep",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "status" in value &&
-            "type" in value &&
-            (value.failure === void 0 ||
-              !("failure" in value) ||
-              check_50(value.failure) ||
-              value.failure === null) &&
-            (value.generationId === void 0 ||
-              !("generationId" in value) ||
-              typeof value.generationId == "string" ||
-              value.generationId === null) &&
-            typeof value.id == "string" &&
-            (value.imageMetadata === void 0 ||
-              !("imageMetadata" in value) ||
-              (typeof value.imageMetadata == "object" &&
-                value.imageMetadata !== null &&
-                !Array.isArray(value.imageMetadata) &&
-                !0)) &&
-            (value.inputImages === void 0 ||
-              !("inputImages" in value) ||
-              (Array.isArray(value.inputImages) &&
-                value.inputImages.every((unique_49, index) => check_51(unique_49)))) &&
-            (value.revisedPrompt === void 0 ||
-              !("revisedPrompt" in value) ||
-              typeof value.revisedPrompt == "string" ||
-              value.revisedPrompt === null) &&
-            (value.savedPath === void 0 ||
-              !("savedPath" in value) ||
-              check_52(value.savedPath) ||
-              value.savedPath === null) &&
-            typeof value.status == "string" &&
-            (value.transparentBackground === void 0 ||
-              !("transparentBackground" in value) ||
-              typeof value.transparentBackground == "boolean" ||
-              value.transparentBackground === null) &&
-            typeof value.type == "string" &&
-            value.type === "imageGeneration" &&
-            ((typeof value == "object" &&
-              value !== null &&
-              !Array.isArray(value) &&
-              "fileId" in value &&
-              typeof value.fileId == "string") ||
-              (typeof value == "object" &&
-                value !== null &&
-                !Array.isArray(value) &&
-                "result" in value &&
-                typeof value.result == "string")),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "review" in value &&
-            "type" in value &&
-            typeof value.id == "string" &&
-            typeof value.review == "string" &&
-            typeof value.type == "string" &&
-            value.type === "enteredReviewMode",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "review" in value &&
-            "type" in value &&
-            typeof value.id == "string" &&
-            typeof value.review == "string" &&
-            typeof value.type == "string" &&
-            value.type === "exitedReviewMode",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "type" in value &&
-            typeof value.id == "string" &&
-            typeof value.type == "string" &&
-            value.type === "contextCompaction",
-        ].reduce((result, unique_1, _) => (unique_1 === !0 ? result + 1 : result), 0) === 1,
-      check_8 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "text" in value &&
-            "type" in value &&
-            typeof value.text == "string" &&
-            (value.text_elements === void 0 ||
-              !("text_elements" in value) ||
-              (Array.isArray(value.text_elements) &&
-                value.text_elements.every((unique_4, index) => check_9(unique_4)))) &&
-            typeof value.type == "string" &&
-            value.type === "text",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            (value.detail === void 0 ||
-              !("detail" in value) ||
-              check_11(value.detail) ||
-              value.detail === null) &&
-            typeof value.type == "string" &&
-            value.type === "image" &&
-            ((typeof value == "object" &&
-              value !== null &&
-              !Array.isArray(value) &&
-              "url" in value &&
-              typeof value.url == "string") ||
-              (typeof value == "object" &&
-                value !== null &&
-                !Array.isArray(value) &&
-                "fileId" in value &&
-                typeof value.fileId == "string")),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "path" in value &&
-            "type" in value &&
-            (value.detail === void 0 ||
-              !("detail" in value) ||
-              check_11(value.detail) ||
-              value.detail === null) &&
-            typeof value.path == "string" &&
-            typeof value.type == "string" &&
-            value.type === "localImage",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "audio" &&
-            ((typeof value == "object" &&
-              value !== null &&
-              !Array.isArray(value) &&
-              "url" in value &&
-              typeof value.url == "string") ||
-              (typeof value == "object" &&
-                value !== null &&
-                !Array.isArray(value) &&
-                "fileId" in value &&
-                typeof value.fileId == "string")),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "path" in value &&
-            "type" in value &&
-            typeof value.path == "string" &&
-            typeof value.type == "string" &&
-            value.type === "localAudio",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "name" in value &&
-            "path" in value &&
-            "type" in value &&
-            typeof value.name == "string" &&
-            typeof value.path == "string" &&
-            typeof value.type == "string" &&
-            value.type === "skill",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "name" in value &&
-            "path" in value &&
-            "type" in value &&
-            typeof value.name == "string" &&
-            typeof value.path == "string" &&
-            typeof value.type == "string" &&
-            value.type === "mention",
-        ].reduce((result, unique_3, _) => (unique_3 === !0 ? result + 1 : result), 0) === 1,
-      check_9 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "byteRange" in value &&
-        check_10(value.byteRange) &&
-        (value.placeholder === void 0 ||
-          !("placeholder" in value) ||
-          typeof value.placeholder == "string" ||
-          value.placeholder === null),
-      check_10 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "end" in value &&
-        "start" in value &&
-        Number.isInteger(value.end) &&
-        (typeof value.end != "string" || !0) &&
-        (!(Number.isFinite(value.end) || typeof value.end == "bigint") || value.end >= 0) &&
-        Number.isInteger(value.start) &&
-        (typeof value.start != "string" || !0) &&
-        (!(Number.isFinite(value.start) || typeof value.start == "bigint") || value.start >= 0),
-      check_11 = (value) =>
-        typeof value == "string" &&
-        (value === "auto" || value === "low" || value === "high" || value === "original"),
-      check_12 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "hookRunId" in value &&
-        "text" in value &&
-        typeof value.hookRunId == "string" &&
-        typeof value.text == "string",
-      check_13 = (value) => typeof value == "string" && value === "async",
-      check_14 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "entries" in value &&
-        "threadIds" in value &&
-        Array.isArray(value.entries) &&
-        value.entries.every((unique_6, index) => check_15(unique_6)) &&
-        Array.isArray(value.threadIds) &&
-        value.threadIds.every((unique_7, index) => typeof unique_7 == "string"),
-      check_15 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "lineEnd" in value &&
-        "lineStart" in value &&
-        "note" in value &&
-        "path" in value &&
-        Number.isInteger(value.lineEnd) &&
-        (typeof value.lineEnd != "string" || !0) &&
-        (!(Number.isFinite(value.lineEnd) || typeof value.lineEnd == "bigint") ||
-          value.lineEnd >= 0) &&
-        Number.isInteger(value.lineStart) &&
-        (typeof value.lineStart != "string" || !0) &&
-        (!(Number.isFinite(value.lineStart) || typeof value.lineStart == "bigint") ||
-          value.lineStart >= 0) &&
-        typeof value.note == "string" &&
-        typeof value.path == "string",
-      check_16 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "moderated" in value &&
-        (value.display === void 0 ||
-          !("display" in value) ||
-          check_17(value.display) ||
-          value.display === null) &&
-        typeof value.moderated == "boolean" &&
-        (value.promptWellbeingResults === void 0 ||
-          !("promptWellbeingResults" in value) ||
-          (Array.isArray(value.promptWellbeingResults) &&
-            value.promptWellbeingResults.every((unique_12, index) => check_23(unique_12))) ||
-          (value.promptWellbeingResults === null &&
-            (!Array.isArray(value.promptWellbeingResults) ||
-              value.promptWellbeingResults.every((unique_18, index) => check_23(unique_18))))),
-      check_17 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "mode" in value &&
-            "trustedContacts" in value &&
-            "version" in value &&
-            (value.annotation === void 0 ||
-              !("annotation" in value) ||
-              check_18(value.annotation) ||
-              value.annotation === null) &&
-            typeof value.mode == "string" &&
-            value.mode === "show" &&
-            check_20(value.trustedContacts) &&
-            Number.isInteger(value.version) &&
-            (typeof value.version != "string" || !0) &&
-            (!(Number.isFinite(value.version) || typeof value.version == "bigint") ||
-              value.version >= 0) &&
-            value.version === 1,
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "mode" in value &&
-            "replacement" in value &&
-            "version" in value &&
-            typeof value.mode == "string" &&
-            value.mode === "hide" &&
-            check_21(value.replacement) &&
-            Number.isInteger(value.version) &&
-            (typeof value.version != "string" || !0) &&
-            (!(Number.isFinite(value.version) || typeof value.version == "bigint") ||
-              value.version >= 0) &&
-            value.version === 1,
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "mode" in value &&
-            "reason" in value &&
-            "version" in value &&
-            typeof value.mode == "string" &&
-            value.mode === "block" &&
-            check_22(value.reason) &&
-            Number.isInteger(value.version) &&
-            (typeof value.version != "string" || !0) &&
-            (!(Number.isFinite(value.version) || typeof value.version == "bigint") ||
-              value.version >= 0) &&
-            value.version === 1,
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "action" in value &&
-            typeof value.action == "string" &&
-            (value.blockType === void 0 ||
-              !("blockType" in value) ||
-              typeof value.blockType == "string" ||
-              value.blockType === null) &&
-            (value.checkTrustedContacts === void 0 ||
-              !("checkTrustedContacts" in value) ||
-              typeof value.checkTrustedContacts == "boolean" ||
-              value.checkTrustedContacts === null) &&
-            (value.cyberTrustedAccess === void 0 ||
-              !("cyberTrustedAccess" in value) ||
-              typeof value.cyberTrustedAccess == "boolean" ||
-              value.cyberTrustedAccess === null) &&
-            (value.mode === void 0 || !("mode" in value) || !1) &&
-            (value.version === void 0 || !("version" in value) || !1),
-        ].reduce((result, unique_8, _) => (unique_8 === !0 ? result + 1 : result), 0) === 1,
-      check_18 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "kind" in value &&
-            "subject" in value &&
-            typeof value.kind == "string" &&
-            value.kind === "wellbeingHelpline" &&
-            check_19(value.subject),
-        ].reduce((result, unique_9, _) => (unique_9 === !0 ? result + 1 : result), 0) === 1,
-      check_19 = (value) => typeof value == "string" && (value === "answer" || value === "prompt"),
-      check_20 = (value) => typeof value == "string" && (value === "check" || value === "skip"),
-      check_21 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "kind" in value &&
-            typeof value.kind == "string" &&
-            value.kind === "wellbeingPromptHelpline",
-        ].reduce((result, unique_10, _) => (unique_10 === !0 ? result + 1 : result), 0) === 1,
-      check_22 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "kind" in value &&
-            "protectionType" in value &&
-            typeof value.kind == "string" &&
-            value.kind === "protection" &&
-            typeof value.protectionType == "string",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "kind" in value &&
-            typeof value.kind == "string" &&
-            value.kind === "cyber" &&
-            (value.trustedAccess === void 0 ||
-              !("trustedAccess" in value) ||
-              typeof value.trustedAccess == "boolean" ||
-              value.trustedAccess === null),
-        ].reduce((result, unique_11, _) => (unique_11 === !0 ? result + 1 : result), 0) === 1,
-      check_23 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "inputItemId" in value &&
-        "labels" in value &&
-        "scores" in value &&
-        typeof value.inputItemId == "string" &&
-        Array.isArray(value.labels) &&
-        value.labels.every((unique_13, index) => typeof unique_13 == "string") &&
-        typeof value.scores == "object" &&
-        value.scores !== null &&
-        !Array.isArray(value.scores) &&
-        Object.getOwnPropertyNames(value.scores).every(
-          (unique_14, unique_15) => External[0].test(unique_14) || !1,
-        ) &&
-        Object.entries(value.scores).every(
-          ([unique_16, unique_17], _) =>
-            !External[1].test(unique_16) ||
-            (Number.isFinite(unique_17) && (typeof unique_17 != "string" || !0)),
-        ),
-      check_24 = (value) =>
-        [
-          typeof value == "string" && value === "commentary",
-          typeof value == "string" && value === "partial_answer",
-          typeof value == "string" && value === "final_answer",
-        ].reduce((result, unique_19, _) => (unique_19 === !0 ? result + 1 : result), 0) === 1,
-      check_25 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "title" in value &&
-        Object.getOwnPropertyNames(value).every(
-          (unique_21, unique_22) => External[2].test(unique_21) || !1,
-        ) &&
-        (value.options === void 0 ||
-          !("options" in value) ||
-          (Array.isArray(value.options) &&
-            value.options.every((unique_23, index) => typeof unique_23 == "string")) ||
-          (value.options === null &&
-            (!Array.isArray(value.options) ||
-              value.options.every((unique_24, index) => typeof unique_24 == "string")))) &&
-        typeof value.title == "string",
-      check_26 = (value) =>
-        (Array.isArray(value) && value.every((unique_26, index) => check_27(unique_26))) ||
-        typeof value == "string",
-      check_27 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "text" in value &&
-            "type" in value &&
-            typeof value.text == "string" &&
-            typeof value.type == "string" &&
-            value.type === "input_text",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            (value.detail === void 0 ||
-              !("detail" in value) ||
-              check_11(value.detail) ||
-              value.detail === null) &&
-            typeof value.type == "string" &&
-            value.type === "input_image" &&
-            ((typeof value == "object" &&
-              value !== null &&
-              !Array.isArray(value) &&
-              "image_url" in value &&
-              typeof value.image_url == "string") ||
-              (typeof value == "object" &&
-                value !== null &&
-                !Array.isArray(value) &&
-                "file_id" in value &&
-                typeof value.file_id == "string")),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "input_audio" &&
-            ((typeof value == "object" &&
-              value !== null &&
-              !Array.isArray(value) &&
-              "audio_url" in value &&
-              typeof value.audio_url == "string") ||
-              (typeof value == "object" &&
-                value !== null &&
-                !Array.isArray(value) &&
-                "file_id" in value &&
-                typeof value.file_id == "string")),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "encrypted_content" in value &&
-            "type" in value &&
-            typeof value.encrypted_content == "string" &&
-            typeof value.type == "string" &&
-            value.type === "encrypted_content",
-        ].reduce((result, unique_27, _) => (unique_27 === !0 ? result + 1 : result), 0) === 1,
-      check_28 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "command" in value &&
-            "name" in value &&
-            "path" in value &&
-            "type" in value &&
-            typeof value.command == "string" &&
-            typeof value.name == "string" &&
-            check_29(value.path) &&
-            typeof value.type == "string" &&
-            value.type === "read",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "command" in value &&
-            "type" in value &&
-            typeof value.command == "string" &&
-            (value.path === void 0 ||
-              !("path" in value) ||
-              typeof value.path == "string" ||
-              value.path === null) &&
-            typeof value.type == "string" &&
-            value.type === "listFiles",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "command" in value &&
-            "type" in value &&
-            typeof value.command == "string" &&
-            (value.path === void 0 ||
-              !("path" in value) ||
-              typeof value.path == "string" ||
-              value.path === null) &&
-            (value.query === void 0 ||
-              !("query" in value) ||
-              typeof value.query == "string" ||
-              value.query === null) &&
-            typeof value.type == "string" &&
-            value.type === "search",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "command" in value &&
-            "type" in value &&
-            typeof value.command == "string" &&
-            typeof value.type == "string" &&
-            value.type === "unknown",
-        ].reduce((result, unique_31, _) => (unique_31 === !0 ? result + 1 : result), 0) === 1,
-      check_29 = (value) => typeof value == "string",
-      check_30 = (value) =>
-        typeof value == "string" &&
-        (value === "agent" ||
-          value === "userShell" ||
-          value === "unifiedExecStartup" ||
-          value === "unifiedExecInteraction"),
-      check_31 = (value) =>
-        typeof value == "string" &&
-        (value === "inProgress" ||
-          value === "completed" ||
-          value === "failed" ||
-          value === "declined"),
-      check_32 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "diff" in value &&
-        "kind" in value &&
-        "path" in value &&
-        typeof value.diff == "string" &&
-        check_33(value.kind) &&
-        typeof value.path == "string",
-      check_33 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "add",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "delete",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            (value.move_path === void 0 ||
-              !("move_path" in value) ||
-              typeof value.move_path == "string" ||
-              value.move_path === null) &&
-            typeof value.type == "string" &&
-            value.type === "update",
-        ].reduce((result, unique_33, _) => (unique_33 === !0 ? result + 1 : result), 0) === 1,
-      check_34 = (value) =>
-        typeof value == "string" &&
-        (value === "inProgress" ||
-          value === "completed" ||
-          value === "failed" ||
-          value === "declined"),
-      check_35 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "connectorId" in value &&
-        (value.actionName === void 0 ||
-          !("actionName" in value) ||
-          typeof value.actionName == "string" ||
-          value.actionName === null) &&
-        (value.appName === void 0 ||
-          !("appName" in value) ||
-          typeof value.appName == "string" ||
-          value.appName === null) &&
-        typeof value.connectorId == "string" &&
-        (value.linkId === void 0 ||
-          !("linkId" in value) ||
-          typeof value.linkId == "string" ||
-          value.linkId === null) &&
-        (value.resourceUri === void 0 ||
-          !("resourceUri" in value) ||
-          typeof value.resourceUri == "string" ||
-          value.resourceUri === null),
-      check_36 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "message" in value &&
-        typeof value.message == "string",
-      check_37 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "preferredModelDisplayMode" in value &&
-        "resourceUri" in value &&
-        check_38(value.preferredModelDisplayMode) &&
-        typeof value.resourceUri == "string",
-      check_38 = (value) =>
-        typeof value == "string" && (value === "inline" || value === "fullscreen"),
-      check_39 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "content" in value &&
-        (value._meta === void 0 || !("_meta" in value) || !0) &&
-        Array.isArray(value.content) &&
-        value.content.every((unique_34, index) => !0) &&
-        (value.structuredContent === void 0 || !("structuredContent" in value) || !0),
-      check_40 = (value) =>
-        typeof value == "string" &&
-        (value === "inProgress" || value === "completed" || value === "failed"),
-      check_41 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "text" in value &&
-            "type" in value &&
-            typeof value.text == "string" &&
-            typeof value.type == "string" &&
-            value.type === "inputText",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "imageUrl" in value &&
-            "type" in value &&
-            typeof value.imageUrl == "string" &&
-            typeof value.type == "string" &&
-            value.type === "inputImage",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "audioUrl" in value &&
-            "type" in value &&
-            typeof value.audioUrl == "string" &&
-            typeof value.type == "string" &&
-            value.type === "inputAudio",
-        ].reduce((result, unique_36, _) => (unique_36 === !0 ? result + 1 : result), 0) === 1,
-      check_42 = (value) =>
-        typeof value == "string" &&
-        (value === "inProgress" || value === "completed" || value === "failed"),
-      check_43 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "status" in value &&
-        (value.message === void 0 ||
-          !("message" in value) ||
-          typeof value.message == "string" ||
-          value.message === null) &&
-        check_44(value.status),
-      check_44 = (value) =>
-        typeof value == "string" &&
-        (value === "pendingInit" ||
-          value === "running" ||
-          value === "interrupted" ||
-          value === "completed" ||
-          value === "errored" ||
-          value === "shutdown" ||
-          value === "notFound"),
-      check_45 = (value) =>
-        typeof value == "string" &&
-        (value.length >= 2 || (value.length >= 1 && CodePointCount(value) >= 1)),
-      check_46 = (value) =>
-        typeof value == "string" &&
-        (value === "inProgress" ||
-          value === "completed" ||
-          value === "failed" ||
-          value === "interrupted"),
-      check_47 = (value) =>
-        typeof value == "string" &&
-        (value === "spawnAgent" ||
-          value === "sendInput" ||
-          value === "resumeAgent" ||
-          value === "wait" ||
-          value === "closeAgent" ||
-          value === "sendMessage" ||
-          value === "followupTask" ||
-          value === "interruptAgent" ||
-          value === "listAgents"),
-      check_48 = (value) =>
-        typeof value == "string" &&
-        (value === "started" ||
-          value === "interacted" ||
-          value === "interrupted" ||
-          value === "completed"),
-      check_49 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            (value.queries === void 0 ||
-              !("queries" in value) ||
-              (Array.isArray(value.queries) &&
-                value.queries.every((unique_44, index) => typeof unique_44 == "string")) ||
-              (value.queries === null &&
-                (!Array.isArray(value.queries) ||
-                  value.queries.every((unique_45, index) => typeof unique_45 == "string")))) &&
-            (value.query === void 0 ||
-              !("query" in value) ||
-              typeof value.query == "string" ||
-              value.query === null) &&
-            typeof value.type == "string" &&
-            value.type === "search",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "openPage" &&
-            (value.url === void 0 ||
-              !("url" in value) ||
-              typeof value.url == "string" ||
-              value.url === null),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            (value.pattern === void 0 ||
-              !("pattern" in value) ||
-              typeof value.pattern == "string" ||
-              value.pattern === null) &&
-            typeof value.type == "string" &&
-            value.type === "findInPage" &&
-            (value.url === void 0 ||
-              !("url" in value) ||
-              typeof value.url == "string" ||
-              value.url === null),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "other",
-        ].reduce((result, unique_43, _) => (unique_43 === !0 ? result + 1 : result), 0) === 1,
-      check_50 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "limitId" in value &&
-            "type" in value &&
-            typeof value.limitId == "string" &&
-            (value.resetsAt === void 0 ||
-              !("resetsAt" in value) ||
-              (Number.isInteger(value.resetsAt) && (typeof value.resetsAt != "string" || !0)) ||
-              (value.resetsAt === null && (typeof value.resetsAt != "string" || !0))) &&
-            typeof value.type == "string" &&
-            value.type === "usageLimitExceeded",
-        ].reduce((result, unique_48, _) => (unique_48 === !0 ? result + 1 : result), 0) === 1,
-      check_51 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "path" in value &&
-        "sha256" in value &&
-        check_29(value.path) &&
-        typeof value.sha256 == "string",
-      check_52 = (value) => typeof value == "string",
-      check_53 = (value) =>
-        [
-          typeof value == "string" && value === "notLoaded",
-          typeof value == "string" && value === "summary",
-          typeof value == "string" && value === "full",
-        ].reduce((result, unique_50, _) => (unique_50 === !0 ? result + 1 : result), 0) === 1,
-      check_54 = (value) =>
-        typeof value == "string" &&
-        (value === "completed" ||
-          value === "interrupted" ||
-          value === "failed" ||
-          value === "inProgress");
-    return (value) => check_0(value);
-  })(),
-  isCodexTurnStartResponse = (() => {
-    let External = [/(.*)/u, /.*/u, /(^options$|^title$)/u, /(.*)/u, /.*/u],
-      check_0 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "turn" in value &&
-        check_1(value.turn),
-      check_1 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "id" in value &&
-        "items" in value &&
-        "status" in value &&
-        (value.clientTurnId === void 0 ||
-          !("clientTurnId" in value) ||
-          typeof value.clientTurnId == "string" ||
-          value.clientTurnId === null) &&
-        (value.completedAt === void 0 ||
-          !("completedAt" in value) ||
-          (Number.isInteger(value.completedAt) && (typeof value.completedAt != "string" || !0)) ||
-          (value.completedAt === null && (typeof value.completedAt != "string" || !0))) &&
-        (value.durationMs === void 0 ||
-          !("durationMs" in value) ||
-          (Number.isInteger(value.durationMs) && (typeof value.durationMs != "string" || !0)) ||
-          (value.durationMs === null && (typeof value.durationMs != "string" || !0))) &&
-        (value.error === void 0 ||
-          !("error" in value) ||
-          check_2(value.error) ||
-          value.error === null) &&
-        typeof value.id == "string" &&
-        Array.isArray(value.items) &&
-        value.items.every((unique_0, index) => check_7(unique_0)) &&
-        (value.itemsView === void 0 || !("itemsView" in value) || check_53(value.itemsView)) &&
-        (value.rootTurnId === void 0 ||
-          !("rootTurnId" in value) ||
-          typeof value.rootTurnId == "string" ||
-          value.rootTurnId === null) &&
-        (value.startedAt === void 0 ||
-          !("startedAt" in value) ||
-          (Number.isInteger(value.startedAt) && (typeof value.startedAt != "string" || !0)) ||
-          (value.startedAt === null && (typeof value.startedAt != "string" || !0))) &&
-        check_54(value.status),
-      check_2 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "message" in value &&
-        (value.additionalDetails === void 0 ||
-          !("additionalDetails" in value) ||
-          typeof value.additionalDetails == "string" ||
-          value.additionalDetails === null) &&
-        (value.codexErrorInfo === void 0 ||
-          !("codexErrorInfo" in value) ||
-          check_3(value.codexErrorInfo) ||
-          value.codexErrorInfo === null) &&
-        typeof value.message == "string" &&
-        (value.misalignment === void 0 ||
-          !("misalignment" in value) ||
-          check_5(value.misalignment) ||
-          value.misalignment === null),
-      check_3 = (value) =>
-        (!(
-          typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "httpConnectionFailed" in value
-        ) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "httpConnectionFailed" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.httpConnectionFailed == "object" &&
-            value.httpConnectionFailed !== null &&
-            !Array.isArray(value.httpConnectionFailed) &&
-            (value.httpConnectionFailed.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.httpConnectionFailed) ||
-              (Number.isInteger(value.httpConnectionFailed.httpStatusCode) &&
-                (typeof value.httpConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.httpConnectionFailed.httpStatusCode) ||
-                  typeof value.httpConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.httpConnectionFailed.httpStatusCode >= 0)) ||
-              (value.httpConnectionFailed.httpStatusCode === null &&
-                (typeof value.httpConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.httpConnectionFailed.httpStatusCode) ||
-                  typeof value.httpConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.httpConnectionFailed.httpStatusCode >= 0))))) &&
-        (!(
-          typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "responseStreamConnectionFailed" in value
-        ) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseStreamConnectionFailed" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseStreamConnectionFailed == "object" &&
-            value.responseStreamConnectionFailed !== null &&
-            !Array.isArray(value.responseStreamConnectionFailed) &&
-            (value.responseStreamConnectionFailed.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseStreamConnectionFailed) ||
-              (Number.isInteger(value.responseStreamConnectionFailed.httpStatusCode) &&
-                (typeof value.responseStreamConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamConnectionFailed.httpStatusCode) ||
-                  typeof value.responseStreamConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamConnectionFailed.httpStatusCode >= 0)) ||
-              (value.responseStreamConnectionFailed.httpStatusCode === null &&
-                (typeof value.responseStreamConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamConnectionFailed.httpStatusCode) ||
-                  typeof value.responseStreamConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamConnectionFailed.httpStatusCode >= 0))))) &&
-        (!(
-          typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "responseStreamDisconnected" in value
-        ) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseStreamDisconnected" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseStreamDisconnected == "object" &&
-            value.responseStreamDisconnected !== null &&
-            !Array.isArray(value.responseStreamDisconnected) &&
-            (value.responseStreamDisconnected.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseStreamDisconnected) ||
-              (Number.isInteger(value.responseStreamDisconnected.httpStatusCode) &&
-                (typeof value.responseStreamDisconnected.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamDisconnected.httpStatusCode) ||
-                  typeof value.responseStreamDisconnected.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamDisconnected.httpStatusCode >= 0)) ||
-              (value.responseStreamDisconnected.httpStatusCode === null &&
-                (typeof value.responseStreamDisconnected.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamDisconnected.httpStatusCode) ||
-                  typeof value.responseStreamDisconnected.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamDisconnected.httpStatusCode >= 0))))) &&
-        (!(
-          typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "responseTooManyFailedAttempts" in value
-        ) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseTooManyFailedAttempts" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseTooManyFailedAttempts == "object" &&
-            value.responseTooManyFailedAttempts !== null &&
-            !Array.isArray(value.responseTooManyFailedAttempts) &&
-            (value.responseTooManyFailedAttempts.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseTooManyFailedAttempts) ||
-              (Number.isInteger(value.responseTooManyFailedAttempts.httpStatusCode) &&
-                (typeof value.responseTooManyFailedAttempts.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseTooManyFailedAttempts.httpStatusCode) ||
-                  typeof value.responseTooManyFailedAttempts.httpStatusCode == "bigint"
-                ) ||
-                  value.responseTooManyFailedAttempts.httpStatusCode >= 0)) ||
-              (value.responseTooManyFailedAttempts.httpStatusCode === null &&
-                (typeof value.responseTooManyFailedAttempts.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseTooManyFailedAttempts.httpStatusCode) ||
-                  typeof value.responseTooManyFailedAttempts.httpStatusCode == "bigint"
-                ) ||
-                  value.responseTooManyFailedAttempts.httpStatusCode >= 0))))) &&
-        (!(
-          typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "activeTurnNotSteerable" in value
-        ) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "activeTurnNotSteerable" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.activeTurnNotSteerable == "object" &&
-            value.activeTurnNotSteerable !== null &&
-            !Array.isArray(value.activeTurnNotSteerable) &&
-            "turnKind" in value.activeTurnNotSteerable &&
-            check_4(value.activeTurnNotSteerable.turnKind))) &&
-        ((typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "httpConnectionFailed" in value &&
-          Object.getOwnPropertyNames(value).length === 1 &&
-          typeof value.httpConnectionFailed == "object" &&
-          value.httpConnectionFailed !== null &&
-          !Array.isArray(value.httpConnectionFailed) &&
-          (value.httpConnectionFailed.httpStatusCode === void 0 ||
-            !("httpStatusCode" in value.httpConnectionFailed) ||
-            (Number.isInteger(value.httpConnectionFailed.httpStatusCode) &&
-              (typeof value.httpConnectionFailed.httpStatusCode != "string" || !0) &&
-              (!(
-                Number.isFinite(value.httpConnectionFailed.httpStatusCode) ||
-                typeof value.httpConnectionFailed.httpStatusCode == "bigint"
-              ) ||
-                value.httpConnectionFailed.httpStatusCode >= 0)) ||
-            (value.httpConnectionFailed.httpStatusCode === null &&
-              (typeof value.httpConnectionFailed.httpStatusCode != "string" || !0) &&
-              (!(
-                Number.isFinite(value.httpConnectionFailed.httpStatusCode) ||
-                typeof value.httpConnectionFailed.httpStatusCode == "bigint"
-              ) ||
-                value.httpConnectionFailed.httpStatusCode >= 0)))) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseStreamConnectionFailed" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseStreamConnectionFailed == "object" &&
-            value.responseStreamConnectionFailed !== null &&
-            !Array.isArray(value.responseStreamConnectionFailed) &&
-            (value.responseStreamConnectionFailed.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseStreamConnectionFailed) ||
-              (Number.isInteger(value.responseStreamConnectionFailed.httpStatusCode) &&
-                (typeof value.responseStreamConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamConnectionFailed.httpStatusCode) ||
-                  typeof value.responseStreamConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamConnectionFailed.httpStatusCode >= 0)) ||
-              (value.responseStreamConnectionFailed.httpStatusCode === null &&
-                (typeof value.responseStreamConnectionFailed.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamConnectionFailed.httpStatusCode) ||
-                  typeof value.responseStreamConnectionFailed.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamConnectionFailed.httpStatusCode >= 0)))) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseStreamDisconnected" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseStreamDisconnected == "object" &&
-            value.responseStreamDisconnected !== null &&
-            !Array.isArray(value.responseStreamDisconnected) &&
-            (value.responseStreamDisconnected.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseStreamDisconnected) ||
-              (Number.isInteger(value.responseStreamDisconnected.httpStatusCode) &&
-                (typeof value.responseStreamDisconnected.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamDisconnected.httpStatusCode) ||
-                  typeof value.responseStreamDisconnected.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamDisconnected.httpStatusCode >= 0)) ||
-              (value.responseStreamDisconnected.httpStatusCode === null &&
-                (typeof value.responseStreamDisconnected.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseStreamDisconnected.httpStatusCode) ||
-                  typeof value.responseStreamDisconnected.httpStatusCode == "bigint"
-                ) ||
-                  value.responseStreamDisconnected.httpStatusCode >= 0)))) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "responseTooManyFailedAttempts" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.responseTooManyFailedAttempts == "object" &&
-            value.responseTooManyFailedAttempts !== null &&
-            !Array.isArray(value.responseTooManyFailedAttempts) &&
-            (value.responseTooManyFailedAttempts.httpStatusCode === void 0 ||
-              !("httpStatusCode" in value.responseTooManyFailedAttempts) ||
-              (Number.isInteger(value.responseTooManyFailedAttempts.httpStatusCode) &&
-                (typeof value.responseTooManyFailedAttempts.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseTooManyFailedAttempts.httpStatusCode) ||
-                  typeof value.responseTooManyFailedAttempts.httpStatusCode == "bigint"
-                ) ||
-                  value.responseTooManyFailedAttempts.httpStatusCode >= 0)) ||
-              (value.responseTooManyFailedAttempts.httpStatusCode === null &&
-                (typeof value.responseTooManyFailedAttempts.httpStatusCode != "string" || !0) &&
-                (!(
-                  Number.isFinite(value.responseTooManyFailedAttempts.httpStatusCode) ||
-                  typeof value.responseTooManyFailedAttempts.httpStatusCode == "bigint"
-                ) ||
-                  value.responseTooManyFailedAttempts.httpStatusCode >= 0)))) ||
-          (typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "activeTurnNotSteerable" in value &&
-            Object.getOwnPropertyNames(value).length === 1 &&
-            typeof value.activeTurnNotSteerable == "object" &&
-            value.activeTurnNotSteerable !== null &&
-            !Array.isArray(value.activeTurnNotSteerable) &&
-            "turnKind" in value.activeTurnNotSteerable &&
-            check_4(value.activeTurnNotSteerable.turnKind)) ||
-          (typeof value == "string" &&
-            (value === "contextWindowExceeded" ||
-              value === "sessionBudgetExceeded" ||
-              value === "usageLimitExceeded" ||
-              value === "apiKeySpendLimitExceeded" ||
-              value === "projectSpendLimitExceeded" ||
-              value === "organizationSpendLimitExceeded" ||
-              value === "gatewaySpendLimitExceeded" ||
-              value === "rateLimitExceeded" ||
-              value === "flexUnavailable" ||
-              value === "serverOverloaded" ||
-              value === "modelNotFound" ||
-              value === "policyCapacityUnavailable" ||
-              value === "cyberPolicy" ||
-              value === "bioPolicy" ||
-              value === "misalignmentPolicyViolation" ||
-              value === "tooManyDenials" ||
-              value === "internalServerError" ||
-              value === "unauthorized" ||
-              value === "badRequest" ||
-              value === "threadRollbackFailed" ||
-              value === "sandboxError" ||
-              value === "other")) ||
-          (typeof value == "string" && value === "inferenceHookDenied") ||
-          typeof value == "string" ||
-          (typeof value == "object" && value !== null && !Array.isArray(value))),
-      check_4 = (value) => typeof value == "string" && (value === "review" || value === "compact"),
-      check_5 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        (value.detailedExplanation === void 0 ||
-          !("detailedExplanation" in value) ||
-          typeof value.detailedExplanation == "string" ||
-          value.detailedExplanation === null) &&
-        (value.errorType === void 0 ||
-          !("errorType" in value) ||
-          typeof value.errorType == "string" ||
-          value.errorType === null) &&
-        (value.reviewTarget === void 0 ||
-          !("reviewTarget" in value) ||
-          typeof value.reviewTarget == "string" ||
-          value.reviewTarget === null) &&
-        (value.steer === void 0 ||
-          !("steer" in value) ||
-          check_6(value.steer) ||
-          value.steer === null),
-      check_6 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "message" in value &&
-        typeof value.message == "string",
-      check_7 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        (value.completedAtMs === void 0 ||
-          !("completedAtMs" in value) ||
-          (Number.isInteger(value.completedAtMs) &&
-            (typeof value.completedAtMs != "string" || !0)) ||
-          (value.completedAtMs === null && (typeof value.completedAtMs != "string" || !0))) &&
-        (value.startedAtMs === void 0 ||
-          !("startedAtMs" in value) ||
-          (Number.isInteger(value.startedAtMs) && (typeof value.startedAtMs != "string" || !0)) ||
-          (value.startedAtMs === null && (typeof value.startedAtMs != "string" || !0))) &&
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "content" in value &&
-            "id" in value &&
-            "type" in value &&
-            (value.clientId === void 0 ||
-              !("clientId" in value) ||
-              typeof value.clientId == "string" ||
-              value.clientId === null) &&
-            Array.isArray(value.content) &&
-            value.content.every((unique_2, index) => check_8(unique_2)) &&
-            typeof value.id == "string" &&
-            typeof value.type == "string" &&
-            value.type === "userMessage",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "fragments" in value &&
-            "id" in value &&
-            "type" in value &&
-            Array.isArray(value.fragments) &&
-            value.fragments.every((unique_5, index) => check_12(unique_5)) &&
-            typeof value.id == "string" &&
-            typeof value.type == "string" &&
-            value.type === "hookPrompt",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "text" in value &&
-            "type" in value &&
-            (value.delivery === void 0 ||
-              !("delivery" in value) ||
-              check_13(value.delivery) ||
-              value.delivery === null) &&
-            typeof value.id == "string" &&
-            (value.memoryCitation === void 0 ||
-              !("memoryCitation" in value) ||
-              check_14(value.memoryCitation) ||
-              value.memoryCitation === null) &&
-            (value.moderation === void 0 ||
-              !("moderation" in value) ||
-              check_16(value.moderation) ||
-              value.moderation === null) &&
-            (value.phase === void 0 ||
-              !("phase" in value) ||
-              check_24(value.phase) ||
-              value.phase === null) &&
-            (value.questions === void 0 ||
-              !("questions" in value) ||
-              (Array.isArray(value.questions) &&
-                value.questions.every((unique_20, index) => check_25(unique_20))) ||
-              (value.questions === null &&
-                (!Array.isArray(value.questions) ||
-                  value.questions.every((unique_25, index) => check_25(unique_25))))) &&
-            typeof value.text == "string" &&
-            typeof value.type == "string" &&
-            value.type === "agentMessage",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "name" in value &&
-            "output" in value &&
-            "type" in value &&
-            typeof value.id == "string" &&
-            typeof value.name == "string" &&
-            (value.namespace === void 0 ||
-              !("namespace" in value) ||
-              typeof value.namespace == "string" ||
-              value.namespace === null) &&
-            check_26(value.output) &&
-            typeof value.type == "string" &&
-            value.type === "functionCallOutput",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "text" in value &&
-            "type" in value &&
-            typeof value.id == "string" &&
-            typeof value.text == "string" &&
-            typeof value.type == "string" &&
-            value.type === "plan",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "type" in value &&
-            (value.content === void 0 ||
-              !("content" in value) ||
-              (Array.isArray(value.content) &&
-                value.content.every((unique_28, index) => typeof unique_28 == "string"))) &&
-            typeof value.id == "string" &&
-            (value.summary === void 0 ||
-              !("summary" in value) ||
-              (Array.isArray(value.summary) &&
-                value.summary.every((unique_29, index) => typeof unique_29 == "string"))) &&
-            typeof value.type == "string" &&
-            value.type === "reasoning",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "command" in value &&
-            "commandActions" in value &&
-            "cwd" in value &&
-            "id" in value &&
-            "status" in value &&
-            "type" in value &&
-            (value.aggregatedOutput === void 0 ||
-              !("aggregatedOutput" in value) ||
-              typeof value.aggregatedOutput == "string" ||
-              value.aggregatedOutput === null) &&
-            typeof value.command == "string" &&
-            Array.isArray(value.commandActions) &&
-            value.commandActions.every((unique_30, index) => check_28(unique_30)) &&
-            check_29(value.cwd) &&
-            (value.durationMs === void 0 ||
-              !("durationMs" in value) ||
-              (Number.isInteger(value.durationMs) && (typeof value.durationMs != "string" || !0)) ||
-              (value.durationMs === null && (typeof value.durationMs != "string" || !0))) &&
-            (value.exitCode === void 0 ||
-              !("exitCode" in value) ||
-              (Number.isInteger(value.exitCode) && (typeof value.exitCode != "string" || !0)) ||
-              (value.exitCode === null && (typeof value.exitCode != "string" || !0))) &&
-            typeof value.id == "string" &&
-            (value.pluginId === void 0 ||
-              !("pluginId" in value) ||
-              typeof value.pluginId == "string" ||
-              value.pluginId === null) &&
-            (value.processId === void 0 ||
-              !("processId" in value) ||
-              typeof value.processId == "string" ||
-              value.processId === null) &&
-            (value.scriptPath === void 0 ||
-              !("scriptPath" in value) ||
-              typeof value.scriptPath == "string" ||
-              value.scriptPath === null) &&
-            (value.source === void 0 || !("source" in value) || check_30(value.source)) &&
-            check_31(value.status) &&
-            typeof value.type == "string" &&
-            value.type === "commandExecution",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "changes" in value &&
-            "id" in value &&
-            "status" in value &&
-            "type" in value &&
-            Array.isArray(value.changes) &&
-            value.changes.every((unique_32, index) => check_32(unique_32)) &&
-            typeof value.id == "string" &&
-            check_34(value.status) &&
-            typeof value.type == "string" &&
-            value.type === "fileChange",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "arguments" in value &&
-            "id" in value &&
-            "server" in value &&
-            "status" in value &&
-            "tool" in value &&
-            "type" in value &&
-            (value.appContext === void 0 ||
-              !("appContext" in value) ||
-              check_35(value.appContext) ||
-              value.appContext === null) &&
-            !0 &&
-            (value.durationMs === void 0 ||
-              !("durationMs" in value) ||
-              (Number.isInteger(value.durationMs) && (typeof value.durationMs != "string" || !0)) ||
-              (value.durationMs === null && (typeof value.durationMs != "string" || !0))) &&
-            (value.environmentId === void 0 ||
-              !("environmentId" in value) ||
-              typeof value.environmentId == "string" ||
-              value.environmentId === null) &&
-            (value.error === void 0 ||
-              !("error" in value) ||
-              check_36(value.error) ||
-              value.error === null) &&
-            typeof value.id == "string" &&
-            (value.mcpAppResourceUri === void 0 ||
-              !("mcpAppResourceUri" in value) ||
-              typeof value.mcpAppResourceUri == "string" ||
-              value.mcpAppResourceUri === null) &&
-            (value.mcpAppUi === void 0 ||
-              !("mcpAppUi" in value) ||
-              check_37(value.mcpAppUi) ||
-              value.mcpAppUi === null) &&
-            (value.pluginId === void 0 ||
-              !("pluginId" in value) ||
-              typeof value.pluginId == "string" ||
-              value.pluginId === null) &&
-            (value.readOnlyHint === void 0 ||
-              !("readOnlyHint" in value) ||
-              typeof value.readOnlyHint == "boolean" ||
-              value.readOnlyHint === null) &&
-            (value.result === void 0 ||
-              !("result" in value) ||
-              check_39(value.result) ||
-              value.result === null) &&
-            typeof value.server == "string" &&
-            check_40(value.status) &&
-            typeof value.tool == "string" &&
-            typeof value.type == "string" &&
-            value.type === "mcpToolCall",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "arguments" in value &&
-            "id" in value &&
-            "status" in value &&
-            "tool" in value &&
-            "type" in value &&
-            (value.contentItems === void 0 ||
-              !("contentItems" in value) ||
-              (Array.isArray(value.contentItems) &&
-                value.contentItems.every((unique_35, index) => check_41(unique_35))) ||
-              (value.contentItems === null &&
-                (!Array.isArray(value.contentItems) ||
-                  value.contentItems.every((unique_37, index) => check_41(unique_37))))) &&
-            (value.durationMs === void 0 ||
-              !("durationMs" in value) ||
-              (Number.isInteger(value.durationMs) && (typeof value.durationMs != "string" || !0)) ||
-              (value.durationMs === null && (typeof value.durationMs != "string" || !0))) &&
-            typeof value.id == "string" &&
-            (value.namespace === void 0 ||
-              !("namespace" in value) ||
-              typeof value.namespace == "string" ||
-              value.namespace === null) &&
-            check_42(value.status) &&
-            (value.success === void 0 ||
-              !("success" in value) ||
-              typeof value.success == "boolean" ||
-              value.success === null) &&
-            typeof value.tool == "string" &&
-            typeof value.type == "string" &&
-            value.type === "dynamicToolCall",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "agentsStates" in value &&
-            "id" in value &&
-            "receiverThreadIds" in value &&
-            "senderThreadId" in value &&
-            "status" in value &&
-            "tool" in value &&
-            "type" in value &&
-            typeof value.agentsStates == "object" &&
-            value.agentsStates !== null &&
-            !Array.isArray(value.agentsStates) &&
-            Object.getOwnPropertyNames(value.agentsStates).every(
-              (unique_38, unique_39) => External[3].test(unique_38) || !1,
-            ) &&
-            Object.entries(value.agentsStates).every(
-              ([unique_40, unique_41], _) => !External[4].test(unique_40) || check_43(unique_41),
-            ) &&
-            typeof value.id == "string" &&
-            (value.model === void 0 ||
-              !("model" in value) ||
-              typeof value.model == "string" ||
-              value.model === null) &&
-            (value.prompt === void 0 ||
-              !("prompt" in value) ||
-              typeof value.prompt == "string" ||
-              value.prompt === null) &&
-            (value.reasoningEffort === void 0 ||
-              !("reasoningEffort" in value) ||
-              check_45(value.reasoningEffort) ||
-              value.reasoningEffort === null) &&
-            Array.isArray(value.receiverThreadIds) &&
-            value.receiverThreadIds.every((unique_42, index) => typeof unique_42 == "string") &&
-            typeof value.senderThreadId == "string" &&
-            check_46(value.status) &&
-            check_47(value.tool) &&
-            typeof value.type == "string" &&
-            value.type === "collabAgentToolCall",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "agentPath" in value &&
-            "agentThreadId" in value &&
-            "id" in value &&
-            "kind" in value &&
-            "type" in value &&
-            typeof value.agentPath == "string" &&
-            typeof value.agentThreadId == "string" &&
-            typeof value.id == "string" &&
-            check_48(value.kind) &&
-            (value.model === void 0 ||
-              !("model" in value) ||
-              typeof value.model == "string" ||
-              value.model === null) &&
-            (value.reasoningEffort === void 0 ||
-              !("reasoningEffort" in value) ||
-              check_45(value.reasoningEffort) ||
-              value.reasoningEffort === null) &&
-            typeof value.type == "string" &&
-            value.type === "subAgentActivity",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "query" in value &&
-            "type" in value &&
-            (value.action === void 0 ||
-              !("action" in value) ||
-              check_49(value.action) ||
-              value.action === null) &&
-            typeof value.id == "string" &&
-            typeof value.query == "string" &&
-            (value.results === void 0 ||
-              !("results" in value) ||
-              (Array.isArray(value.results) && value.results.every((unique_46, index) => !0)) ||
-              (value.results === null &&
-                (!Array.isArray(value.results) ||
-                  value.results.every((unique_47, index) => !0)))) &&
-            typeof value.type == "string" &&
-            value.type === "webSearch",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "path" in value &&
-            "type" in value &&
-            typeof value.id == "string" &&
-            check_29(value.path) &&
-            typeof value.type == "string" &&
-            value.type === "imageView",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "durationMs" in value &&
-            "id" in value &&
-            "type" in value &&
-            Number.isInteger(value.durationMs) &&
-            (typeof value.durationMs != "string" || !0) &&
-            (!(Number.isFinite(value.durationMs) || typeof value.durationMs == "bigint") ||
-              value.durationMs >= 0) &&
-            typeof value.id == "string" &&
-            typeof value.type == "string" &&
-            value.type === "sleep",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "status" in value &&
-            "type" in value &&
-            (value.failure === void 0 ||
-              !("failure" in value) ||
-              check_50(value.failure) ||
-              value.failure === null) &&
-            (value.generationId === void 0 ||
-              !("generationId" in value) ||
-              typeof value.generationId == "string" ||
-              value.generationId === null) &&
-            typeof value.id == "string" &&
-            (value.imageMetadata === void 0 ||
-              !("imageMetadata" in value) ||
-              (typeof value.imageMetadata == "object" &&
-                value.imageMetadata !== null &&
-                !Array.isArray(value.imageMetadata) &&
-                !0)) &&
-            (value.inputImages === void 0 ||
-              !("inputImages" in value) ||
-              (Array.isArray(value.inputImages) &&
-                value.inputImages.every((unique_49, index) => check_51(unique_49)))) &&
-            (value.revisedPrompt === void 0 ||
-              !("revisedPrompt" in value) ||
-              typeof value.revisedPrompt == "string" ||
-              value.revisedPrompt === null) &&
-            (value.savedPath === void 0 ||
-              !("savedPath" in value) ||
-              check_52(value.savedPath) ||
-              value.savedPath === null) &&
-            typeof value.status == "string" &&
-            (value.transparentBackground === void 0 ||
-              !("transparentBackground" in value) ||
-              typeof value.transparentBackground == "boolean" ||
-              value.transparentBackground === null) &&
-            typeof value.type == "string" &&
-            value.type === "imageGeneration" &&
-            ((typeof value == "object" &&
-              value !== null &&
-              !Array.isArray(value) &&
-              "fileId" in value &&
-              typeof value.fileId == "string") ||
-              (typeof value == "object" &&
-                value !== null &&
-                !Array.isArray(value) &&
-                "result" in value &&
-                typeof value.result == "string")),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "review" in value &&
-            "type" in value &&
-            typeof value.id == "string" &&
-            typeof value.review == "string" &&
-            typeof value.type == "string" &&
-            value.type === "enteredReviewMode",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "review" in value &&
-            "type" in value &&
-            typeof value.id == "string" &&
-            typeof value.review == "string" &&
-            typeof value.type == "string" &&
-            value.type === "exitedReviewMode",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "id" in value &&
-            "type" in value &&
-            typeof value.id == "string" &&
-            typeof value.type == "string" &&
-            value.type === "contextCompaction",
-        ].reduce((result, unique_1, _) => (unique_1 === !0 ? result + 1 : result), 0) === 1,
-      check_8 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "text" in value &&
-            "type" in value &&
-            typeof value.text == "string" &&
-            (value.text_elements === void 0 ||
-              !("text_elements" in value) ||
-              (Array.isArray(value.text_elements) &&
-                value.text_elements.every((unique_4, index) => check_9(unique_4)))) &&
-            typeof value.type == "string" &&
-            value.type === "text",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            (value.detail === void 0 ||
-              !("detail" in value) ||
-              check_11(value.detail) ||
-              value.detail === null) &&
-            typeof value.type == "string" &&
-            value.type === "image" &&
-            ((typeof value == "object" &&
-              value !== null &&
-              !Array.isArray(value) &&
-              "url" in value &&
-              typeof value.url == "string") ||
-              (typeof value == "object" &&
-                value !== null &&
-                !Array.isArray(value) &&
-                "fileId" in value &&
-                typeof value.fileId == "string")),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "path" in value &&
-            "type" in value &&
-            (value.detail === void 0 ||
-              !("detail" in value) ||
-              check_11(value.detail) ||
-              value.detail === null) &&
-            typeof value.path == "string" &&
-            typeof value.type == "string" &&
-            value.type === "localImage",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "audio" &&
-            ((typeof value == "object" &&
-              value !== null &&
-              !Array.isArray(value) &&
-              "url" in value &&
-              typeof value.url == "string") ||
-              (typeof value == "object" &&
-                value !== null &&
-                !Array.isArray(value) &&
-                "fileId" in value &&
-                typeof value.fileId == "string")),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "path" in value &&
-            "type" in value &&
-            typeof value.path == "string" &&
-            typeof value.type == "string" &&
-            value.type === "localAudio",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "name" in value &&
-            "path" in value &&
-            "type" in value &&
-            typeof value.name == "string" &&
-            typeof value.path == "string" &&
-            typeof value.type == "string" &&
-            value.type === "skill",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "name" in value &&
-            "path" in value &&
-            "type" in value &&
-            typeof value.name == "string" &&
-            typeof value.path == "string" &&
-            typeof value.type == "string" &&
-            value.type === "mention",
-        ].reduce((result, unique_3, _) => (unique_3 === !0 ? result + 1 : result), 0) === 1,
-      check_9 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "byteRange" in value &&
-        check_10(value.byteRange) &&
-        (value.placeholder === void 0 ||
-          !("placeholder" in value) ||
-          typeof value.placeholder == "string" ||
-          value.placeholder === null),
-      check_10 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "end" in value &&
-        "start" in value &&
-        Number.isInteger(value.end) &&
-        (typeof value.end != "string" || !0) &&
-        (!(Number.isFinite(value.end) || typeof value.end == "bigint") || value.end >= 0) &&
-        Number.isInteger(value.start) &&
-        (typeof value.start != "string" || !0) &&
-        (!(Number.isFinite(value.start) || typeof value.start == "bigint") || value.start >= 0),
-      check_11 = (value) =>
-        typeof value == "string" &&
-        (value === "auto" || value === "low" || value === "high" || value === "original"),
-      check_12 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "hookRunId" in value &&
-        "text" in value &&
-        typeof value.hookRunId == "string" &&
-        typeof value.text == "string",
-      check_13 = (value) => typeof value == "string" && value === "async",
-      check_14 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "entries" in value &&
-        "threadIds" in value &&
-        Array.isArray(value.entries) &&
-        value.entries.every((unique_6, index) => check_15(unique_6)) &&
-        Array.isArray(value.threadIds) &&
-        value.threadIds.every((unique_7, index) => typeof unique_7 == "string"),
-      check_15 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "lineEnd" in value &&
-        "lineStart" in value &&
-        "note" in value &&
-        "path" in value &&
-        Number.isInteger(value.lineEnd) &&
-        (typeof value.lineEnd != "string" || !0) &&
-        (!(Number.isFinite(value.lineEnd) || typeof value.lineEnd == "bigint") ||
-          value.lineEnd >= 0) &&
-        Number.isInteger(value.lineStart) &&
-        (typeof value.lineStart != "string" || !0) &&
-        (!(Number.isFinite(value.lineStart) || typeof value.lineStart == "bigint") ||
-          value.lineStart >= 0) &&
-        typeof value.note == "string" &&
-        typeof value.path == "string",
-      check_16 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "moderated" in value &&
-        (value.display === void 0 ||
-          !("display" in value) ||
-          check_17(value.display) ||
-          value.display === null) &&
-        typeof value.moderated == "boolean" &&
-        (value.promptWellbeingResults === void 0 ||
-          !("promptWellbeingResults" in value) ||
-          (Array.isArray(value.promptWellbeingResults) &&
-            value.promptWellbeingResults.every((unique_12, index) => check_23(unique_12))) ||
-          (value.promptWellbeingResults === null &&
-            (!Array.isArray(value.promptWellbeingResults) ||
-              value.promptWellbeingResults.every((unique_18, index) => check_23(unique_18))))),
-      check_17 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "mode" in value &&
-            "trustedContacts" in value &&
-            "version" in value &&
-            (value.annotation === void 0 ||
-              !("annotation" in value) ||
-              check_18(value.annotation) ||
-              value.annotation === null) &&
-            typeof value.mode == "string" &&
-            value.mode === "show" &&
-            check_20(value.trustedContacts) &&
-            Number.isInteger(value.version) &&
-            (typeof value.version != "string" || !0) &&
-            (!(Number.isFinite(value.version) || typeof value.version == "bigint") ||
-              value.version >= 0) &&
-            value.version === 1,
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "mode" in value &&
-            "replacement" in value &&
-            "version" in value &&
-            typeof value.mode == "string" &&
-            value.mode === "hide" &&
-            check_21(value.replacement) &&
-            Number.isInteger(value.version) &&
-            (typeof value.version != "string" || !0) &&
-            (!(Number.isFinite(value.version) || typeof value.version == "bigint") ||
-              value.version >= 0) &&
-            value.version === 1,
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "mode" in value &&
-            "reason" in value &&
-            "version" in value &&
-            typeof value.mode == "string" &&
-            value.mode === "block" &&
-            check_22(value.reason) &&
-            Number.isInteger(value.version) &&
-            (typeof value.version != "string" || !0) &&
-            (!(Number.isFinite(value.version) || typeof value.version == "bigint") ||
-              value.version >= 0) &&
-            value.version === 1,
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "action" in value &&
-            typeof value.action == "string" &&
-            (value.blockType === void 0 ||
-              !("blockType" in value) ||
-              typeof value.blockType == "string" ||
-              value.blockType === null) &&
-            (value.checkTrustedContacts === void 0 ||
-              !("checkTrustedContacts" in value) ||
-              typeof value.checkTrustedContacts == "boolean" ||
-              value.checkTrustedContacts === null) &&
-            (value.cyberTrustedAccess === void 0 ||
-              !("cyberTrustedAccess" in value) ||
-              typeof value.cyberTrustedAccess == "boolean" ||
-              value.cyberTrustedAccess === null) &&
-            (value.mode === void 0 || !("mode" in value) || !1) &&
-            (value.version === void 0 || !("version" in value) || !1),
-        ].reduce((result, unique_8, _) => (unique_8 === !0 ? result + 1 : result), 0) === 1,
-      check_18 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "kind" in value &&
-            "subject" in value &&
-            typeof value.kind == "string" &&
-            value.kind === "wellbeingHelpline" &&
-            check_19(value.subject),
-        ].reduce((result, unique_9, _) => (unique_9 === !0 ? result + 1 : result), 0) === 1,
-      check_19 = (value) => typeof value == "string" && (value === "answer" || value === "prompt"),
-      check_20 = (value) => typeof value == "string" && (value === "check" || value === "skip"),
-      check_21 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "kind" in value &&
-            typeof value.kind == "string" &&
-            value.kind === "wellbeingPromptHelpline",
-        ].reduce((result, unique_10, _) => (unique_10 === !0 ? result + 1 : result), 0) === 1,
-      check_22 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "kind" in value &&
-            "protectionType" in value &&
-            typeof value.kind == "string" &&
-            value.kind === "protection" &&
-            typeof value.protectionType == "string",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "kind" in value &&
-            typeof value.kind == "string" &&
-            value.kind === "cyber" &&
-            (value.trustedAccess === void 0 ||
-              !("trustedAccess" in value) ||
-              typeof value.trustedAccess == "boolean" ||
-              value.trustedAccess === null),
-        ].reduce((result, unique_11, _) => (unique_11 === !0 ? result + 1 : result), 0) === 1,
-      check_23 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "inputItemId" in value &&
-        "labels" in value &&
-        "scores" in value &&
-        typeof value.inputItemId == "string" &&
-        Array.isArray(value.labels) &&
-        value.labels.every((unique_13, index) => typeof unique_13 == "string") &&
-        typeof value.scores == "object" &&
-        value.scores !== null &&
-        !Array.isArray(value.scores) &&
-        Object.getOwnPropertyNames(value.scores).every(
-          (unique_14, unique_15) => External[0].test(unique_14) || !1,
-        ) &&
-        Object.entries(value.scores).every(
-          ([unique_16, unique_17], _) =>
-            !External[1].test(unique_16) ||
-            (Number.isFinite(unique_17) && (typeof unique_17 != "string" || !0)),
-        ),
-      check_24 = (value) =>
-        [
-          typeof value == "string" && value === "commentary",
-          typeof value == "string" && value === "partial_answer",
-          typeof value == "string" && value === "final_answer",
-        ].reduce((result, unique_19, _) => (unique_19 === !0 ? result + 1 : result), 0) === 1,
-      check_25 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "title" in value &&
-        Object.getOwnPropertyNames(value).every(
-          (unique_21, unique_22) => External[2].test(unique_21) || !1,
-        ) &&
-        (value.options === void 0 ||
-          !("options" in value) ||
-          (Array.isArray(value.options) &&
-            value.options.every((unique_23, index) => typeof unique_23 == "string")) ||
-          (value.options === null &&
-            (!Array.isArray(value.options) ||
-              value.options.every((unique_24, index) => typeof unique_24 == "string")))) &&
-        typeof value.title == "string",
-      check_26 = (value) =>
-        (Array.isArray(value) && value.every((unique_26, index) => check_27(unique_26))) ||
-        typeof value == "string",
-      check_27 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "text" in value &&
-            "type" in value &&
-            typeof value.text == "string" &&
-            typeof value.type == "string" &&
-            value.type === "input_text",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            (value.detail === void 0 ||
-              !("detail" in value) ||
-              check_11(value.detail) ||
-              value.detail === null) &&
-            typeof value.type == "string" &&
-            value.type === "input_image" &&
-            ((typeof value == "object" &&
-              value !== null &&
-              !Array.isArray(value) &&
-              "image_url" in value &&
-              typeof value.image_url == "string") ||
-              (typeof value == "object" &&
-                value !== null &&
-                !Array.isArray(value) &&
-                "file_id" in value &&
-                typeof value.file_id == "string")),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "input_audio" &&
-            ((typeof value == "object" &&
-              value !== null &&
-              !Array.isArray(value) &&
-              "audio_url" in value &&
-              typeof value.audio_url == "string") ||
-              (typeof value == "object" &&
-                value !== null &&
-                !Array.isArray(value) &&
-                "file_id" in value &&
-                typeof value.file_id == "string")),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "encrypted_content" in value &&
-            "type" in value &&
-            typeof value.encrypted_content == "string" &&
-            typeof value.type == "string" &&
-            value.type === "encrypted_content",
-        ].reduce((result, unique_27, _) => (unique_27 === !0 ? result + 1 : result), 0) === 1,
-      check_28 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "command" in value &&
-            "name" in value &&
-            "path" in value &&
-            "type" in value &&
-            typeof value.command == "string" &&
-            typeof value.name == "string" &&
-            check_29(value.path) &&
-            typeof value.type == "string" &&
-            value.type === "read",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "command" in value &&
-            "type" in value &&
-            typeof value.command == "string" &&
-            (value.path === void 0 ||
-              !("path" in value) ||
-              typeof value.path == "string" ||
-              value.path === null) &&
-            typeof value.type == "string" &&
-            value.type === "listFiles",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "command" in value &&
-            "type" in value &&
-            typeof value.command == "string" &&
-            (value.path === void 0 ||
-              !("path" in value) ||
-              typeof value.path == "string" ||
-              value.path === null) &&
-            (value.query === void 0 ||
-              !("query" in value) ||
-              typeof value.query == "string" ||
-              value.query === null) &&
-            typeof value.type == "string" &&
-            value.type === "search",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "command" in value &&
-            "type" in value &&
-            typeof value.command == "string" &&
-            typeof value.type == "string" &&
-            value.type === "unknown",
-        ].reduce((result, unique_31, _) => (unique_31 === !0 ? result + 1 : result), 0) === 1,
-      check_29 = (value) => typeof value == "string",
-      check_30 = (value) =>
-        typeof value == "string" &&
-        (value === "agent" ||
-          value === "userShell" ||
-          value === "unifiedExecStartup" ||
-          value === "unifiedExecInteraction"),
-      check_31 = (value) =>
-        typeof value == "string" &&
-        (value === "inProgress" ||
-          value === "completed" ||
-          value === "failed" ||
-          value === "declined"),
-      check_32 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "diff" in value &&
-        "kind" in value &&
-        "path" in value &&
-        typeof value.diff == "string" &&
-        check_33(value.kind) &&
-        typeof value.path == "string",
-      check_33 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "add",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "delete",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            (value.move_path === void 0 ||
-              !("move_path" in value) ||
-              typeof value.move_path == "string" ||
-              value.move_path === null) &&
-            typeof value.type == "string" &&
-            value.type === "update",
-        ].reduce((result, unique_33, _) => (unique_33 === !0 ? result + 1 : result), 0) === 1,
-      check_34 = (value) =>
-        typeof value == "string" &&
-        (value === "inProgress" ||
-          value === "completed" ||
-          value === "failed" ||
-          value === "declined"),
-      check_35 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "connectorId" in value &&
-        (value.actionName === void 0 ||
-          !("actionName" in value) ||
-          typeof value.actionName == "string" ||
-          value.actionName === null) &&
-        (value.appName === void 0 ||
-          !("appName" in value) ||
-          typeof value.appName == "string" ||
-          value.appName === null) &&
-        typeof value.connectorId == "string" &&
-        (value.linkId === void 0 ||
-          !("linkId" in value) ||
-          typeof value.linkId == "string" ||
-          value.linkId === null) &&
-        (value.resourceUri === void 0 ||
-          !("resourceUri" in value) ||
-          typeof value.resourceUri == "string" ||
-          value.resourceUri === null),
-      check_36 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "message" in value &&
-        typeof value.message == "string",
-      check_37 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "preferredModelDisplayMode" in value &&
-        "resourceUri" in value &&
-        check_38(value.preferredModelDisplayMode) &&
-        typeof value.resourceUri == "string",
-      check_38 = (value) =>
-        typeof value == "string" && (value === "inline" || value === "fullscreen"),
-      check_39 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "content" in value &&
-        (value._meta === void 0 || !("_meta" in value) || !0) &&
-        Array.isArray(value.content) &&
-        value.content.every((unique_34, index) => !0) &&
-        (value.structuredContent === void 0 || !("structuredContent" in value) || !0),
-      check_40 = (value) =>
-        typeof value == "string" &&
-        (value === "inProgress" || value === "completed" || value === "failed"),
-      check_41 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "text" in value &&
-            "type" in value &&
-            typeof value.text == "string" &&
-            typeof value.type == "string" &&
-            value.type === "inputText",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "imageUrl" in value &&
-            "type" in value &&
-            typeof value.imageUrl == "string" &&
-            typeof value.type == "string" &&
-            value.type === "inputImage",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "audioUrl" in value &&
-            "type" in value &&
-            typeof value.audioUrl == "string" &&
-            typeof value.type == "string" &&
-            value.type === "inputAudio",
-        ].reduce((result, unique_36, _) => (unique_36 === !0 ? result + 1 : result), 0) === 1,
-      check_42 = (value) =>
-        typeof value == "string" &&
-        (value === "inProgress" || value === "completed" || value === "failed"),
-      check_43 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "status" in value &&
-        (value.message === void 0 ||
-          !("message" in value) ||
-          typeof value.message == "string" ||
-          value.message === null) &&
-        check_44(value.status),
-      check_44 = (value) =>
-        typeof value == "string" &&
-        (value === "pendingInit" ||
-          value === "running" ||
-          value === "interrupted" ||
-          value === "completed" ||
-          value === "errored" ||
-          value === "shutdown" ||
-          value === "notFound"),
-      check_45 = (value) =>
-        typeof value == "string" &&
-        (value.length >= 2 || (value.length >= 1 && CodePointCount(value) >= 1)),
-      check_46 = (value) =>
-        typeof value == "string" &&
-        (value === "inProgress" ||
-          value === "completed" ||
-          value === "failed" ||
-          value === "interrupted"),
-      check_47 = (value) =>
-        typeof value == "string" &&
-        (value === "spawnAgent" ||
-          value === "sendInput" ||
-          value === "resumeAgent" ||
-          value === "wait" ||
-          value === "closeAgent" ||
-          value === "sendMessage" ||
-          value === "followupTask" ||
-          value === "interruptAgent" ||
-          value === "listAgents"),
-      check_48 = (value) =>
-        typeof value == "string" &&
-        (value === "started" ||
-          value === "interacted" ||
-          value === "interrupted" ||
-          value === "completed"),
-      check_49 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            (value.queries === void 0 ||
-              !("queries" in value) ||
-              (Array.isArray(value.queries) &&
-                value.queries.every((unique_44, index) => typeof unique_44 == "string")) ||
-              (value.queries === null &&
-                (!Array.isArray(value.queries) ||
-                  value.queries.every((unique_45, index) => typeof unique_45 == "string")))) &&
-            (value.query === void 0 ||
-              !("query" in value) ||
-              typeof value.query == "string" ||
-              value.query === null) &&
-            typeof value.type == "string" &&
-            value.type === "search",
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "openPage" &&
-            (value.url === void 0 ||
-              !("url" in value) ||
-              typeof value.url == "string" ||
-              value.url === null),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            (value.pattern === void 0 ||
-              !("pattern" in value) ||
-              typeof value.pattern == "string" ||
-              value.pattern === null) &&
-            typeof value.type == "string" &&
-            value.type === "findInPage" &&
-            (value.url === void 0 ||
-              !("url" in value) ||
-              typeof value.url == "string" ||
-              value.url === null),
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "type" in value &&
-            typeof value.type == "string" &&
-            value.type === "other",
-        ].reduce((result, unique_43, _) => (unique_43 === !0 ? result + 1 : result), 0) === 1,
-      check_50 = (value) =>
-        [
-          typeof value == "object" &&
-            value !== null &&
-            !Array.isArray(value) &&
-            "limitId" in value &&
-            "type" in value &&
-            typeof value.limitId == "string" &&
-            (value.resetsAt === void 0 ||
-              !("resetsAt" in value) ||
-              (Number.isInteger(value.resetsAt) && (typeof value.resetsAt != "string" || !0)) ||
-              (value.resetsAt === null && (typeof value.resetsAt != "string" || !0))) &&
-            typeof value.type == "string" &&
-            value.type === "usageLimitExceeded",
-        ].reduce((result, unique_48, _) => (unique_48 === !0 ? result + 1 : result), 0) === 1,
-      check_51 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "path" in value &&
-        "sha256" in value &&
-        check_29(value.path) &&
-        typeof value.sha256 == "string",
-      check_52 = (value) => typeof value == "string",
-      check_53 = (value) =>
-        [
-          typeof value == "string" && value === "notLoaded",
-          typeof value == "string" && value === "summary",
-          typeof value == "string" && value === "full",
-        ].reduce((result, unique_50, _) => (unique_50 === !0 ? result + 1 : result), 0) === 1,
-      check_54 = (value) =>
-        typeof value == "string" &&
-        (value === "completed" ||
-          value === "interrupted" ||
-          value === "failed" ||
-          value === "inProgress");
-    return (value) => check_0(value);
-  })();
+var External = [
+    /(^httpConnectionFailed$)/u,
+    /(^responseStreamConnectionFailed$)/u,
+    /(^responseStreamDisconnected$)/u,
+    /(^responseTooManyFailedAttempts$)/u,
+    /(^activeTurnNotSteerable$)/u,
+    /(^granular$)/u,
+    /(.*)/u,
+    /.*/u,
+    /(^options$|^title$)/u,
+    /(.*)/u,
+    /.*/u,
+    /(?!)/u,
+    /(^custom$)/u,
+    /(^custom$)/u,
+    /(^subAgent$)/u,
+    /(^thread_spawn$)/u,
+    /(^other$)/u,
+  ],
+  check_0 = (value) => check_1(value),
+  check_1 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "arguments" in value &&
+    "callId" in value &&
+    "threadId" in value &&
+    "tool" in value &&
+    "turnId" in value &&
+    check_2(value.arguments) &&
+    check_3(value.callId) &&
+    (value.namespace === void 0 || !("namespace" in value) || check_4(value.namespace)) &&
+    (value.supportedResultFormat === void 0 ||
+      !("supportedResultFormat" in value) ||
+      check_6(value.supportedResultFormat)) &&
+    check_3(value.threadId) &&
+    check_3(value.tool) &&
+    check_3(value.turnId),
+  check_2 = (value) => !0,
+  check_3 = (value) => typeof value == "string",
+  check_4 = (value) => check_3(value) || check_5(value),
+  check_5 = (value) => value === null,
+  check_6 = (value) => check_7(value) || check_5(value),
+  check_7 = (value) => typeof value == "string" && value === "structuredContent",
+  check_8 = (value) => check_9(value),
+  check_9 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "error" in value &&
+    "threadId" in value &&
+    "turnId" in value &&
+    "willRetry" in value &&
+    check_10(value.error) &&
+    check_3(value.threadId) &&
+    check_3(value.turnId) &&
+    check_60(value.willRetry),
+  check_10 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "message" in value &&
+    (value.additionalDetails === void 0 ||
+      !("additionalDetails" in value) ||
+      check_11(value.additionalDetails)) &&
+    (value.codexErrorInfo === void 0 ||
+      !("codexErrorInfo" in value) ||
+      check_14(value.codexErrorInfo)) &&
+    check_3(value.message) &&
+    (value.misalignment === void 0 || !("misalignment" in value) || check_47(value.misalignment)),
+  check_11 = (value) => check_12(value) || check_13(value),
+  check_12 = (value) => typeof value == "string",
+  check_13 = (value) => value === null,
+  check_14 = (value) => check_15(value) || check_5(value),
+  check_15 = (value) =>
+    check_16(value) &&
+    check_25(value) &&
+    check_29(value) &&
+    check_33(value) &&
+    check_37(value) &&
+    (check_19(value) ||
+      check_28(value) ||
+      check_32(value) ||
+      check_36(value) ||
+      check_40(value) ||
+      check_43(value) ||
+      check_44(value) ||
+      check_45(value)),
+  check_16 = (value) => check_17(value) || check_19(value),
+  check_17 = (value) => !check_18(value),
+  check_18 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "httpConnectionFailed" in value,
+  check_19 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "httpConnectionFailed" in value &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_0, unique_1) => External[0].test(unique_0) || check_20(value[unique_0]),
+    ) &&
+    check_21(value.httpConnectionFailed),
+  check_20 = (value) => !1,
+  check_21 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (value.httpStatusCode === void 0 ||
+      !("httpStatusCode" in value) ||
+      check_22(value.httpStatusCode)),
+  check_22 = (value) => check_23(value) || check_24(value),
+  check_23 = (value) =>
+    Number.isInteger(value) &&
+    (typeof value != "string" || !0) &&
+    (!(Number.isFinite(value) || typeof value == "bigint") || value >= 0),
+  check_24 = (value) =>
+    value === null &&
+    (typeof value != "string" || !0) &&
+    (!(Number.isFinite(value) || typeof value == "bigint") || value >= 0),
+  check_25 = (value) => check_26(value) || check_28(value),
+  check_26 = (value) => !check_27(value),
+  check_27 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "responseStreamConnectionFailed" in value,
+  check_28 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "responseStreamConnectionFailed" in value &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_2, unique_3) => External[1].test(unique_2) || check_20(value[unique_2]),
+    ) &&
+    check_21(value.responseStreamConnectionFailed),
+  check_29 = (value) => check_30(value) || check_32(value),
+  check_30 = (value) => !check_31(value),
+  check_31 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "responseStreamDisconnected" in value,
+  check_32 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "responseStreamDisconnected" in value &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_4, unique_5) => External[2].test(unique_4) || check_20(value[unique_4]),
+    ) &&
+    check_21(value.responseStreamDisconnected),
+  check_33 = (value) => check_34(value) || check_36(value),
+  check_34 = (value) => !check_35(value),
+  check_35 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "responseTooManyFailedAttempts" in value,
+  check_36 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "responseTooManyFailedAttempts" in value &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_6, unique_7) => External[3].test(unique_6) || check_20(value[unique_6]),
+    ) &&
+    check_21(value.responseTooManyFailedAttempts),
+  check_37 = (value) => check_38(value) || check_40(value),
+  check_38 = (value) => !check_39(value),
+  check_39 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "activeTurnNotSteerable" in value,
+  check_40 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "activeTurnNotSteerable" in value &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_8, unique_9) => External[4].test(unique_8) || check_20(value[unique_8]),
+    ) &&
+    check_41(value.activeTurnNotSteerable),
+  check_41 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "turnKind" in value &&
+    check_42(value.turnKind),
+  check_42 = (value) => typeof value == "string" && (value === "review" || value === "compact"),
+  check_43 = (value) =>
+    typeof value == "string" &&
+    (value === "contextWindowExceeded" ||
+      value === "sessionBudgetExceeded" ||
+      value === "usageLimitExceeded" ||
+      value === "apiKeySpendLimitExceeded" ||
+      value === "projectSpendLimitExceeded" ||
+      value === "organizationSpendLimitExceeded" ||
+      value === "gatewaySpendLimitExceeded" ||
+      value === "rateLimitExceeded" ||
+      value === "flexUnavailable" ||
+      value === "serverOverloaded" ||
+      value === "modelNotFound" ||
+      value === "policyCapacityUnavailable" ||
+      value === "cyberPolicy" ||
+      value === "bioPolicy" ||
+      value === "misalignmentPolicyViolation" ||
+      value === "tooManyDenials" ||
+      value === "internalServerError" ||
+      value === "unauthorized" ||
+      value === "badRequest" ||
+      value === "threadRollbackFailed" ||
+      value === "sandboxError" ||
+      value === "other"),
+  check_44 = (value) => typeof value == "string" && value === "inferenceHookDenied",
+  check_45 = (value) => check_3(value) || check_46(value),
+  check_46 = (value) => typeof value == "object" && value !== null && !Array.isArray(value),
+  check_47 = (value) => check_48(value) || check_5(value),
+  check_48 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (value.detailedExplanation === void 0 ||
+      !("detailedExplanation" in value) ||
+      check_49(value.detailedExplanation)) &&
+    (value.errorType === void 0 || !("errorType" in value) || check_52(value.errorType)) &&
+    (value.reviewTarget === void 0 || !("reviewTarget" in value) || check_55(value.reviewTarget)) &&
+    (value.steer === void 0 || !("steer" in value) || check_58(value.steer)),
+  check_49 = (value) => check_50(value) || check_51(value),
+  check_50 = (value) => typeof value == "string",
+  check_51 = (value) => value === null,
+  check_52 = (value) => check_53(value) || check_54(value),
+  check_53 = (value) => typeof value == "string",
+  check_54 = (value) => value === null,
+  check_55 = (value) => check_56(value) || check_57(value),
+  check_56 = (value) => typeof value == "string",
+  check_57 = (value) => value === null,
+  check_58 = (value) => check_59(value) || check_5(value),
+  check_59 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "message" in value &&
+    check_3(value.message),
+  check_60 = (value) => typeof value == "boolean",
+  check_61 = (value) => check_62(value),
+  check_62 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "data" in value &&
+    check_63(value.data) &&
+    (value.nextCursor === void 0 || !("nextCursor" in value) || check_94(value.nextCursor)),
+  check_63 = (value) =>
+    Array.isArray(value) && value.every((unique_10, index) => check_64(unique_10)),
+  check_64 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "defaultReasoningEffort" in value &&
+    "description" in value &&
+    "displayName" in value &&
+    "hidden" in value &&
+    "id" in value &&
+    "isDefault" in value &&
+    "model" in value &&
+    "supportedReasoningEfforts" in value &&
+    (value.additionalSpeedTiers === void 0 ||
+      !("additionalSpeedTiers" in value) ||
+      check_65(value.additionalSpeedTiers)) &&
+    (value.availabilityNux === void 0 ||
+      !("availabilityNux" in value) ||
+      check_66(value.availabilityNux)) &&
+    (value.availableAccessPrograms === void 0 ||
+      !("availableAccessPrograms" in value) ||
+      check_67(value.availableAccessPrograms)) &&
+    check_73(value.defaultReasoningEffort) &&
+    (value.defaultServiceTier === void 0 ||
+      !("defaultServiceTier" in value) ||
+      check_74(value.defaultServiceTier)) &&
+    check_3(value.description) &&
+    check_3(value.displayName) &&
+    check_60(value.hidden) &&
+    check_3(value.id) &&
+    (value.inputModalities === void 0 ||
+      !("inputModalities" in value) ||
+      check_77(value.inputModalities)) &&
+    check_60(value.isDefault) &&
+    check_3(value.model) &&
+    (value.modelSpecialty === void 0 ||
+      !("modelSpecialty" in value) ||
+      check_11(value.modelSpecialty)) &&
+    (value.multiAgentVersion === void 0 ||
+      !("multiAgentVersion" in value) ||
+      check_82(value.multiAgentVersion)) &&
+    (value.serviceTiers === void 0 || !("serviceTiers" in value) || check_84(value.serviceTiers)) &&
+    check_86(value.supportedReasoningEfforts) &&
+    (value.supportsPersonality === void 0 ||
+      !("supportsPersonality" in value) ||
+      check_88(value.supportsPersonality)) &&
+    (value.upgrade === void 0 || !("upgrade" in value) || check_4(value.upgrade)) &&
+    (value.upgradeInfo === void 0 || !("upgradeInfo" in value) || check_89(value.upgradeInfo)),
+  check_65 = (value) =>
+    Array.isArray(value) && value.every((unique_11, index) => check_3(unique_11)),
+  check_66 = (value) => check_59(value) || check_5(value),
+  check_67 = (value) => check_68(value) || check_5(value),
+  check_68 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "cyber" in value &&
+    check_69(value.cyber) &&
+    (value.daybreakAvailability === void 0 ||
+      !("daybreakAvailability" in value) ||
+      check_71(value.daybreakAvailability)),
+  check_69 = (value) =>
+    Array.isArray(value) && value.every((unique_12, index) => check_70(unique_12)),
+  check_70 = (value) =>
+    typeof value == "string" &&
+    (value === "standard" || value === "daybreakBlue" || value === "daybreakRed"),
+  check_71 = (value) => check_72(value),
+  check_72 = (value) =>
+    typeof value == "string" &&
+    (value === "available" ||
+      value === "enrollmentRequired" ||
+      value === "unavailableForModel" ||
+      value === "default"),
+  check_73 = (value) =>
+    typeof value == "string" &&
+    (value.length >= 2 || (value.length >= 1 && CodePointCount(value) >= 1)),
+  check_74 = (value) => check_75(value) || check_76(value),
+  check_75 = (value) => typeof value == "string",
+  check_76 = (value) => value === null,
+  check_77 = (value) =>
+    Array.isArray(value) && value.every((unique_13, index) => check_78(unique_13)),
+  check_78 = (value) =>
+    [check_79(value), check_80(value), check_81(value)].reduce(
+      (result, unique_14, _) => (unique_14 === !0 ? result + 1 : result),
+      0,
+    ) === 1,
+  check_79 = (value) => typeof value == "string" && value === "text",
+  check_80 = (value) => typeof value == "string" && value === "image",
+  check_81 = (value) => typeof value == "string" && value === "audio",
+  check_82 = (value) => check_83(value) || check_5(value),
+  check_83 = (value) =>
+    typeof value == "string" && (value === "disabled" || value === "v1" || value === "v2"),
+  check_84 = (value) =>
+    Array.isArray(value) && value.every((unique_15, index) => check_85(unique_15)),
+  check_85 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "description" in value &&
+    "id" in value &&
+    "name" in value &&
+    check_3(value.description) &&
+    check_3(value.id) &&
+    check_3(value.name),
+  check_86 = (value) =>
+    Array.isArray(value) && value.every((unique_16, index) => check_87(unique_16)),
+  check_87 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "description" in value &&
+    "reasoningEffort" in value &&
+    check_3(value.description) &&
+    check_73(value.reasoningEffort),
+  check_88 = (value) => typeof value == "boolean",
+  check_89 = (value) => check_90(value) || check_5(value),
+  check_90 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "model" in value &&
+    (value.migrationMarkdown === void 0 ||
+      !("migrationMarkdown" in value) ||
+      check_4(value.migrationMarkdown)) &&
+    check_3(value.model) &&
+    (value.modelLink === void 0 || !("modelLink" in value) || check_4(value.modelLink)) &&
+    (value.retirementAt === void 0 || !("retirementAt" in value) || check_91(value.retirementAt)) &&
+    (value.upgradeCopy === void 0 || !("upgradeCopy" in value) || check_4(value.upgradeCopy)),
+  check_91 = (value) => check_92(value) || check_93(value),
+  check_92 = (value) => Number.isInteger(value) && (typeof value != "string" || !0),
+  check_93 = (value) => value === null && (typeof value != "string" || !0),
+  check_94 = (value) => check_95(value) || check_96(value),
+  check_95 = (value) => typeof value == "string",
+  check_96 = (value) => value === null,
+  check_97 = (value) => check_98(value),
+  check_98 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "approvalPolicy" in value &&
+    "approvalsReviewer" in value &&
+    "cwd" in value &&
+    "model" in value &&
+    "modelProvider" in value &&
+    "sandbox" in value &&
+    "thread" in value &&
+    (value.activePermissionProfile === void 0 ||
+      !("activePermissionProfile" in value) ||
+      check_99(value.activePermissionProfile)) &&
+    check_105(value.approvalPolicy) &&
+    check_110(value.approvalsReviewer) &&
+    (value.collaborationMode === void 0 ||
+      !("collaborationMode" in value) ||
+      check_112(value.collaborationMode)) &&
+    check_117(value.cwd) &&
+    (value.disabledPluginIds === void 0 ||
+      !("disabledPluginIds" in value) ||
+      check_118(value.disabledPluginIds)) &&
+    (value.initialTurnsPage === void 0 ||
+      !("initialTurnsPage" in value) ||
+      check_119(value.initialTurnsPage)) &&
+    (value.instructionSources === void 0 ||
+      !("instructionSources" in value) ||
+      check_419(value.instructionSources)) &&
+    (value.itemsBackwardsCursor === void 0 ||
+      !("itemsBackwardsCursor" in value) ||
+      check_420(value.itemsBackwardsCursor)) &&
+    (value.itemsRevision === void 0 ||
+      !("itemsRevision" in value) ||
+      check_423(value.itemsRevision)) &&
+    check_3(value.model) &&
+    check_3(value.modelProvider) &&
+    (value.multiAgentMode === void 0 ||
+      !("multiAgentMode" in value) ||
+      check_426(value.multiAgentMode)) &&
+    (value.reasoningEffort === void 0 ||
+      !("reasoningEffort" in value) ||
+      check_116(value.reasoningEffort)) &&
+    (value.runtimeWorkspaceRoots === void 0 ||
+      !("runtimeWorkspaceRoots" in value) ||
+      check_430(value.runtimeWorkspaceRoots)) &&
+    check_431(value.sandbox) &&
+    (value.serviceTier === void 0 || !("serviceTier" in value) || check_4(value.serviceTier)) &&
+    check_444(value.thread) &&
+    (value.turnsBackwardsCursor === void 0 ||
+      !("turnsBackwardsCursor" in value) ||
+      check_542(value.turnsBackwardsCursor)),
+  check_99 = (value) => check_100(value) || check_5(value),
+  check_100 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "id" in value &&
+    (value.extends === void 0 || !("extends" in value) || check_101(value.extends)) &&
+    check_104(value.id),
+  check_101 = (value) => check_102(value) || check_103(value),
+  check_102 = (value) => typeof value == "string",
+  check_103 = (value) => value === null,
+  check_104 = (value) => typeof value == "string",
+  check_105 = (value) =>
+    [check_106(value), check_109(value)].reduce(
+      (result, unique_17, _) => (unique_17 === !0 ? result + 1 : result),
+      0,
+    ) === 1,
+  check_106 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "granular" in value &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_18, unique_19) => External[5].test(unique_18) || check_20(value[unique_18]),
+    ) &&
+    check_107(value.granular),
+  check_107 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "mcp_elicitations" in value &&
+    "rules" in value &&
+    "sandbox_approval" in value &&
+    check_60(value.mcp_elicitations) &&
+    (value.request_permissions === void 0 ||
+      !("request_permissions" in value) ||
+      check_108(value.request_permissions)) &&
+    check_60(value.rules) &&
+    check_60(value.sandbox_approval) &&
+    (value.skill_approval === void 0 ||
+      !("skill_approval" in value) ||
+      check_108(value.skill_approval)),
+  check_108 = (value) => typeof value == "boolean",
+  check_109 = (value) =>
+    typeof value == "string" &&
+    (value === "untrusted" || value === "on-request" || value === "never"),
+  check_110 = (value) => check_111(value),
+  check_111 = (value) =>
+    typeof value == "string" &&
+    (value === "user" || value === "auto_review" || value === "guardian_subagent"),
+  check_112 = (value) => check_113(value) || check_5(value),
+  check_113 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "mode" in value &&
+    "settings" in value &&
+    check_114(value.mode) &&
+    check_115(value.settings),
+  check_114 = (value) => typeof value == "string" && (value === "plan" || value === "default"),
+  check_115 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "model" in value &&
+    (value.developer_instructions === void 0 ||
+      !("developer_instructions" in value) ||
+      check_4(value.developer_instructions)) &&
+    check_3(value.model) &&
+    (value.reasoning_effort === void 0 ||
+      !("reasoning_effort" in value) ||
+      check_116(value.reasoning_effort)),
+  check_116 = (value) => check_73(value) || check_5(value),
+  check_117 = (value) => typeof value == "string",
+  check_118 = (value) =>
+    Array.isArray(value) && value.every((unique_20, index) => check_3(unique_20)),
+  check_119 = (value) => check_120(value) || check_5(value),
+  check_120 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "data" in value &&
+    (value.backwardsCursor === void 0 ||
+      !("backwardsCursor" in value) ||
+      check_4(value.backwardsCursor)) &&
+    check_121(value.data) &&
+    (value.nextCursor === void 0 || !("nextCursor" in value) || check_4(value.nextCursor)),
+  check_121 = (value) =>
+    Array.isArray(value) && value.every((unique_21, index) => check_122(unique_21)),
+  check_122 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "id" in value &&
+    "items" in value &&
+    "status" in value &&
+    (value.clientTurnId === void 0 ||
+      !("clientTurnId" in value) ||
+      check_123(value.clientTurnId)) &&
+    (value.completedAt === void 0 || !("completedAt" in value) || check_126(value.completedAt)) &&
+    (value.durationMs === void 0 || !("durationMs" in value) || check_129(value.durationMs)) &&
+    (value.error === void 0 || !("error" in value) || check_132(value.error)) &&
+    check_133(value.id) &&
+    check_134(value.items) &&
+    (value.itemsView === void 0 || !("itemsView" in value) || check_407(value.itemsView)) &&
+    (value.rootTurnId === void 0 || !("rootTurnId" in value) || check_412(value.rootTurnId)) &&
+    (value.startedAt === void 0 || !("startedAt" in value) || check_415(value.startedAt)) &&
+    check_418(value.status),
+  check_123 = (value) => check_124(value) || check_125(value),
+  check_124 = (value) => typeof value == "string",
+  check_125 = (value) => value === null,
+  check_126 = (value) => check_127(value) || check_128(value),
+  check_127 = (value) => Number.isInteger(value) && (typeof value != "string" || !0),
+  check_128 = (value) => value === null && (typeof value != "string" || !0),
+  check_129 = (value) => check_130(value) || check_131(value),
+  check_130 = (value) => Number.isInteger(value) && (typeof value != "string" || !0),
+  check_131 = (value) => value === null && (typeof value != "string" || !0),
+  check_132 = (value) => check_10(value) || check_5(value),
+  check_133 = (value) => typeof value == "string",
+  check_134 = (value) =>
+    Array.isArray(value) && value.every((unique_22, index) => check_135(unique_22)),
+  check_135 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (value.completedAtMs === void 0 ||
+      !("completedAtMs" in value) ||
+      check_136(value.completedAtMs)) &&
+    (value.startedAtMs === void 0 || !("startedAtMs" in value) || check_139(value.startedAtMs)) &&
+    [
+      check_142(value),
+      check_172(value),
+      check_176(value),
+      check_231(value),
+      check_248(value),
+      check_250(value),
+      check_253(value),
+      check_288(value),
+      check_299(value),
+      check_319(value),
+      check_334(value),
+      check_353(value),
+      check_360(value),
+      check_375(value),
+      check_377(value),
+      check_380(value),
+      check_401(value),
+      check_403(value),
+      check_405(value),
+    ].reduce((result, unique_23, _) => (unique_23 === !0 ? result + 1 : result), 0) === 1,
+  check_136 = (value) => check_137(value) || check_138(value),
+  check_137 = (value) => Number.isInteger(value) && (typeof value != "string" || !0),
+  check_138 = (value) => value === null && (typeof value != "string" || !0),
+  check_139 = (value) => check_140(value) || check_141(value),
+  check_140 = (value) => Number.isInteger(value) && (typeof value != "string" || !0),
+  check_141 = (value) => value === null && (typeof value != "string" || !0),
+  check_142 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "content" in value &&
+    "id" in value &&
+    "type" in value &&
+    (value.clientId === void 0 || !("clientId" in value) || check_4(value.clientId)) &&
+    check_143(value.content) &&
+    check_3(value.id) &&
+    check_171(value.type),
+  check_143 = (value) =>
+    Array.isArray(value) && value.every((unique_24, index) => check_144(unique_24)),
+  check_144 = (value) =>
+    [
+      check_145(value),
+      check_155(value),
+      check_161(value),
+      check_163(value),
+      check_165(value),
+      check_167(value),
+      check_169(value),
+    ].reduce((result, unique_25, _) => (unique_25 === !0 ? result + 1 : result), 0) === 1,
+  check_145 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "text" in value &&
+    "type" in value &&
+    check_3(value.text) &&
+    (value.text_elements === void 0 ||
+      !("text_elements" in value) ||
+      check_146(value.text_elements)) &&
+    check_154(value.type),
+  check_146 = (value) =>
+    Array.isArray(value) && value.every((unique_26, index) => check_147(unique_26)),
+  check_147 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "byteRange" in value &&
+    check_148(value.byteRange) &&
+    (value.placeholder === void 0 || !("placeholder" in value) || check_151(value.placeholder)),
+  check_148 = (value) => check_149(value),
+  check_149 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "end" in value &&
+    "start" in value &&
+    check_150(value.end) &&
+    check_150(value.start),
+  check_150 = (value) =>
+    Number.isInteger(value) &&
+    (typeof value != "string" || !0) &&
+    (!(Number.isFinite(value) || typeof value == "bigint") || value >= 0),
+  check_151 = (value) => check_152(value) || check_153(value),
+  check_152 = (value) => typeof value == "string",
+  check_153 = (value) => value === null,
+  check_154 = (value) => typeof value == "string" && value === "text",
+  check_155 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "type" in value &&
+    (value.detail === void 0 || !("detail" in value) || check_156(value.detail)) &&
+    check_158(value.type) &&
+    (check_159(value) || check_160(value)),
+  check_156 = (value) => check_157(value) || check_5(value),
+  check_157 = (value) =>
+    typeof value == "string" &&
+    (value === "auto" || value === "low" || value === "high" || value === "original"),
+  check_158 = (value) => typeof value == "string" && value === "image",
+  check_159 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "url" in value &&
+    check_3(value.url),
+  check_160 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "fileId" in value &&
+    check_3(value.fileId),
+  check_161 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "path" in value &&
+    "type" in value &&
+    (value.detail === void 0 || !("detail" in value) || check_156(value.detail)) &&
+    check_3(value.path) &&
+    check_162(value.type),
+  check_162 = (value) => typeof value == "string" && value === "localImage",
+  check_163 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "type" in value &&
+    check_164(value.type) &&
+    (check_159(value) || check_160(value)),
+  check_164 = (value) => typeof value == "string" && value === "audio",
+  check_165 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "path" in value &&
+    "type" in value &&
+    check_3(value.path) &&
+    check_166(value.type),
+  check_166 = (value) => typeof value == "string" && value === "localAudio",
+  check_167 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "name" in value &&
+    "path" in value &&
+    "type" in value &&
+    check_3(value.name) &&
+    check_3(value.path) &&
+    check_168(value.type),
+  check_168 = (value) => typeof value == "string" && value === "skill",
+  check_169 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "name" in value &&
+    "path" in value &&
+    "type" in value &&
+    check_3(value.name) &&
+    check_3(value.path) &&
+    check_170(value.type),
+  check_170 = (value) => typeof value == "string" && value === "mention",
+  check_171 = (value) => typeof value == "string" && value === "userMessage",
+  check_172 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "fragments" in value &&
+    "id" in value &&
+    "type" in value &&
+    check_173(value.fragments) &&
+    check_3(value.id) &&
+    check_175(value.type),
+  check_173 = (value) =>
+    Array.isArray(value) && value.every((unique_27, index) => check_174(unique_27)),
+  check_174 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "hookRunId" in value &&
+    "text" in value &&
+    check_3(value.hookRunId) &&
+    check_3(value.text),
+  check_175 = (value) => typeof value == "string" && value === "hookPrompt",
+  check_176 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "id" in value &&
+    "text" in value &&
+    "type" in value &&
+    (value.delivery === void 0 || !("delivery" in value) || check_177(value.delivery)) &&
+    check_3(value.id) &&
+    (value.memoryCitation === void 0 ||
+      !("memoryCitation" in value) ||
+      check_179(value.memoryCitation)) &&
+    (value.moderation === void 0 || !("moderation" in value) || check_185(value.moderation)) &&
+    (value.phase === void 0 || !("phase" in value) || check_219(value.phase)) &&
+    (value.questions === void 0 || !("questions" in value) || check_224(value.questions)) &&
+    check_3(value.text) &&
+    check_230(value.type),
+  check_177 = (value) => check_178(value) || check_5(value),
+  check_178 = (value) => typeof value == "string" && value === "async",
+  check_179 = (value) => check_180(value) || check_5(value),
+  check_180 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "entries" in value &&
+    "threadIds" in value &&
+    check_181(value.entries) &&
+    check_184(value.threadIds),
+  check_181 = (value) =>
+    Array.isArray(value) && value.every((unique_28, index) => check_182(unique_28)),
+  check_182 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "lineEnd" in value &&
+    "lineStart" in value &&
+    "note" in value &&
+    "path" in value &&
+    check_183(value.lineEnd) &&
+    check_183(value.lineStart) &&
+    check_3(value.note) &&
+    check_3(value.path),
+  check_183 = (value) =>
+    Number.isInteger(value) &&
+    (typeof value != "string" || !0) &&
+    (!(Number.isFinite(value) || typeof value == "bigint") || value >= 0),
+  check_184 = (value) =>
+    Array.isArray(value) && value.every((unique_29, index) => check_3(unique_29)),
+  check_185 = (value) => check_186(value) || check_5(value),
+  check_186 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "moderated" in value &&
+    (value.display === void 0 || !("display" in value) || check_187(value.display)) &&
+    check_60(value.moderated) &&
+    (value.promptWellbeingResults === void 0 ||
+      !("promptWellbeingResults" in value) ||
+      check_213(value.promptWellbeingResults)),
+  check_187 = (value) => check_188(value) || check_5(value),
+  check_188 = (value) =>
+    [check_189(value), check_198(value), check_203(value), check_212(value)].reduce(
+      (result, unique_30, _) => (unique_30 === !0 ? result + 1 : result),
+      0,
+    ) === 1,
+  check_189 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "mode" in value &&
+    "trustedContacts" in value &&
+    "version" in value &&
+    (value.annotation === void 0 || !("annotation" in value) || check_190(value.annotation)) &&
+    check_195(value.mode) &&
+    check_196(value.trustedContacts) &&
+    check_197(value.version),
+  check_190 = (value) => check_191(value) || check_5(value),
+  check_191 = (value) =>
+    [check_192(value)].reduce(
+      (result, unique_31, _) => (unique_31 === !0 ? result + 1 : result),
+      0,
+    ) === 1,
+  check_192 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "kind" in value &&
+    "subject" in value &&
+    check_193(value.kind) &&
+    check_194(value.subject),
+  check_193 = (value) => typeof value == "string" && value === "wellbeingHelpline",
+  check_194 = (value) => typeof value == "string" && (value === "answer" || value === "prompt"),
+  check_195 = (value) => typeof value == "string" && value === "show",
+  check_196 = (value) => typeof value == "string" && (value === "check" || value === "skip"),
+  check_197 = (value) =>
+    Number.isInteger(value) &&
+    (typeof value != "string" || !0) &&
+    (!(Number.isFinite(value) || typeof value == "bigint") || value >= 0) &&
+    value === 1,
+  check_198 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "mode" in value &&
+    "replacement" in value &&
+    "version" in value &&
+    check_199(value.mode) &&
+    check_200(value.replacement) &&
+    check_197(value.version),
+  check_199 = (value) => typeof value == "string" && value === "hide",
+  check_200 = (value) =>
+    [check_201(value)].reduce(
+      (result, unique_32, _) => (unique_32 === !0 ? result + 1 : result),
+      0,
+    ) === 1,
+  check_201 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "kind" in value &&
+    check_202(value.kind),
+  check_202 = (value) => typeof value == "string" && value === "wellbeingPromptHelpline",
+  check_203 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "mode" in value &&
+    "reason" in value &&
+    "version" in value &&
+    check_204(value.mode) &&
+    check_205(value.reason) &&
+    check_197(value.version),
+  check_204 = (value) => typeof value == "string" && value === "block",
+  check_205 = (value) =>
+    [check_206(value), check_209(value)].reduce(
+      (result, unique_33, _) => (unique_33 === !0 ? result + 1 : result),
+      0,
+    ) === 1,
+  check_206 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "kind" in value &&
+    "protectionType" in value &&
+    check_207(value.kind) &&
+    check_208(value.protectionType),
+  check_207 = (value) => typeof value == "string" && value === "protection",
+  check_208 = (value) => typeof value == "string",
+  check_209 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "kind" in value &&
+    check_210(value.kind) &&
+    (value.trustedAccess === void 0 ||
+      !("trustedAccess" in value) ||
+      check_211(value.trustedAccess)),
+  check_210 = (value) => typeof value == "string" && value === "cyber",
+  check_211 = (value) => check_60(value) || check_5(value),
+  check_212 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "action" in value &&
+    check_3(value.action) &&
+    (value.blockType === void 0 || !("blockType" in value) || check_4(value.blockType)) &&
+    (value.checkTrustedContacts === void 0 ||
+      !("checkTrustedContacts" in value) ||
+      check_211(value.checkTrustedContacts)) &&
+    (value.cyberTrustedAccess === void 0 ||
+      !("cyberTrustedAccess" in value) ||
+      check_211(value.cyberTrustedAccess)) &&
+    (value.mode === void 0 || !("mode" in value) || check_20(value.mode)) &&
+    (value.version === void 0 || !("version" in value) || check_20(value.version)),
+  check_213 = (value) => check_214(value) || check_218(value),
+  check_214 = (value) =>
+    Array.isArray(value) && value.every((unique_34, index) => check_215(unique_34)),
+  check_215 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "inputItemId" in value &&
+    "labels" in value &&
+    "scores" in value &&
+    check_3(value.inputItemId) &&
+    check_184(value.labels) &&
+    check_216(value.scores),
+  check_216 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_35, unique_36) => External[6].test(unique_35) || check_20(value[unique_35]),
+    ) &&
+    Object.entries(value).every(
+      ([unique_37, unique_38], _) => !External[7].test(unique_37) || check_217(unique_38),
+    ),
+  check_217 = (value) => Number.isFinite(value) && (typeof value != "string" || !0),
+  check_218 = (value) =>
+    value === null &&
+    (!Array.isArray(value) || value.every((unique_39, index) => check_215(unique_39))),
+  check_219 = (value) => check_220(value) || check_5(value),
+  check_220 = (value) =>
+    [check_221(value), check_222(value), check_223(value)].reduce(
+      (result, unique_40, _) => (unique_40 === !0 ? result + 1 : result),
+      0,
+    ) === 1,
+  check_221 = (value) => typeof value == "string" && value === "commentary",
+  check_222 = (value) => typeof value == "string" && value === "partial_answer",
+  check_223 = (value) => typeof value == "string" && value === "final_answer",
+  check_224 = (value) => check_225(value) || check_229(value),
+  check_225 = (value) =>
+    Array.isArray(value) && value.every((unique_41, index) => check_226(unique_41)),
+  check_226 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "title" in value &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_42, unique_43) => External[8].test(unique_42) || check_20(value[unique_42]),
+    ) &&
+    (value.options === void 0 || !("options" in value) || check_227(value.options)) &&
+    check_3(value.title),
+  check_227 = (value) => check_184(value) || check_228(value),
+  check_228 = (value) =>
+    value === null &&
+    (!Array.isArray(value) || value.every((unique_44, index) => check_3(unique_44))),
+  check_229 = (value) =>
+    value === null &&
+    (!Array.isArray(value) || value.every((unique_45, index) => check_226(unique_45))),
+  check_230 = (value) => typeof value == "string" && value === "agentMessage",
+  check_231 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "id" in value &&
+    "name" in value &&
+    "output" in value &&
+    "type" in value &&
+    check_3(value.id) &&
+    check_3(value.name) &&
+    (value.namespace === void 0 || !("namespace" in value) || check_4(value.namespace)) &&
+    check_232(value.output) &&
+    check_247(value.type),
+  check_232 = (value) => check_233(value) || check_3(value),
+  check_233 = (value) =>
+    Array.isArray(value) && value.every((unique_46, index) => check_234(unique_46)),
+  check_234 = (value) =>
+    [check_235(value), check_237(value), check_242(value), check_245(value)].reduce(
+      (result, unique_47, _) => (unique_47 === !0 ? result + 1 : result),
+      0,
+    ) === 1,
+  check_235 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "text" in value &&
+    "type" in value &&
+    check_3(value.text) &&
+    check_236(value.type),
+  check_236 = (value) => typeof value == "string" && value === "input_text",
+  check_237 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "type" in value &&
+    (value.detail === void 0 || !("detail" in value) || check_238(value.detail)) &&
+    check_239(value.type) &&
+    (check_240(value) || check_241(value)),
+  check_238 = (value) => check_157(value) || check_5(value),
+  check_239 = (value) => typeof value == "string" && value === "input_image",
+  check_240 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "image_url" in value &&
+    check_3(value.image_url),
+  check_241 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "file_id" in value &&
+    check_3(value.file_id),
+  check_242 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "type" in value &&
+    check_243(value.type) &&
+    (check_244(value) || check_241(value)),
+  check_243 = (value) => typeof value == "string" && value === "input_audio",
+  check_244 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "audio_url" in value &&
+    check_3(value.audio_url),
+  check_245 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "encrypted_content" in value &&
+    "type" in value &&
+    check_3(value.encrypted_content) &&
+    check_246(value.type),
+  check_246 = (value) => typeof value == "string" && value === "encrypted_content",
+  check_247 = (value) => typeof value == "string" && value === "functionCallOutput",
+  check_248 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "id" in value &&
+    "text" in value &&
+    "type" in value &&
+    check_3(value.id) &&
+    check_3(value.text) &&
+    check_249(value.type),
+  check_249 = (value) => typeof value == "string" && value === "plan",
+  check_250 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "id" in value &&
+    "type" in value &&
+    (value.content === void 0 || !("content" in value) || check_251(value.content)) &&
+    check_3(value.id) &&
+    (value.summary === void 0 || !("summary" in value) || check_251(value.summary)) &&
+    check_252(value.type),
+  check_251 = (value) =>
+    Array.isArray(value) && value.every((unique_48, index) => check_3(unique_48)),
+  check_252 = (value) => typeof value == "string" && value === "reasoning",
+  check_253 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "command" in value &&
+    "commandActions" in value &&
+    "cwd" in value &&
+    "id" in value &&
+    "status" in value &&
+    "type" in value &&
+    (value.aggregatedOutput === void 0 ||
+      !("aggregatedOutput" in value) ||
+      check_254(value.aggregatedOutput)) &&
+    check_257(value.command) &&
+    check_258(value.commandActions) &&
+    check_268(value.cwd) &&
+    (value.durationMs === void 0 || !("durationMs" in value) || check_269(value.durationMs)) &&
+    (value.exitCode === void 0 || !("exitCode" in value) || check_272(value.exitCode)) &&
+    check_3(value.id) &&
+    (value.pluginId === void 0 || !("pluginId" in value) || check_275(value.pluginId)) &&
+    (value.processId === void 0 || !("processId" in value) || check_278(value.processId)) &&
+    (value.scriptPath === void 0 || !("scriptPath" in value) || check_281(value.scriptPath)) &&
+    (value.source === void 0 || !("source" in value) || check_284(value.source)) &&
+    check_286(value.status) &&
+    check_287(value.type),
+  check_254 = (value) => check_255(value) || check_256(value),
+  check_255 = (value) => typeof value == "string",
+  check_256 = (value) => value === null,
+  check_257 = (value) => typeof value == "string",
+  check_258 = (value) =>
+    Array.isArray(value) && value.every((unique_49, index) => check_259(unique_49)),
+  check_259 = (value) =>
+    [check_260(value), check_262(value), check_264(value), check_266(value)].reduce(
+      (result, unique_50, _) => (unique_50 === !0 ? result + 1 : result),
+      0,
+    ) === 1,
+  check_260 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "command" in value &&
+    "name" in value &&
+    "path" in value &&
+    "type" in value &&
+    check_3(value.command) &&
+    check_3(value.name) &&
+    check_3(value.path) &&
+    check_261(value.type),
+  check_261 = (value) => typeof value == "string" && value === "read",
+  check_262 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "command" in value &&
+    "type" in value &&
+    check_3(value.command) &&
+    (value.path === void 0 || !("path" in value) || check_4(value.path)) &&
+    check_263(value.type),
+  check_263 = (value) => typeof value == "string" && value === "listFiles",
+  check_264 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "command" in value &&
+    "type" in value &&
+    check_3(value.command) &&
+    (value.path === void 0 || !("path" in value) || check_4(value.path)) &&
+    (value.query === void 0 || !("query" in value) || check_4(value.query)) &&
+    check_265(value.type),
+  check_265 = (value) => typeof value == "string" && value === "search",
+  check_266 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "command" in value &&
+    "type" in value &&
+    check_3(value.command) &&
+    check_267(value.type),
+  check_267 = (value) => typeof value == "string" && value === "unknown",
+  check_268 = (value) => check_3(value),
+  check_269 = (value) => check_270(value) || check_271(value),
+  check_270 = (value) => Number.isInteger(value) && (typeof value != "string" || !0),
+  check_271 = (value) => value === null && (typeof value != "string" || !0),
+  check_272 = (value) => check_273(value) || check_274(value),
+  check_273 = (value) => Number.isInteger(value) && (typeof value != "string" || !0),
+  check_274 = (value) => value === null && (typeof value != "string" || !0),
+  check_275 = (value) => check_276(value) || check_277(value),
+  check_276 = (value) => typeof value == "string",
+  check_277 = (value) => value === null,
+  check_278 = (value) => check_279(value) || check_280(value),
+  check_279 = (value) => typeof value == "string",
+  check_280 = (value) => value === null,
+  check_281 = (value) => check_282(value) || check_283(value),
+  check_282 = (value) => typeof value == "string",
+  check_283 = (value) => value === null,
+  check_284 = (value) => check_285(value),
+  check_285 = (value) =>
+    typeof value == "string" &&
+    (value === "agent" ||
+      value === "userShell" ||
+      value === "unifiedExecStartup" ||
+      value === "unifiedExecInteraction"),
+  check_286 = (value) =>
+    typeof value == "string" &&
+    (value === "inProgress" || value === "completed" || value === "failed" || value === "declined"),
+  check_287 = (value) => typeof value == "string" && value === "commandExecution",
+  check_288 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "changes" in value &&
+    "id" in value &&
+    "status" in value &&
+    "type" in value &&
+    check_289(value.changes) &&
+    check_3(value.id) &&
+    check_286(value.status) &&
+    check_298(value.type),
+  check_289 = (value) =>
+    Array.isArray(value) && value.every((unique_51, index) => check_290(unique_51)),
+  check_290 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "diff" in value &&
+    "kind" in value &&
+    "path" in value &&
+    check_3(value.diff) &&
+    check_291(value.kind) &&
+    check_3(value.path),
+  check_291 = (value) =>
+    [check_292(value), check_294(value), check_296(value)].reduce(
+      (result, unique_52, _) => (unique_52 === !0 ? result + 1 : result),
+      0,
+    ) === 1,
+  check_292 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "type" in value &&
+    check_293(value.type),
+  check_293 = (value) => typeof value == "string" && value === "add",
+  check_294 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "type" in value &&
+    check_295(value.type),
+  check_295 = (value) => typeof value == "string" && value === "delete",
+  check_296 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "type" in value &&
+    (value.move_path === void 0 || !("move_path" in value) || check_4(value.move_path)) &&
+    check_297(value.type),
+  check_297 = (value) => typeof value == "string" && value === "update",
+  check_298 = (value) => typeof value == "string" && value === "fileChange",
+  check_299 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "arguments" in value &&
+    "id" in value &&
+    "server" in value &&
+    "status" in value &&
+    "tool" in value &&
+    "type" in value &&
+    (value.appContext === void 0 || !("appContext" in value) || check_300(value.appContext)) &&
+    check_2(value.arguments) &&
+    (value.durationMs === void 0 || !("durationMs" in value) || check_302(value.durationMs)) &&
+    (value.environmentId === void 0 ||
+      !("environmentId" in value) ||
+      check_305(value.environmentId)) &&
+    (value.error === void 0 || !("error" in value) || check_66(value.error)) &&
+    check_3(value.id) &&
+    (value.mcpAppResourceUri === void 0 ||
+      !("mcpAppResourceUri" in value) ||
+      check_308(value.mcpAppResourceUri)) &&
+    (value.mcpAppUi === void 0 || !("mcpAppUi" in value) || check_311(value.mcpAppUi)) &&
+    (value.pluginId === void 0 || !("pluginId" in value) || check_4(value.pluginId)) &&
+    (value.readOnlyHint === void 0 ||
+      !("readOnlyHint" in value) ||
+      check_211(value.readOnlyHint)) &&
+    (value.result === void 0 || !("result" in value) || check_314(value.result)) &&
+    check_3(value.server) &&
+    check_317(value.status) &&
+    check_3(value.tool) &&
+    check_318(value.type),
+  check_300 = (value) => check_301(value) || check_5(value),
+  check_301 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "connectorId" in value &&
+    (value.actionName === void 0 || !("actionName" in value) || check_4(value.actionName)) &&
+    (value.appName === void 0 || !("appName" in value) || check_4(value.appName)) &&
+    check_3(value.connectorId) &&
+    (value.linkId === void 0 || !("linkId" in value) || check_4(value.linkId)) &&
+    (value.resourceUri === void 0 || !("resourceUri" in value) || check_4(value.resourceUri)),
+  check_302 = (value) => check_303(value) || check_304(value),
+  check_303 = (value) => Number.isInteger(value) && (typeof value != "string" || !0),
+  check_304 = (value) => value === null && (typeof value != "string" || !0),
+  check_305 = (value) => check_306(value) || check_307(value),
+  check_306 = (value) => typeof value == "string",
+  check_307 = (value) => value === null,
+  check_308 = (value) => check_309(value) || check_310(value),
+  check_309 = (value) => typeof value == "string",
+  check_310 = (value) => value === null,
+  check_311 = (value) => check_312(value) || check_5(value),
+  check_312 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "preferredModelDisplayMode" in value &&
+    "resourceUri" in value &&
+    check_313(value.preferredModelDisplayMode) &&
+    check_3(value.resourceUri),
+  check_313 = (value) => typeof value == "string" && (value === "inline" || value === "fullscreen"),
+  check_314 = (value) => check_315(value) || check_5(value),
+  check_315 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "content" in value &&
+    (value._meta === void 0 || !("_meta" in value) || check_2(value._meta)) &&
+    check_316(value.content) &&
+    (value.structuredContent === void 0 ||
+      !("structuredContent" in value) ||
+      check_2(value.structuredContent)),
+  check_316 = (value) =>
+    Array.isArray(value) && value.every((unique_53, index) => check_2(unique_53)),
+  check_317 = (value) =>
+    typeof value == "string" &&
+    (value === "inProgress" || value === "completed" || value === "failed"),
+  check_318 = (value) => typeof value == "string" && value === "mcpToolCall",
+  check_319 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "arguments" in value &&
+    "id" in value &&
+    "status" in value &&
+    "tool" in value &&
+    "type" in value &&
+    check_2(value.arguments) &&
+    (value.contentItems === void 0 ||
+      !("contentItems" in value) ||
+      check_320(value.contentItems)) &&
+    (value.durationMs === void 0 || !("durationMs" in value) || check_330(value.durationMs)) &&
+    check_3(value.id) &&
+    (value.namespace === void 0 || !("namespace" in value) || check_4(value.namespace)) &&
+    check_317(value.status) &&
+    (value.success === void 0 || !("success" in value) || check_211(value.success)) &&
+    check_3(value.tool) &&
+    check_333(value.type),
+  check_320 = (value) => check_321(value) || check_329(value),
+  check_321 = (value) =>
+    Array.isArray(value) && value.every((unique_54, index) => check_322(unique_54)),
+  check_322 = (value) =>
+    [check_323(value), check_325(value), check_327(value)].reduce(
+      (result, unique_55, _) => (unique_55 === !0 ? result + 1 : result),
+      0,
+    ) === 1,
+  check_323 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "text" in value &&
+    "type" in value &&
+    check_3(value.text) &&
+    check_324(value.type),
+  check_324 = (value) => typeof value == "string" && value === "inputText",
+  check_325 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "imageUrl" in value &&
+    "type" in value &&
+    check_3(value.imageUrl) &&
+    check_326(value.type),
+  check_326 = (value) => typeof value == "string" && value === "inputImage",
+  check_327 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "audioUrl" in value &&
+    "type" in value &&
+    check_3(value.audioUrl) &&
+    check_328(value.type),
+  check_328 = (value) => typeof value == "string" && value === "inputAudio",
+  check_329 = (value) =>
+    value === null &&
+    (!Array.isArray(value) || value.every((unique_56, index) => check_322(unique_56))),
+  check_330 = (value) => check_331(value) || check_332(value),
+  check_331 = (value) => Number.isInteger(value) && (typeof value != "string" || !0),
+  check_332 = (value) => value === null && (typeof value != "string" || !0),
+  check_333 = (value) => typeof value == "string" && value === "dynamicToolCall",
+  check_334 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "agentsStates" in value &&
+    "id" in value &&
+    "receiverThreadIds" in value &&
+    "senderThreadId" in value &&
+    "status" in value &&
+    "tool" in value &&
+    "type" in value &&
+    check_335(value.agentsStates) &&
+    check_338(value.id) &&
+    (value.model === void 0 || !("model" in value) || check_339(value.model)) &&
+    (value.prompt === void 0 || !("prompt" in value) || check_342(value.prompt)) &&
+    (value.reasoningEffort === void 0 ||
+      !("reasoningEffort" in value) ||
+      check_345(value.reasoningEffort)) &&
+    check_346(value.receiverThreadIds) &&
+    check_347(value.senderThreadId) &&
+    check_348(value.status) &&
+    check_350(value.tool) &&
+    check_352(value.type),
+  check_335 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_57, unique_58) => External[9].test(unique_57) || check_20(value[unique_57]),
+    ) &&
+    Object.entries(value).every(
+      ([unique_59, unique_60], _) => !External[10].test(unique_59) || check_336(unique_60),
+    ),
+  check_336 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "status" in value &&
+    (value.message === void 0 || !("message" in value) || check_4(value.message)) &&
+    check_337(value.status),
+  check_337 = (value) =>
+    typeof value == "string" &&
+    (value === "pendingInit" ||
+      value === "running" ||
+      value === "interrupted" ||
+      value === "completed" ||
+      value === "errored" ||
+      value === "shutdown" ||
+      value === "notFound"),
+  check_338 = (value) => typeof value == "string",
+  check_339 = (value) => check_340(value) || check_341(value),
+  check_340 = (value) => typeof value == "string",
+  check_341 = (value) => value === null,
+  check_342 = (value) => check_343(value) || check_344(value),
+  check_343 = (value) => typeof value == "string",
+  check_344 = (value) => value === null,
+  check_345 = (value) => check_73(value) || check_5(value),
+  check_346 = (value) =>
+    Array.isArray(value) && value.every((unique_61, index) => check_3(unique_61)),
+  check_347 = (value) => typeof value == "string",
+  check_348 = (value) => check_349(value),
+  check_349 = (value) =>
+    typeof value == "string" &&
+    (value === "inProgress" ||
+      value === "completed" ||
+      value === "failed" ||
+      value === "interrupted"),
+  check_350 = (value) => check_351(value),
+  check_351 = (value) =>
+    typeof value == "string" &&
+    (value === "spawnAgent" ||
+      value === "sendInput" ||
+      value === "resumeAgent" ||
+      value === "wait" ||
+      value === "closeAgent" ||
+      value === "sendMessage" ||
+      value === "followupTask" ||
+      value === "interruptAgent" ||
+      value === "listAgents"),
+  check_352 = (value) => typeof value == "string" && value === "collabAgentToolCall",
+  check_353 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "agentPath" in value &&
+    "agentThreadId" in value &&
+    "id" in value &&
+    "kind" in value &&
+    "type" in value &&
+    check_3(value.agentPath) &&
+    check_3(value.agentThreadId) &&
+    check_3(value.id) &&
+    check_354(value.kind) &&
+    (value.model === void 0 || !("model" in value) || check_355(value.model)) &&
+    (value.reasoningEffort === void 0 ||
+      !("reasoningEffort" in value) ||
+      check_358(value.reasoningEffort)) &&
+    check_359(value.type),
+  check_354 = (value) =>
+    typeof value == "string" &&
+    (value === "started" ||
+      value === "interacted" ||
+      value === "interrupted" ||
+      value === "completed"),
+  check_355 = (value) => check_356(value) || check_357(value),
+  check_356 = (value) => typeof value == "string",
+  check_357 = (value) => value === null,
+  check_358 = (value) => check_73(value) || check_5(value),
+  check_359 = (value) => typeof value == "string" && value === "subAgentActivity",
+  check_360 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "id" in value &&
+    "query" in value &&
+    "type" in value &&
+    (value.action === void 0 || !("action" in value) || check_361(value.action)) &&
+    check_3(value.id) &&
+    check_3(value.query) &&
+    (value.results === void 0 || !("results" in value) || check_371(value.results)) &&
+    check_374(value.type),
+  check_361 = (value) => check_362(value) || check_5(value),
+  check_362 = (value) =>
+    [check_363(value), check_365(value), check_367(value), check_369(value)].reduce(
+      (result, unique_62, _) => (unique_62 === !0 ? result + 1 : result),
+      0,
+    ) === 1,
+  check_363 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "type" in value &&
+    (value.queries === void 0 || !("queries" in value) || check_227(value.queries)) &&
+    (value.query === void 0 || !("query" in value) || check_4(value.query)) &&
+    check_364(value.type),
+  check_364 = (value) => typeof value == "string" && value === "search",
+  check_365 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "type" in value &&
+    check_366(value.type) &&
+    (value.url === void 0 || !("url" in value) || check_4(value.url)),
+  check_366 = (value) => typeof value == "string" && value === "openPage",
+  check_367 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "type" in value &&
+    (value.pattern === void 0 || !("pattern" in value) || check_4(value.pattern)) &&
+    check_368(value.type) &&
+    (value.url === void 0 || !("url" in value) || check_4(value.url)),
+  check_368 = (value) => typeof value == "string" && value === "findInPage",
+  check_369 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "type" in value &&
+    check_370(value.type),
+  check_370 = (value) => typeof value == "string" && value === "other",
+  check_371 = (value) => check_372(value) || check_373(value),
+  check_372 = (value) =>
+    Array.isArray(value) && value.every((unique_63, index) => check_2(unique_63)),
+  check_373 = (value) =>
+    value === null &&
+    (!Array.isArray(value) || value.every((unique_64, index) => check_2(unique_64))),
+  check_374 = (value) => typeof value == "string" && value === "webSearch",
+  check_375 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "id" in value &&
+    "path" in value &&
+    "type" in value &&
+    check_3(value.id) &&
+    check_3(value.path) &&
+    check_376(value.type),
+  check_376 = (value) => typeof value == "string" && value === "imageView",
+  check_377 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "durationMs" in value &&
+    "id" in value &&
+    "type" in value &&
+    check_378(value.durationMs) &&
+    check_3(value.id) &&
+    check_379(value.type),
+  check_378 = (value) =>
+    Number.isInteger(value) &&
+    (typeof value != "string" || !0) &&
+    (!(Number.isFinite(value) || typeof value == "bigint") || value >= 0),
+  check_379 = (value) => typeof value == "string" && value === "sleep",
+  check_380 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "id" in value &&
+    "status" in value &&
+    "type" in value &&
+    (value.failure === void 0 || !("failure" in value) || check_381(value.failure)) &&
+    (value.generationId === void 0 ||
+      !("generationId" in value) ||
+      check_388(value.generationId)) &&
+    check_3(value.id) &&
+    (value.imageMetadata === void 0 ||
+      !("imageMetadata" in value) ||
+      check_391(value.imageMetadata)) &&
+    (value.inputImages === void 0 || !("inputImages" in value) || check_392(value.inputImages)) &&
+    (value.revisedPrompt === void 0 ||
+      !("revisedPrompt" in value) ||
+      check_4(value.revisedPrompt)) &&
+    (value.savedPath === void 0 || !("savedPath" in value) || check_395(value.savedPath)) &&
+    check_3(value.status) &&
+    (value.transparentBackground === void 0 ||
+      !("transparentBackground" in value) ||
+      check_396(value.transparentBackground)) &&
+    check_398(value.type) &&
+    (check_399(value) || check_400(value)),
+  check_381 = (value) => check_382(value) || check_5(value),
+  check_382 = (value) =>
+    [check_383(value)].reduce(
+      (result, unique_65, _) => (unique_65 === !0 ? result + 1 : result),
+      0,
+    ) === 1,
+  check_383 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "limitId" in value &&
+    "type" in value &&
+    check_3(value.limitId) &&
+    (value.resetsAt === void 0 || !("resetsAt" in value) || check_384(value.resetsAt)) &&
+    check_387(value.type),
+  check_384 = (value) => check_385(value) || check_386(value),
+  check_385 = (value) => Number.isInteger(value) && (typeof value != "string" || !0),
+  check_386 = (value) => value === null && (typeof value != "string" || !0),
+  check_387 = (value) => typeof value == "string" && value === "usageLimitExceeded",
+  check_388 = (value) => check_389(value) || check_390(value),
+  check_389 = (value) => typeof value == "string",
+  check_390 = (value) => value === null,
+  check_391 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_66, unique_67) => External[11].test(unique_66) || check_2(value[unique_66]),
+    ),
+  check_392 = (value) =>
+    Array.isArray(value) && value.every((unique_68, index) => check_393(unique_68)),
+  check_393 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "path" in value &&
+    "sha256" in value &&
+    check_3(value.path) &&
+    check_394(value.sha256),
+  check_394 = (value) => typeof value == "string",
+  check_395 = (value) => check_117(value) || check_5(value),
+  check_396 = (value) => check_397(value) || check_13(value),
+  check_397 = (value) => typeof value == "boolean",
+  check_398 = (value) => typeof value == "string" && value === "imageGeneration",
+  check_399 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "fileId" in value &&
+    check_3(value.fileId),
+  check_400 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "result" in value &&
+    check_3(value.result),
+  check_401 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "id" in value &&
+    "review" in value &&
+    "type" in value &&
+    check_3(value.id) &&
+    check_3(value.review) &&
+    check_402(value.type),
+  check_402 = (value) => typeof value == "string" && value === "enteredReviewMode",
+  check_403 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "id" in value &&
+    "review" in value &&
+    "type" in value &&
+    check_3(value.id) &&
+    check_3(value.review) &&
+    check_404(value.type),
+  check_404 = (value) => typeof value == "string" && value === "exitedReviewMode",
+  check_405 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "id" in value &&
+    "type" in value &&
+    check_3(value.id) &&
+    check_406(value.type),
+  check_406 = (value) => typeof value == "string" && value === "contextCompaction",
+  check_407 = (value) => check_408(value),
+  check_408 = (value) =>
+    [check_409(value), check_410(value), check_411(value)].reduce(
+      (result, unique_69, _) => (unique_69 === !0 ? result + 1 : result),
+      0,
+    ) === 1,
+  check_409 = (value) => typeof value == "string" && value === "notLoaded",
+  check_410 = (value) => typeof value == "string" && value === "summary",
+  check_411 = (value) => typeof value == "string" && value === "full",
+  check_412 = (value) => check_413(value) || check_414(value),
+  check_413 = (value) => typeof value == "string",
+  check_414 = (value) => value === null,
+  check_415 = (value) => check_416(value) || check_417(value),
+  check_416 = (value) => Number.isInteger(value) && (typeof value != "string" || !0),
+  check_417 = (value) => value === null && (typeof value != "string" || !0),
+  check_418 = (value) =>
+    typeof value == "string" &&
+    (value === "completed" ||
+      value === "interrupted" ||
+      value === "failed" ||
+      value === "inProgress"),
+  check_419 = (value) =>
+    Array.isArray(value) && value.every((unique_70, index) => check_3(unique_70)),
+  check_420 = (value) => check_421(value) || check_422(value),
+  check_421 = (value) => typeof value == "string",
+  check_422 = (value) => value === null,
+  check_423 = (value) => check_424(value) || check_425(value),
+  check_424 = (value) => typeof value == "string",
+  check_425 = (value) => value === null,
+  check_426 = (value) => check_427(value),
+  check_427 = (value) =>
+    [check_428(value), check_429(value)].reduce(
+      (result, unique_71, _) => (unique_71 === !0 ? result + 1 : result),
+      0,
+    ) === 1,
+  check_428 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "custom" in value &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_72, unique_73) => External[12].test(unique_72) || check_20(value[unique_72]),
+    ) &&
+    check_3(value.custom),
+  check_429 = (value) =>
+    typeof value == "string" && (value === "explicitRequestOnly" || value === "proactive"),
+  check_430 = (value) =>
+    Array.isArray(value) && value.every((unique_74, index) => check_117(unique_74)),
+  check_431 = (value) => check_432(value),
+  check_432 = (value) =>
+    [check_433(value), check_435(value), check_437(value), check_441(value)].reduce(
+      (result, unique_75, _) => (unique_75 === !0 ? result + 1 : result),
+      0,
+    ) === 1,
+  check_433 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "type" in value &&
+    check_434(value.type),
+  check_434 = (value) => typeof value == "string" && value === "dangerFullAccess",
+  check_435 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "type" in value &&
+    (value.networkAccess === void 0 ||
+      !("networkAccess" in value) ||
+      check_108(value.networkAccess)) &&
+    check_436(value.type),
+  check_436 = (value) => typeof value == "string" && value === "readOnly",
+  check_437 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "type" in value &&
+    (value.networkAccess === void 0 ||
+      !("networkAccess" in value) ||
+      check_438(value.networkAccess)) &&
+    check_440(value.type),
+  check_438 = (value) => check_439(value),
+  check_439 = (value) =>
+    typeof value == "string" && (value === "restricted" || value === "enabled"),
+  check_440 = (value) => typeof value == "string" && value === "externalSandbox",
+  check_441 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "type" in value &&
+    (value.excludeSlashTmp === void 0 ||
+      !("excludeSlashTmp" in value) ||
+      check_108(value.excludeSlashTmp)) &&
+    (value.excludeTmpdirEnvVar === void 0 ||
+      !("excludeTmpdirEnvVar" in value) ||
+      check_108(value.excludeTmpdirEnvVar)) &&
+    (value.networkAccess === void 0 ||
+      !("networkAccess" in value) ||
+      check_108(value.networkAccess)) &&
+    check_442(value.type) &&
+    (value.writableRoots === void 0 ||
+      !("writableRoots" in value) ||
+      check_443(value.writableRoots)),
+  check_442 = (value) => typeof value == "string" && value === "workspaceWrite",
+  check_443 = (value) =>
+    Array.isArray(value) && value.every((unique_76, index) => check_117(unique_76)),
+  check_444 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "cliVersion" in value &&
+    "createdAt" in value &&
+    "cwd" in value &&
+    "ephemeral" in value &&
+    "id" in value &&
+    "modelProvider" in value &&
+    "preview" in value &&
+    "projectId" in value &&
+    "sessionId" in value &&
+    "source" in value &&
+    "status" in value &&
+    "turns" in value &&
+    "updatedAt" in value &&
+    (value.agentNickname === void 0 ||
+      !("agentNickname" in value) ||
+      check_445(value.agentNickname)) &&
+    (value.agentRole === void 0 || !("agentRole" in value) || check_448(value.agentRole)) &&
+    (value.attachedToThreadId === void 0 ||
+      !("attachedToThreadId" in value) ||
+      check_451(value.attachedToThreadId)) &&
+    (value.canAcceptDirectInput === void 0 ||
+      !("canAcceptDirectInput" in value) ||
+      check_454(value.canAcceptDirectInput)) &&
+    check_457(value.cliVersion) &&
+    check_458(value.createdAt) &&
+    check_459(value.cwd) &&
+    (value.daybreakEnabled === void 0 ||
+      !("daybreakEnabled" in value) ||
+      check_460(value.daybreakEnabled)) &&
+    (value.daybreakProgramPropagationEnrolled === void 0 ||
+      !("daybreakProgramPropagationEnrolled" in value) ||
+      check_463(value.daybreakProgramPropagationEnrolled)) &&
+    (value.environments === void 0 ||
+      !("environments" in value) ||
+      check_466(value.environments)) &&
+    check_470(value.ephemeral) &&
+    (value.extra === void 0 || !("extra" in value) || check_471(value.extra)) &&
+    (value.forkedFromId === void 0 ||
+      !("forkedFromId" in value) ||
+      check_473(value.forkedFromId)) &&
+    (value.gitInfo === void 0 || !("gitInfo" in value) || check_476(value.gitInfo)) &&
+    (value.historyMode === void 0 || !("historyMode" in value) || check_478(value.historyMode)) &&
+    check_480(value.id) &&
+    (value.model === void 0 || !("model" in value) || check_481(value.model)) &&
+    check_484(value.modelProvider) &&
+    (value.name === void 0 || !("name" in value) || check_485(value.name)) &&
+    (value.originator === void 0 || !("originator" in value) || check_488(value.originator)) &&
+    (value.parentThreadId === void 0 ||
+      !("parentThreadId" in value) ||
+      check_491(value.parentThreadId)) &&
+    (value.path === void 0 || !("path" in value) || check_494(value.path)) &&
+    check_497(value.preview) &&
+    check_498(value.projectId) &&
+    (value.reasoningEffort === void 0 ||
+      !("reasoningEffort" in value) ||
+      check_501(value.reasoningEffort)) &&
+    (value.recencyAt === void 0 || !("recencyAt" in value) || check_502(value.recencyAt)) &&
+    (value.section === void 0 || !("section" in value) || check_505(value.section)) &&
+    (value.sectionEnteredAt === void 0 ||
+      !("sectionEnteredAt" in value) ||
+      check_511(value.sectionEnteredAt)) &&
+    check_514(value.sessionId) &&
+    check_515(value.source) &&
+    check_527(value.status) &&
+    (value.threadSource === void 0 ||
+      !("threadSource" in value) ||
+      check_539(value.threadSource)) &&
+    check_540(value.turns) &&
+    check_541(value.updatedAt),
+  check_445 = (value) => check_446(value) || check_447(value),
+  check_446 = (value) => typeof value == "string",
+  check_447 = (value) => value === null,
+  check_448 = (value) => check_449(value) || check_450(value),
+  check_449 = (value) => typeof value == "string",
+  check_450 = (value) => value === null,
+  check_451 = (value) => check_452(value) || check_453(value),
+  check_452 = (value) => typeof value == "string",
+  check_453 = (value) => value === null,
+  check_454 = (value) => check_455(value) || check_456(value),
+  check_455 = (value) => typeof value == "boolean",
+  check_456 = (value) => value === null,
+  check_457 = (value) => typeof value == "string",
+  check_458 = (value) => Number.isInteger(value) && (typeof value != "string" || !0),
+  check_459 = (value) => check_117(value),
+  check_460 = (value) => check_461(value) || check_462(value),
+  check_461 = (value) => typeof value == "boolean",
+  check_462 = (value) => value === null,
+  check_463 = (value) => check_464(value) || check_465(value),
+  check_464 = (value) => typeof value == "boolean",
+  check_465 = (value) => value === null,
+  check_466 = (value) => check_467(value) || check_469(value),
+  check_467 = (value) =>
+    Array.isArray(value) && value.every((unique_77, index) => check_468(unique_77)),
+  check_468 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "cwd" in value &&
+    "environmentId" in value &&
+    "runtimeWorkspaceRoots" in value &&
+    check_3(value.cwd) &&
+    check_3(value.environmentId) &&
+    check_184(value.runtimeWorkspaceRoots),
+  check_469 = (value) =>
+    value === null &&
+    (!Array.isArray(value) || value.every((unique_78, index) => check_468(unique_78))),
+  check_470 = (value) => typeof value == "boolean",
+  check_471 = (value) => check_472(value) || check_5(value),
+  check_472 = (value) => typeof value == "object" && value !== null && !Array.isArray(value),
+  check_473 = (value) => check_474(value) || check_475(value),
+  check_474 = (value) => typeof value == "string",
+  check_475 = (value) => value === null,
+  check_476 = (value) => check_477(value) || check_5(value),
+  check_477 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (value.branch === void 0 || !("branch" in value) || check_4(value.branch)) &&
+    (value.originUrl === void 0 || !("originUrl" in value) || check_4(value.originUrl)) &&
+    (value.sha === void 0 || !("sha" in value) || check_4(value.sha)),
+  check_478 = (value) => check_479(value),
+  check_479 = (value) => typeof value == "string" && (value === "legacy" || value === "paginated"),
+  check_480 = (value) => typeof value == "string",
+  check_481 = (value) => check_482(value) || check_483(value),
+  check_482 = (value) => typeof value == "string",
+  check_483 = (value) => value === null,
+  check_484 = (value) => typeof value == "string",
+  check_485 = (value) => check_486(value) || check_487(value),
+  check_486 = (value) => typeof value == "string",
+  check_487 = (value) => value === null,
+  check_488 = (value) => check_489(value) || check_490(value),
+  check_489 = (value) => typeof value == "string",
+  check_490 = (value) => value === null,
+  check_491 = (value) => check_492(value) || check_493(value),
+  check_492 = (value) => typeof value == "string",
+  check_493 = (value) => value === null,
+  check_494 = (value) => check_495(value) || check_496(value),
+  check_495 = (value) => typeof value == "string",
+  check_496 = (value) => value === null,
+  check_497 = (value) => typeof value == "string",
+  check_498 = (value) => check_499(value) || check_500(value),
+  check_499 = (value) => typeof value == "string",
+  check_500 = (value) => value === null,
+  check_501 = (value) => check_73(value) || check_5(value),
+  check_502 = (value) => check_503(value) || check_504(value),
+  check_503 = (value) => Number.isInteger(value) && (typeof value != "string" || !0),
+  check_504 = (value) => value === null && (typeof value != "string" || !0),
+  check_505 = (value) => check_506(value) || check_5(value),
+  check_506 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "id" in value &&
+    "name" in value &&
+    (value.appearance === void 0 || !("appearance" in value) || check_507(value.appearance)) &&
+    check_509(value.id) &&
+    check_510(value.name),
+  check_507 = (value) => check_508(value) || check_5(value),
+  check_508 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (value.color === void 0 || !("color" in value) || check_4(value.color)) &&
+    (value.icon === void 0 || !("icon" in value) || check_4(value.icon)),
+  check_509 = (value) => typeof value == "string",
+  check_510 = (value) => typeof value == "string",
+  check_511 = (value) => check_512(value) || check_513(value),
+  check_512 = (value) => Number.isInteger(value) && (typeof value != "string" || !0),
+  check_513 = (value) => value === null && (typeof value != "string" || !0),
+  check_514 = (value) => typeof value == "string",
+  check_515 = (value) => check_516(value),
+  check_516 = (value) =>
+    [check_517(value), check_518(value), check_526(value)].reduce(
+      (result, unique_79, _) => (unique_79 === !0 ? result + 1 : result),
+      0,
+    ) === 1,
+  check_517 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "custom" in value &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_80, unique_81) => External[13].test(unique_80) || check_20(value[unique_80]),
+    ) &&
+    check_3(value.custom),
+  check_518 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "subAgent" in value &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_82, unique_83) => External[14].test(unique_82) || check_20(value[unique_82]),
+    ) &&
+    check_519(value.subAgent),
+  check_519 = (value) =>
+    [check_520(value), check_524(value), check_525(value)].reduce(
+      (result, unique_84, _) => (unique_84 === !0 ? result + 1 : result),
+      0,
+    ) === 1,
+  check_520 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "thread_spawn" in value &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_85, unique_86) => External[15].test(unique_85) || check_20(value[unique_85]),
+    ) &&
+    check_521(value.thread_spawn),
+  check_521 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "depth" in value &&
+    "parent_thread_id" in value &&
+    (value.agent_nickname === void 0 ||
+      !("agent_nickname" in value) ||
+      check_11(value.agent_nickname)) &&
+    (value.agent_path === void 0 || !("agent_path" in value) || check_522(value.agent_path)) &&
+    (value.agent_role === void 0 || !("agent_role" in value) || check_11(value.agent_role)) &&
+    check_523(value.depth) &&
+    check_3(value.parent_thread_id),
+  check_522 = (value) => check_3(value) || check_5(value),
+  check_523 = (value) => Number.isInteger(value) && (typeof value != "string" || !0),
+  check_524 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "other" in value &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_87, unique_88) => External[16].test(unique_87) || check_20(value[unique_87]),
+    ) &&
+    check_3(value.other),
+  check_525 = (value) =>
+    typeof value == "string" &&
+    (value === "review" || value === "compact" || value === "memory_consolidation"),
+  check_526 = (value) =>
+    typeof value == "string" &&
+    (value === "cli" ||
+      value === "vscode" ||
+      value === "exec" ||
+      value === "appServer" ||
+      value === "unknown"),
+  check_527 = (value) => check_528(value),
+  check_528 = (value) =>
+    [check_529(value), check_531(value), check_533(value), check_535(value)].reduce(
+      (result, unique_89, _) => (unique_89 === !0 ? result + 1 : result),
+      0,
+    ) === 1,
+  check_529 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "type" in value &&
+    check_530(value.type),
+  check_530 = (value) => typeof value == "string" && value === "notLoaded",
+  check_531 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "type" in value &&
+    check_532(value.type),
+  check_532 = (value) => typeof value == "string" && value === "idle",
+  check_533 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "type" in value &&
+    check_534(value.type),
+  check_534 = (value) => typeof value == "string" && value === "systemError",
+  check_535 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "activeFlags" in value &&
+    "type" in value &&
+    check_536(value.activeFlags) &&
+    check_538(value.type),
+  check_536 = (value) =>
+    Array.isArray(value) && value.every((unique_90, index) => check_537(unique_90)),
+  check_537 = (value) =>
+    typeof value == "string" && (value === "waitingOnApproval" || value === "waitingOnUserInput"),
+  check_538 = (value) => typeof value == "string" && value === "active",
+  check_539 = (value) => check_3(value) || check_5(value),
+  check_540 = (value) =>
+    Array.isArray(value) && value.every((unique_91, index) => check_122(unique_91)),
+  check_541 = (value) => Number.isInteger(value) && (typeof value != "string" || !0),
+  check_542 = (value) => check_543(value) || check_544(value),
+  check_543 = (value) => typeof value == "string",
+  check_544 = (value) => value === null,
+  check_545 = (value) => check_546(value),
+  check_546 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "approvalPolicy" in value &&
+    "approvalsReviewer" in value &&
+    "cwd" in value &&
+    "model" in value &&
+    "modelProvider" in value &&
+    "sandbox" in value &&
+    "thread" in value &&
+    (value.activePermissionProfile === void 0 ||
+      !("activePermissionProfile" in value) ||
+      check_99(value.activePermissionProfile)) &&
+    check_105(value.approvalPolicy) &&
+    check_110(value.approvalsReviewer) &&
+    check_117(value.cwd) &&
+    (value.disabledPluginIds === void 0 ||
+      !("disabledPluginIds" in value) ||
+      check_118(value.disabledPluginIds)) &&
+    (value.instructionSources === void 0 ||
+      !("instructionSources" in value) ||
+      check_419(value.instructionSources)) &&
+    check_3(value.model) &&
+    check_3(value.modelProvider) &&
+    (value.multiAgentMode === void 0 ||
+      !("multiAgentMode" in value) ||
+      check_426(value.multiAgentMode)) &&
+    (value.reasoningEffort === void 0 ||
+      !("reasoningEffort" in value) ||
+      check_116(value.reasoningEffort)) &&
+    (value.runtimeWorkspaceRoots === void 0 ||
+      !("runtimeWorkspaceRoots" in value) ||
+      check_430(value.runtimeWorkspaceRoots)) &&
+    check_431(value.sandbox) &&
+    (value.serviceTier === void 0 || !("serviceTier" in value) || check_4(value.serviceTier)) &&
+    check_444(value.thread),
+  check_547 = (value) => check_548(value),
+  check_548 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "threadId" in value &&
+    "turn" in value &&
+    check_3(value.threadId) &&
+    check_122(value.turn),
+  check_549 = (value) => check_550(value),
+  check_550 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "turn" in value &&
+    check_122(value.turn),
+  isCodexDynamicToolCallParams = (value) => check_0(value),
+  isCodexErrorNotification = (value) => check_8(value),
+  isCodexModelListResponse = (value) => check_61(value),
+  isCodexThreadResumeResponse = (value) => check_97(value),
+  isCodexThreadStartResponse = (value) => check_545(value),
+  isCodexTurnCompletedNotification = (value) => check_547(value),
+  isCodexTurnStartResponse = (value) => check_549(value);
 export {
   isCodexDynamicToolCallParams,
   isCodexErrorNotification,

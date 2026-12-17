@@ -1,19 +1,24 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { writeTextAtomic } from "@openclaw/fs-safe/atomic";
 import { hasNodeErrorCode } from "@openclaw/fs-safe/path";
 import { sha256HexPrefixCore } from "@openclaw/normalization-core/node-crypto";
+import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveAgentConfig } from "../agents/agent-scope-config.js";
 import { resolveAgentWorkspaceDir, resolveDefaultAgentId } from "../agents/agent-scope.js";
 import { cloneConfigWithResolutionFacts } from "../config/resolution-facts.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import {
   ensureAbsoluteDirectory,
   pathExists,
+  readRegularFile,
   root as openFsSafeRoot,
   statRegularFileSync,
 } from "../infra/fs-safe.js";
 import { resolveHomeRelativePath } from "../infra/home-dir.js";
+import { decodeUtf8Input } from "../infra/utf8-input.js";
 import {
   assertMemoryMigrationSourceRevision,
   MAX_MEMORY_MIGRATION_FILE_BYTES,
@@ -463,4 +468,108 @@ export async function writeMigrationReport(
     ),
   ].filter((line): line is string => typeof line === "string");
   await fs.writeFile(path.join(result.reportDir, "summary.md"), `${lines.join("\n")}\n`, "utf8");
+}
+
+const MIGRATION_HOME_SHORTHAND_RE = /^~(?=$|[\\/])/u;
+const MIGRATION_UNSAFE_NAME_CHARS_RE = /[^a-z0-9._-]+/gu;
+const MIGRATION_EDGE_DASHES_RE = /^-+|-+$/gu;
+
+/** Resolve the caller's user home directory, honoring `HOME` before `os.homedir()`. */
+export function resolveMigrationUserHomeDir(): string {
+  return process.env.HOME?.trim() || os.homedir();
+}
+
+/**
+ * Expand a leading `~`, `~/`, or `~\` path against `os.homedir()` (independent of
+ * `OPENCLAW_HOME`, and safe when home contains `$&` replacement sequences) and resolve it.
+ */
+export function resolveMigrationHomePath(
+  input: string,
+  opts: { trim?: boolean; homeDir?: () => string } = {},
+): string {
+  const value = opts.trim === false ? input : input.trim();
+  if (!value) {
+    return value;
+  }
+  const resolveHome = opts.homeDir ?? os.homedir;
+  return path.resolve(value.replace(MIGRATION_HOME_SHORTHAND_RE, () => resolveHome()));
+}
+
+/** Check whether `dirPath` exists and is a directory, optionally rethrowing unexpected fs errors. */
+export async function isMigrationDirectory(
+  dirPath: string | undefined,
+  opts: { rethrowUnexpectedErrors?: boolean } = {},
+): Promise<boolean> {
+  if (!dirPath) {
+    return false;
+  }
+  const stat = await fs.stat(dirPath).catch((error: unknown) => {
+    if (opts.rethrowUnexpectedErrors) {
+      const code = errorCode(error);
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        throw error;
+      }
+    }
+    return undefined;
+  });
+  return stat?.isDirectory() === true;
+}
+
+/** Normalize an arbitrary migration identifier/name into a safe slug. */
+export function sanitizeMigrationName(name: string, opts: { maxLength?: number } = {}): string {
+  const normalized = name
+    .trim()
+    .toLowerCase()
+    .replaceAll(MIGRATION_UNSAFE_NAME_CHARS_RE, "-")
+    .replaceAll(MIGRATION_EDGE_DASHES_RE, "");
+  return opts.maxLength === undefined ? normalized : normalized.slice(0, opts.maxLength);
+}
+
+/** Read a JSON object file for migration discovery/planning with optional strict UTF-8/read checks. */
+export async function readMigrationJsonObject(
+  filePath: string | undefined,
+  opts: {
+    utf8ErrorLabel?: string | ((filePath: string) => string);
+    strictRead?: boolean;
+  } = {},
+): Promise<Record<string, unknown>> {
+  if (!filePath) {
+    return {};
+  }
+  let buffer: Buffer;
+  try {
+    buffer = (await readRegularFile({ filePath: await fs.realpath(filePath) })).buffer;
+  } catch (error) {
+    if (opts.strictRead) {
+      throw new Error(
+        `Failed reading text file ${filePath}: ${formatErrorMessage(error)}. Use an ordinary readable UTF-8 file and retry migration.`,
+        { cause: error },
+      );
+    }
+    return {};
+  }
+  let content: string;
+  if (opts.utf8ErrorLabel) {
+    const label =
+      typeof opts.utf8ErrorLabel === "function"
+        ? opts.utf8ErrorLabel(filePath)
+        : opts.utf8ErrorLabel;
+    content = decodeUtf8Input(buffer, label);
+  } else if (opts.strictRead) {
+    try {
+      content = decodeUtf8Input(buffer, "Source file");
+    } catch (error) {
+      throw new Error(
+        `Failed reading text file ${filePath}: ${formatErrorMessage(error)}. Use an ordinary readable UTF-8 file and retry migration.`,
+        { cause: error },
+      );
+    }
+  } else {
+    content = buffer.toString("utf8");
+  }
+  try {
+    return asNonArrayRecord(JSON.parse(content) as unknown);
+  } catch {
+    return {};
+  }
 }

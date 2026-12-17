@@ -7,7 +7,10 @@ import {
   mergeMigrationConfigValue,
   resolveMigrationConfigRuntime,
 } from "openclaw/plugin-sdk/migration";
-import type { PlannedMigrationTargets } from "openclaw/plugin-sdk/migration-runtime";
+import {
+  readMigrationJsonObject as readJsonObject,
+  type PlannedMigrationTargets,
+} from "openclaw/plugin-sdk/migration-runtime";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import type { MigrationItem, MigrationProviderContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
@@ -32,7 +35,6 @@ import {
   type CodexAuthCredential,
 } from "./auth-profile-target.js";
 import { readCodexCliCredentialsAsync, type CodexCliCredential } from "./cli-credentials.js";
-import { readJsonObject } from "./helpers.js";
 import { defaultCodexHome, type CodexSource } from "./source.js";
 
 const OPENAI_PROVIDER_ID = "openai";

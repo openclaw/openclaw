@@ -40,7 +40,6 @@ const PLUGIN_OWNED_FS_SAFE_IMPORTS: Record<
   "extensions/codex/src/app-server/remote-workspace-path.ts": allow("path", [
     "normalizeWindowsPathForComparison",
   ]),
-  "extensions/codex/src/migration/helpers.ts": allow("json", ["tryReadJson"]),
   "extensions/cua-computer/src/driver-artifact-verification.ts": allow("durability", [
     "sha256FileSync",
   ]),

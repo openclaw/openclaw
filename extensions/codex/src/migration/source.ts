@@ -1,6 +1,11 @@
 import path from "node:path";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { isPathInside } from "openclaw/plugin-sdk/file-access-runtime";
+import {
+  isMigrationDirectory as isDirectory,
+  resolveMigrationHomePath,
+  resolveMigrationUserHomeDir as resolveUserHomeDir,
+} from "openclaw/plugin-sdk/migration-runtime";
 import { pathExists } from "openclaw/plugin-sdk/security-runtime";
 import {
   defaultCodexAppInventoryCache,
@@ -24,7 +29,6 @@ import {
   withCodexAppServerJsonClient,
   type CodexAppServerScopedRequest,
 } from "../app-server/request.js";
-import { isDirectory, resolveHomePath, resolveUserHomeDir } from "./helpers.js";
 import {
   discoverCodexMemorySources,
   discoverPluginDirs,
@@ -80,8 +84,9 @@ type InstalledCuratedPlugin = {
 
 export function defaultCodexHome(): string {
   const configuredHome = process.env.CODEX_HOME;
-  return resolveHomePath(
+  return resolveMigrationHomePath(
     configuredHome !== undefined && configuredHome.length > 0 ? configuredHome : "~/.codex",
+    { trim: false, homeDir: resolveUserHomeDir },
   );
 }
 
@@ -440,7 +445,10 @@ function pluginNameFromSummary(summary: v2.PluginSummary): string | undefined {
 export async function discoverCodexSource(
   options: CodexSourceDiscoveryOptions = {},
 ): Promise<CodexSource> {
-  const codexHome = resolveHomePath(options.input?.trim() || defaultCodexHome());
+  const codexHome = resolveMigrationHomePath(options.input?.trim() || defaultCodexHome(), {
+    trim: false,
+    homeDir: resolveUserHomeDir,
+  });
   const codexSkillsDir = path.join(codexHome, "skills");
   const agentsSkillsDir = path.join(resolveUserHomeDir(), ".agents", "skills");
   const configPath = path.join(codexHome, "config.toml");
