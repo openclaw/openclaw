@@ -43,6 +43,12 @@ export function directThreadTitleRef(owner: Partial<DirectThreadTitleOwner>) {
     : undefined;
 }
 
+// Older private sessions can have a title before their first recorded origin.
+export function mayHavePrivateThreadTitle(entry: Pick<SessionEntry, "chatType" | "delivery">) {
+  const kind = entry.chatType ?? sessionDeliveryOrigin(entry)?.chatType;
+  return !kind || kind === "direct";
+}
+
 export function resolveSessionDeliveryDisplayName(
   entry?: Pick<
     SessionEntry,
@@ -51,8 +57,7 @@ export function resolveSessionDeliveryDisplayName(
   fallback = entry?.displayName,
 ) {
   const topicName = normalizeOptionalString(entry?.topicName);
-  const kind = entry?.chatType ?? sessionDeliveryOrigin(entry)?.chatType;
-  if (!entry || !topicName || (kind && kind !== "direct")) {
+  if (!entry || !topicName || !mayHavePrivateThreadTitle(entry)) {
     return fallback;
   }
   // Legacy rows may still have an inbound owner from before a delivery
