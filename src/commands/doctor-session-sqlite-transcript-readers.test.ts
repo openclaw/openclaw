@@ -1,8 +1,18 @@
 import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { prepareTranscriptPayload } from "../config/sessions/transcript-payload.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
+import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
+import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
+import { createLegacyWorkerPromptFixture } from "./doctor-session-legacy-worker-prompts.test-support.js";
 import { ReadOnlySqliteTranscriptReader } from "./doctor-session-sqlite-transcript-readers.js";
+import { scanDoctorSessionTranscripts } from "./doctor-session-transcript-scan.js";
+import { withDoctorSqliteMaintenanceLock } from "./doctor-sqlite-maintenance-lock.js";
 
 let database: ReturnType<typeof openNodeSqliteDatabase>;
 const accept = () => true;
@@ -253,3 +263,107 @@ it("keeps only exact digests and repair outputs for whole-session snapshots", ()
     sessionKey: "agent:main:large",
   });
 });
+
+const legacyReaderDirs = useAutoCleanupTempDirTracker(afterEach);
+
+it.each(["writable", "readonly"] as const)(
+  "preserves an admitted immutable source through worker inspection (%s)",
+  async (directoryMode) => {
+    const root = fs.realpathSync(legacyReaderDirs.make("legacy-immutable-reader-"));
+    const sourceDir = path.join(root, "source");
+    fs.mkdirSync(sourceDir);
+    const file = path.join(sourceDir, "agent.sqlite");
+    const fixture = createLegacyWorkerPromptFixture({ text: "Keep the attachment." });
+    {
+      using writer = openNodeSqliteDatabase(file);
+      writer.exec(
+        "PRAGMA journal_mode=WAL; CREATE TABLE transcript_events(session_id TEXT, seq INTEGER, created_at INTEGER, event_json TEXT); CREATE TABLE session_windows(session_id TEXT, session_key TEXT)",
+      );
+      const insert = writer.prepare("INSERT INTO transcript_events VALUES ('legacy', ?, 1, ?)");
+      fixture.events.forEach((event, seq) => insert.run(seq, JSON.stringify(event)));
+      writer.exec("INSERT INTO session_windows VALUES ('legacy', 'agent:main:legacy')");
+    }
+    expect(fs.existsSync(file + "-wal")).toBe(false);
+    expect(fs.existsSync(file + "-shm")).toBe(false);
+    const before = fs.readFileSync(file);
+    const sourceEntries = fs.readdirSync(sourceDir).toSorted();
+    const sidecarEvents = new Set<string>();
+    const watcher = fs.watch(sourceDir, (_event, filename) => {
+      if (filename && /agent\.sqlite-(?:wal|shm|journal)/u.test(filename)) {
+        sidecarEvents.add(filename);
+      }
+    });
+    if (directoryMode === "readonly") {
+      fs.chmodSync(sourceDir, 0o555);
+    }
+    const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "state") };
+    try {
+      await withDoctorSqliteMaintenanceLock({
+        env,
+        operation: "legacy immutable inspection proof",
+        run: async (authority) => {
+          const scope = createOpenClawDatabaseMaintenanceScope({
+            schemaMaintenance: true,
+            assertOwnerCurrent: () => authority.assertCurrent(),
+            assertDatabaseAccess: () => authority.assertCurrent(),
+          });
+          try {
+            await scope.run(() =>
+              withArtifactPreservingStateReads(
+                async () => {
+                  {
+                    using admitted = openSqliteReadOnlyDatabase(file);
+                    expect(() => admitted.exec("DELETE FROM transcript_events")).toThrow(
+                      /readonly/iu,
+                    );
+                  }
+                  const errors: unknown[] = [];
+                  let inspected = false;
+                  await scanDoctorSessionTranscripts(
+                    {
+                      cfg: {},
+                      env,
+                      targets: [{ agentId: "main", storePath: file, sqlitePath: file }],
+                      title: "Legacy inspection",
+                      failureLabel: "Legacy inspection failed",
+                      onError: (_message, error) => errors.push(error),
+                    },
+                    async ({ reader, sessionId }) => {
+                      const result = (await reader.userPromptRepairSnapshots([sessionId])).get(
+                        sessionId,
+                      );
+                      expect(result).toMatchObject({
+                        ok: true,
+                        cold: false,
+                        plan: { preservedIntervals: 0 },
+                      });
+                      if (!result?.ok) {
+                        throw new Error("Legacy inspection failed");
+                      }
+                      expect(result.plan.updates).toHaveLength(2);
+                      inspected = true;
+                    },
+                  );
+                  expect(errors).toEqual([]);
+                  expect(inspected).toBe(true);
+                  await setImmediate();
+                  expect(sidecarEvents.size).toBe(0);
+                  expect(fs.readFileSync(file)).toEqual(before);
+                  expect(fs.readdirSync(sourceDir).toSorted()).toEqual(sourceEntries);
+                },
+                { agentDatabases: true },
+              ),
+            );
+          } finally {
+            await scope.close();
+          }
+        },
+      });
+    } finally {
+      watcher.close();
+      fs.chmodSync(sourceDir, 0o755);
+    }
+    expect(fs.readFileSync(file)).toEqual(before);
+    expect(fs.readdirSync(sourceDir).toSorted()).toEqual(sourceEntries);
+  },
+);

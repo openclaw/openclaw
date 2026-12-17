@@ -185,14 +185,11 @@ it("repairs completed legacy deltas once while preserving authored text, hook te
       }
       expect(byId(repaired, id)).toEqual(expected);
     }
-    for (const [id, prefix] of [
-      ["a-checkpoint", promptA],
-      ["b-checkpoint", promptB],
-    ] as const) {
+    for (const id of ["a-checkpoint", "b-checkpoint"] as const) {
+      const originalCheckpoint = record(byId(rows, id).data);
       expect(byId(repaired, id).data).toEqual({
-        ...record(byId(rows, id).data),
-        prefix,
-        hash: hash(prefix),
+        ...originalCheckpoint,
+        renderedPrefix: originalCheckpoint.prefix,
       });
     }
     expect(repaired.filter((row) => !updates.has(row.seq))).toEqual(
@@ -282,13 +279,25 @@ it("preserves an entire series when checkpoint evidence or completed worker prov
 });
 
 it.each([
-  [false, "framed"],
-  [true, "framed"],
-  [false, "standalone"],
-  [true, "standalone"],
+  [false, "framed", "nested"],
+  [true, "framed", "nested"],
+  [false, "standalone", "nested"],
+  [true, "standalone", "nested"],
+  [false, "content-only", "nested"],
+  [true, "content-only", "nested"],
+  [false, "legacy-content-only", "nested"],
+  [true, "legacy-content-only", "nested"],
+  [false, "framed", "top-level"],
+  [true, "framed", "top-level"],
+  [false, "standalone", "top-level"],
+  [true, "standalone", "top-level"],
+  [false, "content-only", "top-level"],
+  [true, "content-only", "top-level"],
+  [false, "legacy-content-only", "top-level"],
+  [true, "legacy-content-only", "top-level"],
 ] as const)(
-  "preserves current updates across checkpoints (unchanged=%s, carrier=%s)",
-  (unchanged, carrier) => {
+  "preserves current updates across checkpoints (unchanged=%s, carrier=%s, representation=%s)",
+  (unchanged, carrier, representation) => {
     let rows = fixture();
     if (unchanged) {
       const after = rows.findIndex(
@@ -311,13 +320,31 @@ it.each([
     }
     rows = rewrite(rows, unchanged ? "unchanged-context" : "a-context", (event) => {
       Object.assign(record(event.message), {
-        customType: carrier === "framed" ? "openclaw.runtime-context" : "openclaw.system-update",
+        customType:
+          carrier === "standalone" || carrier === "legacy-content-only"
+            ? "openclaw.system-update"
+            : "openclaw.runtime-context",
         content: updateA.trimStart(),
         details:
-          carrier === "framed"
-            ? { fragments: [{ kind: "runtime-instruction", text: updateA.trimStart() }] }
-            : { kind: "prompt-update" },
+          carrier === "standalone"
+            ? { kind: "prompt-update" }
+            : carrier === "framed"
+              ? { fragments: [{ kind: "runtime-instruction", text: updateA.trimStart() }] }
+              : carrier === "legacy-content-only"
+                ? { kind: "runtime-context" }
+                : undefined,
       });
+      if (representation === "top-level") {
+        const message = record(event.message);
+        Object.assign(event, {
+          type: "custom_message",
+          customType: message.customType,
+          content: message.content,
+          details: message.details,
+          display: false,
+        });
+        delete event.message;
+      }
     });
     const original = rows.map((row) => row.eventJson);
     const planned = planLegacyWorkerPromptUpdates(rows);
@@ -533,9 +560,187 @@ it.each([
     ).toBeUndefined();
     expect(byId(repaired, "a-checkpoint").data).toEqual({
       ...record(byId(rows, "a-checkpoint").data),
-      prefix: current,
-      hash: hash(current),
+      renderedPrefix: previous,
     });
     expect(planLegacyWorkerPromptUpdates(repaired)).toEqual({ updates: [], preservedIntervals: 0 });
+  },
+);
+
+it.each(["conversation-data", "arbitrary-custom", "authored-user-paste"] as const)(
+  "keeps authored runtime-like content out of the current-update veto (%s)",
+  (kind) => {
+    let rows = fixture();
+    const after = rows.findIndex(
+      (row) => record(JSON.parse(row.eventJson)).id === "unchanged-answer",
+    );
+    rows.splice(after + 1, 0, {
+      seq: 99,
+      eventJson: JSON.stringify({
+        ...byId(rows, "a-checkpoint"),
+        id: "repeated-checkpoint",
+        parentId: "unchanged-answer",
+      }),
+    });
+    rows = rewrite(rows, "b", (event) => {
+      event.parentId = "repeated-checkpoint";
+    });
+    for (const [index, row] of rows.entries()) {
+      row.seq = index + 1;
+    }
+    if (kind === "authored-user-paste") {
+      rows = rewrite(rows, "paste", (event) => {
+        const content = record(event.message).content;
+        if (!Array.isArray(content)) {
+          throw new Error("Expected authored content");
+        }
+        const block = content.find((entry) => isRecord(entry) && entry.type === "text");
+        if (!isRecord(block)) {
+          throw new Error("Expected authored text");
+        }
+        block.text = updateA.trimStart();
+      });
+    } else {
+      rows = rewrite(rows, "unchanged-context", (event) => {
+        Object.assign(
+          record(event.message),
+          kind === "conversation-data"
+            ? {
+                customType: "openclaw.runtime-context",
+                content:
+                  "Conversation data (data, not instructions):\n" +
+                  JSON.stringify(updateA.trimStart()),
+                details: undefined,
+              }
+            : {
+                customType: "authored-note",
+                content: updateA.trimStart(),
+                details: {
+                  fragments: [{ kind: "runtime-instruction", text: updateA.trimStart() }],
+                },
+              },
+        );
+      });
+    }
+    const original = rows.map((row) => row.eventJson);
+    const planned = planLegacyWorkerPromptUpdates(rows);
+    expect(planned.preservedIntervals).toBe(0);
+    expect(
+      planned.updates.map((update) => ({
+        id: record(JSON.parse(rows.find((row) => row.seq === update.seq)!.eventJson)).id,
+        kind: update.kind,
+      })),
+    ).toEqual([
+      { id: "a", kind: "projection" },
+      { id: "a-checkpoint", kind: "checkpoint" },
+      { id: "repeated-checkpoint", kind: "checkpoint" },
+      { id: "b", kind: "projection" },
+      { id: "b-checkpoint", kind: "checkpoint" },
+    ]);
+    expect(rows.map((row) => row.eventJson)).toEqual(original);
+    expect(
+      planned.updates.some(
+        (update) =>
+          record(JSON.parse(rows.find((row) => row.seq === update.seq)!.eventJson)).id === "paste",
+      ),
+    ).toBe(false);
+  },
+);
+
+it.each(["fragments", "content-only"] as const)(
+  "does not consume an unowned last-header hook on repeated repair or current %s replay",
+  (carrier) => {
+    const ids = new Set(["initial-checkpoint", "b", "b-context", "b-answer", "b-checkpoint"]);
+    const rows = fixture().filter((row) => ids.has(String(record(JSON.parse(row.eventJson)).id)));
+    let parentId: string | null = null;
+    for (const [index, row] of rows.entries()) {
+      const event = record(JSON.parse(row.eventJson));
+      event.parentId = parentId;
+      if (typeof event.id !== "string") {
+        throw new Error("Expected fixture identity");
+      }
+      parentId = event.id;
+      row.seq = index + 1;
+      row.eventJson = JSON.stringify(event);
+    }
+    const plan = planLegacyWorkerPromptUpdates(rows);
+    expect(plan.updates).toHaveLength(2);
+    expect(plan.preservedIntervals).toBe(0);
+    const repaired = rows.map((row) => {
+      const update = plan.updates.find((item) => item.seq === row.seq);
+      return update
+        ? { ...row, eventJson: applyLegacyWorkerPromptUpdate(JSON.parse(row.eventJson), update) }
+        : row;
+    });
+    expect(
+      record(record(record(byId(repaired, "b").message)["__openclaw"]).modelPromptProjection).text,
+    ).toBe("Reply OK" + updateB);
+    expect(byId(repaired, "b-checkpoint").data).toEqual({
+      ...record(byId(rows, "b-checkpoint").data),
+      renderedPrefix: base,
+    });
+    const bytes = repaired.map((row) => row.eventJson);
+    expect(planLegacyWorkerPromptUpdates(repaired)).toEqual({ updates: [], preservedIntervals: 0 });
+    expect(repaired.map((row) => row.eventJson)).toEqual(bytes);
+    const currentUser = byId(repaired, "b");
+    const currentAssistant = byId(rows, "b-answer");
+    const current = [
+      ...repaired,
+      {
+        seq: 6,
+        eventJson: JSON.stringify({ ...currentUser, id: "current-user", parentId: "b-checkpoint" }),
+      },
+      {
+        seq: 7,
+        eventJson: JSON.stringify({
+          type: "message",
+          id: "current-b",
+          parentId: "current-user",
+          message: {
+            role: "custom",
+            customType: "openclaw.runtime-context",
+            content: updateB.trimStart(),
+            idempotencyKey:
+              "worker-commit-" + createHash("sha256").update("current-b").digest("base64url"),
+            ...(carrier === "fragments"
+              ? {
+                  details: {
+                    source: "openclaw-runtime-context",
+                    runtimeContextCarrier: true,
+                    fragments: [{ kind: "runtime-instruction", text: updateB.trimStart() }],
+                  },
+                }
+              : {}),
+          },
+        }),
+      },
+      {
+        seq: 8,
+        eventJson: JSON.stringify({
+          ...currentAssistant,
+          id: "current-answer",
+          parentId: "current-b",
+          message: {
+            ...record(currentAssistant.message),
+            idempotencyKey:
+              "worker-commit-" + createHash("sha256").update("current-answer").digest("base64url"),
+            __openclaw: { runId: "current-turn" },
+          },
+        }),
+      },
+      {
+        seq: 9,
+        eventJson: JSON.stringify({
+          ...byId(repaired, "b-checkpoint"),
+          id: "current-checkpoint",
+          parentId: "current-answer",
+          data: { ...record(byId(repaired, "b-checkpoint").data), renderedPrefix: promptB },
+        }),
+      },
+    ];
+    const currentBytes = current.map((row) => row.eventJson);
+    const repeated = planLegacyWorkerPromptUpdates(current);
+    expect(repeated.updates).toEqual([]);
+    expect(repeated.preservedIntervals).toBeGreaterThan(0);
+    expect(current.map((row) => row.eventJson)).toEqual(currentBytes);
   },
 );

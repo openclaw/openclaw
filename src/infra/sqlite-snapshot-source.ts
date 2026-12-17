@@ -11,9 +11,17 @@ import {
   artifactPreservingReads,
   isArtifactPreservingStateRead,
 } from "../state/artifact-preserving-state-reads.js";
-import { readCustodiedDrainedSqliteSource } from "../state/openclaw-state-maintenance-context.js";
+import {
+  getOpenClawDatabaseMaintenanceScope,
+  readCustodiedDrainedSqliteSource,
+} from "../state/openclaw-state-maintenance-context.js";
 import { getDatabaseEngineInput } from "./database-engine/context.js";
 import { openNodeSqliteDatabase, resolveImmutableSqliteFileUri } from "./node-sqlite.js";
+import type { SqliteDatabaseAdmissionLocation } from "./sqlite-database-admission-record.js";
+import {
+  resolveSqliteDatabaseFilePath,
+  retainSqliteDatabaseAdmissionForPath,
+} from "./sqlite-database-admission.js";
 import { SqliteSnapshotCleanupError } from "./sqlite-lifecycle-errors.js";
 import { prepareSqliteSnapshotFromLiveOwner } from "./sqlite-live-snapshot.js";
 import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-directory.js";
@@ -168,13 +176,23 @@ function assertCustodiedSourceUnchanged(pathname: string, before: BigIntStats): 
   }
 }
 
-export function openSqliteReadOnlyDatabase(
-  pathname: string,
-  options: Parameters<typeof openNodeSqliteDatabase>[1] = {},
-) {
+type SelectedSqliteReadOnlySource = {
+  location: string;
+  scope?: ArtifactReadScope;
+  release?: () => void;
+  assertCurrent?: () => void;
+};
+
+export type SqliteReadOnlyDatabaseSource = {
+  location: string;
+  admission: SqliteDatabaseAdmissionLocation;
+  assertCurrent: () => void;
+};
+
+function selectSqliteReadOnlySource(pathname: string): SelectedSqliteReadOnlySource {
   const scope = artifactPreservingReads.getStore();
   if (!scope || !isArtifactPreservingStateRead("agent", pathname)) {
-    return openNodeSqliteDatabase(pathname, { ...options, readOnly: true });
+    return { location: pathname };
   }
   const sourceIdentity = readDatabasePathIdentitySync(pathname);
   let snapshot = findArtifactSnapshot(scope, sourceIdentity);
@@ -185,31 +203,105 @@ export function openSqliteReadOnlyDatabase(
     const prepared = prepareSqliteReadOnlyLocationSync(pathname);
     snapshot = retainArtifactSnapshot(scope, prepared, sourceIdentity);
   }
-  const release = snapshot
-    ? retainSnapshotTempDirectory(snapshot.cleanupRoot ?? path.dirname(snapshot.location))
-    : undefined;
-  const native: { close?: () => void } = {};
-  const close = () => {
-    native.close?.();
-    release?.();
-    scope.readers.delete(close);
+  return {
+    location:
+      snapshot?.location ??
+      (drained ? resolveImmutableSqliteFileUri(sourceIdentity.canonicalPath) : pathname),
+    scope,
+    release: snapshot
+      ? retainSnapshotTempDirectory(snapshot.cleanupRoot ?? path.dirname(snapshot.location))
+      : undefined,
+    assertCurrent: drained
+      ? () => assertCustodiedSourceUnchanged(sourceIdentity.canonicalPath, drained)
+      : undefined,
   };
-  scope.readers.add(close);
-  const location =
-    snapshot?.location ??
-    (drained ? resolveImmutableSqliteFileUri(sourceIdentity.canonicalPath) : pathname);
-  const db = openNodeSqliteDatabase(location, { ...options, readOnly: true });
-  const dispose = db.close.bind(db);
-  native.close = () => {
-    if (db.isOpen) {
-      dispose();
-      if (drained) {
-        assertCustodiedSourceUnchanged(sourceIdentity.canonicalPath, drained);
+}
+
+function openSelectedSqliteReadOnlyDatabase(
+  source: SelectedSqliteReadOnlySource,
+  options: Parameters<typeof openNodeSqliteDatabase>[1],
+  expectedAdmissionIdentity?: string,
+) {
+  let database: ReturnType<typeof openNodeSqliteDatabase>;
+  try {
+    database = openNodeSqliteDatabase(
+      source.location,
+      { ...options, readOnly: true },
+      expectedAdmissionIdentity,
+    );
+  } catch (error) {
+    source.release?.();
+    throw error;
+  }
+  if (source.scope || source.release) {
+    const dispose = database.close.bind(database);
+    const close = () => {
+      if (database.isOpen) {
+        dispose();
+        source.assertCurrent?.();
       }
+      source.release?.();
+      source.scope?.readers.delete(close);
+    };
+    source.scope?.readers.add(close);
+    database.close = close;
+  }
+  return database;
+}
+
+export function openSqliteReadOnlyDatabase(
+  pathname: string,
+  options: Parameters<typeof openNodeSqliteDatabase>[1] = {},
+) {
+  return openSelectedSqliteReadOnlyDatabase(selectSqliteReadOnlySource(pathname), options);
+}
+
+export function openSqliteReadOnlyDatabaseWithSource(
+  pathname: string,
+  options: Parameters<typeof openNodeSqliteDatabase>[1] = {},
+) {
+  const selected = selectSqliteReadOnlySource(pathname);
+  const maintenance = getOpenClawDatabaseMaintenanceScope();
+  let retained: ReturnType<typeof retainSqliteDatabaseAdmissionForPath>;
+  try {
+    const physicalPath = resolveSqliteDatabaseFilePath(selected.location);
+    retained = physicalPath ? retainSqliteDatabaseAdmissionForPath(physicalPath) : undefined;
+    if (!retained) {
+      throw new Error("SQLite inspection source admission is unavailable");
     }
+    maintenance?.assertReadAdmission();
+  } catch (error) {
+    retained?.release();
+    selected.release?.();
+    throw error;
+  }
+  const lease = retained;
+  const database = openSelectedSqliteReadOnlyDatabase(
+    {
+      ...selected,
+      release: () => {
+        selected.release?.();
+        lease.release();
+      },
+    },
+    options,
+    lease.admissionIdentity,
+  );
+  const source: SqliteReadOnlyDatabaseSource = {
+    location: selected.location,
+    admission: {
+      identity: lease.admissionIdentity,
+      canonicalPath: lease.identity.canonicalPath,
+    },
+    assertCurrent: () => {
+      maintenance?.assertReadAdmission();
+      if (!database.isOpen || !lease.isCurrent()) {
+        throw new Error("SQLite inspection source is no longer current");
+      }
+      selected.assertCurrent?.();
+    },
   };
-  db.close = close;
-  return db;
+  return { database, source };
 }
 
 export async function prepareSqliteReadOnlyLocation(

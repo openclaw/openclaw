@@ -42,6 +42,8 @@ import {
 } from "./session-accessor.sqlite-archive-artifact.js";
 import type {
   SessionColdBatchInput,
+  LegacyWorkerPromptRepairSnapshot,
+  SqliteArchiveInspectionSource,
   SqliteArchiveOneShotWorkerData,
   SqliteArchiveSessionRequest,
   SqliteArchiveSessionResponse,
@@ -413,6 +415,7 @@ async function runArchiveSessionRequest(
   port: NonNullable<typeof parentPort>,
   env: NodeJS.ProcessEnv,
   message: unknown,
+  inspect?: (sessionId: string) => LegacyWorkerPromptRepairSnapshot,
 ): Promise<boolean> {
   // SAFETY: only the paired scoped archive owner sends this private port's requests.
   const request = message as
@@ -422,11 +425,29 @@ async function runArchiveSessionRequest(
   if (request.type === "close") {
     return false;
   }
+  if (inspect) {
+    if (
+      request.type !== "archive-operation" ||
+      request.operation !== "legacy-worker-prompt-snapshot" ||
+      typeof request.sessionId !== "string"
+    ) {
+      throw new Error("SQLite inspection session only permits transcript inspection");
+    }
+    port.postMessage({
+      type: "legacy-prompt-snapshot",
+      sessionId: request.sessionId,
+      result: inspect(request.sessionId),
+    } satisfies SqliteArchiveSessionResponse);
+    return true;
+  }
   if (request.type === "cold-mutation") {
     const { runColdMutationWorkerPort } =
       await import("./session-accessor.sqlite-mutation-worker.runtime.js");
     await runColdMutationWorkerPort(request.port, request.data, request.operationId);
     return true;
+  }
+  if (request.operation === "legacy-worker-prompt-snapshot") {
+    throw new Error("Transcript inspection requires an admitted read source");
   }
   let response: SqliteArchiveSessionResponse;
   if (request.operation === "cold-prepare") {
@@ -477,10 +498,11 @@ async function runArchiveSessionRequest(
 async function runArchiveSession(
   port: NonNullable<typeof parentPort>,
   env: NodeJS.ProcessEnv,
+  inspect?: (sessionId: string) => LegacyWorkerPromptRepairSnapshot,
 ): Promise<void> {
   for await (const messages of on(port, "message")) {
     cancelWorkerIdleGc();
-    if (!(await runArchiveSessionRequest(port, env, messages.pop()))) {
+    if (!(await runArchiveSessionRequest(port, env, messages.pop(), inspect))) {
       break;
     }
     scheduleWorkerIdleGc();
@@ -555,9 +577,52 @@ if (process.argv[2] === SQLITE_COLD_PREPARATION_CHILD && process.send) {
         }
       });
     } else if (operation === "archive-session") {
-      // SAFETY: the parent captures the state root before entering the scoped FIFO.
-      const data = workerData as { env: NodeJS.ProcessEnv };
-      await runArchiveSession(port, data.env);
+      if (Object.hasOwn(workerData, "inspection")) {
+        const input: unknown = workerData.inspection;
+        if (
+          !isRecord(input) ||
+          typeof input.location !== "string" ||
+          !isRecord(input.admission) ||
+          typeof input.admission.identity !== "string" ||
+          typeof input.admission.canonicalPath !== "string" ||
+          typeof input.sourceStorePath !== "string"
+        ) {
+          throw new Error("Invalid transcript inspection source");
+        }
+        const inspection: SqliteArchiveInspectionSource = {
+          location: input.location,
+          admission: {
+            identity: input.admission.identity,
+            canonicalPath: input.admission.canonicalPath,
+          },
+          sourceStorePath: input.sourceStorePath,
+        };
+        const { openNodeSqliteDatabase } = await import("../../infra/node-sqlite.js");
+        const { readLegacyWorkerPromptRepairSnapshot } =
+          await import("./session-cold-storage-read.worker.js");
+        const { isLegacyWorkerPromptUpdateCandidate, planLegacyWorkerPromptUpdates } =
+          await import("./legacy-worker-prompt-updates.js");
+        using database = openNodeSqliteDatabase(
+          inspection.location,
+          { readOnly: true },
+          inspection.admission.identity,
+        );
+        await runArchiveSession(port, {}, (sessionId) =>
+          runSqliteReadSnapshotSync(database, () =>
+            readLegacyWorkerPromptRepairSnapshot(
+              database,
+              sessionId,
+              inspection.sourceStorePath,
+              isLegacyWorkerPromptUpdateCandidate,
+              planLegacyWorkerPromptUpdates,
+            ),
+          ),
+        );
+      } else {
+        // SAFETY: the parent captures the state root before entering the scoped FIFO.
+        const data = workerData as { env: NodeJS.ProcessEnv };
+        await runArchiveSession(port, data.env);
+      }
     } else if (operation === "materialize") {
       // SAFETY: the paired archive owner constructs this private typed boot payload.
       const data = workerData as Extract<
@@ -598,41 +663,6 @@ if (process.argv[2] === SQLITE_COLD_PREPARATION_CHILD && process.send) {
         });
       }
       port.postMessage({ type: "done", results: [] }, []);
-      port.close();
-    } else if (operation === "legacy-worker-prompt-snapshot") {
-      const data: unknown = workerData;
-      if (
-        !isRecord(data) ||
-        typeof data.snapshotPath !== "string" ||
-        typeof data.sourceStorePath !== "string" ||
-        !Array.isArray(data.sessionIds) ||
-        !data.sessionIds.every((sessionId: unknown) => typeof sessionId === "string")
-      ) {
-        throw new Error("Invalid transcript inspection request");
-      }
-      const { snapshotPath, sourceStorePath, sessionIds } = data;
-      const { openNodeSqliteDatabase } = await import("../../infra/node-sqlite.js");
-      const { readLegacyWorkerPromptRepairSnapshot } =
-        await import("./session-cold-storage-read.worker.js");
-      const { isLegacyWorkerPromptUpdateCandidate, planLegacyWorkerPromptUpdates } =
-        await import("./legacy-worker-prompt-updates.js");
-      {
-        using database = openNodeSqliteDatabase(snapshotPath, {
-          readOnly: true,
-        });
-        for (const sessionId of sessionIds) {
-          const result = runSqliteReadSnapshotSync(database, () =>
-            readLegacyWorkerPromptRepairSnapshot(
-              database,
-              sessionId,
-              sourceStorePath,
-              isLegacyWorkerPromptUpdateCandidate,
-              planLegacyWorkerPromptUpdates,
-            ),
-          );
-          port.postMessage({ type: "done", results: [{ sessionId, ...result }] }, []);
-        }
-      }
       port.close();
     } else if (operation === "maintenance-size") {
       const { readSessionTranscriptJsonlBytesInDatabase } =

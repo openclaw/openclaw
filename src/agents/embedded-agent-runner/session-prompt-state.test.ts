@@ -2,13 +2,25 @@ import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
 import { publishRuntimeToolInputSchema } from "@openclaw/ai/internal/tool-schema";
 import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { convertToLlm } from "../../../packages/agent-core/src/harness/messages.js";
+import { createLegacyWorkerPromptFixture } from "../../commands/doctor-session-legacy-worker-prompts.test-support.js";
+import {
+  applyLegacyWorkerPromptUpdate,
+  planLegacyWorkerPromptUpdates,
+} from "../../config/sessions/legacy-worker-prompt-updates.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { bindAgentToolListingScope, bindAgentToolNodeInvocation } from "../agent-tool-metadata.js";
 import type { CodeModeConfig } from "../code-mode-config.types.js";
 import { runUntilCompleted } from "../code-mode.test-support.js";
 import { readGitHubPublicationToolSelection } from "../github-tool-identity-config.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../harness/tool-surface-bridge.js";
+import {
+  escapeInternalRuntimeContextDelimiters,
+  projectRuntimeContextFragments,
+  type RuntimeContextFragment,
+} from "../internal-runtime-context.js";
 import { resolveBuiltInModelProfile } from "../model-profiles/built-in.js";
 import { projectAgentToolDefinition } from "../prepared-tool-definition.js";
 import { canonicalizeSessionEntry } from "../sessions/session-manager-persistence-entry.js";
@@ -21,6 +33,7 @@ import { createComputerTool } from "../tools/computer-tool.js";
 import { log } from "./logger.js";
 import { prepareMemoryFlushPrefix } from "./run/memory-flush-prefix.js";
 import { selectSessionToolPolicyDigest } from "./run/participation-tool-series.js";
+import { buildRuntimeContextCustomMessage } from "./run/runtime-context-prompt.js";
 import type { EmbeddedRunAttemptParams } from "./run/types.js";
 import {
   clearEmbeddedSessionPromptStates,
@@ -1940,4 +1953,137 @@ describe("embedded session active project keys", () => {
     expect(prepare("session-one", null)).toEqual(["repo-a"]);
     expect(prepare("session-two", null)).toEqual([]);
   });
+});
+
+it("reconciles repaired legacy history from the original pin without consuming hook text", async () => {
+  const fixture = createLegacyWorkerPromptFixture({
+    text: "Keep the attachment.",
+    imageData: "image",
+    rule: "Rule B.",
+  });
+  fixture.user.message["__openclaw"].modelPromptProjection.text =
+    "Unowned hook instructions.\n" + fixture.user.message["__openclaw"].modelPromptProjection.text;
+  const rows = fixture.events.map((event, seq) => ({ seq, eventJson: JSON.stringify(event) }));
+  const planned = planLegacyWorkerPromptUpdates(rows);
+  expect(planned.preservedIntervals).toBe(0);
+  expect(planned.updates).toHaveLength(2);
+  const updates = new Map(planned.updates.map((update) => [update.seq, update]));
+  const repaired = rows.map((row) => {
+    const update = updates.get(row.seq);
+    return update
+      ? { ...row, eventJson: applyLegacyWorkerPromptUpdate(JSON.parse(row.eventJson), update) }
+      : row;
+  });
+  const saved: unknown = JSON.parse(repaired.at(-1)!.eventJson);
+  if (!isRecord(saved) || !isRecord(saved.data) || typeof saved.id !== "string") {
+    throw new Error("Expected repaired checkpoint");
+  }
+  const retainedUser: unknown = JSON.parse(repaired[1]!.eventJson);
+  expect(retainedUser).toMatchObject({
+    message: {
+      __openclaw: {
+        modelPromptProjection: {
+          version: 1,
+          text: "Unowned hook instructions.\nKeep the attachment.",
+        },
+      },
+    },
+  });
+  expect(planLegacyWorkerPromptUpdates(repaired)).toEqual({ updates: [], preservedIntervals: 0 });
+  const entries: SessionEntry[] = [
+    {
+      type: "custom",
+      id: saved.id,
+      parentId: null,
+      timestamp: "2026-12-12T12:00:00.000Z",
+      customType: "openclaw.system-prompt",
+      data: saved.data,
+    },
+  ];
+  const id = "repaired-legacy-pin-current-loader";
+  sessionIds.add(id);
+  using lease = retainEmbeddedSessionPromptState(id);
+  const prepared = prepareSessionSystemPrompt({
+    state: lease.state,
+    routeKey: fixture.checkpoint.routeKey,
+    systemPrompt: fixture.renderedPrefix,
+    entries,
+  });
+  expect(prepared.restart).toBe(false);
+  expect(prepared.systemPrompt).toBe(fixture.checkpoint.prefix);
+  const history = repaired.map((row) => {
+    const event: unknown = JSON.parse(row.eventJson);
+    return isRecord(event) && event.type === "message" ? event.message : event;
+  });
+  const update = prepared.updateFor(history);
+  expect(update?.customType).toBe("openclaw.system-update");
+  expect(update?.content).toBe(updateHeading + "## Rules\nRule B.\n");
+  if (!update) {
+    throw new Error("Expected the current prompt update");
+  }
+  const fragments: RuntimeContextFragment[] = [
+    {
+      kind: "runtime-instruction",
+      text: escapeInternalRuntimeContextDelimiters(update.content.trimEnd()),
+    },
+  ];
+  const carrier = buildRuntimeContextCustomMessage(
+    projectRuntimeContextFragments(fragments),
+    fragments,
+  );
+  if (!carrier) {
+    throw new Error("Expected the current worker carrier");
+  }
+  expect(convertToLlm([carrier])).toEqual([
+    {
+      role: "user",
+      content:
+        "OpenClaw runtime context:\n" +
+        updateHeading +
+        "## Rules\nRule B.\nEnd OpenClaw runtime context.",
+      timestamp: carrier.timestamp,
+      runtimeContext: {},
+      runtimeContextCarrier: true,
+    },
+  ]);
+  expect(prepared.updateFor([...history, update])).toBe(update);
+  expect(saved.data).toEqual({
+    ...fixture.checkpoint,
+    restart: false,
+    renderedPrefix: fixture.checkpoint.prefix,
+  });
+  expect(saved.data.prefix).toBe(fixture.checkpoint.prefix);
+  expect(saved.data.hash).toBe(fixture.checkpoint.hash);
+  expect(rows[1]!.eventJson).toContain("Unowned hook instructions.");
+  appendUpdate(entries, carrier, "delivered-current-b");
+  prepared.commit();
+  await persistSessionSystemPrompt(lease.state, checkpointWriter(entries));
+  expect(entries.at(-1)).toMatchObject({
+    data: {
+      prefix: fixture.checkpoint.prefix,
+      hash: fixture.checkpoint.hash,
+      renderedPrefix: fixture.renderedPrefix,
+    },
+  });
+  const retainedHistory = [...history, carrier];
+  const unchanged = prepareSessionSystemPrompt({
+    state: lease.state,
+    routeKey: fixture.checkpoint.routeKey,
+    systemPrompt: fixture.renderedPrefix,
+    entries,
+  });
+  expect(unchanged.systemPrompt).toBe(fixture.checkpoint.prefix);
+  expect(unchanged.updateFor(retainedHistory)).toBeUndefined();
+  const reloadId = id + "-reload";
+  sessionIds.add(reloadId);
+  using reloaded = retainEmbeddedSessionPromptState(reloadId);
+  const restored = prepareSessionSystemPrompt({
+    state: reloaded.state,
+    routeKey: fixture.checkpoint.routeKey,
+    systemPrompt: fixture.renderedPrefix,
+    entries,
+  });
+  expect(restored.restart).toBe(false);
+  expect(restored.systemPrompt).toBe(fixture.checkpoint.prefix);
+  expect(restored.updateFor(retainedHistory)).toBeUndefined();
 });

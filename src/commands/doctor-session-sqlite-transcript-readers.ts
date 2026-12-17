@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { planLegacyWorkerPromptUpdates } from "../config/sessions/legacy-worker-prompt-updates.js";
-import type { SqliteArchiveOneShotWorkerData } from "../config/sessions/session-accessor.sqlite-archive-types.js";
+import type { LegacyWorkerPromptRepairSnapshot } from "../config/sessions/session-accessor.sqlite-archive-types.js";
 import {
   appendSqliteTranscriptSnapshotDigestRow,
   createEmptySqliteTranscriptSnapshotDigest,
@@ -16,18 +15,10 @@ import {
 } from "../config/sessions/transcript-payload.js";
 import { executeSqliteQuerySync, iterateSqliteQuerySync } from "../infra/kysely-sync.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
+import type { SqliteReadOnlyDatabaseSource } from "../infra/sqlite-snapshot-source.js";
 import { tableExists, tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 
 type TranscriptSnapshotDigest = SqliteTranscriptSnapshotDigest;
-
-type ReadOnlyUserPromptRepairSnapshot =
-  | {
-      ok: true;
-      snapshot: TranscriptSnapshotDigest;
-      plan: ReturnType<typeof planLegacyWorkerPromptUpdates>;
-      cold: boolean;
-    }
-  | { ok: false; error: unknown };
 
 type ReadOnlyTranscriptSnapshot =
   | {
@@ -58,6 +49,7 @@ export class ReadOnlySqliteTranscriptReader {
   constructor(
     private readonly database: DatabaseSync,
     private readonly sourceStorePath?: string,
+    private readonly source?: SqliteReadOnlyDatabaseSource,
   ) {
     this.compressed = tableHasColumn(database, "transcript_events", "event_zstd");
     this.eventJsonSql = this.compressed
@@ -234,43 +226,24 @@ export class ReadOnlySqliteTranscriptReader {
 
   async userPromptRepairSnapshots(
     sessionIds: readonly string[],
-  ): Promise<Map<string, ReadOnlyUserPromptRepairSnapshot>> {
+  ): Promise<Map<string, LegacyWorkerPromptRepairSnapshot>> {
+    const signal = resolveSqliteInspectionSignal();
+    signal?.throwIfAborted();
     if (sessionIds.length === 0) {
       return new Map();
     }
-    try {
-      const snapshotPath = this.database.location();
-      if (!snapshotPath) {
-        throw new Error("Transcript inspection requires a file-backed snapshot");
-      }
-      const { runSqliteTranscriptArchiveWorkerOperation } =
-        await import("../config/sessions/session-accessor.sqlite-archive.js");
-      const results = await runSqliteTranscriptArchiveWorkerOperation<
-        ReadOnlyUserPromptRepairSnapshot & { sessionId: string }
-      >({
-        expectedMessageType: "done",
-        signal: resolveSqliteInspectionSignal(),
-        nativeLocations: [snapshotPath],
-        workerData: {
-          type: "sqlite-transcript-archive-v2",
-          operation: "legacy-worker-prompt-snapshot",
-          snapshotPath,
-          sourceStorePath: this.sourceStorePath ?? snapshotPath,
-          sessionIds,
-        } satisfies SqliteArchiveOneShotWorkerData,
-      });
-      if (results.length !== sessionIds.length) {
-        throw new Error("Transcript inspection returned incomplete snapshots");
-      }
-      return new Map(results.map((result) => [result.sessionId, result]));
-    } catch {
-      return new Map(
-        sessionIds.map((sessionId) => [
-          sessionId,
-          { ok: false, error: new Error("Transcript contains unreadable or malformed rows") },
-        ]),
-      );
+    const source = this.source;
+    if (!source) {
+      throw new Error("Transcript inspection requires an admitted source");
     }
+    const { readLegacyWorkerPromptRepairSnapshots } =
+      await import("../config/sessions/session-accessor.sqlite-archive.js");
+    return readLegacyWorkerPromptRepairSnapshots({
+      source,
+      sourceStorePath: this.sourceStorePath ?? source.admission.canonicalPath,
+      sessionIds,
+      signal,
+    });
   }
 
   headerlessSnapshot(

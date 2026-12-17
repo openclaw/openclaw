@@ -137,6 +137,7 @@ export function createSqliteDatabaseAdmissionReader(owner: {
     const current = state.registry.prepareLocation(location);
     return {
       location,
+      admissionIdentity: record.identity,
       identity: { ...record.physicalIdentity, canonicalPath: record.location },
       isCurrent: () => !released && current() === record,
       release(this: void) {

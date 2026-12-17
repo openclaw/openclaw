@@ -192,7 +192,7 @@ async function verifyMemory({
         };
         append(point, {
           ...point,
-          data: { ...point.data, prefix: turn.renderedPrefix, hash: hash(turn.renderedPrefix) },
+          data: { ...point.data, renderedPrefix: point.data.prefix },
         });
         continue;
       }
@@ -427,9 +427,7 @@ async function verifyMemory({
           data: {
             ...fixture.checkpoint,
             restart: false,
-            renderedPrefix: fixture.renderedPrefix,
-            prefix: fixture.renderedPrefix,
-            hash: hash(fixture.renderedPrefix),
+            renderedPrefix: fixture.checkpoint.prefix,
           },
         },
       },

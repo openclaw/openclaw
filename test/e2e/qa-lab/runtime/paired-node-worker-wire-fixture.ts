@@ -782,6 +782,36 @@ export async function createPairedNodeWorkerHost(
       const failures = [...connectionCleanup, ...cleanup].flatMap((result) =>
         result.status === "rejected" ? [result.reason] : [],
       );
+      if (failures.length === 0) {
+        try {
+          const [auth, agents, state, paths, admissions] = await Promise.all([
+            import("../../../../src/agents/auth-profiles/sqlite.js"),
+            import("../../../../src/state/openclaw-agent-db.js"),
+            import("../../../../src/state/openclaw-state-db.js"),
+            import("../../../../src/state/openclaw-state-db.paths.js"),
+            import("../../../../src/infra/sqlite-database-admission.js"),
+          ]);
+          const databasePath = paths.resolveOpenClawStateSqlitePath(nodeEnv);
+          const rootPath = paths.resolveOpenClawStateDirForDatabasePath(databasePath);
+          auth.closeAuthProfileReadPool({ kind: "root", rootPath });
+          await agents.closeOpenClawAgentDatabasesAsync(rootPath);
+          await state.closeOpenClawStateDatabaseByPathAsync(databasePath);
+          const ownedLocations = () =>
+            [...admissions.captureSqliteDatabaseDescriptorCustodyLocations()].filter((location) =>
+              location.startsWith(rootPath + path.sep),
+            );
+          for (const location of ownedLocations()) {
+            admissions.retireSqliteDatabaseAdmissionForPath(location, {
+              requireSoleDescriptor: true,
+            });
+          }
+          if (ownedLocations().length > 0) {
+            throw new Error("paired node state descriptor custody remains held");
+          }
+        } catch (error) {
+          failures.push(error);
+        }
+      }
       if (failures.length === 1) {
         throw failures[0];
       }

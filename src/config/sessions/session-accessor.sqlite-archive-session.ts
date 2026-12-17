@@ -9,6 +9,8 @@ import {
   isWorkerIdleForPressure,
   WorkerTaskError,
 } from "@openclaw/worker-runtime";
+import { createSqliteLifecycleAggregateError } from "../../infra/sqlite-lifecycle-errors.js";
+import type { SqliteReadOnlyDatabaseSource } from "../../infra/sqlite-snapshot-source.js";
 import { markWorkerRetirement } from "../../infra/worker-cpu.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -81,7 +83,7 @@ export async function withSqliteTranscriptArchiveSession<T>(
     current.assertCurrent();
     return run();
   }
-  const session = new ArchiveSession(options);
+  const session = new ArchiveSession({ options });
   try {
     const result = await sessions.context.run(session, run);
     await session.release();
@@ -92,7 +94,36 @@ export async function withSqliteTranscriptArchiveSession<T>(
   }
 }
 
+export async function withSqliteTranscriptArchiveInspection<T>(
+  source: SqliteReadOnlyDatabaseSource,
+  sourceStorePath: string,
+  run: () => Promise<T>,
+): Promise<T> {
+  const session = new ArchiveSession({ inspection: { source, sourceStorePath } });
+  let result: T;
+  try {
+    result = await sessions.context.run(session, run);
+  } catch (error) {
+    try {
+      await session.close();
+    } catch (cleanupError) {
+      throw createSqliteLifecycleAggregateError(
+        [error, cleanupError],
+        "SQLite inspection and cleanup failed",
+        error,
+      );
+    }
+    throw error;
+  }
+  await session.close();
+  return result;
+}
+
 type SqliteArchiveResponseByOperation = {
+  "legacy-worker-prompt-snapshot": Extract<
+    SqliteArchiveSessionResponse,
+    { type: "legacy-prompt-snapshot" }
+  >;
   "cold-prepare": Extract<SqliteArchiveSessionResponse, { type: "cold-prepared" }>;
   materialize: Extract<SqliteArchiveSessionResponse, { type: "done" }>;
   publish: Extract<SqliteArchiveSessionResponse, { type: "published" }>;
@@ -126,53 +157,72 @@ export function runScopedSqliteArchiveMutation<T>(
   return session.mutate(data, createWorker, run);
 }
 
+type ArchiveInspectionOwner = {
+  inspection: { source: SqliteReadOnlyDatabaseSource; sourceStorePath: string };
+};
+
+type ArchiveSessionOwner =
+  | ArchiveInspectionOwner
+  | {
+      options: { agentId: string; path: string; env: { OPENCLAW_STATE_DIR: string } };
+      state: ReturnType<typeof captureOpenClawStateDatabaseReadAdmission>;
+      unregisterAgent: () => void;
+      unregisterState: () => void;
+    };
+
 class ArchiveSession {
-  private readonly options: { agentId: string; path: string; env: { OPENCLAW_STATE_DIR: string } };
-  private readonly state;
-  private readonly unregisterAgent: () => void;
-  private readonly unregisterState: () => void;
+  private readonly owner: ArchiveSessionOwner;
   private connection?: ArchiveConnection;
   private dispatched?: Promise<unknown>;
   private revoked = false;
   private released = false;
 
-  constructor(options: OpenClawAgentDatabaseOptions) {
+  constructor(input: { options: OpenClawAgentDatabaseOptions } | ArchiveInspectionOwner) {
+    if ("inspection" in input) {
+      input.inspection.source.assertCurrent();
+      this.owner = input;
+      return;
+    }
+    const { options } = input;
     const env = { ...(options.env ?? process.env) };
     env.OPENCLAW_STATE_DIR = resolveStateDir(env);
-    this.options = {
+    const capturedOptions = {
       agentId: normalizeAgentId(options.agentId),
       env: { OPENCLAW_STATE_DIR: env.OPENCLAW_STATE_DIR },
       path: resolveOpenClawAgentSqlitePath({ ...options, env }),
     };
-    this.state = captureOpenClawStateDatabaseReadAdmission(
+    const state = captureOpenClawStateDatabaseReadAdmission(
       options.database?.path ?? resolveOpenClawStateSqlitePath(env),
     );
-    this.unregisterAgent = registerOpenClawAgentDatabaseAsyncResource({
-      agentId: this.options.agentId,
-      path: this.options.path,
+    const unregisterAgent = registerOpenClawAgentDatabaseAsyncResource({
+      agentId: capturedOptions.agentId,
+      path: capturedOptions.path,
       revoke: () => {
         this.revoked = true;
       },
       close: () => this.close(),
     });
     try {
-      this.unregisterState = registerOpenClawStateDatabaseAsyncResource({
-        admission: this.state,
+      const unregisterState = registerOpenClawStateDatabaseAsyncResource({
+        admission: state,
         close: () => this.close(),
       });
+      this.owner = { options: capturedOptions, state, unregisterAgent, unregisterState };
     } catch (error) {
-      this.unregisterAgent();
+      unregisterAgent();
       throw error;
     }
   }
 
   matches(options: OpenClawAgentDatabaseOptions): boolean {
+    const owner = this.owner;
     return (
+      !("inspection" in owner) &&
       !this.revoked &&
       !this.released &&
-      this.options.agentId === normalizeAgentId(options.agentId) &&
-      this.options.path === resolveOpenClawAgentSqlitePath(options) &&
-      this.state.databasePath ===
+      owner.options.agentId === normalizeAgentId(options.agentId) &&
+      owner.options.path === resolveOpenClawAgentSqlitePath(options) &&
+      owner.state.databasePath ===
         path.resolve(options.database?.path ?? resolveOpenClawStateSqlitePath(options.env))
     );
   }
@@ -181,7 +231,11 @@ class ArchiveSession {
     if (this.revoked || this.released) {
       throw new Error("SQLite archive session was revoked");
     }
-    this.state.assertCurrent();
+    if ("inspection" in this.owner) {
+      this.owner.inspection.source.assertCurrent();
+    } else {
+      this.owner.state.assertCurrent();
+    }
   }
 
   async run(
@@ -189,14 +243,20 @@ class ArchiveSession {
     createWorker: (data: object) => Worker,
   ): Promise<SqliteArchiveSessionResponse> {
     this.assertCurrent();
-    if (
-      request.operation === "cold-prepare"
+    const owner = this.owner;
+    if ("inspection" in owner) {
+      if (request.operation !== "legacy-worker-prompt-snapshot") {
+        throw new Error("SQLite inspection session only permits transcript inspection");
+      }
+    } else if (
+      request.operation === "legacy-worker-prompt-snapshot" ||
+      (request.operation === "cold-prepare"
         ? !this.matches(request.input.databaseOptions)
         : request.plans.some(
             (plan) =>
-              normalizeAgentId(plan.agentId) !== this.options.agentId ||
-              path.resolve(plan.databasePath) !== this.options.path,
-          )
+              normalizeAgentId(plan.agentId) !== owner.options.agentId ||
+              path.resolve(plan.databasePath) !== owner.options.path,
+          ))
     ) {
       throw new Error("SQLite archive request changed its captured database owner");
     }
@@ -342,14 +402,19 @@ class ArchiveSession {
     run: (connection: ArchiveConnection) => Promise<T>,
   ): Promise<T> {
     this.assertCurrent();
-    const previous = sessions.warm;
+    const owner = this.owner;
+    const inspection = "inspection" in owner;
+    const previous = inspection ? undefined : sessions.warm;
     if (previous && previous !== this) {
+      const previousOwner = previous.owner;
       if (previous.connection) {
         clearArchiveIdle(previous.connection);
       }
       if (
+        !("inspection" in owner) &&
+        !("inspection" in previousOwner) &&
         !previous.revoked &&
-        previous.options.env.OPENCLAW_STATE_DIR === this.options.env.OPENCLAW_STATE_DIR &&
+        previousOwner.options.env.OPENCLAW_STATE_DIR === owner.options.env.OPENCLAW_STATE_DIR &&
         !previous.connection?.retiring &&
         !previous.connection?.failure &&
         !previous.connection?.didExit
@@ -371,7 +436,9 @@ class ArchiveSession {
     await this.connection?.retiring;
     this.assertCurrent();
     const connection = (this.connection ??= this.start(createWorker));
-    sessions.warm = this;
+    if (!inspection) {
+      sessions.warm = this;
+    }
     connection.worker.ref();
     const dispatched = Promise.resolve().then(() => run(connection));
     this.dispatched = dispatched;
@@ -380,13 +447,16 @@ class ArchiveSession {
       this.assertCurrent();
       return result;
     } catch (error) {
+      if (inspection) {
+        connection.failure ??= toStringifiedError(error);
+      }
       await this.retire();
       throw error;
     } finally {
       if (this.dispatched === dispatched) {
         this.dispatched = undefined;
       }
-      if (!connection.retiring && !connection.didExit && !connection.failure) {
+      if (!inspection && !connection.retiring && !connection.didExit && !connection.failure) {
         connection.idle.arm(connection, 5 * 60_000, () =>
           this.retireIdle(connection, "idle_timeout"),
         );
@@ -402,10 +472,19 @@ class ArchiveSession {
   }
 
   private start(createWorker: (data: object) => Worker): ArchiveConnection {
+    const owner = this.owner;
     const worker = createWorker({
       type: "sqlite-transcript-archive-v2",
       operation: "archive-session",
-      env: this.options.env,
+      ...("inspection" in owner
+        ? {
+            inspection: {
+              location: owner.inspection.source.location,
+              admission: owner.inspection.source.admission,
+              sourceStorePath: owner.inspection.sourceStorePath,
+            },
+          }
+        : { env: owner.options.env }),
     });
     const connection: ArchiveConnection = {
       worker,
@@ -446,8 +525,29 @@ class ArchiveSession {
       if (!connection.didExit) {
         try {
           connection.worker.postMessage({ type: "close" }, []);
-        } catch {
-          await connection.worker.terminate();
+        } catch (error) {
+          if ("inspection" in this.owner) {
+            const closeError = toStringifiedError(error);
+            connection.failure = connection.failure
+              ? createSqliteLifecycleAggregateError(
+                  [connection.failure, closeError],
+                  "SQLite inspection worker retirement failed",
+                  connection.failure,
+                )
+              : closeError;
+            watchSqliteWorkerSettlement(connection.exited);
+            try {
+              await connection.worker.terminate();
+            } catch (terminationError) {
+              connection.failure = createSqliteLifecycleAggregateError(
+                [connection.failure, terminationError],
+                "SQLite inspection worker retirement failed",
+                connection.failure,
+              );
+            }
+          } else {
+            await connection.worker.terminate();
+          }
         }
       }
       await connection.exited;
@@ -459,11 +559,18 @@ class ArchiveSession {
       if (sessions.warm === this) {
         sessions.warm = undefined;
       }
+      if ("inspection" in this.owner && connection.failure) {
+        throw connection.failure;
+      }
     })());
   }
 
   async release(): Promise<void> {
     this.released = true;
+    if ("inspection" in this.owner) {
+      await this.close();
+      return;
+    }
     const connection = this.connection;
     if (
       connection &&
@@ -496,7 +603,9 @@ class ArchiveSession {
   async close(): Promise<void> {
     this.revoked = true;
     await this.retire();
-    this.unregisterAgent();
-    this.unregisterState();
+    if (!("inspection" in this.owner)) {
+      this.owner.unregisterAgent();
+      this.owner.unregisterState();
+    }
   }
 }

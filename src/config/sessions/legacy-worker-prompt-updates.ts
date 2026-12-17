@@ -1,6 +1,10 @@
 import { stripSystemPromptCacheBoundary as stripCacheBoundary } from "@openclaw/ai/internal/shared";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  getOpenClawSystemUpdateKind,
+  readRuntimeContextFragments,
+} from "../../agents/internal-runtime-context.js";
 
 export type LegacyWorkerPromptUpdateRow = { seq: number; eventJson: string };
 export type LegacyWorkerPromptUpdate =
@@ -174,6 +178,25 @@ function isRetirement(data: unknown): boolean {
 
 function planningEvent(event: Record<string, unknown>): Record<string, unknown> {
   const type = typeof event.type === "string" ? event.type : undefined;
+  const carrier =
+    type === "custom_message"
+      ? {
+          role: "custom",
+          customType: event.customType,
+          content: event.content,
+          details: event.details,
+        }
+      : type === "message"
+        ? event.message
+        : undefined;
+  const hasPromptUpdate =
+    isRecord(carrier) &&
+    carrier.role === "custom" &&
+    (getOpenClawSystemUpdateKind(carrier) === "prompt-update" ||
+      readRuntimeContextFragments(carrier).some(
+        (fragment) =>
+          fragment.kind === "runtime-instruction" && fragment.text.startsWith(UPDATE_HEADER),
+      ));
   if (type === "message" && isRecord(event.message)) {
     const message = event.message;
     const projection = message.role === "user" ? projectionOf(message) : undefined;
@@ -188,25 +211,13 @@ function planningEvent(event: Record<string, unknown>): Record<string, unknown> 
     const metadata = isRecord(message["__openclaw"]) ? message["__openclaw"] : undefined;
     return {
       type,
+      hasPromptUpdate,
       message: {
         role: typeof message.role === "string" ? message.role : undefined,
         workerCommit:
           (candidate || typeof message.idempotencyKey === "string") &&
           WORKER_COMMIT.test(String(message.idempotencyKey)),
         customType: typeof message.customType === "string" ? message.customType : undefined,
-        hasPromptUpdate:
-          message.role === "custom" &&
-          isRecord(message.details) &&
-          ((message.customType === "openclaw.system-update" &&
-            message.details.kind === "prompt-update") ||
-            (Array.isArray(message.details.fragments) &&
-              message.details.fragments.some(
-                (fragment) =>
-                  isRecord(fragment) &&
-                  fragment.kind === "runtime-instruction" &&
-                  typeof fragment.text === "string" &&
-                  fragment.text.startsWith(UPDATE_HEADER),
-              ))),
         details: {
           kind:
             isRecord(message.details) && typeof message.details.kind === "string"
@@ -266,7 +277,11 @@ function planningEvent(event: Record<string, unknown>): Record<string, unknown> 
       },
     };
   }
-  return { type, customType: typeof event.customType === "string" ? event.customType : undefined };
+  return {
+    type,
+    hasPromptUpdate,
+    customType: typeof event.customType === "string" ? event.customType : undefined,
+  };
 }
 
 function completedTurn(interval: Entry[], route: string[]): Entry | undefined {
@@ -513,9 +528,7 @@ export function planLegacyWorkerPromptUpdates(rows: Iterable<LegacyWorkerPromptU
           point.data.historyId === point.historyBoundaryId &&
           !Object.hasOwn(point.data, "permissionNotice"),
       ) &&
-      !chain
-        .slice(first.index + 1, end)
-        .some((entry) => messageOf(entry)?.hasPromptUpdate === true);
+      !chain.slice(first.index + 1, end).some((entry) => entry.event.hasPromptUpdate === true);
     let before = first;
     for (const point of remaining) {
       if (before.renderedPrefix === point.renderedPrefix) {
@@ -562,11 +575,15 @@ export function applyLegacyWorkerPromptUpdate(
     throw new Error("Transcript repair row is unavailable");
   }
   if (update.kind === "checkpoint") {
-    if (!isRecord(event.data) || typeof event.data.renderedPrefix !== "string") {
+    if (
+      !isRecord(event.data) ||
+      typeof event.data.prefix !== "string" ||
+      event.data.hash !== sha256Hex(event.data.prefix) ||
+      typeof event.data.renderedPrefix !== "string"
+    ) {
       throw new Error("Transcript repair checkpoint is unavailable");
     }
-    event.data.prefix = event.data.renderedPrefix;
-    event.data.hash = sha256Hex(event.data.renderedPrefix);
+    event.data.renderedPrefix = event.data.prefix;
   } else {
     const message = event.message;
     const metadata = isRecord(message) ? message["__openclaw"] : undefined;

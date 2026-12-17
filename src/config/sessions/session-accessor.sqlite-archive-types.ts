@@ -1,10 +1,13 @@
 import type { Selectable } from "kysely";
 import type { PreparedSessionHistoryReadTarget } from "../../gateway/session-history-read.types.js";
+import type { SqliteDatabaseAdmissionLocation } from "../../infra/sqlite-database-admission-record.js";
 import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db-contract.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
+import type { planLegacyWorkerPromptUpdates } from "./legacy-worker-prompt-updates.js";
 import type { SessionLifecycleArchivedTranscript } from "./session-accessor.lifecycle-types.js";
 import type { SessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete-snapshot.types.js";
+import type { SqliteTranscriptSnapshotDigest } from "./session-accessor.sqlite-read.js";
 import type { TranscriptEvent } from "./session-accessor.types.js";
 import type { SessionColdSource } from "./session-cold-storage.types.js";
 import type { SessionArchivePruningRead } from "./session-history-archive-pruning.types.js";
@@ -194,7 +197,23 @@ export type TranscriptArchivePageResult = {
   totalMessages: number;
 };
 
+export type LegacyWorkerPromptRepairSnapshot =
+  | {
+      ok: true;
+      snapshot: SqliteTranscriptSnapshotDigest;
+      plan: ReturnType<typeof planLegacyWorkerPromptUpdates>;
+      cold: boolean;
+    }
+  | { ok: false; error: unknown };
+
+export type SqliteArchiveInspectionSource = {
+  location: string;
+  admission: SqliteDatabaseAdmissionLocation;
+  sourceStorePath: string;
+};
+
 export type SqliteArchiveOperation =
+  | { operation: "legacy-worker-prompt-snapshot"; sessionId: string }
   | {
       operation: "cold-prepare";
       input: SessionColdBatchInput & { source: SessionColdSource };
@@ -208,12 +227,6 @@ export type SqliteArchiveOperation =
 export type SqliteArchiveOneShotWorkerData = (
   | Extract<SqliteArchiveOperation, { operation: "materialize" | "publish" }>
   | { operation: "cold-embed-snapshot"; snapshotPath: string; sourceStorePath: string }
-  | {
-      operation: "legacy-worker-prompt-snapshot";
-      snapshotPath: string;
-      sourceStorePath: string;
-      sessionIds: readonly string[];
-    }
 ) & { type: "sqlite-transcript-archive-v2" };
 
 export type SqliteArchiveSessionRequest = SqliteArchiveOperation & {
@@ -221,6 +234,7 @@ export type SqliteArchiveSessionRequest = SqliteArchiveOperation & {
 };
 
 export type SqliteArchiveSessionResponse =
+  | { type: "legacy-prompt-snapshot"; sessionId: string; result: LegacyWorkerPromptRepairSnapshot }
   | { type: "cold-prepared"; results: SessionColdBatchPrepared[] }
   | TranscriptArchiveWorkerMessage
   | TranscriptArchivePublishWorkerMessage

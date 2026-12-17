@@ -11,6 +11,7 @@ import {
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import {
   openSqliteReadOnlyDatabase,
+  openSqliteReadOnlyDatabaseWithSource,
   prepareArtifactPreservingSqliteRead,
 } from "../infra/sqlite-snapshot-source.js";
 import { beginUpdateDoctorHistoricalScan } from "../infra/update-doctor-scan-receipts.js";
@@ -79,16 +80,30 @@ export async function scanDoctorSessionTranscripts(
     let database: DatabaseSync | undefined;
     try {
       await prepareArtifactPreservingSqliteRead(target.sqlitePath, signal);
-      database = openSqliteReadOnlyDatabase(target.sqlitePath);
-      const reader = new ReadOnlySqliteTranscriptReader(database, candidate.sqlitePath);
-      const sessionIds = params.selectSessionIds
-        ? params.selectSessionIds(reader, (sessionId, error) =>
-            reportTargetError(
-              `- Failed to read transcript ${sessionId} (${target.agentId})`,
-              error,
-            ),
-          )
-        : reader.sessionIds();
+      signal?.throwIfAborted();
+      const opened = openSqliteReadOnlyDatabaseWithSource(target.sqlitePath);
+      database = opened.database;
+      let reader: ReadOnlySqliteTranscriptReader;
+      let sessionIds: readonly string[];
+      try {
+        reader = new ReadOnlySqliteTranscriptReader(database, candidate.sqlitePath, opened.source);
+        sessionIds = params.selectSessionIds
+          ? params.selectSessionIds(reader, (sessionId, error) =>
+              reportTargetError(
+                `- Failed to read transcript ${sessionId} (${target.agentId})`,
+                error,
+              ),
+            )
+          : reader.sessionIds();
+      } catch (error) {
+        signal?.throwIfAborted();
+        opened.source.assertCurrent();
+        reportTargetError(
+          `- ${params.failureLabel} for ${target.agentId} (${target.sqlitePath})`,
+          error,
+        );
+        continue;
+      }
       for (const sessionId of sessionIds) {
         signal?.throwIfAborted();
         if (
@@ -104,12 +119,6 @@ export async function scanDoctorSessionTranscripts(
         }
         signal?.throwIfAborted();
       }
-    } catch (error) {
-      signal?.throwIfAborted();
-      reportTargetError(
-        `- ${params.failureLabel} for ${target.agentId} (${target.sqlitePath})`,
-        error,
-      );
     } finally {
       database?.close();
     }

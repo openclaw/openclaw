@@ -19,6 +19,7 @@ import {
 } from "../../infra/runtime-worker-url.js";
 import { trackSqliteDatabaseAdmissionWorker } from "../../infra/sqlite-database-admission.js";
 import { createSqliteLifecycleAggregateError } from "../../infra/sqlite-lifecycle-errors.js";
+import type { SqliteReadOnlyDatabaseSource } from "../../infra/sqlite-snapshot-source.js";
 import { retainSqliteWriteAdmissionService } from "../../infra/sqlite-transaction.js";
 import { createSqliteDatabaseAdmissionRelay } from "../../infra/sqlite-worker-operation-admission.js";
 import { createCpuTrackedWorker, receiveWorkerMemoryPort } from "../../infra/worker-cpu.js";
@@ -30,9 +31,11 @@ import {
   runScopedSqliteArchiveOperation,
   runScopedSqliteArchiveMutation,
   withSqliteTranscriptArchiveSession,
+  withSqliteTranscriptArchiveInspection,
 } from "./session-accessor.sqlite-archive-session.js";
 import type {
   MaterializedSessionStateDeletePlan,
+  LegacyWorkerPromptRepairSnapshot,
   SqliteArchiveOperation,
   SessionHistoryEvictionArchivePlan,
   SessionStateDeletePlan,
@@ -314,6 +317,48 @@ export function runSqliteTranscriptArchiveWorkerOperation<Result>(
     params.assertCurrent?.();
     return spawnSqliteTranscriptArchiveWorkerOperation<Result>(params);
   }, params.signal);
+}
+
+export async function readLegacyWorkerPromptRepairSnapshots(params: {
+  source: SqliteReadOnlyDatabaseSource;
+  sourceStorePath: string;
+  sessionIds: readonly string[];
+  signal?: AbortSignal;
+}): Promise<Map<string, LegacyWorkerPromptRepairSnapshot>> {
+  const { source, sourceStorePath, sessionIds, signal } = params;
+  signal?.throwIfAborted();
+  const snapshots = new Map<string, LegacyWorkerPromptRepairSnapshot>();
+  const nativeLocations = [source.admission.canonicalPath];
+  const createWorker = (data: object) => createSqliteTranscriptArchiveWorker(data, nativeLocations);
+  const enqueue = <T>(run: () => Promise<T>) =>
+    runExclusiveSqliteTranscriptArchiveWorker(run, signal);
+  await withSqliteTranscriptArchiveInspection(source, sourceStorePath, async () => {
+    for (const sessionId of sessionIds) {
+      signal?.throwIfAborted();
+      source.assertCurrent();
+      const response = await runScopedSqliteArchiveOperation(
+        { operation: "legacy-worker-prompt-snapshot", sessionId },
+        createWorker,
+        enqueue,
+      );
+      signal?.throwIfAborted();
+      source.assertCurrent();
+      if (
+        !response ||
+        response.type !== "legacy-prompt-snapshot" ||
+        response.sessionId !== sessionId ||
+        snapshots.has(sessionId)
+      ) {
+        throw new Error("Transcript inspection returned an unexpected snapshot");
+      }
+      snapshots.set(sessionId, response.result);
+    }
+    signal?.throwIfAborted();
+    source.assertCurrent();
+  });
+  signal?.throwIfAborted();
+  source.assertCurrent();
+  return snapshots;
 }
 
 export function prepareSqliteColdArchiveBatch(

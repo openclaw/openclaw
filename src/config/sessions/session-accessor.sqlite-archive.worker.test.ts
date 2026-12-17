@@ -3,13 +3,25 @@ import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { Worker } from "node:worker_threads";
 import { zstdDecompressSync } from "node:zlib";
+import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Compilable } from "kysely";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  nextEventLoopTurn,
+  withinTest,
+} from "../../../test/helpers/promise.js";
 import { readSessionArchiveText } from "../../../test/helpers/session-archive.js";
 import { recordAcpParentStreamEventsForTest as recordAcpParentStreamEvents } from "../../agents/subagents/spawn/acp-parent-stream-store.sqlite.test-support.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { listUsageCountedTranscriptStats } from "../../infra/session-cost-usage-collection.test-support.js";
+import { openSqliteReadOnlyDatabaseWithSource } from "../../infra/sqlite-snapshot-source.js";
+import * as workerCpu from "../../infra/worker-cpu.js";
+import { withArtifactPreservingStateReads } from "../../state/artifact-preserving-state-reads.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -32,7 +44,18 @@ import {
   replaceSessionEntry,
 } from "./session-accessor.js";
 import { writeTranscriptArchive } from "./session-accessor.sqlite-archive-artifact.js";
-import { materializeSessionStateDeletePlans } from "./session-accessor.sqlite-archive.js";
+import {
+  runScopedSqliteArchiveOperation,
+  withSqliteTranscriptArchiveInspection,
+  withSqliteTranscriptArchiveSession,
+} from "./session-accessor.sqlite-archive-session.js";
+import { joinSqliteArchiveWorkerCleanup } from "./session-accessor.sqlite-archive-worker-lifetime.js";
+import {
+  createSqliteTranscriptArchiveWorker,
+  materializeSessionStateDeletePlans,
+  readLegacyWorkerPromptRepairSnapshots,
+  runExclusiveSqliteTranscriptArchiveWorker,
+} from "./session-accessor.sqlite-archive.js";
 import { planSessionStateDeleteIfUnreferenced } from "./session-accessor.sqlite-delete-snapshot.js";
 import { deleteMaterializedSessionStatePlans } from "./session-accessor.sqlite-lifecycle-state.js";
 import { recoverSessionDeletionArchives } from "./session-accessor.sqlite-lifecycle.js";
@@ -45,6 +68,8 @@ import {
 } from "./session-transcript-reconcile.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
 import { prepareTranscriptPayload } from "./transcript-payload.js";
+
+afterEach(() => vi.restoreAllMocks());
 
 type TestEvent = { id: string; [key: string]: unknown };
 const event = (id: string, content = "archive me"): TestEvent => ({ type: "session", id, content });
@@ -658,5 +683,273 @@ describe("SQLite transcript archive worker", () => {
     expect(
       rows(sql.selectFrom(table).select("seq").where("session_id", "=", sessionId)),
     ).toHaveLength(kind === "non-archive append" ? 2 : 1);
+  });
+  it("keeps a warm runtime archive worker isolated from readonly inspection", async () => {
+    const sessionId = "runtime-inspection-isolation";
+    await seed(sessionId);
+    const db = database();
+    const options = { agentId: db.agentId, path: db.path };
+    const runtimeWorkers: Worker[] = [];
+    const inspectionWorkers: Worker[] = [];
+    const inspectionUnrefs: Array<() => number> = [];
+    const createWorker = workerCpu.createCpuTrackedWorker;
+    vi.spyOn(workerCpu, "createCpuTrackedWorker").mockImplementation((...args) => {
+      const worker = createWorker(...args);
+      const data: unknown = args[1]?.workerData;
+      if (isRecord(data) && data.operation === "archive-session") {
+        if (isRecord(data.inspection)) {
+          inspectionWorkers.push(worker);
+          const unref = vi.spyOn(worker, "unref");
+          inspectionUnrefs.push(() => unref.mock.calls.length);
+        } else {
+          runtimeWorkers.push(worker);
+        }
+      }
+      return worker;
+    });
+    const materialize = () =>
+      withSqliteTranscriptArchiveSession(options, () =>
+        materializeSessionStateDeletePlans([plan(sessionId)]),
+      );
+    expect(await materialize()).toHaveLength(1);
+    expect(runtimeWorkers).toHaveLength(1);
+    const warm = runtimeWorkers[0]!;
+    expect(warm.threadId).toBeGreaterThan(0);
+    const original = databaseQueries().rows(
+      databaseQueries().query.selectFrom("transcript_events").selectAll().orderBy("seq"),
+    );
+    await withArtifactPreservingStateReads(
+      async () => {
+        const opened = openSqliteReadOnlyDatabaseWithSource(db.path);
+        try {
+          await withSqliteTranscriptArchiveInspection(opened.source, db.path, async () => {
+            const before = inspectionWorkers.length;
+            const refused = runScopedSqliteArchiveOperation(
+              { operation: "publish", plans: [] },
+              createSqliteTranscriptArchiveWorker,
+              runExclusiveSqliteTranscriptArchiveWorker,
+            );
+            await expect(refused).rejects.toThrow(/only permits transcript inspection/u);
+            expect(inspectionWorkers).toHaveLength(before);
+            const reply = await runScopedSqliteArchiveOperation(
+              { operation: "legacy-worker-prompt-snapshot", sessionId },
+              (data) =>
+                createSqliteTranscriptArchiveWorker(data, [opened.source.admission.canonicalPath]),
+              runExclusiveSqliteTranscriptArchiveWorker,
+            );
+            expect(reply).toMatchObject({
+              type: "legacy-prompt-snapshot",
+              sessionId,
+              result: { ok: true },
+            });
+            expect(runtimeWorkers).toEqual([warm]);
+            expect(warm.threadId).toBeGreaterThan(0);
+          });
+          expect(inspectionWorkers).toHaveLength(1);
+          expect(inspectionWorkers[0]!.threadId).toBe(-1);
+          const snapshots = await readLegacyWorkerPromptRepairSnapshots({
+            source: opened.source,
+            sourceStorePath: db.path,
+            sessionIds: [sessionId],
+          });
+          expect([...snapshots.keys()]).toEqual([sessionId]);
+          const snapshot = snapshots.get(sessionId);
+          expect(snapshot).toMatchObject({ ok: true });
+          assert(snapshot);
+          expect(Object.hasOwn(snapshot, "sessionId")).toBe(false);
+          expect(inspectionWorkers).toHaveLength(2);
+          expect(inspectionWorkers.every((worker) => worker.threadId === -1)).toBe(true);
+          expect(inspectionUnrefs).toHaveLength(2);
+          expect(inspectionUnrefs.every((calls) => calls() === 0)).toBe(true);
+          expect(warm.threadId).toBeGreaterThan(0);
+        } finally {
+          opened.database.close();
+        }
+      },
+      { agentDatabases: true },
+    );
+    expect(await materialize()).toHaveLength(1);
+    expect(runtimeWorkers).toEqual([warm]);
+    expect(warm.threadId).toBeGreaterThan(0);
+    expect(
+      databaseQueries().rows(
+        databaseQueries().query.selectFrom("transcript_events").selectAll().orderBy("seq"),
+      ),
+    ).toEqual(original);
+  });
+
+  it("refuses mutation messages at the native inspection worker boundary", async ({ signal }) => {
+    const sessionId = "native-inspection-readonly";
+    await seed(sessionId);
+    const db = database();
+    let worker: Worker | undefined;
+    const exited = createDeferred<void>();
+    const createWorker = workerCpu.createCpuTrackedWorker;
+    vi.spyOn(workerCpu, "createCpuTrackedWorker").mockImplementation((...args) => {
+      const created = createWorker(...args);
+      const data: unknown = args[1]?.workerData;
+      if (isRecord(data) && data.operation === "archive-session" && isRecord(data.inspection)) {
+        worker = created;
+        created.once("exit", () => exited.resolve());
+      }
+      return created;
+    });
+    const original = databaseQueries().rows(
+      databaseQueries().query.selectFrom("transcript_events").selectAll().orderBy("seq"),
+    );
+    await expect(
+      withArtifactPreservingStateReads(
+        async () => {
+          const opened = openSqliteReadOnlyDatabaseWithSource(db.path);
+          try {
+            await withSqliteTranscriptArchiveInspection(opened.source, db.path, async () => {
+              const reply = await runScopedSqliteArchiveOperation(
+                { operation: "legacy-worker-prompt-snapshot", sessionId },
+                (data) =>
+                  createSqliteTranscriptArchiveWorker(data, [
+                    opened.source.admission.canonicalPath,
+                  ]),
+                runExclusiveSqliteTranscriptArchiveWorker,
+              );
+              expect(reply).toMatchObject({
+                type: "legacy-prompt-snapshot",
+                sessionId,
+                result: { ok: true },
+              });
+              assert(worker);
+              worker.postMessage({ type: "archive-operation", operation: "publish", plans: [] });
+              await withinTest(exited.promise, signal);
+            });
+          } finally {
+            opened.database.close();
+          }
+        },
+        { agentDatabases: true },
+      ),
+    ).rejects.toThrow(/only permits transcript inspection/u);
+    expect(worker?.threadId).toBe(-1);
+    expect(
+      databaseQueries().rows(
+        databaseQueries().query.selectFrom("transcript_events").selectAll().orderBy("seq"),
+      ),
+    ).toEqual(original);
+  });
+
+  it("retains inspection custody through failed close posting and rejected termination until exit", async ({
+    signal,
+  }) => {
+    const sessionId = "inspection-retirement-failure";
+    await seed(sessionId);
+    const db = database();
+    const closeFailure = new Error("synthetic inspection close post failure");
+    const terminateFailure = new Error("synthetic inspection termination failure");
+    const terminationAttempted = createDeferred<void>();
+    const exited = createDeferred<void>();
+    let worker: Worker | undefined;
+    let allowNativeClose: (() => void) | undefined;
+    let sourceLocation = "";
+    let sourceCloseAttempted = false;
+    let lastReplyObserved = false;
+    let settled = false;
+    const createWorker = workerCpu.createCpuTrackedWorker;
+    vi.spyOn(workerCpu, "createCpuTrackedWorker").mockImplementation((...args) => {
+      const created = createWorker(...args);
+      const data: unknown = args[1]?.workerData;
+      if (isRecord(data) && data.operation === "archive-session" && isRecord(data.inspection)) {
+        worker = created;
+        const post = created.postMessage.bind(created);
+        allowNativeClose = () => post({ type: "close" });
+        created.once("exit", () => exited.resolve());
+        created.on("message", (message: unknown) => {
+          if (
+            isRecord(message) &&
+            message.type === "legacy-prompt-snapshot" &&
+            message.sessionId === sessionId
+          ) {
+            lastReplyObserved = true;
+          }
+        });
+        vi.spyOn(created, "postMessage").mockImplementation((...values) => {
+          const message: unknown = values[0];
+          if (isRecord(message) && message.type === "close") {
+            throw closeFailure;
+          }
+          return post(...values);
+        });
+        vi.spyOn(created, "terminate").mockImplementationOnce(() => {
+          terminationAttempted.resolve();
+          return Promise.reject(terminateFailure);
+        });
+      }
+      return created;
+    });
+    const operation = withArtifactPreservingStateReads(
+      async () => {
+        const opened = openSqliteReadOnlyDatabaseWithSource(db.path);
+        sourceLocation = opened.source.location;
+        expect(sourceLocation).not.toBe(db.path);
+        try {
+          await withSqliteTranscriptArchiveInspection(opened.source, db.path, async () => {
+            const reply = await runScopedSqliteArchiveOperation(
+              { operation: "legacy-worker-prompt-snapshot", sessionId },
+              (data) =>
+                createSqliteTranscriptArchiveWorker(data, [opened.source.admission.canonicalPath]),
+              runExclusiveSqliteTranscriptArchiveWorker,
+            );
+            expect(reply).toMatchObject({
+              type: "legacy-prompt-snapshot",
+              sessionId,
+              result: { ok: true },
+            });
+          });
+        } finally {
+          sourceCloseAttempted = true;
+          opened.database.close();
+        }
+      },
+      { agentDatabases: true },
+    );
+    const outcome = operation.then(
+      () => {
+        settled = true;
+        return { error: undefined };
+      },
+      (error: unknown) => {
+        settled = true;
+        return { error };
+      },
+    );
+    try {
+      await withinTest(
+        awaitGateBeforeSettlement(
+          terminationAttempted.promise,
+          outcome,
+          "inspection settled before the retirement fault",
+        ),
+        signal,
+      );
+      await nextEventLoopTurn();
+      expect(lastReplyObserved).toBe(true);
+      expect(settled).toBe(false);
+      expect(sourceCloseAttempted).toBe(false);
+      expect(fs.existsSync(sourceLocation)).toBe(true);
+      expect(worker?.threadId).toBeGreaterThan(0);
+    } finally {
+      allowNativeClose?.();
+      if (worker) {
+        await exited.promise;
+        await joinSqliteArchiveWorkerCleanup(worker);
+      }
+      await outcome;
+    }
+    const result = await outcome;
+    expect(
+      collectNestedErrorCandidates(result.error).some(
+        (error) => error === closeFailure || error === terminateFailure,
+      ),
+    ).toBe(true);
+    expect(worker?.threadId).toBe(-1);
+    expect(sourceCloseAttempted).toBe(true);
+    expect(fs.existsSync(sourceLocation)).toBe(false);
   });
 });
