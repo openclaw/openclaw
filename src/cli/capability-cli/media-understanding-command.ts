@@ -56,6 +56,7 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
           entry,
           headerNames,
           useBearer,
+          useHeader,
         ) => {
           const request = entry.request;
           const isSection = request === cfg.tools?.media?.[kind]?.request;
@@ -73,7 +74,7 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
           if (useBearer) {
             allowedPaths.add(`${prefix}.auth.token`);
           }
-          if (request.auth?.mode === "header") {
+          if (useHeader) {
             allowedPaths.add(`${prefix}.auth.value`);
           }
           if (allowedPaths.size === 0) {
