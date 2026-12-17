@@ -17,6 +17,7 @@ import { hasUnstartedCronAdmission } from "./admission-deferred.js";
 import { normalizeCronRunErrorText } from "./execution-errors.js";
 import { isJobEnabled } from "./jobs-scheduling.js";
 import { assertExecutionPolicy } from "./jobs-validation.js";
+import { blockedByOpenClawIdReset } from "./openclaw-id-impact.js";
 import { clearManualCronJobActive, markManualCronJobActive } from "./ops-shared.js";
 import type { createCronExtraRunCharge } from "./provider-backoff.js";
 import { createCronRunHandle } from "./run-history.js";
@@ -162,6 +163,7 @@ export async function launchCronRun(
     pending.generation !== state.lifecycleGeneration ||
     !current ||
     unavailable ||
+    blockedByOpenClawIdReset(state, current, entry.job) ||
     disabledBeforeLaunch ||
     current.state.runningReceiptId !== entry.runReceipt.receiptId ||
     (options.event && cronSourceIdentity(current) !== options.event.input.sourceIdentity) ||
