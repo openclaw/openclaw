@@ -105,6 +105,7 @@ export async function collectRetiredWorktreeArtifacts({
   admitOrphanRemoval,
   progress,
   orphanCleanup,
+  snapshotsFirst,
   guard: callerGuard,
   beforeRemoval = () => {},
   automatic,
@@ -118,6 +119,7 @@ export async function collectRetiredWorktreeArtifacts({
   admitOrphanRemoval?: (alreadyRetired: boolean) => boolean | Promise<boolean>;
   progress: WorktreeGcProgress;
   orphanCleanup: WorktreeOrphanCleanup;
+  snapshotsFirst: boolean;
   guard: WorktreeMutationGuard;
   beforeRemoval?: () => void;
   automatic?: boolean;
@@ -228,7 +230,10 @@ export async function collectRetiredWorktreeArtifacts({
             record.id,
           );
         }
-        if (hasOrphanCandidates) {
+        const collectCheckouts = async () => {
+          if (!hasOrphanCandidates) {
+            return;
+          }
           try {
             const pendingRecords = slots.map(({ record }) => record);
             const currentRecords = await readRegistryWorktrees(context.environment, {}, context);
@@ -254,6 +259,9 @@ export async function collectRetiredWorktreeArtifacts({
             progress.error("orphans", error);
             log.warn(`worktree orphan cleanup deferred: ${String(error)}`);
           }
+        };
+        if (!snapshotsFirst) {
+          await collectCheckouts();
         }
         for (const repoRoot of repositories) {
           try {
@@ -383,6 +391,9 @@ export async function collectRetiredWorktreeArtifacts({
             }
             log.warn(`snapshot retention failed for ${record.id}: ${String(error)}`);
           }
+        }
+        if (snapshotsFirst) {
+          await collectCheckouts();
         }
       });
     } catch (error) {

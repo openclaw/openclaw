@@ -524,7 +524,12 @@ describe("ManagedWorktreeService garbage collection", () => {
     }
   });
 
-  it("gives missing templates, checkouts and on-disk templates each a first turn", async () => {
+  it("gives missing templates, checkouts, on-disk templates and snapshots each a first turn", async () => {
+    const expired = await materializeRegisteredFixture("expiry-backlog");
+    await removeForExpiry(service, expired);
+    await updateRegistryWorktree(env, expired.id, {
+      removedAt: Date.now() - SNAPSHOT_RETENTION_MS - 1,
+    });
     const generations = await prepareTemplateGenerations(7);
     const missing = generations.slice(0, 4);
     const present = generations.slice(4, 6);
@@ -566,6 +571,9 @@ describe("ManagedWorktreeService garbage collection", () => {
       expect(remaining).not.toEqual(expect.arrayContaining([present[1]!.id]));
       expect(remaining).toEqual(expect.arrayContaining(missing.map(({ id }) => id)));
       expect(await fs.readdir(parent)).toHaveLength(4);
+      expect(getRegistryWorktree(env, expired.id)?.snapshotRef).toBeTruthy();
+      expect((await sweep()).snapshotsPruned).toBe(1);
+      expect(getRegistryWorktree(env, expired.id)).toBeUndefined();
     } finally {
       vi.restoreAllMocks();
     }
