@@ -20,8 +20,8 @@ const DEVICE_FOLDER_MODELS = ["worker", "remote"].map<ModelCatalogEntry>((id) =>
     id: id === "worker" ? "openclaw" : "remote",
     source: "model",
     cloudPlacementSupported: true,
-    cloudPlacementExecutionMode: id === "worker" ? "worker-turn" : "remote-exec",
-    devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: id === "worker" },
+    cloudPlacementExecutionMode: "remote-exec",
+    devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: false },
   },
 }));
 
