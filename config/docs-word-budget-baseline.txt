@@ -118,7 +118,7 @@ docs/gateway/opentelemetry/model-calls-and-metrics.md	33
 docs/gateway/operator-scopes.md	133
 docs/gateway/pairing.md	40
 docs/gateway/portals.md	46
-docs/gateway/postgresql.md	125
+docs/gateway/postgresql.md	120
 docs/gateway/prometheus.md	142
 docs/gateway/protocol/operator-methods.md	36
 docs/gateway/protocol/rpc-bootstrap-and-events.md	65
@@ -223,7 +223,6 @@ docs/providers/openai/models.md	36
 docs/providers/openai/voice-and-speech.md	36
 docs/providers/openrouter.md	34
 docs/providers/xai.md	43
-docs/reference/database-engines.md	98
 docs/reference/database-schemas.md	61
 docs/reference/database-schemas/agent-schema-history.md	75
 docs/reference/database-schemas/integrity-and-recovery.md	173
