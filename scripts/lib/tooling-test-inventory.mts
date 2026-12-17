@@ -918,13 +918,7 @@ export const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
     [pluginPrerelease, dockerE2e],
   ],
   [
-    new RegExp(
-      [
-        "^(?:scripts\\/e2e\\/mcp-code-mode-gateway-(?:docker|live-docker|",
-        "docker-client).+|scripts\\/mcp-code-mode-gateway-e2e\\.ts)$",
-      ].join(""),
-      "u",
-    ),
+    /^scripts\/e2e\/mcp-code-mode-gateway-(?:docker|live-docker|docker-client).+$/u,
     ["mcp-code-mode-gateway-client"],
   ],
   [

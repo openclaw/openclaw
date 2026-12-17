@@ -886,10 +886,7 @@ describe("CI changed Node test plan", () => {
           "src/infra/runtime-process-manifest.ts",
           "src/infra/sqlite-runtime-version.ts",
         ],
-        [
-          "test/scripts/runtime-script-assets.test.ts",
-          "test/scripts/installed-terminal-observer.test.ts",
-        ],
+        ["test/scripts/runtime-script-assets.test.ts"],
       ],
       [
         ["src/plugins/official-runtime-plugins.ts"],

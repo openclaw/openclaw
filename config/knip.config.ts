@@ -41,7 +41,6 @@ const repositoryScriptEntries = [
   "scripts/ci-qa-runtime.mts!",
   "scripts/ci-vitest-worker-seed.mts!",
   "scripts/install.sh!",
-  "scripts/bench-control-ui-http-auth.mts!",
   "scripts/bench-workspace-manifest.mts!",
   "scripts/e2e/heartbeat-installer-upgrade.mjs!",
   "scripts/perf/ci-adaptive-scoring-measure.mjs!",
@@ -56,7 +55,6 @@ const repositoryScriptEntries = [
   "scripts/perf/file-log-main-thread-measure.mjs!",
   "scripts/perf/session-history-page-reads-measure.ts!",
   "scripts/perf/session-archive-retention-measure.ts!",
-  "scripts/diagnostics/windows-link-service.mjs!",
   "scripts/boat-release-runner.mjs!",
   // The Crabbox staging wrapper spawns this independent writer owner by path.
   "scripts/crabbox-staging-writer-owner.mts!",
@@ -479,8 +477,6 @@ const repositoryScriptEntries = [
   // git-release.sh runs this helper and preloads the launcher-kill hook by path.
   "scripts/e2e/lib/upgrade-survivor/git-release.mjs!",
   "scripts/e2e/lib/upgrade-survivor/git-release-launcher-kill.mjs!",
-  "scripts/e2e/lib/upgrade-survivor/installed-terminal-dependencies.mjs!",
-  "scripts/e2e/lib/upgrade-survivor/installed-terminal-reference.mts!",
   "scripts/e2e/lib/upgrade-survivor/older-runtime-recovery-observer.mjs!",
   "scripts/e2e/lib/upgrade-survivor/older-runtime-recovery.mjs!",
   "scripts/e2e/lib/upgrade-survivor/legacy-operator-restored-index.mjs!",
@@ -557,7 +553,6 @@ const repositoryScriptEntries = [
   "scripts/mantis/observe-request-telegram-qa.mts!",
   "scripts/mantis/observe-request-web-ui.mts!",
   "scripts/mantis/telegram-proof-bridge.mjs!",
-  "scripts/mcp-code-mode-gateway-e2e.ts!",
   // The MCP Events live driver and fixture README launch this developer CLI by path.
   "scripts/mcp-events-test-server.mjs",
   // Immutable systemd installations invoke the packaged launcher by path.
@@ -1048,11 +1043,9 @@ const rootToolingAndWorkspaceDependencies = [
   // Inline-command benchmarks resolve Codex from each measured checkout's
   // extensions/codex/package.json, never from the tooling root.
   "@openai/codex",
-  // installed-terminal-dependencies.mjs loads these from the pinned npm CLI's own
-  // dependency tree via createRequire(npmCli), never from the root workspace.
+  // scripts/lib/npm-packlist-worker.mjs and scripts/lib/package-bundled-links.mts load these
+  // from the pinned npm CLI's own dependency tree via createRequire, never from the root workspace.
   "@npmcli/arborist",
-  "@npmcli/config",
-  "cacache",
   "pacote",
   // scripts/ui.mts anchors these lookups at ui/package.json before invoking the UI workspace.
   "@vitest/browser-playwright",

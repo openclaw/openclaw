@@ -189,7 +189,6 @@ describe("check-deadcode-exports", () => {
     expect(backfill).toContain("backfillSessionRowTranscriptFields as ");
     const worker = edges.find((edge) => edge.includes("node-supervisor-protocol.ts"));
     expect(worker).toContain("validateNodeWorkerLaunchInput as ");
-    expectEntries(knipConfig.workspaces["."].entry, ["scripts/bench-control-ui-http-auth.mts!"]);
   });
 
   it("projects the outbound lazy runtime and computed worker benchmark consumers", () => {
@@ -201,7 +200,6 @@ describe("check-deadcode-exports", () => {
     expect(gateway).not.toContain("callGateway as ");
     const worker = edges.find((edge) => edge.includes("node-supervisor-protocol.ts"));
     expect(worker).toContain("validateNodeWorkerLaunchInput as ");
-    expectEntries(knipConfig.workspaces["."].entry, ["scripts/bench-control-ui-http-auth.mts!"]);
   });
 
   it("keeps the script unused-export scan scoped to real executable roots", () => {

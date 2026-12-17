@@ -3,14 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
-export const fileDigest = (file) => sha256(fs.readFileSync(file));
-export const fileIdentity = (file) => {
-  const stat = fs.lstatSync(file, { bigint: true });
-  return `${stat.dev}:${stat.ino}`;
-};
-
-export function installedRecoveryEvidenceMode(directory, isDirectory = false) {
+function installedRecoveryEvidenceMode(directory, isDirectory = false) {
   const parent = fs.lstatSync(directory);
   assert(parent.isDirectory(), "Evidence parent must be a physical directory");
   const mode = parent.mode & 0o7777;
