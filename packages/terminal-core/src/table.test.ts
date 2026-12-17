@@ -192,6 +192,19 @@ describe("renderTable", () => {
     expect(cells(linesOf(out).slice(3, -1), stripAnsi, "│")).toEqual([["$OPENCLAW_HOME"]]);
   });
 
+  it("preserves literal home paths only in opted-in columns", () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    vi.stubEnv("OPENCLAW_HOME", "/srv/openclaw-home");
+    const command = '"/srv/openclaw-home/bin/mcp"';
+    const out = renderRow([column("Display"), column("Literal", { preserveHomePaths: true })], {
+      Display: command,
+      Literal: command,
+    });
+    expect(cells(linesOf(out).slice(3, -1), stripAnsi, "│")).toEqual([
+      ['"$OPENCLAW_HOME/bin/mcp"', command],
+    ]);
+  });
+
   it("terminates with aligned borders when a flex column starts at its floor", () => {
     const out = renderRow(
       [column("A", { header: "long header here" }), column("B", { header: "", flex: true })],

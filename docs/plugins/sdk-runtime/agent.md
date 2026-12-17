@@ -184,9 +184,9 @@ when its run-owned commit is published, including corrections that arrive
 after persistence. Separate occurrences need separate identities even when
 their text is identical.
 
-Native harnesses that publish committed assistant rows with
-`publishSessionTranscriptUpdateByIdentity` from
-`openclaw/plugin-sdk/session-transcript-runtime` can include
+Bundled native harnesses that publish committed assistant rows with
+`publishSessionTranscriptUpdateByIdentity` from the private-local
+`openclaw/plugin-sdk/session-transcript-runtime` subpath can include
 `update.assistantItemIds`. These are the exact `assistant` stream item IDs whose
 live display the committed row replaces or supersedes. Capture the IDs before
 awaiting persistence, and publish only after the row commits or an exact
@@ -208,8 +208,8 @@ the Gateway favors preserving unsaved text over guessing which occurrence to hid
 
 ### Channel delivery mirrors
 
-For a settled `channel-final` delivery, `appendAssistantMirrorMessageByIdentity`
-accepts an optional `sourceRunId` from the producing run. Pass it when a queued
+For a settled `channel-final` delivery, the private-local helper
+`appendAssistantMirrorMessageByIdentity` accepts an optional `sourceRunId` from the producing run. Pass it when a queued
 answer can settle after another assistant message has been committed. The helper
 correlates matching text with an uncorrelated assistant occurrence in that run,
 in transcript order, so repeated answers retain distinct identities.
@@ -661,11 +661,28 @@ Each `SessionTranscriptMessageEntry` contains:
     Both helpers include the commit. Call only one per update and await it before
     reading back the result.
 
-    `loadTranscriptEventsSync(...)` is available for synchronous doctor and repair paths that cannot use the async transcript runtime. It returns raw `SessionStoreTranscriptEvent` records and does not consult runtime `session.store`; pass `storePath` for a non-default store. Normal plugin runtime code should prefer `openclaw/plugin-sdk/session-transcript-runtime`.
+    For raw transcript events, import `loadTranscriptEvents` from
+    `openclaw/plugin-sdk/session-store-runtime` and call
+    `await loadTranscriptEvents({ agentId, sessionKey, sessionId, storePath })`.
+    Pass `storePath` for a non-default store. This returns the raw event list.
+    Use Gateway history for the conversation a user can see.
+    `loadTranscriptEventsSync` is deprecated.
 
     `formatSqliteSessionFileMarker(...)`, `parseSqliteSessionFileMarker(...)`, and `sqliteSessionFileMarkerMatchesSession(...)` are transitional helpers for code that still receives a legacy field named `sessionFile`. A parsed SQLite marker identifies a live SQLite transcript target; it is not a filesystem path. New APIs should carry typed session identity instead of marker strings.
 
-    For transcript reads and writes, import `openclaw/plugin-sdk/session-transcript-runtime` and use `resolveSessionTranscriptIdentity(...)`, `resolveSessionTranscriptTarget(...)`, `readSessionTranscriptEvents(...)`, `readSessionTranscriptRawDelta(...)`, `readSessionTranscriptVisibleMessageDelta(...)`, `readVisibleSessionTranscriptMessageEntries(...)`, `appendSessionTranscriptMessageByIdentity(...)`, `publishSessionTranscriptUpdateByIdentity(...)`, or `withSessionTranscriptWriteLock(...)` with `{ agentId, sessionKey, sessionId }`. These APIs let plugins identify a transcript, read raw events or visible branch-safe message entries, append messages, publish updates, and run related operations under the same transcript write lock without depending on active transcript file paths. `readVisibleSessionTranscriptMessageEntries(...)` returns ordered read metadata; its `seq` field is not a resumable cursor.
+    **Bundled integrations only.** The transcript helpers below belong to the
+    private-local `openclaw/plugin-sdk/session-transcript-runtime` subpath.
+    External plugins can read events as above or [post a session notice](/plugins/sdk-runtime#background-session-notices)
+    through the host. The private subpath has no public TypeScript declarations.
+
+    Bundled integrations identify a transcript with `{ agentId, sessionKey, sessionId }`.
+    Use `resolveSessionTranscriptIdentity(...)` or `resolveSessionTranscriptTarget(...)`
+    to resolve it. Read events with `readSessionTranscriptEvents(...)` or use
+    `readSessionTranscriptRawDelta(...)` and `readSessionTranscriptVisibleMessageDelta(...)`
+    for incremental reads. The `seq` from `readVisibleSessionTranscriptMessageEntries(...)`
+    orders results and cannot resume a read. For related writes,
+    [await `withSessionTranscriptWrite(...)`](/plugins/sdk-migration/how-to-migrate#await-locked-transcript-preparation).
+    The older `withSessionTranscriptWriteLock(...)` is deprecated.
 
     For the identity-based operations listed above, an omitted `storePath` selects `session.store` from the supplied `config` when the operation accepts one, otherwise from the current runtime config snapshot. An explicit concrete `storePath` takes precedence; incognito session keys always select isolated in-memory storage. The write lock pins its selected store for callback reads, appends, and queued publication, even if runtime config changes while the callback awaits. Public identities and targets remain pathless. `readLatestAssistantTextByIdentity(...)` and `appendAssistantMirrorMessageByIdentity(...)` use the same store-selection rules.
 

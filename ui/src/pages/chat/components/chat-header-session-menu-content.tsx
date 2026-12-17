@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, merge, onSettled, Show } from "solid-js";
+import { createMemo, createProjection, createSignal, merge, onSettled, Show } from "solid-js";
 import { serializeSidebarEntry } from "../../../app-navigation.ts";
 import { isNativeLocalGateway } from "../../../app/native-editor-locality.runtime.ts";
 import { resolveSidebarSessionParentKey } from "../../../components/app-sidebar-session-parent.ts";
@@ -73,6 +73,8 @@ const VIEW_SETTINGS = [
 ] as const;
 
 export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
+  const [versionsOpen, setVersionsOpen] = createSignal(false);
+  let versionsObserver: HeaderMenuVersions["onOpenChange"];
   const sessionDataMemo = new ChatPaneHeaderMemo<SessionMenuData>();
   const reasonsMemo = new ChatPaneHeaderMemo<Partial<Record<HeaderMenuActionKind, string>>>();
   const groupsMemo = new ChatPaneHeaderMemo<string[]>();
@@ -176,9 +178,32 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
     };
   });
   const header = createHeaderMenuPresentation(() => inputs.menuProps.readPresentationActions?.());
-  const props = merge(() => inputs.menuProps, panePresentation, header.props);
+  const props = createProjection(
+    () => ({ ...inputs.menuProps, ...panePresentation(), ...header.props() }),
+    null,
+    { key: "id" },
+  );
+  const bubbleTargetKey = createMemo(
+    () => inputs.menuProps.session.target?.key ?? props.session.target?.key,
+  );
   const controls = inputs.controls;
   const presented = () => inputs.presented;
+  const releaseVersionsObserver = () => {
+    const observer = versionsObserver;
+    versionsObserver = undefined;
+    observer?.(false);
+  };
+  const presentVersions = (open: boolean) => {
+    // Native teardown can follow removal of props.versions. Release the same
+    // opening observer without retaining the former rows or menu descriptor.
+    setVersionsOpen(open && !props.compact);
+    if (open) {
+      versionsObserver = props.versions?.onOpenChange;
+      versionsObserver?.(true, close);
+    } else {
+      releaseVersionsObserver();
+    }
+  };
   const onAction = (action: HeaderMenuAction) => {
     if (props.onAction && props.onAction(action) !== false) {
       return;
@@ -281,6 +306,9 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
       escape: (event) =>
         props.paneTitle === undefined && actions.handleKeydown(event, view.appearance),
       openChange: (isOpen) => {
+        if (!isOpen) {
+          presentVersions(false);
+        }
         if (isOpen && props.paneTitle === undefined) {
           actions.loadOwners();
         } else if (!isOpen && !mobile()) {
@@ -289,6 +317,7 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
       },
     });
     return () => {
+      presentVersions(false);
       inputs.onReady(undefined);
       stopShortcut?.();
     };
@@ -341,12 +370,7 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
             class: "session-menu__item",
             labelClass: "session-menu__text",
             type: "checkbox" as const,
-            checked: isChatBubbleMode(
-              props.settings,
-              inputs.menuProps.session.target?.key ?? props.session.target?.key ?? "",
-              true,
-              props.mainKey,
-            ),
+            checked: isChatBubbleMode(props.settings, bubbleTargetKey() ?? "", true, props.mainKey),
             disabled: props.onboarding,
             attributes: { title: props.onboarding ? t("chat.onboardingDisabled") : undefined },
             closeOnSelect: false,
@@ -398,6 +422,28 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
           {t("chat.sessionHeader.versionsHelp")}
         </div>,
       ),
+      ...(versions.disabledReason
+        ? [content("versions-disabled", <div role="status">{versions.disabledReason}</div>)]
+        : []),
+      ...(versions.query?.status === "error"
+        ? [
+            { id: "versions-error", label: versions.query.message, disabled: true },
+            ...(versions.onRetry
+              ? [{ id: "versions-retry", label: t("common.retry"), closeOnSelect: false }]
+              : []),
+          ]
+        : versions.branches.length === 0
+          ? [
+              {
+                id: "versions-status",
+                label:
+                  versions.query?.status === "ready"
+                    ? t("chat.sessionHeader.versionsEmptyTitle")
+                    : t("common.loading"),
+                disabled: true,
+              },
+            ]
+          : []),
       ...versions.branches.map((branch): MenuItem => {
         const relativeTime = formatRelativeTimestamp(Date.parse(branch.updatedAt ?? ""), {
           fallback: "",
@@ -442,15 +488,12 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
     ];
   }
   function versionsGroup(versions: HeaderMenuVersions): MenuItem {
-    const item = group(
-      "versions",
-      t("chat.sessionHeader.branches"),
-      "history",
-      versions.branches.length < 2 || Boolean(versions.disabledReason),
-    );
-    return versions.disabledReason
-      ? { ...item, attributes: { title: versions.disabledReason } }
-      : item;
+    const item = group("versions", t("chat.sessionHeader.branches"), "history");
+    return {
+      ...item,
+      onOpenChange: presentVersions,
+      attributes: versions.disabledReason ? { title: versions.disabledReason } : undefined,
+    };
   }
   function group(
     viewName: "view" | "sharing" | "versions",
@@ -485,7 +528,10 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
         ...(props.bubbleModeEnabled || viewActions().length
           ? [group("view", t("chat.view.menu"), "eye")]
           : []),
-        ...(props.versions ? [versionsGroup(props.versions)] : []),
+        ...(props.versions &&
+        (!props.versions.hidden || versionsOpen() || inputs.compactView === "versions")
+          ? [versionsGroup(props.versions)]
+          : []),
       ];
     }
     const board = props.boardWidgetMenu;
@@ -542,7 +588,10 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
         : []),
       ...quickActions().filter((entry) => entry.id === "quick:open-split-view"),
       group("view", t("chat.view.menu"), "eye"),
-      ...(props.versions ? [versionsGroup(props.versions)] : []),
+      ...(props.versions &&
+      (!props.versions.hidden || versionsOpen() || inputs.compactView === "versions")
+        ? [versionsGroup(props.versions)]
+        : []),
       viewDivider,
       ...view.primary(),
       primaryDivider,
@@ -599,6 +648,9 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
     const nextView = managementView ?? COMPACT_MENU_VIEW_BY_VALUE[value];
     if (nextView) {
       event.preventDefault();
+      if (nextView !== "versions") {
+        presentVersions(false);
+      }
       inputs.onCompactViewChange(nextView);
       if (managementView) {
         view.prepareView(managementView);
@@ -647,13 +699,17 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
       props.versions?.onSelect(value.slice("version:".length));
       return;
     }
+    if (value === "versions-retry") {
+      props.versions?.onRetry?.();
+      return;
+    }
     if (value.startsWith("view:")) {
       event.preventDefault();
       if (props.onboarding) {
         return;
       }
       const setting = value.slice("view:".length);
-      const targetKey = inputs.menuProps.session.target?.key ?? props.session.target?.key;
+      const targetKey = bubbleTargetKey();
       const option = VIEW_SETTINGS.find(([id]) => id === setting);
       if (option) {
         props.onSettingsChange({ [option[1]]: !(props.settings[option[1]] ?? option[4]) });
@@ -695,7 +751,20 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
           return undefined;
         }}
       </Show>
-      {inputs.renderItems(items)}
+      <Show
+        when={props.compact && !mobile() && inputs.compactView === "versions" && props.versions}
+        fallback={inputs.renderItems(items)}
+      >
+        {(_versions) => {
+          // The rendered compact section owns demand through removal and re-add,
+          // independently of the longer-lived parent menu.
+          onSettled(() => {
+            presentVersions(true);
+            return releaseVersionsObserver;
+          });
+          return inputs.renderItems(items);
+        }}
+      </Show>
     </>
   );
 }

@@ -63,6 +63,7 @@ function preserveAssistantUsage(
     output,
     cacheRead,
     cacheWrite,
+    ...(pending.cacheTelemetry ? { cacheTelemetry: { ...pending.cacheTelemetry } } : {}),
     ...(pending.cacheWrite1h !== undefined ? { cacheWrite1h: pending.cacheWrite1h } : {}),
     ...(pending.cacheWrite5m !== undefined ? { cacheWrite5m: pending.cacheWrite5m } : {}),
     ...(pending.contextUsage ? { contextUsage: { ...pending.contextUsage } } : {}),

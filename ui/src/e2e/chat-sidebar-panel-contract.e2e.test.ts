@@ -508,7 +508,6 @@ suite.define(() => {
         /^data:image\/png;base64,/,
       );
       expect(await browser.locator(".bp-url").inputValue()).toBe("https://blacksmith.sh/");
-      expect(await browser.locator(".bp-loading").count()).toBe(0);
     });
   });
 

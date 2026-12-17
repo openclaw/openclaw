@@ -240,13 +240,14 @@ export interface UserMessage {
     retained?: boolean;
   };
   /**
-   * @deprecated Shipped through v2026.9.7. Use `runtimeContext`; remove after
-   * the minimum supported plugin API no longer includes that release.
+   * @deprecated Use `runtimeContext` for text. Workers through v2026.9.35 still
+   * need this marker. Remove only after the minimum supported plugin API
+   * no longer includes v2026.9.7.
    */
   runtimeContextCarrier?: boolean;
   /**
-   * @deprecated Shipped through v2026.9.7. Use `runtimeContext.retained`;
-   * remove with `runtimeContextCarrier`.
+   * @deprecated Use `runtimeContext.retained`. Keep this flag for legacy
+   * readers and remove it with `runtimeContextCarrier`.
    */
   runtimeContextCarrierRetained?: boolean;
   operatorMessage?: { turnScoped: boolean };
@@ -488,6 +489,8 @@ export interface AssistantMessageEventStreamLike extends AsyncIterable<Assistant
 }
 
 export interface OpenAICompletionsCompat {
+  /** Explicit false disables tool schemas, controls and native replay on this model. */
+  supportsTools?: boolean;
   supportsStore?: boolean;
   supportsDeveloperRole?: boolean;
   supportsReasoningEffort?: boolean;

@@ -349,7 +349,12 @@ export function fixtureFileBeforeSettlement(
   return Promise.race([receipts.waitFor(filename, expected ?? "written"), settled]);
 }
 
-function writeWorkerProbe(directory: string, source: string, provide = "") {
+function writeWorkerProbe(
+  directory: string,
+  source: string,
+  provide = "",
+  recordDependencies = false,
+) {
   writeFixture(directory, "value.ts", 'export const value: string = "first";');
   const test = writeFixture(directory, "child.test.ts", source);
   return {
@@ -358,8 +363,8 @@ function writeWorkerProbe(directory: string, source: string, provide = "") {
       "vitest.config.mts",
       `
     import {sharedVitestConfig as shared} from ${JSON.stringify(pathToFileURL(path.join(root, "test/vitest/vitest.shared.config.ts")).href)};
-    const project = name => ({extends:false,plugins:shared.plugins,resolve:{...shared.resolve,alias:[{find:'#fixture-value',replacement:${JSON.stringify(path.join(directory, "value.ts"))}},...shared.resolve.alias]},test:{name,environment:shared.test.environment,include:[${JSON.stringify(convertPathToPattern(test))}],pool:'forks',maxWorkers:1,testTimeout:shared.test.testTimeout,provide:{launcherArgv:process.argv${provide}}}});
-    export default async () => ({root:${JSON.stringify(root)},plugins:shared.plugins,test:{projects:[project('first'),project('second')]}});
+    const project = name => ({extends:false,plugins:shared.plugins,resolve:{...shared.resolve,alias:[{find:'#fixture-value',replacement:${JSON.stringify(path.join(directory, "value.ts"))}},...shared.resolve.alias]},test:{name,experimental:{recordDependencies:${recordDependencies}},environment:shared.test.environment,include:[${JSON.stringify(convertPathToPattern(test))}],pool:'forks',maxWorkers:1,testTimeout:shared.test.testTimeout,provide:{launcherArgv:process.argv${provide}}}});
+    export default async () => ({root:${JSON.stringify(root)},${recordDependencies ? `cacheDir:${JSON.stringify(path.join(directory, "vite"))},` : ""}plugins:shared.plugins,test:{projects:[project('first'),project('second')]}});
   `,
     ),
   };
@@ -368,6 +373,7 @@ function writeWorkerProbe(directory: string, source: string, provide = "") {
 export function workerBorrowingProbe(
   directory: string,
   hold?: Pick<FixtureReceiptChannel, "endpoint">,
+  recordDependencies = false,
 ) {
   return writeWorkerProbe(
     directory,
@@ -392,6 +398,8 @@ export function workerBorrowingProbe(
       ${hold ? `sendReceipt(${JSON.stringify(path.join(directory, "generations.jsonl"))},'written'); await awaitRelease(${JSON.stringify(path.join(directory, "generations.jsonl"))},'finish');` : ""}
     });
   `,
+    "",
+    recordDependencies,
   );
 }
 

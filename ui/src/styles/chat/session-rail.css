@@ -41,11 +41,11 @@ openclaw-chat-session-rail {
   color: var(--text);
   font-size: 10.5px;
   line-height: 1;
-}
 
-.chat-session-rail__pr:hover {
-  border-color: var(--border-strong);
-  color: var(--text);
+  &:hover {
+    border-color: var(--border-strong);
+    color: var(--text);
+  }
 }
 
 .chat-session-rail__pr-checks,
@@ -70,16 +70,16 @@ openclaw-chat-session-rail {
   display: flex;
   min-width: 0;
   flex-direction: column;
-}
 
-.chat-session-rail__exchange > .chat-group {
-  --chat-avatar-column: 0px;
-  --chat-avatar-gap: 0px;
-  --chat-group-inset: 0px;
-}
+  & > .chat-group {
+    --chat-avatar-column: 0px;
+    --chat-avatar-gap: 0px;
+    --chat-group-inset: 0px;
+  }
 
-.chat-session-rail__exchange > .chat-group.user {
-  --chat-message-column-max: 82%;
+  & > .chat-group.user {
+    --chat-message-column-max: 82%;
+  }
 }
 
 .chat-session-rail__hint {

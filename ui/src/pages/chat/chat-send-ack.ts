@@ -46,7 +46,7 @@ export function normalizeChatSendAck(payload: unknown, fallbackRunId: string): C
   };
 }
 
-export type TerminalFailureChatSendAck = ChatSendAck & { status: "timeout" | "error" };
+type TerminalFailureChatSendAck = ChatSendAck & { status: "timeout" | "error" };
 
 export function isTerminalFailureChatSendAck(
   ack: ChatSendAck | null,

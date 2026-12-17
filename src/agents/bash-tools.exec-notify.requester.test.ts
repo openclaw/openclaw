@@ -43,8 +43,6 @@ it.each([
         agentId: "main",
         sessionKey,
         notifyOnExit: true,
-        notifyOnExitEmptySuccess: true,
-        exitCode: 0,
       });
       await withGatewayToolCallerIdentity(
         {
