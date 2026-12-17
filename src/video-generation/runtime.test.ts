@@ -93,6 +93,17 @@ function useCapturingProvider(
   return requests;
 }
 
+it("reports an ignored size when the model accepts the requested ratio directly", async () => {
+  const requests = useCapturingProvider({
+    capabilities: { generate: { supportsAspectRatio: true, aspectRatios: ["16:9", "9:16"] } },
+  });
+  const result = await runGenerateVideo({ size: "1280x720", aspectRatio: "9:16" });
+  expect(requests[0]).toMatchObject({ size: undefined, aspectRatio: "9:16" });
+  expect(result.ignoredOverrides).toEqual([{ key: "size", value: "1280x720" }]);
+  expect(result.normalization).toBeUndefined();
+  expect(result.metadata).toEqual({});
+});
+
 it.each([undefined, 7])(
   "resolves %s seconds and duration hints independently on fallback",
   async (durationSeconds) => {
@@ -396,6 +407,59 @@ it.each<ReferenceLimitCase>([
 it("rejects provider results that contain undeliverable assets", async () => {
   providers = [assetProvider("video-plugin", [{ mimeType: "video/mp4" }])];
   await expect(runGenerateVideo({})).rejects.toThrow(/neither buffer nor url is set/);
+});
+
+it.each([{ supportedImageRoles: [] }, { supportedImageRoles: ["first_frame"] }])(
+  "refuses an unsupported last frame with roles $supportedImageRoles before provider I/O",
+  async ({ supportedImageRoles }) => {
+    const requests = useCapturingProvider({
+      capabilities: { imageToVideo: { enabled: true, maxInputImages: 1, supportedImageRoles } },
+    });
+    await expect(
+      runGenerateVideo({ inputImages: [{ ...inputImages[0], role: "last_frame" }] }),
+    ).rejects.toThrow(/does not support image role last_frame/u);
+    expect(requests).toEqual([]);
+  },
+);
+
+it.each([
+  [" LAST_FRAME ", "last_frame"],
+  ["customImageRole", "customImageRole"],
+])("preserves role %s only on a capable fallback model", async (role, supportedRole) => {
+  const requests = useCapturingProvider({
+    capabilities: {
+      imageToVideo: { enabled: true, maxInputImages: 1, supportedImageRoles: [supportedRole] },
+    },
+    resolveModelCapabilities: ({ model }) => ({
+      imageToVideo: {
+        enabled: true,
+        supportedImageRoles: model === "supported" ? [supportedRole] : [],
+      },
+    }),
+  });
+  const result = await runGenerateVideo({
+    cfg: videoConfig({
+      primary: "video-plugin/unsupported",
+      fallbacks: ["video-plugin/supported"],
+    }),
+    inputImages: [{ ...inputImages[0], role }],
+  });
+  expectSkipped(result, "video-plugin", /does not support image role/u);
+  expect(requests).toEqual([
+    expect.objectContaining({
+      model: "supported",
+      inputImages: [{ ...inputImages[0], role: supportedRole }],
+    }),
+  ]);
+});
+
+it("preserves role pass-through for third-party providers without a declaration", async () => {
+  const requests = useCapturingProvider({
+    capabilities: { imageToVideo: { enabled: true, maxInputImages: 1 } },
+  });
+  const images = [{ ...inputImages[0], role: " LAST_FRAME " }];
+  await runGenerateVideo({ inputImages: images });
+  expect(requests[0]?.inputImages).toEqual(images);
 });
 
 it.each([

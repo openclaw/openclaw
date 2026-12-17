@@ -80,6 +80,7 @@ import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import type { ModelRef } from "./model-ref-shared.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "./model-selection-config.js";
 import { findNormalizedProviderValue } from "./model-selection-normalize.js";
+import { MODEL_WITHOUT_TOOLS_SURFACE } from "./model-tool-support.js";
 import { resolveSandboxRuntimeStatus } from "./sandbox/runtime-status.js";
 import {
   readSessionForkRequesterFromTurn,
@@ -115,6 +116,7 @@ type SessionForkRunParams = SessionForkTurnInput & {
   /** Runs for this owner may proceed concurrently within the background budget. */
   concurrentOwner?: true;
   source: TranscriptEntryAnchor;
+  currentContext?: boolean;
   prompt: string;
   readOnly?: boolean;
   tools: readonly string[];
@@ -361,6 +363,7 @@ export async function readSessionForkPin(
   }
   return {
     prefix: data.prefix,
+    modelToolsEnabled: route.surface !== MODEL_WITHOUT_TOOLS_SURFACE,
     tools: data.tools,
     unresolvedToolNames: data.unresolvedToolNames,
     reservedNodeNames: data.reservedNodeNames,
@@ -515,7 +518,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
     const open = (limits?: SessionModelContextLimits) =>
       SessionManager.openModelContextAsync(scoped, {
         cwd: workspaceDir,
-        through: source,
+        through: params.currentContext ? undefined : source,
         ...(limits ? { limits } : {}),
         signal: abortSignal,
       });
@@ -816,7 +819,12 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
           sessionId: sourceEntry.sessionId,
           cliHistoryBoundary: sourceEntry.cliHistoryBoundary,
         },
-        ...(live?.preparedRequest ? { preparedRequest: live.preparedRequest } : {}),
+        ...(live?.preparedRequest
+          ? {
+              preparedRequest: live.preparedRequest,
+              preparedModelToolsEnabled: live.preparedModelToolsEnabled,
+            }
+          : {}),
         ...(pin ? { pin } : {}),
         ownOutputLimit: params.maxTokens !== undefined,
         ...(params.cachePrewarm ? { cachePrewarm: true as const } : {}),
@@ -997,6 +1005,7 @@ export async function forkSessionLatestTurn<T>(
       {
         config: cfg,
         source,
+        currentContext: input.entryId === undefined,
         prompt: input.prompt,
         readOnly:
           input.readOnly === true ||

@@ -23,9 +23,11 @@ import {
   assertOperatorAccessProgramAllowed,
   assertOperatorModelAllowed,
   bindOperatorModelExecution,
+  readRunExecutionGrant,
   readRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../admitted-run-context.js";
+import { narrowToolsAllowToSenderCeiling } from "../agent-command-execution-identity.js";
 import { projectAgentRunAttemptTerminal } from "../agent-run-terminal-outcome.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import {
@@ -442,6 +444,11 @@ export async function runAgentHarnessAttempt(
     systemAgentTool: _systemAgentTool,
     ...attemptParams
   } = internalParams;
+  // A plugin harness runs native tools under the session's own mode, so every sender ceiling
+  // holds to the read-only allowlist there.
+  if (!selection.builtIn && readRunExecutionGrant(attemptParams)?.permissionCeiling) {
+    attemptParams.toolsAllow = narrowToolsAllowToSenderCeiling(attemptParams.toolsAllow);
+  }
   const pluginAttempt = await withoutInternalHarnessAuthority(
     attemptParams,
     harness,

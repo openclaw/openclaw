@@ -1,4 +1,4 @@
-import type { SessionConfig } from "@github/copilot-sdk";
+import type { UserInputHandler as CopilotUserInputHandler } from "@microsoft/copilot-sdk";
 import {
   embeddedAgentLog,
   runAgentHarnessGatewayQuestion,
@@ -10,7 +10,6 @@ import {
   sanitizeChatDisplayText as sanitizeCopilotDisplayText,
 } from "openclaw/plugin-sdk/string-normalization-runtime";
 
-type CopilotUserInputHandler = NonNullable<SessionConfig["onUserInputRequest"]>;
 type CopilotUserInputRequest = Parameters<CopilotUserInputHandler>[0];
 type CopilotUserInputResponse = Awaited<ReturnType<CopilotUserInputHandler>>;
 

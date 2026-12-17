@@ -92,6 +92,45 @@ describe("fal video generation provider", () => {
     },
   );
 
+  it.each([
+    "fal-ai/minimax/video-01-live",
+    "bytedance/seedance-2.0/fast/text-to-video",
+    "bytedance/seedance-2.0/text-to-video",
+    "fal-ai/kling-video/v2.1/master/text-to-video",
+    "fal-ai/wan/v2.2-a14b/text-to-video",
+  ])("refuses an explicit first frame on text-only endpoint %s before I/O", async (model) => {
+    const provider = buildFalVideoGenerationProvider();
+    mockCompletedFalVideoJob();
+    await expect(
+      generateRuntimeVideo(
+        {
+          cfg: {},
+          modelOverride: `fal/${model}`,
+          prompt: "Animate this",
+          inputImages: [{ url: "https://example.com/frame.png", role: "first_frame" }],
+        },
+        runtimeWithProvider(provider),
+      ),
+    ).rejects.toThrow(/does not support image role first_frame/u);
+    expect(fetchGuardMock).not.toHaveBeenCalled();
+  });
+
+  it("preserves explicit first-frame forwarding for an unlisted endpoint", async () => {
+    const provider = buildFalVideoGenerationProvider();
+    const image = "https://example.com/frame.png";
+    mockCompletedFalVideoJob();
+    await generateRuntimeVideo(
+      {
+        cfg: {},
+        modelOverride: "fal/fal-ai/unlisted/text-to-video",
+        prompt: "Animate this",
+        inputImages: [{ url: image, role: "first_frame" }],
+      },
+      runtimeWithProvider(provider),
+    );
+    expect(getSubmitBody()).toMatchObject({ image_url: image });
+  });
+
   it("rejects HeyGen reference images before direct provider submission", async () => {
     mockCompletedFalVideoJob();
     await expect(
