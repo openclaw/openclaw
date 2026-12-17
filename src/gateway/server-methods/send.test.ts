@@ -388,6 +388,7 @@ describe("gateway send conversation ownership", () => {
 
   it.each([
     ["missing", "Unknown account"],
+    ["disabled", "is disabled"],
     ["sut", "does not match"],
   ] as const)(
     "rejects message.action account %s before provider code",
