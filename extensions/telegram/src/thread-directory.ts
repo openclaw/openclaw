@@ -39,7 +39,7 @@ export const acknowledgeTelegramThreadNotice: NonNullable<
   const key = noticeKey(accountId, telegramThreadParent(parent), operatorId);
   const progress = openTelegramTopicProgress(assertCurrent);
   const pending = await progress.lookup(key);
-  if (pending && pending !== true) {
+  if (pending && pending !== true && "displayUntil" in pending) {
     await progress.register(key, true);
   }
 };
@@ -76,20 +76,17 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
     buildTelegramConversationId({ chatId, thread: { id, scope: kind } });
   function match(target: string, threadId?: string) {
     const conversationId = telegramTargetForAccount(target, accountId);
-    const parsed = conversationId ? resolveTelegramConversationRef({ conversationId }) : null;
-    if (
-      parsed?.chatId !== chatId ||
-      (parsed.thread.scope !== "none" && parsed.thread.scope !== kind)
-    ) {
+    // Route ownership treats a separate ID on a group as a forum topic.
+    // Only an explicit inbox address can select the channel's direct messages.
+    const parsed = conversationId ? resolveTelegramConversationRef({ conversationId, threadId }) : null;
+    if (parsed?.chatId !== chatId || parsed.thread.scope !== kind) {
       return undefined;
     }
-    const embedded = parsed.thread.id;
-    const separate = threadId ? parseStrictPositiveInteger(threadId) : undefined;
-    if (threadId && (!separate || (embedded != null && embedded !== separate))) {
+    const id = parsed.thread.id;
+    if (!id || (threadId && id !== parseStrictPositiveInteger(threadId))) {
       return undefined;
     }
-    const id = embedded ?? separate;
-    return id && allowed(id) ? id : undefined;
+    return allowed(id) ? id : undefined;
   }
   const sources = new Map<number, "binding" | "observed" | "configured">();
   for (const id of configuredTopicIds(config, chatId)) {
@@ -151,7 +148,9 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
         const id = parseTelegramTopicImport(value, chatId, group?.username);
         if (!id || !allowed(id)) {
           throw new Error(
-            "Choose an enabled topic ID or a Telegram topic link from the selected chat. Check for deleted topics.",
+            direct
+              ? "Choose an enabled numeric topic ID from this private chat. Check for deleted topics."
+              : "Choose an enabled topic ID or a Telegram topic link from the selected chat. Check for deleted topics.",
           );
         }
         return { kind: direct ? "user" : "group", id: address(id), name };
@@ -178,7 +177,7 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
       const key = noticeKey(accountId, chatId, operatorId);
       const { value, comparison } = await progress.observe(key);
       const now = Date.now();
-      if (value === true || (value && value.displayUntil > now)) {
+      if (value === true || (value && "displayUntil" in value && value.displayUntil > now)) {
         return undefined;
       }
       const claim = await progress.compareAndApply(key, comparison, {
@@ -186,9 +185,13 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
         action: "set",
         value: { displayUntil: now + NOTICE_DISPLAY_WINDOW_MS },
       });
-      return claim.status === "applied"
-        ? "OpenClaw can only list known Telegram topics. Send a command in a missing topic or use message thread import with its ID or link."
-        : undefined;
+      if (claim.status !== "applied") {
+        return undefined;
+      }
+      const guidance = inbox
+        ? "For a missing inbox conversation, check that this bot received a message there."
+        : `Send a command in a missing topic or use message thread import with its ${direct ? "numeric ID" : "ID or link"}.`;
+      return `OpenClaw can only list known Telegram topics. ${guidance}`;
     },
   };
 };

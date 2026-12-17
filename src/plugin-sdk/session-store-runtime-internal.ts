@@ -89,7 +89,29 @@ export function toSessionAccessScope(params: SessionStoreReadParams): SessionAcc
 }
 
 export function projectPluginSessionEntry(entry: InternalSessionEntry): SessionEntry {
-  return projectPublicSessionEntry(entry);
+  const projected = projectPublicSessionEntry(entry);
+  if (!projected.topicName) {
+    // An omitted title is a read result. An own undefined on a patch requests a clear.
+    delete projected.topicName;
+    return projected;
+  }
+  const kind =
+    entry.chatType ??
+    (entry.delivery?.kind === "external" ? entry.delivery.origin.chatType : undefined);
+  if (
+    projected.topicNameRoute === undefined &&
+    (kind === "direct" || (!kind && sessionThreadTitleRoute({ delivery: entry.delivery })))
+  ) {
+    // Older topic rows mirrored their name into the origin label. Resolve ownership
+    // before exposing a copy so a later echo can never assign it to the current bot.
+    const owner = sessionThreadTitleRoute(entry);
+    const delivery = deliveryWithoutMirroredTitle(entry);
+    if (delivery !== entry.delivery) {
+      projected.delivery = delivery;
+    }
+    projected.topicNameRoute = owner ?? null;
+  }
+  return projected;
 }
 
 export function copyMutableSessionEntry(entry: InternalSessionEntry): SessionEntry;

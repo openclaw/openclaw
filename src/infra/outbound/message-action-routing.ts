@@ -27,7 +27,11 @@ import { normalizeAccountId } from "../../routing/account-id.js";
 import { readTrimmedStringAlias } from "../../utils/string-readers.js";
 import { resolveMessageChannelSelection } from "./channel-selection.js";
 import { validateExplicitMessageAccountSelection } from "./message-account-selection.js";
-import { isDirectMessageOperator, type MessageActionInput } from "./message-action-contracts.js";
+import {
+  isDirectMessageOperator,
+  requiresCoreMessageDelivery,
+  type MessageActionInput,
+} from "./message-action-contracts.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
 import {
   normalizeMessageActionInput,
@@ -35,7 +39,6 @@ import {
 } from "./message-action-normalization.js";
 import { hasPotentialPluginActionParam } from "./message-action-param-keys.js";
 import { actionRequiresTarget } from "./message-action-spec.js";
-import { resolveAndApplyOutboundThreadId } from "./message-action-threading.js";
 import { addTargetCandidates, resolveMessageAgentBinding } from "./message-agent-binding.js";
 import { enforceCrossContextPolicy, resolveActionContextTarget } from "./outbound-policy.js";
 import {
@@ -140,6 +143,7 @@ type PreparedMessageRoute = {
   channelPlugin: ChannelPlugin;
   accountId?: string | null;
   dryRun: boolean;
+  gatewaySelectsAccount: boolean;
   defersExternalTargetResolution: boolean;
   assertReadAuthorityCurrent?: () => void;
   assertTargetAuthorityCurrent?: () => void;
@@ -187,37 +191,22 @@ export async function prepareMessageRoute(params: {
   ) {
     throw new Error(`Message action ${action} not supported for channel ${channel}.`);
   }
+  let accountId = explicitAccountId ?? input.defaultAccountId;
   actionParams = normalizeMessageActionInput({
     action,
     args: actionParams,
     toolContext: input.toolContext,
     targetAliasSpec: channelPlugin.actions?.messageActionTargetAliases?.[action] ?? null,
     threading: channelPlugin.threading,
+    route: { cfg, accountId },
     allowResourceOnly: input.conversationReadOrigin === "direct-operator",
   });
-  let accountId = explicitAccountId ?? input.defaultAccountId;
-  const { threading } = channelPlugin;
-  if (
-    input.toolContext &&
-    threading?.resolveCurrentChannelId &&
-    resolveActionThreadTarget(action, threading) === "delivery"
-  ) {
-    const to = readToolStringParam(actionParams, "target");
-    if (to) {
-      resolveAndApplyOutboundThreadId(actionParams, {
-        cfg,
-        to,
-        accountId,
-        toolContext: input.toolContext,
-        resolveAutoThreadId: threading.resolveAutoThreadId,
-      });
-    }
-  }
   if (input.threadImport && !normalizeOptionalString(actionParams.to)) {
     throw new Error("Select a parent chat before importing threads.");
   }
   const delegatesActionToGateway =
     Boolean(input.gateway) &&
+    (action !== "send" || !requiresCoreMessageDelivery(input)) &&
     channelPlugin.actions?.resolveExecutionMode?.({ action, args: actionParams }) === "gateway";
   const dryRun = Boolean(input.dryRun ?? readBooleanParam(actionParams, "dryRun"));
   const directOperator = isDirectMessageOperator(input);
@@ -234,14 +223,17 @@ export async function prepareMessageRoute(params: {
     );
   }
   const gatewaySelectsAccount =
-    delegatesActionToGateway && !dryRun && directOperator && isBoundThreadControl(action);
+    delegatesActionToGateway &&
+    !dryRun &&
+    directOperator &&
+    (action === "send" || isBoundThreadControl(action));
   if (!accountId && agentId && !gatewaySelectsAccount) {
     accountId = resolveMessageAgentBinding(
       cfg,
       agentId,
       channel,
       channelPlugin,
-      resolveActionContextTarget(action, actionParams, channelPlugin.threading),
+      resolveActionContextTarget({ action, args: actionParams, channel, plugin: channelPlugin }),
     );
   }
   if (
@@ -264,18 +256,16 @@ export async function prepareMessageRoute(params: {
       (rule) => rule.accountId === sender,
     );
   }
-  if (accountId) {
-    actionParams.accountId = accountId;
-  }
   if (
     dryRun &&
-    (isCliThreadAction(action) ||
+    (isCliThreadAction(input.cliThreadAction ?? action) ||
       action === "topic-create" ||
       (action === "reply" && channelPlugin.threading?.operations?.reply?.action === "reply"))
   ) {
-    if (!channelPlugin.actions?.handleAction) {
+    if (action !== "send" && !channelPlugin.actions?.handleAction) {
       throw new Error(`Message action ${action} not supported for channel ${channel}.`);
     }
+    accountId ??= resolveChannelDefaultAccountId({ plugin: channelPlugin, cfg });
     const available = await listAccountMessageActions(
       channelPlugin,
       {
@@ -299,6 +289,9 @@ export async function prepareMessageRoute(params: {
         `Message action ${action} is unavailable on this ${channel} account. Check channels capabilities.`,
       );
     }
+  }
+  if (accountId) {
+    actionParams.accountId = accountId;
   }
   const currentProvider = input.toolContext?.currentChannelProvider;
   if (currentProvider && currentProvider !== channel) {
@@ -367,6 +360,7 @@ export async function prepareMessageRoute(params: {
     telegramPostingRestrictions,
     accountId,
     dryRun,
+    gatewaySelectsAccount,
     defersExternalTargetResolution,
     assertReadAuthorityCurrent,
     assertTargetAuthorityCurrent,
@@ -437,6 +431,12 @@ export async function resolveMessageTarget(params: {
         "message-account:scheduled-telegram",
       );
     }
+  }
+  if (
+    resolvedTarget &&
+    (restrictions?.length ||
+      resolveActionThreadTarget(params.action, params.plugin?.threading) === "explicit")
+  ) {
     params.args.target = resolvedTarget.to;
   }
 

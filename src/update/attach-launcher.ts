@@ -32,8 +32,6 @@ export async function markForwarding(runningRoot: string, launcher: string, pref
     return;
   }
   const gitDir = await fs.stat(path.join(runningRoot, ".git")).catch(() => null);
-  const marker = gitDir?.isDirectory()
-    ? path.join(runningRoot, ".git", "openclaw-launcher")
-    : path.join(runningRoot, ".openclaw-launcher");
-  await fs.writeFile(marker, `${launcher}\n`);
+  const marker = gitDir?.isDirectory() ? ".git/openclaw-launcher" : ".openclaw-launcher";
+  await fs.writeFile(path.join(runningRoot, marker), `${launcher}\n`);
 }

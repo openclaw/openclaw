@@ -155,7 +155,7 @@ async function runOwnedGatewaySend(
 }
 
 export async function messageCommand(
-  opts: Record<string, unknown> & Pick<MessageActionInput, "threadImport">,
+  opts: Record<string, unknown> & Pick<MessageActionInput, "threadImport" | "cliThreadAction">,
   deps: CliDeps,
   runtime: RuntimeEnv,
   owner?: MessageSendOwner,
@@ -223,7 +223,7 @@ export async function messageCommand(
     prepareCapturedTemplateToolPolicyConsent(cfg, {});
   }
   const outboundDeps: OutboundSendDeps = createOutboundSendDeps(deps);
-  const { threadImport, ...params } = opts;
+  const { threadImport, cliThreadAction, ...params } = opts;
 
   const run = async () =>
     await runMessageAction({
@@ -231,6 +231,7 @@ export async function messageCommand(
       action,
       params,
       threadImport,
+      cliThreadAction,
       deps: outboundDeps,
       agentId,
       senderIsOwner: LOCAL_HOST.grant.owner,

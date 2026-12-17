@@ -337,7 +337,6 @@ export type ChannelDirectoryAdapter = {
     parent: string;
     assertCurrent: () => void;
   }) => Promise<ChannelThreadListing>;
-  /** Settle a displayed notice without repeating discovery or replaying its cursor. */
   acknowledgeThreadNotice?: (params: {
     cfg: OpenClawConfig;
     accountId: string;

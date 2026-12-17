@@ -54,17 +54,18 @@ type RestartStorePreparation = Pick<RestartResumeParams, "signal" | "log"> & {
 export async function discoverRestartSessionStores(
   params: RestartResumeParams,
   env?: NodeJS.ProcessEnv,
+  physicalAgentId?: string,
 ): Promise<RestartStoreTarget[]> {
   const { context, signal } = params;
   signal.throwIfAborted();
   const cfg = context.getRuntimeConfig();
+  const configured = listConfiguredSessionStoreAgentIds(cfg);
+  const agentIds =
+    physicalAgentId && !cfg.session?.store
+      ? configured.filter((id) => id === physicalAgentId)
+      : configured;
   const inventory = prepareSessionStoreTargetInventoryRead(
-    prepareSessionStoreTargetInventory(
-      cfg,
-      listConfiguredSessionStoreAgentIds(cfg),
-      env,
-      "configured",
-    ),
+    prepareSessionStoreTargetInventory(cfg, agentIds, env, "configured"),
   );
   return inventory.withRead(
     async (snapshot) =>

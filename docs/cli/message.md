@@ -307,7 +307,8 @@ Use `--page-token` with the same `--target` to continue a known thread listing. 
 To [preview missing Telegram topics](/channels/telegram/threads-and-sessions#import-missing-topics),
 use `message thread import` with the same channel, account and parent chat.
 Supply `--topic <id-or-link>` once per topic or `--snapshot <file>`.
-Use `--apply` after reviewing the resolved addresses.
+The command previews resolved addresses by default. Omit `--dry-run`.
+Add `--apply` only after reviewing the preview.
 
 Create a topic with the parent chat ID. Use the returned topic ID in the reply target.
 For example, if Telegram returns topic ID `23`, run the second command as shown.
@@ -338,7 +339,7 @@ Use `thread close` and `thread reopen` with a forum topic address. For General,
 `thread hide` and `thread unhide` also work. [Enable topic management](/channels/telegram/threads-and-sessions#manage-a-forum-topic)
 on the selected account first.
 
-For [permanent topic deletion](/channels/telegram/threads-and-sessions#delete-a-topic), `thread delete` requires a direct administrator, `--account`, a full `--target`, and a matching `--confirm-delete`. This removes every message in the Telegram topic.
+For [permanent topic deletion](/channels/telegram/threads-and-sessions#delete-a-topic), `thread delete` requires a direct administrator, `--account`, a full `--target`, and a matching `--confirm-delete`. For private topics, use the confirmation shown by the Gateway. It includes the bot ID. Deletion removes every message in the topic.
 
 Discord supports the following commands.
 

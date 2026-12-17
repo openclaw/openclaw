@@ -10,6 +10,7 @@ import {
   createPlainTextToolCallCompatWrapper,
   resolveOpenAICompletionsResponseFormat,
   streamWithPayloadPatch,
+  wrapProviderPayloadHook,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { stripUnsupportedSchemaKeywords } from "openclaw/plugin-sdk/provider-tools";
 import { asRecord, filterStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -49,6 +50,10 @@ function projectLmstudioHistory(context: Context, model: Model): Context {
       };
     }),
   };
+}
+
+export function resolveLmstudioReplyLimit(model: Model, requested = model.maxTokens) {
+  return Math.min(requested, model.maxTokens);
 }
 
 export function createLmstudioChatStream(): StreamFn {
@@ -95,22 +100,32 @@ export function createLmstudioChatStream(): StreamFn {
             ]),
           ),
       };
-      return streamWithPayloadPatch(
-        completions,
-        completionsModel,
-        projectLmstudioHistory(context, completionsModel),
-        { ...streamOptions, responseFormat },
-        (payload) => {
-          if (requestedThinking === "adaptive") {
-            const { effort } = resolveOpenAIRequestReasoning(completionsModel, requestedThinking);
+      return completions(completionsModel, projectLmstudioHistory(context, completionsModel), {
+        ...streamOptions,
+        responseFormat,
+        // Completions can look up an absent level as off. Apply the server default
+        // before caller customization so both mutation and replacement take precedence.
+        onPayload: wrapProviderPayloadHook(
+          streamOptions.onPayload,
+          (_payload, result) => result,
+          (raw) => {
+            if (requestedThinking !== undefined && requestedThinking !== "adaptive") {
+              return;
+            }
+            const payload = asRecord(raw);
+            const effort =
+              requestedThinking === undefined
+                ? undefined
+                : resolveOpenAIRequestReasoning(completionsModel, requestedThinking).effort;
             if (effort === undefined) {
               delete payload.reasoning_effort;
             } else {
               payload.reasoning_effort = effort;
             }
-          }
-        },
-      );
+          },
+          true,
+        ),
+      });
     }
     const thinkingEnabled =
       requestedThinking === undefined
@@ -140,8 +155,7 @@ export function createLmstudioChatStream(): StreamFn {
       },
       (payload) => {
         payload.max_tokens = Math.min(
-          streamOptions.maxTokens ?? model.maxTokens,
-          model.maxTokens,
+          resolveLmstudioReplyLimit(model, streamOptions.maxTokens),
           typeof payload.max_tokens === "number" ? payload.max_tokens : Number.POSITIVE_INFINITY,
         );
         if (Array.isArray(payload.tools)) {

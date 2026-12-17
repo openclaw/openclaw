@@ -111,6 +111,9 @@ Enable thread bindings and allow `actions.createForumTopic` for the account.
 In a supergroup the bot also needs **Manage Topics**. The original topic keeps
 its session. Replies in the new topic use the copied session.
 
+A new fork of a group or channel session records that room; scheduled runs the
+fork owns use the room's tool policy.
+
 The new topic starts with a literal recap of the last three available visible
 text messages. This recap is not the context limit: the session fork inherits the
 existing conversation snapshot. Hidden reasoning and tool output are not posted.
@@ -504,6 +507,7 @@ QQBot-only: `/bot-ping`, `/bot-version`, `/bot-help`, `/bot-upgrade`, `/bot-logs
 User-invocable skills are exposed as slash commands:
 
 - `/skill <name> [input]` always works as the generic entrypoint.
+- A [Skill Library](/tools/skills#personal-skills-on-a-shared-gateway) import slug also works with `/skill` when it matches one visible skill. Exact command and skill names take precedence.
 - Skills may register as direct commands using their declared skill name.
 - Native skill-command registration is controlled by `commands.nativeSkills` and
   `channels.<provider>.commands.nativeSkills`.

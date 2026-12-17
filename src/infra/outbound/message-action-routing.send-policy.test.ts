@@ -149,7 +149,7 @@ describe("runMessageAction core send routing", () => {
     },
   );
 
-  it("checks Discord stickers against the destination channel even with a thread ID", async () => {
+  it("checks Discord stickers against the attached destination thread", async () => {
     const { discordPlugin } = await loadBundledPluginFacade<{ discordPlugin: ChannelPlugin }>({
       pluginId: "discord",
       artifactBasename: "api.ts",
@@ -171,14 +171,14 @@ describe("runMessageAction core send routing", () => {
         },
         dryRun: true,
       });
-    await expect(invoke("channel:100000000000000001", "100000000000000002")).resolves.toMatchObject(
+    await expect(invoke("channel:100000000000000002", "100000000000000001")).resolves.toMatchObject(
       {
         action: "sticker",
         dryRun: true,
-        to: "channel:100000000000000001",
+        to: "channel:100000000000000002",
       },
     );
-    await expect(invoke("channel:100000000000000002", "100000000000000001")).rejects.toMatchObject({
+    await expect(invoke("channel:100000000000000001", "100000000000000002")).rejects.toMatchObject({
       reasonCode: "message_cross_context_denied",
       policyRef: "message-cross-context:target",
     });

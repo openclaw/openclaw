@@ -275,12 +275,36 @@ describe("memory-core plugin runtime registration", () => {
     const readOnly = workspacePromptBuilder({ availableTools: new Set(["read"]) }).join("\n");
     expect(readOnly).toContain("MEMORY.md only in direct chats");
     expect(readOnly).not.toContain("memory/YYYY-MM-DD.md");
+    const correction = "corrects or replaces a saved workspace fact";
+    expect(readOnly).not.toContain(correction);
+    for (const tool of ["write", "edit", "apply_patch"]) {
+      const writable = workspacePromptBuilder({ availableTools: new Set([tool]) }).join("\n");
+      expect(writable).toContain(correction);
+      expect(writable).toContain("update only the matching entry");
+      expect(writable).toContain("unless they ask you not to store the change");
+      expect(writable).toContain("after the write succeeds");
+      expect(writable).toContain("If you cannot save the change, say so");
+    }
     const prompt = workspacePromptBuilder({
       availableTools: new Set(["write", "memory_search"]),
     }).join("\n");
     expect(prompt).toContain("memory/YYYY-MM-DD.md");
     expect(prompt).toContain("MEMORY.md only in direct chats");
     expect(prompt).not.toContain("memory_search");
+    expect(prompt).not.toContain("personal_instructions");
+    expect(prompt).toContain(
+      "On a single-user Gateway, keep current preferences in USER.md and record preference changes in the daily note.",
+    );
+    expect(prompt).toContain("keep individual preferences out of them");
+    for (const availableTools of [
+      new Set(["personal_instructions"]),
+      new Set(["personal_instructions", "write"]),
+    ]) {
+      const personal = workspacePromptBuilder({ availableTools }).join("\n");
+      expect(personal).toContain("use personal_instructions");
+      expect(personal).toContain("set with the returned hash");
+      expect(personal.includes("memory/YYYY-MM-DD.md")).toBe(availableTools.has("write"));
+    }
     expect(current).not.toHaveBeenCalled();
   });
 

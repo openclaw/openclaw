@@ -1,4 +1,4 @@
-import { normalizeOptionalAccountId } from "openclaw/plugin-sdk/account-id";
+import { normalizeAccountId, normalizeOptionalAccountId } from "openclaw/plugin-sdk/account-id";
 import { parseStrictNonNegativeInteger } from "openclaw/plugin-sdk/number-runtime";
 import {
   normalizeTelegramLookupTarget,
@@ -66,6 +66,22 @@ export function telegramTargetForAccount(value: string, accountId: string): stri
     (accounts.length === 1 && normalizeOptionalAccountId(accounts[0]) === accountId)
     ? match[2]
     : undefined;
+}
+
+export function telegramBindingPeer(value: string, accountId?: string | null) {
+  const target = telegramTargetForAccount(value, normalizeAccountId(accountId));
+  if (!target) {
+    return undefined;
+  }
+  const topic = parseTelegramTopicConversation({ conversationId: target });
+  if (target.startsWith("-")) {
+    return topic?.canonicalConversationId ?? normalizeTelegramLookupTarget(target);
+  }
+  return topic?.thread.scope === "dm"
+    ? topic.canonicalConversationId
+    : resolveTelegramChatType(target) === "direct"
+      ? target
+      : undefined;
 }
 
 export function parseTelegramTopicConversation(params: {

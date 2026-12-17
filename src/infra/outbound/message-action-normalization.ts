@@ -10,6 +10,7 @@ import type {
   ChannelThreadingAdapter,
   ChannelThreadingToolContext,
 } from "../../channels/plugins/types.public.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import {
   isDeliverableMessageChannel,
@@ -23,6 +24,7 @@ import {
   resolveActionDeliveryTargetAlias,
   type ActionDeliveryTargetAliasSpec,
 } from "./message-action-spec.js";
+import { resolveAndApplyOutboundThreadId } from "./message-action-threading.js";
 import { missingMessageActionTargetError } from "./target-errors.js";
 
 export function resolveImplicitMessageActionTarget(
@@ -52,6 +54,7 @@ export function normalizeMessageActionInput(params: {
   toolContext?: ChannelThreadingToolContext;
   targetAliasSpec?: ActionDeliveryTargetAliasSpec | null;
   threading?: ChannelThreadingAdapter;
+  route?: { cfg: OpenClawConfig; accountId?: string | null };
   allowResourceOnly?: boolean;
 }): Record<string, unknown> {
   const normalizedArgs = { ...params.args };
@@ -124,6 +127,18 @@ export function normalizeMessageActionInput(params: {
       (legacyTarget && deliveryAliasTarget !== legacyTarget))
   ) {
     throw new Error(`Action ${action} received conflicting target and delivery alias values.`);
+  }
+
+  if (
+    action === "thread-list" &&
+    (explicitTarget || deliveryAliasTarget || normalizedArgs.pageToken != null) &&
+    (normalizedArgs.guildId != null ||
+      normalizedArgs.guild_id != null ||
+      normalizedArgs.channelId != null ||
+      normalizedArgs.includeArchived === true ||
+      normalizedArgs.before != null)
+  ) {
+    throw new Error("Choose a conversation target and pageToken or guild filters for thread-list.");
   }
 
   if (explicitTarget && hasLegacyTargetFields) {
@@ -203,6 +218,20 @@ export function normalizeMessageActionInput(params: {
       throw new Error("Pass threadId as a string or safe integer.");
     }
     normalizedArgs.threadId = String(threadId);
+  }
+  if (
+    params.route &&
+    toolContext &&
+    params.threading?.resolveCurrentChannelId &&
+    threadTarget === "delivery" &&
+    target
+  ) {
+    resolveAndApplyOutboundThreadId(normalizedArgs, {
+      ...params.route,
+      to: target,
+      toolContext,
+      resolveAutoThreadId: params.threading.resolveAutoThreadId,
+    });
   }
   return normalizedArgs;
 }

@@ -16,13 +16,13 @@ function publicJob(job: CronStoredJob, privateFields: string[] = []) {
 }
 
 describe("toPublicCronJob", () => {
-  it("preserves script fields and public state without mutating the stored job", () => {
+  it.each([0, 2])("preserves public state after %i admission attempts", (attempts) => {
     const state = {
       nextRunAtMs: 2_000,
       admissionDeferred: {
         reason: "Agent is busy",
         sinceMs: 1_000,
-        attempts: 2,
+        attempts,
         retryAtMs: 3_000,
         activeHoursEligibleAtMs: 1_500,
       },
@@ -49,12 +49,16 @@ describe("toPublicCronJob", () => {
     expect(result).toMatchObject({ payload });
     expect(result.state).toStrictEqual({
       nextRunAtMs: 2_000,
-      admissionDeferred: {
-        reason: "Agent is busy",
-        sinceMs: 1_000,
-        attempts: 2,
-        retryAtMs: 3_000,
-      },
+      ...(attempts > 0
+        ? {
+            admissionDeferred: {
+              reason: "Agent is busy",
+              sinceMs: 1_000,
+              attempts,
+              retryAtMs: 3_000,
+            },
+          }
+        : {}),
       triggerState: { revision: 1 },
     });
   });

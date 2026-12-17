@@ -133,6 +133,16 @@ describe("registerMessageThreadCommands", () => {
     }
   });
 
+  it("explains how to preview a thread import without invoking a dry run listing", async () => {
+    await expect(
+      createMessageCliProgram("topic-chat").parseAsync(
+        ["message", "thread", "import", "--channel", "topic-chat", "--account", "work", "--target", "room-1", "--topic", "77", "--dry-run"],
+        { from: "user" },
+      ),
+    ).rejects.toThrow(/Omit both --apply and --dry-run to preview/);
+    expect(messageCliMocks.command).not.toHaveBeenCalled();
+  });
+
   it("preserves the inferred channel when a topic edit extracts the parent address", async () => {
     await createMessageCliProgram("topic-chat|plain-chat").parseAsync(
       [
@@ -358,6 +368,7 @@ describe("registerMessageThreadCommands", () => {
     );
     expect(messageCliMocks.command.mock.calls[0]?.[0]).toMatchObject({
       action,
+      cliThreadAction: "thread-reply",
       channel,
       target,
       message: "hello",

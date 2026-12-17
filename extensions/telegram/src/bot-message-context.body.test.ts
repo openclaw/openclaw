@@ -256,6 +256,24 @@ it("uses topic agents for ordinary DMs while capability controls thread isolatio
   }
 });
 
+it.each([
+  { enabled: false, native: false, expected: undefined },
+  { enabled: false, native: true, expected: 77 },
+  { enabled: true, native: false, expected: 77 },
+])("qualifies a private fork at ingress (enabled=$enabled, native=$native)", async ({ enabled, native, expected }) => {
+  const cfg = config();
+  cfg.channels!.telegram!.direct = { "42001": { topics: { "77": { agentId: "support" } } } };
+  await receive(await inputBot(cfg, enabled), {
+    ...textMessage("/fork Invoices", false),
+    message_thread_id: 77,
+    ...(native ? { is_topic_message: true } : {}),
+  });
+  const input = agentInput();
+  expect(input?.MessageThreadId).toBe(77);
+  expect(input?.ChannelContext?.chat?.topicId).toBe(expected);
+  expect(input?.SessionKey).toBe(expected ? "agent:support:main:thread:42001:77" : "agent:support:main");
+});
+
 it("routes an ordinary reply thread to the configured main session without a topic", async () => {
   const chatId = -100420020001;
   const routingChat = {

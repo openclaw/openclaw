@@ -62,6 +62,19 @@ describe("telegram actions contract", () => {
     });
   });
 
+  it("leaves private confirmation to the Gateway that knows the executing bot", () => {
+    const args = { target: "456:topic:77", account: "Work" };
+    const confirmDelete = "work:bot:123456:456:topic:77";
+    for (const request of [args, { ...args, confirmDelete }]) {
+      expect(
+        pluginActions?.resolveCliActionRequest?.({ action: "thread-delete", args: request }),
+      ).toEqual({
+        action: "thread-delete",
+        args: { ...request, account: "work" },
+      });
+    }
+  });
+
   it("confirms deletion against the canonical Telegram account selected by the CLI", () => {
     const resolve = (account: string, confirmDelete?: string) =>
       pluginActions?.resolveCliActionRequest?.({
@@ -264,19 +277,16 @@ describe("telegram actions contract", () => {
     },
   );
 
-  it.each(["thread-reply", "topic-edit"] as const)(
-    "rejects a legacy group parent for %s",
-    (action) => {
-      expect(() =>
-        pluginActions?.resolveCliActionRequest?.({
-          action,
-          args: { target: "group:123", threadName: "New title" },
-        }),
-      ).toThrow("topic target");
-    },
-  );
+  it("rejects a legacy group parent for topic edits", () => {
+    expect(() =>
+      pluginActions?.resolveCliActionRequest?.({
+        action: "topic-edit",
+        args: { target: "group:123", threadName: "New title" },
+      }),
+    ).toThrow("topic target");
+  });
 
-  it.each(["-1001", "-1001:topic:0", "-1001:topic:invalid"])(
+  it.each(["group:123", "-1001", "-1001:topic:0", "-1001:topic:invalid"])(
     "rejects thread reply target %s before a parent send",
     (target) => {
       expect(() => telegramPlugin.threading?.operations?.reply?.resolveTarget({ target })).toThrow(

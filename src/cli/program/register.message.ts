@@ -349,6 +349,9 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
           const { account, ...rest } = opts;
           const commandOptions = {
             ...rest,
+            ...(opts.dryRun === true && isCliThreadAction(requestedAction)
+              ? { cliThreadAction: requestedAction }
+              : {}),
             accountId: typeof account === "string" ? account : rest.accountId,
             action,
           };
@@ -650,7 +653,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
   register(
     thread,
     "import",
-    "Preview known thread addresses or add them to the directory",
+    "Preview thread addresses by default (omit --dry-run) or add them with --apply",
     "thread-import",
     ["target"],
   )
