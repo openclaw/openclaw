@@ -236,6 +236,81 @@ describe("runMessageAction plugin dispatch", () => {
     expect(prepareThreadListing).not.toHaveBeenCalled();
   });
 
+  it.each(["send", "poll", "thread-reply", "gateway"] as const)(
+    "keeps an empty automatic thread decision through %s dispatch",
+    async (mode) => {
+      const channel = "threadchat";
+      const action = mode === "gateway" ? "send" : mode;
+      const handleAction = vi.fn<PluginOptions["handleAction"]>(async () =>
+        jsonResult({ ok: true }),
+      );
+      const resolveAutoThreadId = vi.fn(({ accountId }: { accountId?: string | null }) =>
+        accountId ? "77" : undefined,
+      );
+      setTestPlugin(
+        createActionPlugin(channel, {
+          actions: [action],
+          gatewayActions: mode === "gateway" ? ["send"] : [],
+          messaging: { targetResolver: { looksLikeId: () => true } },
+          threading: {
+            resolveAutoThreadId,
+            resolveCurrentChannelId: ({ to, threadId }) => (threadId ? `${to}:${threadId}` : to),
+          },
+          handleAction,
+        }),
+        channel,
+      );
+      const hasRepliedRef = { value: false };
+      if (mode === "gateway") {
+        mocks.callGatewayLeastPrivilege.mockResolvedValueOnce({ ok: true });
+      }
+      await runDelegated(
+        channel,
+        action,
+        {
+          target: "room",
+          message: "Update",
+          ...(action === "poll" ? { pollQuestion: "Ready?", pollOption: ["Yes", "No"] } : {}),
+        },
+        {
+          cfg: {
+            ...createEnabledMessageActionConfig(channel),
+            bindings: [{ agentId: "main", match: { channel, accountId: "default" } }],
+          },
+          agentId: "main",
+          defaultAccountId: undefined,
+          ...(mode === "gateway" ? { gateway: { clientName: "cli", mode: "cli" } } : {}),
+          toolContext: {
+            currentChannelId: "room",
+            currentChannelProvider: channel,
+            currentMessageId: "123",
+            replyToMode: "first",
+            hasRepliedRef,
+          },
+        },
+      );
+      expect(resolveAutoThreadId).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ to: "room", accountId: undefined }),
+      );
+      if (mode === "gateway") {
+        expect(handleAction).not.toHaveBeenCalled();
+        expect(mocks.callGatewayLeastPrivilege.mock.calls[0]?.[0]).toMatchObject({
+          method: "message.action",
+          params: { accountId: "default", params: { threadId: null, replyTo: "123" } },
+        });
+      } else {
+        expect(handleAction).toHaveBeenCalledOnce();
+        const sent = handleAction.mock.calls[0]?.[0];
+        expect(sent?.accountId).toBe("default");
+        expect(sent?.params.threadId).toBeUndefined();
+        if (action === "send") {
+          expect(sent?.params.replyTo).toBe("123");
+        }
+      }
+      expect(hasRepliedRef.value).toBe(action === "send");
+    },
+  );
+
   it("keeps the current thread for edits and requires the selected target for creation and controls", async () => {
     const handleAction = vi.fn<PluginOptions["handleAction"]>(async () => jsonResult({ ok: true }));
     const actions = ["topic-edit", "thread-close", "topic-create", "thread-create"] as const;

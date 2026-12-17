@@ -40,7 +40,7 @@ import {
 } from "./message-action-contracts.js";
 import { annotateSourceDelivery } from "./message-action-result-acceptance.js";
 import { resolveNativeActionTarget } from "./message-action-spec.js";
-import { resolveAndApplyOutboundThreadId } from "./message-action-threading.js";
+import { resolveActionDeliveryThread } from "./message-action-threading.js";
 import {
   GATEWAY_SEND_RECONCILIATION_TIMEOUT_MS,
   isUnsettledGatewayRequestTimeout,
@@ -235,7 +235,12 @@ export async function executeGatewayAction(
     const actionParams = {
       channel: ctx.channel,
       action: params.action,
-      params: ctx.params,
+      // Reply selection is complete. Carry a parent decision across the RPC
+      // with the existing no-inheritance value without suppressing the local reply.
+      params:
+        ctx.input.autoThreadResolved && ctx.params.threadId === undefined
+          ? { ...ctx.params, threadId: null }
+          : ctx.params,
       ...(params.reply ? { reply: params.reply } : {}),
       accountId: ctx.accountId ?? undefined,
       senderIsOwner: ctx.input.senderIsOwner,
@@ -336,13 +341,7 @@ export async function executeMessagePoll(ctx: ResolvedActionContext): Promise<Me
   const to = readToolStringParam(params, "to", { required: true });
   const silent = readBooleanParam(params, "silent");
 
-  const resolvedThreadId = resolveAndApplyOutboundThreadId(params, {
-    cfg,
-    to,
-    accountId,
-    toolContext: input.toolContext,
-    resolveAutoThreadId: channelPlugin.threading?.resolveAutoThreadId,
-  });
+  const resolvedThreadId = resolveActionDeliveryThread(ctx, to);
 
   const base = typeof params.message === "string" ? params.message : "";
   await applyMessageCrossContextMarker({
@@ -447,17 +446,8 @@ export async function executeMessagePoll(ctx: ResolvedActionContext): Promise<Me
 export async function executeMessagePlugin(
   ctx: ResolvedActionContext,
 ): Promise<MessageActionResult> {
-  const {
-    cfg,
-    params,
-    channel,
-    channelPlugin,
-    mediaAccess,
-    accountId,
-    dryRun,
-    input,
-    abortSignal,
-  } = ctx;
+  const { params, channel, channelPlugin, mediaAccess, accountId, dryRun, input, abortSignal } =
+    ctx;
   throwIfAborted(abortSignal);
   const action = input.action as Exclude<ChannelMessageActionName, "send" | "poll" | "broadcast">;
   const actionResult = {
@@ -501,15 +491,11 @@ export async function executeMessagePlugin(
     normalizeOptionalString(params.channelId) ??
     "";
   if (targetForThreading && (!threadTarget || threadTarget === "delivery")) {
-    resolveAndApplyOutboundThreadId(params, {
-      cfg,
-      to: targetForThreading,
-      accountId,
-      toolContext: input.toolContext,
-      resolveAutoThreadId: channelPlugin.threading?.resolveAutoThreadId,
-      resolveReplyTransport: channelPlugin.threading?.resolveReplyTransport,
-      replyToIsExplicit: Boolean(readToolStringParam(params, "replyTo")),
-    });
+    resolveActionDeliveryThread(
+      ctx,
+      targetForThreading,
+      Boolean(readToolStringParam(params, "replyTo")),
+    );
   }
 
   const gatewayPluginAction = await executeGatewayAction(ctx, {

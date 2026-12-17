@@ -56,10 +56,10 @@ export function normalizeMessageActionInput(params: {
   toolContext?: ChannelThreadingToolContext;
   targetAliasSpec?: ActionDeliveryTargetAliasSpec | null;
   threading?: ChannelThreadingAdapter;
-  route?: { cfg: OpenClawConfig; accountId?: string | null };
+  route?: { cfg: OpenClawConfig; accountId?: string | null; autoThreadResolved?: boolean };
   allowResourceOnly?: boolean;
   directAdapter?: boolean;
-}): Record<string, unknown> {
+}) {
   const normalizedArgs = { ...params.args };
   const facts = resolveChannelMessageActionFacts(params.action);
   const threadTarget = resolveActionThreadTarget(params.action, params.threading);
@@ -245,10 +245,13 @@ export function normalizeMessageActionInput(params: {
     }
     normalizedArgs.threadId = String(threadId);
   }
+  let autoThreadResolved = params.route?.autoThreadResolved === true;
   if (
+    !autoThreadResolved &&
     params.route &&
     toolContext &&
     params.threading?.resolveCurrentChannelId &&
+    params.threading.resolveAutoThreadId &&
     threadTarget === "delivery" &&
     target
   ) {
@@ -258,6 +261,7 @@ export function normalizeMessageActionInput(params: {
       toolContext,
       resolveAutoThreadId: params.threading.resolveAutoThreadId,
     });
+    autoThreadResolved = true;
   }
-  return normalizedArgs;
+  return { args: normalizedArgs, autoThreadResolved };
 }

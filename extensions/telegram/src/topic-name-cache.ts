@@ -18,6 +18,14 @@ const DEFAULT_TOPIC_NAME_CACHE_SCOPE = "default";
 
 export type TelegramTopicNameSource = "automatic" | "created" | "explicit" | "quoted";
 
+export function isAutomaticTelegramTopicName(
+  name: string | undefined,
+  source?: TelegramTopicNameSource,
+) {
+  // Older sessions have no source. Only Telegram's original placeholder is safe to rename.
+  return source === "automatic" || (source === undefined && name === "New Thread");
+}
+
 type TopicEntry = {
   name?: string;
   nameSource?: TelegramTopicNameSource;
@@ -197,12 +205,21 @@ export async function updateTopicMetadata(
   threadId: number | string,
   patch: Partial<Omit<TopicEntry, "updatedAt">>,
   scope?: string,
-  source: "edit" | "creation" = "edit",
+  source: "edit" | "creation" | { generatedFrom: Readonly<TopicEntry> | undefined } = "edit",
   observation?: "observe",
 ): Promise<Readonly<TopicEntry> | undefined> {
   return writeTopicStore(scope, async (state) => {
     const key = cacheKey(chatId, threadId);
     const existing = state.store.get(key);
+    // A service edit can arrive while a generated rename is in flight.
+    // Compare title facts here, before publishing, since reads also advance updatedAt.
+    if (
+      typeof source === "object" &&
+      (source.generatedFrom?.name !== existing?.name ||
+        source.generatedFrom?.nameSource !== existing?.nameSource)
+    ) {
+      return undefined;
+    }
     const applyTitle =
       patch.name !== undefined &&
       (source !== "creation" ||

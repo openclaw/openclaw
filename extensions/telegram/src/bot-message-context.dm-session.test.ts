@@ -53,6 +53,10 @@ import {
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
 import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
 import { resetTelegramTopicNameCacheForTest } from "./runtime.test-support.js";
+import {
+  resolveTelegramDirectTopicNameCacheScope,
+  updateTopicMetadata,
+} from "./topic-name-cache.js";
 
 let cfg: OpenClawConfig;
 let storePath: string;
@@ -425,6 +429,59 @@ describe("Telegram recorded session destinations", () => {
       expect(apiCalls.mock.calls.filter(([method]) => method === "editForumTopic")).toHaveLength(
         retry ? 1 : 0,
       );
+    },
+  );
+
+  it.each([
+    ["Review an i...", "automatic", "Invoice review", "Invoice review", "explicit"],
+    ["New Thread", "automatic", "New Thread", "New Thread", "explicit"],
+    ["New Thread", undefined, "Invoice review", "Invoice review", "explicit"],
+    ["New Thread", "explicit", "Invoice review", "New Thread", "explicit"],
+    ["My account", undefined, "Invoice review", "My account", undefined],
+  ] as const)(
+    "recovers a confirmed automatic rename after reopen from %s (%s) with cached %s",
+    async (saved, source, confirmed, name, expectedSource) => {
+      cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
+      const generate = vi
+        .spyOn(replyRuntime, "generateConversationLabel")
+        .mockResolvedValue("Unexpected");
+      onTestFinished(() => generate.mockRestore());
+      const bot = await createBot(false, true, cfg, true);
+      await recordSessionMetaFromInbound({
+        storePath,
+        sessionKey: privateTopicKey,
+        ctx: {
+          AccountId: "default",
+          Provider: "telegram",
+          ChatType: "direct",
+          From: "telegram:direct:42001",
+          To: "telegram:42001",
+          MessageThreadId: 77,
+          ThreadLabel: saved,
+          ThreadLabelSource: source,
+        },
+      });
+      const scope = resolveTelegramDirectTopicNameCacheScope(storePath, "default");
+      await updateTopicMetadata(chat.id, 77, { name: confirmed }, scope);
+      await bot.stop();
+      await closeOpenClawStateDatabaseAsync();
+      resetPluginStateStoreForTests();
+      resetTelegramTopicNameCacheForTest();
+      setTelegramPluginStateRuntimeForTests();
+      const reopened = await createBot(false, true, cfg, true);
+      await receive(reopened, {
+        ...commandMessage("Continue"),
+        chat,
+        message_thread_id: 77,
+        is_topic_message: true,
+      });
+      const ctx = harness.replySpy.mock.calls.at(-1)?.[0];
+      expect(ctx?.ThreadLabel).toBe(name);
+      expect(ctx?.ThreadLabelSource).toBe(expectedSource);
+      expect(entry(privateTopicKey)?.topicName).toBe(name);
+      expect(entry(privateTopicKey)?.topicNameSource).toBe(expectedSource);
+      expect(generate).not.toHaveBeenCalled();
+      expect(apiCalls.mock.calls.filter(([method]) => method === "editForumTopic")).toHaveLength(0);
     },
   );
 
