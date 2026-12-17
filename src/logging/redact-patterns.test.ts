@@ -1,11 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { compileConfigRegex } from "../security/config-regex.js";
 import { parseRedactPatternSource } from "./redact-pattern-runtime.js";
-import {
-  AWS_SECRET_ACCESS_KEY_MATCHER,
-  CONFIG_ASSIGNMENT_MATCHER,
-  DEFAULT_REDACT_PATTERNS,
-} from "./redact-patterns.js";
+import { AWS_SECRET_ACCESS_KEY_MATCHER, DEFAULT_REDACT_PATTERNS } from "./redact-patterns.js";
 import {
   redactDiagnosticSupportBundleFile,
   redactSensitiveFieldValue,
@@ -29,7 +25,7 @@ describe("default pattern table", () => {
     expect(
       redactSensitiveText(message, {
         mode: "tools",
-        patterns: [CONFIG_ASSIGNMENT_MATCHER.source],
+        patterns: [String.raw`token = (lexicon\.id_to_token\[int\(token_id\)\])`],
       }),
     ).not.toBe(message);
   });
