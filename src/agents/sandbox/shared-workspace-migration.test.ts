@@ -36,7 +36,11 @@ import { preserveSharedWorkspaceRuntime } from "./shared-workspace-recovery.js";
 import { prepareLegacySharedWorkspaceRecreation } from "./shared-workspace-recreate.js";
 import { createSharedWorkspaceMigration } from "./shared-workspace-retirement.js";
 import { buildSandboxContainerName, resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
-import { admitSandboxWorkspaceLayout } from "./workspace-layout.js";
+import {
+  admitSandboxWorkspaceLayout,
+  inspectSharedSandboxWorkspaceRepair,
+  runSharedSandboxWorkspaceRepair,
+} from "./workspace-layout.js";
 
 vi.mock("./container-engine.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./container-engine.js")>()),
@@ -193,6 +197,97 @@ beforeEach(async () => {
       }
       return { stdout, stderr: "", code: 0 };
     });
+});
+
+it.each([
+  { scope: "agent", backend: "podman", absent: true },
+  { scope: "session", backend: "docker", absent: false },
+] as const)(
+  "inspects pathless shared records after changing to $scope scope (absent: $absent)",
+  async ({ scope, backend, absent }) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    config = {
+      agents: {
+        defaults: {
+          sandbox: { mode: "all", scope, backend, workspaceAccess: "none", workspaceRoot: root },
+        },
+      },
+    };
+    setRuntimeConfigSnapshot(config);
+    await fs.writeFile(path.join(root, "report.txt"), "shared work");
+    await updateRegistry({
+      containerName: "legacy-shared",
+      backendId: "docker",
+      backendTarget: dockerTarget,
+      sessionKey: "shared",
+      image: "test-image",
+      createdAtMs: 1,
+      lastUsedAtMs: 1,
+    });
+    legacyExists = !absent;
+    runtimeSessionKey = "agent:unrelated:main";
+    expect(await inspectSharedSandboxWorkspaceRepair(config)).toEqual([root]);
+    const result = await runSharedSandboxWorkspaceRepair({
+      config,
+      assertCurrent: owner.assertCurrent,
+    });
+    expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+    expect(
+      vi
+        .mocked(execContainer)
+        .mock.calls.some(([engine, args]) => engine.id === "docker" && args[0] === "inspect"),
+    ).toBe(true);
+    if (absent) {
+      expect(result).toMatchObject({ pending: false, repaired: 1, warnings: [] });
+      expect((await readRegistry()).entries).toEqual([]);
+      expect(await fs.readFile(path.join(root, "shared-a4d26868", "report.txt"), "utf8")).toBe(
+        "shared work",
+      );
+      expect(
+        vi
+          .mocked(execContainer)
+          .mock.calls.some(([engine, args]) => engine.id === "podman" && args[0] === "ps"),
+      ).toBe(true);
+    } else {
+      expect(result).toMatchObject({ pending: true, repaired: 0 });
+      expect(result.warnings).toEqual([
+        expect.stringContaining("does not match its registered owner"),
+      ]);
+      expect((await readRegistry()).entries).toEqual([
+        expect.objectContaining({ containerName: "legacy-shared" }),
+      ]);
+      expect(await fs.readFile(path.join(root, "report.txt"), "utf8")).toBe("shared work");
+      await expect(fs.stat(path.join(root, "shared-a4d26868"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      expect(vi.mocked(execContainer).mock.calls.every(([engine]) => engine.id === "docker")).toBe(
+        true,
+      );
+    }
+  },
+);
+
+it("does not infer a move source for a pathless shared record from an intentional checkout", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  config = {
+    agents: {
+      defaults: { workspace: root, sandbox: { mode: "all", scope: "agent", workspaceRoot: root } },
+    },
+  };
+  await updateRegistry({
+    containerName: "legacy-shared",
+    backendId: "docker",
+    backendTarget: dockerTarget,
+    sessionKey: "shared",
+    image: "test-image",
+    createdAtMs: 1,
+    lastUsedAtMs: 1,
+  });
+  expect(await inspectSharedSandboxWorkspaceRepair(config)).toEqual([]);
+  expect(
+    await runSharedSandboxWorkspaceRepair({ config, assertCurrent: owner.assertCurrent }),
+  ).toMatchObject({ pending: false, repaired: 0, warnings: [] });
+  expect(vi.mocked(execContainer)).not.toHaveBeenCalled();
 });
 
 it("ignores an unrelated unavailable recorded Podman target", async () => {

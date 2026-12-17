@@ -181,9 +181,18 @@ async function prepareSharedWorkspaceRepairs(
     if (entry.workspaceLayoutVersion === 1 || entry.sessionKey !== "shared") {
       continue;
     }
+    const backend = "backendId" in entry ? entry.backendId : "docker";
+    if (backend !== undefined && backend !== "docker" && backend !== "podman") {
+      continue;
+    }
     const workspaceDir = entry.workspaceDir ?? rootDir;
     if (!workspaceDir) {
       repairPaths.push(undefined);
+      for (const [managedRoot, cfg] of managedRoots) {
+        if (!agentWorkspaces.has(managedRoot)) {
+          candidates.set(managedRoot, sharedWorkspaceRepair(cfg));
+        }
+      }
       continue;
     }
     const canonicalRoot = resolveSandboxHostPathViaExistingAncestor(workspaceDir);
@@ -192,13 +201,7 @@ async function prepareSharedWorkspaceRepairs(
       continue;
     }
     repairPaths.push(canonicalRoot);
-    const backend = "backendId" in entry ? entry.backendId : "docker";
-    if (backend === undefined || backend === "docker" || backend === "podman") {
-      candidates.set(
-        canonicalRoot,
-        sharedWorkspaceRepair({ ...cfg, backend: backend ?? "docker" }, workspaceDir),
-      );
-    }
+    candidates.set(canonicalRoot, sharedWorkspaceRepair(cfg, workspaceDir));
   }
   const repairs: SharedWorkspaceRepair[] = [];
   for (const [canonicalRoot, repair] of candidates) {
