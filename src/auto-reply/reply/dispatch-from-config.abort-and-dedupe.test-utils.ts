@@ -5,6 +5,7 @@ import type { OpenClawConfig } from "../../config/config.js";
 import { createApprovalNativeRouteReporter } from "../../infra/approval-native-route-coordinator.js";
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding-service.js";
 import { createChannelReplayGuard } from "../../plugin-sdk/persistent-dedupe.js";
+import { runWithChannelSourceSettlement } from "../../shared/channel-source-settlement.js";
 import { createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { settleReplyDispatcher } from "../dispatch-dispatcher.js";
 import type { MsgContext } from "../templating.js";
@@ -1245,76 +1246,88 @@ describe("dispatchReplyFromConfig", () => {
       buildReplayKey: (id) => id,
     });
     try {
-      const turn = guard.processGuarded(
-        delivery,
-        async () => {
-          const dispatch = dispatchReplyFromConfig({
-            ctx,
-            cfg,
-            dispatcher: waitingDispatcher ?? createDispatcher(),
-            replyOptions: { abortSignal: source.signal },
-            replyResolver: async (_ctx, options) => {
-              if (toolStarted) {
-                toolStarts();
-                options?.onToolExecutionStarted?.();
-              }
-              if (delivery === "observed") {
-                await options?.onObservedReplyDelivery?.();
-              } else if (delivery === "operation") {
-                readReplySourceInput(options)?.claim?.operation?.markSourceReplyDelivered();
-              }
-              if (failed) {
-                throw failure;
-              }
-              if (!silent && !queued) {
-                source.abort(archived);
-              }
-              return queued ? { text: "answer" } : undefined;
-            },
-          });
-          if (queued) {
-            // The room is archived while the queued reply still waits to be
-            // published, so the channel's abort check stops the publication.
-            await publishStarted.promise;
-            source.abort(archived);
-            publishing.resolve();
-          }
-          if (failed) {
-            // The room is archived while the resolver's own failure is still
-            // propagating, so the channel rethrows that failure, not the abort.
-            await expect(dispatch).rejects.toBe(failure);
-            source.abort(archived);
-            throw failure;
-          }
-          const result = await dispatch;
-          if (waitingDispatcher) {
-            expect(vi.mocked(waitingDispatcher.sendFinalReply)).toHaveBeenCalledOnce();
-            expect(vi.mocked(waitingDispatcher.sendFinalReply)).toHaveBeenCalledWith({
-              text: "answer",
+      const turn = runWithChannelSourceSettlement((settlement) =>
+        guard.processGuarded(
+          delivery,
+          async () => {
+            const dispatch = dispatchReplyFromConfig({
+              ctx,
+              cfg,
+              dispatcher: waitingDispatcher ?? createDispatcher(),
+              replyOptions: { abortSignal: source.signal },
+              replyResolver: async (_ctx, options) => {
+                if (toolStarted) {
+                  toolStarts();
+                  options?.onToolExecutionStarted?.();
+                }
+                if (delivery === "observed") {
+                  await options?.onObservedReplyDelivery?.();
+                } else if (delivery === "operation") {
+                  readReplySourceInput(options)?.claim?.operation?.markSourceReplyDelivered();
+                }
+                if (failed) {
+                  throw failure;
+                }
+                if (!silent && !queued) {
+                  source.abort(archived);
+                }
+                return queued ? { text: "answer" } : undefined;
+              },
             });
-          } else {
-            expect(result.queuedFinal).toBe(false);
-          }
-          expect(result.observedReplyDelivery === true).toBe(
-            delivery === "observed" || delivery === "operation",
-          );
-          // Nothing reached the channel, so the channel rethrows the room abort.
-          source.abort(archived);
-          source.signal.throwIfAborted();
-        },
-        { onError: "source-committed" },
+            if (queued) {
+              // The room is archived while the queued reply still waits to be
+              // published, so the channel's abort check stops the publication.
+              await publishStarted.promise;
+              source.abort(archived);
+              publishing.resolve();
+            }
+            if (failed) {
+              // The room is archived while the resolver's own failure is still
+              // propagating, so the channel rethrows that failure, not the abort.
+              await expect(dispatch).rejects.toBe(failure);
+              source.abort(archived);
+              throw failure;
+            }
+            const result = await dispatch;
+            if (waitingDispatcher) {
+              await settleReplyDispatcher({ dispatcher: waitingDispatcher }).catch(() => undefined);
+              expect(vi.mocked(waitingDispatcher.sendFinalReply)).toHaveBeenCalledOnce();
+              expect(vi.mocked(waitingDispatcher.sendFinalReply)).toHaveBeenCalledWith({
+                text: "answer",
+              });
+            } else {
+              expect(result.queuedFinal).toBe(false);
+            }
+            expect(result.observedReplyDelivery === true).toBe(
+              delivery === "observed" || delivery === "operation",
+            );
+            // Nothing reached the channel, so the channel rethrows the room abort.
+            source.abort(archived);
+            source.signal.throwIfAborted();
+          },
+          {
+            onError: () => {
+              if (settlement.effectsCommitted) {
+                return "commit";
+              }
+              settlement.releaseUncommittedClaims();
+              return "release";
+            },
+          },
+        ),
       );
       await expect(turn).rejects.toBe(failed ? failure : archived);
-      // Core keeps its claim once a reply is queued. The channel keeps its
-      // replay claim only for a turn that already had effects.
+      // Both core and the channel release when nothing committed (including a
+      // queued final reply that aborted before publication) so immediate restore
+      // within the 20-minute core dedupe window retries cleanly.
+      const replayable =
+        delivery === "none" || delivery === "error" || delivery === "silent" || queued;
       const restored = await guard.claim(delivery, { now: Date.now() + 21 * 60_000 });
-      const coreReleased = delivery === "none" || delivery === "error";
-      const channelReplayable = coreReleased || delivery === "silent" || queued;
-      expect(restored.kind).toBe(channelReplayable ? "claimed" : "duplicate");
+      expect(restored.kind).toBe(replayable ? "claimed" : "duplicate");
       expect(toolStarts).toHaveBeenCalledTimes(toolStarted ? 1 : 0);
       const replyResolver = vi.fn(async () => ({ text: "retried" }));
       await dispatchTwiceWithFreshDispatchers({ ctx, cfg, replyResolver });
-      expect(replyResolver).toHaveBeenCalledTimes(coreReleased ? 1 : 0);
+      expect(replyResolver).toHaveBeenCalledTimes(replayable ? 1 : 0);
     } finally {
       publishing.resolve();
       if (waitingDispatcher) {

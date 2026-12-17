@@ -10,16 +10,22 @@ import {
 } from "../../channels/turn/agent-run-terminal-outcome.js";
 import { prepareSessionPendingInputDedupeRecovery } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { logVerbose } from "../../globals.js";
-import { markChannelSourceCommitted } from "../../plugin-sdk/channel-replay-guard.js";
 import { toPluginConversationBinding } from "../../plugins/conversation-binding.js";
 import { resolveSendPolicy } from "../../sessions/send-policy.js";
+import {
+  markChannelSourceEffectsCommitted,
+  registerChannelSourceUncommittedClaimRelease,
+} from "../../shared/channel-source-settlement.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import {
   isExplicitCommandTurnContext,
   resolveDetectedCommandTurnContext,
 } from "../command-turn-detection.js";
 import { isActiveRunSafeCommandTurn } from "../commands-registry.js";
-import { waitForReplyDispatcherSettlement } from "../dispatch-dispatcher.js";
+import {
+  registerReplyDispatcherSettledTask,
+  waitForReplyDispatcherSettlement,
+} from "../dispatch-dispatcher.js";
 import type { ReplyPayload } from "../reply-payload.js";
 import { capturePendingConversationTurnReply } from "./conversation-turn-capture.js";
 import { resolveSessionStoreLookup } from "./dispatch-from-config.context.js";
@@ -369,8 +375,8 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     state.getDispatchReplyOperation()?.sourceReplyDelivered ||
     state.getObservedReplyDelivery() ||
     state.turnLedger.hasObservedDelivery();
-  // Core keeps its claim once a reply is queued. A channel keeps its replay
-  // claim only when the turn already did something that must not run again.
+  // Core keeps its claim while a queued reply settles, then releases it if the
+  // turn aborts before any reply or execution effect commits.
   const hasCommittedEffects = () =>
     state.inboundDedupeEffectsStarted ||
     explicitCommandTurnCtx ||
@@ -392,8 +398,24 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     ) {
       return;
     }
-    if (inboundDedupeClaim.status === "claimed" && hasCommittedEffects()) {
-      markChannelSourceCommitted();
+    if (inboundDedupeClaim.status === "claimed") {
+      if (hasCommittedEffects()) {
+        markChannelSourceEffectsCommitted();
+      } else {
+        const releaseIfStillUncommitted = () => {
+          if (!hasCommittedEffects()) {
+            inboundDedupeClaim.release();
+          }
+        };
+        registerChannelSourceUncommittedClaimRelease(releaseIfStillUncommitted);
+        if (sourceSignal && ctx.InboundEventKind === "user_request") {
+          registerReplyDispatcherSettledTask(dispatcher, () => {
+            if (sourceSignal.aborted) {
+              releaseIfStillUncommitted();
+            }
+          });
+        }
+      }
     }
     inboundDedupeClaim.commit?.();
   };
@@ -406,12 +428,12 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     const onAdopted = lifecycle.onAdopted;
     lifecycle.onAdopted = async () => {
       await onAdopted();
-      markChannelSourceCommitted();
+      markChannelSourceEffectsCommitted();
       inboundDedupeClaim.commit();
     };
     const onSettled = lifecycle.onSettled;
     lifecycle.onSettled = () => {
-      markChannelSourceCommitted();
+      markChannelSourceEffectsCommitted();
       inboundDedupeClaim.commit();
       return onSettled?.();
     };
@@ -463,7 +485,7 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     const canRetry = state.turnAdoptionState
       ? !state.turnAdoptionState.adopted
       : sourceSignal?.aborted && !queuedFinal && canReplayQuestion(observedReplyDelivery);
-    if (canRetry && !state.inboundDedupeReplayUnsafe) {
+    if (canRetry && !hasCommittedEffects()) {
       releaseInboundDedupeIfClaimed();
     } else {
       commitInboundDedupeIfClaimed();

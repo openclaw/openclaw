@@ -3,12 +3,10 @@ import {
   buildChannelInboundEventContext,
   runPreparedInboundReply,
 } from "openclaw/plugin-sdk/channel-inbound";
-import {
-  createPluginRuntimeMock,
-  markChannelSourceCommitted,
-} from "openclaw/plugin-sdk/channel-test-helpers";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { markChannelSourceEffectsCommitted } from "openclaw/plugin-sdk/host-runtime";
 import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import { beforeEach, expect, it, vi } from "vitest";
 import { createBuzzRelayFixture, useBuzzRelayTestHarness } from "./buzz-relay.test-harness.js";
@@ -1079,8 +1077,8 @@ it("keeps a failed turn's replay claim only after its source committed", async (
     [question.id, "processed"],
   ]);
   expect(replayGuardCalls.map((call) => call.options)).toEqual([
-    { onError: "source-committed" },
-    { onError: "source-committed" },
+    { onError: expect.any(Function) },
+    { onError: expect.any(Function) },
   ]);
   expect(fatal).toEqual([]);
 });
@@ -1176,7 +1174,7 @@ it("answers a question once when archiving interrupts its reply before publicati
     ]),
   );
 
-  await restoreAfterReplayWindow(bus);
+  await restoreDirectoryRoom(bus, fixture.roomId);
   await vi.waitFor(() =>
     expect(replayGuardCalls.map((call) => call.kind)).toEqual(["failed", "processed"]),
   );
@@ -1194,7 +1192,7 @@ it("does not replay a turn whose tool ran before an unrelated error during archi
     await turnSettled.promise;
     // The host dispatcher marks the source once a tool has run. The turn then
     // unwinds with its own error instead of the room's abort reason.
-    markChannelSourceCommitted();
+    markChannelSourceEffectsCommitted();
     throw new Error("resolver failed");
   });
   const bus = await startRestoredTurnBus((plan) => turns(plan));

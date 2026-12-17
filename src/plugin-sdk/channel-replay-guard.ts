@@ -1,25 +1,9 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeUniqueSingleOrTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
-import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type {
   ClaimableDedupe,
   ClaimableDedupeOptions,
   PersistentDedupeCheckOptions,
 } from "./persistent-dedupe.types.js";
-
-type ReplayScope = { sourceCommits: number };
-
-const replayScope = resolveGlobalSingleton(
-  Symbol.for("openclaw.channelReplayScope"),
-  () => new AsyncLocalStorage<ReplayScope>(),
-);
-
-export function markChannelSourceCommitted(): void {
-  const scope = replayScope.getStore();
-  if (scope) {
-    scope.sourceCommits += 1;
-  }
-}
 
 type ReplayKeys = string | readonly (string | null | undefined)[] | null | undefined;
 
@@ -42,18 +26,10 @@ type ChannelReplayProcessResult<T> =
   | { kind: "duplicate" }
   | { kind: "inflight"; pending: Promise<boolean> };
 
-type ChannelReplayErrorMode = "commit" | "release" | "source-committed";
+type ChannelReplayErrorMode = "commit" | "release";
 
 type ChannelReplayProcessOptions = {
   dedupe?: PersistentDedupeCheckOptions;
-  /**
-   * How to settle the claim when `process()` rejects.
-   *
-   * - `"release"` (default): release the claim so the event can be replayed.
-   * - `"commit"`: keep the claim.
-   * - `"source-committed"`: keep the claim only when the dispatcher marked the
-   *   input as already having effects during this `process()` call.
-   */
   onError?: ChannelReplayErrorMode | ((error: unknown) => ChannelReplayErrorMode);
 };
 
@@ -232,16 +208,14 @@ export function createChannelReplayGuardWithDedupe<TEvent>(
         return { kind: "processed", value: await process() };
       }
       let value: Awaited<ReturnType<typeof process>>;
-      const scope: ReplayScope = { sourceCommits: 0 };
       try {
-        value = await replayScope.run(scope, process);
+        value = await process();
       } catch (error) {
         const errorMode =
           typeof options?.onError === "function"
             ? options.onError(error)
             : (options?.onError ?? "release");
-        const sourceCommitted = errorMode === "source-committed" && scope.sourceCommits > 0;
-        if (errorMode === "commit" || sourceCommitted) {
+        if (errorMode === "commit") {
           await result.handle.commit();
         } else {
           result.handle.release({ error });

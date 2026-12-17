@@ -7,6 +7,7 @@ import {
 } from "openclaw/plugin-sdk/channel-inbound";
 import { resolveBotThreadMentionPolicy } from "openclaw/plugin-sdk/channel-mention-gating";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { markChannelSourceEffectsCommitted } from "openclaw/plugin-sdk/host-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
 import {
   buildHistoryContext,
@@ -278,6 +279,7 @@ export async function handleBuzzInbound(params: {
         signal.throwIfAborted();
         await bus.sendText({ ...replyTarget, text });
         delivered = true;
+        markChannelSourceEffectsCommitted();
       },
       onError: (error) => {
         throw error instanceof Error ? error : new Error(String(error));

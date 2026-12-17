@@ -50,6 +50,3 @@ export {
   createNativeApprovalTestFixture,
   createLocalApprovalPromptTestFixture,
 } from "./test-helpers/native-approval.js";
-// A test that mocks the reply dispatcher marks the replay source the same way
-// the host dispatcher does once a turn has had effects.
-export { markChannelSourceCommitted } from "./channel-replay-guard.js";

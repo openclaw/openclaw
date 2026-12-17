@@ -1,6 +1,7 @@
 import { compareEvents, finalizeEvent, verifyEvent, type Event } from "nostr-tools";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
+import { runWithChannelSourceSettlement } from "openclaw/plugin-sdk/host-runtime";
 import { createChannelReplayGuard } from "openclaw/plugin-sdk/persistent-dedupe";
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import {
@@ -558,17 +559,25 @@ export async function startBuzzBus(options: {
                   assertCurrent();
                   await options.onMessage(message, bus, roomSignal, assertCurrent);
                 };
-                const result = await replayGuard.processGuarded(event, deliver, {
-                  onError: "source-committed",
-                });
+                const processGuardedMessage = () =>
+                  runWithChannelSourceSettlement((settlement) =>
+                    replayGuard.processGuarded(event, deliver, {
+                      onError: () => {
+                        if (settlement.effectsCommitted) {
+                          return "commit";
+                        }
+                        settlement.releaseUncommittedClaims();
+                        return "release";
+                      },
+                    }),
+                  );
+                const result = await processGuardedMessage();
                 if (reservation && result.kind === "inflight") {
                   try {
                     await result.pending;
                   } catch (error) {
                     if (error instanceof BuzzRoomArchivedError && !roomSignal.aborted) {
-                      await replayGuard.processGuarded(event, deliver, {
-                        onError: "source-committed",
-                      });
+                      await processGuardedMessage();
                     }
                   }
                 }
