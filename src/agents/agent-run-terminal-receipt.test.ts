@@ -42,7 +42,7 @@ it.each([
     const rerouted = isProviderModelRerouted(requested, effective);
     expect(rerouted).toBe(false);
     const receipt = { ...visibleRerouteReceipt, requested, effective, rerouted };
-    expect(formatAgentRunRouteChange(receipt, "run-1")).toBeUndefined();
+    expect(formatAgentRunRouteChange(receipt)).toBeUndefined();
   },
 );
 
@@ -96,17 +96,14 @@ it("respects global catalog alias ownership for partner-chat", () => {
 });
 it("redacts and bounds route text", () => {
   const secret = `sk-${"s".repeat(96)}`;
-  const routeChange = formatAgentRunRouteChange(
-    {
-      ...visibleRerouteReceipt,
-      requested: { provider: "provider", model: secret },
-      effective: {
-        ...visibleRerouteReceipt.effective,
-        responseModel: "m".repeat(500),
-      },
+  const routeChange = formatAgentRunRouteChange({
+    ...visibleRerouteReceipt,
+    requested: { provider: "provider", model: secret },
+    effective: {
+      ...visibleRerouteReceipt.effective,
+      responseModel: "m".repeat(500),
     },
-    "run-1",
-  );
+  });
 
   expect(routeChange).not.toContain(secret);
   expect(routeChange?.length).toBeLessThanOrEqual(320);

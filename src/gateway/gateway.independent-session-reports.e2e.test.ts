@@ -18,21 +18,11 @@ import {
   registerProofModelScript,
   startProofTurn as start,
   verifyWorkerReviewAccess,
+  visibleAnswers,
   waitForProofRun,
 } from "./gateway.sessions-send-provenance.test-support.js";
 
 enableProofSessionOrchestrator("research");
-
-async function visibleAnswers(sessionKey: string) {
-  const { messages } = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
-    sessionKey,
-    limit: 80,
-  });
-  return messages
-    .filter(isRecord)
-    .filter((message) => message.role === "assistant" && message.display !== false)
-    .map((message) => JSON.stringify(message.content));
-}
 
 it("keeps only contained creation available after steering", async ({ signal }) => {
   const marker = "PROVENANCE_SOURCE_steered_creation";
@@ -367,8 +357,8 @@ it("continues after the owner turn and replies after the worker chat is archived
   expect(entry?.permissionMode).toBe("read-only");
 }, 60000);
 
-it.each(["send only", "locked", "revoked"] as const)(
-  "delivers the assignment without a private review when access is %s",
+it.each(["send only", "locked", "revoked", "archived"] as const)(
+  "completes worker delivery without a private review when the coordinator is %s",
   verifyWorkerReviewAccess,
   60_000,
 );

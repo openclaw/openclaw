@@ -14,6 +14,7 @@ import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-wo
 import { chatRef } from "../../sessions/chat-ref.js";
 import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
 import { recordSessionParticipantBestEffort } from "../../sessions/session-participant-recording.js";
+import { assertionSucceeds } from "../../shared/assertion.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../prepared-model-runtime-generation-scope.js";
@@ -71,6 +72,12 @@ export function startSessionsSendReplyFlow(
           requesterCompletion.assertCurrent();
           const request = requesterCompletion.request;
           const worker = params.requester?.orchestratorWorker;
+          const assertCurrent =
+            request.custody.assertReviewCurrent ?? (() => request.custody.assertCurrent());
+          const isCurrent = () => assertionSucceeds(assertCurrent);
+          if (worker && !isCurrent()) {
+            return;
+          }
           const idempotencyKey = `announce:sessions-send:${request.runId}:completion`;
           const timeoutMs = resolveSubagentAnnounceTimeoutMs(getRuntimeConfig());
           let accepted = false;
@@ -79,14 +86,6 @@ export function startSessionsSendReplyFlow(
             sourceSessionKey: request.targetSessionKey,
             sourceTool: "subagent_announce",
             sourceRole: "subagent" as const,
-          };
-          const isCurrent = () => {
-            try {
-              request.custody.assertCurrent();
-              return true;
-            } catch {
-              return false;
-            }
           };
           const dispatch = () =>
             runAnnounceAgentCall({
@@ -111,7 +110,7 @@ export function startSessionsSendReplyFlow(
               replyExpectation: worker ? "required" : undefined,
               agentToolCaller:
                 worker && params.requester
-                  ? { ...params.requester, assertCurrent: () => request.custody.assertCurrent() }
+                  ? { ...params.requester, assertCurrent }
                   : (params.requester ?? readRetainedRequesterToolCaller()),
               expectFinal: true,
               onAccepted: (payload) => {

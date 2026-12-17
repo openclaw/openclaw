@@ -20,6 +20,7 @@ type FollowupCustody = {
   release(): void;
 };
 type RequesterCustody = FollowupCustody & {
+  assertReviewCurrent?: () => void;
   run<T>(work: () => T): T;
   runWithRequester<T>(work: () => Promise<T>): Promise<T>;
 };

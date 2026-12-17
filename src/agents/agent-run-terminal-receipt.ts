@@ -50,11 +50,9 @@ export function normalizeAgentRunRouteChange(value: unknown): string | undefined
 }
 
 export function formatAgentRunRouteChange(
-  candidate: AgentRunTerminalReceipt | undefined,
-  expectedRunId: string,
+  receipt: AgentRunTerminalReceipt | undefined,
 ): string | undefined {
-  const receipt = normalizeAgentRunTerminalReceipt(candidate, expectedRunId);
-  if (!receipt || !receipt.rerouted || receipt.terminalDisposition !== "visible") {
+  if (!receipt?.rerouted || receipt.terminalDisposition !== "visible") {
     return undefined;
   }
   const requested = formatAgentRunModelRef(receipt.requested);

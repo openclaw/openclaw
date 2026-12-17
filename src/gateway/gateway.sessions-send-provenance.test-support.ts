@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterAll, beforeAll, beforeEach, expect, vi } from "vitest";
+import { afterAll, assert, beforeAll, beforeEach, expect, vi } from "vitest";
 import { readRequestText, respondJson } from "../../test/helpers/gateway-integration-fixtures.js";
 import {
   awaitGateBeforeSettlement,
@@ -22,7 +22,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../config/config.js";
 import { resetConfigOverrides } from "../config/runtime-overrides.js";
-import { updateSessionEntry } from "../config/sessions/session-accessor.js";
+import { loadSessionEntry, updateSessionEntry } from "../config/sessions/session-accessor.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 import type { QueueConfig } from "../config/types.messages.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -410,8 +410,19 @@ export async function startProofTurn(
   await expectProofIdle();
 }
 
+export async function visibleAnswers(sessionKey: string) {
+  const { messages } = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
+    sessionKey,
+    limit: 80,
+  });
+  return messages
+    .filter(isRecord)
+    .filter((message) => message.role === "assistant" && message.display !== false)
+    .map((message) => JSON.stringify(message.content));
+}
+
 export async function verifyWorkerReviewAccess(
-  mode: "history denied" | "send only" | "locked" | "revoked",
+  mode: "history denied" | "send only" | "locked" | "revoked" | "archived",
 ) {
   const agentId = sessionOrchestrator;
   if (!agentId) {
@@ -433,7 +444,7 @@ export async function verifyWorkerReviewAccess(
   };
   const release = Promise.withResolvers<void>();
   const inputs: string[] = [];
-  let receipt: unknown;
+  let receipt: ProofModelRequest["result"];
   let delivered = false;
   registerProofModelScript(marker, async ({ prompt, modelInput, result, tools }) => {
     if (!tools.length) {
@@ -442,6 +453,13 @@ export async function verifyWorkerReviewAccess(
     if (prompt.includes(`${marker}_TASK`)) {
       delivered = true;
       await release.promise;
+      if (mode === "archived") {
+        await gateway.client.request("sessions.patch", {
+          key: sessionKey,
+          expectedSessionId: loadSessionEntry({ agentId, sessionKey })?.sessionId,
+          archived: true,
+        });
+      }
       return { text: `${marker}_PRIVATE_RESULT` };
     }
     inputs.push(modelInput);
@@ -474,7 +492,7 @@ export async function verifyWorkerReviewAccess(
     });
     expect(delivered).toBe(true);
     expect(receipt).toMatchObject(
-      mode === "revoked"
+      mode === "revoked" || mode === "archived"
         ? { status: "accepted", delivery: { status: "pending" } }
         : {
             status: "accepted",
@@ -486,6 +504,14 @@ export async function verifyWorkerReviewAccess(
           },
     );
     expect(inputs.every((text) => text.includes(`${marker}_START`))).toBe(true);
+    if (mode === "archived") {
+      expect(loadSessionEntry({ agentId, sessionKey })?.archivedAt).toBeTypeOf("number");
+      assert(typeof receipt?.sessionKey === "string");
+      const answers = await visibleAnswers(receipt.sessionKey);
+      expect(answers.filter((text) => text.includes(`${marker}_PRIVATE_RESULT`))).toHaveLength(1);
+      const outcome = await waitForProofRun(receipt.runId);
+      expect(outcome, JSON.stringify(outcome)).toMatchObject({ status: "ok" });
+    }
   } finally {
     release.resolve();
     if (mode === "revoked" || mode === "send only") {

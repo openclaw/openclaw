@@ -188,7 +188,7 @@ export function buildRunEntryTerminal(params: {
           terminalDisposition: terminalReply.disposition === "visible" ? "visible" : "not-visible",
         }
       : undefined;
-  const modelRouteChange = formatAgentRunRouteChange(terminalReceipt, params.runId);
+  const modelRouteChange = formatAgentRunRouteChange(terminalReceipt);
   if (modelRouteChange && terminalReply.disposition === "visible") {
     terminalReply = { ...terminalReply, modelRouteChange };
   }

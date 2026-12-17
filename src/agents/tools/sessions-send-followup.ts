@@ -136,6 +136,7 @@ export async function dispatchSessionsSendFollowup(
       ? await prepareSessionsSendFollowup({
           runId: params.runId,
           requesterTurnRunId: params.workerMessageOwner ? undefined : options.requesterTurnRunId,
+          workerRequester: worker ? instance : undefined,
           withRequesterAuthority: options.withRequesterAuthority,
           requesterAgentId: options.requesterAgentId,
           requesterSessionKey: options.requesterSessionKey,
@@ -143,9 +144,6 @@ export async function dispatchSessionsSendFollowup(
           targetSessionKey: params.sessionStoreTarget.canonicalKey,
         })
       : undefined;
-  if (request && worker) {
-    request.workerRequester = instance;
-  }
   const assertCurrent = () => request?.custody.assertCurrent();
   const admission = registryTurn
     ? openChildFollowupAdmission(assertCurrent, params.assertDispatchCurrent)
