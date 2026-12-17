@@ -18,6 +18,7 @@ import {
 } from "../../daemon/service-update-authority.js";
 import { mockSystemAccountHome } from "../../daemon/service.test-helpers.js";
 import { StateDatabaseOfflineMaintenanceError } from "../../infra/gateway-state-owner-errors.js";
+import * as hostMemory from "../../infra/host-memory.js";
 import { ExitError } from "../../runtime.js";
 import { addGatewayServiceCommands } from "./register-service-commands.js";
 import { createDaemonActionContext } from "./response.js";
@@ -176,6 +177,10 @@ beforeEach(async () => {
   }
   await fs.mkdir(state);
   withDaemonRuntimePinStore(process.env, true, () => undefined);
+  vi.spyOn(hostMemory, "readProcessMemory").mockReturnValue({
+    limitBytes: 0,
+    availableBytes: undefined,
+  });
   vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
   mockSystemAccountHome();
   clearConfigCache();

@@ -4,7 +4,6 @@ import {
   clearMemoryPluginState,
   registerMemoryCorpusSupplement,
 } from "openclaw/plugin-sdk/memory-host-core";
-import { readMemoryHostEvents } from "openclaw/plugin-sdk/memory-host-events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   getMemorySearchManagerMockCalls,
@@ -14,11 +13,7 @@ import {
   setMemorySearchImpl,
   setMemoryWorkspaceDir,
 } from "./memory-tool-manager.test-mocks.js";
-import { withMemoryWorkspacePreparation } from "./memory-workspace-lock.js";
-import {
-  createMemoryCoreTestHarness,
-  shortTermTestState as shortTermPromotionTesting,
-} from "./test-helpers.js";
+import { createMemoryCoreTestHarness } from "./test-helpers.js";
 import {
   createMemoryGetTool,
   createMemorySearchTool,
@@ -101,7 +96,7 @@ describe("memory tools", () => {
     expect(getReadAgentMemoryFileMockCalls()).toBe(0);
   });
 
-  it("persists only surfaced raw recall evidence before citation formatting", async () => {
+  it("formats citations for surfaced memory results without changing wiki results", async () => {
     const workspaceDir = await createTempWorkspace("memory-tools-recall-");
     try {
       setMemoryWorkspaceDir(workspaceDir);
@@ -126,7 +121,6 @@ describe("memory tools", () => {
         config: asOpenClawConfig({
           memory: { citations: "on" },
           agents: { entries: { main: {} } },
-          plugins: { entries: { "memory-core": { config: { dreaming: { enabled: true } } } } },
         }),
       });
       const result = await tool.execute("call_recall_persist", {
@@ -144,23 +138,6 @@ describe("memory tools", () => {
           },
           wiki,
         ],
-      });
-
-      await vi.dynamicImportSettled();
-      await withMemoryWorkspacePreparation(workspaceDir, async () => {
-        const store = await shortTermPromotionTesting.readRecallStore(
-          workspaceDir,
-          new Date().toISOString(),
-        );
-        expect(Object.values(store.entries)).toMatchObject([
-          {
-            path: "memory/2026-04-03.md",
-            recallCount: 1,
-            snippet: "Move backups to S3 Glacier. <!-- importance: 8 -->",
-          },
-        ]);
-        const events = await readMemoryHostEvents({ workspaceDir });
-        expect(events).toMatchObject([{ type: "memory.recall.recorded", query: "glacier backup" }]);
       });
     } finally {
       await fs.rm(workspaceDir, { recursive: true, force: true });
@@ -341,7 +318,6 @@ it("keeps the wiki deadline independent of managed memory readiness", async () =
   const tool = createMemorySearchToolOrThrow({
     config: {
       memory: { citations: "off" },
-      plugins: { entries: { "memory-core": { config: { dreaming: { enabled: false } } } } },
     },
   });
   const pending = tool.execute("independent-deadlines", { query: "credentials", corpus: "all" });

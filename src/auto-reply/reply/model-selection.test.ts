@@ -296,6 +296,81 @@ describe("catalog and thinking selection", () => {
     expect(sessionEntry.agentRuntimeOverride).toBe("codex");
   });
 
+  it.each([
+    [undefined, undefined, "max"],
+    ["auto", undefined, "off"],
+    [undefined, "low", "low"],
+  ] as const)(
+    "uses the named profile for a bare thinking query (agent %s, configured %s)",
+    async (agentProfile, thinkingDefault, want) => {
+      const provider = "zai";
+      const model = "glm-5.2";
+      const policy: PreparedThinkingPolicy = {
+        resolve: ({ modelProfileDefaultThinkingLevel }) => ({
+          levels: [{ id: "off" }, { id: "low" }, { id: "max" }],
+          defaultLevel: modelProfileDefaultThinkingLevel ?? "off",
+          requestedDefaultLevel: modelProfileDefaultThinkingLevel,
+        }),
+      };
+      const row = {
+        provider,
+        id: model,
+        name: "GLM",
+        reasoning: true,
+        parameterCount: 25_000_000_000,
+        [PREPARED_THINKING_POLICY]: policy,
+      };
+      vi.mocked(loadProviderScopedThinkingCatalog).mockResolvedValue([row]);
+      const cfg: OpenClawConfig = {
+        agents: {
+          defaults: { modelProfile: "openclaw/zai-glm-5-3", thinkingDefault },
+          entries: { main: { modelProfile: agentProfile } },
+        },
+      };
+      const state = await createInitialState(cfg, provider, model, {
+        agentId: "main",
+        hasModelDirective: true,
+        preparedModelCatalog: preparedCatalog([row]),
+      });
+      await expect(state.resolveDefaultThinkingLevel()).resolves.toBe(want);
+      await expect(state.resolveDefaultThinkingLevel()).resolves.toBe(want);
+      expect(loadProviderScopedThinkingCatalog).toHaveBeenCalledTimes(thinkingDefault ? 0 : 1);
+    },
+  );
+
+  it.each(["automatic", "pinned"])(
+    "defers %s profile selection before preparation",
+    async (mode) => {
+      const row = prepareProfileOwnedThinkingRow();
+      vi.mocked(loadProviderScopedThinkingCatalog).mockResolvedValue([row]);
+      const pinned = mode === "pinned";
+      const state = await createInitialState(
+        pinned ? { agents: { defaults: { modelProfile: "openclaw/base" } } } : {},
+        row.provider,
+        row.id,
+        {
+          hasModelDirective: true,
+          preparedModelCatalog: preparedCatalog([row]),
+          sessionEntry: pinned
+            ? {
+                sessionId: "pinned",
+                updatedAt: 0,
+                agentHarnessId: "fixture",
+                modelSelectionLocked: true,
+              }
+            : undefined,
+        },
+      );
+      const result = await state.resolvePreparedThinkingDefault({
+        provider: row.provider,
+        model: row.id,
+        agentRuntime: "openclaw",
+      });
+      expect(result.preparedModelProfile).toBeUndefined();
+      expect(result.preparedThinkingCatalog).toBeUndefined();
+    },
+  );
+
   it("keeps prepared thinking ownership", async () => {
     const provider = "fixture-provider";
     const model = "fixture-model";
