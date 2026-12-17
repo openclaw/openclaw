@@ -197,20 +197,30 @@ describe("cron outcome receipt finalization", () => {
     }
   });
 
-  it.each([
-    { effects: false, late: false },
-    { effects: true, late: false },
-    { effects: false, late: true },
-    { effects: true, late: true },
-  ])(
-    "settles restart recovery with reported effects ($effects, late: $late)",
-    async ({ effects, late }) => {
+  it.each(
+    [
+      { effects: false, late: false },
+      { effects: true, late: false },
+      { effects: false, late: true },
+      { effects: true, late: true },
+    ].flatMap((entry) => [
+      { ...entry, detached: false },
+      { ...entry, detached: true },
+    ]),
+  )(
+    "settles restart recovery with reported effects ($effects, late: $late, detached: $detached)",
+    async ({ effects, late, detached }) => {
       const { storePath } = fixtures.makeStorePath();
       const startedAt = Date.now();
       const job = dueJob(`restart-effects-${effects}-${late}`, startedAt);
       job.schedule = { kind: "at", at: new Date(startedAt).toISOString() };
       await saveCronStore(storePath, { version: 1, jobs: [job] });
       const receipt = claimReceipt(storePath, job, startedAt);
+      if (detached) {
+        job.state.runningAtMs = startedAt;
+        job.state.runningReceiptId = receipt.receiptId;
+        await saveCronStore(storePath, { version: 1, jobs: [job] });
+      }
       const state = createState(storePath, startedAt + 10);
       const settled = createDeferred<{ hadPotentialSideEffects: boolean }>();
       const settlements: Promise<unknown>[] = [];
@@ -222,6 +232,7 @@ describe("cron outcome receipt finalization", () => {
             error: "Gateway restarting.",
             errorClassification: { kind: "aborted" },
             interruptedByRestart: true,
+            ...(detached ? { sessionId: "synthetic-restart-session", remainingTimeoutMs: 8_000 } : {}),
             hadPotentialSideEffects: !late && effects,
             ...(late ? { executionSettlement: settled.promise } : {}),
           }),
@@ -238,7 +249,18 @@ describe("cron outcome receipt finalization", () => {
         expect(stored.state.restartRetryConsumed).toBeUndefined();
         expect(stored.state.startupCatchupAtMs).toBeUndefined();
       }
-      expect(receiptStatus(receipt)).toEqual({ status: "interrupted" });
+      if (detached && !effects) {
+        expect(stored.state.restartResume).toMatchObject({
+          phase: "pending",
+          sessionId: "synthetic-restart-session",
+          remainingTimeoutMs: 8_000,
+        });
+      } else {
+        expect(stored.state.restartResume).toBeUndefined();
+      }
+      expect(receiptStatus(receipt)).toEqual({
+        status: detached && !effects ? "running" : "interrupted",
+      });
     },
   );
 
