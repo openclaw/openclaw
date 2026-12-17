@@ -1825,7 +1825,7 @@
     {"path":"apps/macos/Sources/OpenClaw/OnboardingOpenClawIDView.swift","kind":"ui-call","surface":"apple","id":"native.apple.aac991765cc5e5d3","source":"Check access"},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingOpenClawIDView.swift","kind":"ui-call","surface":"apple","id":"native.apple.b377b5162f88a8d3","source":"Check access to \\(claw)"},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingOpenClawIDView.swift","kind":"ui-call","surface":"apple","id":"native.apple.c88984408bdbb9a7","source":"Check again"},
-    {"path":"apps/macos/Sources/OpenClaw/OnboardingOpenClawIDView.swift","kind":"ui-call","surface":"apple","id":"native.apple.e5dea0ac0169fb9a","source":"Check all eight characters, including uppercase and lowercase letters. Confirm on both devices."},
+    {"path":"apps/macos/Sources/OpenClaw/OnboardingOpenClawIDView.swift","kind":"ui-call","surface":"apple","id":"native.apple.97ae6e0e04e486de","source":"Check all eight characters. Confirm on both devices only if the codes match."},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingOpenClawIDView.swift","kind":"ui-call","surface":"apple","id":"native.apple.a9ba088aa0ca300a","source":"Check approval"},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingOpenClawIDView.swift","kind":"ui-call","surface":"apple","id":"native.apple.a992740b3d82b95b","source":"Check connection"},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingOpenClawIDView.swift","kind":"ui-call","surface":"apple","id":"native.apple.1db6eb7f1b398182","source":"Choose another claw"},

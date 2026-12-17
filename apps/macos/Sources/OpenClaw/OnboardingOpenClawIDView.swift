@@ -149,7 +149,7 @@ struct OnboardingOpenClawIDContent: View {
         case let .compareV2(claw, code):
             self.heading("Compare the code", subtitle: "Open the request in the Control UI for \(claw).")
             Text(verbatim: code).font(.system(size: 42, weight: .semibold, design: .monospaced))
-            self.note("Check all eight characters, including uppercase and lowercase letters. Confirm on both devices.")
+            self.note("Check all eight characters. Confirm on both devices only if the codes match.")
             HStack {
                 Button("They don’t match") { self.action(.confirmCode(matches: false)) }
                 Button("The codes match") { self.action(.confirmCode(matches: true)) }

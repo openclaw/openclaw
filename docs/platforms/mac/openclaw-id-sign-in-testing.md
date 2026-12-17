@@ -214,7 +214,8 @@ dashboard access, not permission to run tools.
    owner's claws from `/v2/account/claws` and verifies the signed route. It
    should not ask for an approval file, a route file, or a relay ID.
 2. Choose **Request access**. Open the request in the Control UI on the Gateway
-   or an enrolled owner device. Compare all eight characters, including case.
+   or an enrolled owner device. Compare both groups of four characters (for
+   example, `ABCD-2345`).
    Choose **They don’t match** on the Mac and verify that no proof is sent.
    Once the request expires, request access again. Confirm **The codes match**
    only when both displays agree, then approve in the Control UI. Check that
