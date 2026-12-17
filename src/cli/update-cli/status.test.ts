@@ -248,6 +248,45 @@ it.each([
 });
 
 it.each([
+  { launcher: "with", prefixName: "git-install", selectedLabel: "Release directory" },
+  { launcher: "without", prefixName: "npm", selectedLabel: "Active release" },
+] as const)("shows one Active release row $launcher a resident launcher", async (variant) => {
+  const prefix = path.join(process.env.OPENCLAW_STATE_DIR!, variant.prefixName);
+  for (const [id, version] of [
+    ["current", VERSION],
+    ["previous", "2026.9.1"],
+  ] as const) {
+    const root = path.join(prefix, "releases", id, "openclaw");
+    await fs.mkdir(path.join(root, "dist"), { recursive: true });
+    await fs.writeFile(
+      path.join(root, "package.json"),
+      JSON.stringify({ name: "openclaw", version }),
+    );
+    await fs.writeFile(
+      path.join(root, "dist", "build-info.json"),
+      JSON.stringify({ buildId: `${id}-build` }),
+    );
+  }
+  const slot = path.join(prefix, "openclaw");
+  await fs.symlink(path.join(prefix, "releases", "current", "openclaw"), slot, "dir");
+  vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(slot);
+  vi.spyOn(restartHealthProbe, "confirmGatewayReachable").mockResolvedValue({
+    reachable: false,
+    gatewayVersion: null,
+    gatewayBuildId: null,
+    activatedPluginErrors: [],
+    unavailablePlugins: [],
+    channelProbeErrors: [],
+  });
+
+  await textStatus();
+  expect(outputText().match(/Active release/g)).toHaveLength(1);
+  expect(outputText()).toMatch(new RegExp(`${variant.selectedLabel}\\s*│ current · version`));
+  expect(outputText()).toMatch(/Retained release\s*│ previous · version 2026\.9\.1/);
+  expect(outputText().includes("resident launcher (selected)")).toBe(variant.launcher === "with");
+});
+
+it.each([
   ["installed ahead", "2026.10.1", "2026.9.4", "2026.9.4", false],
   ["serving moved", "2026.9.4", "2026.10.1", "2026.9.4", true],
   ["installed ahead, no observation", "2026.10.1", "2026.9.4", undefined, false],

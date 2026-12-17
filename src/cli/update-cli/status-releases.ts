@@ -133,6 +133,9 @@ export async function inspectUpdateReleaseStatus({
         undefined,
       )
     : undefined;
+  // The resident launcher row already reports the active release, so the selected
+  // package directory gets its own label instead of a second "Active release" row.
+  const selectedPackageReleaseLabel = releaseStatus ? "Release directory" : "Active release";
   const releaseRows = [
     ...(releaseStatus
       ? [
@@ -176,7 +179,7 @@ export async function inspectUpdateReleaseStatus({
       ? [{ Item: "Package recovery", Value: packageActivationError }]
       : []),
     ...packageReleases.map((release) => ({
-      Item: release.selected ? "Active release" : "Retained release",
+      Item: release.selected ? selectedPackageReleaseLabel : "Retained release",
       Value: `${release.id} · version ${release.version ?? "unknown"} · build ${release.build ?? "unknown"}${release.leased ? " · in use" : ""}`,
     })),
   ];
