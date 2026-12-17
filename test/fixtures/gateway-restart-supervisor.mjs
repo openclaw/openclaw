@@ -9,19 +9,24 @@ if (!/^[a-f0-9]{32}$/.test(invocationId ?? "") || timeoutMs !== 46_000) {
 }
 const childProcess = createRequire(import.meta.url)("node:child_process");
 const spawn = childProcess.spawn;
-childProcess.spawn = function (file, args, options) {
+childProcess.spawn = function (...spawnArgs) {
+  const [file, args, options] = spawnArgs;
   if (typeof file !== "string" || path.basename(file) !== "systemctl") {
-    return Reflect.apply(spawn, this, arguments);
+    return Reflect.apply(spawn, this, spawnArgs);
   }
   const request = [...args];
-  if (request[0] === "--user" || request[0] === "--system") request.shift();
+  if (request[0] === "--user" || request[0] === "--system") {
+    request.shift();
+  }
   if (
     request.length !== 5 ||
     request[0] !== "show" ||
     !request[1]?.endsWith(".service") ||
     request[2] !== "--no-page" ||
     request[3] !== "--property" ||
-    request[4] !== "TimeoutStopUSec,InvocationID,LoadState"
+    (request[4] !== "TimeoutStopUSec,InvocationID,LoadState" &&
+      request[4] !==
+        "TimeoutStopUSec,InvocationID,LoadState,MainPID,Restart,RestartUSec,RestartPreventExitStatus,KillMode,RestartKillSignal")
   ) {
     throw new Error("Restart supervisor fixture refuses non-read systemctl operations");
   }

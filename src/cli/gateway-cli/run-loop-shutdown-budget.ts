@@ -14,6 +14,7 @@ async function readNativeStopTimeout(stopping: boolean) {
     const systemd = await readSystemdStopTimeout();
     return {
       stop: systemd,
+      systemdRestart: stopping ? systemd?.restartTarget : undefined,
       warning: systemd?.warning,
       inconclusive: !systemd || Boolean(systemd.warning),
     };
@@ -67,6 +68,7 @@ export async function resolveGatewayShutdownBudget(
   const reserveMs = resolveShutdownReserveMs(timeoutMs);
   return {
     nativeStopBudget,
+    systemdRestart: native.systemdRestart,
     timeoutMs,
     reserveMs,
     cleanupBudget: (deadline: number | undefined, hardExitGraceMs: number) =>

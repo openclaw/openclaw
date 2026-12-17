@@ -1,4 +1,6 @@
+import { spawnSync } from "node:child_process";
 import { raceWithTimeout } from "../../../packages/retry/src/index.js";
+import { resolveServiceManagerEnv } from "../../daemon/service-process-env.js";
 import { formatGatewayPendingCloseSteps } from "../../gateway/restart-trace.js";
 import { flushDiagnosticsTimeline } from "../../infra/diagnostics-timeline.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -6,10 +8,35 @@ import {
   GATEWAY_SIGNAL_REPEAT_WINDOW_MS,
   formatGatewayRepeatedSignalHint,
 } from "../../infra/gateway-boot-lifecycle.js";
+import type { SystemdRestartTarget } from "../../infra/systemd-stop-timeout.js";
 import { flushLogger } from "../../logging/logger.js";
 import type { SubsystemLogger } from "../../logging/subsystem.js";
 import { sleep } from "../../utils/sleep.js";
 import { armShutdownHardExitWatchdog } from "./shutdown-hard-exit.js";
+
+export function armSystemdRestartOnExit({ scope, unit }: SystemdRestartTarget) {
+  process.once("exit", (code) => {
+    if (code !== 0) {
+      return;
+    }
+    try {
+      process.once("SIGTERM", () => {});
+      spawnSync(
+        "systemctl",
+        [
+          "--" + scope,
+          "--no-ask-password",
+          "--no-block",
+          "--job-mode=fail",
+          "try-restart",
+          "--",
+          unit,
+        ],
+        { env: resolveServiceManagerEnv(), stdio: "ignore", timeout: 500, killSignal: "SIGKILL" },
+      );
+    } catch {}
+  });
+}
 
 export async function waitForLaunchdRestartHandoff(handoffSpawned?: Promise<boolean>) {
   const delay = sleep(1_500);

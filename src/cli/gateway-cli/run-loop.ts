@@ -80,6 +80,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
   let server: GatewayServer | null = null;
   let startupWork: Promise<unknown> | undefined;
   let terminalExitCode: number | undefined;
+  let systemdRestart: typeof startupBudget.systemdRestart;
   let hostLifecycle: ReturnType<typeof createGatewayHostLifecycle> | undefined;
   let startupOperations = createGatewayStartupOperations();
   let runtimeResetPending = false;
@@ -547,6 +548,9 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
       }
       gatewayLog.info("restart mode: full process restart (supervisor restart)");
       updateSuccessor.commit(true);
+      if (restartDecision.mode === "supervised" && restartDecision.supervisor === "systemd") {
+        systemdRestart = reportedBudget.systemdRestart;
+      }
       return finishLoopAfterCleanup(respawn.exitCode ?? 0);
     }
     if (respawn.mode === "failed") {
@@ -1257,5 +1261,18 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     onSettled: (outcome) => params.onProcessResourcesSettled?.(outcome),
   });
   const code = terminalExitCode === 0 ? hostExitCode : (terminalExitCode ?? 0);
-  return cleanup.finish(code, failures, loopFailure);
+  const result = cleanup.finish(code, failures, loopFailure);
+  if (
+    systemdRestart &&
+    ownsProcessLifecycle &&
+    result === 0 &&
+    cleanup.drained &&
+    !cleanup.retained &&
+    !forcedExitStarted &&
+    !stopRequested() &&
+    !getManagedUpdateOwner()
+  ) {
+    loopExit.armSystemdRestartOnExit(systemdRestart);
+  }
+  return result;
 }

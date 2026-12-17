@@ -508,7 +508,7 @@ case "$command" in
       node "$manager_script" handoff-runtime
       exit "$?"
     fi
-    if [ "$property" = TimeoutStopUSec,InvocationID,LoadState ]; then
+    if [ "$property" = TimeoutStopUSec,InvocationID,LoadState ] || [ "$property" = TimeoutStopUSec,InvocationID,LoadState,MainPID,Restart,RestartUSec,RestartPreventExitStatus,KillMode,RestartKillSignal ]; then
       node "$manager_script" stop-policy --invocation-id
       exit 0
     fi

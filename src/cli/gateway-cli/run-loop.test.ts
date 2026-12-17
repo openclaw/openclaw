@@ -125,6 +125,75 @@ describe("runGatewayLoop", () => {
 
   registerExternalHandoffShutdownTests(fixtures);
 
+  it.each([
+    "clean",
+    "late-error",
+    "cleanup-error",
+    "stop",
+    "launcher",
+    "no-unit",
+    "other-pid",
+    "custom-policy",
+  ])("only accelerates a clean direct systemd restart: %s", async (scenario) => {
+    const unit = "custom.service";
+    process.env.INVOCATION_ID = "own";
+    if (scenario === "launcher") {
+      process.env.OPENCLAW_LAUNCHER_IPC = "1";
+    }
+    if (scenario !== "no-unit") {
+      mocks.readCgroup.mockResolvedValue(
+        `0::/user.slice/user-1000.slice/user@1000.service/app.slice/${unit}/gateway`,
+      );
+    }
+    const reply = testLoop.systemdReply();
+    reply.stdout += `\nInvocationID=own\nMainPID=${scenario === "other-pid" ? 0 : process.pid}`;
+    reply.stdout += "\nKillMode=mixed\nRestartKillSignal=15\nRestartUSec=5s";
+    reply.stdout += scenario === "custom-policy" ? "\nRestart=no" : "\nRestart=always";
+    mocks.systemctl.mockResolvedValue(reply);
+    mocks.restartGatewayProcessWithFreshPid.mockReturnValue({ mode: "supervised" });
+    if (scenario === "cleanup-error") {
+      mocks.hasManagedProviderLocalServices.mockReturnValue(true);
+      mocks.stopManagedProviderLocalServices.mockRejectedValue(new Error("cleanup failed"));
+    }
+    const spawn = vi
+      .spyOn(await import("node:child_process"), "spawnSync")
+      .mockImplementation(() => {
+        throw new Error("systemctl unavailable");
+      });
+    try {
+      await mocks.withRunningGateway(async ({ captureSignal, loopPromise }) => {
+        const before = new Set(process.listeners("exit"));
+        captureSignal(scenario === "stop" ? "SIGTERM" : "SIGUSR2")();
+        await expect(loopPromise).resolves.toBe(scenario === "cleanup-error" ? 1 : 0);
+        expect(spawn).not.toHaveBeenCalled();
+        const added = process.listeners("exit").filter((fn) => !before.has(fn));
+        for (const fn of added) {
+          process.removeListener("exit", fn);
+          fn(scenario === "late-error" ? 1 : 0);
+        }
+        if (scenario === "clean") {
+          expect(spawn).toHaveBeenCalledExactlyOnceWith(
+            "systemctl",
+            [
+              "--user",
+              "--no-ask-password",
+              "--no-block",
+              "--job-mode=fail",
+              "try-restart",
+              "--",
+              unit,
+            ],
+            expect.objectContaining({ timeout: 500, killSignal: "SIGKILL", stdio: "ignore" }),
+          );
+        } else {
+          expect(spawn).not.toHaveBeenCalled();
+        }
+      }, true);
+    } finally {
+      spawn.mockRestore();
+    }
+  });
+
   it("does not grant process control to a nonexclusive embedded host", async () => {
     await mocks.withRunningGateway(async ({ captureSignal, start, close, exited, runtime }) => {
       const host = start.mock.calls[0]?.[0]?.hostLifecycle;

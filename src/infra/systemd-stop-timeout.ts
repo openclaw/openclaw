@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { parseKeyValueOutput } from "../daemon/runtime-parse.js";
-import { execSystemctl, execSystemctlUser } from "../daemon/systemd-exec.js";
+import { execSystemctl, execSystemctlUser, type SystemdUnitScope } from "../daemon/systemd-exec.js";
 import {
   parseSystemdTimeSpanMs,
   SYSTEMD_DEFAULT_STOP_TIMEOUT_MS,
@@ -10,7 +10,13 @@ import { formatErrorMessage } from "./errors.js";
 import { normalizeSystemdUnit } from "./restart.js";
 import { detectRespawnSupervisor } from "./supervisor-markers.js";
 
-export type SystemdStopTimeout = { timeoutMs: number; source: string; warning?: string };
+export type SystemdRestartTarget = { scope: SystemdUnitScope; unit: string };
+type SystemdStopTimeout = {
+  timeoutMs: number;
+  source: string;
+  warning?: string;
+  restartTarget?: SystemdRestartTarget;
+};
 
 export async function readSystemdStopTimeout(
   env: NodeJS.ProcessEnv = process.env,
@@ -48,7 +54,7 @@ export async function readSystemdStopTimeout(
       unit,
       "--no-page",
       "--property",
-      "TimeoutStopUSec,InvocationID,LoadState",
+      "TimeoutStopUSec,InvocationID,LoadState,MainPID,Restart,RestartUSec,RestartPreventExitStatus,KillMode,RestartKillSignal",
     ];
     const result = await (
       candidate === "user" ? execSystemctlUser(env, args, 2_000) : execSystemctl(args, env, 2_000)
@@ -76,6 +82,18 @@ export async function readSystemdStopTimeout(
     if (timeoutMs !== undefined) {
       return {
         timeoutMs: timeoutMs === 0 ? Infinity : timeoutMs,
+        restartTarget:
+          scope &&
+          (scope === "user" || process.geteuid?.() === 0) &&
+          env.INVOCATION_ID &&
+          properties.mainpid === String(process.pid) &&
+          properties.restart === "always" &&
+          properties.restartusec === "5s" &&
+          !properties.restartpreventexitstatus?.split(" ").includes("0") &&
+          properties.killmode === "mixed" &&
+          properties.restartkillsignal === "15"
+            ? { scope, unit }
+            : undefined,
         source: `systemd ${candidate} ${unit} TimeoutStopUSec`,
       };
     }
