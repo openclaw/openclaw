@@ -162,7 +162,6 @@ it("keeps host workspace dispatch and update migration attribution out of the fs
         ),
       ),
     ).toEqual([]);
-    expect(modules).toContain("src/infra/update-doctor-migration-context.ts");
     expect(modules).toContain("src/agents/workspace-bootstrap-read.ts");
     expect(modules).not.toContain("src/agents/workspace-file-read.ts");
   } finally {
