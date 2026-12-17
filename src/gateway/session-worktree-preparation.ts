@@ -376,7 +376,7 @@ export async function prepareSessionWorktree(params: {
       ownerKind: "session" as const,
       ownerId: target.key,
       name: preview?.name ?? params.name,
-      preview: preview && { id: preview.id, implicitDefault: !params.baseRef },
+      previewId: preview?.id,
       suggestedName,
       signal: params.signal,
       commitGuard,
@@ -408,7 +408,7 @@ export async function prepareSessionWorktree(params: {
       ? await worktrees.createWithOutcome({
           ...createParams,
           repoRoot: workspace,
-          baseRef: params.baseRef ?? preview?.defaultRef,
+          baseRef: params.baseRef,
           checkoutCommit: params.checkoutCommit,
           prepareCheckout: params.prepareCheckout,
           runSetupScript: sandboxRequired ? false : params.runSetupScript,

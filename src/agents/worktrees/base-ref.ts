@@ -74,7 +74,7 @@ export async function resolveWorktreeCreationBase(
   repoRoot: string,
   params: Pick<
     CreateManagedWorktreeParams,
-    "baseRef" | "checkoutCommit" | "signal" | "commitGuard" | "onProgress" | "preview"
+    "baseRef" | "checkoutCommit" | "signal" | "commitGuard" | "onProgress" | "previewId"
   > & {
     prepareBase?: WorktreeBasePreparation;
     waitBudget?: WorktreeWaitBudget;
@@ -95,7 +95,7 @@ export async function resolveWorktreeCreationBase(
   const { prepareBase, waitBudget, signal, commitGuard } = params;
   return await resolveWorktreeBase(
     repoRoot,
-    params.preview?.implicitDefault ? undefined : params.baseRef,
+    params.baseRef,
     signal,
     commitGuard,
     "fast-forward",
@@ -104,7 +104,7 @@ export async function resolveWorktreeCreationBase(
       params.onProgress?.("base");
       return prepareBase
         ? await prepareBase({
-            previewId: params.preview?.id,
+            previewId: params.previewId,
             signal,
             assertCurrent: commitGuard,
             localDefault: "fast-forward",
@@ -123,7 +123,7 @@ export async function resolveTemplateBase(
   repoRoot: string,
   params: Pick<
     CreateManagedWorktreeParams,
-    "baseRef" | "checkoutCommit" | "signal" | "commitGuard"
+    "baseRef" | "checkoutCommit" | "signal" | "commitGuard" | "previewId"
   >,
   commit: string,
 ): Promise<(ResolvedWorktreeBase & { upstream?: string }) | undefined> {
@@ -132,8 +132,7 @@ export async function resolveTemplateBase(
       ? { commit, gitOperand: commit, recordRef: params.baseRef ?? commit }
       : undefined;
   }
-  // An explicit ref keeps the resolving path, which owns its fetch and freshness.
-  if (params.baseRef !== undefined) {
+  if (params.baseRef !== undefined || params.previewId !== undefined) {
     return undefined;
   }
   const options = { signal: params.signal, beforeRun: params.commitGuard };

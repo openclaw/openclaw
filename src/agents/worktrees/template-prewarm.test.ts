@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
@@ -240,19 +241,22 @@ it("does not start a default create at a template built from another branch", as
   );
 });
 
-it("starts an explicit default-branch request at its tip, not a stale template", async () => {
-  const f = await fixture();
-  await f.create("first");
-  const tip = await f.advance("ahead\n");
+it.each(["explicit ref", "first write"])(
+  "checks out the latest default tip with a stale template for %s",
+  async (request) => {
+    const f = await fixture();
+    await f.create("first");
+    const tip = await f.advance("ahead\n");
 
-  const next = await f.service.create({
-    repoRoot: f.repo,
-    name: "explicit",
-    baseRef: "origin/main",
-  });
+    const next = await f.service.create({
+      repoRoot: f.repo,
+      name: "next",
+      ...(request === "explicit ref" ? { baseRef: "origin/main" } : { previewId: randomUUID() }),
+    });
 
-  expect(await git(next.path, "rev-parse", "HEAD")).toBe(tip);
-});
+    expect(await git(next.path, "rev-parse", "HEAD")).toBe(tip);
+  },
+);
 
 it("estimates the full checkout before admitting it when the template clone fails", async () => {
   const f = await fixture();

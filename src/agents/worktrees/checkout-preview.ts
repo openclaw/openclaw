@@ -25,7 +25,6 @@ type PreviewFiles = { file: string; content: Buffer; mode: number }[];
 export type CheckoutPreviewInputs = {
   repository: ResolvedRepository;
   commit: string;
-  recordRef?: string;
   id: string;
   name: string;
   worktreePath: string;
@@ -80,13 +79,14 @@ export async function prepareCheckoutPreview(params: {
   ) {
     return undefined;
   }
-  const { commit, recordRef } =
-    cached ??
-    (params.commit
-      ? { commit: params.commit, recordRef: undefined }
-      : await withWorktreeBasePreparation(repository, (prepare) =>
-          prepare({ signal: params.signal, assertCurrent: params.assertCurrent }),
-        ));
+  const commit =
+    cached?.commit ??
+    params.commit ??
+    (
+      await withWorktreeBasePreparation(repository, (prepare) =>
+        prepare({ signal: params.signal, assertCurrent: params.assertCurrent }),
+      )
+    ).commit;
   const id =
     cached?.id ??
     (params.sessionId
@@ -193,7 +193,7 @@ export async function prepareCheckoutPreview(params: {
     );
   }
   const inputs = content
-    ? { repository, commit, recordRef, id, name, worktreePath: directory, contentKey: key }
+    ? { repository, commit, id, name, worktreePath: directory, contentKey: key }
     : undefined;
   let restoreIndex: Promise<void> | undefined;
   async function list(relative: string, forRead = false) {
@@ -295,7 +295,6 @@ export async function prepareCheckoutPreview(params: {
     name,
     canonicalWorkspaceDir: repository.sourceRoot,
     projectKey: projectKeyFromOrigin(directory, repository.originUrl),
-    defaultRef: repository.originUrl ? recordRef : undefined,
     get disposed() {
       return files.disposed;
     },
