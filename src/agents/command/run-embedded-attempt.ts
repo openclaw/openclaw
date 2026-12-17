@@ -2,7 +2,7 @@ import { sanitizeForLog } from "../../../packages/terminal-core/src/ansi.js";
 import { buildTerminalAgentRunFailureReplyPayload } from "../../auto-reply/reply/agent-runner-failure-reply.js";
 import { applyModelRuntimeDirective } from "../../auto-reply/reply/directive-handling.model-runtime.js";
 import type { ThinkingCatalogEntry } from "../../auto-reply/thinking.shared.js";
-import { resolveSessionAuthProfileOverrideSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
@@ -380,7 +380,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           resolveConfiguredAuthProfileId,
           pinnedHarnessId: resolveSessionPinnedHarnessId(sessionEntryForAttempt),
           userLockedAuthProfileId:
-            resolveSessionAuthProfileOverrideSource(sessionEntryForAttempt) === "user"
+            resolveCollapsedSessionAuthPinSource(sessionEntryForAttempt) === "user"
               ? sessionEntryForAttempt?.authProfileOverride
               : undefined,
           ...modelManifestContext,
@@ -443,8 +443,10 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
             resolveCommandAuthProfileSelection({
               ...resolveAttemptAuthContext(candidateProvider, candidateModel),
               providerOverride: candidateProvider,
+              modelOverride: candidateModel,
               cfg,
               workspaceDir,
+              metadataSnapshot: manifestMetadataSnapshot,
               configuredAuthProfileId:
                 configuredFallbackProfileId ??
                 resolveConfiguredAuthProfileId(candidateProvider, candidateModel),

@@ -5,6 +5,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { resolveAuthProfileOrder } from "../auth-profiles/order.js";
 import { ensureAuthProfileStoreAsync } from "../auth-profiles/store-runtime.js";
+import { resolveModelProviderAuthConfig } from "../model-auth-provider-route.js";
 import { providersShareAuthScope } from "../provider-auth-aliases.js";
 import { buildAgentRuntimeAuthPlan } from "../runtime-plan/auth.js";
 import type { AgentAttemptParams, CommandMaintenanceProfiles } from "./attempt-execution.types.js";
@@ -38,16 +39,25 @@ export function resolveCommandAuthProfileSelection(params: {
   sessionEntry?: SessionEntry;
   configuredAuthProfileId?: string;
   providerOverride?: string;
+  modelOverride?: string;
   authProfileProvider?: string;
   cfg?: OpenClawConfig;
   workspaceDir?: string;
+  metadataSnapshot?: PluginMetadataSnapshot;
 }): { id: string; source: "auto" | "user" | undefined } | undefined {
   const sessionAuthProfileId =
     !params.providerOverride ||
     !params.authProfileProvider ||
     providersShareAuthScope(params.providerOverride, params.authProfileProvider, {
-      config: params.cfg,
+      config: resolveModelProviderAuthConfig({
+        config: params.cfg,
+        provider: params.providerOverride,
+        modelId: params.modelOverride,
+        workspaceDir: params.workspaceDir,
+        metadataSnapshot: params.metadataSnapshot,
+      }),
       workspaceDir: params.workspaceDir,
+      metadataSnapshot: params.metadataSnapshot,
     })
       ? params.sessionEntry?.authProfileOverride?.trim()
       : undefined;
