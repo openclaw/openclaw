@@ -190,7 +190,7 @@ export function createSessionDiffFileView(bindings: SessionDiffViewBindings) {
           file={file()}
           parsed={source().parsed}
           unavailableReason={fileProps.result.unavailableReason}
-          split={effectiveSplit()}
+          split={effectiveSplit(file())}
           presentation={presentation}
           renderSkip={(line) => <Gap view={fileProps.view} line={line} />}
         />

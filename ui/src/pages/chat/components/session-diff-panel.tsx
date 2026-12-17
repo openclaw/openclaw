@@ -101,8 +101,11 @@ export function SessionDiffPanel(props: SessionDiffProps) {
   let treeSearchTrigger: HTMLButtonElement | undefined;
   const fileElements = new Map<string, HTMLElement>();
   const fileToggles = new Map<string, () => HTMLButtonElement | undefined>();
-  const effectiveSplit = () =>
-    desktop() ? mode() === "split" || (mode() === "auto" && wide()) : split();
+  const effectiveSplit: SessionDiffViewBindings["effectiveSplit"] = (file) =>
+    desktop()
+      ? mode() === "split" ||
+        (mode() === "auto" && wide() && file.additions > 0 && file.deletions > 0)
+      : split();
   function savePreferences(next: Partial<typeof preferences>) {
     saveSessionDiffPreferences({
       split: split(),

@@ -277,6 +277,40 @@ suite.define(() => {
     await expect.poll(() => changedText(".chat-diff__row--add")).toEqual(rightChanges);
   });
 
+  it("uses the full width for one-sided files in Auto without changing explicit Split", async () => {
+    const { page } = await openDiff(
+      {
+        "sessions.diff": diffResponse([
+          APP_FILE,
+          NOTES_FILE,
+          {
+            path: "tasks.txt",
+            status: "modified",
+            additions: 0,
+            deletions: 1,
+            patch: "@@ -1,2 +1 @@\n keep\n-remove",
+          },
+        ]),
+      },
+      { viewport: { width: 1440, height: 800 } },
+    );
+    await activateChatHeaderPanelAction(page, "Show session changes");
+    const panel = page.locator(".session-diff");
+    const toggles = panel.locator(".session-diff__file-toggle");
+    for (let i = 0; i < 3; i++) {
+      await toggles.nth(i).click();
+    }
+    await expect.poll(() => panel.locator(".chat-diff").count()).toBe(3);
+    await focusChatSidePanel(page);
+    await text(panel, ".session-diff-split__side--right .tok-keyword").toBe("const");
+    await text(panel, ".chat-diff__row--del .chat-diff__text").toBe("remove");
+    await expect.poll(() => panel.locator(".chat-diff__row--add").count()).toBe(2);
+
+    await panel.getByRole("button", { name: "Diff mode: auto. Switch to next mode" }).click();
+    await panel.getByRole("button", { name: "Diff mode: unified. Switch to next mode" }).click();
+    await expect.poll(() => panel.locator(".session-diff-split").count()).toBe(3);
+  });
+
   it("opens a renamed session diff when Review is added from the panel menu", async () => {
     const { page } = await openDiff({
       "sessions.files.list": emptyWorkspace(),
