@@ -33,6 +33,50 @@ describe("normalizeMessageActionInput", () => {
     currentMessageId: "thread",
   };
 
+  it.each(["thread-create", "topic-create", "thread-list", "download-file"] as const)(
+    "keeps the built-in thread policy for %s even with a parser",
+    (action) => {
+      const parse = vi.fn(() => "77");
+      const args = action === "thread-create" || action === "topic-create" ? { target: "C1" } : {};
+      const result = normalizeArgs({
+        action,
+        args,
+        threading: { deliveryThreadIds: { [action]: parse } },
+      });
+      expect(parse).not.toHaveBeenCalled();
+      expect(result.threadId).toBeUndefined();
+    },
+  );
+
+  it.each(["send", "thread-close", "sticker"] as const)(
+    "uses the registered delivery or explicit control parser for %s",
+    (action) => {
+      const parse = vi.fn(() => "77");
+      const result = normalizeArgs({
+        action,
+        args: { target: "C1" },
+        threading: { deliveryThreadIds: { [action]: parse } },
+      });
+      expect(parse).toHaveBeenCalledOnce();
+      expect(result.threadId).toBe("77");
+    },
+  );
+
+  it("defers scoped IDs only for a projected recipient in to mode", () => {
+    const select = vi.fn(() => "77");
+    const deliveryThreadIds = { send: () => select, "channel-info": () => select };
+    const resolveCurrentChannelId = () => "C1";
+    const args = { target: "C1" };
+    expect(() => normalizeArgs({ action: "send", args, threading: { deliveryThreadIds } }))
+      .toThrow("requires a resolvable recipient");
+    const threading = { deliveryThreadIds, resolveCurrentChannelId };
+    expect(() => normalizeArgs({ action: "channel-info", args, threading }))
+      .toThrow("requires a resolvable recipient");
+    const { threadRecipient } = normalizeMessageActionInput({ action: "send", args, threading });
+    expect(threadRecipient?.selectAfterLookup).toBe(select);
+    expect(select).not.toHaveBeenCalled();
+  });
+
   it("normalizes delivery thread IDs before deciding whether to inherit", () => {
     const normalize = (args: Record<string, unknown>) =>
       normalizeArgs(makeInput("send", args, context("parent", "forum")));

@@ -76,8 +76,10 @@ export const telegramDirectMessaging = {
 
 export function normalizeTelegramOutboundTarget(raw: string): string {
   const trimmed = raw.trim();
-  const legacyGroupMatch = /^group:(-?\d+(?::(?:direct-topic|topic):\d+|:\d+)?)$/i.exec(trimmed);
-  return legacyGroupMatch?.[1] ?? raw;
+  // Numeric channel IDs are local. A positive suffix can mean a topic
+  // on the username "channel", so only strip this prefix on negative IDs.
+  const numeric = /^(?:group:|channel:(?=-))(-?\d+(?::(?:direct-topic|topic):\d+|:\d+)?)$/i.exec(trimmed);
+  return numeric?.[1] ?? raw;
 }
 
 export function normalizeTelegramLookupTarget(raw: string): string | undefined {
