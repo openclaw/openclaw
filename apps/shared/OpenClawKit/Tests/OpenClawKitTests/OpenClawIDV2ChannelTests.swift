@@ -214,7 +214,10 @@ private actor ChannelPeer: OpenClawIDNodeChannelConnection, OpenClawIDNodeStream
         self.reading = true
         self.readSignal?.finish()
         if self.fault == .stall { try await Task.sleep(for: .seconds(60)) }
-        if self.writes == 2 { try #require(self.finished) }
+        if self.writes == 2 {
+            let finished = self.finished
+            try #require(finished)
+        }
         guard !self.input.isEmpty else { return nil }
         let bytes = self.input.prefix(min(maxBytes, 97))
         self.input.removeFirst(bytes.count)

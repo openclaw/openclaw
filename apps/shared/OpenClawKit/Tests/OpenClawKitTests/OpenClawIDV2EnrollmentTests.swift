@@ -3,7 +3,6 @@ import Foundation
 import Testing
 @testable import OpenClawKit
 
-@available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
 struct OpenClawIDV2EnrollmentTests {
     private typealias JSON = OpenClawIDCanonicalJSON
     private typealias Context = OpenClawIDClientRecoveryContext
@@ -25,6 +24,7 @@ struct OpenClawIDV2EnrollmentTests {
         return JSON.object(fields).canonical
     }
 
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
     private static func target() throws -> (OpenClawIDV2Enrollment, String) {
         let target = try OpenClawIDV2RouteTests.Target { context in
             let recovery = try OpenClawIDV2Device.recoveryKey(kit: Self.kit(context), context: context)
@@ -51,6 +51,7 @@ struct OpenClawIDV2EnrollmentTests {
         return try (OpenClawIDV2Enrollment(approval: approval.encoded), kit)
     }
 
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
     private actor Relay: OpenClawIDNodeEnrollmentHTTP {
         enum Mode { case accept, differentGrant, changedRequest, badRoute, wrongStatus, lostResult }
         let mode: Mode
@@ -99,7 +100,8 @@ struct OpenClawIDV2EnrollmentTests {
                 self.challenge = .object(fields)
                 return .init(status: 200, body: JSON.object(["request": .object(fields)]).encoded)
             case 3:
-                #expect(self.staged != nil)
+                let staged = self.staged
+                #expect(staged != nil)
                 #expect(request.url?.path == path + "/req/proof")
                 #expect(request.httpMethod == "POST")
                 let body = try JSON.parse(#require(request.httpBody)).fields(["proof"])
@@ -111,7 +113,7 @@ struct OpenClawIDV2EnrollmentTests {
                 #expect(request.url?.path == path + "/req")
                 var result: [String: JSON] = ["ok": .bool(true)]
                 if self.mode == .badRoute { result["route"] = .string("{}") }
-                let challenge = try #require(self.challenge)
+                guard let challenge = self.challenge else { throw Failure.malformed }
                 return .init(status: 200, body: JSON.object([
                     "request": self.mode == .changedRequest ? .object([:]) : challenge,
                     "result": .object(result),
@@ -121,6 +123,7 @@ struct OpenClawIDV2EnrollmentTests {
         }
     }
 
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
     private func enroll(_ relay: Relay, kit: String, account: String = "owner") async throws -> JSON {
         let origin = try #require(URL(string: "https://discovery.example.test"))
         return try await relay.enrollment.enroll(
@@ -129,6 +132,7 @@ struct OpenClawIDV2EnrollmentTests {
             wait: { throw Failure.timeout }, stage: { await relay.stage($0) })
     }
 
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
     @Test func `owner recovery pins grant and restores only the exact device pair and independent peer`() async throws {
         let (enrollment, kit) = try Self.target()
         let relay = Relay(enrollment, mode: .accept)
@@ -147,6 +151,7 @@ struct OpenClawIDV2EnrollmentTests {
         }
     }
 
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
     @Test func `lost result retains the exact staged operation for an admission check`() async throws {
         let (enrollment, kit) = try Self.target()
         let relay = Relay(enrollment, mode: .lostResult)
@@ -162,6 +167,7 @@ struct OpenClawIDV2EnrollmentTests {
         #expect(await relay.calls == 4)
     }
 
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
     @Test func `signed route updates keep device keys and reject rollback even after restoration`() async throws {
         let (enrollment, kit) = try Self.target()
         let relay = Relay(enrollment, mode: .accept)
@@ -189,6 +195,7 @@ struct OpenClawIDV2EnrollmentTests {
         }
     }
 
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
     @Test func `v1 pin and kit or another account never start a v2 ceremony`() async throws {
         #expect(throws: Failure.self) { try OpenClawIDV2Enrollment(approval: Data(#"{"v":1,"root":"fp:old"}"#.utf8)) }
         let (enrollment, kit) = try Self.target()
@@ -198,6 +205,7 @@ struct OpenClawIDV2EnrollmentTests {
         #expect(await relay.calls == 0)
     }
 
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
     @Test func `reject mismatched grant, changed challenge, bad route and wrong status`() async throws {
         let (enrollment, kit) = try Self.target()
         for mode in [Relay.Mode.differentGrant, .changedRequest, .badRoute, .wrongStatus] {
