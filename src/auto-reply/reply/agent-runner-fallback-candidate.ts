@@ -74,10 +74,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
   const sourceReplyDeliveryRuntime = turn.followupRun.strandedReplyRetry
     ? inheritedDeliveryRuntime.withFixedMode(turn.followupRun.run, "message_tool_only")
     : inheritedDeliveryRuntime;
-  sourceReplyDeliveryRuntime.track(turn.followupRun.run);
-  if (turn.opts) {
-    sourceReplyDeliveryRuntime.track(turn.opts);
-  }
+  using _ = sourceReplyDeliveryRuntime.trackTurn(turn.followupRun.run, turn.opts);
   bindSourceReplyDeliveryRuntime(turn.followupRun.run, sourceReplyDeliveryRuntime);
   const sourceReplyDeliveryModeOrigin = sourceReplyDeliveryRuntime.origin;
   const preserveProgressCallbackStartOrder = turn.opts?.preserveProgressCallbackStartOrder === true;
@@ -468,7 +465,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         }
       },
     });
-  return params.timing.measure("model_fallback", () =>
+  return await params.timing.measure("model_fallback", () =>
     withScheduledNoticePrompt(params.runId, beforePrompt, runCandidates),
   );
 }
