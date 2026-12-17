@@ -21,7 +21,7 @@ import {
   userTurnRunId,
 } from "../../lib/chat/history-message-identity.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
-import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
+import { isRealUserInput, normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
 import { optionalBoundaryIdentity } from "./chat-thread-run-identity.ts";
 import { safeNormalizeMessage } from "./chat-turn-boundary.ts";
 import { isErrorCustomMessage } from "./components/chat-message-sender.ts";
@@ -216,7 +216,8 @@ export function projectChatSystemNotice(
   const agentUpdate = provenance?.kind === "inter_session";
   let pendingText: string | undefined;
   if (pending?.status === "cancelled") {
-    const { endCause, canResend } = pending;
+    const { endCause } = pending;
+    const canResend = pending.canResend && isRealUserInput(item.message);
     if (
       endCause &&
       Object.hasOwn(registerChatSystemNoticeEnglish.catalog.chat.pendingInputs.reason, endCause)
@@ -249,7 +250,10 @@ export function projectChatSystemNotice(
   const notice = (
     timestamp: number,
     fields: Omit<Extract<ChatItem, { kind: "notice" }>, "kind" | "key" | "timestamp">,
-  ): ChatItem[] => [{ kind: "notice", key: item.key, timestamp, ...fields }, ...pendingItems];
+  ): ChatItem[] => [
+    { kind: "notice", key: item.key, timestamp, ...fields },
+    ...(fields.text.trim() ? pendingItems : []),
+  ];
   const skillChanges = readSkillWorkshopChangeNotice(item.message);
   const runError = readRunFailureNotice(item.message, { audience: "desktop" });
   if (runError) {
@@ -360,7 +364,7 @@ export function projectChatSystemNotice(
     return items;
   }
   if (!text) {
-    return pendingItems;
+    return [];
   }
   const plugin = sourceTool?.startsWith("plugin:") ? sourceTool.slice("plugin:".length) : undefined;
   const steering = plugin ? asRecord(asRecord(raw?.["__openclaw"])?.pluginSteering) : null;
