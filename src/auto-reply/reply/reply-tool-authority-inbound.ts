@@ -288,11 +288,6 @@ export function projectReplyToolAuthorityInput(
           ...incoming.run,
           config: captureRuntimeConfig(continuation.config),
           traceAuthorized: snapshot.run.traceAuthorized,
-          clientCaps: (snapshot.run.clientCaps ?? []).every((cap) =>
-            incoming.run.clientCaps?.includes(cap),
-          )
-            ? snapshot.run.clientCaps
-            : incoming.run.clientCaps,
           gatewayUiCommandTarget: snapshot.run.gatewayUiCommandTarget
             ? incoming.run.gatewayUiCommandTarget
             : undefined,
@@ -375,7 +370,9 @@ function applyReplyToolAuthorityCaller(
       gitContributorProfileId: overlay.gitContributorProfileId,
       traceAuthorized: overlay.traceAuthorized,
       approvalReviewerDeviceId: overlay.approvalReviewerDeviceId,
-      clientCaps: overlay.clientCaps,
+      clientCaps: (snapshot.run.clientCaps ?? []).every((cap) => overlay.clientCaps?.includes(cap))
+        ? snapshot.run.clientCaps
+        : overlay.clientCaps,
       gatewayUiCommandTarget: overlay.gatewayUiCommandTarget,
       toolBindings: overlay.toolBindings,
     },
@@ -409,6 +406,7 @@ export function resolveInboundReplyToolAuthorityOverlay(params: {
     conversationId: normalizeOptionalString(ctx.ChatId),
     messageThreadId: ctx.MessageThreadId,
     groupId: resolveGroupSessionKey(ctx)?.id,
+    groupParentId: normalizeOptionalString(ctx.ThreadParentId),
     groupChannel:
       normalizeOptionalString(ctx.GroupChannel) ?? normalizeOptionalString(ctx.GroupSubject),
     groupSpace: normalizeOptionalString(ctx.GroupSpace),
@@ -419,6 +417,7 @@ export function resolveInboundReplyToolAuthorityOverlay(params: {
       (!senderE164 && shouldUseFromAsSenderFallback({ from: ctx.From, chatType: ctx.ChatType })
         ? normalizeOptionalString(ctx.From)
         : undefined),
+    senderAliases: ctx.SenderAliases,
     senderName: normalizeOptionalString(ctx.SenderName),
     senderUsername: normalizeOptionalString(ctx.SenderUsername),
     senderE164,

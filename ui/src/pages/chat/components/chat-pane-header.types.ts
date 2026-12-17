@@ -80,6 +80,16 @@ export type ChatPaneHeaderProps = ChatPaneLayoutMenuProps & {
   onMobilePlacementStop?: (machineName?: string) => Promise<void>;
   onMobilePlacementMove?: (presentation: SessionPlacementPresentation) => Promise<void>;
   placementControl?: Parameters<typeof ChatPanePlacement>[0];
+  sessionMenuView?: Pick<
+    HTMLElementTagNameMap["openclaw-chat-header-session-menu"],
+    | "session"
+    | "onboarding"
+    | "preferencesBrowserOnly"
+    | "settings"
+    | "bubbleModeEnabled"
+    | "mainKey"
+    | "onSettingsChange"
+  >;
   sessionMenuAction?: Omit<
     HTMLElementTagNameMap["openclaw-chat-header-session-menu"],
     keyof HTMLElement | "updateComplete" | "openMenu" | "readTrigger"

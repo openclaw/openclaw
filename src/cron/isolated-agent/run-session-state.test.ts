@@ -1,9 +1,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
-import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { afterAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
-import { createRuntimeToolMatcher } from "../../agents/tool-policy-match.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import {
   appendTranscriptMessage,
@@ -19,9 +17,8 @@ import {
 } from "../../config/sessions/session-mcp-store-admission.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../../config/sessions/session-sqlite-target.js";
 import { CURRENT_SESSION_VERSION } from "../../config/sessions/version.js";
-import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
-import { exactToolGrant, readToolGrant } from "../../shared/tool-grant.js";
+import { exactToolGrant } from "../../shared/tool-grant.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
@@ -65,11 +62,20 @@ function makeCronSession(
   } as MutableCronSession;
 }
 
-function makeGuardedPersistSessionEntry(persistedStore: Record<string, SessionEntry>) {
-  return vi.fn<CronSessionRowWriter>(async (params) => {
-    const entry = projectCronSessionEntry(params.operation, persistedStore[params.sessionKey]);
-    persistedStore[params.sessionKey] = entry;
-    return entry;
+function guardedPersistence(
+  agentSessionKey: string,
+  cronSession: MutableCronSession,
+  rows: Record<string, SessionEntry>,
+) {
+  return createPersistCronSessionEntry({
+    cronSession,
+    agentSessionKey,
+    workspaceDir: "/tmp/workspace",
+    persistSessionEntry: vi.fn<CronSessionRowWriter>(async ({ operation, sessionKey }) => {
+      const entry = projectCronSessionEntry(operation, rows[sessionKey]);
+      rows[sessionKey] = entry;
+      return entry;
+    }),
   });
 }
 
@@ -274,12 +280,7 @@ describe("createPersistCronSessionEntry", () => {
     const cronSession = makeCronSession({ ...initial });
     cronSession.initialSessionEntry = initial;
     const rows = { [sessionKey]: { ...initial, totalTokens: 810_448 } };
-    const persist = createPersistCronSessionEntry({
-      cronSession,
-      agentSessionKey: sessionKey,
-      workspaceDir: "/tmp/workspace",
-      persistSessionEntry: makeGuardedPersistSessionEntry(rows),
-    });
+    const persist = guardedPersistence(sessionKey, cronSession, rows);
     await persist();
     expect(rows[sessionKey]?.totalTokens).toBe(810_448);
     rows[sessionKey]!.totalTokens = 900_000;
@@ -401,7 +402,7 @@ describe("createPersistCronSessionEntry", () => {
       runSessionKey,
       createdActor: { type: "human", source: "profile", id: "profile-ada" },
       thinkingLevel: "high",
-      toolsAllow: exactToolGrant(toolsAllow),
+      toolsAllow,
       toolsAllowIsDefault: true,
       scheduledToolPolicy: {
         version: 1,
@@ -460,8 +461,7 @@ describe("createPersistCronSessionEntry", () => {
       cronRunContinuation: {
         lifecycleRevision,
         phase: "running",
-        toolsAllow: [],
-        exactToolGrant: exactToolGrant(["image_generate", "write"]),
+        toolsAllow: ["image_generate", "write"],
         toolsAllowIsDefault: true,
       },
     });
@@ -505,25 +505,7 @@ describe("createPersistCronSessionEntry", () => {
     expect(persisted?.cronRunContinuation).toMatchObject({
       phase: "ready",
       basePersisted: true,
-      toolsAllow: [],
-      exactToolGrant: exactToolGrant(["image_generate", "write"]),
     });
-    const target = resolveSqliteTargetFromSessionStorePath(storePath);
-    using db = openNodeSqliteDatabase(target.path, { readOnly: true });
-    const select = db.prepare("SELECT entry_json FROM session_nodes WHERE session_key = ?");
-    const storedMarker = () =>
-      safeParseJsonRecord(String(select.get(runSessionKey)?.entry_json))?.cronRunContinuation;
-    const marker = storedMarker();
-    expect(marker).toMatchObject({
-      lifecycleRevision,
-      exact: { phase: "ready", toolsAllow: ["image_generate", "write"] },
-    });
-    expect(marker).not.toHaveProperty("phase");
-    expect(marker).not.toHaveProperty("toolsAllow");
-    await replaceSessionEntry(scope, { ...persisted!, label: "saved again" });
-    expect(storedMarker()).toEqual(marker);
-    const allows = createRuntimeToolMatcher(readToolGrant(read()?.cronRunContinuation));
-    expect(["write", "apply_patch"].filter(allows)).toEqual(["write"]);
     cronSession.sessionEntry.model = "newer-owner-model";
     await expect(continuation.sync()).rejects.toBeInstanceOf(CronSessionLifecycleClaimError);
     expect(read()?.model).toBe("claude-opus-4-8");
@@ -555,6 +537,25 @@ describe("createPersistCronSessionEntry", () => {
     });
   });
 
+  it("keeps a literal grant out of the ordinary continuation list", async () => {
+    const storePath = path.join(sessionDirs.make(), "sessions.json");
+    const runSessionKey = "agent:main:cron:job:run:literal";
+    const cronSession = makeCronSession(makeSessionEntry(), storePath);
+    cronSession.lifecycleRevision = crypto.randomUUID();
+    const continuation = createCronRunContinuationSession({
+      cronSession,
+      runSessionKey,
+      toolsAllow: exactToolGrant(["write"]),
+    });
+    await continuation.initialize();
+    await continuation.seal({ basePersisted: true });
+    const saved = loadSessionEntry({ storePath, sessionKey: runSessionKey });
+    expect(saved?.cronRunContinuation).toMatchObject({
+      phase: "ready",
+      toolsAllow: [],
+    });
+  });
+
   it("retains the required base creator when a continuation is created after job ownership changes", async () => {
     const creator = { type: "human", source: "profile", id: "profile-original-creator" } as const;
     const lifecycleRevision = crypto.randomUUID();
@@ -573,7 +574,6 @@ describe("createPersistCronSessionEntry", () => {
       cronSession,
       runSessionKey,
       createdActor: { type: "human", source: "profile", id: "profile-current-job-owner" },
-      toolsAllow: ["write"],
     });
     await continuation.initialize();
     await continuation.sync();
@@ -582,7 +582,6 @@ describe("createPersistCronSessionEntry", () => {
     ).toMatchObject({
       createdActor: creator,
       sandbox: "required",
-      cronRunContinuation: { toolsAllow: ["write"] },
     });
   });
 
@@ -621,12 +620,7 @@ describe("createPersistCronSessionEntry", () => {
       storePath,
     );
     const persistedStore: Record<string, SessionEntry> = {};
-    const persist = createPersistCronSessionEntry({
-      cronSession,
-      agentSessionKey: sessionKey,
-      workspaceDir: "/tmp/workspace",
-      persistSessionEntry: makeGuardedPersistSessionEntry(persistedStore),
-    });
+    const persist = guardedPersistence(sessionKey, cronSession, persistedStore);
 
     await persist();
     cronSession.sessionEntry.lastInteractionAt = 2000;
@@ -691,38 +685,31 @@ describe("createPersistCronSessionEntry", () => {
     },
   );
 
-  it("claims an initial row after a benign concurrent same-generation field write", async () => {
+  function concurrentWrite({
+    initial,
+    run,
+    current,
+  }: {
+    initial: SessionEntry;
+    run: Partial<SessionEntry> & { lifecycleRevision: string };
+    current: SessionEntry;
+  }) {
     const sessionKey = "agent:main:session";
-    const initialRevision = "initial-revision";
+    const cronSession = makeCronSession(makeSessionEntry(run));
+    cronSession.initialSessionEntry = initial;
+    cronSession.lifecycleRevision = run.lifecycleRevision;
+    const persistedStore: Record<string, SessionEntry> = { [sessionKey]: current };
+    const persist = guardedPersistence(sessionKey, cronSession, persistedStore);
+    return { sessionKey, cronSession, persistedStore, persist };
+  }
+
+  it("claims an initial row after a benign concurrent same-generation field write", async () => {
     const runRevision = crypto.randomUUID();
-    const initialSessionEntry = makeSessionEntry({
-      lifecycleRevision: initialRevision,
-      totalTokens: 10,
-    });
-    const cronSession = {
-      ...makeCronSession(
-        makeSessionEntry({
-          lifecycleRevision: runRevision,
-          status: "done",
-          totalTokens: 42,
-        }),
-      ),
-      initialSessionEntry,
-      lifecycleRevision: runRevision,
-    } as MutableCronSession;
-    const persistedStore: Record<string, SessionEntry> = {
-      [sessionKey]: {
-        ...initialSessionEntry,
-        totalTokens: 25,
-        lastInteractionAt: 2000,
-        updatedAt: 2000,
-      },
-    };
-    const persist = createPersistCronSessionEntry({
-      cronSession,
-      agentSessionKey: sessionKey,
-      workspaceDir: "/tmp/workspace",
-      persistSessionEntry: makeGuardedPersistSessionEntry(persistedStore),
+    const initial = makeSessionEntry({ lifecycleRevision: "initial-revision", totalTokens: 10 });
+    const { sessionKey, persist, persistedStore } = concurrentWrite({
+      initial,
+      run: { lifecycleRevision: runRevision, status: "done", totalTokens: 42 },
+      current: { ...initial, totalTokens: 25, lastInteractionAt: 2000, updatedAt: 2000 },
     });
 
     await expect(persist()).resolves.toBeUndefined();
@@ -741,36 +728,21 @@ describe("createPersistCronSessionEntry", () => {
   ])(
     "does not claim the same lifecycle revision after the session id rotates with $name",
     async ({ reused }) => {
-      const sessionKey = "agent:main:session";
       const initialRevision = "initial-revision";
       const runRevision = reused ? initialRevision : crypto.randomUUID();
-      const initialSessionEntry = makeSessionEntry({
+      const initial = makeSessionEntry({
         sessionId: "initial-session-id",
         lifecycleRevision: initialRevision,
       });
-      const cronSession = {
-        ...makeCronSession(
-          makeSessionEntry({
-            sessionId: "initial-session-id",
-            lifecycleRevision: runRevision,
-          }),
-        ),
-        initialSessionEntry,
-        lifecycleRevision: runRevision,
-      } as MutableCronSession;
       const rotatedEntry = makeSessionEntry({
         sessionId: "rotated-session-id",
         lifecycleRevision: initialRevision,
         updatedAt: 2000,
       });
-      const persistedStore: Record<string, SessionEntry> = {
-        [sessionKey]: rotatedEntry,
-      };
-      const persist = createPersistCronSessionEntry({
-        cronSession,
-        agentSessionKey: sessionKey,
-        workspaceDir: "/tmp/workspace",
-        persistSessionEntry: makeGuardedPersistSessionEntry(persistedStore),
+      const { sessionKey, persist, persistedStore, cronSession } = concurrentWrite({
+        initial,
+        run: { sessionId: "initial-session-id", lifecycleRevision: runRevision },
+        current: rotatedEntry,
       });
 
       await expect(persist()).rejects.toBeInstanceOf(CronSessionLifecycleClaimError);
@@ -782,31 +754,12 @@ describe("createPersistCronSessionEntry", () => {
   );
 
   it("claims an initial row after a concurrent pin and rename", async () => {
-    const sessionKey = "agent:main:session";
     const lifecycleRevision = crypto.randomUUID();
-    const initialSessionEntry = makeSessionEntry({ lifecycleRevision: "initial-revision" });
-    const cronSession = {
-      ...makeCronSession(
-        makeSessionEntry({
-          lifecycleRevision,
-        }),
-      ),
-      initialSessionEntry,
-      lifecycleRevision,
-    } as MutableCronSession;
-    const persistedStore: Record<string, SessionEntry> = {
-      [sessionKey]: {
-        ...initialSessionEntry,
-        label: "Renamed before claim",
-        pinnedAt: 2000,
-        updatedAt: 2000,
-      },
-    };
-    const persist = createPersistCronSessionEntry({
-      cronSession,
-      agentSessionKey: sessionKey,
-      workspaceDir: "/tmp/workspace",
-      persistSessionEntry: makeGuardedPersistSessionEntry(persistedStore),
+    const initial = makeSessionEntry({ lifecycleRevision: "initial-revision" });
+    const { sessionKey, persist, persistedStore } = concurrentWrite({
+      initial,
+      run: { lifecycleRevision },
+      current: { ...initial, label: "Renamed before claim", pinnedAt: 2000, updatedAt: 2000 },
     });
 
     await expect(persist()).resolves.toBeUndefined();
@@ -831,30 +784,17 @@ describe("createPersistCronSessionEntry", () => {
       expected: { label: undefined, pinnedAt: undefined, updatedAt: 2000 },
     },
   ])("preserves a concurrent $name during cron persistence", async ({ current, expected }) => {
-    const sessionKey = "agent:main:session";
     const lifecycleRevision = crypto.randomUUID();
-    const runEntry = makeSessionEntry({
+    const initial = makeSessionEntry({
       lifecycleRevision,
       label: "Original",
       pinnedAt: 1000,
       status: "done",
     });
-    const cronSession = {
-      ...makeCronSession(runEntry),
-      initialSessionEntry: { ...runEntry },
-      lifecycleRevision,
-    } as MutableCronSession;
-    const persistedStore: Record<string, SessionEntry> = {
-      [sessionKey]: {
-        ...cronSession.sessionEntry,
-        ...current,
-      },
-    };
-    const persist = createPersistCronSessionEntry({
-      cronSession,
-      agentSessionKey: sessionKey,
-      workspaceDir: "/tmp/workspace",
-      persistSessionEntry: makeGuardedPersistSessionEntry(persistedStore),
+    const { sessionKey, persist, persistedStore, cronSession } = concurrentWrite({
+      initial,
+      run: { ...initial, lifecycleRevision },
+      current: { ...initial, ...current },
     });
 
     await persist();
@@ -872,7 +812,6 @@ describe("createPersistCronSessionEntry", () => {
   });
 
   it("does not restore session policy cleared while a cron run is active", async () => {
-    const sessionKey = "agent:main:session";
     const lifecycleRevision = crypto.randomUUID();
     const initialSessionEntry = makeSessionEntry({
       lifecycleRevision,
@@ -881,15 +820,6 @@ describe("createPersistCronSessionEntry", () => {
       inheritedToolAllow: ["exec"],
       sendPolicy: "allow",
     });
-    const cronSession = {
-      ...makeCronSession({
-        ...initialSessionEntry,
-        status: "done",
-        totalTokens: 42,
-      }),
-      initialSessionEntry,
-      lifecycleRevision,
-    } as MutableCronSession;
     const currentEntry: SessionEntry = {
       ...initialSessionEntry,
       chatType: "group",
@@ -898,12 +828,10 @@ describe("createPersistCronSessionEntry", () => {
     };
     delete currentEntry.elevatedLevel;
     delete currentEntry.inheritedToolAllow;
-    const persistedStore: Record<string, SessionEntry> = { [sessionKey]: currentEntry };
-    const persist = createPersistCronSessionEntry({
-      cronSession,
-      agentSessionKey: sessionKey,
-      workspaceDir: "/tmp/workspace",
-      persistSessionEntry: makeGuardedPersistSessionEntry(persistedStore),
+    const { sessionKey, persist, persistedStore } = concurrentWrite({
+      initial: initialSessionEntry,
+      run: { ...initialSessionEntry, lifecycleRevision, status: "done", totalTokens: 42 },
+      current: currentEntry,
     });
 
     await persist();

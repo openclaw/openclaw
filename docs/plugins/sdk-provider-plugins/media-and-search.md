@@ -223,6 +223,7 @@ merging a nested value such as voice settings.
           enabled: true,
           maxVideos: 1,
           maxInputImages: 1,
+          supportedImageRoles: ["first_frame"],
           maxInputImagesByModel: { "acme/reference-to-video": 9 },
           maxDurationSeconds: 5,
         },
@@ -237,6 +238,7 @@ merging a nested value such as voice settings.
               enabled: true,
               maxVideos: 1,
               maxInputImages: 1,
+              supportedImageRoles: ["first_frame"],
               resolutions: ["480P", "720P", "1080P"],
               supportsResolution: true,
             },
@@ -254,6 +256,13 @@ merging a nested value such as voice settings.
       }),
     });
     ```
+
+    Video modes should declare `supportedImageRoles` so the shared runtime can
+    skip unsupported roles before calling the provider. Declare only roles the
+    request serializer preserves, and use `resolveModelCapabilities` when support
+    varies by model. An empty list removes inherited support; a missing declaration
+    preserves legacy role pass-through for third-party providers. Providers still
+    validate role combinations and implicit frame assignments.
 
     The illustrative helpers stand in for provider calls: the image helper
     returns non-empty encoded bytes, while the video helper returns a hosted
@@ -285,8 +294,11 @@ merging a nested value such as voice settings.
     For asynchronous provider jobs, `pollProviderOperation` from
     `openclaw/plugin-sdk/provider-http` shares the bounded polling loop while
     the plugin supplies its request, completion/failure checks, and wait function.
-    `pollProviderOperationJson` adds the standard HTTP JSON transport.
-    Keep vendor authentication and deadline scope in the provider adapter.
+    Pass the operation `deadline` to keep polling until it expires; `maxAttempts`
+    is the fallback when there is no finite deadline.
+    `pollProviderOperationJson` adds the standard HTTP JSON transport and forwards
+    its deadline automatically. Keep vendor authentication and deadline scope
+    in the provider adapter.
 
     Reuse `createProviderOperationTimeoutError(deadline)` when a custom body
     reader exhausts that same deadline. It preserves the operation label and

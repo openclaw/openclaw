@@ -1,4 +1,5 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
+import type { SessionPermissionMode } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { ConfiguredAcpTarget } from "../../acp/persistent-bindings.types.js";
 import type { AgentInternalEvent } from "../../agents/internal-events.js";
 import type { SpawnedRunMetadata } from "../../agents/spawned-context.js";
@@ -100,6 +101,8 @@ export type AgentCommandOpts = {
   gitContributorProfileId?: string;
   allowModelOverride?: boolean;
   toolsAllow?: ToolGrant;
+  /** Mode of a restricted session that sent this request; the run calls tools within it. */
+  senderPermissionMode?: SessionPermissionMode;
   deferWorkspaceBootstrap?: true;
   runtimePluginToolGrant?: RuntimePluginToolGrant;
   trustedInternalHandoff?: TrustedSubagentCompletionHandoff;
@@ -221,19 +224,14 @@ export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
   normalizeThinkingLevelOverride: undefined,
 } as const satisfies Partial<AgentCommandOpts>;
 
-type AgentCommandGatewayOnlyKey = Exclude<
-  keyof typeof AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS,
-  "senderIsOwner"
->;
-
 export type AgentCommandIngressOpts = Omit<
   AgentCommandOpts,
-  AgentCommandGatewayOnlyKey | "senderIsOwner" | "allowModelOverride"
+  keyof typeof AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS | "allowModelOverride" | "toolsAllow"
 > & {
   /** @deprecated Public and named-channel ingress ignore this claim; trusted channel-less plugins may use it. */
   senderIsOwner?: boolean;
   allowModelOverride: boolean;
+  toolsAllow?: string[];
 };
 
-export type AgentCommandGatewayIngressOpts = AgentCommandIngressOpts &
-  Pick<AgentCommandOpts, AgentCommandGatewayOnlyKey>;
+export type AgentCommandGatewayIngressOpts = AgentCommandOpts & { allowModelOverride: boolean };

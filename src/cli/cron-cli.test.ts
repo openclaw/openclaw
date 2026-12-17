@@ -445,6 +445,15 @@ it("keeps the ambiguous cron show name error when a matching row has no schedule
   expectRuntimeErrorContaining("Multiple automations match this name.");
 });
 
+it("keeps both legacy wake modes and leaves unrelated edits alone", async () => {
+  expect((await namedAdd("--system-event", "tick")).wakeMode).toBe("now");
+  expect((await namedAdd("--system-event", "tick", "--wake", "next-heartbeat")).wakeMode).toBe(
+    "next-heartbeat",
+  );
+  expect(await edit("--wake", "now")).toMatchObject({ wakeMode: "now" });
+  expect(await edit("--name", "renamed")).not.toHaveProperty("wakeMode");
+});
+
 it("creates a configured agent job from a positional cron schedule and prompt", async () => {
   const params = await addOptions(
     {

@@ -610,10 +610,11 @@ async function maybeCompactAgentHarnessSessionInGeneration(
     const admittedRunContext = await admission.admit("plugin-harness", harness.id);
     assertSourceCurrent();
     const { model: modelId, trigger: _compactionTrigger, ...hostAttempt } = resolvedCompactParams;
+    const grant = projectToolGrant(hostAttempt.toolsAllow);
     const host = createAgentHarnessHostCapabilities({
       attempt: {
         ...hostAttempt,
-        ...projectToolGrant(hostAttempt.toolsAllow),
+        ...grant,
         modelId,
         runId,
         admittedRunContext,
@@ -631,6 +632,7 @@ async function maybeCompactAgentHarnessSessionInGeneration(
     resources.releaseUnqualifiedModelSource = unqualifiedModelSource?.release;
     const dispatchParams: AgentHarnessCompactParamsV2 = {
       ...resolvedCompactParams,
+      toolsAllow: grant.toolsAllow,
       ...(unqualifiedModelSource?.signal
         ? {
             abortSignal: AbortSignal.any([

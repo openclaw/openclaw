@@ -24,6 +24,7 @@ import {
   type LocalWorkspaceSyncTarget as Direction,
 } from "./local-workspace-checkpoint.js";
 import { LocalWorkspaceConflictError } from "./local-workspace-conflict-error.js";
+import { pendingWorkspaceFiles } from "./local-workspace-conflict-resolution.js";
 import {
   admitLocalWorkspaceSourcePaths,
   createLocalWorkspaceManifestReader,
@@ -173,25 +174,39 @@ export function projectionOperations(
         : undefined,
     });
   };
-  const capture = async (target: Direction, preserveDirectories?: ReadonlySet<string>) => {
+  const captureWithPathSelection = async (
+    target: Direction,
+    preserveDirectories: ReadonlySet<string> | undefined,
+    selectPaths: (inputs: string[]) => Promise<Set<string>> | undefined,
+  ) => {
     const root = sourcePath(target);
     await assertLocalWorkspaceDirectory(root);
-    const paths = await canonicalPaths();
+    const inputs = await buildCacheInputs();
+    const pendingPaths = selectPaths(inputs);
+    const paths = pendingPaths === undefined ? undefined : await pendingPaths;
+    if (paths === undefined && (target !== "canonical" || owner.worktree.removedAt === undefined)) {
+      throw new Error("Workspace path selection is required for a live capture");
+    }
+    const captureInputs = paths === undefined ? inputs : await buildCacheInputs();
+    signal.throwIfAborted();
+    current();
     const snapshot = await captureWorkspaceManifestDocument({
       root,
       baseCommit: current().base_commit,
       includePaths: target === "projection" ? paths : undefined,
       gitIgnore:
-        target === "canonical" && owner.worktree.removedAt === undefined
+        paths !== undefined && target === "canonical" && owner.worktree.removedAt === undefined
           ? await readLocalWorkspaceGitExclusions(owner.worktree.path, root, paths)
           : undefined,
-      buildCacheInputs: new Set(await buildCacheInputs()),
+      buildCacheInputs: new Set(captureInputs),
       preserveDirectories,
       signal,
     });
     current();
     return snapshot;
   };
+  const capture = (target: Direction, preserveDirectories?: ReadonlySet<string>) =>
+    captureWithPathSelection(target, preserveDirectories, canonicalPaths);
   const scan = async (
     target: Direction,
     source?: LocalWorkspaceCapture,
@@ -394,12 +409,16 @@ export function projectionOperations(
               current: snapshot.current,
               assertCurrent,
               workerAuthority,
-              freezeTarget: target === "projection" ? quiescence?.pause : undefined,
+              freezeTarget:
+                target === "projection" || checkpoint?.fileResolutions?.length
+                  ? quiescence?.pause
+                  : undefined,
               onPhase: markPhase,
             },
             current,
             update,
             replaceBaseline,
+            baselineDocument,
             checkpoint,
             target,
             refreshBaseCommit: refresh ? snapshot.current.baseCommit! : undefined,
@@ -691,12 +710,24 @@ export function projectionOperations(
         }
       }
       if (accepted) {
-        const acceptedManifest = parseWorkerWorkspaceManifest(
-          accepted.raw,
-          accepted.ref,
-          await buildCacheInputs(),
+        const validatedAccepted = accepted;
+        const validatedInputs = buildCacheInputs();
+        const inputs = await validatedInputs;
+        const acceptedManifest = parseWorkerWorkspaceManifest(accepted.raw, accepted.ref, inputs);
+        const actual = await captureWithPathSelection(
+          "canonical",
+          new Set(acceptedManifest.directories),
+          (captureInputs) =>
+            owner.worktree.removedAt !== undefined &&
+            baseline !== undefined &&
+            validatedAccepted.raw === baseline.rawManifest &&
+            validatedAccepted.ref === baseline.manifestRef &&
+            current().revision === selected.revision &&
+            inputPaths === validatedInputs &&
+            captureInputs === inputs
+              ? undefined
+              : canonicalPaths(),
         );
-        const actual = await capture("canonical", new Set(acceptedManifest.directories));
         if (actual.rawManifest !== serializeWorkerWorkspaceManifest(acceptedManifest)) {
           throw new Error(
             "Local sandbox has unaccepted edits; restore its worktree before cleanup",
@@ -726,6 +757,50 @@ export function projectionOperations(
         workerAuthority,
       });
       await store.delete(current(), owner.workerAuthority);
+    },
+    pendingFileConflict: async () => {
+      const selected = current();
+      if (
+        !selected.pending_ref ||
+        selected.pending_target !== "canonical" ||
+        !selected.checkpoint_json ||
+        selected.journal_json ||
+        selected.rejectedResult
+      ) {
+        return undefined;
+      }
+      // SAFETY: Only the projection owner writes checkpoint metadata.
+      const checkpoint = JSON.parse(selected.checkpoint_json) as LocalWorkspaceManifestCheckpoint;
+      if (checkpoint.previousRoot !== selected.baseline_ref) {
+        throw new Error("Local workspace checkpoint no longer matches its baseline");
+      }
+      const pending = await pendingWorkspaceFiles(
+        owner.worktree.path,
+        selected.projection_path,
+        selected.pending_ref,
+        checkpoint,
+      );
+      if (!pending) {
+        return undefined;
+      }
+      return {
+        ...pending,
+        reserve: async (file: string, sha256: string, mode: number) => {
+          if (current().revision !== selected.revision || !pending.paths.includes(file)) {
+            throw new LocalWorkspaceConflictError();
+          }
+          const resolutions = (checkpoint.fileResolutions ?? []).filter(
+            (item) => item.path !== file,
+          );
+          resolutions.push({ path: file, sha256, mode });
+          await update({
+            checkpoint_json: JSON.stringify({
+              ...checkpoint,
+              fileResolutions: resolutions,
+            }),
+          });
+        },
+      };
     },
     rememberPaused: (value: string | null) => update({ paused_runtimes_json: value }),
   };

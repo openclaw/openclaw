@@ -54,6 +54,18 @@ const SEEDANCE_2_VIDEO_MODELS = [
   ...SEEDANCE_2_TEXT_IMAGE_VIDEO_MODELS,
   ...SEEDANCE_2_REFERENCE_VIDEO_MODELS,
 ] as const;
+const FAL_VIDEO_MODELS = [
+  ...PROMPT_ONLY_VIDEO_MODELS,
+  ...SEEDANCE_2_VIDEO_MODELS,
+  "fal-ai/kling-video/v2.1/master/text-to-video",
+  "fal-ai/wan/v2.2-a14b/text-to-video",
+  "fal-ai/wan/v2.2-a14b/image-to-video",
+];
+const FAL_TEXT_ONLY_VIDEO_MODELS = new Set(
+  FAL_VIDEO_MODELS.filter(
+    (model) => PROMPT_ONLY_VIDEO_MODELS.includes(model) || model.endsWith("/text-to-video"),
+  ),
+);
 const SEEDANCE_2_DURATION_SECONDS = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] as const;
 const SEEDANCE_REFERENCE_MAX_IMAGES = 9;
 const SEEDANCE_REFERENCE_MAX_VIDEOS = 3;
@@ -164,6 +176,12 @@ function isFalPromptOnlyVideoModel(model: string): boolean {
 function resolveFalVideoModelCapabilities(
   model: string,
 ): VideoGenerationProviderCapabilities | undefined {
+  if (isFalSeedance2ReferenceModel(model)) {
+    return {
+      imageToVideo: { enabled: true, supportedImageRoles: ["reference_image"] },
+      videoToVideo: { enabled: true, supportedImageRoles: ["reference_image"] },
+    };
+  }
   if (normalizeLowercaseStringOrEmpty(model) === HEYGEN_VIDEO_AGENT_MODEL) {
     return {
       generate: PROMPT_ONLY_CONTROLS,
@@ -176,8 +194,18 @@ function resolveFalVideoModelCapabilities(
     : isFalSeedance2Model(model)
       ? undefined
       : { supportsAudio: false };
-  return unsupported
-    ? { generate: unsupported, imageToVideo: { enabled: true, ...unsupported } }
+  const supportedImageRoles = FAL_TEXT_ONLY_VIDEO_MODELS.has(normalizeLowercaseStringOrEmpty(model))
+    ? []
+    : undefined;
+  return unsupported || supportedImageRoles
+    ? {
+        generate: unsupported,
+        imageToVideo: {
+          enabled: true,
+          ...unsupported,
+          ...(supportedImageRoles ? { supportedImageRoles } : {}),
+        },
+      }
     : undefined;
 }
 
@@ -352,13 +380,7 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
     id: "fal",
     label: "fal",
     defaultModel: DEFAULT_FAL_VIDEO_MODEL,
-    models: [
-      ...PROMPT_ONLY_VIDEO_MODELS,
-      ...SEEDANCE_2_VIDEO_MODELS,
-      "fal-ai/kling-video/v2.1/master/text-to-video",
-      "fal-ai/wan/v2.2-a14b/text-to-video",
-      "fal-ai/wan/v2.2-a14b/image-to-video",
-    ],
+    models: [...FAL_VIDEO_MODELS],
     isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: "fal", ...ctx }),
     resolveModelCapabilities: ({ model }) => resolveFalVideoModelCapabilities(model),
     catalogByModel: {
@@ -371,6 +393,7 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
         enabled: true,
         ...buildFalVideoModeCapabilities(SEEDANCE_2_VIDEO_MODELS),
         maxInputImages: 1,
+        supportedImageRoles: ["first_frame"],
         maxInputImagesByModel: SEEDANCE_REFERENCE_MAX_IMAGES_BY_MODEL,
         maxInputAudiosByModel: SEEDANCE_REFERENCE_MAX_AUDIOS_BY_MODEL,
       },

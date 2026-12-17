@@ -8,7 +8,7 @@ import type { PreparedNativeMcpPolicy, SessionMcpRuntime } from "./agent-bundle-
 import { isRecord } from "./bundle-mcp-adapter.js";
 import type { ResolvedConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import { applyFinalEffectiveToolPolicy } from "./embedded-agent-runner/effective-tool-policy.js";
-import { applyEmbeddedAttemptToolsAllow } from "./embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { applyEmbeddedToolGrant } from "./embedded-agent-runner/run/attempt-tool-grant.js";
 
 function buildPolicyProjectionTools(catalog: McpToolCatalog) {
   const callableTools = buildBundleMcpToolsFromCatalog({ catalog }).filter(
@@ -51,7 +51,7 @@ export async function prepareNativeMcpPolicy(params: {
   params.runtime.markUsed();
   const catalog = await params.runtime.getCatalog();
   const allTools = buildPolicyProjectionTools(catalog);
-  const runtimeAllowed = applyEmbeddedAttemptToolsAllow(allTools, params.runtimeToolsAllow, {
+  const runtimeAllowed = applyEmbeddedToolGrant(allTools, params.runtimeToolsAllow, {
     toolMeta: (tool) => getPluginToolMeta(tool),
   });
   const effectiveAllowed = applyFinalEffectiveToolPolicy({

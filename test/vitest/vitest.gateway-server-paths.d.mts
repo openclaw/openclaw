@@ -7,7 +7,6 @@ export const gatewayClientTestExclude: string[];
 export const gatewayMethodsIsolatedTestFiles: string[];
 export const gatewayMethodsTestInclude: string[];
 export const gatewayMethodsTestExclude: string[];
-export const gatewayServerBackedHttpTestFiles: string[];
 export const gatewayServerExcludedTestFiles: string[];
 export const gatewayServerIsolatedTestFiles: string[];
 export const gatewayServerSerialTestFiles: string[];

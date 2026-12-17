@@ -2,10 +2,10 @@ import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
-import type { ToolGrant } from "../shared/tool-grant.js";
 import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { applyCodeModeCatalog } from "./code-mode.js";
 import { isLocalModelLeanEnabled } from "./local-model-lean.js";
+import { BASE_COMPACT_TOOL_SEARCH_DEFAULTS } from "./model-profiles/base.generated.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
 import type { AgentRuntimePlan } from "./runtime-plan/types.js";
 import type { ToolSearchConfig } from "./tool-search-protocol.js";
@@ -27,7 +27,7 @@ export type AgentToolSurfacePlanParams = {
   toolsEnabled: boolean;
   disableTools?: boolean;
   isRawModelRun: boolean;
-  toolsAllow?: ToolGrant<readonly string[]>;
+  toolsAllow?: readonly string[];
   trigger?: EmbeddedRunTrigger;
 };
 
@@ -46,7 +46,7 @@ export function selectAgentToolSurfaceRuntimeConfig(
           ...runtimeConfig,
           tools: {
             ...runtimeConfig?.tools,
-            toolSearch: { enabled: true, mode: "tools", searchDefaultLimit: 5, maxSearchLimit: 10 },
+            toolSearch: { ...BASE_COMPACT_TOOL_SEARCH_DEFAULTS },
           },
         };
   return { runtimeConfig, selectedToolConfig };

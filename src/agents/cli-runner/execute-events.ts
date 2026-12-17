@@ -86,8 +86,12 @@ export function createCliEventHandlers(params: {
   let compactionActive = false;
   let nativeCompaction: NonNullable<CliOutput["nativeCompaction"]> | undefined;
   let onCompactionActiveChange: (() => void) | undefined;
-  const signaledPhases = new Set<"tool_execution_started" | "assistant_output_started">();
-  const signalExecutionPhase = (phase: "tool_execution_started" | "assistant_output_started") => {
+  type ExecutionPhase =
+    | "model_call_started"
+    | "tool_execution_started"
+    | "assistant_output_started";
+  const signaledPhases = new Set<ExecutionPhase>();
+  const signalExecutionPhase = (phase: ExecutionPhase) => {
     if (signaledPhases.has(phase)) {
       return;
     }
@@ -610,6 +614,7 @@ export function createCliEventHandlers(params: {
       return;
     }
     if (modelProgress) {
+      signalExecutionPhase("model_call_started");
       runParams.diagnosticOwner?.watchdogAttempt?.progressModel("cli:thinking");
     }
     if (text || delta) {
@@ -624,6 +629,7 @@ export function createCliEventHandlers(params: {
 
   const emitCliThinkingProgress = ({ progressTokens, modelProgress }: CliThinkingProgress) => {
     if (!params.toolTracking.shouldSuppressAssistantOutput() && modelProgress) {
+      signalExecutionPhase("model_call_started");
       runParams.diagnosticOwner?.watchdogAttempt?.progressModel("cli:thinking_tokens");
     }
     observedCliActivity = true;
@@ -638,6 +644,7 @@ export function createCliEventHandlers(params: {
   return {
     emitLiveEvents,
     assistantSource,
+    signalModelCallStarted: () => signalExecutionPhase("model_call_started"),
     emitCliToolInputDelta,
     emitCliDisplayToolUseStart: (event: CliToolUseStartDelta) => emitToolUseStart(event, false),
     emitCliDisplayToolResult: (event: CliToolResultDelta) => emitToolResult(event, false),

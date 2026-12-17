@@ -537,7 +537,11 @@ export function* createPluginGenerationArtifactSteps(
         capture: captureModule,
       };
       moduleCaptures.set(target, moduleCapture);
-      if (inspected || (entry && !executableEntry && !directoryAncestors) || process.versions.bun) {
+      if (
+        inspected ||
+        (entry && !executableEntry && (!directoryAncestors || bundledReloadSource)) ||
+        process.versions.bun
+      ) {
         const inspection = yield* referenceCapture.inspect(
           () => readPluginCapturedCode(target, capturedDirectories.has(target)),
           captureFileSteps,

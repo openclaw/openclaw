@@ -14,7 +14,7 @@ Manage Gateway plugins, hook packs, and compatible bundles.
 
 Install, uninstall, enable, disable, and reload use their existing Gateway routes
 when a Gateway is running. Local fallbacks require exclusive offline state ownership.
-Stop the Gateway through its service owner before running `plugins update`,
+Stop the Gateway through its service owner before running `plugins update` without `--dry-run`,
 `plugins registry --refresh`, marketplace feed refreshes, or hook-pack install
 fallbacks. `plugins marketplace entries --offline` reads the saved feed without
 refreshing it. Refused commands report how to retry.

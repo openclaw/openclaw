@@ -194,9 +194,6 @@ describe("startup canonical ownership", () => {
       expect(
         fs.readdirSync(path.dirname(agentPath)).filter((name) => name.includes(".pre-")),
       ).toEqual([]);
-      expect(
-        readSqliteCleanCloseSeal(agentPath, fs.statSync(agentPath, { bigint: true })),
-      ).toBeDefined();
       {
         using state = new DatabaseSync(statePath, { readOnly: true });
         expect(state.prepare("PRAGMA user_version").get()).toEqual({

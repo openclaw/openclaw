@@ -122,7 +122,7 @@ an escaped backslash. The same formatting applies to message edits and file capt
 
 Without Graph permissions, channel messages with images arrive as text-only (the image content is not accessible to the bot).
 By default, OpenClaw only downloads media from Microsoft/Teams hostnames. Override with `channels.msteams.mediaAllowHosts` (use `["*"]` to allow any host).
-Authorization headers are only attached for hosts in `channels.msteams.mediaAuthAllowHosts` (defaults to Graph + Bot Framework hosts). Keep this list strict (avoid multi-tenant suffixes).
+Authorization headers are only attached for hosts in `channels.msteams.mediaAuthAllowHosts` (defaults follow `channels.msteams.cloud`; see [Configuration](/channels/msteams/configuration) for the per-cloud defaults and a US government example, since setting the list replaces the defaults). Each host receives one token: Graph and SharePoint hosts the Graph token, other hosts the Bot Framework token. Keep this list strict (avoid multi-tenant suffixes).
 
 ## Sending files in group chats
 

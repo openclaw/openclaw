@@ -1,10 +1,22 @@
 import { prepareConversationCapabilityProfile } from "../agents/conversation-capability-profile.js";
+import { applyEmbeddedToolGrant } from "../agents/embedded-agent-runner/run/attempt-tool-grant.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../agents/harness/tool-surface-bridge.js";
 import { isLocalModelLeanEnabled } from "../agents/local-model-lean.js";
 import { withLegacySessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store-legacy.js";
-import { copyToolGrant } from "../agents/tool-policy-shared.js";
+import { createRuntimeToolMatcher } from "../agents/tool-policy-match.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
+import {
+  createExactToolMatcher,
+  exactToolGrant,
+  isExactToolGrant,
+  toolGrantNames,
+  type ToolGrant,
+  type ExactToolGrant,
+} from "../shared/tool-grant.js";
 
+export { applyEmbeddedToolGrant, createExactToolMatcher };
+export type { ToolGrantOptions } from "../shared/tool-grant.js";
+export { resolveHostToolConstructionPlan } from "../agents/embedded-agent-runner/run/attempt-tool-grant.js";
 export { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 export { normalizeAgentToolResultMiddlewareRuntimeIds } from "../plugins/agent-tool-result-middleware.js";
 export {
@@ -65,33 +77,34 @@ type OpenClawCodingToolsOptions = NonNullable<
 >;
 
 type CoreCompactTools = ReturnType<typeof createAgentHarnessToolSurfaceRuntimeCore>["compactTools"];
-type ToolSurfaceRuntime = ReturnType<typeof projectToolSurfaceRuntime>;
-export type AgentHarnessToolSurfaceRuntime = Omit<ToolSurfaceRuntime, "runtimeToolAllowlist"> & {
-  runtimeToolAllowlist: string[] | undefined;
+export type AgentHarnessToolSurfaceRuntime = ReturnType<typeof projectToolSurfaceRuntime>;
+type ToolSurfaceRuntime = Omit<AgentHarnessToolSurfaceRuntime, "runtimeToolAllowlist"> & {
+  runtimeToolAllowlist: ToolGrant | undefined;
 };
 
-type ToolSurfaceParams = Omit<
+export type AgentHarnessToolSurfaceRuntimeParams = Omit<
   Parameters<typeof createAgentHarnessToolSurfaceRuntimeCore>[0],
-  "executeTool" | "disableToolSearch" | "preparedToolOverrideAllowlist" | "loadsOnDemandTools"
+  | "executeTool"
+  | "disableToolSearch"
+  | "preparedToolOverrideAllowlist"
+  | "loadsOnDemandTools"
+  | "exactToolGrant"
 > & {
   executeTool: NonNullable<OpenClawCodingToolsOptions["toolSearchCatalogExecutor"]>;
 };
 
-export type AgentHarnessToolSurfaceRuntimeParams = Omit<
-  ToolSurfaceParams,
+type ToolSurfaceParams = Omit<
+  AgentHarnessToolSurfaceRuntimeParams,
   "runtimeToolAllowlist" | "toolsAllow"
 > & {
-  runtimeToolAllowlist?: readonly string[];
-  toolsAllow?: readonly string[];
+  runtimeToolAllowlist?: ToolGrant<readonly string[]>;
+  toolsAllow?: ToolGrant<readonly string[]>;
 };
 
 /** @deprecated Await createAgentHarnessToolSurfaceRuntimeAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function createAgentHarnessToolSurfaceRuntime(
   params: AgentHarnessToolSurfaceRuntimeParams,
-): AgentHarnessToolSurfaceRuntime;
-export function createAgentHarnessToolSurfaceRuntime(
-  params: ToolSurfaceParams,
-): ToolSurfaceRuntime {
+): AgentHarnessToolSurfaceRuntime {
   warnPluginSdkDeprecation({
     family: "agent-harness-tool-surface",
     method: "createAgentHarnessToolSurfaceRuntime",
@@ -104,11 +117,14 @@ export function createAgentHarnessToolSurfaceRuntime(
 }
 
 export function createAgentHarnessToolSurfaceRuntimeAsync<
-  Grant extends ToolSurfaceParams["runtimeToolAllowlist"],
+  Grant extends ToolSurfaceParams["runtimeToolAllowlist"] = undefined,
+  Selection extends ToolSurfaceParams["toolsAllow"] = undefined,
 >(
-  params: ToolSurfaceParams & { runtimeToolAllowlist: Grant },
+  params: ToolSurfaceParams & { runtimeToolAllowlist?: Grant; toolsAllow?: Selection },
 ): Promise<
-  Grant extends readonly string[] | undefined ? AgentHarnessToolSurfaceRuntime : ToolSurfaceRuntime
+  Grant | Selection extends readonly string[] | undefined
+    ? AgentHarnessToolSurfaceRuntime
+    : ToolSurfaceRuntime
 >;
 export function createAgentHarnessToolSurfaceRuntimeAsync(
   params: AgentHarnessToolSurfaceRuntimeParams,
@@ -116,6 +132,18 @@ export function createAgentHarnessToolSurfaceRuntimeAsync(
 export async function createAgentHarnessToolSurfaceRuntimeAsync(
   params: ToolSurfaceParams,
 ): Promise<ToolSurfaceRuntime> {
+  const selection = params.toolsAllow;
+  const limit = params.runtimeToolAllowlist;
+  const exact = isExactToolGrant(selection)
+    ? exactToolGrant(
+        selection.allow.filter(
+          isExactToolGrant(limit) ? createExactToolMatcher(limit) : createRuntimeToolMatcher(limit),
+        ),
+      )
+    : isExactToolGrant(limit)
+      ? exactToolGrant([...limit.allow])
+      : undefined;
+  const runtimeToolAllowlist = exact?.allow ?? toolGrantNames(limit);
   const profile = isLocalModelLeanEnabled(params)
     ? await prepareConversationCapabilityProfile({
         config: params.config,
@@ -123,21 +151,28 @@ export async function createAgentHarnessToolSurfaceRuntimeAsync(
         sessionKey: params.sessionKey,
         modelProvider: params.modelProvider,
         modelId: params.modelId,
-        runtimeToolAllowlist: copyToolGrant(params.runtimeToolAllowlist),
+        runtimeToolAllowlist: runtimeToolAllowlist ? [...runtimeToolAllowlist] : undefined,
         scheduledToolPolicy: params.scheduledToolPolicy,
       })
     : undefined;
-  return projectToolSurfaceRuntime(
+  const runtime = projectToolSurfaceRuntime(
     createAgentHarnessToolSurfaceRuntimeCore({
       ...params,
+      toolsAllow: exact?.allow ?? toolGrantNames(selection),
+      runtimeToolAllowlist,
+      exactToolGrant: exact,
       preparedToolOverrideAllowlist: profile?.policy.explicitToolOverrideAllowlist ?? [],
     }),
+    undefined,
+    exact,
   );
+  return exact ? { ...runtime, runtimeToolAllowlist: exact } : runtime;
 }
 
 function projectToolSurfaceRuntime(
   runtime: ReturnType<typeof createAgentHarnessToolSurfaceRuntimeCore>,
   withCapabilityRead: typeof withLegacySessionCapabilityRead = (read) => read(),
+  exact?: ExactToolGrant,
 ) {
   const catalog: Pick<
     OpenClawCodingToolsOptions,
@@ -167,7 +202,7 @@ function projectToolSurfaceRuntime(
       > = {},
     ) => {
       const { tools: compacted, promptToolPolicy } = withCapabilityRead(() =>
-        runtime.compactTools(tools, {
+        runtime.compactTools(exact ? applyEmbeddedToolGrant(tools, exact) : tools, {
           hookContext,
           localModelLeanApplied,
         }),

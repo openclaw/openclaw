@@ -110,20 +110,15 @@ function resolveMatchingCronExecTarget(params: {
     : undefined;
 }
 
-function isCronExecName(name: string, exact: boolean | undefined): boolean {
-  return (exact ? name.trim().toLowerCase() : name) === "exec";
-}
-
 export function stripCronPinnedExecGrant(params: {
   toolsAllow?: readonly string[];
-  toolsAllowExact?: boolean;
   requirement?: unknown;
 }): string[] | undefined {
   if (!params.toolsAllow) {
     return undefined;
   }
   return normalizeCronToolsAllowExecTargetRequirement(params.requirement)
-    ? params.toolsAllow.filter((tool) => !isCronExecName(tool, params.toolsAllowExact))
+    ? params.toolsAllow.filter((tool) => tool !== "exec")
     : [...params.toolsAllow];
 }
 

@@ -4,7 +4,6 @@ import type { Result } from "@openclaw/normalization-core/result";
 import { isSessionActorCommand } from "../config/sessions/session-actor-command.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import { sqlPublicationAnchor } from "../infra/sql-connection.js";
-import { recordSqliteDatabaseIntegrity } from "../infra/sqlite-database-admission.js";
 import { createSqliteLifecycleAggregateError } from "../infra/sqlite-lifecycle-errors.js";
 import {
   assertTransactionUsable,
@@ -43,7 +42,6 @@ import { prepareOpenClawAgentDatabaseWorkerLease } from "./openclaw-agent-db-lea
 import { refreshOpenClawAgentDatabaseSchema } from "./openclaw-agent-db-schema-refresh.js";
 import {
   getOpenClawAgentDatabaseValidation,
-  publishOpenClawAgentDatabaseSchema,
   type OpenClawAgentDatabaseValidation,
 } from "./openclaw-agent-db-validation-cache.js";
 import {
@@ -244,10 +242,6 @@ function openAgentDatabaseBackend(
         };
       }
       prepareAgentDatabaseSharedOwner(sharedDatabase, lease);
-      lease.startupIntegrityRequired = startup?.startupIntegrityRequired;
-      lease.startupRepair = startup?.startupJournal
-        ? maintenance.repairStartupIntegrity.bind(undefined, lease.receipt)
-        : undefined;
       assertFileIdentity();
       let registration: OpenClawAgentDatabaseRegistrationCommit | undefined;
       let openingResult: Result<OpenClawAgentDatabase, unknown>;
@@ -311,11 +305,7 @@ function openAgentDatabaseBackend(
       throw new Error("Agent execution lost its retained native database");
     }
     if (refreshSchema && !validation) {
-      validation = refreshOpenClawAgentDatabaseSchema(
-        database,
-        admitOpen,
-        !startup?.startupIntegrityRequired,
-      );
+      validation = refreshOpenClawAgentDatabaseSchema(database, admitOpen);
     }
     requestSqliteWorkerOperationAdmission({
       stage: "prepare",
@@ -503,18 +493,6 @@ function openAgentDatabaseBackend(
     }
     if (command.type === "database.prepareWrite") {
       openWriter(true);
-      return undefined;
-    }
-    if (command.type === "database.integrityVerified") {
-      const opened = openWriter();
-      admit("commit");
-      recordSqliteDatabaseIntegrity(sqlPublicationAnchor(opened.db), command.input.verifiedAt);
-      const validation = getOpenClawAgentDatabaseValidation(opened);
-      if (validation) {
-        validation.integrityVerifiedAt = command.input.verifiedAt;
-      }
-      publishOpenClawAgentDatabaseSchema(opened);
-      requestSqliteWorkerOperationAdmission({ stage: "prepare", facts: { identity, validation } });
       return undefined;
     }
     if (command.type === "database.walMaintenance") {
