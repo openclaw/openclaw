@@ -42,7 +42,9 @@ type Sample = {
 };
 
 function describeError(error: unknown): unknown {
-  if (!(error instanceof Error)) return String(error);
+  if (!(error instanceof Error)) {
+    return String(error);
+  }
   return {
     name: error.name,
     message: error.message,
@@ -72,7 +74,9 @@ function resources(owner: Owner) {
 
 function storage(owner: Owner) {
   const file = path.join(owner.stateDir, "agents/main/agent/openclaw-agent.sqlite");
-  if (!existsSync(file)) return { databaseExists: false, rows: [] };
+  if (!existsSync(file)) {
+    return { databaseExists: false, rows: [] };
+  }
   const db = new DatabaseSync(file, { readOnly: true });
   try {
     const table = db
@@ -304,7 +308,9 @@ it("measures real command discovery before the first message", async () => {
                 observed.closes++;
               },
               onRequestTiming: ({ method }) => {
-                if (method !== "connect") observed.methods.push(method);
+                if (method !== "connect") {
+                  observed.methods.push(method);
+                }
               },
             },
             {
@@ -421,12 +427,16 @@ it("measures real command discovery before the first message", async () => {
                 timeoutMs: 60_000,
                 signal: abort.signal,
                 onSent: () => {
-                  if (++sample.requests > 1) abort.abort(new Error("commands.list retried"));
+                  if (++sample.requests > 1) {
+                    abort.abort(new Error("commands.list retried"));
+                  }
                 },
               });
               sample.responses++;
             } catch (error) {
-              if (isGatewayProtocolResponseError(error)) sample.responses++;
+              if (isGatewayProtocolResponseError(error)) {
+                sample.responses++;
+              }
               throw error;
             } finally {
               sample.elapsedMs = performance.now() - started;
