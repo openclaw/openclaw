@@ -37,11 +37,13 @@ function splitLines(content) {
 
 function assertMeaningfulReleaseBody(section, version) {
   const body = section.replace(/<!--[\s\S]*?(?:-->|$)/gu, "");
-  if (
-    !splitLines(body)
-      .slice(1)
-      .some((line) => line.trim() && !/^#+\s/u.test(line.trim()))
-  ) {
+  const hasNotes = splitLines(body)
+    .slice(1)
+    .some((line) => {
+      const text = line.trim().replace(/^(?:(?:>|[-*+]|\d+[.)])(?:\s+|$))+/u, "");
+      return text !== "" && !/^(?:#{1,6}(?:\s|$)|[-*_\s]+$)/u.test(text);
+    });
+  if (!hasNotes) {
     throw new Error(`Packaged changelog section for ${version} has no release notes.`);
   }
 }
