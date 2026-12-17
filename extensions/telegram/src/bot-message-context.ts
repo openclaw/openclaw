@@ -155,18 +155,6 @@ export const buildTelegramMessageContext = async ({
       : undefined;
   const replyThreadId = threadSpec.id;
   const dmThreadId = threadSpec.scope === "dm" ? threadSpec.id : undefined;
-  const resolveTopicMetadata = async (threadId: number) => {
-    const scope = resolveTelegramTopicNameCacheScope({
-      cfg,
-      accountId: account.accountId,
-    });
-    return resolveTelegramForumTopicMetadata({
-      msg,
-      threadId,
-      scope,
-      observation: "observe",
-    });
-  };
   let topicName: string | undefined;
   let topicNameSource: TelegramTopicNameSource | undefined;
   let isBotOwnedThread = false;
@@ -192,6 +180,19 @@ export const buildTelegramMessageContext = async ({
   });
   const { bindingMode } = conversationRoute;
   let { route } = conversationRoute;
+  const resolveTopicMetadata = async (threadId: number) => {
+    const scope = resolveTelegramTopicNameCacheScope({
+      cfg,
+      accountId: account.accountId,
+      defaultAgentId: route.agentId,
+    });
+    return resolveTelegramForumTopicMetadata({
+      msg,
+      threadId,
+      scope,
+      observation: "observe",
+    });
+  };
   const isNamedAccountFallback =
     normalizeAccountId(route.accountId) !==
       normalizeAccountId(resolveDefaultTelegramAccountId(cfg)) && route.matchedBy === "default";
