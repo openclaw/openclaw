@@ -803,6 +803,16 @@ describe("usage archive identity", () => {
     },
   );
 
+  const overview = () =>
+    loadUsageOverviewSqlFromCache({
+      ...main,
+      startMs: archiveTime,
+      endMs: archiveTime + QUARTER_MS - 1,
+      dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
+      grouping: "instance",
+      page: { size: 50, sort: "recent", ascending: false, selected: [] },
+    });
+
   it("keeps newest-archive and primary precedence with compressed archives", async () => {
     const manager = transcript();
     const sessionId = manager.getSessionId();
@@ -833,20 +843,19 @@ describe("usage archive identity", () => {
     await fs.writeFile(primary, serialize(manager));
     await fs.utimes(primary, new Date(archiveTime - 1000), new Date(archiveTime - 1000));
     await expectDiscovery("main", sessionId, primary);
+    expect(await listTranscripts("main", { minMtimeMs: archiveTime })).toEqual([]);
+    expect(await overview()).toMatchObject({ staleSessionFiles: [] });
+    await refreshCostUsageCacheForAgent({
+      ...main,
+      sessionFiles: [newestArchive],
+      waitForRefresh: true,
+    });
+    expect(await overview()).toMatchObject({ staleSessionFiles: [] });
   });
   it("replaces compressed read bytes without changing the durable session identity", async () => {
     const { manager, sessionId, sessionFile } = await archiveFixture();
     const lookup = { ...usageLookup(sessionFile), sessionId };
     expect(await sessionSummary(lookup)).toMatchObject({ totalTokens: 17 });
-    const overview = () =>
-      loadUsageOverviewSqlFromCache({
-        ...main,
-        startMs: archiveTime,
-        endMs: archiveTime + QUARTER_MS - 1,
-        dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
-        grouping: "instance",
-        page: { size: 50, sort: "recent", ascending: false, selected: [] },
-      });
     expect(await overview()).toMatchObject({ staleSessionFiles: [] });
     const original = expectDefined(await resolveTranscript(sessionFile), "original archive");
     expect(readRollups("main").map((row) => row.key)).toEqual([original.filePath]);

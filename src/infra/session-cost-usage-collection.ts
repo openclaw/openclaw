@@ -125,9 +125,6 @@ async function listUsageCountedTranscriptFileSources(
       const filePath = path.join(sessionsDir, entry.name);
       try {
         const stats = await fs.promises.stat(filePath);
-        if (params.minMtimeMs !== undefined && stats.mtimeMs < params.minMtimeMs) {
-          return undefined;
-        }
         return {
           kind: "jsonl",
           sourcePath: filePath,
@@ -156,7 +153,9 @@ async function listUsageCountedTranscriptFileSources(
       (owner.aliases ??= []).push(file.sourcePath);
     }
   }
-  return [...selected.values()];
+  const { minMtimeMs } = params;
+  const sources = [...selected.values()];
+  return minMtimeMs === undefined ? sources : sources.filter((file) => file.mtimeMs >= minMtimeMs);
 }
 
 export function selectUsageCostSources<
