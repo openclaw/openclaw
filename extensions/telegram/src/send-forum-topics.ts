@@ -27,7 +27,6 @@ import type { TelegramApiCallOpts, TelegramMessageActionOpts } from "./send-mess
 import { prepareTelegramOutbound, withTelegramMessageAction } from "./send-outbound.js";
 import { resolveTelegramTargetChatType } from "./targets.js";
 import { TELEGRAM_GENERAL_TOPIC_ID } from "./thread-spec.js";
-import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
 import { openTelegramTopicProgress, telegramTopicDeletionKey, type TelegramTopicCleanup } from "./topic-discovery-state.js";
 import {
@@ -56,6 +55,7 @@ function topicScope(context: TelegramApiContext) {
     cfg: context.cfg,
     accountId: context.account.accountId,
     ownerAgentId: context.ownerAgentId,
+    botUserId: context.botUserId,
   });
 }
 
@@ -277,7 +277,7 @@ export async function deleteForumTopicTelegram(
     if (!direct && threadId === TELEGRAM_GENERAL_TOPIC_ID) {
       throw new Error("Telegram does not support deleting General.");
     }
-    const userId = resolveTelegramBotUserIdFromToken(opts.token || account.token);
+    const userId = context.botUserId;
     const key = telegramTopicDeletionKey(account.accountId, chatId, threadId, userId);
     const progress = openTelegramTopicProgress();
     const alreadyDeleted = await progress.lookup(key);
@@ -325,7 +325,7 @@ export async function deleteForumTopicTelegram(
       if (direct) {
         // Another bot can reuse the same private topic address on this account.
         const { observeTelegramTopicBindings } = await import("./thread-bindings.js");
-        cleanup.bindings = await observeTelegramTopicBindings(account.accountId, conversationId);
+        cleanup.bindings = await observeTelegramTopicBindings(account.accountId, conversationId, userId);
       }
       const request = createTelegramNonIdempotentRequestWithDiag({
         cfg: context.cfg,
@@ -463,7 +463,7 @@ export async function createForumTopicTelegram(
         topicId,
         {
           name: result.name ?? trimmedName,
-          creatorUserId: resolveTelegramBotUserIdFromToken(opts.token || account.token),
+          creatorUserId: context.botUserId,
           iconColor: result.icon_color ?? opts.iconColor,
           iconCustomEmojiId: result.icon_custom_emoji_id ?? opts.iconCustomEmojiId,
         },
