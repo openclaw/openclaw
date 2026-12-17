@@ -866,7 +866,7 @@ describe("durable outbound queue delivery", () => {
       status: "sent",
     });
     await expect(send({ text: `Hello again\nMEDIA:${hostFile}` })).rejects.toThrow();
-    expect(sends).toEqual([{ text: "Hello room" }]);
+    expect(sends).toEqual([{ text: "[room-introduction]\nHello room" }]);
   });
 
   it.each([
