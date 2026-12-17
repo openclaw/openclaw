@@ -152,6 +152,7 @@ export async function resolveMessageChannelSelection(params: {
 }): Promise<{
   channel: string;
   plugin: ChannelPlugin;
+  channelInferred?: true;
 }> {
   const normalized = normalizeMessageChannel(params.channel);
   for (const field of ["channel", "fallbackChannel"] as const) {
@@ -199,6 +200,7 @@ export async function resolveMessageChannelSelection(params: {
     return {
       channel: plugin.id,
       plugin,
+      channelInferred: true,
     };
   }
   if (configured.length === 0) {

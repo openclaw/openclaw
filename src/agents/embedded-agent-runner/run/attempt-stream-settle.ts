@@ -13,6 +13,11 @@ import { createCodexNativeWebSearchWrapper } from "../../../llm/providers/stream
 import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import type { ProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import { resolveProviderTextTransforms } from "../../../plugins/provider-runtime.js";
+import {
+  toolGrantNames,
+  readToolGrant,
+  createExactToolMatcher,
+} from "../../../shared/tool-grant.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
 import type { AgentRunAttemptFailureSource } from "../../agent-run-terminal-outcome.js";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agent-runtime-id.js";
@@ -639,7 +644,10 @@ export async function prepareEmbeddedAttemptTransport(input: {
       (!attempt.toolExecutionAllow ||
         attempt.sessionForkRequest !== undefined ||
         isToolExecutionAllowed(attempt.toolExecutionAllow, "web_search")),
-    runtimeToolAllowlist: attempt.toolsAllow,
+    runtimeToolAllowlist:
+      attempt.exactToolGrant && !createExactToolMatcher(attempt.exactToolGrant)("web_search")
+        ? []
+        : toolGrantNames(readToolGrant(attempt)),
     sessionKey: input.sandboxSessionKey,
     sandboxToolPolicy: input.sandbox?.tools,
     messageProvider: attempt.messageProvider ?? attempt.messageChannel,

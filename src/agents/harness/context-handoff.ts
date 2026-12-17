@@ -62,12 +62,12 @@ function recordsIdleHandoff(message: AgentMessage): boolean {
   return Boolean(handoff && typeof handoff === "object" && Reflect.get(handoff, "idle") === true);
 }
 
-export type ResolvedContextHandoffLimits = {
+type ResolvedContextHandoffLimits = {
   maxBytes?: number;
   windowShare?: number;
 };
 
-export function resolveContextHandoffLimits(
+function resolveContextHandoffLimits(
   cfg?: OpenClawConfig,
 ): ResolvedContextHandoffLimits | undefined {
   const handoff = cfg?.agents?.defaults?.contextHandoff;
@@ -92,7 +92,7 @@ export function resolveContextHandoffLimits(
   };
 }
 
-export function handoffMaxBytes(
+function handoffMaxBytes(
   contextTokens: number,
   maxActiveTranscriptBytes?: number,
   limits?: ResolvedContextHandoffLimits,

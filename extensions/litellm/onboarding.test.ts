@@ -160,6 +160,34 @@ it.each([
   await expect(configure({ prompter })).rejects.toBeInstanceOf(WizardCancelledError);
 });
 
+it("keeps proxy order and offers each eligible chat deployment once", async () => {
+  discoveryFetch.mockImplementation(async () =>
+    reply({
+      data: [
+        { id: "embed", mode: "embedding" },
+        { id: "disabled", enabled: false },
+        { id: "rank", inference: { chat: false } },
+        { id: "rank" },
+        { id: "team/z", task: "reranking" },
+        { id: "team/z", mode: "chat" },
+        { id: "a" },
+      ],
+    }),
+  );
+  const prompter = createPrompter();
+  expectModel(await configure({ prompter }), "team/z");
+  expect(prompter.select).toHaveBeenCalledWith(
+    expect.objectContaining({
+      initialValue: "team/z",
+      options: [
+        { value: "team/z", label: "team/z" },
+        { value: "a", label: "a" },
+        { value: "", label: "Enter model ID manually" },
+      ],
+    }),
+  );
+});
+
 it("preserves a selected proxy alias containing a slash", async () => {
   const prompter = createPrompter();
   vi.mocked(prompter.select).mockImplementation(async ({ options }) => {
@@ -173,6 +201,7 @@ it("preserves a selected proxy alias containing a slash", async () => {
 it.each([
   ["HTTP", { error: "unavailable" }, 503, /503/],
   ["empty", { data: [] }, 200, /no models|empty/i],
+  ["non-chat", { data: [{ id: "vectors", mode: "embedding" }] }, 200, /no eligible chat models/i],
   ["malformed", { unexpected: [] }, 200, /invalid|malformed/i],
 ] as const)(
   "shows the %s failure reason before manual entry",

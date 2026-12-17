@@ -102,6 +102,14 @@ const sharedLists = new WeakMap<
   ReturnType<typeof shareSessionRowFacts> & { rowsRevision: string }
 >();
 
+function sharedSessionListBytes(rows: GatewaySessionRow[]) {
+  const shared = sharedLists.get(rows);
+  return shared
+    ? shared.sessions.reduce((bytes, row) => bytes + sessionRowEncodingBytes(row), 0) +
+        serializedJsonArrayBytes(shared.sessions)
+    : 0;
+}
+
 export function shareSidebarSessionRows(
   rows: GatewaySessionRow[],
   ifRowsRevision?: string,
@@ -110,18 +118,13 @@ export function shareSidebarSessionRows(
   SessionsListResult,
   "sessions" | "sharedFacts" | "rowsRevision" | "rowsUnchanged" | "rowsDelta"
 > {
-  let shared = sharedLists.get(rows);
-  if (!shared) {
-    shared = { ...shareSessionRowFacts(rows), rowsRevision: sessionRowsRevision(rows) };
-    registerSerializedSessionRowArray(shared.sessions);
-    sharedLists.set(rows, shared);
-  }
+  const rowsRevision = sessionRowsRevision(rows);
   const baseRevision = ifRowsRevision?.startsWith(SESSION_ROWS_DELTA_PREFIX)
     ? ifRowsRevision.slice(SESSION_ROWS_DELTA_PREFIX.length)
     : undefined;
   const revision = baseRevision ?? ifRowsRevision;
-  if (revision === shared.rowsRevision) {
-    return { sessions: [], rowsRevision: shared.rowsRevision, rowsUnchanged: true };
+  if (revision === rowsRevision) {
+    return { sessions: [], rowsRevision, rowsUnchanged: true };
   }
   const previousGeneration =
     baseRevision === undefined
@@ -140,10 +143,16 @@ export function shareSidebarSessionRows(
       registerSerializedSessionRowArray(delta.sessions);
       return {
         ...delta,
-        rowsRevision: shared.rowsRevision,
+        rowsRevision,
         rowsDelta: { baseRevision, order },
       };
     }
+  }
+  let shared = sharedLists.get(rows);
+  if (!shared) {
+    shared = { ...shareSessionRowFacts(rows), rowsRevision };
+    registerSerializedSessionRowArray(shared.sessions);
+    sharedLists.set(rows, shared);
   }
   if (ifRowsRevision !== undefined) {
     const result = { ...shared };
@@ -399,11 +408,11 @@ export function prepareProjectedSessionPresentation(
       ),
     };
   };
-  const listView = (
+  const listViewKey = (
     opts: SessionsListParams,
-    kind: "rows" | "selection" | "activity-facets",
+    kind: "rows" | "selection" | "partitions" | "activity-facets",
     personalPins?: PersonalPinOrder,
-  ): SessionListView => {
+  ) => {
     const { source: _source, ifRowsRevision: _ifRowsRevision, ...query } = opts;
     if (kind !== "rows") {
       delete query.rowMode;
@@ -411,10 +420,14 @@ export function prepareProjectedSessionPresentation(
       delete query.includeLastMessage;
       delete query.includeActivitySummary;
     }
+    if (kind === "partitions") {
+      delete query.limit;
+      delete query.offset;
+    }
     if (kind === "activity-facets") {
       delete query.involvingProfileId;
     }
-    const key = JSON.stringify([
+    return JSON.stringify([
       client === undefined,
       sharing.getCacheKey(),
       personalPins === null ? false : personalPins && [...personalPins.keys()],
@@ -423,6 +436,13 @@ export function prepareProjectedSessionPresentation(
       Object.entries(query).sort(([left], [right]) => left.localeCompare(right)),
       ...(kind === "activity-facets" ? [kind] : []),
     ]);
+  };
+  const listView = (
+    opts: SessionsListParams,
+    kind: "rows" | "selection" | "activity-facets",
+    personalPins?: PersonalPinOrder,
+  ): SessionListView => {
+    const key = listViewKey(opts, kind, personalPins);
     return publicationState?.lists.get(key) ?? { key, refs: 0, bytes: 0, historyRefs: 0 };
   };
   const viewerFacts: Partial<GatewaySessionRow> = {};
@@ -801,6 +821,7 @@ export function prepareProjectedSessionPresentation(
       select: (retained?: SessionListPartitionStore, invited?: boolean) => SessionEntrySelection,
       personalPins?: PersonalPinOrder,
       activityFacetRevision?: object,
+      partitionsAvailable?: boolean,
     ) {
       if (
         (opts.search && !opts.searchTitlesOnly) ||
@@ -827,13 +848,31 @@ export function prepareProjectedSessionPresentation(
       ) {
         view.selection = undefined;
         view.invited = entryFilter !== undefined && sharing.sessionCap === "invited";
-        const partitionView = activityFacetRevision
-          ? listView(opts, "activity-facets", personalPins)
-          : view;
-        if (partitionView.selectedAt !== undefined && now < partitionView.selectedAt) {
+        const sharedPartitions =
+          partitionsAvailable &&
+          !opts.search &&
+          !activityFacetRevision &&
+          !opts.includeOwnerSessionCounts &&
+          publicationState !== undefined;
+        const partitionView = sharedPartitions
+          ? publicationState.lists.partitionOwner(
+              view,
+              listViewKey(opts, "partitions", personalPins),
+            )
+          : activityFacetRevision
+            ? listView(opts, "activity-facets", personalPins)
+            : view;
+        const partitionsAt = sharedPartitions
+          ? partitionView.partitionsAt
+          : partitionView.selectedAt;
+        if (partitionsAt !== undefined && now < partitionsAt) {
           partitionView.partitions = undefined;
         }
-        partitionView.selectedAt = now;
+        if (sharedPartitions) {
+          partitionView.partitionsAt = now;
+        } else {
+          partitionView.selectedAt = now;
+        }
         view.selectedAt = now;
         try {
           const { entries, ownerSessionProfiles, ...facets } = select(
@@ -860,37 +899,49 @@ export function prepareProjectedSessionPresentation(
     },
     list(rows: GatewaySessionRow[], opts: SessionsListParams, personalPins?: PersonalPinOrder) {
       const view = listView(opts, "rows", personalPins);
-      const conditional =
-        view.conditional === true ||
-        opts.rowMode === "sidebar" ||
-        opts.ifRowsRevision !== undefined;
+      const conditional = opts.rowMode === "sidebar" || opts.ifRowsRevision !== undefined;
       const previous = view.rows;
       const unchanged =
         previous?.length === rows.length && rows.every((row, index) => row === previous[index])
           ? previous
           : undefined;
-      if (unchanged && (!conditional || view.conditional)) {
-        return { sessions: unchanged, rowHistory: view.rowHistory };
-      }
       const current = unchanged ?? rows;
-      Object.freeze(current);
-      let sharedBytes = 0;
-      if (conditional) {
-        const shared = shareSidebarSessionRows(current);
-        sharedBytes =
-          shared.sessions.reduce((bytes, row) => bytes + sessionRowEncodingBytes(row), 0) +
-          serializedJsonArrayBytes(shared.sessions);
-      } else {
+      const bootstrap = opts.rowMode === "sidebar" && opts.ifRowsRevision === undefined;
+      const full = bootstrap ? shareSidebarSessionRows(current) : undefined;
+      const encodePlain = !conditional && serializedJsonArrayBytes(current) === 0;
+      if (encodePlain) {
         registerSerializedSessionRowArray(current);
       }
-      publicationState?.lists.setRows(
-        view,
-        current,
-        conditional,
-        sharedBytes,
-        sessionRowFactEncodingBytes,
-      );
-      return { sessions: current, rowHistory: view.rowHistory };
+      const replace = !unchanged || encodePlain || (conditional && !view.conditional);
+      if (replace) {
+        Object.freeze(current);
+        publicationState?.lists.setRows(
+          view,
+          current,
+          conditional,
+          sharedSessionListBytes(current),
+          sessionRowFactEncodingBytes,
+        );
+      }
+      const wireRows: ReturnType<typeof shareSidebarSessionRows> =
+        full ??
+        (conditional
+          ? shareSidebarSessionRows(current, opts.ifRowsRevision, view.rowHistory)
+          : { sessions: current });
+      if (
+        conditional &&
+        wireRows.sessions.length > 0 &&
+        publicationState &&
+        (!view.sharedEncodingBytes || (!full && wireRows.rowsDelta))
+      ) {
+        publicationState.lists.accountSharedRows(
+          view,
+          current,
+          sessionRowFactEncodingBytes,
+          sharedSessionListBytes(current),
+        );
+      }
+      return { sessions: current, rowHistory: view.rowHistory, wireRows };
     },
     snapshot(query: records.Lookup, options = DEFAULT_PRESENTATION_OPTIONS) {
       const record = projection.describe(query);

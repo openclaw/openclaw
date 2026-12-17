@@ -245,7 +245,7 @@ retained legacy installer's swap behavior, which the candidate's resident
 updater does not use; those modes are removed.
 
 After the Docker cell, the same job reuses its verified candidate tarball for the
-[native systemd survivor flow](/help/testing-updates-plugins#native-systemd-update-matrix),
+[native systemd survivor flow](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-updates-plugins.md#native-systemd-update-matrix),
 initially against published `2026.10.9`. Its separate fifteen-minute step requires
 the installed updater to replace and verify the real user service, preserve the
 shared survivor seed, and stop the owned service after proof. It adds no runner
@@ -359,15 +359,15 @@ unchanged; no new PR trigger is added. Installer-owned Node tests still opt in
 through the changed-source and direct-test owners. This is an existing timing
 exception to hourly main coverage, not a new hourly install proof.
 
-`test/scripts/ci-workflow-planning.test.ts` checks proof-tier selection for PR,
+`test/scripts/ci-workflow-planning.capacity.test.ts` checks proof-tier selection for PR,
 main-push, ordinary manual, and PR-fallback events. The Docker scheduler guard in
 `test/scripts/ci-workflow-guards.test.ts`
 asserts that the selected `docker_seed_lanes` inventory reaches
 `pnpm test:docker:all` through `OPENCLAW_DOCKER_ALL_LANES`, and its release-child
 guard verifies that `normal_ci` dispatches `ci.yml` against the exact target.
 `test/scripts/ci-workflow-evidence.test.ts` owns QA protocol, evidence-reader,
-and maturity handoff checks. Fast CI-routing and cache warming include all three
-files when their owners select them; YAML action-pinning checks retain their
+and maturity handoff checks. Fast CI-routing and cache warming include these guards and four planning
+files when selected; YAML action-pinning checks retain their
 original guard owner. The Node planner tests separately assert that hourly main
 and Full Release Validation retain moved PR-exempt files, while the existing
 named process-proof exclusions remain outside ordinary PR execution.

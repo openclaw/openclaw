@@ -16,6 +16,35 @@ import {
   recordMemoryArtifactWriteProvenance,
 } from "./memory-artifact-provenance.js";
 
+function quarantineSource(workspaceDir: string, content: Buffer, observedAt: number) {
+  return recordMemoryArtifactWriteProvenance({
+    workspaceDir,
+    resourceId: null,
+    relativePath: "MEMORY.md",
+    contentBefore: "",
+    contentAfter: content,
+    originClass: "untrusted",
+    observedAt,
+  });
+}
+
+function registerDestination(logical: string, id: string, current: () => Uint8Array | undefined) {
+  return registerAgentWorkspaceAccess(logical, {
+    memoryResource: { version: 1, id },
+    bridge: {
+      readFile: async () => {
+        const destination = current();
+        if (destination === undefined) {
+          throw Object.assign(new Error("missing"), { code: "ENOENT" });
+        }
+        return Buffer.from(destination);
+      },
+      writeFile: async () => {},
+      stat: async () => null,
+    },
+  });
+}
+
 it("preserves quarantine owned by a nested source workspace", async () =>
   withStateDirEnv("memory-artifact-copy-source-", async ({ tempRoot }) => {
     const parent = path.join(tempRoot, "parent");
@@ -24,19 +53,18 @@ it("preserves quarantine owned by a nested source workspace", async () =>
     await fs.mkdir(child, { recursive: true });
     const content = Buffer.from("nested source quarantine");
     await fs.writeFile(path.join(child, "MEMORY.md"), content);
-    await recordMemoryArtifactWriteProvenance({
-      workspaceDir: child,
-      resourceId: null,
-      relativePath: "MEMORY.md",
-      contentBefore: "",
-      contentAfter: content,
-      originClass: "untrusted",
-      observedAt: 3,
-    });
+    await quarantineSource(child, content, 3);
     const id = `copy-nested-source:${randomUUID()}`;
     declareAgentWorkspaceAccess(logical, { version: 1, id });
     await admitAgentWorkspaceMemoryResource(id);
     let destination: Uint8Array | undefined;
+    const readDestinationProvenance = () =>
+      readMemoryArtifactProvenance({
+        workspaceDir: logical,
+        resourceId: id,
+        relativePath: "MEMORY.md",
+        fileHash: sha256Hex(content),
+      });
     await withAgentWorkspaceMemoryCopy({
       version: 1,
       copies: [
@@ -50,28 +78,10 @@ it("preserves quarantine owned by a nested source workspace", async () =>
       ],
       publish: async () => {
         destination = content;
-        expect(
-          (
-            await readMemoryArtifactProvenance({
-              workspaceDir: logical,
-              resourceId: id,
-              relativePath: "MEMORY.md",
-              fileHash: sha256Hex(content),
-            })
-          )?.originClass,
-        ).toBe("untrusted");
+        expect((await readDestinationProvenance())?.originClass).toBe("untrusted");
       },
     });
-    expect(
-      (
-        await readMemoryArtifactProvenance({
-          workspaceDir: logical,
-          resourceId: id,
-          relativePath: "MEMORY.md",
-          fileHash: sha256Hex(content),
-        })
-      )?.originClass,
-    ).toBe("untrusted");
+    expect((await readDestinationProvenance())?.originClass).toBe("untrusted");
   }));
 
 it.each(["fresh", "unchanged", "unchanged-offline", "partial", "unpublished"])(
@@ -85,31 +95,13 @@ it.each(["fresh", "unchanged", "unchanged-offline", "partial", "unpublished"])(
       let destination: Uint8Array | undefined = outcome.startsWith("unchanged")
         ? content
         : undefined;
+      const readImport = () =>
+        readMemoryArtifactProvenance({ workspaceDir: logical, relativePath: "memory/import.md" });
       let reads = 0;
       const id = `copy:${randomUUID()}`;
-      const release = registerAgentWorkspaceAccess(logical, {
-        memoryResource: { version: 1, id },
-        bridge: {
-          readFile: async () => {
-            if (destination === undefined) {
-              throw Object.assign(new Error("missing"), { code: "ENOENT" });
-            }
-            return Buffer.from(destination);
-          },
-          writeFile: async () => {},
-          stat: async () => null,
-        },
-      });
+      const release = registerDestination(logical, id, () => destination);
       try {
-        await recordMemoryArtifactWriteProvenance({
-          workspaceDir: sourceWorkspaceDir,
-          resourceId: null,
-          relativePath: "MEMORY.md",
-          contentBefore: "",
-          contentAfter: content,
-          originClass: "untrusted",
-          observedAt: 7,
-        });
+        await quarantineSource(sourceWorkspaceDir, content, 7);
         const operation = withAgentWorkspaceMemoryCopy({
           version: 1,
           copies: [
@@ -128,14 +120,7 @@ it.each(["fresh", "unchanged", "unchanged-offline", "partial", "unpublished"])(
           ],
           publish: async () => {
             if (outcome.startsWith("unchanged")) {
-              expect(
-                (
-                  await readMemoryArtifactProvenance({
-                    workspaceDir: logical,
-                    relativePath: "memory/import.md",
-                  })
-                )?.originClass,
-              ).toBe("untrusted");
+              expect((await readImport())?.originClass).toBe("untrusted");
             }
             if (outcome === "unpublished") {
               throw new Error("upload failed");
@@ -153,10 +138,7 @@ it.each(["fresh", "unchanged", "unchanged-offline", "partial", "unpublished"])(
         } else {
           await operation;
         }
-        const observed = await readMemoryArtifactProvenance({
-          workspaceDir: logical,
-          relativePath: "memory/import.md",
-        });
+        const observed = await readImport();
         if (outcome === "unpublished") {
           expect(observed).toBeUndefined();
         } else {
@@ -169,12 +151,7 @@ it.each(["fresh", "unchanged", "unchanged-offline", "partial", "unpublished"])(
             return;
           }
           destination = Buffer.from("unrelated owner replacement");
-          expect(
-            await readMemoryArtifactProvenance({
-              workspaceDir: logical,
-              relativePath: "memory/import.md",
-            }),
-          ).toBeUndefined();
+          expect(await readImport()).toBeUndefined();
         }
       } finally {
         release();
@@ -217,15 +194,7 @@ it("reserves a copied quarantine in every admitted physical view", async () =>
         ),
       );
     try {
-      await recordMemoryArtifactWriteProvenance({
-        workspaceDir: source,
-        resourceId: null,
-        relativePath: "MEMORY.md",
-        contentBefore: "",
-        contentAfter: content,
-        originClass: "untrusted",
-        observedAt: 4,
-      });
+      await quarantineSource(source, content, 4);
       await withAgentWorkspaceMemoryCopy({
         version: 1,
         copies: [
@@ -261,19 +230,7 @@ it("retires stale canonical path quarantine when a clean copy observes absence",
     const logical = path.join(tempRoot, "logical");
     const id = `copy-absent:${randomUUID()}`;
     let destination: Uint8Array | undefined;
-    const release = registerAgentWorkspaceAccess(logical, {
-      memoryResource: { version: 1, id },
-      bridge: {
-        readFile: async () => {
-          if (!destination) {
-            throw Object.assign(new Error("missing"), { code: "ENOENT" });
-          }
-          return Buffer.from(destination);
-        },
-        writeFile: async () => {},
-        stat: async () => null,
-      },
-    });
+    const release = registerDestination(logical, id, () => destination);
     try {
       await recordMemoryArtifactWriteProvenance({
         workspaceDir: logical,

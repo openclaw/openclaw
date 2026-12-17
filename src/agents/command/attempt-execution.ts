@@ -16,6 +16,7 @@ import { isSubagentSessionKey } from "../../routing/session-key.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
 import { captureReplyMessageJoinObservation } from "../../sessions/session-controller.message-join-observation.js";
+import { isExactToolGrant } from "../../shared/tool-grant.js";
 import { resolveUserPath } from "../../utils.js";
 import { readRunExecutionGrant } from "../admitted-run-context.js";
 import { narrowToolsAllowToSenderCeiling } from "../agent-command-execution-identity.js";
@@ -225,12 +226,14 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     isCliExecutionProvider && readRunExecutionGrant(params)?.permissionCeiling
       ? narrowToolsAllowToSenderCeiling(completionToolsAllow)
       : completionToolsAllow;
-  const cliRuntimeToolsAllow = mergeForcedEmbeddedAttemptToolsAllow(runtimeToolsAllow, {
-    forceToolNames:
-      params.opts.swarmCollector && params.opts.swarmOutputSchema
-        ? ["structured_output"]
-        : undefined,
-  });
+  const cliRuntimeToolsAllow = isExactToolGrant(runtimeToolsAllow)
+    ? runtimeToolsAllow
+    : mergeForcedEmbeddedAttemptToolsAllow(runtimeToolsAllow, {
+        forceToolNames:
+          params.opts.swarmCollector && params.opts.swarmOutputSchema
+            ? ["structured_output"]
+            : undefined,
+      });
   if (params.fallbackRuntimeState && params.fallbackRuntimeState.originRuntime === undefined) {
     params.fallbackRuntimeState.originRuntime =
       !isRawModelRun && isCliExecutionProvider ? "cli" : "embedded";
