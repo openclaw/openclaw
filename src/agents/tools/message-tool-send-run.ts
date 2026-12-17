@@ -11,7 +11,7 @@ import {
 } from "../../infra/outbound/message-action-contracts.js";
 import { hasAcceptedMessageActionResult } from "../../infra/outbound/message-action-result-acceptance.js";
 import { resolveOutboundSessionRoute } from "../../infra/outbound/outbound-session.js";
-import { buildAgentMainSessionKey, resolveLinkedDirectPeerId } from "../../routing/session-key.js";
+import { buildAgentMainSessionKey, buildAgentPeerSessionKey } from "../../routing/session-key.js";
 import { readToolResultDetails } from "../tool-result-error.js";
 import { ToolInputError } from "./common.js";
 import { createSessionsSendTool } from "./sessions-send-tool.js";
@@ -87,13 +87,18 @@ export async function prepareMessageSendRun(params: {
   if (
     !route ||
     route.recipientSessionExact !== true ||
-    // An identity link merges this person's direct chats on several channels into one session.
+    // Only a per-account, per-channel direct session holds just this chat. Broader DM scopes and
+    // identity links share one session across accounts or channels.
     (route.chatType === "direct" &&
-      resolveLinkedDirectPeerId({
-        identityLinks: cfg.session?.identityLinks,
-        channel,
-        peerId: route.peer.id,
-      })) ||
+      route.baseSessionKey !==
+        buildAgentPeerSessionKey({
+          agentId: params.agentId,
+          channel,
+          accountId: params.accountId,
+          peerKind: "direct",
+          peerId: route.peer.id,
+          dmScope: "per-account-channel-peer",
+        })) ||
     route.sessionKey ===
       buildAgentMainSessionKey({ agentId: params.agentId, mainKey: cfg.session?.mainKey })
   ) {
@@ -104,7 +109,7 @@ export async function prepareMessageSendRun(params: {
   }
   if (
     cfg.tools?.sessions?.allowThreadTargets !== true &&
-    resolveSessionThreadInfo(route.sessionKey).threadId
+    (route.threadId != null || resolveSessionThreadInfo(route.sessionKey).threadId)
   ) {
     refuse("starting a thread or topic session needs tools.sessions.allowThreadTargets.");
   }
@@ -159,7 +164,18 @@ export async function startMessageSendRun(
           reason: "The post was not confirmed, so the destination session was not started.",
         };
   }
-  if (result.sessionRoute?.sessionKey !== run.sessionKey) {
+  // The channel may place the post elsewhere than planned, e.g. a Discord forum creates a thread.
+  const receipt = result.sendResult?.result;
+  const receiptThreads =
+    receipt && "receipt" in receipt
+      ? [receipt.receipt?.threadId, ...(receipt.receipt?.parts ?? []).map((part) => part.threadId)]
+      : [];
+  if (
+    result.sessionRoute?.sessionKey !== run.sessionKey ||
+    receiptThreads.some(
+      (thread) => thread !== undefined && thread !== result.sessionRoute?.threadId,
+    )
+  ) {
     return {
       status: "not_started",
       posted: true,

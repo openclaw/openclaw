@@ -49,7 +49,7 @@ function exactSlackRegistry() {
   if (!slack?.messaging) {
     throw new Error("expected the Slack test plugin");
   }
-  slack.messaging.resolveOutboundSessionRoute = ({ cfg, agentId, accountId, target }) => {
+  slack.messaging.resolveOutboundSessionRoute = ({ cfg, agentId, accountId, target, threadId }) => {
     const [kind, id = target] = target.split(":");
     const chatType = kind === "user" ? "direct" : "channel";
     return buildChannelOutboundSessionRoute({
@@ -62,6 +62,8 @@ function exactSlackRegistry() {
       chatType,
       from: `slack:${target}`,
       to: target,
+      // Like Discord, an explicit thread keeps the channel's session key.
+      ...(threadId != null ? { threadId } : {}),
     });
   };
   return registry;
@@ -72,6 +74,7 @@ function postedResult(
   routeKey: string,
   threadId?: string,
   deliveredText = "Summarize",
+  receiptThreadId?: string,
 ): MessageActionResult {
   return {
     kind: "send",
@@ -86,7 +89,20 @@ function postedResult(
       via: "direct",
       mediaUrl: null,
       deliveryStatus,
-      result: { channel: "slack", messageId: "1700.2" },
+      result: {
+        channel: "slack",
+        messageId: "1700.2",
+        ...(receiptThreadId
+          ? {
+              receipt: {
+                platformMessageIds: ["1700.2"],
+                parts: [],
+                threadId: receiptThreadId,
+                sentAt: 1,
+              },
+            }
+          : {}),
+      },
       ...(deliveryStatus === "partial_failed" ? { sentBeforeError: true } : {}),
     },
     sessionRoute: { sessionKey: routeKey, ...(threadId ? { threadId } : {}) },
@@ -223,6 +239,27 @@ describe("message send with run", () => {
     await expect(prepare({ target: "user:U1" }, { cfg: linked })).rejects.toThrow(/of its own/);
   });
 
+  it("refuses a direct chat whose session other accounts share", async () => {
+    const scoped = (dmScope: "per-channel-peer" | "per-account-channel-peer") =>
+      ({ ...config, session: { ...config.session, dmScope } }) satisfies OpenClawConfig;
+    for (const sessionKey of ["agent:main:slack:direct:u1", "agent:main:slack:default:direct:u1"]) {
+      await replaceSessionEntry(
+        { agentId: "main", sessionKey },
+        { sessionId: sessionKey, updatedAt: 1 },
+      );
+    }
+    await expect(
+      prepare({ target: "user:U1" }, { cfg: scoped("per-channel-peer") }),
+    ).rejects.toThrow(/of its own/);
+    await expect(
+      prepare({ target: "user:U1" }, { cfg: scoped("per-account-channel-peer") }),
+    ).resolves.toMatchObject({ sessionKey: "agent:main:slack:default:direct:u1" });
+  });
+
+  it("refuses a thread kept in the channel's session without allowThreadTargets", async () => {
+    await expect(prepare({ threadId: "1700.9" })).rejects.toThrow(/allowThreadTargets/);
+  });
+
   it("refuses to start the session that receives this session's completion report", async () => {
     await replaceSessionEntry(
       { agentId: "main", sessionKey: requesterSessionKey },
@@ -238,6 +275,7 @@ describe("message send with run", () => {
   it.each([
     { name: "failed post", deliveryStatus: "failed" as const, posted: false },
     { name: "post whose final text is unknown", deliveredText: "", posted: true },
+    { name: "post the channel placed in a new thread", receiptThreadId: "1700.7", posted: true },
     { name: "partial post", deliveryStatus: "partial_failed" as const, posted: true },
     {
       name: "post to another conversation",
@@ -251,6 +289,7 @@ describe("message send with run", () => {
         scenario.routeKey ?? targetSessionKey,
         undefined,
         scenario.deliveredText ?? "Summarize",
+        scenario.receiptThreadId,
       ),
     );
     const details = await executeRun();
