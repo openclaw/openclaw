@@ -281,13 +281,34 @@ export async function observeTelegramTopic(params: {
   await updateTopicMetadata(params.chatId, params.threadId, {}, scope, "edit", "observe");
 }
 
-export async function forgetTelegramTopic(chatId: string, threadId: number, scope: string) {
+export function observeTelegramTopicForDeletion(chatId: string, threadId: number, scope: string) {
+  return writeTopicStore(scope, async (state) => {
+    const saved = await state.persistentStore.observe(cacheKey(chatId, threadId));
+    return saved.comparison;
+  });
+}
+
+export async function forgetTelegramTopic(
+  chatId: string, threadId: number, scope: string, comparison?: string,
+) {
   const key = cacheKey(chatId, threadId);
   const owner = telegramForumCreatorScope(chatId, scope);
   for (const namespace of owner ? [scope, owner] : [scope]) {
     await writeTopicStore(namespace, async (state) => {
+      if (comparison) {
+        // A replacement bot can reuse the same private topic number. Only remove the
+        // observation captured before dispatch, even after a restart or a partial failure.
+        const removed = await state.persistentStore.compareAndApply(key, comparison, {
+          operation: "delete",
+          action: "delete",
+        });
+        if (removed.status === "conflict") {
+          return;
+        }
+      } else {
+        await state.persistentStore.delete(key);
+      }
       state.store.delete(key);
-      await state.persistentStore.delete(key);
     });
   }
 }

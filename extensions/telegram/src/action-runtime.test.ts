@@ -523,6 +523,93 @@ describe("Telegram registered action authority and input contracts", () => {
     },
   );
 
+  it.each(["complete", "interrupted", "resume"])(
+    "retries private cleanup only against the original bot state (%s)",
+    async (mode) => {
+      const telegram = cfg.channels!.telegram!;
+      telegram.actions = { deleteForumTopic: true };
+      fixture.responseFor = (method) =>
+        method === "getChat" ? { id: 456, type: "private" } : true;
+      const accountId = "default";
+      const conversationId = "456:topic:77";
+      const runtime = getTelegramRuntime();
+      const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId });
+      const save = async (name: string, boundAt: number) => {
+        await updateTopicMetadata("456", 77, { name }, scope, "edit", "observe");
+        await persistBindingMutation({
+          runtime,
+          persist: true,
+          accountId,
+          reason: "bind",
+          throwOnError: true,
+          binding: {
+            accountId,
+            conversationId,
+            targetKind: "session",
+            targetSessionKey: "agent:main:main",
+            boundAt,
+            lastActivityAt: boundAt,
+          },
+        });
+        resetTelegramTopicNameCacheForTest();
+      };
+      const remove = () => invoke(
+        "thread-delete",
+        { to: conversationId, confirmDelete: "default:bot:123456:456:topic:77" },
+        admin,
+      );
+      telegram.botToken = "123456:original";
+      const now = Date.now();
+      await save("Original", now);
+      const open = runtime.state.openKeyedStoreV2.bind(runtime.state);
+      const fail = vi.spyOn(runtime.state, "openKeyedStoreV2").mockImplementation((opts, authority) => {
+        const store = open(opts, authority);
+        if (mode !== "complete" &&
+            (opts.namespace.startsWith("telegram.topic-name-cache.") || opts.namespace === "telegram.thread-bindings")) {
+          const unavailable = new Error("local cleanup interrupted");
+          vi.spyOn(store, "delete").mockRejectedValue(unavailable);
+          vi.spyOn(store, "compareAndApply").mockRejectedValue(unavailable);
+        }
+        return store;
+      });
+      try {
+        const first = (await remove()).details;
+        expect(first).toMatchObject({ deleted: true });
+        if (mode === "complete") {
+          expect(first).not.toHaveProperty("warning");
+        } else {
+          expect(first).toMatchObject({ warning: expect.stringMatching(/cached.*binding.*retry local cleanup/) });
+        }
+      } finally {
+        fail.mockRestore();
+        resetTelegramTopicNameCacheForTest();
+      }
+      expect(await readDeletedTelegramTopics(accountId, "456", cfg)).toEqual(new Set([77]));
+      if (mode !== "resume") {
+        telegram.botToken = "654321:replacement";
+        await save("Replacement", now + 1);
+      }
+      const manager = await createTelegramThreadBindingManager({ cfg, accountId, enableSweeper: false });
+      try {
+        telegram.botToken = "123456:rotated";
+        const replay = (await remove()).details;
+        expect(replay).toMatchObject({ alreadyDeleted: true });
+        expect(replay).not.toHaveProperty("warning");
+        resetTelegramTopicNameCacheForTest();
+        telegram.botToken = "654321:replacement";
+        const expected = mode === "resume" ? [] : [now + 1];
+        expect.soft((await getTopicMetadata("456", 77, scope))?.name).toBe(
+          mode === "resume" ? undefined : "Replacement",
+        );
+        expect.soft(manager.listBindings().map(b => b.boundAt)).toEqual(expected);
+        expect.soft((await loadBindingsFromStore(runtime, accountId)).map(b => b.boundAt)).toEqual(expected);
+        expect(requests.map(r => r.method)).toEqual(["getChat", "deleteForumTopic"]);
+      } finally {
+        await manager.stop();
+      }
+    },
+  );
+
   it("scopes a private deletion to the bot across token rotation and replacement", async () => {
     const telegram = cfg.channels!.telegram!;
     telegram.actions = { deleteForumTopic: true };
@@ -587,7 +674,7 @@ describe("Telegram registered action authority and input contracts", () => {
           vi.spyOn(store, "register").mockRejectedValueOnce(new Error("storage unavailable"));
         }
         if (failure === "cache" && opts.namespace.startsWith("telegram.topic-name-cache.")) {
-          vi.spyOn(store, "delete").mockRejectedValueOnce(new Error("cache unavailable"));
+          vi.spyOn(store, "compareAndApply").mockRejectedValueOnce(new Error("cache unavailable"));
         }
         return store;
       });
