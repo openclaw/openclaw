@@ -16,6 +16,8 @@ import type {
   ChildState,
   KnownChild,
   NativeSubagentMonitorClient,
+  NativeModelSourceRequest,
+  NativeModelSourceCapture,
 } from "./native-subagent-monitor-types.js";
 import {
   DEFAULT_RECOVERY_POLL_DELAYS_MS,
@@ -364,6 +366,62 @@ export class CodexNativeSubagentSubmissionOwner {
   // Model inference and turn starts can admit work before receipt reconciliation.
   // Resume the exact receipt first so neither can skip Gateway admission.
   resumeTurn(threadId: string | undefined, turnId: string | undefined): boolean {
+    const target = this.turnTarget(threadId, turnId);
+    return typeof target === "boolean"
+      ? target
+      : this.beginObservation(target.state, target.custody) === true;
+  }
+
+  async withModelTurn(
+    request: NativeModelSourceRequest,
+    capture: () => Promise<NativeModelSourceCapture | undefined>,
+  ): Promise<NativeModelSourceCapture | undefined> {
+    const target = this.turnTarget(request.threadId, request.turnId);
+    if (typeof target === "boolean") {
+      return target ? capture() : undefined;
+    }
+    // A history retry cannot restore a rejected inference request. Wait only
+    // on this receipt, and recheck ownership if the Gateway reopens.
+    const { state, custody } = target;
+    for (;;) {
+      request.signal?.throwIfAborted();
+      const admission = this.beginObservation(state, custody);
+      if (typeof admission === "boolean") {
+        if (!admission) {
+          return undefined;
+        }
+        break;
+      }
+      await admission(request.signal);
+      if (
+        this.dependencies.knownChildren.get(request.threadId)?.parent !== state ||
+        !this.isCurrent(state)
+      ) {
+        return undefined;
+      }
+      if (custody.phase === "promoting") {
+        break;
+      }
+    }
+    let source: NativeModelSourceCapture | undefined;
+    try {
+      source = await capture();
+      // The Gateway can close between acquisition and handoff. Nobody
+      // downstream can release a model source that never reaches the caller.
+      if (source && custody.completionCustody?.isCurrent() === false) {
+        source.release();
+        return undefined;
+      }
+      return source;
+    } finally {
+      // A failed lookup must not keep the receipt active until the next poll.
+      if (!source && this.isObserving(state, custody)) {
+        this.pauseWhileWaiting(state, custody);
+      }
+    }
+  }
+
+  private turnTarget(threadId: string | undefined, turnId: string | undefined) {
     if (!threadId || !turnId) {
       return true;
     }
@@ -378,7 +436,7 @@ export class CodexNativeSubagentSubmissionOwner {
         continue;
       }
       if (custody.receipt.submissionId === turnId) {
-        return this.beginObservation(state, custody);
+        return { state, custody };
       }
       waiting = true;
     }
@@ -418,14 +476,14 @@ export class CodexNativeSubagentSubmissionOwner {
     }
   }
 
-  private beginObservation(state: ParentState, custody: SubmissionCustody): boolean {
+  private beginObservation(state: ParentState, custody: SubmissionCustody) {
     if (!this.isObserving(state, custody)) {
       return false;
     }
     const result = custody.resumeExecution?.();
-    if (result === "deferred") {
+    if (typeof result === "function") {
       this.scheduleRetry(state, custody);
-      return false;
+      return result;
     }
     if (result === false) {
       // Leave the receipt in the binding for recovery after restart.
@@ -442,7 +500,7 @@ export class CodexNativeSubagentSubmissionOwner {
     turn: JsonObject,
     historyValidated = false,
   ): void {
-    if (!this.beginObservation(state, custody)) {
+    if (this.beginObservation(state, custody) !== true) {
       return;
     }
     if (!this.admitTurn(state, custody, turn, historyValidated)) {
@@ -562,7 +620,7 @@ export class CodexNativeSubagentSubmissionOwner {
   }
 
   private async reconcile(state: ParentState, custody: SubmissionCustody): Promise<void> {
-    if (!this.beginObservation(state, custody)) {
+    if (this.beginObservation(state, custody) !== true) {
       return;
     }
     try {

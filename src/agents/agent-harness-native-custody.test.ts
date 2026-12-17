@@ -41,7 +41,7 @@ function withRetainedSource(
     runId: string;
     closeGateway: () => void;
     replaceSource: () => void;
-  }) => void,
+  }) => void | Promise<void>,
 ) {
   return withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot({});
@@ -86,7 +86,7 @@ function withRetainedSource(
       });
       root.release();
       callerCurrent = false;
-      run({
+      await run({
         custody,
         scope,
         emit,
@@ -175,7 +175,7 @@ it("releases idle root work and restores only the paused caller's execution", ()
 it.each(["suspension", "restart fence"] as const)(
   "preserves a paused execution until a temporary %s reopens",
   (closure) =>
-    withRetainedSource(({ custody, emit, received }) => {
+    withRetainedSource(async ({ custody, emit, received }) => {
       const resume = custody.pauseExecution?.();
       assert.ok(resume);
       const gate =
@@ -186,11 +186,26 @@ it.each(["suspension", "restart fence"] as const)(
       if ("commit" in gate) {
         expect(gate.commit()).toBe(true);
       }
-      expect(resume()).toBe("deferred");
+      const wait = resume();
+      assert.ok(typeof wait === "function");
+      const cancelled = new AbortController();
+      const rejected = wait(cancelled.signal);
+      cancelled.abort(new Error("Request cancelled"));
+      await expect(rejected).rejects.toMatchObject({
+        name: "AbortError",
+        cause: cancelled.signal.reason,
+      });
+      const ready = vi.fn();
+      const pending = wait().then(ready);
+      await Promise.resolve();
+      expect(ready).not.toHaveBeenCalled();
       expect(getActiveGatewayRootWorkCount()).toBe(0);
       const event = { stream: "assistant" as const, data: { text: "Resumed" } };
       expect(() => emit(event)).toThrow();
       expect("release" in gate ? gate.release() : gate.rollback()).toBe(true);
+      await pending;
+      expect(ready).toHaveBeenCalledOnce();
+      expect(getActiveGatewayRootWorkCount()).toBe(0);
       expect(resume()).toBe(true);
       expect(getActiveGatewayRootWorkCount()).toBe(1);
       emit(event);

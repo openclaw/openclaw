@@ -614,6 +614,9 @@ it.each([
   "history",
   "busy",
   "temporarily closed",
+  "deferred model",
+  "wrong parent",
+  "aborted model",
   "refused notification",
   "refused read",
   "refused model",
@@ -623,13 +626,24 @@ it.each([
   "counts detached receipt work only while checking or following the exact turn (%s)",
   async (mode) => {
     vi.useFakeTimers();
-    let closed = mode === "temporarily closed";
-    const admit = vi.fn(() => (closed ? ("deferred" as const) : !mode.startsWith("refused")));
+    let closed = mode === "temporarily closed" || mode === "deferred model";
+    const open = createDeferred<void>();
+    const admit = vi.fn(() => (closed ? () => open.promise : !mode.startsWith("refused")));
     const custody = createCustody(admit);
     const fixture = await createSubmissionFixture(true, custody.root, true);
     const { client, runtime, submissionStore, consume } = fixture;
     await fixture.submit("turn-b");
     const receipt = await submissionStore.read();
+    const capture = (parentThreadId = "parent-thread", signal?: AbortSignal) =>
+      codexNativeSubagentMonitorRuntime.captureModelSource({
+        client: client.client,
+        threadId: "child-thread",
+        turnId: "turn-b",
+        parentThreadId,
+        signal,
+        parentTurnId: "parent-turn-b",
+        rootTurnId: "parent-turn-b",
+      });
     if (mode === "unrelated") {
       await startTurn(client, "different-turn");
       expect(admit).not.toHaveBeenCalled();
@@ -644,7 +658,23 @@ it.each([
       return historyA;
     });
     client.setThreadReadFactory("child-thread", reads);
-    if (closed) {
+    if (mode === "deferred model") {
+      let settled = false;
+      const waiting = capture().finally(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect.soft(settled).toBe(false);
+      expect(custody.executions.size).toBe(0);
+      closed = false;
+      open.resolve();
+      const source = await waiting;
+      expect(source).toBeDefined();
+      source?.release();
+      expect(custody.executions.size).toBeGreaterThan(0);
+      await expect(capture("other-thread")).resolves.toBeUndefined();
+      expect(custody.executions.size).toBeGreaterThan(0);
+    } else if (closed) {
       await vi.advanceTimersByTimeAsync(2_000);
       await startTurn(client, "turn-b");
       expect(custody.executions.size).toBe(0);
@@ -654,15 +684,7 @@ it.each([
     }
     if (mode.startsWith("refused")) {
       if (mode === "refused model") {
-        const capture = await codexNativeSubagentMonitorRuntime.captureModelSource({
-          client: client.client,
-          threadId: "child-thread",
-          turnId: "turn-b",
-          parentThreadId: "parent-thread",
-          parentTurnId: "parent-turn-b",
-          rootTurnId: "parent-turn-b",
-        });
-        expect(capture).toBeUndefined();
+        await expect(capture()).resolves.toBeUndefined();
       }
       if (mode === "refused read") {
         await vi.advanceTimersByTimeAsync(2_000);
@@ -679,12 +701,23 @@ it.each([
       expect(await submissionStore.read()).toEqual(receipt);
       return;
     }
+    if (mode === "wrong parent") {
+      await expect(capture("other-thread")).resolves.toBeUndefined();
+      expect(custody.executions.size).toBe(0);
+    }
+    if (mode === "aborted model") {
+      const error = new Error("Request cancelled");
+      await expect(capture("parent-thread", AbortSignal.abort(error))).rejects.toBe(error);
+      expect(custody.executions.size).toBe(0);
+    }
     const held = createDeferred<ReturnType<typeof threadRead>>();
     if (mode === "busy") {
       client.setThreadReadFactory("child-thread", () => held.promise);
       await vi.advanceTimersByTimeAsync(2_000);
       expect(custody.executions.size).toBeGreaterThan(0);
-    } else {
+      await expect(capture("other-thread")).resolves.toBeUndefined();
+      expect(custody.executions.size).toBeGreaterThan(0);
+    } else if (mode !== "deferred model") {
       await vi.advanceTimersByTimeAsync(mode === "temporarily closed" ? 5_000 : 2_000);
       expect(activeReads).toHaveLength(1);
       expect(activeReads[0]).toBeGreaterThan(0);

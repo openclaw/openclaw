@@ -18,6 +18,7 @@ import {
   isGatewayWorkAdmissionClosed,
   retainGatewayRootWorkAdmissionContinuationScope,
   tryBeginGatewayIndependentRootWorkContinuationScope,
+  waitForGatewayWorkAdmissionChange,
 } from "../process/gateway-work-admission.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -32,9 +33,9 @@ import {
 } from "./subagents/announce/subagent-announce-delivery.runtime.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
-// A reversible Gateway suspension defers the same callback. A settled
-// caller or a committed drain permanently invalidates it.
-type ResumeExecution = () => boolean | "deferred";
+// A model request can wait for admission. History polls use their existing
+// timer instead. Both retry the original callback after a reversible closure.
+type ResumeExecution = () => boolean | ((signal?: AbortSignal) => Promise<void>);
 
 export type AgentHarnessCompletionCustody = {
   readonly signal: AbortSignal;
@@ -293,7 +294,10 @@ async function captureAgentHarnessCompletionCustodyOwner(
             return false;
           }
           if (isGatewayWorkAdmissionClosed()) {
-            return "deferred";
+            return (signal) =>
+              waitForGatewayWorkAdmissionChange(
+                AbortSignal.any(signal ? [signal, custody.signal, drain] : [custody.signal, drain]),
+              );
           }
           if (executions === 0) {
             const next = tryBeginGatewayIndependentRootWorkContinuationScope("harness-observation");

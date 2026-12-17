@@ -796,12 +796,15 @@ class Monitor {
     }
   }
 
-  async captureModelSource(
+  captureModelSource(
     request: NativeModelSourceRequest,
   ): Promise<NativeModelSourceCapture | undefined> {
-    if (!this.submissions.resumeTurn(request.threadId, request.turnId)) {
-      return undefined;
-    }
+    return this.submissions.withModelTurn(request, () => this.captureAdmittedModelSource(request));
+  }
+
+  private async captureAdmittedModelSource(
+    request: NativeModelSourceRequest,
+  ): Promise<NativeModelSourceCapture | undefined> {
     const capture = await captureNativeModelSource(request, {
       parents: this.parentStates,
       children: this.childStates,

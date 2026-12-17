@@ -413,7 +413,14 @@ export function tryBeginGatewayIndependentRootWorkAdmission(
   return createGatewayRootWorkAdmission(origin, options.detachedWork === true);
 }
 
-async function waitForGatewayWorkAdmissionChange(signal?: AbortSignal): Promise<void> {
+export async function waitForGatewayWorkAdmissionChange(signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  if (
+    !isGatewayWorkAdmissionClosed() ||
+    GATEWAY_WORK_ADMISSION_STATE.restartDrainReason !== undefined
+  ) {
+    return;
+  }
   const wake = createDeferredCore();
   GATEWAY_WORK_ADMISSION_STATE.suspendOpenWaiters.add(wake.resolve);
   try {
