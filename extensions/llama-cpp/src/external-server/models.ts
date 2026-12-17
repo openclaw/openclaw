@@ -106,6 +106,23 @@ function buildCompat(
   };
 }
 
+function resolveReasoningEffortLevels(props: LlamaServerPropsWire | undefined): string[] {
+  const caps = props?.chat_template_caps;
+  if (!caps || !Array.isArray(caps.reasoning_effort_levels)) {
+    return [];
+  }
+  const normalize = (values: unknown): string[] =>
+    Array.isArray(values)
+      ? values.flatMap((value) =>
+          typeof value === "string" && value.trim() ? [value.trim().toLowerCase()] : [],
+        )
+      : [];
+  const rejected = new Set(normalize(caps.reasoning_effort_rejected));
+  return [...new Set(normalize(caps.reasoning_effort_levels))].filter(
+    (level) => !rejected.has(level),
+  );
+}
+
 function hasThinkingSwitch(template: unknown): boolean {
   if (typeof template !== "string" || !template.includes("enable_thinking")) {
     return false;
@@ -207,6 +224,17 @@ export function mapLlamaServerModel(
     hasThinkingSwitch(props?.chat_template) &&
     (props?.chat_template_tool_use === undefined ||
       hasThinkingSwitch(props.chat_template_tool_use));
+  const effortLevels =
+    compat.supportsReasoningEffort && !configuredModelIds?.has(id)
+      ? resolveReasoningEffortLevels(props)
+      : [];
+  if (effortLevels.length > 0) {
+    compat.supportedReasoningEfforts = effortLevels;
+    compat.thinkingLevels = [
+      "off",
+      ...effortLevels.filter((level) => level !== "off" && level !== "none"),
+    ];
+  }
   if (binaryThinking) {
     compat.thinkingLevels = ["off", "low"];
     compat.defaultThinkingLevel = "off";
