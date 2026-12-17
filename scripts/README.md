@@ -1362,3 +1362,13 @@ Package validation uses the selected npm's file-list libraries on POSIX with
 npm 11/12. Windows, packages with overrides, and unavailable libraries retain
 `npm pack --dry-run`. Inventory avoids archive compression and payload reads;
 the callers still copy or extract package contents before checking filenames.
+
+## Package import validation timing
+
+Run `node scripts/perf/package-dist-imports-measure.mjs <extracted-package-root>`
+to measure import collection and closure validation on a fixed package. Add
+`--module <baseline-module>` to select a preserved collector beside its matching
+`javascript-statements.mjs`. Use `--count` separately to count manifest parses
+and array checks; instrumentation is excluded from timing runs. Compare the
+reported graph hash across paired runs. Syntax parsing remains enabled for
+every statement, including those whose trees contain no possible import edges.
