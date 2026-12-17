@@ -305,28 +305,23 @@ still reports an error.
 
 An unavailable configured secret on an enabled account still returns an RPC error instead of starting with another credential.
 
-Unlike this recovery path, `openclaw channels logout` clears the account's credentials and requires login again; `openclaw gateway restart` restarts the whole Gateway. See [Restart recovery](/gateway/restart-recovery) for the crash-loop breaker and its manual `channels.start` override.
+`openclaw channels logout` clears credentials and requires login. `openclaw gateway restart` restarts the entire Gateway. See [Restart recovery](/gateway/restart-recovery) for crash loops and manual `channels.start`.
 
 ## Troubleshooting
 
 - Run `openclaw status --deep` for a broad check.
 - Use `openclaw doctor` for guided fixes.
-- `openclaw channels status` falls back to config-only summaries when the gateway is unreachable. If a supported channel credential is configured via SecretRef but unavailable in the current command path, it reports that account as configured with degraded notes instead of showing it as not configured.
+- When the Gateway is unreachable, `openclaw channels status` reads configuration. Accounts with unavailable SecretRefs show as configured with degraded status.
 
 <a id="capabilities-probe" />
 
 ## Capabilities check
 
-In `channels capabilities --json`, each account's `threadActions` maps thread operations to message actions.
-Telegram can map `reply` to `send` for a topic target.
-An empty map still allows automatic replies where supported.
+`channels capabilities --json` maps each account’s `threadActions` to message actions. Telegram can use `send` for `reply`. Automatic replies can work with an empty map.
 
-For accounts that report these details, `threadAddressing` distinguishes an
-addressed thread from one rooted in a message. `threadDiscovery` reports the
-listing scope and source. A `known` directory can miss inactive threads.
-A `native` listing is limited by the platform's filters and permissions.
+`threadAddressing` identifies address or message roots. `threadDiscovery` reports scope and source. `known` lists can omit inactive threads. Platform permissions and filters limit `native` lists.
 
-Fetch provider capability hints (intents/scopes where available) plus static feature support:
+Check features and available scopes or intents.
 
 ```bash
 openclaw channels capabilities
