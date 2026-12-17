@@ -47,6 +47,8 @@ it("prompt shows each call shape only with its tool", () => {
 
 it("advertises the available hold lifecycle tools even without page editing", () => {
   const tools = ["knowledge_grep", "knowledge_record", "knowledge_remember"];
+  expect(prompt(tools)).not.toContain("userExcerpt");
+  expect(prompt([...tools, "knowledge_correct"])).toContain("userExcerpt");
   for (const tool of ["knowledge_correct", "knowledge_supersede"]) {
     expect(prompt([...tools, tool])).toContain(tool);
     expect(prompt(tools)).not.toContain(tool);
