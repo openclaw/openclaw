@@ -244,10 +244,37 @@ export function createTelegramCallbackRouter({
         ((nativeCallbackCommand && !legacyApprovalCallback) ||
           hasReservedTypedPrefix ||
           hasReservedModelPrefix);
+      // Native menus run their own authorization before normal callbacks.
+      // Resolve a matching receipt only on the path that handles the button.
+      const resolveRoutedMessage = async () => {
+        if (
+          threadSpec.scope === "dm" &&
+          threadSpec.id !== undefined &&
+          callbackMessage.chat.type === "private" &&
+          callbackMessage.date > 0 &&
+          !callbackMessage.is_topic_message
+        ) {
+          const cached = await messageRuntime.resolveCachedMessageThreadSpec({
+            chatId,
+            messageId: callbackMessage.message_id,
+          });
+          if (
+            cached?.isTopicMessage &&
+            cached.threadSpec.scope === "dm" &&
+            cached.threadSpec.id === threadSpec.id
+          ) {
+            return { ...callbackMessage, is_topic_message: true as const };
+          }
+        }
+        return callbackMessage;
+      };
+      let routedMessage: typeof callbackMessage | undefined;
       if (!unavailableTypedCallback && nativeCallbackCommand && nativeCommandCallbackDispatcher) {
+        routedMessage = await resolveRoutedMessage();
         const dispatch = await nativeCommandCallbackDispatcher({
           botUser: ctx.me,
-          callbackQuery: callback,
+          callbackQuery:
+            routedMessage === callbackMessage ? callback : { ...callback, message: routedMessage },
           commandText: nativeCallbackCommand,
         });
         if (dispatch.handled) {
@@ -322,28 +349,7 @@ export function createTelegramCallbackRouter({
         await approvalRuntime.handleMalformedReserved();
         return;
       }
-      // A private button can refer to a confirmed send while omitting the topic
-      // flag. Match both IDs before projecting that evidence into a command.
-      let routedMessage = callbackMessage;
-      if (
-        threadSpec.scope === "dm" &&
-        threadSpec.id !== undefined &&
-        callbackMessage.chat.type === "private" &&
-        callbackMessage.date > 0 &&
-        !callbackMessage.is_topic_message
-      ) {
-        const cached = await messageRuntime.resolveCachedMessageThreadSpec({
-          chatId,
-          messageId: callbackMessage.message_id,
-        });
-        if (
-          cached?.isTopicMessage &&
-          cached.threadSpec.scope === "dm" &&
-          cached.threadSpec.id === threadSpec.id
-        ) {
-          routedMessage = { ...callbackMessage, is_topic_message: true };
-        }
-      }
+      routedMessage ??= await resolveRoutedMessage();
       if (
         !nativeCallbackCommand &&
         !hasReservedModelPrefix &&

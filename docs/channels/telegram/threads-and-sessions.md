@@ -136,7 +136,9 @@ openclaw message thread delete --channel telegram --account work --target=-1001:
 
 To proceed, repeat the command with `--confirm-delete work:-1001:topic:23`. The confirmation must match the account, chat and topic exactly. For a private topic, use the value the Gateway shows, such as `--confirm-delete work:bot:123456:456:topic:77`. The number after `bot` identifies the bot, even if you rotate its token. Replacing the bot requires a new confirmation.
 
-After Telegram confirms deletion, OpenClaw removes the topic from thread lists, saved destinations and search results for that account. It also releases the active thread binding. Local session history stays available. For private topics the deletion record belongs to the bot. Rotating its token preserves the record. Replacing the bot starts a separate record.
+After Telegram confirms deletion, OpenClaw removes the topic from thread lists, saved destinations and search results for that account. It releases the active forum binding or the private binding owned by that bot. Local session history stays available. For private topics the deletion record belongs to the bot. Rotating its token preserves the record. Replacing the bot starts a separate record.
+
+Older private bindings can lack a bot ID, even if you kept the same bot during an upgrade. OpenClaw leaves those bindings in place and warns you. Check which bot owned the account and topic before detaching a binding. Repeating deletion leaves it in place.
 
 If OpenClaw records the deletion but cannot clear the cache or binding, repeat the same command with the same bot to retry local cleanup. Once cleanup finishes, repeating the command leaves local data alone. An unfinished private cleanup skips names and bindings that another bot has replaced. If the warning says OpenClaw could not record the deletion, verify it in Telegram, check local storage and remove stale topic entries from configuration. Do not retry deletion in that case.
 

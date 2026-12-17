@@ -585,7 +585,8 @@ it("lists a runtime-bound Telegram topic without assigning its sibling or a save
     placement: "current",
   });
   const conversations = ["456:topic:78", "456:topic:77", "456"].map((peerId) => ({
-    ...scope,
+    channel: scope.channel,
+    accountId: scope.accountId,
     kind: "direct" as const,
     peerId,
     target: "telegram:456",

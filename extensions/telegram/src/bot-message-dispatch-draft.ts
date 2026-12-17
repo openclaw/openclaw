@@ -127,6 +127,8 @@ export function createDraftState(params: TurnConfig): TelegramDraftStateSlice {
             ? { messageThreadId: params.context.threadSpec.id }
             : {}),
           contextThread: params.context.threadSpec,
+          inboundDmTopicId: params.context.dmTopicId,
+          botUserId: params.context.primaryCtx.me?.id,
         });
       },
       warn: (message) =>

@@ -86,6 +86,7 @@ export type TelegramMessageContext = {
   resolvedThreadId?: number;
   threadSpec: ReturnType<typeof resolveTelegramThreadSpec>;
   replyThreadId?: number;
+  dmTopicId?: number;
   isForum: boolean;
   topicName?: string;
   topicNameSource?: TelegramTopicNameSource;
@@ -172,6 +173,7 @@ export const buildTelegramMessageContext = async ({
     primaryCtx.me,
     msg,
   );
+  const dmTopicId = isDmTopic ? dmThreadId : undefined;
   const conversationRoute = await resolveTelegramConversationRoute({
     isDmTopic,
     cfg,
@@ -444,7 +446,7 @@ export const buildTelegramMessageContext = async ({
     promptContext: senderMedia?.promptContext ?? promptContext,
     isForum,
     dmThreadId,
-    dmTopicId: isDmTopic ? dmThreadId : undefined,
+    dmTopicId,
     dmThreadHasOwnSession: hasTelegramDmThreadSession({
       bindingMode,
       dmThreadId,
@@ -585,6 +587,7 @@ export const buildTelegramMessageContext = async ({
     resolvedThreadId,
     threadSpec,
     replyThreadId,
+    dmTopicId,
     isForum,
     topicName,
     topicNameSource,

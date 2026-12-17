@@ -1,4 +1,5 @@
 import type { Bot } from "grammy";
+import type { Message } from "grammy/types";
 import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import {
   createOutboundPayloadPlan,
@@ -109,14 +110,21 @@ function createReplyDeliverer(
   sender: TelegramPreparedSender,
   progress: DeliveryProgress,
 ) {
-  const reportAcceptedPart = (part: TelegramPreparedSender["parts"][number], kind?: "media") =>
-    reportTelegramProviderDelivery({
+  const reportAcceptedPart = async (
+    part: TelegramPreparedSender["parts"][number],
+    kind?: "media",
+  ) => {
+    await reportTelegramProviderDelivery({
       message: part.result,
       messageId: part.messageId,
       fallbackChatId: config.chatId,
       successfulSendThread: config.thread ?? undefined,
       ...(kind ? { kind } : {}),
     });
+    if (part.hasInlineKeyboard) {
+      await config.onMenuMessage?.(part.result);
+    }
+  };
   const recordMessageId = (messageId: number) =>
     recordSentMessage(config.chatId, messageId, config.cfg, {
       accountId: config.accountId,
@@ -203,7 +211,22 @@ function createReplyDeliverer(
           await reportAcceptedPart(part);
         }
         await recordMessageId(messageId);
-        await replyProgress.promptContext?.accept({ messageId, text: plainText });
+        await replyProgress.promptContext?.accept({
+          messageId,
+          text: plainText,
+          ...(config.thread?.id !== undefined
+            ? {
+                message: {
+                  message_id: messageId,
+                  date: part.result.date,
+                  chat: part.result.chat,
+                  message_thread_id: part.result.message_thread_id,
+                  is_topic_message: part.result.is_topic_message,
+                  direct_messages_topic: part.result.direct_messages_topic,
+                },
+              }
+            : {}),
+        });
       },
     });
   }
@@ -494,6 +517,7 @@ type DeliverRepliesParams = {
   mediaLoader?: typeof loadWebMedia;
   transcriptMirror?: (payload: { text?: string; mediaUrls?: string[] }) => Promise<void> | void;
   promptContextSequence?: TelegramPromptContextProjectionSequence;
+  onMenuMessage?: (message: Message) => Promise<void>;
   textMode?: "html";
   /** @internal Revalidate custody at the existing send-operation boundary. */
   onPlatformSendDispatch?: () => Promise<void>;
