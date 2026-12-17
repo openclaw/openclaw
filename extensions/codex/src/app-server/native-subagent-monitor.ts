@@ -114,6 +114,11 @@ import { CodexNativeSubagentTurnObservation } from "./native-subagent-turn-obser
 import type { CodexServerNotification, JsonObject } from "./protocol.js";
 import { isJsonObject } from "./protocol.js";
 
+function finalRecoveredCompletion(recovery: ThreadRecovery) {
+  const completion = recovery.completion;
+  return completion && !isNoFinalCompletion(completion) ? completion : undefined;
+}
+
 class Monitor {
   private readonly resolveNotificationState: ReturnType<
     typeof createCodexNativeSubagentNotificationRouter
@@ -338,8 +343,11 @@ class Monitor {
             initialAssignment: !readCodexNativeSubagentRunId(assignment.runId)?.turnId,
           },
         ),
-      pendingReceiptPeers: (state, childThreadId, runId) =>
-        this.resolveChildReceiptOwner(state, childThreadId).pendingPeers(runId),
+      pendingReceiptPeers: (state, childThreadId, runId, recovery) =>
+        this.resolveChildReceiptOwner(state, childThreadId).pendingPeers(
+          runId,
+          finalRecoveredCompletion(recovery)?.result,
+        ),
       order: (state, pending, verified, observed) => {
         const trackers = new Map<CodexNativeSubagentDeliveryReceipts, SavedReceiptAssignment[]>([
           [state.deliveryReceipts, []],
@@ -1523,11 +1531,11 @@ class Monitor {
     child: ChildState,
     recovery: ThreadRecovery,
   ): Promise<void> | undefined {
-    const completion = recovery.completion;
-    if (completion && !isNoFinalCompletion(completion)) {
+    const completion = finalRecoveredCompletion(recovery);
+    if (completion) {
       return this.processCompletion(state, child, completion, completion.completedAt);
     }
-    const fallback = completion ?? recovery.fallbackCompletion;
+    const fallback = recovery.completion ?? recovery.fallbackCompletion;
     if (fallback) {
       this.recovery.setRecoveryFallback(child, fallback, fallback.completedAt ?? Date.now());
     }

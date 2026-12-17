@@ -1605,21 +1605,41 @@ describe("native pending assignment inventory through registered monitor admissi
     }
   });
 
+  const sameWait = { status: "completed", message: "Same" };
+  const olderWait = { status: "completed", message: "Old" };
+  const normalizedWait = { status: "completed", message: " Same\n" };
   it.each([
-    "latest only",
-    "latest only after retirement",
-    "latest only without a wait",
-    "latest only after null shutdown",
-    "latest only after null completed",
-    "imported first",
-    "imported last",
-    "imported distinct",
-    "partial",
-    "duplicate",
-    "duplicate reversed",
-    "shorter",
-    "interrupted",
-  ])("resolves the correct assignment during %s recovery", async (scenario) => {
+    ...[
+      "latest only",
+      "imported first",
+      "imported last",
+      "imported distinct",
+      "partial",
+      "duplicate",
+      "duplicate reversed",
+      "shorter",
+      "interrupted",
+    ].map((scenario) => ({ scenario, waits: [sameWait], retired: false, needsOrder: true })),
+    ...[
+      { scenario: "identical wait", waits: [sameWait], needsOrder: true },
+      { scenario: "no wait", waits: [], needsOrder: false },
+      {
+        scenario: "null shutdown",
+        waits: [{ status: "shutdown", message: null }],
+        needsOrder: false,
+      },
+      {
+        scenario: "null completed",
+        waits: [{ status: "completed", message: null }],
+        needsOrder: false,
+      },
+      { scenario: "different wait", waits: [olderWait], needsOrder: false },
+      { scenario: "different wait after metadata", waits: [olderWait], needsOrder: false },
+      { scenario: "matching wait last", waits: [olderWait, normalizedWait], needsOrder: true },
+      { scenario: "matching wait first", waits: [normalizedWait, olderWait], needsOrder: true },
+    ].map(({ scenario, waits, needsOrder }) => ({ scenario, waits, needsOrder, retired: true })),
+  ])("resolves the correct assignment during $scenario recovery", async (test) => {
+    const { scenario, waits, retired, needsOrder } = test;
     const f = await fixture();
     const { first: initial, recorded } = initialAndRecorded(f);
     const named = (nativeTurnId: string) => ({
@@ -1637,10 +1657,7 @@ describe("native pending assignment inventory through registered monitor admissi
         }
       : named("first");
     const next = named("next");
-    const noWait = scenario === "latest only without a wait";
-    const nullWait = scenario.startsWith("latest only after null");
-    const retired = noWait || nullWait || scenario === "latest only after retirement";
-    const incomplete = scenario === "partial" || scenario.startsWith("latest only");
+    const incomplete = retired || scenario === "partial" || scenario === "latest only";
     const rows = incomplete || imported ? [next, first] : [initial, first, next];
     if (scenario === "duplicate reversed" || scenario === "imported first") {
       rows.reverse();
@@ -1655,11 +1672,8 @@ describe("native pending assignment inventory through registered monitor admissi
     try {
       await parent.ready;
       parent.bindTurn("parent-turn");
-      if (!noWait) {
-        await observeWait(client, "early", {
-          status: scenario.endsWith("shutdown") ? "shutdown" : "completed",
-          message: nullWait ? null : "Same",
-        });
+      for (const [index, wait] of waits.entries()) {
+        await observeWait(client, `early-${index}`, wait);
       }
       const latest = finalHistory("next", "Same");
       if (retired) {
@@ -1667,6 +1681,13 @@ describe("native pending assignment inventory through registered monitor admissi
         expect(await f.assignments()).toEqual([next]);
       }
       if (incomplete) {
+        const afterMetadata = scenario === "different wait after metadata";
+        if (afterMetadata) {
+          client.setThreadRead(initial.childThreadId, emptyHistory());
+          await vi.advanceTimersByTimeAsync(2_000);
+          expect(await f.assignments()).toEqual([next]);
+          expect(f.deliver).not.toHaveBeenCalled();
+        }
         if (scenario === "partial") {
           client.setThreadRead(initial.childThreadId, latest);
         } else {
@@ -1686,8 +1707,8 @@ describe("native pending assignment inventory through registered monitor admissi
             ],
           });
         }
-        await vi.advanceTimersByTimeAsync(2_000);
-        if (noWait || nullWait) {
+        await vi.advanceTimersByTimeAsync(afterMetadata ? 5_000 : 2_000);
+        if (!needsOrder) {
           await parent.unregister();
           expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey)).toEqual([
             next.runId,

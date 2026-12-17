@@ -278,10 +278,13 @@ describe("native subagent delivery receipts", () => {
     const next = { runId: "next", childThreadId: "other-thread" };
     const target = { runId: "target", childThreadId: "child-thread" };
     receipts.reserve([first, next, target]);
+    expect(receipts.record("old", [next.childThreadId], "different")).toEqual([]);
     const path = "/root/worker";
     expect(receipts.observe([{ id: "early", agentPath: path, result: "same" }])).toEqual([]);
     receipts.reserve([next, target]);
     expect(receipts.pendingPeers("next").has("first")).toBe(true);
+    expect(receipts.pendingPeers("next", "other").size).toBe(0);
+    expect(receipts.pendingPeers("next", " same\n")).toEqual(new Set(["first", "target"]));
     expect(receipts.addAlias(target.childThreadId, path)).toEqual([]);
     expect(receipts.pendingPeers("next").size).toBe(0);
     expect(receipts.record("next", [next.childThreadId], "same")).toEqual([]);

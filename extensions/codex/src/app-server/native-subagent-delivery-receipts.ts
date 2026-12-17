@@ -128,11 +128,15 @@ export class CodexNativeSubagentDeliveryReceipts {
     return this.match();
   }
 
-  pendingPeers(runId: string): ReadonlySet<string> {
+  pendingPeers(runId: string, recoveredResult?: string): ReadonlySet<string> {
     const position = this.positions.get(runId);
     const peers = new Set<string>();
-    for (const { agentPath, candidates } of this.pending) {
-      if (!position || !candidates) {
+    // Recovery can know the answer before record() runs. An unrelated wait
+    // must not block that turn on the order of a peer that already retired.
+    const current = position?.outcome?.result ?? receiptResultKey(recoveredResult);
+    for (const receipt of this.pending) {
+      const { agentPath, candidates } = receipt;
+      if (!position || !candidates || !canMatchReceipt(receipt, current)) {
         continue;
       }
       const named = candidates.filter((entry) => entry.paths.has(agentPath));
@@ -141,7 +145,7 @@ export class CodexNativeSubagentDeliveryReceipts {
         continue;
       }
       for (const other of matches) {
-        if (other === position) {
+        if (other === position || !canMatchReceipt(receipt, other.outcome?.result)) {
           continue;
         }
         peers.add(other.runId);
@@ -372,9 +376,7 @@ export class CodexNativeSubagentDeliveryReceipts {
         this.pending.splice(index, 1);
         continue;
       }
-      const eligible = matches.filter(
-        ({ outcome }) => outcome?.result === undefined || outcome.result === receipt.result,
-      );
+      const eligible = matches.filter(({ outcome }) => canMatchReceipt(receipt, outcome?.result));
       const match = eligible[0];
       const id = match && live.get(match);
       receipt.requiresResult ||= Boolean(
@@ -455,6 +457,10 @@ export function observeCodexNativeSubagentDeliveryReceipts<Parent extends Receip
       ),
     );
   }
+}
+
+function canMatchReceipt(receipt: Receipt, result: string | undefined): boolean {
+  return result === undefined || result === receipt.result;
 }
 
 function receiptResultKey(result: string | undefined): string | undefined {

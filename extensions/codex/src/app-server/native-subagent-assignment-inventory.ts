@@ -235,6 +235,7 @@ export class CodexNativeSubagentAssignmentInventory {
         state: ParentState,
         childThreadId: string,
         runId: string,
+        recovery: ThreadRecovery,
       ) => ReadonlySet<string>;
       order: (
         state: ParentState,
@@ -667,6 +668,7 @@ export class CodexNativeSubagentAssignmentInventory {
               state,
               childThreadId,
               registered.get(surviving.runId)?.runId ?? surviving.runId,
+              recovery,
             );
           const conflict =
             surviving &&
