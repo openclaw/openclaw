@@ -225,7 +225,7 @@ class WearGatewayRepositoryTest {
   @Test
   fun rosterLookupDoesNotDiscloseAKeyToAnotherGatewayOrAnUnscopedPeer() =
     runTest {
-      val requester = RecordingRequester { _, _ -> json.parseToJsonElement("""{"sessions":[],"selectedSessionValid":true,"activeSessionKey":"agent:main:private","gatewayRoute":"gateway-a"}""") }
+      val requester = RecordingRequester(sourceNodeId = "phone") { _, _ -> json.parseToJsonElement("""{"sessions":[],"selectedSessionValid":true,"activeSessionKey":"agent:main:private","gatewayRoute":"gateway-a"}""") }
       val repository = WearGatewayRepository(requester)
       val selected = WearSession("agent:main:private", null, null, false, "phone", gatewayRoute = "gateway-a")
       for ((route, capability) in listOf("gateway-b" to WearProxyCapability.ScopedSessionSelectionLookup, "gateway-a" to WearProxyCapability.SessionSelectionLookup)) {
@@ -708,6 +708,7 @@ class WearGatewayRepositoryTest {
 }
 
 private class RecordingRequester(
+  private val sourceNodeId: String? = null,
   private val handler: suspend (WearRpcMethod, JsonObject) -> JsonElement,
 ) : WearRpcRequester {
   val calls = mutableListOf<Pair<WearRpcMethod, JsonObject>>()
@@ -723,6 +724,6 @@ private class RecordingRequester(
     calls += method to params
     expectedNodeIds += expectedNodeId
     requirePreferredNodes += requirePreferredNode
-    return WearRpcResult(payload = handler(method, params), eventSequence = 7, sourceNodeId = expectedNodeId ?: "phone")
+    return WearRpcResult(payload = handler(method, params), eventSequence = 7, sourceNodeId = sourceNodeId ?: expectedNodeId ?: "phone")
   }
 }

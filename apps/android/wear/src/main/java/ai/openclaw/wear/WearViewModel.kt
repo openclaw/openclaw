@@ -1325,7 +1325,7 @@ internal class WearViewModel(
               } ?: listedSessions
           val selectedSession =
             if (requestedSession != null) {
-              projectedSessions.firstOrNull { session -> wearTranscriptRequestIsCurrent(requestedSession, session, sessionList.phoneNodeId) }
+              listedSessions.firstOrNull { session -> wearTranscriptRequestIsCurrent(requestedSession, session, sessionList.phoneNodeId) }
                 ?: if (status.connected) rejectNotificationSession("The notification's chat is unavailable") else null
             } else {
               projectedSessions.firstOrNull { session ->

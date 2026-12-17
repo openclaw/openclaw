@@ -1601,6 +1601,7 @@ class NodeRuntime internal constructor(
       activeReplySessionKey = {
         chat.selectedTalkTarget().let { target -> target.callKey.takeIf { target.gatewayId == lease?.endpointStableId } }
       },
+      isProvisionalReplySession = { key -> chat.isProvisionalTalkTarget(lease?.endpointStableId, key) },
       selectedModelRef = { chat.selectedModelRef.value },
       agents = { gatewayAgents.value.selectableAgents() },
       selectGatewayAgent = { agentId ->

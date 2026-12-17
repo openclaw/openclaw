@@ -423,6 +423,16 @@ class WearChatEventFlowTest {
       flow.vm.refresh()
       flow.idle()
       assertEquals("agent:main:proof", flow.state.selectedSession?.key)
+
+      flow.offListSessionKey = "agent:main:unrelated"
+      flow.phoneActiveChat = "main" to chatB
+      flow.rosterReportsActiveSession = true
+      flow.rosterActiveSessionKey = chatB
+      reconnect()
+      assertNull(flow.state.selectedSession)
+      assertEquals(WearConversationFailure.NOT_FOUND, flow.state.failure)
+      flow.send()
+      assertTrue(flow.sentSessionKeys.isEmpty())
     }
 
   @Test
