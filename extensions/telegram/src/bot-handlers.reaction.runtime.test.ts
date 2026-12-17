@@ -432,7 +432,10 @@ describe("registerTelegramReactionHandler forum topic recovery", () => {
     },
   );
 
-  it.each([[false, "main"], [true, "ops"]] as const)(
+  it.each([
+    [false, "main"],
+    [true, "ops"],
+  ] as const)(
     "selects private reaction bindings using the cached topic flag %s on a capable bot",
     async (native, agent) => {
       cacheThread("dm", native);
@@ -441,14 +444,19 @@ describe("registerTelegramReactionHandler forum topic recovery", () => {
         ...buildTelegramConfig(),
         agents: { entries: { main: {}, ops: {} } },
         bindings: [
-          {agentId:"main",match:{channel:"telegram",peer:{kind:"direct",id:"5678"}}},
-          {agentId:"ops",match:{channel:"telegram",peer:{kind:"direct",id:"5678:topic:77"}}},
+          { agentId: "main", match: { channel: "telegram", peer: { kind: "direct", id: "5678" } } },
+          {
+            agentId: "ops",
+            match: { channel: "telegram", peer: { kind: "direct", id: "5678:topic:77" } },
+          },
         ],
         session: { dmScope: "per-channel-peer" },
       };
-      await registerHandler(cfg)({...privateTopicReaction(),me:{has_topics_enabled:true}});
+      await registerHandler(cfg)({ ...privateTopicReaction(), me: { has_topics_enabled: true } });
       expect(enqueueRoutedSystemEvent).toHaveBeenCalledOnce();
-      expect(peekSystemEventEntries(`agent:${agent}:telegram:direct:5678:thread:5678:77`)).toEqual([privateTopicEvent()]);
+      expect(peekSystemEventEntries(`agent:${agent}:telegram:direct:5678:thread:5678:77`)).toEqual([
+        privateTopicEvent(),
+      ]);
     },
   );
 

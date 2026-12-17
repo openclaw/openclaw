@@ -493,9 +493,15 @@ describe("inspectTelegramConversationRouteOwner", () => {
     expect(await inspect("-100123:direct-topic:7")).toEqual(mainOwner);
     expect(await inspect("-100123:topic:8")).toEqual(mainOwner);
     expect(await inspect("-100123:topic:9")).toEqual(mainOwner);
-    expect.soft((await route(10)).route).toMatchObject({agentId:"ops",matchedBy:"binding.peer"});
-    expect.soft(await inspect("channel:-100123:topic:10")).toEqual({ kind: "agent", agentId: "ops" });
-    expect.soft(await inspect("tg:staff:channel:-100123:10")).toEqual({kind:"agent",agentId:"ops"});
+    expect
+      .soft((await route(10)).route)
+      .toMatchObject({ agentId: "ops", matchedBy: "binding.peer" });
+    expect
+      .soft(await inspect("channel:-100123:topic:10"))
+      .toEqual({ kind: "agent", agentId: "ops" });
+    expect
+      .soft(await inspect("tg:staff:channel:-100123:10"))
+      .toEqual({ kind: "agent", agentId: "ops" });
     expect(await inspect("tg:other:channel:-100123:10")).toBeNull();
     expect(await inspect("-100123:topic:11")).toEqual(mainOwner);
     expect(cfg.bindings?.[3]?.match.peer?.id).toBe("telegram:staff:channel:-100123:10");
@@ -818,9 +824,14 @@ describe("Telegram conversation bindings", () => {
           const reply = await resolve({ ...params, threadSpec, isDmTopic: false });
           expect(reply.bindingMode.kind).toBe("none");
           expect(reply.route.sessionKey).toBe("agent:main:main");
-          expect(resolveTelegramTargetSession({
-            ...params, ...reply, dmThreadId: topic, botHasTopicsEnabled: true,
-          })).toBe("agent:main:main:thread:1234:42");
+          expect(
+            resolveTelegramTargetSession({
+              ...params,
+              ...reply,
+              dmThreadId: topic,
+              botHasTopicsEnabled: true,
+            }),
+          ).toBe("agent:main:main:thread:1234:42");
         }
         const resolved = await resolve({ ...params, threadSpec, isDmTopic: true });
         expect(

@@ -498,7 +498,10 @@ it.each([
       [`telegram:${chat.id}:topic:77`, "77"],
     ]);
     if (text === "/reset") {
-      expect(harness.replySpy.mock.calls.map(([ctx]) => ctx.CommandSource)).toEqual(["native", "native"]);
+      expect(harness.replySpy.mock.calls.map(([ctx]) => ctx.CommandSource)).toEqual([
+        "native",
+        "native",
+      ]);
     }
     const suffix = `:thread:${chat.id}:77`;
     expect(harness.replySpy.mock.calls.map(([ctx]) => ctx.SessionKey)).toEqual([
@@ -516,11 +519,18 @@ it("uses the native private topic flag for model callbacks on a capable bot", as
       update_id: nextTelegramTestMessageId(),
       callback_query: {
         ...query,
-        message: { ...query.message, message_thread_id: 77, ...(native && { is_topic_message: true as const }) },
+        message: {
+          ...query.message,
+          message_thread_id: 77,
+          ...(native && { is_topic_message: true as const }),
+        },
       },
     });
   }
-  expect(harness.buildModelsProviderData.mock.calls.map(([,agentId])=>agentId)).toEqual(["main","ops"]);
+  expect(harness.buildModelsProviderData.mock.calls.map(([, agentId]) => agentId)).toEqual([
+    "main",
+    "ops",
+  ]);
 });
 
 it.each([

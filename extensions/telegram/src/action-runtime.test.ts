@@ -665,7 +665,9 @@ describe("Telegram registered action authority and input contracts", () => {
       method === "getChat" ? { id: -1001, type: "supergroup", is_forum: true } : undefined;
     const scope = { cfg, accountId: "staff", agentId: "main", assertCurrent: () => {} };
     const forum = await prepareTelegramThreadListing({ ...scope, parent: "-1001" });
-    expect.soft(forum.entries.map((e) => e.id)).toEqual(["-1001:topic:7", "-1001:topic:9", "-1001:topic:10"]);
+    expect
+      .soft(forum.entries.map((e) => e.id))
+      .toEqual(["-1001:topic:7", "-1001:topic:9", "-1001:topic:10"]);
     for (const target of [
       "telegram:staff:-1001:topic:7",
       "tg:STAFF:group:-1001:7",

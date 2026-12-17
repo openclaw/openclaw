@@ -8,8 +8,9 @@ export function isTelegramGroupDeliveryAddress(
     return false;
   }
   const [, prefix, peer] =
-    /^((?:[a-z0-9_-]+:\s*)*?)(?:channel:(?=-))?(-?\d+|@[a-z0-9_]+)(?::(?:(?:direct-)?topic:)?\d+)?$/iu.exec(target) ??
-    [];
+    /^((?:[a-z0-9_-]+:\s*)*?)(?:channel:(?=-))?(-?\d+|@[a-z0-9_]+)(?::(?:(?:direct-)?topic:)?\d+)?$/iu.exec(
+      target,
+    ) ?? [];
   if (prefix === undefined || !peer) {
     return false;
   }
