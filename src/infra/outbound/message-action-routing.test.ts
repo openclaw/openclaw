@@ -97,7 +97,15 @@ describe("runMessageAction plugin dispatch", () => {
     const other = "100000000000000003";
     const cfg: OpenClawConfig = {
       agents: { entries: { alpha: {} } },
-      channels: { discord: { accounts: { shared: {}, team: {}, topic: {} } } },
+      channels: {
+        discord: {
+          accounts: {
+            shared: {},
+            team: { token: "team-fixture" },
+            topic: { token: "topic-fixture" },
+          },
+        },
+      },
       bindings: [
         { agentId: "alpha", match: { channel: "discord", accountId: "shared" } },
         {
@@ -207,8 +215,11 @@ describe("runMessageAction plugin dispatch", () => {
           telegram: {
             accounts: {
               parent: { botToken: "123456:parent-fixture" },
-              builds: { botToken: "123457:builds-fixture" },
-              releases: { botToken: "123458:releases-fixture" },
+              builds: {
+                botToken: "123457:builds-fixture",
+                actions: { manageForumTopics: true, deleteForumTopic: true },
+              },
+              releases: { botToken: "123458:releases-fixture", actions: { manageForumTopics: true } },
             },
           },
         },
@@ -240,6 +251,7 @@ describe("runMessageAction plugin dispatch", () => {
         ids?: number | Record<string, string | number | boolean | null | undefined>,
         accountId?: string,
         currentThreadTs?: string,
+        conversationReadOrigin?: "direct-operator",
       ) => {
         const route = await prepareMessageRoute({
           input: {
@@ -247,6 +259,7 @@ describe("runMessageAction plugin dispatch", () => {
             action,
             params: {},
             dryRun: true,
+            conversationReadOrigin,
             toolContext: currentThreadTs
               ? {
                   currentChannelProvider: "telegram",
@@ -304,7 +317,10 @@ describe("runMessageAction plugin dispatch", () => {
       expect.soft(await select("send", "telegram:-1001:topic:88")).toBe("releases");
       expect.soft(await select("thread-close", "-1001", { messageThreadId: 88 })).toBe("releases");
       expect.soft(await select("thread-reopen", "-1001", { message_thread_id: 77 })).toBe("builds");
-      expect.soft(await select("thread-delete", "-1001", { message_thread_id: 77 })).toBe("builds");
+      const native = { message_thread_id: 77 };
+      await expect(select("thread-delete", "-1001", native)).rejects.toThrow(/unavailable/);
+      await expect(select("thread-close", "-1001", 88, "parent")).rejects.toThrow(/unavailable/);
+      expect.soft(await select("thread-delete", "-1001", native, undefined, undefined, "direct-operator")).toBe("builds");
       expect.soft(await select("topic-edit", "-1001", { messageThreadId: 88 })).toBe("releases");
       expect.soft(await select("topic-create", "-1001", { chatId: -1002 })).toBe("builds");
       for (const ids of [

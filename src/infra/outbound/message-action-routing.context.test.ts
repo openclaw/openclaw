@@ -51,14 +51,24 @@ describe("runMessageAction context isolation", () => {
     expect(result).toMatchObject({ kind: "send", to: "U123" });
   });
 
-  it("blocks cross-context UI handoff for thread-reply to another workspace channel", async () => {
-    const result = await runDryAction({
+  it("refuses a thread reply preview when the workspace only advertises reads", async () => {
+    await expect(runDryAction({
       cfg: workspaceConfig,
       action: "thread-reply",
       actionParams: { channel: "workspace", target: "C99999999", message: "hi" },
       toolContext: workspaceContext,
+    })).rejects.toThrow(/thread-reply is unavailable/);
+    expect(handleWorkspaceAction).not.toHaveBeenCalled();
+  });
+
+  it("previews another thread when the account supports replies", async () => {
+    const result = await runDryAction({
+      cfg: { channels: { threadchat: {} } } as OpenClawConfig,
+      action: "thread-reply",
+      actionParams: { channel: "threadchat", target: "T2", message: "hi" },
+      toolContext: { currentChannelProvider: "threadchat", currentChannelId: "T1" },
     });
-    expect(result.kind).toBe("action");
+    expect(result).toMatchObject({ kind: "action", channel: "threadchat" });
   });
 
   it.each([
