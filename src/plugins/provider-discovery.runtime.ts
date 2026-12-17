@@ -6,7 +6,12 @@ import { shouldRejectHardlinkedPluginFiles } from "./hardlink-policy.js";
 import { loadManifestMetadataSnapshot } from "./manifest-contract-eligibility.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import { isJavaScriptModulePath } from "./native-module-require.js";
-import { getPluginCache, getPluginMetadataSnapshotCache, withPluginCache } from "./plugin-cache.js";
+import {
+  getPluginCache,
+  getPluginMetadataSnapshotCache,
+  type PluginCache,
+  withPluginCache,
+} from "./plugin-cache.js";
 import { withProfile } from "./plugin-load-profile.js";
 import { preparePluginModule } from "./plugin-module-loader-cache.js";
 import { resolvePluginRuntimeArtifact } from "./plugin-runtime-artifact-resolution.js";
@@ -51,6 +56,15 @@ type ProviderDiscoveryEntryResult = {
   entryPluginIds: Set<string>;
   runtimeManifestCatalogProviders: Map<string, Set<string>>;
 };
+
+export class ProviderDiscoveryCacheMismatchError extends Error {
+  constructor(
+    readonly pluginCache: PluginCache,
+    cause: unknown,
+  ) {
+    super("Provider discovery entry belongs to another plugin cache", { cause });
+  }
+}
 
 function normalizeDiscoveryModule(value: ProviderDiscoveryModule): ProviderPlugin[] {
   const resolved =
@@ -237,26 +251,16 @@ function prepareManifestCatalogDiscovery(
   return { providers, runtimeManifestCatalogProviders };
 }
 
-export function resolveProviderDiscoveryMetadataSnapshot(
-  params: Pick<
-    ResolveRuntimePluginDiscoveryProvidersParams,
-    "config" | "env" | "workspaceDir" | "pluginMetadataSnapshot"
-  >,
-) {
-  return (
+function resolveProviderDiscoveryEntryPlugins(
+  params: Omit<ResolveRuntimePluginDiscoveryProvidersParams, "includeSyntheticAuthProviders">,
+): ProviderDiscoveryEntryResult {
+  const metadataSnapshot =
     params.pluginMetadataSnapshot ??
     loadManifestMetadataSnapshot({
       config: params.config ?? {},
       env: params.env ?? process.env,
       ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
-    })
-  );
-}
-
-function resolveProviderDiscoveryEntryPlugins(
-  params: Omit<ResolveRuntimePluginDiscoveryProvidersParams, "includeSyntheticAuthProviders">,
-): ProviderDiscoveryEntryResult {
-  const metadataSnapshot = resolveProviderDiscoveryMetadataSnapshot(params);
+    });
   const registry = metadataSnapshot.index;
   const manifestRegistry = metadataSnapshot.manifestRegistry;
   const pluginIds = resolveDiscoveredProviderPluginIds({
@@ -316,14 +320,9 @@ function resolveProviderDiscoveryEntryPlugins(
         params.prepareDiscoveryEntries === true &&
         error instanceof PluginSetupPreparationRequiredError
       ) {
-        // Preparation lands in the reader's cache; a different entry cache would never satisfy the retry.
+        // Preparation lands in the reader's cache; the reader reruns once in the snapshot's cache.
         if (entryCache !== getPluginCache()) {
-          throw new Error(
-            "Provider discovery preparation ran outside its metadata snapshot cache",
-            {
-              cause: error,
-            },
-          );
+          throw new ProviderDiscoveryCacheMismatchError(entryCache, error);
         }
         throw error;
       }
@@ -441,13 +440,7 @@ export function planPluginDiscoveryRuntime(
 export function resolvePluginDiscoveryProvidersRuntime(
   params: ResolveRuntimePluginDiscoveryProvidersParams,
 ): ProviderPlugin[] {
-  return completePluginDiscoveryProviders(params, planPluginDiscoveryRuntime(params));
-}
-
-export function completePluginDiscoveryProviders(
-  params: ResolveRuntimePluginDiscoveryProvidersParams,
-  plan: ProviderDiscoveryPlan,
-): ProviderPlugin[] {
+  const plan = planPluginDiscoveryRuntime(params);
   if (plan.kind === "entries" && params.discoveryEntriesOnly === true) {
     return plan.providers;
   }
@@ -456,8 +449,9 @@ export function completePluginDiscoveryProviders(
       ? (params.onlyPluginIds ??
         sortUniqueStrings(plan.providers.flatMap(({ pluginId }) => (pluginId ? [pluginId] : []))))
       : plan.pluginIds;
+  const { prepareDiscoveryEntries: _prepare, ...providerParams } = params;
   const fullProviders = resolvePluginProvidersCore({
-    ...params,
+    ...providerParams,
     env: params.env ?? process.env,
     ...(onlyPluginIds ? { onlyPluginIds } : {}),
     ...(plan.kind === "entries" ? { registryScope: "loaded" } : {}),
