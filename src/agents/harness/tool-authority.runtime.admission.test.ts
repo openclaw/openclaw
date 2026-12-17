@@ -116,10 +116,10 @@ describe("host-prepared embedded tool authority", () => {
       };
       const absentRequesterKeys: Extract<
         keyof AgentHarnessAttemptParamsV2,
-        "delegatedCreatorProfileId"
+        "delegatedCreatorProfileId" | "groupParentId"
       > extends never
-        ? readonly ["delegatedCreatorProfileId"]
-        : never = ["delegatedCreatorProfileId"];
+        ? readonly ["delegatedCreatorProfileId", "groupParentId"]
+        : never = ["delegatedCreatorProfileId", "groupParentId"];
       const capture = requesterOrigin.captureRequesterOrigin;
       const originSpy = vi
         .spyOn(requesterOrigin, "captureRequesterOrigin")
