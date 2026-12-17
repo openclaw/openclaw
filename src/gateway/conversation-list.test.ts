@@ -375,6 +375,14 @@ describe("runGatewayConversationList", () => {
     expect(await fixture.run({ threads: preview })).toMatchObject({
       threads: { import: { alreadyKnown: 2 } },
     });
+    const mixed = [{ id: "13" }, { id: "14", name: "Design" }, { id: "12" }];
+    expect(await fixture.run({ threads: { ...threads, import: { entries: mixed, apply: true } } })).toMatchObject({
+      threads: { import: { targets: ["chat/13", "chat/14", "chat/12"], alreadyKnown: 2, applied: true } },
+    });
+    expect(conversationRegistry.registerConversationAddresses).toHaveBeenCalledTimes(2);
+    expect(fixture.discovered).toMatchObject([
+      { deliveryTarget: "chat/14", label: "Design", metadata: { threadSource: "imported" } },
+    ]);
     expect(onRegistered).not.toHaveBeenCalled();
   });
 

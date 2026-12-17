@@ -40,15 +40,14 @@ async function planThreadImport(
   channel: string,
   accountId: string,
 ) {
-  const wanted = new Map<string, string>();
-  const targets = addresses.map((identity) => {
+  const wanted = new Map<string, { threadId: string; identity: ConversationIdentity }>();
+  for (const identity of addresses) {
     const entry = listing.resolve({ target: identity.deliveryTarget, threadId: identity.threadId });
     if (!entry || wanted.has(entry.target)) {
       throw new Error("The requested thread changed during import. Preview it again.");
     }
-    wanted.set(entry.target, entry.threadId);
-    return entry.target;
-  });
+    wanted.set(entry.target, { threadId: entry.threadId, identity });
+  }
   // Sessions can carry the thread separately from the parent. Match the channel's
   // resolved address so importing the embedded form preserves the original ref and label.
   const known = new Set<string>();
@@ -56,7 +55,7 @@ async function planThreadImport(
   // first list. Import must give the same preview before and after that read.
   for (const candidate of listing.entries) {
     const entry = listing.resolve({ target: candidate.id.trim() });
-    if (entry && wanted.get(entry.target) === entry.threadId) {
+    if (entry && wanted.get(entry.target)?.threadId === entry.threadId) {
       known.add(entry.target);
     }
   }
@@ -65,17 +64,17 @@ async function planThreadImport(
       return false;
     }
     const entry = listing.resolve(row);
-    if (!entry || wanted.get(entry.target) !== entry.threadId) {
+    if (!entry || wanted.get(entry.target)?.threadId !== entry.threadId) {
       return false;
     }
     known.add(entry.target);
     return true;
   });
   return {
-    targets,
+    targets: [...wanted.keys()],
     saved,
     alreadyKnown: known.size,
-    missing: addresses.filter((_, index) => !known.has(targets[index])),
+    missing: [...wanted].flatMap(([target, { identity }]) => (known.has(target) ? [] : [identity])),
   };
 }
 
