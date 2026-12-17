@@ -21,6 +21,7 @@ import {
   clearGatewayContextResolver,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { extractFirstTextBlock } from "../../shared/chat-message-content.js";
 import { linkOpenClawIdUserProfile } from "../../state/user-profile-openclaw-id.worker.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
@@ -475,15 +476,17 @@ it("edits the requester’s personal automations from any conversation without b
             alice,
             privateChat,
             async (tools) => {
-              const run = tools.invoke(AUTOMATIONS_TOOL_NAME, {
-                action: "run",
-                runMode: "due",
-                jobId: uiJob.id,
-              });
-              if (transport === "embedded" && permission.scopes?.includes("operator.read")) {
-                await expect.soft(run).resolves.toMatchObject({ details: { gated: true } });
-              } else {
-                await expect.soft(run).rejects.toThrow();
+              for (const action of permission.readOnly ? ["run"] : ["run", "runs"]) {
+                const result = tools.invoke(AUTOMATIONS_TOOL_NAME, {
+                  action,
+                  ...(action === "run" ? { runMode: "due" } : {}),
+                  jobId: uiJob.id,
+                });
+                if (transport === "embedded" && permission.scopes?.includes("operator.read")) {
+                  await expect.soft(result).resolves.toMatchObject({ details: { gated: true } });
+                } else {
+                  await expect.soft(result).rejects.toThrow();
+                }
               }
               expect.soft(enqueue).not.toHaveBeenCalled();
             },
@@ -501,29 +504,58 @@ it("edits the requester’s personal automations from any conversation without b
       }
     }
   }
-  await turn(
-    alice,
-    privateChat,
-    async (tools) => {
-      await tools.invoke(AUTOMATIONS_TOOL_NAME, {
-        action: "update",
-        jobId: uiJob.id,
-        job: { payload: { kind: "agentTurn", message: "Edited dashboard watch", toolsAllow: [] } },
-      });
-      expect(
-        await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "run", jobId: uiJob.id }),
-      ).toMatchObject({
-        details: { ok: true, enqueued: true, run: { status: "ok" } },
-      });
-      expect(
-        await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "runs", jobId: uiJob.id }),
-      ).toMatchObject({
-        details: { entries: [{ jobId: uiJob.id, status: "ok" }] },
-      });
-    },
-    "embedded",
-    true,
-  );
+  for (const transport of ["embedded", "cli"] as const) {
+    if (transport === "cli") {
+      await ensureMcpLoopbackServer();
+    }
+    try {
+      await turn(
+        alice,
+        privateChat,
+        async (tools) => {
+          await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+            action: "update",
+            jobId: uiJob.id,
+            job: {
+              payload: { kind: "agentTurn", message: "Edited dashboard watch", toolsAllow: [] },
+            },
+          });
+          const invoke = async (args: Record<string, unknown>): Promise<unknown> => {
+            const result = await tools.invoke(AUTOMATIONS_TOOL_NAME, args);
+            return JSON.parse(expectDefined(extractFirstTextBlock(result), "automation result"));
+          };
+          expect(await invoke({ action: "run", jobId: uiJob.id })).toMatchObject({
+            ok: true,
+            ran: false,
+            reason: "not-due",
+            note: expect.stringContaining('runMode: "force"'),
+          });
+          expect(
+            await invoke({
+              action: "run",
+              runMode: "force",
+              jobId: uiJob.id,
+            }),
+          ).toMatchObject({
+            ok: true,
+            enqueued: true,
+            run: { status: "ok" },
+          });
+          expect(await invoke({ action: "runs", jobId: uiJob.id })).toMatchObject({
+            entries: expect.arrayContaining([
+              expect.objectContaining({ jobId: uiJob.id, status: "ok" }),
+            ]),
+          });
+        },
+        transport,
+        true,
+      );
+    } finally {
+      if (transport === "cli") {
+        await closeMcpLoopbackServer();
+      }
+    }
+  }
   expect((await fixture.read()).find((j) => j.id === uiJob.id)).toMatchObject({
     enabled: true,
     ownerProfileId: alice,
@@ -545,21 +577,42 @@ it("edits the requester’s personal automations from any conversation without b
   );
   expect(command.ownerProfileId).toBe(alice);
   await cronService.update(original.id, { ownerProfileId: bob });
-  await turn(
-    alice,
-    privateChat,
-    async (tools) => {
-      for (const jobId of [original.id, command.id]) {
-        for (const action of ["run", "runs"]) {
-          await expect(tools.invoke(AUTOMATIONS_TOOL_NAME, { action, jobId })).rejects.toThrow(
-            /not found/i,
-          );
+  const rejectedEnqueue = vi.spyOn(cronService, "enqueueRun");
+  try {
+    for (const transport of ["embedded", "cli"] as const) {
+      if (transport === "cli") {
+        await ensureMcpLoopbackServer();
+      }
+      try {
+        await turn(
+          alice,
+          privateChat,
+          async (tools) => {
+            for (const jobId of [original.id, command.id]) {
+              for (const action of ["run", "runs"]) {
+                await expect(
+                  tools.invoke(AUTOMATIONS_TOOL_NAME, {
+                    action,
+                    jobId,
+                    ...(action === "run" ? { runMode: "force" } : {}),
+                  }),
+                ).rejects.toThrow(/not found/i);
+              }
+            }
+          },
+          transport,
+          true,
+        );
+        expect(rejectedEnqueue).not.toHaveBeenCalled();
+      } finally {
+        if (transport === "cli") {
+          await closeMcpLoopbackServer();
         }
       }
-    },
-    "embedded",
-    true,
-  );
+    }
+  } finally {
+    rejectedEnqueue.mockRestore();
+  }
   await turn(bob, byBob, async (tools) => {
     await tools.invoke(AUTOMATIONS_TOOL_NAME, {
       action: "update",
