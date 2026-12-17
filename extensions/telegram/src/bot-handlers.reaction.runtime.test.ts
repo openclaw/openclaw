@@ -485,14 +485,22 @@ describe("registerTelegramReactionHandler forum topic recovery", () => {
           runtime.resolveCachedMessageThreadSpec,
         );
         await registerHandler(cfg)({ ...privateTopicReaction(), me: { has_topics_enabled: true } });
+        expect(resolveCachedMessageThreadSpec).toHaveBeenCalledExactlyOnceWith({
+          chatId: 5678,
+          messageId: REACTED_MESSAGE_ID,
+        });
+        expect(await resolveCachedMessageThreadSpec.mock.results[0]?.value).toEqual({
+          threadSpec: thread,
+          isTopicMessage: evidence !== "reply",
+        });
       } finally {
         resetTelegramMessageCacheForTest();
         await cleanup();
       }
+      const sessionKey = `agent:${agent}:telegram:direct:5678:thread:5678:77`;
       expect(enqueueRoutedSystemEvent).toHaveBeenCalledOnce();
-      expect(peekSystemEventEntries(`agent:${agent}:telegram:direct:5678:thread:5678:77`)).toEqual([
-        privateTopicEvent(),
-      ]);
+      expect(enqueueRoutedSystemEvent.mock.calls[0]?.[1]).toMatchObject({ agentId: agent, sessionKey });
+      expect(peekSystemEventEntries(sessionKey)).toEqual([privateTopicEvent()]);
     },
   );
 
