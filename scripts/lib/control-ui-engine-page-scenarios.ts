@@ -35,12 +35,18 @@ import {
 } from "../../ui/src/test-helpers/transcripts.test-support.ts";
 import { parityBaseScenario, parityWorkboardScenario } from "../control-ui-parity/fixtures.ts";
 import { dataActivityScenarios } from "./control-ui-data-activity-scenarios.ts";
-import { dataCatalogScenarios } from "./control-ui-data-catalog-scenarios.ts";
+import { dataCatalogScenarios, dataCatalogSkillCard } from "./control-ui-data-catalog-scenarios.ts";
 import {
   engineProbeInitScript,
   waitForEngineTranscript,
   type EngineScenario,
 } from "./control-ui-engine-boot-scenarios.ts";
+import {
+  filterInstalledDiscoverySkills,
+  openInstalledDiscoverySkills,
+  waitForEnginePageReady as ready,
+  type EnginePageReadiness,
+} from "./control-ui-engine-page-interactions.ts";
 import { frames } from "./control-ui-interaction-navigation.ts";
 import { interactionScenarios } from "./control-ui-interaction-scenarios.ts";
 import type {
@@ -51,21 +57,15 @@ import { workboardResourceRoute } from "./control-ui-workboard-resource-fixture.
 
 type PageAction = {
   label: string;
+  prepare?: InteractionScenario["prepare"];
   run: InteractionScenario["run"];
 };
 type NoChangeAction = PageAction & {
   kind: "push" | "refresh" | "poll" | "presence-push" | "model-push";
-  prepare?: InteractionScenario["prepare"];
 };
-type PageDefinition = {
-  ready: string;
+type PageDefinition = EnginePageReadiness & {
   pathname?: string;
-  rows?: { selector: string; minimum: number; totalSelector?: string };
-  /** Keep the measurement open through incremental mounting, after first visibility. */
-  completion?: { selector: string; minimum: number; maximum?: number }[];
-  /** First rows can precede the code font's final layout. */
   fontFamily?: string;
-  landed?: RouteId;
   search?: string;
   action?: PageAction;
   actionUnavailable?: string;
@@ -104,6 +104,7 @@ export const enginePageFixtureCounts = {
   catalog: 1000,
   approvals: 200,
   worktrees: 300,
+  projects: 300,
   workshop: 300,
   workshopChanges: 50,
   apps: 100,
@@ -131,14 +132,12 @@ declare global {
   }
 }
 
-/** Observe emitted bundles without replacing the terminal runtime or adding a product hook. */
 function installTerminalOutputProbe() {
   const marker = "OpenClaw mock terminal";
   const entries = new Map<
     HTMLCanvasElement,
     { tail: string; drawnAtMs: number; visibleAtMs: number }
   >();
-  // The wrapper below forwards each call with its original canvas receiver.
   // oxlint-disable-next-line typescript/unbound-method
   const fillText = CanvasRenderingContext2D.prototype.fillText;
   CanvasRenderingContext2D.prototype.fillText = function (...args) {
@@ -205,6 +204,7 @@ async function waitForTerminalOutput(page: Page) {
   return output;
 }
 const excluded: Partial<Record<RouteId, string>> = {
+  access: "Remote access exists only while OpenClaw ID is on; its Access e2e suites own it.",
   chat: "Chat transcript is owned by the active transcript lane.",
   dashboard: "Board and Board tabs are owned by the active Board lane.",
   usage: "Usage is owned by the active Usage lane.",
@@ -547,7 +547,6 @@ const definitions: Partial<Record<RouteId, PageDefinition>> = {
     action: {
       label: "Type a search to filter 200 dashboards to one match",
       run: async (page) => {
-        // Native typing attributes expected result reflow to user input; fill() does not.
         await page
           .locator("openclaw-dashboards-page input[type=search]")
           .pressSequentially("Interaction 0995");
@@ -731,7 +730,7 @@ const definitions: Partial<Record<RouteId, PageDefinition>> = {
       "The measured action edits the access value; provider activation and verification are excluded.",
   },
   plugins: {
-    ready: "openclaw-plugins-page .plugin-catalog-card",
+    ready: "openclaw-plugins-page .plugin-catalog-card[data-plugin-id]",
     source: requiredScenario(dataCatalogScenarios, "data-catalog-category-first-render"),
     action: {
       label: "Open the Tools catalog category",
@@ -783,7 +782,6 @@ const definitions: Partial<Record<RouteId, PageDefinition>> = {
         const input = page.locator('openclaw-profile-page input[aria-label="Display name"]');
         const before = (await gateway.getRequests("users.setDisplayName")).length;
         const readsBefore = (await gateway.getRequests("users.self")).length;
-        // Saving refreshes the authoritative profile after applying the write receipt.
         await gateway.setMethodResponse("users.self", { profile: savedProfile });
         await input.fill("Synthetic census profile");
         await input.press("Enter");
@@ -877,25 +875,16 @@ const definitions: Partial<Record<RouteId, PageDefinition>> = {
     },
   },
   skills: {
-    ready: ".skill-discovery [data-skill-id]",
+    ready: '.skill-installed-shelf data[value="1000"]',
     rows: {
-      selector: ".skill-discovery [data-skill-id]",
-      minimum: 1000,
-      totalSelector: ".skill-discovery [aria-setsize]",
+      selector:
+        '.skill-discovery [data-catalog-section="clawhub"] [aria-busy="false"] [data-skill-id]',
+      minimum: 20,
     },
     action: {
-      label: "Filter discovered skills to one installed skill",
-      run: async (page) => {
-        await page.locator(".skill-discovery input[type=search]").fill("Data skill 0999");
-        await page.waitForFunction(() => {
-          const rows = document.querySelectorAll(".skill-discovery [data-skill-id]");
-          return (
-            rows.length === 1 && rows[0]?.getAttribute("data-skill-id") === "local:data-skill-0999"
-          );
-        });
-        await frames(page);
-        return { matchingSkills: 1 };
-      },
+      label: "Filter 1,000 installed skills to one match from discovery",
+      prepare: openInstalledDiscoverySkills,
+      run: filterInstalledDiscoverySkills,
     },
   },
   "skill-settings": {
@@ -955,6 +944,11 @@ const definitions: Partial<Record<RouteId, PageDefinition>> = {
       'openclaw-worktrees-page input[aria-label="Repository"]',
     ),
   },
+  projects: {
+    ready: "openclaw-projects-page tbody tr",
+    rows: { selector: "openclaw-projects-page tbody tr", minimum: 300 },
+    action: click("openclaw-projects-page tbody tr", ".projects-detail"),
+  },
   workboard: {
     ready: ".workboard-card",
     action: workboardCardMenu,
@@ -986,6 +980,11 @@ const definitions: Partial<Record<RouteId, PageDefinition>> = {
         return { matchingTemplates: 1 };
       },
     },
+  },
+  roles: {
+    ready: ".settings-workspace .settings-section",
+    actionUnavailable:
+      "Role changes rewrite Gateway config and reconnect people; listing is measured.",
   },
   about: {
     ready: "openclaw-about-page",
@@ -1104,7 +1103,7 @@ const definitions: Partial<Record<RouteId, PageDefinition>> = {
     completion: [{ selector: 'openclaw-config-page [aria-busy="true"]', minimum: 0, maximum: 0 }],
   },
   sessions: {
-    ready: ".sessions-table .session-data-row",
+    ready: ".session-list .session-row",
     source: requiredScenario(interactionScenarios, "sessions-search"),
     action: {
       label: "Search 1,000 sessions and present the matching row",
@@ -1158,7 +1157,6 @@ function unchangedPush(
         { event, payload },
       );
       await gateway.waitForRequest(method, { after: before });
-      // Config delivery also owns a 100ms roster debounce; include its resulting publication.
       if (rosterBefore !== null) {
         await gateway.waitForRequest("agents.list", { after: rosterBefore });
       }
@@ -1180,7 +1178,6 @@ const unchangedPresence = Array.from({ length: 30 }, (_, index) => ({
   ts: time,
 }));
 
-/** Diagnostic-only actions: fresh transport values, unchanged domain contents. */
 function noChangeActions(id: RouteId): NoChangeAction[] {
   const configPush = unchangedPush("config.changed", {}, "config.get");
   const actions: NoChangeAction[] = [configPush];
@@ -1309,18 +1306,16 @@ function createPageFixture(
     };
     const templates = templateEntries();
     const templateCategories = [
-      "personal",
-      "health",
+      "engineering",
+      "operations",
+      "household",
+      "entertainment",
       "travel",
       "productivity",
       "research",
-      "engineering",
-      "governance",
-      "operations",
-      "finance",
+      "health",
       "sales",
       "product",
-      "people",
       "other",
     ];
     const environments: EnvironmentSummary[] = [
@@ -1388,6 +1383,7 @@ function createPageFixture(
           "skills.workshop.list",
           "skills.workshop.changes",
           "skills.workshop.read",
+          ...(id === "skills" ? ["skills.skillCard"] : []),
           "skills.search",
           "secrets.store.set",
           "users.setDisplayName",
@@ -1397,6 +1393,7 @@ function createPageFixture(
           "device.pair.list",
           "environments.list",
           "worktrees.list",
+          "projects.list",
           "approval.history",
           "exec.approval.grants.list",
           "transcripts.status",
@@ -1480,6 +1477,15 @@ function createPageFixture(
             lastActiveAt: time - index * 1000,
           })),
         },
+        "projects.list": {
+          projects: Array.from({ length: quantity.projects }, (_, index) => ({
+            id: `census-${index}`,
+            displayName: `census-project-${index}`,
+            source: "registered",
+            repositoryIdentity: `census/project-${index}`,
+            repoRoot: `/synthetic/projects/${index}`,
+          })),
+        },
         "skills.workshop.list": {
           agentId: "main",
           mode: "auto",
@@ -1513,7 +1519,37 @@ function createPageFixture(
           content: "# Census skill\n\nReview source and verify behavior.\n",
           files: ["SKILL.md"],
         },
-        "skills.search": { results: [] },
+        ...(id === "skills"
+          ? {
+              "skills.skillCard": {
+                cases: [
+                  {
+                    match: { skillKey: dataCatalogSkillCard.skillKey },
+                    response: dataCatalogSkillCard,
+                  },
+                ],
+              },
+            }
+          : {}),
+        "skills.search": {
+          cases: [
+            { match: { query: "Data skill 0999", limit: 20 }, response: { results: [] } },
+            {
+              match: { limit: 20 },
+              response: {
+                results: Array.from({ length: 20 }, (_, index) => ({
+                  slug: `registry-skill-${index}`,
+                  installRef: `@census/registry-skill-${index}`,
+                  displayName: `Registry skill ${index}`,
+                  summary: "Synthetic registry skill for discovery.",
+                  registry: "https://clawhub.example.invalid",
+                  ownerHandle: "census",
+                  score: 1,
+                })),
+              },
+            },
+          ],
+        },
         "models.authStatus": {
           ts: time,
           providers: [
@@ -1743,66 +1779,6 @@ async function navigate(page: Page, id: RouteId, search = "") {
     { id, pathname: pathForRoute(id), search },
   );
 }
-async function ready(page: Page, id: RouteId, definition: PageDefinition) {
-  await waitForControlUiRoute(page, { routeId: definition.landed ?? id });
-  await page
-    .locator(definition.ready)
-    .filter({ visible: true })
-    .first()
-    .waitFor({ state: "visible" });
-  if (definition.rows) {
-    await page.waitForFunction(
-      ({ selector, minimum, totalSelector }) =>
-        document.querySelectorAll(selector).length >= minimum ||
-        Boolean(
-          totalSelector &&
-          [...document.querySelectorAll(totalSelector)].some(
-            (row) => row.getAttribute("aria-setsize") === String(minimum),
-          ),
-        ),
-      definition.rows,
-    );
-  }
-  if (definition.completion) {
-    await page.waitForFunction(
-      (requirements) =>
-        requirements.every(({ selector, minimum, maximum }) => {
-          const count = document.querySelectorAll(selector).length;
-          return count >= minimum && (maximum === undefined || count <= maximum);
-        }),
-      definition.completion,
-    );
-  }
-  if (id === "cloud-workers") {
-    await page.waitForFunction(() => {
-      const reads: { rpcs: ColdLoadRpcRecord[]; pendingMethods: string[]; queued: number } =
-        Reflect.get(window, "__coldLoad").read();
-      const completed = reads.rpcs.filter(
-        (rpc) =>
-          rpc.method === "environments.list" && rpc.responseOk && rpc.dispatchMs !== undefined,
-      );
-      return (
-        reads.queued === 0 &&
-        !reads.pendingMethods.includes("environments.list") &&
-        completed.some(
-          ({ params }) =>
-            params !== null &&
-            typeof params === "object" &&
-            "projection" in params &&
-            params.projection === "profiles",
-        ) &&
-        completed.some(
-          ({ params }) =>
-            params !== null &&
-            typeof params === "object" &&
-            "includePreparedDetails" in params &&
-            params.includePreparedDetails === true,
-        )
-      );
-    });
-  }
-  await frames(page);
-}
 export async function collectEnginePageStructure(page: Page): Promise<InteractionEvidence> {
   return page
     .locator(".content")
@@ -1908,14 +1884,10 @@ async function measureVisit(
           if (readyFrames >= 2) {
             readyMs ??= performance.now() - started;
           }
-          // General redirects to the Language anchor. Controls can be ready
-          // before its smooth scroll finishes. A busy frame can pause scrolling,
-          // so require its destination as well as consecutive stable frames.
           const anchorTop =
             routeId === "config"
               ? document.getElementById("settings-language")?.getBoundingClientRect().top
               : undefined;
-          // The floating phone header reserves the anchor's scroll destination.
           const scrollPaddingTop =
             anchorTop === undefined
               ? 0
@@ -1977,7 +1949,6 @@ async function measureVisit(
   );
 }
 
-/** Recorded in the new document, so driver navigation and polling do not define readiness. */
 function installColdPageReadiness(options: { routeId: RouteId; selector: string }) {
   const timing = { startedAtMs: 0, readyMs: 0, readyAtMs: 0, contentReadyMs: 0 };
   Reflect.set(window, "__engineColdPageReadiness", timing);
@@ -1996,7 +1967,6 @@ function installColdPageReadiness(options: { routeId: RouteId; selector: string 
       visible;
     readyFrames = pageReady ? readyFrames + 1 : 0;
     if (readyFrames >= 2) {
-      // Performance time zero is this document's navigation start.
       timing.readyAtMs = performance.now();
       timing.readyMs = timing.readyAtMs;
       timing.contentReadyMs = timing.readyAtMs;
@@ -2007,7 +1977,6 @@ function installColdPageReadiness(options: { routeId: RouteId; selector: string 
   requestAnimationFrame(probe);
 }
 
-/** One fresh context per phase preserves first-visit lazy imports and isolates local drafts. */
 export function createEnginePageScenarios(
   gatewayLatencyMs = 0,
   pageOrigin: "new-session" | "chat" = "new-session",
@@ -2037,7 +2006,6 @@ export function createEnginePageScenarios(
         if (pageOrigin === "new-session") {
           return fixture;
         }
-        // Keep the boot transcript when a route replaces the fixture's other sessions.
         return {
           ...fixture,
           sessionTranscripts: {
@@ -2082,8 +2050,6 @@ export function createEnginePageScenarios(
               frameGapMs: 0,
               events: [],
             }),
-            // Successful, deterministic diagnostics keep the poll census on the data path.
-            // The existing visit/action fixtures keep their original responses.
             fixtureOverrides: (sandbox, base) => {
               const fixture = common.fixtureOverrides?.(sandbox, base) ?? {};
               return id === "debug" || id === "connection"
@@ -2174,6 +2140,7 @@ export function createEnginePageScenarios(
       prepare: async (page, gateway) => {
         await enter(page);
         await definition.source?.prepare(page, gateway);
+        await definition.action?.prepare?.(page, gateway);
       },
       run: async (page, gateway) => {
         const evidence = await definition.action!.run(page, gateway);
@@ -2282,7 +2249,6 @@ export function createEnginePageScenarios(
                   const install = document.querySelector<HTMLButtonElement>(
                     ".plugin-catalog-detail__install",
                   );
-                  // DOM readiness intentionally does not depend on the router's loader state.
                   const detailReady =
                     location.pathname === pathname &&
                     heading?.checkVisibility() &&
@@ -2619,7 +2585,6 @@ export function createEnginePageScenarios(
           });
           await frames(page);
           const mounted = { fields: await fields.count(), inputs: await inputs.count() };
-          // Native-search object leaves now have their own rows alongside the three numbers.
           assert.deepEqual(mounted, { fields: 11, inputs: 14 });
           return {
             opened: true,
@@ -2664,8 +2629,6 @@ export function createEnginePageScenarios(
       const outputEvidence = async (page: Page, target: PageDefinition) => {
         await page.evaluate(() => window.openclawEngineTerminalOutput.reset());
         const timing = await measureVisit(page, "terminal", target);
-        // Generic Terminal opens its first shell behind the Sessions picker.
-        // Select that shell; the + action would create a second one instead.
         if (!target.pathname) {
           await page.locator(firstCreateDefinition.ready).click();
         }
@@ -2762,7 +2725,6 @@ export function createEnginePageScenarios(
           await firstCreate.run(page, gateway);
           await navigate(page, "about");
           await ready(page, "about", definitions.about!);
-          // The runner settles native route preloads, network idle and fonts after prepare.
         },
         run: async (page, gateway) => {
           const openedBefore = (await gateway.getRequests("terminal.open")).length;
@@ -2928,7 +2890,6 @@ const transitionDefinitions: Partial<Record<RouteId, PageDefinition>> = {
   workboard: {
     ready: ".workboard-card",
     pathname: workboardResourceRoute,
-    // The resource fixture loads 100 cards; windowing mounts only visible rows.
     rows: { selector: ".workboard-card", minimum: 1 },
   },
   plugin: {
@@ -2942,18 +2903,19 @@ const transitionDefinitions: Partial<Record<RouteId, PageDefinition>> = {
   },
 };
 
-export const engineRouteTransitionCoverage = APP_ROUTE_IDS.map((id) => ({
+const transitionRouteIds: readonly RouteId[] = APP_ROUTE_IDS.filter((id) => id !== "access");
+
+export const engineRouteTransitionCoverage = transitionRouteIds.map((id) => ({
   id,
   path: `${transitionDefinitions[id]?.pathname ?? pathForRoute(id)}${transitionDefinitions[id]?.search ?? ""}`,
   status: "measured" as const,
 }));
 
-/** One browser context per source preserves warm route and component identities. */
 export function createEngineRouteTransitionScenarios(
   collect: EngineRouteTransitionCallback,
   targetPaths?: readonly string[],
 ): readonly EngineScenario[] {
-  const routeIds = APP_ROUTE_IDS;
+  const routeIds = transitionRouteIds;
   const targets = routeIds.map((id) => {
     const definition = transitionDefinitions[id];
     assert(definition, `Missing transition definition for ${id}`);
@@ -3023,7 +2985,6 @@ export function createEngineRouteTransitionScenarios(
   targets.push(
     ...redirects.map(({ id, search, landed, ready: redirectedReady }) => ({
       id,
-      // Inventory counts describe the whole default page, not a relocated section.
       definition: {
         ...transitionDefinitions[landed]!,
         completion: undefined,

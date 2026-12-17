@@ -24,8 +24,6 @@ function publishPressure() {
   );
 }
 
-// Publish before a subscriber exists, then collect the inactive channel. The
-// producer must retain its identity when a subscriber joins on a later turn.
 publishPressure();
 await setImmediate();
 collect();

@@ -4,7 +4,6 @@ import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { safeRealpathSync } from "../../infra/boundary-path.js";
 import { expandHomePrefix, resolveRequiredHomeDir } from "../../infra/home-dir.js";
-import { canAccess, realpathOrResolve } from "../../infra/path-existence.js";
 import {
   isIncognitoSessionKey,
   normalizeAgentId,
@@ -27,7 +26,6 @@ export type SessionStorePathScope = {
   storePath?: string;
 };
 
-/** Incognito key identity takes precedence over an explicit durable store path. */
 export function resolveExplicitSessionStorePathForScope(
   scope: SessionStorePathScope,
 ): string | undefined {
@@ -66,12 +64,15 @@ export function resolveDefaultSessionStorePath(agentId: string): string {
   return `${resolveSessionTranscriptsDirForAgent(agentId)}${path.sep}sessions.json`;
 }
 
-/** Store selectors and explicit databases share the owning agent's session artifact directory. */
 export function resolveSessionArtifactDirectory(storePath: string): string {
   const storeDir = path.dirname(storePath);
   return path.basename(storeDir) === "agent"
     ? path.join(path.dirname(storeDir), "sessions")
     : storeDir;
+}
+
+export function resolveSessionColdArchiveDirectory(storePath: string): string {
+  return path.join(resolveSessionArtifactDirectory(storePath), "cold");
 }
 
 type SessionFilePathOptions = {
@@ -123,7 +124,6 @@ function resolveSessionsDir(opts?: SessionFilePathOptions): string {
 type SessionPathProbe = { kind: "realpath" | "existing"; path: string };
 type SessionPathResolution<T> = Generator<SessionPathProbe, T, string | undefined>;
 
-// Keep containment and restored-root policy identical for sync and async callers.
 function resolveSessionPathSync<T>(steps: SessionPathResolution<T>): T {
   let step = steps.next();
   while (!step.done) {
@@ -139,21 +139,6 @@ function resolveSessionPathSync<T>(steps: SessionPathResolution<T>): T {
   return step.value;
 }
 
-async function resolveSessionPathAsync<T>(steps: SessionPathResolution<T>): Promise<T> {
-  let step = steps.next();
-  while (!step.done) {
-    const probe = step.value;
-    step = steps.next(
-      probe.kind === "realpath"
-        ? await realpathOrResolve(path.resolve(probe.path))
-        : (await canAccess(probe.path))
-          ? probe.path
-          : undefined,
-    );
-  }
-  return step.value;
-}
-
 function* resolvePathFromAgentSessionsDir(
   agentSessionsDir: string,
   candidateAbsPath: string,
@@ -162,19 +147,12 @@ function* resolvePathFromAgentSessionsDir(
     (yield { kind: "realpath", path: path.resolve(agentSessionsDir) }) ??
     path.resolve(agentSessionsDir);
   const relative = path.relative(agentBase, candidateAbsPath);
-  // The caller already resolved the candidate; resolve this fallback root for containment.
   if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
     return yield* resolveRerootedSessionPath(agentBase, candidateAbsPath);
   }
   return path.resolve(agentBase, relative);
 }
 
-// Absolute sessionFile paths recorded under another state root (restored
-// backups, moved OPENCLAW_STATE_DIR, rehearsal copies) never satisfy the
-// relative-containment check above. Re-root the canonical
-// `agents/<id>/sessions/<suffix>` tail onto the current sessions dir, but only
-// when the file exists there: genuine cross-root layouts keep their foreign
-// path via the structural fallback.
 function* resolveRerootedSessionPath(
   agentSessionsDir: string,
   candidateAbsPath: string,
@@ -199,8 +177,6 @@ function resolveSiblingAgentSessionsDir(
   baseSessionsDir: string,
   agentId: string,
 ): string | undefined {
-  // Multi-agent stores share a common .../agents/<id>/sessions shape; sibling resolution keeps
-  // persisted absolute files portable across active agent stores.
   const agentsDir = resolveAgentsDirFromSessionStorePath(
     path.join(baseSessionsDir, "sessions.json"),
   );
@@ -250,7 +226,6 @@ function resolveStructuralSessionFallbackPath(
     return undefined;
   }
   const relativeSegments = parts.slice(sessionsIndex + 1);
-  // Session transcripts are stored as direct files in "sessions/".
   if (relativeSegments.length !== 1) {
     return undefined;
   }
@@ -272,9 +247,6 @@ function* resolvePathWithinSessionsDir(
   }
   const resolvedBase = path.resolve(sessionsDir);
   const realBase = (yield { kind: "realpath", path: resolvedBase }) ?? resolvedBase;
-  // Normalize absolute paths that are within the sessions directory.
-  // Older versions stored absolute sessionFile paths in sessions.json;
-  // convert them to relative so the containment check passes.
   const realTrimmed = path.isAbsolute(trimmed)
     ? ((yield { kind: "realpath", path: trimmed }) ?? trimmed)
     : trimmed;
@@ -315,8 +287,6 @@ function* resolvePathWithinSessionsDir(
       if (resolvedFromPath) {
         return resolvedFromPath;
       }
-      // Cross-root compatibility for older absolute paths:
-      // keep only canonical .../agents/<agentId>/sessions/<file> shapes.
       const structuralFallback = resolveStructuralSessionFallbackPath(
         realTrimmed,
         extractedAgentId,
@@ -332,50 +302,7 @@ function* resolvePathWithinSessionsDir(
   return path.resolve(realBase, normalized);
 }
 
-function* resolveSessionTranscriptPathInDirSteps(
-  sessionId: string,
-  sessionsDir: string,
-  topicId?: string | number,
-): SessionPathResolution<string> {
-  const safeSessionId = validateSessionId(sessionId);
-  const safeTopicId =
-    typeof topicId === "string"
-      ? encodeURIComponent(topicId)
-      : typeof topicId === "number"
-        ? String(topicId)
-        : undefined;
-  const fileName =
-    safeTopicId !== undefined
-      ? `${safeSessionId}-topic-${safeTopicId}.jsonl`
-      : `${safeSessionId}.jsonl`;
-  if (Buffer.byteLength(fileName, "utf8") > 255) {
-    throw new Error(`Invalid session transcript filename: ${fileName}`);
-  }
-  return yield* resolvePathWithinSessionsDir(sessionsDir, fileName);
-}
-
-export function resolveSessionTranscriptPathInDir(
-  sessionId: string,
-  sessionsDir: string,
-  topicId?: string | number,
-): string {
-  return resolveSessionPathSync(
-    resolveSessionTranscriptPathInDirSteps(sessionId, sessionsDir, topicId),
-  );
-}
-
-export function resolveSessionTranscriptPath(
-  sessionId: string,
-  agentId: string,
-  topicId?: string | number,
-): string {
-  return resolveSessionTranscriptPathInDir(
-    sessionId,
-    resolveSessionTranscriptsDirForAgent(agentId),
-    topicId,
-  );
-}
-function* resolveSessionFilePathCoreSteps(
+export function* resolveSessionFilePathCoreSteps(
   sessionId: string,
   entry?: object,
   opts?: SessionFilePathOptions,
@@ -393,11 +320,9 @@ function* resolveSessionFilePathCoreSteps(
       return yield* resolvePathWithinSessionsDir(sessionsDir, candidate, {
         agentId: opts?.agentId,
       });
-    } catch {
-      // Keep handlers alive when persisted metadata is stale/corrupt.
-    }
+    } catch {}
   }
-  return yield* resolveSessionTranscriptPathInDirSteps(sessionId, sessionsDir);
+  return yield* resolvePathWithinSessionsDir(sessionsDir, `${validateSessionId(sessionId)}.jsonl`);
 }
 
 export function resolveSessionFilePathCore(
@@ -408,14 +333,6 @@ export function resolveSessionFilePathCore(
   return resolveSessionPathSync(resolveSessionFilePathCoreSteps(sessionId, entry, opts));
 }
 
-export function resolveSessionFilePathCoreAsync(
-  sessionId: string,
-  entry?: object,
-  opts?: SessionFilePathOptions,
-): Promise<string> {
-  return resolveSessionPathAsync(resolveSessionFilePathCoreSteps(sessionId, entry, opts));
-}
-
 export class SessionStoreAgentIdRequiredError extends Error {
   constructor() {
     super("Session store path requires an explicit agent id.");
@@ -423,7 +340,16 @@ export class SessionStoreAgentIdRequiredError extends Error {
   }
 }
 
-/** Resolves fixed literal paths without an owner; derived or templated paths require agentId. */
+export function expandSessionStoreAgentId(store: string, agentId?: string): string {
+  if (!store.includes("{agentId}")) {
+    return store;
+  }
+  if (!agentId?.trim()) {
+    throw new SessionStoreAgentIdRequiredError();
+  }
+  return store.replaceAll("{agentId}", normalizeAgentId(agentId));
+}
+
 export function resolveSessionStorePathCore(
   store?: string,
   opts?: { agentId?: string; env?: NodeJS.ProcessEnv },
@@ -436,14 +362,7 @@ export function resolveSessionStorePathCore(
     }
     return `${resolveSessionTranscriptsDirForAgent(opts.agentId, env, homedir)}${path.sep}sessions.json`;
   }
-  let expandedStore = store;
-  if (expandedStore.includes("{agentId}")) {
-    if (!opts?.agentId?.trim()) {
-      throw new SessionStoreAgentIdRequiredError();
-    }
-    const agentId = normalizeAgentId(opts.agentId);
-    expandedStore = expandedStore.replaceAll("{agentId}", agentId);
-  }
+  let expandedStore = expandSessionStoreAgentId(store, opts?.agentId);
   if (expandedStore.startsWith("~")) {
     expandedStore = expandHomePrefix(expandedStore, {
       home: resolveRequiredHomeDir(env, homedir),
@@ -451,7 +370,6 @@ export function resolveSessionStorePathCore(
       homedir,
     });
   }
-  // Service working directories vary; configuration must select the same store after a restart.
   return path.isAbsolute(expandedStore)
     ? path.resolve(expandedStore)
     : path.resolve(resolveStateDir(env, homedir), expandedStore);

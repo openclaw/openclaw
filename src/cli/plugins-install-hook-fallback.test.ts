@@ -1,4 +1,3 @@
-// A blocked plugin install keeps its rejection while surfacing why the hook-pack probe failed.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -15,7 +14,6 @@ let state: OpenClawTestState;
 beforeEach(async () => {
   state = await createOpenClawTestState({ label: "hook-fallback-probe", layout: "split" });
   pinConfigDir();
-  // An unsupported plugins include shape blocks plugin config writes while hooks stay writable.
   await state.writeConfig({
     agents: { defaults: { workspace: state.workspaceDir } },
     plugins: { $include: "./plugins.json", enabled: false },

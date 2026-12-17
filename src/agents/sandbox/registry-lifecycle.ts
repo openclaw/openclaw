@@ -19,7 +19,7 @@ const lifetimes = new Map<string, ReturnType<typeof createLifetime>>();
 const HOUSEKEEPING_INTERVAL_MS = 5 * 60 * 1000;
 const log = createSubsystemLogger("sandbox");
 
-export type SandboxPruneCursor = { afterContainerName?: string };
+export type SandboxPruneCursor = { afterContainerName?: string; dockerCleanupDeferred?: boolean };
 type Housekeeping = (cursor: SandboxPruneCursor) => Promise<void>;
 
 type RuntimeUseTarget =
@@ -99,7 +99,6 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       if (work.isClosing && !isAsyncWorkScopeActiveHere(work.scope)) {
         return Promise.reject(new Error("Sandbox registry admission is closed"));
       }
-      // Accepted removal owns its persistence signal across scheduler cancellation.
       return work.scope.track(run);
     },
     async acquire(target: RuntimeUseTarget): Promise<Disposable> {
@@ -107,7 +106,6 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
         throw new Error("Sandbox registry admission is closed");
       }
       const selected = selectSlots(target);
-      // Reserve before waiting so a later prune cannot overtake an admitted start.
       for (const { slot } of selected) {
         slot.reservations++;
       }
@@ -219,7 +217,6 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
     stopHousekeepingTimer();
     await work.beginDrainAll();
     if (work.hasGateways) {
-      // Read admission may retire while the Gateway still owns the close prelude.
       work.reopen();
       armHousekeepingTimer();
     } else {
@@ -261,7 +258,6 @@ export function prepareSandboxRegistryClose() {
   return gateway;
 }
 
-/** A context holds its runtime scope; managed preparation also holds its exact projection. */
 export async function acquireSandboxRuntimeUse(
   target: RuntimeUseTarget,
   context = captureOpenClawStateWorkerContext(),
@@ -277,7 +273,6 @@ export async function acquireSandboxRuntimeUse(
   }
 }
 
-/** Pruning owns admission through removal; same-slot starts wait before using the runtime. */
 export function withSandboxRuntimePrune(
   entry: Pick<SandboxRegistryEntry, "sessionKey" | "workspaceDir">,
   run: (assertPruneCurrent: () => void) => Promise<void>,
@@ -290,7 +285,6 @@ export function withSandboxRuntimePrune(
   );
 }
 
-/** Background housekeeping has state-root lifetime, not the initiating turn's async context. */
 export function maybeRunSandboxRegistryHousekeeping(
   run: Housekeeping,
   context = captureOpenClawStateWorkerContext(),
@@ -299,7 +293,6 @@ export function maybeRunSandboxRegistryHousekeeping(
   return lifetime(context).maybeRunHousekeeping(run);
 }
 
-/** Revisit idle runtimes even when no later turn arrives to request another pass. */
 export function startSandboxRegistryHousekeeping(
   run: Housekeeping,
   onError: (error: unknown) => void,
@@ -310,7 +303,6 @@ export function startSandboxRegistryHousekeeping(
   lifetime(context).startHousekeeping(run, onError, request);
 }
 
-/** Provider-confirmed removal keeps only exact terminal cleanup authority after read admission closes. */
 export async function finishSandboxRegistryRemoval(
   context: OpenClawStateWorkerContext,
   identity: DatabasePathIdentity,

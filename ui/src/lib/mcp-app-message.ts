@@ -19,7 +19,6 @@ import { mcpAppMessageText } from "./mcp-app-message-content.ts";
 
 registerMcpAppEnglish();
 
-/** Translate only supported content; never drop an unknown block from a successful send. */
 export function mcpAppMessageInput(
   content: ContentBlock[],
   context: Pick<ApplicationContext, "gateway">,
@@ -67,7 +66,6 @@ export function mcpAppMessageInput(
           attachText(block.text, title.trim());
         }
       } else if (block.type === "resource_link") {
-        // Keep the resource descriptor as user-supplied data, not prose instructions.
         attachText(JSON.stringify(block, null, 2), block.title?.trim() || block.name);
       } else if (block.type === "resource" && "text" in block.resource) {
         attachText(

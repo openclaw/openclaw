@@ -1,70 +1,5 @@
-/**
- * Synthetic expired-cohort cleanup through GatewayScheduler -> managedWorktrees.gc ->
- * real Git snapshots and deletion. Never point --source or --output at real data.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/worktree-cleanup-pacing-measure.ts \
- *   --source <new-source-directory> --prepare --files 62000 --file-bytes 18432
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/worktree-cleanup-pacing-measure.ts \
- *   --source <prepared-source> --output <new-arm-directory> --worktrees 3
- *
- * Run two A/A controls followed by five serial interleaved A/B pairs. Select a pinned
- * sparse source overlay with OPENCLAW_BENCH_BASELINE_DIR. --profile writes a separate
- * main-thread CPU profile; all arms report exact main V8 allocated bytes and process
- * CPU (workers included, broker/Git children excluded). Setup/verification/drainage are untimed.
- * Only scheduled waits are virtualized: filesystem, SQLite, snapshots and removal are
- * real. Report actual owner wall time separately from the logical maintenance timeline.
- * Acceptance: <=1 candidate admission/minute, identical complete snapshot contents,
- * and no >20% per-removal CPU/allocation regression beyond A/A spread. This fixture
- * does not reproduce Linux btrfs backrefs, physical cache misses, chat latency or a
- * large transcript database: this owner resolves session metadata for the selected
- * worktrees, not transcript bodies. The fixture has 5,000 real session metadata rows.
- * Checkouts hardlink immutable synthetic files to limit disk use;
- * the one edited file is unlinked before writing. Source setup is excluded from timing.
- *
- * Reclaim-starvation mode: --scratch-clones 806 --observe-ms 30000 --psi-trace.
- * Uses real timers and a fixed observation window; clone-shaped expired scratch splits
- * the source's file count across candidates. Linux-only --psi-trace injects 1–5% full
- * pressure with 30% spikes into the production probe's /proc input; btrfs commit counters
- * stay real. kernelSamples retain uninjected host PSI. Run on btrfs with a separate
- * synthetic background IO workload to measure deletion impact; trace admission alone
- * is not a physical pressure experiment. Acceptance: baseline near-zero scratch progress,
- * candidate positive progress, no commit/loop latency regression beyond A/A spread.
- * PSI runs flush setup writes, settle for 30 seconds, then commit a small marker before
- * timing. Report both flush durations; bulk fixture writeback is not cleanup IO.
- * Warm the removal runtime's imports before timing so source-mode compilation is not
- * mistaken for steady-state Gateway latency. Cold-process figures remain separate.
- * Restart-order mode: --scratch-order --scratch-clones 6. Each old clone contains
- * the full source file count, alongside 250 old scratch files; the newest checkout
- * contains 256 fresh entries. Measures through scratch completion at GC entry with
- * virtualized pacing and hardlinked immutable fixture files, not storage throughput.
- * Recurring minute-scale maintenance is parked in this scratch-only measurement.
- * Baseline overlays the custody owner. --reuse-scratch-order reuses only a completed
- * synthetic fixture between serial arms, rebuilding removed clones outside timing.
- * Acceptance: 0 -> 6 clone removals, 256 total entries, fresh scratch unchanged.
- * Binding-starvation mode: --scratch-binding missing|stale with --scratch-order.
- * Keep one real execution live without a session key, or continuously publish
- * binding invalidations for the newest (fresh) checkout. Acceptance: the parent
- * reclaims zero, the candidate completes its 256-entry scratch budget while
- * preserving the live/fresh checkout. Report CPU/allocation and loop tails for
- * the complete phase; zero-work failures are not per-removal performance controls.
- * Worker offload comparisons include worker startup in the whole-pass measurements.
- * Overlay scratch-cleanup.ts for the baseline: both arms must remove all six
- * clones, and main CPU/allocation must fall without worsening loop tails.
- * Reuse the prior physical pressure qualification; do not interpret accelerated
- * scheduler time or these clone-shaped trees as Git or btrfs throughput evidence.
- * Seed a large isolated DB with generateTeamShapeFixture from team-shape-fixture.ts,
- * using session keys agent:main:synthetic-0 through agent:main:synthetic-4999, then
- * reuse its closed agent database with --agent-db-fixture for every measured arm.
- * The transcript owner compresses synthetic content; report physical DB bytes, not
- * the requested logical size. COPYFILE_EXCL refuses replacing an already opened DB.
- * --pending-integration prepares real local projections with MERGE_HEAD set.
- * Both arms must retain the checkout, user notes and merge state; the candidate
- * must create zero recovery refs instead of one per refused removal. Compare
- * owner wall/CPU/allocation using two A/A controls and five interleaved pairs.
- * --reuse-pending-integration reuses a completed, preserved fixture for warm retries;
- * snapshotRefUpdates counts changed recovery refs, separately from retained refs.
- */
 import assert from "node:assert/strict";
+import { createHook } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -91,6 +26,8 @@ const { values } = parseArgs({
     files: { type: "string", default: "62000" },
     "file-bytes": { type: "string", default: "18432" },
     worktrees: { type: "string", default: "3" },
+    "registry-worktrees": { type: "string", default: "0" },
+    "placement-replicas": { type: "string", default: "0" },
     profile: { type: "boolean", default: false },
     "pending-integration": { type: "boolean", default: false },
     "reuse-pending-integration": { type: "boolean", default: false },
@@ -149,6 +86,10 @@ if (values.prepare) {
 assert(values.output && global.gc, "--output and --expose-gc are required");
 const output = path.resolve(values.output);
 const worktrees = Number(values.worktrees);
+const registryWorktrees = Number(values["registry-worktrees"]);
+assert(Number.isSafeInteger(registryWorktrees) && registryWorktrees >= 0);
+const placementReplicas = Number(values["placement-replicas"]);
+assert(Number.isSafeInteger(placementReplicas) && placementReplicas >= 0);
 const scratchClones = Number(values["scratch-clones"]);
 const scratchOrder = values["scratch-order"];
 const observeMs = Number(values["observe-ms"]);
@@ -186,7 +127,6 @@ if (baseline) {
   await import("./worker-retained-heap-preload.js");
 }
 const configPath = path.join(output, "openclaw.json");
-// os.tmpdir also consults the native environment, before the isolated JS env below.
 process.env.TMPDIR = path.join(output, "tmp");
 process.env = createGatewayBenchEnv(path.join(output, "home"), configPath, {
   startupTrace: false,
@@ -292,7 +232,6 @@ for (let index = records.length; index < worktrees; index++) {
   records.push(record);
   console.error(JSON.stringify({ prepared: records.length, worktrees, files: fixture.files }));
 }
-// Put scratch last so the old owner must traverse the ordinary removal backlog first.
 const scratchRoot = path.join(
   records[scratchOrder ? 0 : records.length - 1]!.path,
   ".openclaw/tmp",
@@ -341,24 +280,86 @@ if (scratchOrder) {
   }
 }
 const sessions = 5_000;
+const censusRecords: ManagedWorktreeRecord[] = [];
+const censusLeases: Array<{ release: () => Promise<void> }> = [];
+for (let index = worktrees; index < registryWorktrees; index++) {
+  const id = `25622562-2562-4562-8562-${String(index).padStart(12, "0")}`;
+  const checkout = path.join(output, "state", "worktrees", fingerprint, id);
+  const branch = `openclaw/census-${index}`;
+  git(
+    repo,
+    "worktree",
+    "add",
+    "--quiet",
+    "--no-checkout",
+    "-b",
+    branch,
+    checkout,
+    fixture.snapshot,
+  );
+  const record: ManagedWorktreeRecord = {
+    id,
+    name: `census-${index}`,
+    repoFingerprint: fingerprint,
+    repoRoot: repo,
+    path: checkout,
+    branch,
+    baseRef: "main",
+    ownerKind: "session",
+    ownerId: `agent:main:synthetic-${index}`,
+    createdAt: 1,
+    lastActiveAt: 1,
+  };
+  await insertRegistryWorktree(process.env, record, { provisionedPaths: [] });
+  if (index < registryWorktrees / 2) {
+    fs.mkdirSync(path.join(checkout, "nested/.git"), { recursive: true });
+    fs.writeFileSync(path.join(checkout, "nested/.git/HEAD"), "ref: refs/heads/main\n");
+    const { deferFailedWorktreeRemoval } =
+      await import("../../src/agents/worktrees/registry-retirement.js");
+    await deferFailedWorktreeRemoval({
+      env: process.env,
+      id,
+      stage: "nested-repository",
+      reason: "synthetic nested repository",
+      elapsedMs: 0,
+      now: Date.now(),
+      previousAttempts: 0,
+      observed: record,
+      assertCurrent() {},
+    });
+  } else if (index === registryWorktrees - 3) {
+    const { acquireWorktreeRunLease } = await import("../../src/agents/worktrees/run-lease.js");
+    censusLeases.push(await acquireWorktreeRunLease(id));
+  } else if (index >= registryWorktrees - 2) {
+    git(repo, "worktree", "lock", "--reason", "synthetic foreign owner", checkout);
+  }
+  censusRecords.push(record);
+}
 if (values["agent-db-fixture"] && !reused) {
   const destination = resolveOpenClawAgentSqlitePath({ agentId: "main" });
   fs.mkdirSync(path.dirname(destination), { recursive: true });
-  fs.copyFileSync(
-    values["agent-db-fixture"],
-    destination,
-    fs.constants.COPYFILE_FICLONE | fs.constants.COPYFILE_EXCL,
-  );
+  if (process.platform === "darwin") {
+    assert(!fs.existsSync(destination));
+    execFileSync("/bin/cp", ["-c", "-n", values["agent-db-fixture"], destination]);
+  } else {
+    fs.copyFileSync(
+      values["agent-db-fixture"],
+      destination,
+      fs.constants.COPYFILE_FICLONE | fs.constants.COPYFILE_EXCL,
+    );
+  }
 }
 for (let offset = 0; offset < sessions; offset += 100) {
   runOpenClawAgentWriteTransaction(
     (database) => {
       for (let index = offset; index < Math.min(offset + 100, sessions); index++) {
-        const record = records[index];
+        const record = records[index] ?? censusRecords[index - worktrees];
         writeSessionEntry(database, `agent:main:synthetic-${index}`, {
-          // Preserve the canonical fixture's current transcript window.
           sessionId: `team-shape-session-${index}`,
-          updatedAt: 1,
+          updatedAt:
+            registryWorktrees && index >= registryWorktrees / 2 && index < registryWorktrees - 3
+              ? Date.now()
+              : 1,
           lifecycleRevision: `synthetic-${index}`,
           status: "done",
           ...(record
@@ -399,6 +400,66 @@ const snapshotRefsBefore = new Set(
 );
 agentDatabase.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
 const agentDatabaseBytes = fs.statSync(agentDatabase.path).size;
+if (placementReplicas) {
+  const { resolveSessionWorkerPlacementContext } =
+    await import("../../src/gateway/session-worker-placement-context.js");
+  const { capturePlacementReplicaRead } =
+    await import("../../src/gateway/worker-environments/placement-turn-authority.js");
+  const { captureOpenClawStateWorkerContext } =
+    await import("../../src/state/openclaw-state-worker-context.js");
+  const { createWorkerSessionPlacementStore } =
+    await import("../../src/gateway/worker-environments/placement-store.js");
+  const store = resolveSessionWorkerPlacementContext().workerSessionPlacementService!;
+  const writer = createWorkerSessionPlacementStore();
+  const context = captureOpenClawStateWorkerContext();
+  capturePlacementReplicaRead(context.admission.identity)(
+    Array.from({ length: placementReplicas }, (_, index) => ({
+      sessionId: `resident-${index}`,
+      sessionKey: `agent:main:resident-${index}`,
+      agentId: "main",
+      state: "local" as const,
+      executionMode: "worker-turn" as const,
+      generation: 1,
+      turnClaim: null,
+      environmentId: null,
+      activeOwnerEpoch: null,
+      workspaceBaseManifestRef: null,
+      remoteWorkspaceDir: null,
+      workerBundleHash: null,
+      lastTranscriptAckCursor: null,
+      lastLiveEventAckCursor: null,
+      recoveryError: null,
+      terminalReason: null,
+      terminalAtMs: null,
+      createdAtMs: 1,
+      updatedAtMs: 1,
+      stateChangedAtMs: 1,
+    })),
+  );
+  for (let index = 0; index < 64; index++) {
+    await writer.startDispatch({
+      sessionId: `remote-${index}`,
+      sessionKey: `agent:main:remote-${index}`,
+      agentId: "main",
+    });
+  }
+  const prepare = store.prepareMaintenancePlacements!.bind(store);
+  let publication = 0;
+  store.prepareMaintenancePlacements = async () => {
+    const inventory = await prepare();
+    await writer.releaseTurnIfOwned(
+      await writer.claimTurn({
+        sessionId: "resident-0",
+        sessionKey: "agent:main:resident-0",
+        agentId: "main",
+        owner: { kind: "local" },
+        claimId: `fixture-${++publication}`,
+        runId: `fixture-${publication}`,
+      }),
+    );
+    return inventory;
+  };
+}
 const preparationFlushMs: number[] = [];
 const pressureFiles = [1, 2, 3, 4, 5, 30].map((full) => {
   const file = path.join(output, `synthetic-psi-${full}`);
@@ -433,7 +494,6 @@ const scheduler = new GatewayScheduler({
         const timer = setTimeout(() => void run(), delayMs);
         return () => clearTimeout(timer);
       }
-      // Park the unrelated hourly recurrence; only cleanup continuation timers advance.
       if (delayMs > 10 * 60_000 || (scratchOrder && delayMs >= 60_000)) {
         return () => {};
       }
@@ -445,6 +505,19 @@ const scheduler = new GatewayScheduler({
     },
   },
 });
+const scope = scheduler.scope.bind(scheduler);
+scheduler.scope = () => {
+  const owner = scope();
+  const schedule = owner.schedule;
+  owner.schedule = (params) => {
+    const job = schedule(params);
+    if (!observeMs && params.id === "maintenance:worktrees:git") {
+      job.cancel();
+    }
+    return job;
+  };
+  return owner;
+};
 const removals: Array<{ id: string; atMs: number; wallMs: number }> = [];
 const admissions: number[] = [];
 let scratchCompleted: (() => void) | undefined;
@@ -502,6 +575,20 @@ const sampleKernel = () => {
 };
 let kernelTimer: ReturnType<typeof setInterval> | undefined;
 const loop = monitorEventLoopDelay({ resolution: 10 });
+let maxCallbackMs = 0;
+const callbackStarts = new Map<number, number>();
+const callbacks = createHook({
+  before(id) {
+    callbackStarts.set(id, performance.now());
+  },
+  after(id) {
+    const start = callbackStarts.get(id);
+    if (start !== undefined) {
+      maxCallbackMs = Math.max(maxCallbackMs, performance.now() - start);
+      callbackStarts.delete(id);
+    }
+  },
+});
 let owner: ReturnType<typeof startWorktreeMaintenance> | undefined;
 let observationTimer: ReturnType<typeof setTimeout> | undefined;
 const broker = process.platform === "linux" ? createSpawnBrokerHost() : undefined;
@@ -546,6 +633,7 @@ try {
   const cpuBefore = process.cpuUsage();
   const mainCpuBefore = process.threadCpuUsage();
   const started = performance.now();
+  callbacks.enable();
   if (scratchBinding === "stale") {
     bindingTimer = setInterval(() => {
       bindingPublications++;
@@ -590,6 +678,7 @@ try {
       }),
   );
   const wallMs = performance.now() - started;
+  callbacks.disable();
   clearInterval(bindingTimer);
   const processCpu = process.cpuUsage(cpuBefore);
   const mainCpu = process.threadCpuUsage(mainCpuBefore);
@@ -621,6 +710,10 @@ try {
   const archived = new Map(
     (await managedWorktrees.listRegistryRecords()).map((record) => [record.id, record]),
   );
+  for (const record of censusRecords) {
+    assert.equal(archived.get(record.id)?.removedAt, undefined);
+    assert(fs.existsSync(record.path));
+  }
   const trees: string[] = [];
   for (const record of observeMs || scratchOrder || pendingIntegration ? [] : records) {
     const current = archived.get(record.id);
@@ -659,6 +752,7 @@ try {
     "src/agents/worktrees/registry-read.kernel.ts",
     "src/agents/worktrees/registry-retirement.ts",
     "src/gateway/worktree-maintenance.ts",
+    "src/gateway/worker-environments/placement-read-authority.ts",
     "src/gateway/scratch-maintenance-custody.ts",
     "src/sessions/session-controller.queries.ts",
     "src/infra/host-io-pressure.ts",
@@ -679,11 +773,15 @@ try {
     diagnosticProfile: values.profile,
     node: process.version,
     platform: process.platform,
+    runtime: process.versions,
     spawnBroker: Boolean(broker),
     runtimeImportWarmupMs,
     filesPerWorktree: fixture.files,
     bytesPerWorktree: fixture.files * fixture.fileBytes,
     worktrees,
+    registryWorktrees: records.length + censusRecords.length,
+    placementReplicas,
+    maxCallbackMs,
     pendingIntegration,
     snapshotRefs: git(repo, "for-each-ref", "--format=%(refname)", "refs/openclaw/snapshots/")
       .split("\n")
@@ -740,6 +838,7 @@ try {
   fs.writeFileSync(path.join(output, "report.json"), JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report));
 } finally {
+  callbacks.disable();
   clearInterval(bindingTimer);
   releaseAgentRunContext("synthetic-scratch-binding", bindingClaim);
   clearTimeout(observationTimer);
@@ -749,6 +848,9 @@ try {
   try {
     await owner?.stop();
     await scheduler.stop();
+    for (const lease of censusLeases) {
+      await lease.release();
+    }
     await drainGlobalSingletonLifecycleState();
   } finally {
     await broker?.close();

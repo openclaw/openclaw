@@ -2,13 +2,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { REDACTED_SENTINEL } from "../config-form-utils.ts";
 import {
   createConfigCapabilityHarness,
   createConfigServerMock,
   createDeferredSetServerMock,
 } from "./config-test-harness.ts";
+import { loadHarness } from "./config-write.test-support.ts";
 
 function rejectedEdit() {
   const server = createConfigServerMock();
@@ -23,7 +23,7 @@ function rejectedEdit() {
   return {
     server,
     request,
-    ...createConfigCapabilityHarness(request as GatewayBrowserClient["request"]),
+    ...createConfigCapabilityHarness(request),
   };
 }
 
@@ -51,10 +51,7 @@ describe("field-scoped config draft cancellation", () => {
         }
         return {};
       });
-      const { runtimeConfig } = createConfigCapabilityHarness(
-        request as GatewayBrowserClient["request"],
-      );
-      await runtimeConfig.ensureLoaded();
+      const { runtimeConfig } = await loadHarness(request);
       const parent = ["plugins", "entries", "demo", "config", "search"];
       runtimeConfig.patchForm([...parent, "apiKey"], {
         source: "file",
@@ -88,10 +85,7 @@ describe("field-scoped config draft cancellation", () => {
   it("waits for a pending acknowledgement and preserves its committed value", async () => {
     vi.useFakeTimers();
     const server = createDeferredSetServerMock();
-    const { runtimeConfig } = createConfigCapabilityHarness(
-      server.request as GatewayBrowserClient["request"],
-    );
-    await runtimeConfig.ensureLoaded();
+    const { runtimeConfig } = await loadHarness(server.request);
     runtimeConfig.patchForm(["count"], 2);
     const save = runtimeConfig.flushFormChanges();
     const cancel = runtimeConfig.discardFormValue(["count"]);
@@ -163,10 +157,7 @@ describe("field-scoped config draft cancellation", () => {
         }
         return result;
       });
-      const { runtimeConfig } = createConfigCapabilityHarness(
-        request as GatewayBrowserClient["request"],
-      );
-      await runtimeConfig.ensureLoaded();
+      const { runtimeConfig } = await loadHarness(request);
       const value =
         outcome === "redacted" ? { source: "file", provider: "team", id: "/new-key" } : 2;
       runtimeConfig.patchForm(["count"], value);
@@ -221,7 +212,6 @@ describe("field-scoped config draft cancellation", () => {
     const read = createDeferred<typeof snapshot>();
     request.mockImplementationOnce(() => read.promise);
     const cancel = runtimeConfig.discardFormValue(["count"]);
-    // The applied-revision timer fires while Cancel's config.get is pending.
     await vi.advanceTimersByTimeAsync(250);
     read.reject(new Error("Config read unavailable"));
     await expect(cancel).resolves.toBe(false);

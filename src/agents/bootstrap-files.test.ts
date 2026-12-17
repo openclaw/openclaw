@@ -10,11 +10,8 @@ import {
   type SessionTranscriptRuntimeTarget,
 } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import {
-  clearInternalHooks,
-  registerInternalHook,
-  type AgentBootstrapHookContext,
-} from "../hooks/internal-hooks.js";
+import type { AgentBootstrapHookContext } from "../hooks/internal-hook-types.js";
+import { clearInternalHooks, registerInternalHook } from "../hooks/internal-hooks.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { makeTempWorkspace } from "../test-helpers/workspace.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -302,6 +299,36 @@ describe("resolveBootstrapFilesForRun", () => {
     const context = await resolveBootstrapContextForRun({ workspaceDir });
     const agentsContextFiles = context.contextFiles.filter((file) => file.path === agentsPath);
     expect(agentsContextFiles.map((file) => file.content)).toEqual(["workspace rules"]);
+  });
+
+  it("budgets execution instructions once when an extra-files hook included them", async () => {
+    const workspaceDir = await fs.realpath(
+      await workspace({
+        "AGENTS.md": "root instructions",
+        "packages/core/AGENTS.md": "project instructions",
+      }),
+    );
+    const executionWorkspaceDir = path.join(workspaceDir, "packages/core");
+    const project = path.join(executionWorkspaceDir, "AGENTS.md");
+    registerLoadedBootstrapFilesHook(["packages/*/AGENTS.md"]);
+
+    const { bootstrapFiles, contextFiles } = await resolveBootstrapContextForRun({
+      workspaceDir,
+      executionWorkspaceDir,
+    });
+
+    expect(bootstrapFiles.filter((file) => file.path === project)).toMatchObject([
+      { origin: { kind: "execution-project", rootPath: executionWorkspaceDir } },
+    ]);
+    expect(
+      contextFiles.filter((file) => file.path === project).map((file) => file.content),
+    ).toEqual(["project instructions"]);
+    expect(contextFiles).toContainEqual(
+      expect.objectContaining({
+        path: path.join(workspaceDir, "AGENTS.md"),
+        content: "root instructions",
+      }),
+    );
   });
 
   it("refreshes USER.md on every turn for long-lived sessions", async () => {

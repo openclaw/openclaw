@@ -1,6 +1,3 @@
-// OpenClawTests is hosted by the real OpenClaw app (apps/ios/project.yml).
-// Its startup reaches RootTabs, onboarding/settings, and NodeAppModel services.
-// The voice group's typography suite also reads every app/Watch Swift source.
 const sharedOwners = [
   /^apps\/ios\/Sources\//u,
   /^apps\/ios\/Resources\//u,
@@ -33,13 +30,13 @@ const voiceOwners = [
 ];
 
 const lifecycleOwners = [
+  /^apps\/ios\/UITests\/OpenClawSnapshotUITests\+Chat\.swift$/u,
   /^apps\/ios\/Tests\/QRScannerResultHandoffTests\.swift$/u,
   /^scripts\/ios-access-restart-proof\.py$/u,
   /^apps\/ios\/Tests\/(?:CloudflareAccessClientTests|CloudflareAccessBrowserPresenterTests|CloudflareAccessTransferTests|CloudflareAccessSessionStoreTests|CloudflareAccessTestTokens|ChatTypingFocusTests|ChatSendHydrationTests|SettingsHubTests|GatewayIngressControllerTests|GatewayIngressActivationTests|GatewayIngressWireTests|GatewayIngressLoginPreparationTests|GatewayAccessDeviceAuthBindingTests|GatewayAccessRestartTests|GatewayOperatorFleetTests|GatewayConnectionControllerTests|GatewayConnectionSecurityTests|GatewaySettingsStoreTests|IOSMediaArtifactLoaderTests|OpenClawTypographyTests)\.swift$/u,
-  /^apps\/shared\/OpenClawKit\/Tests\/OpenClawKitTests\/ChatComposerTextViewIOSTests\.swift$/u,
+  /^apps\/shared\/OpenClawKit\/Tests\/OpenClawKitTests\/(?:ChatComposerTextViewIOSTests|ChatSessionsCodingTests|ToolResultIngestionTransport)\.swift$/u,
 ];
 
-/** Select simulator execution only; the app and test products still compile. */
 export function resolveIosSimulatorTestSelection(
   changedPaths,
   { enabled = true, forceFull = false, fullReason = "full validation" } = {},

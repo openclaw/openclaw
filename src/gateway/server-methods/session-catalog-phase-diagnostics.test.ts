@@ -14,7 +14,10 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import * as projectionAccess from "../session-row-projection-access.js";
 import { createSessionRowProjectionFixture } from "../session-row-projection.test-support.js";
-import { catalogProvider as provider } from "./session-catalog.fixtures.test-support.js";
+import {
+  catalogProvider as provider,
+  catalogSession,
+} from "./session-catalog.fixtures.test-support.js";
 import {
   hoisted,
   resetSessionCatalogTestState,
@@ -124,7 +127,12 @@ describe("registered catalog list phase diagnostics", () => {
       listed.resolve();
       await listing.promise;
       dirty = true;
-      return [host];
+      return [
+        {
+          ...host,
+          sessions: [catalogSession("native-thread", { sessionKey: "agent:main:local" })],
+        },
+      ];
     });
     const call = start(leaderTrace);
     call.respond.mockImplementation(() => {
@@ -145,7 +153,12 @@ describe("registered catalog list phase diagnostics", () => {
       final.resolve();
       await call.completion;
       expect(call.respond).toHaveBeenCalledWith(true, {
-        catalogs: [expect.objectContaining({ id: privateText, hosts: [host] })],
+        catalogs: [
+          expect.objectContaining({
+            id: privateText,
+            hosts: [{ ...host, sessions: [catalogSession("native-thread")] }],
+          }),
+        ],
       });
       await waitForDiagnosticEventsDrained();
       expect(trustedFlags).toEqual(Array.from({ length: phases.length }, () => true));
@@ -156,7 +169,7 @@ describe("registered catalog list phase diagnostics", () => {
         { name: "sessions.catalog.list.planning", durationMs: 2, details: { threadCpuMs: 1 } },
         { name: "sessions.catalog.list.provider", durationMs: 100, details: undefined },
         { name: "sessions.catalog.list.projection_final", durationMs: 20, details: undefined },
-        { name: "sessions.catalog.list.delivery", durationMs: 3, details: { threadCpuMs: 2 } },
+        { name: "sessions.catalog.list.delivery", durationMs: 5, details: { threadCpuMs: 3 } },
       ]);
       expect(phases.every((phase) => phase.trace?.traceId === leaderTrace.traceId)).toBe(true);
     } finally {

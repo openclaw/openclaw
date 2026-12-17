@@ -8,13 +8,11 @@ import {
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach } from "vitest";
 
-/** Per-suite targets close their SQLite handles before releasing their temporary roots. */
 export function createTranscriptMirrorTestHarness() {
   const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
     afterEach(async () => {
       for (const dir of tempDirs.dirs) {
         await closeOpenClawAgentDatabasesAsync(dir);
-        // Runtime close retains validation; deleted fixtures must also retire its watchers.
         closeOpenClawAgentDatabasesForTest(dir);
       }
       cleanup();

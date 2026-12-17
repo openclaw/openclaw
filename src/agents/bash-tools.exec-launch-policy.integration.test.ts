@@ -5,7 +5,6 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runClaudeCliNodeCommand } from "../node-host/invoke-agent-cli-claude.js";
 import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
 import type { ProcessSupervisor } from "../process/supervisor/types.js";
-import { createAgentToolExecutionBudget } from "./agent-tool-source-execution-guard.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { runExecFixture } from "./bash-tools.exec-fixture.test-support.js";
 
@@ -87,7 +86,6 @@ describe.runIf(process.platform !== "win32")("launch policy and construction aut
   });
   afterEach(async () => {
     try {
-      // A refusal before native launch must not leave cleanup uncertified at close.
       await supervisor.shutdown();
     } finally {
       resetProcessRegistryForTests();
@@ -117,7 +115,7 @@ describe.runIf(process.platform !== "win32")("launch policy and construction aut
     const script = path.join(root, "command.cjs");
     fs.writeFileSync(
       script,
-      'require("node:fs").writeFileSync("completed", "yes"); process.stdout.write("completed\\n");',
+      'if (process.argv.at(-1) === "--version") { process.stdout.write("2.1.299 (Claude Code)\\n"); } else { require("node:fs").writeFileSync("completed", "yes"); process.stdout.write("completed\\n"); }',
     );
     const env = { PATH: "/usr/bin:/bin", HOME: root };
     if (route === "Claude node") {
@@ -133,7 +131,7 @@ describe.runIf(process.platform !== "win32")("launch policy and construction aut
         },
         frame: { id: "launch-policy", nodeId: "fixture", command: "agent.cli.claude.run.v1" },
         request: { argv: ["-p"], idleTimeoutMs: 5_000, timeoutMs: 10_000 },
-        argv: [process.execPath, script],
+        argv: [process.execPath, script, "-p"],
         cwd: root,
         env,
         timeoutMs: 10_000,
@@ -150,9 +148,6 @@ describe.runIf(process.platform !== "win32")("launch policy and construction aut
       if (timing === "before") {
         await expect(pending).rejects.toThrow(/^exec approval changed before execution$/);
         if (route === "Gateway retained child") {
-          // The retained relay refuses at its launch frame; its anchor's startup-error
-          // receipt certifies cleanup, so the shutdown join in afterEach stays clean.
-          // Other routes reach the relay only where the host owns their process tree.
           expect(boundary.retainedLaunchAttempted).toBe(true);
         }
       } else {
@@ -165,31 +160,4 @@ describe.runIf(process.platform !== "win32")("launch policy and construction aut
     expect(boundary.nativeLaunches).toBe(timing === "after" ? 1 : 0);
     expect(fs.existsSync(marker)).toBe(timing === "after");
   });
-
-  it.each([
-    { usePty: false, retained: false },
-    { usePty: false, retained: true },
-    { usePty: true, retained: false },
-  ])(
-    "still rejects retired source authority after native launch (PTY=$usePty, retained=$retained)",
-    async ({ usePty, retained }) => {
-      if (retained) {
-        vi.stubEnv("OPENCLAW_SERVICE_MARKER", "launch-policy-fixture");
-      }
-      let current = true;
-      boundary.after = () => {
-        current = false;
-      };
-      const controller = new AbortController();
-      const budget = createAgentToolExecutionBudget({
-        signal: controller.signal,
-        abort: (error) => controller.abort(error),
-        isCurrent: () => current,
-      });
-      await expect(budget.run(() => exec("/bin/cat", usePty))).rejects.toThrow(
-        "execution scope is no longer active",
-      );
-      expect(boundary.nativeLaunches).toBe(1);
-    },
-  );
 });

@@ -1,18 +1,3 @@
-/**
- * Real plugin file-cache acquisition/retention benchmark; no filesystem mocks.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-cache-stat-facts.ts
- *   --output .local/stat-facts-base --iterations 4 [--allocations] [--snapshot]
- * Defaults: 17,032 entries across 40 plugin directories, alternating stat/lstat,
- * including directories and symlinks. Each iteration acquires a fresh inventory;
- * the final inventory stays reachable for forced-GC retention/count measurements.
- * Run each revision separately in AB/BA order. Allocation sampling is a separate
- * pass from timing. Fixture creation, warmup, verification, GC and snapshots are
- * outside measured work. --owner can load a saved baseline plugin-cache-files.ts.
- * Output is a new owned directory; fixture files are removed after measurement.
- * Acceptance: identical verified facts/checksum, no retained native Stats/Dirent,
- * lower retained heap; report CPU/allocation tradeoffs rather than hiding them.
- * This owner benchmark does not measure Gateway latency or inventory discovery.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -121,7 +106,6 @@ function verify(cache: ReturnType<typeof createPluginCache>) {
       }
       const types = [stat.isFile(), stat.isDirectory(), stat.isSymbolicLink()];
       assert.deepEqual(types, [actual.isFile(), actual.isDirectory(), actual.isSymbolicLink()]);
-      // Identity and timestamps differ between fixture arms; equality is checked above.
       checksum.update(
         JSON.stringify([path.basename(root.rootDir), name, types, actual.mode, actual.nlink]),
       );

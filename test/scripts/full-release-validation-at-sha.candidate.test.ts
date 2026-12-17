@@ -6,6 +6,7 @@ import JSZip from "jszip";
 import { describe, expect, it } from "vitest";
 import { canonicalizeJsonValue } from "../../scripts/lib/canonical-json.mjs";
 import { semanticQualificationInputs } from "../../scripts/release-qualification-admission.mjs";
+import { fullReleaseCandidateBindingFixture } from "../helpers/full-release-candidate.js";
 import {
   createDispatchFixture,
   ghApiEndpoint,
@@ -19,8 +20,8 @@ import { publicationSelectionFixture } from "./full-release-validation-state.tes
 const P = "repos/openclaw/openclaw/actions/workflows/openclaw-release-prepare.yml/dispatches";
 const Q = "repos/openclaw/openclaw/actions/workflows/full-release-validation.yml/dispatches";
 const frozenBaselines = {
-  upgradeBaseline: "openclaw@2026.7.9",
-  upgradeSurvivorBaselines: ["openclaw@2026.6.34", "openclaw@2026.7.8", "openclaw@2026.7.9"],
+  upgradeBaseline: "openclaw@2026.7.35",
+  upgradeSurvivorBaselines: ["openclaw@2026.7.35", "openclaw@2026.7.8", "openclaw@2026.7.9"],
 };
 const npmVersionsArgs = ["view", "openclaw", "versions", "--json", "--silent", "--prefer-online"];
 
@@ -29,7 +30,223 @@ function dispatches(fixture: ReturnType<typeof createDispatchFixture>) {
 }
 
 describe("candidate-owned full release dispatch entry point", () => {
-  it("admits explicit main-provenance Q without substituting the frozen candidate", () => {
+  it.each([
+    { dryRun: false, aggregate: false },
+    { dryRun: true, aggregate: false },
+    { dryRun: false, aggregate: true },
+  ])("selects the intended route ($dryRun, aggregate: $aggregate)", ({ dryRun, aggregate }) => {
+    const publicationSelection = publicationSelectionFixture();
+    const priorQ = "b".repeat(40);
+    const f = createDispatchFixture({
+      candidateOwned: true,
+      ghRoute: "path",
+      aggregatePreview: aggregate
+        ? "Evidence reuse preview: reuse run 123 (exact-target-full-validation-v1), pending authenticated admission"
+        : undefined,
+      publicationParents: (targetSha) =>
+        [59, 58, 57, 56, 52].map((id) => ({
+          id,
+          run_attempt: 3,
+          head_sha: priorQ,
+          plan: {
+            parentRunId: String(id),
+            gates: [
+              "Prepare release npm artifacts",
+              "Qualify release npm artifacts",
+              "Prepare exact plugin npm artifacts",
+              "Prepare release Docker artifacts",
+            ].map((name) => ({
+              name,
+              result: id === 57 && name.includes("Docker") ? "failure" : "success",
+            })),
+            sourceAdmission: {
+              runId: String(id),
+              candidateSha: targetSha,
+              repository: "openclaw/openclaw",
+              targetContextRef: "release/2026.8.1",
+              validationPurpose: "publish",
+              qualificationAdmission: {},
+              publicationSelection,
+            },
+            candidate: fullReleaseCandidateBindingFixture({
+              targetSha,
+              toolingSha: priorQ,
+              releaseProfile: id === 59 ? "full" : "stable",
+              upgradeSurvivorBaseline: frozenBaselines.upgradeBaseline,
+              upgradeSurvivorBaselines: (id === 58
+                ? [frozenBaselines.upgradeBaseline]
+                : frozenBaselines.upgradeSurvivorBaselines
+              ).join(" "),
+            }),
+          },
+        })),
+    });
+    const result = f.run([
+      ...(dryRun ? ["--dry-run"] : []),
+      "-f",
+      "validation_purpose=publish",
+      "-f",
+      "publication_selection_json=" + JSON.stringify(publicationSelection),
+      "-f",
+      "qualification_baselines_json=" + JSON.stringify(frozenBaselines),
+    ]);
+    expect(result.status, result.stderr).toBe(0);
+    if (aggregate) {
+      expect(result.stdout).not.toContain("Pinned publication artifacts");
+      expect(dispatches(f)).toEqual([P, Q]);
+      const envelope = JSON.parse(f.record().admission.request.inputs.trusted_workflow_json);
+      expect(envelope.laneInputs).not.toHaveProperty("publication_artifact_source_json");
+      return;
+    }
+    expect(result.stdout, result.stderr).toContain("actions/runs/52 (attempt 3)");
+    expect(result.stderr).not.toContain("Pinned recovery unavailable");
+    if (dryRun) {
+      expect(result.stdout).toContain("publication artifacts were automatically selected");
+      expect(f.calls().some((args) => args.includes("status=success"))).toBe(true);
+      expect(dispatches(f)).toEqual([]);
+      return;
+    }
+    expect(dispatches(f)).toEqual([P, Q]);
+    const envelope = JSON.parse(f.record().admission.request.inputs.trusted_workflow_json);
+    expect(JSON.parse(envelope.laneInputs.publication_artifact_source_json)).toEqual({
+      runId: "52",
+      runAttempt: 3,
+    });
+  });
+
+  it.each([false, true])("keeps ordinary reuse without a pin (opt-out: %s)", (optOut) => {
+    const f = createDispatchFixture({ candidateOwned: true });
+    const result = f.run([
+      "--dry-run",
+      "-f",
+      "validation_purpose=publish",
+      "-f",
+      "publication_selection_json=" + JSON.stringify(publicationSelectionFixture()),
+      ...(optOut ? ["-f", "publication_artifact_source_json="] : []),
+    ]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain(
+      "Pinned recovery unavailable: no publication_artifact_source_json",
+    );
+    expect(result.stdout).toContain(
+      "Evidence reuse preview: start fresh — no prior successful validation runs",
+    );
+    expect(f.calls().some((args) => args.includes("status=success"))).toBe(true);
+    expect(
+      f
+        .calls()
+        .some(
+          (args) =>
+            ghApiEndpoint(args) === Q.replace("/dispatches", "/runs") &&
+            args.includes("status=completed"),
+        ),
+    ).toBe(!optOut);
+    expect(dispatches(f)).toEqual([]);
+  });
+
+  it.each([false, true])(
+    "protects frozen Q without the artifact lane key (explicit: %s)",
+    (explicit) => {
+      const laneInputsPath = "scripts/lib/full-release-publication-inputs.mjs";
+      const f = createDispatchFixture({
+        candidateOwned: true,
+        targetSource: {
+          [laneInputsPath]: readFileSync(laneInputsPath, "utf8").replace(
+            '      "publication_artifact_source_json",\n',
+            "",
+          ),
+        },
+      });
+      const result = f.run([
+        "-f",
+        "validation_purpose=publish",
+        "-f",
+        "publication_selection_json=" + JSON.stringify(publicationSelectionFixture()),
+        ...(explicit
+          ? ["--dry-run", "-f", 'publication_artifact_source_json={"runId":"51","runAttempt":1}']
+          : []),
+      ]);
+      const unsupported =
+        "Tooling SHA " + f.targetSha + " does not support publication_artifact_source_json";
+      if (explicit) {
+        expectDispatchFailure(result, unsupported);
+        expect(dispatches(f)).toEqual([]);
+        expect(f.refs()).toEqual([]);
+      } else {
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stderr).toContain(unsupported);
+        expect(dispatches(f)).toEqual([P, Q]);
+        const envelope = JSON.parse(f.readPayload().body.inputs.trusted_workflow_json!);
+        expect(envelope.laneInputs).not.toHaveProperty("publication_artifact_source_json");
+        expect(f.readPayload().body.inputs.reuse_evidence).toBe("true");
+      }
+      expect(
+        f.calls().some((args) => ghApiEndpoint(args) === Q.replace("/dispatches", "/runs")),
+      ).toBe(false);
+    },
+  );
+
+  it("rejects an invalid frozen mock before dispatch unless the local preflight is skipped", () => {
+    const f = createDispatchFixture({
+      candidateOwned: true,
+      targetSource: {
+        "mock-target.ts": "export const read = () => 1;\n",
+        "mock-target.test.ts": 'vi.mock("./mock-target.js", () => ({ read: vi.fn() }));\n',
+      },
+    });
+    const rejected = f.run();
+    expectDispatchFailure(rejected, "First-party mock factories must preserve real exports");
+    expect(rejected.stderr).toContain("mock-target.test.ts:1");
+    expect(dispatches(f)).toEqual([]);
+
+    const skipped = f.run(["--skip-local-mock-preflight"]);
+    expect(skipped.status, skipped.stderr).toBe(0);
+    expect(skipped.stderr).toContain(
+      `Skipping local mock-export preflight for ${f.targetSha} (--skip-local-mock-preflight)`,
+    );
+    expect(dispatches(f)).toEqual([P, Q]);
+  });
+
+  it("admits repaired P while retaining existing Q, original artifacts, and baselines", () => {
+    const f = createDispatchFixture({ candidateOwned: true, advanceMainBeforeAdmission: 1 });
+    const artifacts = { runId: "51", runAttempt: 1 };
+    const result = f.run([
+      "--workflow-sha",
+      f.workflowSha,
+      "-f",
+      "validation_purpose=publish",
+      "-f",
+      "publication_selection_json=" + JSON.stringify(publicationSelectionFixture()),
+      "-f",
+      "qualification_baselines_json=" + JSON.stringify(frozenBaselines),
+      "-f",
+      "publication_artifact_source_json=" + JSON.stringify(artifacts),
+      "-f",
+      "reuse_evidence=true",
+      "-f",
+      "rerun_group=all",
+      "-f",
+      "fail_fast=false",
+    ]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(dispatches(f)).toEqual([P, Q]);
+    expect(
+      f.calls().some((args) => ghApiEndpoint(args) === Q.replace("/dispatches", "/runs")),
+    ).toBe(false);
+    const repairedP = runGit(f.origin, ["rev-parse", "refs/heads/main"]);
+    expect(result.stderr).not.toContain("Pinned recovery unavailable");
+    expect(repairedP).not.toBe(f.workflowSha);
+    const retained = f.record();
+    expect(retained.admission.workflowSha).toBe(repairedP);
+    expect(retained.request.workflowSha).toBe(f.workflowSha);
+    expect(retained.request.targetSha).toBe(f.targetSha);
+    const envelope = JSON.parse(f.readPayload().body.inputs.trusted_workflow_json!);
+    expect(envelope.qualificationAdmission.workflowSha).toBe(repairedP);
+    expect(envelope.trustedWorkflow.sha).toBe(f.workflowSha);
+    expect(JSON.parse(envelope.laneInputs.qualification_baselines_json)).toEqual(frozenBaselines);
+    expect(JSON.parse(envelope.laneInputs.publication_artifact_source_json)).toEqual(artifacts);
+  });
+  it("admits explicit Q without substituting the frozen candidate", () => {
     const f = createDispatchFixture({ candidateOwned: true, advanceMainAfterAdmission: true });
     const result = f.run([
       "--workflow-sha",
@@ -44,7 +261,7 @@ describe("candidate-owned full release dispatch entry point", () => {
     const retained = f.record();
     const admitted = JSON.parse(readFileSync(f.admissionReceiptPath, "utf8"));
     const sent = f.readPayload().body;
-    expect(result.stdout).not.toContain("WARNING: Cross-revision diagnostics");
+    expect(result.stdout).not.toContain("WARNING: Cross-revision runs");
     expect(retained.request).toMatchObject({
       targetSha: f.targetSha,
       workflowSha: f.workflowSha,
@@ -75,15 +292,41 @@ describe("candidate-owned full release dispatch entry point", () => {
     expect(dispatches(f)).toEqual([P, Q]);
   });
 
-  it("rejects independent Q without main provenance before admission", () => {
-    const f = createDispatchFixture({ candidateOwned: true });
-    runGit(f.checkout, ["checkout", "--detach", f.targetSha]);
-    runGit(f.checkout, ["commit", "--allow-empty", "-m", "untrusted qualification"]);
-    const qualificationSha = runGit(f.checkout, ["rev-parse", "HEAD"]);
-    const result = f.run(["--workflow-sha", qualificationSha]);
-    expectDispatchFailure(result, "not reachable from current origin/main");
-    expect(dispatches(f)).toEqual([]);
-  });
+  it.each([true, false])(
+    "requires canonical off-main Q without changing C or P (pushed=%s)",
+    (pushed) => {
+      const f = createDispatchFixture({ candidateOwned: true });
+      runGit(f.checkout, ["checkout", "--detach", f.targetSha]);
+      runGit(f.checkout, ["commit", "--allow-empty", "-m", "qualification-only repair"]);
+      const qualificationSha = runGit(f.checkout, ["rev-parse", "HEAD"]);
+      if (pushed) {
+        runGit(f.checkout, [
+          "push",
+          "origin",
+          `${qualificationSha}:refs/heads/qualification-repair`,
+        ]);
+      }
+      const result = f.run(["--workflow-sha", qualificationSha]);
+      if (!pushed) {
+        expectDispatchFailure(result, "Qualification admission did not succeed");
+        expect(dispatches(f)).toEqual([P]);
+        return;
+      }
+      expect(result.status, result.stderr).toBe(0);
+      expect(dispatches(f)).toEqual([P, Q]);
+      const admitted = JSON.parse(readFileSync(f.admissionReceiptPath, "utf8"));
+      expect(admitted.request).toMatchObject({
+        candidateSha: f.targetSha,
+        qualificationSha,
+        transportRef: expect.stringMatching(
+          new RegExp(`^release-ci/${qualificationSha.slice(0, 12)}-`),
+        ),
+      });
+      expect(admitted.producer.workflowSha).toBe(f.workflowSha);
+      expect(f.readPayload().body.inputs.expected_sha).toBe(f.targetSha);
+      expect(runGit(f.origin, ["rev-parse", "refs/heads/main"])).toBe(f.workflowSha);
+    },
+  );
 
   it("rejects an incompatible publication selector before qualification or registry work", () => {
     const f = createDispatchFixture({ candidateOwned: true });
@@ -123,8 +366,8 @@ describe("candidate-owned full release dispatch entry point", () => {
           version: "2026.6.37",
           dependencies: {},
         }),
-        "CHANGELOG.md": "## 2026.6.37\n\nMaintenance release for the frozen Gateway line.\n",
       },
+      releaseNotes: "Maintenance release for the frozen Gateway line.",
     });
     const result = f.run([
       "--dry-run",
@@ -157,13 +400,7 @@ describe("candidate-owned full release dispatch entry point", () => {
         "-f",
         "validation_purpose=publish",
         "-f",
-        `publication_selection_json=${JSON.stringify({
-          route: "normal",
-          npmDistTag: "latest",
-          publishOpenclawNpm: true,
-          pluginPublishScope: "all-publishable",
-          plugins: [],
-        })}`,
+        `publication_selection_json=${JSON.stringify(publicationSelectionFixture())}`,
       ]);
 
       expect(result.status).toBe(1);
@@ -214,7 +451,7 @@ describe("candidate-owned full release dispatch entry point", () => {
     const advancedP = runGit(f.origin, ["rev-parse", "refs/heads/main"]);
     expect(advancedP).not.toBe(f.workflowSha);
     expect(result.stdout.match(/Admission P advanced with main/gu)).toHaveLength(3);
-    expect(result.stdout).not.toContain("WARNING: Cross-revision diagnostics");
+    expect(result.stdout).not.toContain("WARNING: Cross-revision runs");
     const retained = f.record();
     expect(retained.admission.workflowSha).toBe(advancedP);
     expect(retained.request.workflowSha).toBe(f.targetSha);
@@ -295,7 +532,7 @@ describe("candidate-owned full release dispatch entry point", () => {
     expect(JSON.parse(envelope.laneInputs.qualification_baselines_json)).toEqual(frozenBaselines);
     expect(admitted.baselinePolicy).toMatchObject({
       candidateVersion: "2026.8.1",
-      oldestSupportedBaseline: "2026.6.34",
+      oldestSupportedBaseline: null,
     });
     expect(f.readCalls(f.npmCallsPath)).toEqual([npmVersionsArgs]);
     expect(admitted.coverage.profile).toBe("stable");
@@ -328,6 +565,42 @@ describe("candidate-owned full release dispatch entry point", () => {
     expect(reads.some((endpoint) => endpoint.includes("/compare/" + f.targetSha))).toBe(false);
     expect(readFileSync(f.pathGhCallsPath, "utf8")).toBe("");
     expect(readFileSync(f.fetchCallsPath, "utf8")).toBe("");
+  });
+
+  it("admits the explicit original baseline tuple and retains it after npm advances", () => {
+    const f = createDispatchFixture({ candidateOwned: true, stopAfterAccepted: "admission" });
+    const selected = {
+      upgradeBaseline: "openclaw@2026.7.9",
+      upgradeSurvivorBaselines: ["openclaw@2026.6.34", "openclaw@2026.7.8", "openclaw@2026.7.9"],
+    };
+    const result = f.run(["-f", "qualification_baselines_json=" + JSON.stringify(selected)]);
+    expect(result.status, result.stderr).toBe(78);
+    const admitted = JSON.parse(readFileSync(f.admissionReceiptPath, "utf8"));
+    expect(
+      JSON.parse(
+        JSON.parse(admitted.request.inputs.trusted_workflow_json).laneInputs
+          .qualification_baselines_json,
+      ),
+    ).toEqual(selected);
+    writeFileSync(f.publishedVersionsPath, JSON.stringify(["2027.1.1"]));
+    const resumed = f.run(["--resume-request", f.requestPath()], true);
+    expect(resumed.status, resumed.stderr).toBe(0);
+    const envelope = JSON.parse(f.readPayload().body.inputs.trusted_workflow_json!);
+    expect(JSON.parse(envelope.laneInputs.qualification_baselines_json)).toEqual(selected);
+    expect(dispatches(f)).toEqual([P, Q]);
+    expect(f.readCalls(f.npmCallsPath)).toEqual([npmVersionsArgs]);
+  });
+
+  it.each([
+    { upgradeBaseline: "openclaw@2026.7.7", upgradeSurvivorBaselines: ["openclaw@2026.7.7"] },
+    { upgradeBaseline: "openclaw@2026.9.6", upgradeSurvivorBaselines: ["openclaw@2026.9.6"] },
+    { upgradeBaseline: "openclaw@latest", upgradeSurvivorBaselines: ["openclaw@latest"] },
+  ])("rejects an unpublished, future or nonexact baseline before admission: %j", (selected) => {
+    const f = createDispatchFixture({ candidateOwned: true });
+    expect(f.run(["-f", "qualification_baselines_json=" + JSON.stringify(selected)]).status).toBe(
+      1,
+    );
+    expect(dispatches(f)).toEqual([]);
   });
 
   it("waits for the candidate witness without redispatch or baseline resolution", () => {
@@ -412,7 +685,6 @@ describe("candidate-owned full release dispatch entry point", () => {
     const f = createDispatchFixture({ candidateOwned: true, stopAfterAccepted: "admission" });
     expect(f.run().status).toBe(78);
     const pending = f.record();
-    // Recreate the internally consistent pre-Q intent accepted by the old CLI.
     const envelope = JSON.parse(pending.request.inputs.trusted_workflow_json);
     envelope.validationPurpose = "publish";
     envelope.publicationSelection = {
@@ -563,7 +835,6 @@ describe("candidate-owned full release dispatch entry point", () => {
     }
     const before = readFileSync(f.requestPath(), "utf8");
     const refsBefore = runGit(f.origin, ["for-each-ref", "--format=%(refname) %(objectname)"]);
-    // Revoke during the resume inventory, after its initial authority checks.
     if (!failure.startsWith("revoked")) {
       const reconcile = f.run(["--reconcile-request", f.requestPath()], true);
       expect(reconcile.status).toBe(1);
@@ -619,13 +890,7 @@ describe("candidate-owned full release dispatch entry point", () => {
         "-f",
         "validation_purpose=publish",
         "-f",
-        `publication_selection_json=${JSON.stringify({
-          route: "normal",
-          npmDistTag: "latest",
-          publishOpenclawNpm: true,
-          pluginPublishScope: "all-publishable",
-          plugins: [],
-        })}`,
+        `publication_selection_json=${JSON.stringify(publicationSelectionFixture())}`,
       ]);
       expect(prepared.status, prepared.stderr).toBe(78);
       expect(dispatches(f)).toEqual([P]);
@@ -776,6 +1041,31 @@ describe("candidate-owned full release dispatch entry point", () => {
       expect(f.record().request.targetSha).toBe(f.targetSha);
     },
   );
+  it("rejects supporting Q with old admission tooling before creating a ref or dispatching", () => {
+    const fixture = createDispatchFixture({ candidateOwned: true });
+    const path = ".github/workflows/openclaw-release-prepare.yml";
+    const original = readFileSync(join(fixture.checkout, path), "utf8");
+    writeFileSync(
+      join(fixture.checkout, path),
+      original.replace('  RELEASE_PREFLIGHT_FIRST_CONTRACT: "1"\n', ""),
+    );
+    runGit(fixture.checkout, ["commit", "-am", "fixture: older admission contract"]);
+    const admissionSha = runGit(fixture.checkout, ["rev-parse", "HEAD"]);
+    runGit(fixture.checkout, ["push", "origin", "main"]);
+    const result = fixture.run([
+      "--admission-workflow-sha",
+      admissionSha,
+      "-f",
+      "preflight_first=true",
+      "-f",
+      "validation_purpose=publish",
+      "-f",
+      `publication_selection_json=${JSON.stringify(publicationSelectionFixture())}`,
+    ]);
+    expectDispatchFailure(result, `Admission SHA ${admissionSha} does not support preflight_first`);
+    expect(fixture.refs()).toEqual([]);
+    expect(dispatches(fixture)).toEqual([]);
+  });
   it("retains publication and lane inputs in the envelope and reopens the same request read-only", () => {
     const fixture = createDispatchFixture({ candidateOwned: true });
     const excluded: string[] = [];
@@ -788,6 +1078,8 @@ describe("candidate-owned full release dispatch entry point", () => {
       "validation_purpose=publish",
       "-f",
       `publication_selection_json=${selection}`,
+      "-f",
+      "preflight_first=true",
       "-f",
       `extension_test_exclude_patterns_json=${excludedJson}`,
     ]);
@@ -806,6 +1098,7 @@ describe("candidate-owned full release dispatch entry point", () => {
       laneInputs: {
         extension_test_exclude_patterns_json: JSON.stringify(excluded),
         qualification_baselines_json: JSON.stringify(frozenBaselines),
+        preflight_first: "true",
       },
     });
     expect(record.request.inputs.trusted_workflow_json).toBe(wire);
@@ -813,6 +1106,7 @@ describe("candidate-owned full release dispatch entry point", () => {
     expect(record.request.inputs).not.toHaveProperty("validation_purpose");
     expect(record.request.wireInputs).not.toHaveProperty("publication_selection_json");
     expect(record.request.wireInputs).not.toHaveProperty("extension_test_exclude_patterns_json");
+    expect(record.request.wireInputs).not.toHaveProperty("preflight_first");
     expect(record.request.wireInputs).not.toHaveProperty("known_flaky_jobs_json");
     expect(Object.keys(fixture.readPayload().body.inputs)).toHaveLength(25);
     const before = readFileSync(fixture.requestPath());
@@ -832,6 +1126,10 @@ describe("candidate-owned full release dispatch entry point", () => {
     );
     expect(reopened.status, reopened.stderr).toBe(0);
     expect(readFileSync(fixture.requestPath())).toEqual(before);
+    expectDispatchFailure(
+      fixture.run(["--request-file", fixture.requestPath(), "-f", "preflight_first=false"], true),
+      "conflict with the retained request",
+    );
     const changedExclusion = fixture.run(
       [
         "--request-file",
@@ -850,12 +1148,75 @@ describe("candidate-owned full release dispatch entry point", () => {
         .filter((args) => ghApiMethod(args) !== "GET"),
     ).toEqual([]);
     const mismatch = fixture.run(
-      ["--request-file", fixture.requestPath(), "-f", "validation_purpose=diagnostic"],
+      ["--request-file", fixture.requestPath(), "-f", "validation_purpose=main-qualification"],
       true,
     );
     expectDispatchFailure(mismatch, "conflict with the retained request");
     expect(readFileSync(fixture.requestPath())).toEqual(before);
   });
+
+  it.each([
+    { version: "2026.8.1", route: "normal", npmDistTag: "latest" },
+    { version: "2026.8.1-beta.2", route: "normal", npmDistTag: "beta" },
+    { version: "2026.6.37", route: "extended-stable", npmDistTag: "extended-stable" },
+  ])(
+    "refuses a stale $version audit before dispatch and accepts an audit-only refresh",
+    ({ version, route, npmDistTag }) => {
+      const releaseRef =
+        route === "extended-stable" ? "extended-stable/2026.6.33" : "release/2026.8.1";
+      const fixture = createDispatchFixture({
+        candidateOwned: true,
+        releaseRef,
+        targetSource: {
+          "package.json": JSON.stringify({
+            name: "openclaw",
+            version,
+            dependencies: { "@openclaw/ai": "workspace:*" },
+          }),
+          "packages/ai/package.json": JSON.stringify({
+            name: "@openclaw/ai",
+            version,
+            dependencies: {},
+          }),
+        },
+      });
+      try {
+        const args = [
+          "--dry-run",
+          "-f",
+          "validation_purpose=publish",
+          "-f",
+          "publication_selection_json=" +
+            JSON.stringify({
+              ...publicationSelectionFixture(),
+              route,
+              npmDistTag,
+            }),
+        ];
+        runGit(fixture.checkout, ["checkout", "release/2026.8.1"]);
+        writeFileSync(join(fixture.checkout, "target.txt"), "late product change\n");
+        runGit(fixture.checkout, ["commit", "-am", "fix: late product change"]);
+        const changed = runGit(fixture.checkout, ["rev-parse", "HEAD"]);
+        runGit(fixture.checkout, ["push", "origin", "HEAD:refs/heads/" + releaseRef]);
+        const select = (sha: string) => fixture.run([...args, "--sha", sha]);
+        expectDispatchFailure(select(changed), "fix: late product change");
+        expect(dispatches(fixture)).toEqual([]);
+
+        const changelog = join(fixture.checkout, "CHANGELOG.md");
+        const original = readFileSync(changelog, "utf8");
+        writeFileSync(changelog, original.replace(/(?<=\.\.)[a-f0-9]{40}(?= history:)/u, changed));
+        runGit(fixture.checkout, ["commit", "-am", "docs: audit final release source"]);
+        const refreshed = runGit(fixture.checkout, ["rev-parse", "HEAD"]);
+        runGit(fixture.checkout, ["push", "origin", "HEAD:refs/heads/" + releaseRef]);
+        const accepted = select(refreshed);
+        expect(accepted.status, accepted.stderr).toBe(0);
+        expect(accepted.stdout).toContain("candidate gates");
+        expect(dispatches(fixture)).toEqual([]);
+      } finally {
+        fixture.cleanup();
+      }
+    },
+  );
 
   it("refuses publish qualification when a squash left the contribution record target unreachable", () => {
     const fixture = createDispatchFixture({
@@ -894,6 +1255,60 @@ describe("candidate-owned full release dispatch entry point", () => {
     } finally {
       fixture.cleanup();
     }
+  });
+
+  it.each([
+    { shape: "a string", latest: "2026.8.1" },
+    { shape: "a singleton string array", latest: ["2026.8.1"] },
+  ])("accepts npm latest as $shape before admission", ({ latest }) => {
+    const f = createDispatchFixture({ candidateOwned: true, npmLatest: latest });
+    const result = f.run([
+      "--dry-run",
+      "-f",
+      "validation_purpose=publish",
+      "-f",
+      "publication_selection_json=" + JSON.stringify(publicationSelectionFixture()),
+    ]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("candidate gates");
+    expect(dispatches(f)).toEqual([]);
+  });
+
+  it.each([
+    { shape: "an empty array", latest: [] },
+    { shape: "a multi-version array", latest: ["2026.8.1", "2026.8.2"] },
+    { shape: "a non-string singleton", latest: [123] },
+  ])("rejects npm latest as $shape before admission", ({ latest }) => {
+    const f = createDispatchFixture({ candidateOwned: true, npmLatest: latest });
+    const result = f.run([
+      "--dry-run",
+      "-f",
+      "validation_purpose=publish",
+      "-f",
+      "publication_selection_json=" + JSON.stringify(publicationSelectionFixture()),
+    ]);
+    expectDispatchFailure(
+      result,
+      "npm latest must return a version string or a single-element string array",
+    );
+    expect(dispatches(f)).toEqual([]);
+  });
+
+  it("rejects a stable notes baseline older than npm latest before admission", () => {
+    const f = createDispatchFixture({
+      candidateOwned: true,
+      npmLatest: "2026.7.10",
+      notesBaseline: "v2026.7.9",
+    });
+    const result = f.run([
+      "--dry-run",
+      "-f",
+      "validation_purpose=publish",
+      "-f",
+      `publication_selection_json=${JSON.stringify(publicationSelectionFixture())}`,
+    ]);
+    expectDispatchFailure(result, "The contribution record does not name v2026.7.10");
+    expect(dispatches(f)).toEqual([]);
   });
 
   it("refuses publish qualification when the candidate changelog thanks a bot", () => {

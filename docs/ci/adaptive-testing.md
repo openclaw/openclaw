@@ -42,6 +42,13 @@ can be rebased onto repository-relative identities. Global setup dependencies
 apply to every file. A cache shared across incompatible runtime or pool
 identities is treated as missing.
 
+Generated `.artifacts/vitest-workers/` paths stay unknown until a compiler-owned
+source projection exists. Outcomes remain intact. `dependencyReason` distinguishes
+missing records, invalid data, compiled workers, ambiguous runtimes and export-size
+removal. Evaluation counts reasons in `dependencyCoverage`; older captures remain
+`unattributed`. Optional reasons yield to dependency and outcome evidence at the
+export limit. Selection and model features still reject historical generated paths.
+
 The export contains repository-relative source identities, counts, outcomes,
 durations, and dependencies. It does not copy test titles, errors, or log text.
 
@@ -168,23 +175,36 @@ The producer must have completed and published before the current run began.
 Restore has a shared ten-second deadline and does not retry requests. Missing
 history or unavailable APIs produce an empty bundle and preserve full execution.
 
+Within an eligible run, restore prefers larger archives, breaking ties by
+publication time and artifact ID. Compressed size estimates coverage; it does not
+guarantee file count, complete results or compatible inputs. Invalid or oversized
+archives are ineligible. Larger transfers consume more of the restore deadline.
+This preference leaves test execution unchanged.
+
 The bundle is shared through a same-run artifact. Test jobs download it without
 additional token permissions. Each bundle binds the current workflow run,
 attempt and actual checkout commit/tree; the reporter also freezes the bundle
 hash. Preflight obtains the exact prior-to-current comparison from GitHub once
 per prior revision, including removed paths and both ends of renames. It verifies
 the prior is an ancestor. When GitHub's comparison reaches its 300-file cap,
-preflight compares one recursive prior tree with the checked-out current tree.
-The tree response must be complete and fit within 32 MiB; comparisons with 600 or
-more changed paths remain ineligible. This uses the same ten-second restore
-deadline and includes removed paths, rename endpoints, and file-mode changes.
+preflight compares the prior root tree with the checked-out current tree.
+Identical top-level subtrees need no download. Only changed prior subtrees are
+expanded recursively, at most two requests at a time, avoiding the full-repository
+tree truncation limit. Every
+response must be complete, and the tree responses share a 32 MiB budget;
+comparisons with 600 or more changed paths remain ineligible. Confirmed oversized
+comparisons skip sibling archives, preserving the allowance for older runs.
+Other failures retain sibling attempts. This uses the
+ten-second restore deadline and includes removed paths, rename endpoints, and file-mode changes.
 The native inventory callback consumes this
 bound comparison; it does not substitute the launch record's comparison base.
 
 Exact configuration, lock, environment and runtime identities must match. The
 test checkout can remain shallow; no test process fetches history or calls GitHub.
 Unknown source, dirty checkout, stale bundle or incompatible inputs
-produce an explicit fallback. Different shard membership can still prevent a
+produce an explicit fallback. Context incompatibility is reported before
+decoding the prior graph; compatible contexts still require valid graph data.
+Different shard membership can still prevent a
 match; graph-input comparability alone does not relax the selector.
 
 The frozen decision records prior provenance, changed paths, graph candidates
@@ -220,10 +240,12 @@ The first readout compares usable-data coverage, native-Bun gaps, observed
 failures, fallback causes, and paired total job costs. Learned selection and
 automatic omission require a separate evaluation and rollout decision.
 
-A passed or failed file is complete only after a terminal run receipt and all
-its cases complete without skips or pending cases. Interrupted, filtered,
-unhandled-error, and missing-result runs remain unknown. Failure-tail replays
-are ignored; conflicting receipts are rejected.
+A passed or failed file is complete only after a valid terminal run receipt and
+all its cases complete without skips or pending cases. Skipped, filtered, or
+missing file results remain unknown without discarding complete sibling files
+from graph proposals or model inputs. Interrupted runs, missing terminal receipts,
+unhandled errors, or terminal inventory-count mismatches make every file unknown.
+Failure-tail replays are ignored; conflicting receipts are rejected.
 
 ## Current coverage
 
@@ -232,6 +254,18 @@ each supported config's eligible file inventory using the original PR flags and
 changed paths, before projecting selected files. It records counts and SHA-256
 digests only. The runner emits `[shard:volume]` records for the scheduled config,
 runtime, engine and timing profile; these describe planned files, not outcomes.
+
+Baseline planning resolves each requested profile on demand through the same
+scheduling and eligibility rules. Compound groups retain their required sibling
+configs during scheduling. A valid profile can retain its baseline when an
+unrelated all-config plan would exceed its global job cap; actual CI job
+admission is unchanged. A failure to resolve the requested profile still leaves
+its baseline unknown.
+
+Canonical config lookups also scope discovery to the requested config. They
+retain the complete inventory fallback for unknown ownership or cross-owner
+remapping. Metadata qualification uses the same config scope while retaining
+environment and exclusivity requirements from compound groups.
 
 Count a shared `full.id` once across split shards. Node and Bun copies have
 different identities. Named worker, memory and watchdog settings do not change

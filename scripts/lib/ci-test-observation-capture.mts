@@ -24,6 +24,10 @@ function readBounded(file: string) {
   return readFileSync(file, "utf8");
 }
 
+function omitDependencyReason(key: string, value: unknown) {
+  return key === "dependencyReason" ? undefined : value;
+}
+
 function digest(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
@@ -85,13 +89,10 @@ function graphInputs(root: string, configuration: GraphConfiguration, env: NodeJ
       ]),
     };
   } catch {
-    // Unknown graph inputs must not discard otherwise usable exact-run observations.
     return null;
   }
 }
 
-// The reporter supplies native callbacks, not lines that tests can print to stdout.
-// This is an optional exchange artifact; failure must not change the test outcome.
 export function createCiTestObservationCapture(options: {
   repositoryRoot: string;
   cacheDirectory: string;
@@ -100,7 +101,6 @@ export function createCiTestObservationCapture(options: {
   graphConfiguration?: GraphConfiguration;
   env?: NodeJS.ProcessEnv;
 }) {
-  // Test code may change process.env; retain the invocation's original identity.
   const env = { ...(options.env ?? process.env) };
   const directory = env.OPENCLAW_VITEST_OBSERVATION_DIR;
   if (!directory) {
@@ -212,15 +212,12 @@ export function createCiTestObservationCapture(options: {
           throw new Error("Observation completion without inventory");
         }
         let dependencies: unknown = null;
-        // Audit-only invocations must not inherit a cached native dependency index.
         if (kind === "run" && !auditOnly) {
           try {
             dependencies = JSON.parse(
               readBounded(path.join(options.cacheDirectory, "dependencies.json")),
             );
-          } catch {
-            // Missing native records are a data gap, never an empty impact set.
-          }
+          } catch {}
         }
         const observations =
           kind === "inventory"
@@ -243,29 +240,37 @@ export function createCiTestObservationCapture(options: {
             exportedAt: new Date().toISOString(),
           },
           preExecution,
-          // Excludes serialization/write, native recording, and cache misses.
           capturePreparationMs: captureMs + preparedAt - started,
           observations,
         };
         let output = JSON.stringify(exported);
         let omittedDependencies = false;
-        if (kind === "run" && Buffer.byteLength(output) > MAX_BYTES) {
-          output = JSON.stringify({
-            ...exported,
-            observations: compactTestObservations(observations),
-          });
+        if (kind === "run" && Buffer.byteLength(output) >= MAX_BYTES) {
+          const compact = { ...exported, observations: compactTestObservations(observations) };
+          output = JSON.stringify(compact);
+          if (Buffer.byteLength(output) >= MAX_BYTES) {
+            output = JSON.stringify(compact, omitDependencyReason);
+          }
+          if (Buffer.byteLength(output) >= MAX_BYTES) {
+            output = JSON.stringify(exported, omitDependencyReason);
+          }
         }
-        if (kind === "run" && Buffer.byteLength(output) > MAX_BYTES) {
-          // Native indexes can expand far beyond their on-disk size. Keep outcomes usable.
+        if (kind === "run" && Buffer.byteLength(output) >= MAX_BYTES) {
           for (const invocation of observations.invocations) {
             for (const file of invocation.files) {
+              if (file.dependencies !== null) {
+                file.dependencyReason = "export-limit";
+              }
               file.dependencies = null;
             }
           }
           output = JSON.stringify(exported);
+          if (Buffer.byteLength(output) >= MAX_BYTES) {
+            output = JSON.stringify(exported, omitDependencyReason);
+          }
           omittedDependencies = true;
         }
-        if (Buffer.byteLength(output) > MAX_BYTES) {
+        if (Buffer.byteLength(output) >= MAX_BYTES) {
           throw new Error("Observation export exceeds the byte limit");
         }
         const target = path.join(directory, "observations.json");

@@ -1,5 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { ErrorCodes, type AgentWaitParams } from "../../../packages/gateway-protocol/src/index.js";
+import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { mergeSessionEntry, type SessionEntry } from "../../config/sessions.js";
 import { acquireSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import { runWithSessionActorStorage } from "../../config/sessions/session-actor-storage-binding.js";
@@ -14,7 +14,7 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import { normalizeDeliveryContext } from "../../utils/delivery-context.shared.js";
 import { registerChatAbortController } from "../chat-abort.js";
-import type { OffloadedRef } from "../chat-attachments.js";
+import { discardPreparedInboundMedia, type OffloadedRef } from "../chat-attachments.js";
 import { errorShapeFromError } from "../error-shape.js";
 import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
 import { runAgentResetPhase } from "../server-methods/agent-reset-phase.js";
@@ -36,7 +36,6 @@ import {
   persistAgentSessionPhase,
   type AgentSessionPersistResult,
 } from "./agent-session-persist.js";
-import { finishAgentTurnPreparation } from "./agent-turn-admission-cleanup.js";
 import { createAgentTurnPreparationSource } from "./agent-turn-preparation-source.js";
 import {
   authorizeAgentTurnSession,
@@ -44,14 +43,13 @@ import {
   registerAgentTurnSourceAdmission,
 } from "./agent-turn-source-admission.js";
 import type { AgentTurnStartRequest } from "./agent-turn-start-request.types.js";
-import { prepareAgentWaitForTurn } from "./agent-wait.js";
 
 export function createAgentTurnService(
   { context, isWebchatConnect }: Pick<GatewayRequestHandlerOptions, "context" | "isWebchatConnect">,
-  // Accepted execution outlives its caller: pass Gateway lifetime here, never caller authority.
   assertGatewayLifetimeCurrent?: () => void,
 ) {
   const startTurn = async ({
+    admissionSignal,
     controllerInput,
     privateCompletion,
     replyExpectation,
@@ -69,14 +67,11 @@ export function createAgentTurnService(
   }: AgentTurnStartRequest): Promise<void> => {
     const promptedAt = Date.now();
     assertAdmissionCurrent?.();
-    // Durable input decides replay for private continuations and trusted parent
-    // resumes after their prior source retires, including pre-admission Stop.
     const reconcileDurableInput =
       privateCompletion === true || readInProcessSubagentResume(principal?.internal) !== undefined;
     if (replayAgentTurnIfCached({ preflight, context, io, acceptedOnly: reconcileDurableInput })) {
       return;
     }
-    // Cache eviction does not release a registered source's protocol run ID.
     const existingSource = getRpcSourceForGateway(preflight.runId, context.resolveGatewayContext);
     if (existingSource && existingSource.input !== controllerInput) {
       io.emitAcceptance([true, { runId: preflight.runId, status: "in_flight" }, undefined], {
@@ -98,8 +93,6 @@ export function createAgentTurnService(
       suppressVisibleSessionEffects,
       agentDedupeKeys,
     } = preflight;
-    // Cached replay returns before a new lifecycle generation is observed, matching
-    // the idempotency path that preceded this service extraction.
     const lifecycleGeneration = getAgentEventLifecycleGeneration();
     const ownerConnId = typeof principal?.connId === "string" ? principal.connId : undefined;
     const ownerDeviceId =
@@ -129,7 +122,6 @@ export function createAgentTurnService(
       assertAdmissionCurrent,
       () => {
         const signal = preparationSource.input?.abortSignal;
-        // Preserve source failures; classified cancellation yields to its terminal replay.
         if (signal?.aborted && !isGatewayAgentAbortRejection(signal.reason, signal)) {
           signal.throwIfAborted();
         }
@@ -145,6 +137,7 @@ export function createAgentTurnService(
     ]);
     const routing = await prepareAgentRequestRouting({
       ...preflight,
+      admissionSignal,
       context,
       respond,
       reserveDedupe: (sessionKey, agentId) => {
@@ -241,10 +234,6 @@ export function createAgentTurnService(
         assertAdmissionCurrent?.();
         agentId = content.agentId;
         requestedSessionKey = content.requestedSessionKey;
-        // Participation is authorized below against the canonical session the run
-        // actually targets (see prepareAgentSession). A keyless request resolves its
-        // default/effective session there, so authorizing only an explicit key here
-        // would let a non-member drive a restricted default session.
         let effectiveTranscriptInputText = content.effectiveTranscriptInputText;
         let message = content.message;
         const {
@@ -361,20 +350,19 @@ export function createAgentTurnService(
             maintenanceConfig: sessionMaintenanceConfig,
             canonicalSessionAgentId: sessionAgentId,
             mainSessionKey,
-            touchInteraction,
           } = preparedSession;
+          const touchInteraction =
+            preparedSession.touchInteraction && !preflight.preserveUserFacingSessionModelState;
           const { entry } = preparedSession;
           cfgForAgent = cfgLocal;
           freshChild = preparedSession.freshChild;
           sessionStorePath = storePath;
-          // Authorize the canonical session the run will actually target — covering
-          // keyless requests whose default/effective session is resolved only here —
-          // before any run side effects (admission, dispatch).
           const sessionAuthorizationError = await authorizeAgentTurnSession({
             cfg: cfgLocal,
             principal,
             sessionKey: canonicalSessionKey,
             agentId: sessionAgentId,
+            entry,
           });
           if (sessionAuthorizationError) {
             io.emitAcceptance([false, undefined, sessionAuthorizationError]);
@@ -387,8 +375,6 @@ export function createAgentTurnService(
             channel: recipientChannel?.trim(),
             to,
             accountId: recipientAccountId?.trim(),
-            // Pass threadId directly — normalizeDeliveryContext handles both
-            // string and numeric threadIds (e.g., Matrix uses integers).
             threadId: recipientThreadId,
           });
           const explicitSessionKey = normalizeOptionalString(request.sessionKey);
@@ -398,6 +384,7 @@ export function createAgentTurnService(
           ) =>
             buildAgentSessionPatch({
               ...preparedSession,
+              touchInteraction,
               freshEntry,
               initialEntry: entry,
               sessionAgentId,
@@ -431,7 +418,6 @@ export function createAgentTurnService(
           assertRequestCurrent();
           session.sessionEntry = entry;
           session.resolvedSessionId = mergeSessionEntry(entry, patchBuild.patch).sessionId;
-          // The initial patch owns the stable fallback for writer-side re-evaluation.
           const fallbackSessionId = session.resolvedSessionId;
           session.admittedSessionId = session.resolvedSessionId ?? runId;
           resolvedSessionKey = canonicalSessionKey;
@@ -606,11 +592,8 @@ export function createAgentTurnService(
           return;
         }
         session.resolvedSessionId = session.admittedSessionId;
-        // The prepared dispatch now owns either transcript-persisted media or its
-        // closed unpersisted ref set; admission must not retain a second owner.
         preparedOffloadedRefs = [];
         sourcePreparationComplete = true;
-        // Retain the original command and cleanup after the caller receives acceptance.
         void (async () => {
           try {
             await context.trackExecution(() =>
@@ -644,14 +627,21 @@ export function createAgentTurnService(
           dedupeLifecycle.handlePreparationFailure(assertAdmissionCurrent)(error);
         }
       } finally {
-        await finishAgentTurnPreparation({
-          transferred: gatewayAdmissionTransferred,
-          cleanupRunAbort: () => earlyRunAbort?.cleanup(),
-          releaseGatewayAdmission,
-          getOffloadedRefs: () => preparedOffloadedRefs,
-          clearUnaccepted: dedupeLifecycle.clearUnaccepted,
-          settleSourceWork: preparationSource.settle,
-        });
+        try {
+          if (!gatewayAdmissionTransferred) {
+            earlyRunAbort?.cleanup();
+            releaseGatewayAdmission();
+          }
+        } finally {
+          try {
+            await discardPreparedInboundMedia(preparedOffloadedRefs);
+            dedupeLifecycle.clearUnaccepted();
+          } finally {
+            if (!gatewayAdmissionTransferred) {
+              preparationSource.settle();
+            }
+          }
+        }
       }
     };
     try {
@@ -665,9 +655,5 @@ export function createAgentTurnService(
     }
   };
 
-  const prepareWaitForTurn = (params: AgentWaitParams) =>
-    prepareAgentWaitForTurn(context, params, { exactTurnSource: true });
-  const waitForTurn = async (params: AgentWaitParams) => await prepareWaitForTurn(params).wait();
-
-  return { startTurn, prepareWaitForTurn, waitForTurn };
+  return { startTurn };
 }

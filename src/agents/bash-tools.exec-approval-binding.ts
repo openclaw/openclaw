@@ -31,7 +31,6 @@ export async function resolveGatewayExecApprovalDrift(params: {
   return undefined;
 }
 
-/** Rechecks a gateway approval binding at the caller's final spawn boundary. */
 export async function revalidateGatewayExecApprovalBinding(params: {
   binding?: SystemRunMutableFileBinding;
   cwdSnapshot?: ApprovedCwdSnapshot;

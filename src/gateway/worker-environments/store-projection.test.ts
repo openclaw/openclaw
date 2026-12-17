@@ -252,7 +252,7 @@ it.each(["unchanged", "activity", "missing", "unknown"] as const)(
     if (change === "unknown") {
       admission[0]!.attachmentAuthority = "unknown";
     }
-    owner.fence(admission, token);
+    owner.fence(admission, token, change === "activity");
     expectNodeAuthority(owner);
     expect(owner.credential(id)).toEqual(credential);
     expect(owner.credentialByHash(credential.credentialHash)).toEqual(credential);
@@ -260,6 +260,11 @@ it.each(["unchanged", "activity", "missing", "unknown"] as const)(
       expect(owner.attachment("session")).toEqual(initialAttachment);
     } else {
       expect(() => owner.attachment("session")).toThrow("unsettled mutation");
+    }
+    if (change === "unchanged" || change === "activity") {
+      expect(owner.attachment("session", "attachmentBinding")).toEqual(initialAttachment);
+    } else {
+      expect(() => owner.attachment("session", "attachmentBinding")).toThrow("unsettled mutation");
     }
     expect(owner.withAdmission(token, () => owner.attachment("session"))).toEqual(
       initialAttachment,

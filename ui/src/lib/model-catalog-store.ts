@@ -48,7 +48,6 @@ export type ModelCatalogPresentation = ModelCatalogResult & {
   retired: boolean;
 };
 
-/** Settings readers share the catalog's accepted display receipt and retirement boundary. */
 export function readModelCatalog(
   client: ModelCatalogClient | null | undefined,
   scope: ModelCatalogReadScope | null | undefined,
@@ -108,21 +107,12 @@ export function resolveModelCatalogState(
   };
 }
 
-export function modelCatalogRefreshError(
-  result: ModelCatalogResult,
-  failureMessage?: string,
-): string | null {
-  return result.refreshFailed
-    ? (failureMessage ??
-        t(
-          result.models.length
-            ? "chat.modelControls.modelsRefreshFailed"
-            : "chat.modelControls.modelsUnavailable",
-        ))
+export function modelCatalogUnavailableError(result: ModelCatalogResult): string | null {
+  return result.refreshFailed && !result.models.length
+    ? t("chat.modelControls.modelsUnavailable")
     : null;
 }
 
-/** A synchronous display read; the Gateway remains the authority for sending and mutations. */
 export function peekModelCatalog(
   client: ModelCatalogClient,
   options: ModelsListParams,
@@ -144,7 +134,6 @@ export function peekModelCatalog(
   return entry?.result;
 }
 
-/** Cache exact Gateway projections; concurrent readers share deadline and refresh intent. */
 export async function loadModelCatalog(
   client: ModelCatalogClient,
   options: ModelsListParams & Pick<GatewayProtocolRequestOptions, "signal" | "timeoutMs">,
@@ -163,8 +152,6 @@ export async function loadModelCatalog(
           agentId: snapshot.scope.agentId ?? params.agentId,
         }) === modelCatalogKey(params))
     ) {
-      // Short URLs acquire their scope from publication; the lookup below still
-      // requires the exact projection before reusing its result.
       await subscribeToSharedRequest(
         { promise: snapshot.promise, subscribers: new Set<object>() },
         {},
@@ -182,30 +169,35 @@ export async function loadModelCatalog(
   }
   const cache = getModelCatalogCache(client);
   const key = modelCatalogKey(params);
-  const requestKey = JSON.stringify([
-    timeoutMs === undefined ? "default" : timeoutMs,
-    params.refresh === true,
-  ]);
-  const existing = cache.requests.get(key)?.get(requestKey);
-  if (existing && !existing.controller.signal.aborted) {
-    return await subscribeToSharedRequest(existing, {}, signal);
+  for (const existing of cache.requests.get(key) ?? []) {
+    if (
+      !existing.retired &&
+      !existing.controller.signal.aborted &&
+      existing.timeoutMs === timeoutMs &&
+      (existing.scope.refresh === true) === (params.refresh === true)
+    ) {
+      return await subscribeToSharedRequest(existing, {}, signal);
+    }
   }
   if (params.refresh) {
     invalidateModelCatalogCache(client);
   }
-  const budgets = cache.requests.get(key) ?? new Map<string, ModelCatalogRequest>();
-  cache.requests.set(key, budgets);
+  const requests = cache.requests.get(key) ?? new Set<ModelCatalogRequest>();
+  cache.requests.set(key, requests);
   const controller = new AbortController();
   const completion = createDeferredCore<ModelCatalogResult>();
   const pending: ModelCatalogRequest = {
-    refresh: params.refresh === true,
+    scope: params,
+    timeoutMs,
+    retired: false,
+    statusChanged: false,
     controller,
     promise: completion.promise,
     resolve: completion.resolve,
     reject: completion.reject,
     subscribers: new Set(),
   };
-  budgets.set(requestKey, pending);
+  requests.add(pending);
   const subscription = subscribeToSharedRequest(pending, {}, signal);
   const read = beginModelCatalogRead(client, params, controller.signal);
   const request = async () => {
@@ -221,24 +213,47 @@ export async function loadModelCatalog(
         if (!isAgentDatabaseInspectionPendingError(error)) {
           throw error;
         }
-        // Agent preparation can take minutes after an ordinary Gateway restart.
         await sleepWithAbort(resolveGatewayReadRetryDelayMs(error, attempt), controller.signal);
       }
     }
   };
+  const followCurrentDisplay = () => {
+    if (
+      !pending.retired ||
+      params.refresh ||
+      !pending.subscribers.size ||
+      controller.signal.aborted
+    ) {
+      return false;
+    }
+    void loadModelCatalog(client, { ...params, timeoutMs, signal: controller.signal }).then(
+      pending.resolve,
+      pending.reject,
+    );
+    return true;
+  };
   void request()
-    .then((result) => {
-      // Catalog changes during a read are best effort until the next refresh.
-      publishModelCatalogResult(read, params, result);
-      pending.resolve(result);
-    }, pending.reject)
+    .then(
+      (result) => {
+        if (followCurrentDisplay()) {
+          return;
+        }
+        if (!pending.retired) {
+          publishModelCatalogResult(read, params, result, !params.refresh && pending.statusChanged);
+        }
+        pending.resolve(result);
+      },
+      (error: unknown) => {
+        if (!followCurrentDisplay()) {
+          pending.reject(error);
+        }
+      },
+    )
     .catch(pending.reject)
     .finally(() => {
-      if (budgets.get(requestKey) === pending) {
-        budgets.delete(requestKey);
-        if (budgets.size === 0 && cache.requests.get(key) === budgets) {
-          cache.requests.delete(key);
-        }
+      requests.delete(pending);
+      if (requests.size === 0 && cache.requests.get(key) === requests) {
+        cache.requests.delete(key);
       }
     });
   return await subscription;

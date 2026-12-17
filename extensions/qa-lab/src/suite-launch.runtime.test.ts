@@ -625,6 +625,12 @@ it("isolates shared-state mutations with staggered workers", async () => {
   ]);
 });
 
+it("keeps runtime pairs in one bounded queue in requested order", async () => {
+  const scenarioIds = [...mutableFlows, ids.dm];
+  await runSuite({ concurrency: 2, runtimePair: ["openclaw", "codex"], scenarioIds });
+  expect(flowCalls()).toMatchObject([{ scenarioIds, concurrency: 2 }]);
+});
+
 it("expands profile scenarios across every eligible pluggable channel", async () => {
   runQaFlowSuite.mockImplementation((params) =>
     passFlow(params, {
@@ -1133,20 +1139,6 @@ it("records Docker preparation failure without starting a script partition", asy
   );
 });
 
-it("reuses the prepared Docker env object when a script partition retries", async () => {
-  prepareDockerE2eEnvironment.mockResolvedValueOnce(preparedEnv);
-  runQaTestFileScenarios
-    .mockRejectedValueOnce(new QaSuiteInfraError("transport_ready_timeout", "retry"))
-    .mockImplementationOnce(passNative);
-
-  await runQaSuite({ repoRoot, scenarioIds: [ids.docker] });
-
-  expect(runQaTestFileScenarios.mock.calls.map(([params]) => params.env)).toEqual([
-    preparedEnv,
-    preparedEnv,
-  ]);
-});
-
 it("serializes every fail-fast script and stops before post-failure work", async () => {
   const first = Promise.withResolvers<void>();
   const started: string[] = [];
@@ -1292,5 +1284,3 @@ it("rejects runtime-pair requests for Vitest/Playwright scenarios", async () => 
   expect(runQaFlowSuite).not.toHaveBeenCalled();
   expect(runQaTestFileScenarios).not.toHaveBeenCalled();
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

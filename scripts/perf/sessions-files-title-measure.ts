@@ -1,15 +1,3 @@
-/**
- * Focused owner costs for draft titles and workspace file listings (Node 26).
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/sessions-files-title-measure.ts
- *   --mode title --instrument timing --requests 2000 --output .local/title-candidate
- * Add --revision <base-sha> to load the baseline owner in the same dependency graph.
- * Run timing and allocation separately in AB/BA order; counts is a separate phase census.
- * Title inference alone is stubbed; skill discovery and model selection remain real.
- * The fixture has 40 plugins, 40 workspace skills, and 1,000 touched workspace files.
- * This is an owner microbenchmark, not a transport/65-client Gateway stress test.
- * Accept identical results with fewer skill preparations and lower CPU/allocation;
- * file metadata must stay fresh. Counts-phase timings are inclusive and diagnostic only.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -28,6 +16,7 @@ import {
   createGatewayBenchEnv,
   writePluginFixtures,
 } from "../lib/gateway-bench-runtime.ts";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -86,7 +75,6 @@ const files = Array.from({ length: fileCount }, (_, i) => ({
 for (const file of files) {
   fs.writeFileSync(path.join(workspace, file.path), "synthetic fixture\n");
 }
-// Git discovery only needs a recognizable metadata directory; no repository mutation is measured.
 fs.mkdirSync(path.join(workspace, ".git"));
 fs.writeFileSync(path.join(workspace, ".git", "HEAD"), "ref: refs/heads/main\n");
 const fixtureTime = new Date("2026-01-01T00:00:00Z");
@@ -233,12 +221,7 @@ for (let i = 0; i < 20; i++) {
 globalThis.gc?.();
 const inspector = values.instrument === "allocation" ? new Session() : undefined;
 if (inspector) {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 4096,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 4096);
 }
 const workerBefore = new Map(
   getWorkerMessageMetrics().map((metric) => [

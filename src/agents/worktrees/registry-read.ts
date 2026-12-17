@@ -104,7 +104,6 @@ function predicateRevisions(predicate: WorktreeRegistryPredicate): WorktreeRegis
   ];
 }
 
-/** Known selections stay scoped while the read is in flight; discovery narrows after the read. */
 export function captureWorktreeRegistryReadGuard(
   context: OpenClawStateWorkerContext,
   kind:
@@ -157,7 +156,6 @@ export function captureWorktreeRegistryReadGuard(
   };
 }
 
-/** One exact-row read prepares a SQL-free guard retained through filesystem and Git waits. */
 export async function prepareWorktreeRegistryGuard(
   context: OpenClawStateWorkerContext,
   authority: WorktreeWorkerAuthority,
@@ -238,7 +236,6 @@ export async function readLiveRegistryWorktreeByPath(
   )?.value;
 }
 
-/** Resolve the exact target before lock admission without borrowing Gateway-thread SQLite. */
 export async function readRegistryWorktreeForMutation(
   params: { env: NodeJS.ProcessEnv; id: string } & Pick<
     CreateManagedWorktreeParams,
@@ -271,7 +268,7 @@ export async function readRegistryWorktrees(
   context: OpenClawStateWorkerContext = captureWorktreeRunEndContext(env),
 ): Promise<ManagedWorktreeRecord[]> {
   return (
-    (await readWorktreeRegistryCommand(context, { type: "worktrees.list", input: options }))
+    (await readWorktreeRegistryCommand(context, { type: "worktrees.list", input: { ...options } }))
       ?.value ?? []
   );
 }
@@ -315,9 +312,18 @@ export async function getRegistryWorktreeProvisionedChunk(
   return (
     await readWorktreeRegistryCommand(captureWorktreeRunEndContext(env), {
       type: "worktrees.provisionedChunk",
-      input: params,
+      input: { ...params },
     })
   )?.value;
+}
+
+export async function readLiveWorktreeRunLeaseScopes(env: NodeJS.ProcessEnv): Promise<string[]> {
+  const reply = await executeExistingOpenClawStateRead(
+    { env },
+    { type: "worktrees.liveRunLeaseScopes", input: undefined },
+    { current: true },
+  );
+  return reply?.value ?? [];
 }
 
 export async function readWorktreeCleanupState(env: NodeJS.ProcessEnv) {
@@ -329,7 +335,6 @@ export async function readWorktreeCleanupState(env: NodeJS.ProcessEnv) {
   return reply ?? { records: [], leases: { liveScopes: [], staleScopes: [] } };
 }
 
-/** Foreign CLI inspection never admits a writer or repairs lifecycle state. */
 export async function readExistingRegistryWorktrees(env: NodeJS.ProcessEnv, signal?: AbortSignal) {
   const context = captureOpenClawStateReadWorkerContext({ env });
   return (
@@ -338,11 +343,9 @@ export async function readExistingRegistryWorktrees(env: NodeJS.ProcessEnv, sign
   );
 }
 
-/** Discovery keeps pending publication and live rows in one SQLite or PostgreSQL snapshot. */
 export async function readExistingWorktreePaths(env: NodeJS.ProcessEnv): Promise<string[]> {
   return withOpenClawStateDatabaseReadSnapshot(
     async () => {
-      // Current/live reads leave discovery snapshots and can miss a slot as it publishes.
       const [live, pending] = await Promise.all([
         executeExistingOpenClawStateRead(
           { env },

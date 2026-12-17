@@ -36,9 +36,11 @@ import {
 import { readAgentDatabaseSchemaVersion } from "./openclaw-agent-db-schema-read.js";
 import {
   agentDatabaseValidationKey,
+  type AgentValidationRevoker,
   createOpenClawAgentDatabaseValidationReceipt,
   matchesAgentDatabaseValidation as matchesValidation,
   type OpenClawAgentDatabaseValidation,
+  revokeAgentDatabaseValidation,
 } from "./openclaw-agent-db-validation-facts.js";
 import { createAgentValidationObservation } from "./openclaw-agent-db-validation-observation.js";
 import {
@@ -61,7 +63,6 @@ type ValidationEntry = {
   revoked?: true;
 };
 
-// Writable admission owns transferable proof; canonical row receipts cannot supply it.
 const validatedPaths = resolveGlobalSingleton<Map<string, ValidationEntry>>(
   Symbol.for("openclaw.agentDatabaseValidatedPaths"),
   () => new Map(),
@@ -69,7 +70,8 @@ const validatedPaths = resolveGlobalSingleton<Map<string, ValidationEntry>>(
 );
 const validationObservation = createAgentValidationObservation(
   (pathname) => validatedPaths.get(pathname)?.validation,
-  invalidatePathValidation,
+  (pathname, identity) =>
+    invalidatePathValidation(pathname, "a database file identity change", identity),
 );
 
 const validationBindings = resolveGlobalSingleton(
@@ -94,8 +96,6 @@ function bindValidationLifetime(
   const anchor = sqlPublicationAnchor(database.db);
   const unobserve = registerSqliteSchemaMutationListener(anchor, (observed) => {
     const revoke = (schema: OpenClawAgentDatabaseValidation["schema"]) => {
-      // A late reader can observe DDL already covered by a newer admitted receipt.
-      // Local pre-mutation notifications have no markers and still revoke every receipt.
       if (
         schema &&
         (!observed ||
@@ -107,7 +107,6 @@ function bindValidationLifetime(
       }
     };
     revoke(validation.schema);
-    // A retained alias can mutate after another opener replaced its receipt.
     const published = validatedPaths.get(key)?.validation;
     if (
       published?.schema &&
@@ -119,7 +118,7 @@ function bindValidationLifetime(
   });
   const unregister = registerNodeSqliteDisposeCallback(anchor, (reason) => {
     if (reason === "replace") {
-      Atomics.store(new Int32Array(validation.valid), 0, 0);
+      revokeAgentDatabaseValidation(validation, "connection replacement");
     }
     validationBindings.delete(database.db);
     unobserve();
@@ -134,7 +133,6 @@ function bindValidationLifetime(
   });
 }
 
-/** Revocation precedes schema inspection so siblings cannot borrow the superseded revision. */
 export function invalidateOpenClawAgentDatabaseSchema(database: ValidationDatabase): void {
   const schema = getOpenClawAgentDatabaseValidation(database)?.schema;
   if (schema) {
@@ -142,7 +140,6 @@ export function invalidateOpenClawAgentDatabaseSchema(database: ValidationDataba
   }
 }
 
-/** Consume only a live physical owner's schema proof at connection admission. */
 export function adoptOpenClawAgentDatabaseSchema(
   database: ValidationDatabase,
   reuseIntegrity = true,
@@ -176,7 +173,6 @@ export function getOpenClawAgentDatabaseValidation(
 ): OpenClawAgentDatabaseValidation | undefined {
   const pathname = readOpenClawAgentDatabaseIdentity(database).canonicalPath;
   let entry = validatedPaths.get(pathname);
-  // Shared physical facts cannot undo a refusal by this path's admission owner.
   if (entry?.revoked) {
     return undefined;
   }
@@ -194,10 +190,8 @@ export function getOpenClawAgentDatabaseValidation(
         (entry.agentId === undefined || entry.agentId === database.agentId) &&
         (!entry.validation || matchesValidation(database, entry.validation))
       ) {
-        // Promotion keeps custody captured before this physical proof arrived.
         entry.agentId = database.agentId;
         if (entry.validation && entry.validation.receiptId === validation.receiptId) {
-          // Schema publication refreshes the same receipt without replacing its borrowers' owner.
           entry.validation.schema = validation.schema;
         } else {
           entry.validation = validation;
@@ -220,7 +214,6 @@ export function getOpenClawAgentDatabaseValidation(
   return entry.validation;
 }
 
-/** The receiving opener must adopt this proof against its own physical file identity. */
 export function getOpenClawAgentDatabaseValidationForTransfer(
   database: ValidationSource,
 ): OpenClawAgentDatabaseValidation | undefined {
@@ -242,7 +235,6 @@ function readPathValidation(pathname: string, agentId: string) {
   return entry.validation;
 }
 
-/** Readers borrow physical/canonical proof without copying the schema catalog or opening a host handle. */
 export async function captureOpenClawAgentDatabaseReadValidation(
   database: Pick<ValidationDatabase, "agentId" | "path">,
   mode: "retained" | "admission" = "retained",
@@ -272,20 +264,24 @@ export async function captureOpenClawAgentDatabaseReadValidation(
   if (readPathValidation(canonicalPath, database.agentId) !== current) {
     return undefined;
   }
-  const { agentId, identity, birthtime, receiptId, valid, canonicalReady } = current;
+  const { agentId, identity, birthtime, receiptId, valid, revokedBy, canonicalReady } = current;
   const validation: OpenClawAgentDatabaseReadValidation = {
     agentId,
     identity,
     birthtime,
     receiptId,
     valid,
+    revokedBy,
     canonicalReady,
   };
   return {
     canonicalPath,
     validation,
     inputBytes:
-      JSON.stringify(validation).length * 2 + valid.byteLength + canonicalReady.byteLength,
+      JSON.stringify(validation).length * 2 +
+      valid.byteLength +
+      revokedBy.byteLength +
+      canonicalReady.byteLength,
     assertCurrent() {
       const retained =
         canonicalPath === database.path
@@ -298,7 +294,6 @@ export async function captureOpenClawAgentDatabaseReadValidation(
   };
 }
 
-/** Retire a replaced file's proof before capturing its successor's publication guard. */
 export function retireReplacedAgentValidation(
   agentId: string,
   pathname: string,
@@ -313,11 +308,14 @@ export function retireReplacedAgentValidation(
     canonicalPath: pathname,
   });
   if (retainedValidation && retainedValidation.identity !== expectedIdentity.physicalIdentity) {
-    invalidatePathValidation(pathname, retainedValidation.identity);
+    invalidatePathValidation(
+      pathname,
+      "a database file identity change",
+      retainedValidation.identity,
+    );
   }
 }
 
-/** Native admission supplies the checked file identity; no host SQLite handle is needed. */
 export function captureOpenClawAgentDatabaseValidationTransfer(
   database: Pick<ValidationDatabase, "agentId" | "path">,
 ): (identity: string, received: unknown) => boolean {
@@ -359,7 +357,6 @@ function captureValidationTransfer(
     const schema = received.schema;
     const valid = Atomics.load(new Int32Array(received.valid), 0);
     const schemaValid = schema && Atomics.load(new Int32Array(schema.valid), 0);
-    // A raced capture cannot turn a malformed receipt into a retryable refusal.
     if (
       (valid !== 0 && valid !== 1) ||
       (schemaRequired && (!schema || (schemaValid !== 0 && schemaValid !== 1)))
@@ -379,8 +376,7 @@ function captureValidationTransfer(
       Atomics.load(new Int32Array(received.valid), 0) !== 1
     ) {
       if (schemaRequired && validatedPaths.get(pathname)?.revoked) {
-        // A refused opener may already have shared its receipt with another worker.
-        Atomics.store(new Int32Array(received.valid), 0, 0);
+        revokeAgentDatabaseValidation(received, "a refused admission handoff");
       }
       return "stale";
     }
@@ -400,7 +396,6 @@ function captureValidationTransfer(
         Atomics.load(new Int32Array(currentSchema.valid), 0) === 1 &&
         matchesValidationSchema(currentSchema, schema)
       ) {
-        // Retain the cell already shared with borrowers, including structured-clone aliases.
         return "accepted";
       }
       if (currentSchema) {
@@ -422,20 +417,16 @@ function captureValidationTransfer(
               : [],
           )
         : [];
-    // Revocation before capture already fenced this receipt. Repeating it would
-    // invalidate an alias's later capture or an acknowledged successor receipt.
     if (wasValid !== 0 && captured.integrityVerified) {
-      invalidatePathValidation(pathname);
+      invalidatePathValidation(pathname, "a successor receipt");
     } else if (wasValid === 0) {
-      // Worker cleanup can revoke one borrowed receipt while independent aliases remain live.
       for (const alias of aliases) {
         const superseded = validatedPaths.get(alias)?.validation;
         if (superseded && superseded.receiptId !== received.receiptId) {
-          Atomics.store(new Int32Array(superseded.valid), 0, 0);
+          revokeAgentDatabaseValidation(superseded, "a superseded alias");
         }
       }
     }
-    // Successful admission promotes this owner; only revocation retires pending handoffs.
     Object.assign(captured, { validation: received, integrityVerified: true, revoked: undefined });
     validatedPaths.set(pathname, captured);
     for (const alias of aliases) {
@@ -445,7 +436,6 @@ function captureValidationTransfer(
   };
 }
 
-/** An admitted runtime acquisition must receive a current schema, never fall back to host scans. */
 export function captureOpenClawAgentDatabaseAdmissionPublication(
   database: ValidationSource,
 ): (identity: string, received: unknown) => void {
@@ -462,7 +452,6 @@ export function captureOpenClawAgentDatabaseAdmissionPublication(
   };
 }
 
-/** An alias may consume the exact acknowledged physical receipt without revoking it again. */
 export function captureOpenClawAgentDatabaseAliasPublication(
   database: ValidationSource,
 ): (identity: string, received: unknown) => void {
@@ -504,7 +493,6 @@ function canonicalValidationReceipt(
   return validation;
 }
 
-/** A clean pending table needs proof from this admitted physical generation. */
 export function hasOpenClawAgentCanonicalValidation(
   database: CanonicalValidationDatabase,
 ): boolean {
@@ -529,21 +517,18 @@ export function hasOpenClawAgentCanonicalValidation(
   const entry: ValidationEntry = validatedPaths.get(pathname) ?? {
     integrityVerified: false,
   };
-  // A canonical read enriches this owner; only revocation replaces its handoff identity.
   entry.validation = canonical;
   validatedPaths.set(pathname, entry);
   bindValidationLifetime({ ...database, path: pathname }, canonical);
   return true;
 }
 
-/** Offline import/repair owns exclusive custody; rollback may conservatively require validation. */
 export function invalidateOpenClawAgentCanonicalValidation(
   database: CanonicalValidationDatabase,
 ): void {
   const validation = canonicalValidationReceipt(database);
   if (validation) {
     Atomics.store(new Int32Array(validation.canonicalReady), 0, 0);
-    // A seal can restore a separate copy of this receipt after the last handle closes.
     const pathname = findOpenClawAgentDatabaseIdentity(database)?.canonicalPath;
     if (pathname && validatedPaths.get(pathname)?.integrityVerified) {
       publishSqliteDatabaseAdmission(database.db, agentDatabaseValidationKey, validation);
@@ -552,7 +537,6 @@ export function invalidateOpenClawAgentCanonicalValidation(
   clearPersistedOpenClawAgentCanonicalValidation(database);
 }
 
-/** Publish successful canonical proof only when its outer transaction has committed. */
 export function markOpenClawAgentCanonicalValidation(
   database: CanonicalValidationDatabase,
 ): boolean {
@@ -583,17 +567,14 @@ export function adoptOpenClawAgentDatabaseValidation(
   if (!matchesValidation(database, validation)) {
     return false;
   }
-  // A concurrent first opener can return another healthy receipt. Keep the
-  // owner's existing revocation cell shared by workers already borrowing it.
   if (getOpenClawAgentDatabaseValidation(database)) {
     return true;
   }
   const pathname = readOpenClawAgentDatabaseIdentity(database).canonicalPath;
   if (hasRevokedOpenClawAgentDatabaseValidation(pathname)) {
-    // Integrity handoff cannot replace the parent's requested canonical certification.
     Atomics.store(new Int32Array(validation.canonicalReady), 0, 0);
   }
-  invalidateOpenClawAgentDatabaseValidation(pathname);
+  invalidateOpenClawAgentDatabaseValidation(pathname, "a successor receipt");
   validatedPaths.set(pathname, { validation, integrityVerified: true });
   bindValidationLifetime(database, validation);
   return true;
@@ -636,7 +617,6 @@ export function setOpenClawAgentDatabaseValidation(
     (entry.agentId === undefined || entry.agentId === database.agentId) &&
     (!entry.validation || matchesValidation(database, entry.validation))
   ) {
-    // Successful admission promotes this owner; only revocation retires pending handoffs.
     if (entry.validation) {
       if (validation.integrityVerifiedAt !== undefined) {
         entry.validation.integrityVerifiedAt = validation.integrityVerifiedAt;
@@ -651,7 +631,7 @@ export function setOpenClawAgentDatabaseValidation(
     entry.validation = validation;
     entry.integrityVerified = true;
   } else {
-    invalidateOpenClawAgentDatabaseValidation(pathname);
+    invalidateOpenClawAgentDatabaseValidation(pathname, "a successor receipt");
     validatedPaths.set(pathname, { validation, integrityVerified: true });
   }
   bindValidationLifetime(database, validation);
@@ -659,23 +639,25 @@ export function setOpenClawAgentDatabaseValidation(
   return validation;
 }
 
-/** The open/migration owner calls this only after complete canonical schema validation. */
 export function publishOpenClawAgentDatabaseSchema(database: ValidationDatabase): void {
   publishAgentValidationSchema(database, getOpenClawAgentDatabaseValidation(database));
 }
 
 export function invalidateOpenClawAgentDatabaseValidation(
   pathname: ValidationPath,
+  revoker: AgentValidationRevoker,
   identity?: string,
 ): void {
   invalidatePathValidation(
     typeof pathname === "string" ? resolveDatabasePathKey(pathname) : pathname.canonicalPath,
+    revoker,
     identity,
   );
 }
 
 function invalidatePathValidation(
   resolved: string,
+  revoker: AgentValidationRevoker,
   identity = validatedPaths.get(resolved)?.validation?.identity,
 ): void {
   const paths = new Set([resolved]);
@@ -691,9 +673,8 @@ function invalidatePathValidation(
     const entry = validatedPaths.get(candidate);
     const validation = entry?.validation;
     if (validation) {
-      Atomics.store(new Int32Array(validation.valid), 0, 0);
+      revokeAgentDatabaseValidation(validation, revoker);
     }
-    // Replace even an empty/revoked entry so an in-flight handoff cannot revive it.
     validatedPaths.set(candidate, {
       agentId: entry?.agentId,
       validation,
@@ -708,11 +689,11 @@ export function invalidateOpenClawAgentDatabaseValidationsForAgent(
   removedPaths: readonly string[],
 ): void {
   for (const pathname of removedPaths) {
-    invalidateOpenClawAgentDatabaseValidation(pathname);
+    invalidateOpenClawAgentDatabaseValidation(pathname, "agent removal");
   }
   for (const [pathname, entry] of validatedPaths) {
     if (entry.validation?.agentId === agentId || entry.agentId === agentId) {
-      invalidateOpenClawAgentDatabaseValidation(pathname);
+      invalidateOpenClawAgentDatabaseValidation(pathname, "agent removal");
     }
   }
 }
@@ -721,18 +702,16 @@ export function clearOpenClawAgentDatabaseValidationCache(rootPath?: string): vo
   const rootKey = rootPath === undefined ? undefined : resolveDatabasePathKey(rootPath);
   for (const pathname of validatedPaths.keys()) {
     if (rootKey === undefined || isPathInside(rootKey, pathname)) {
-      invalidateOpenClawAgentDatabaseValidation(pathname);
+      invalidateOpenClawAgentDatabaseValidation(pathname, "a validation cache reset");
       validatedPaths.delete(pathname);
     }
   }
 }
 
-/** Reader cleanup releases local metadata without revoking its parent's shared proof. */
 export function releaseOpenClawAgentDatabaseReadValidation(
   candidates: readonly Pick<OpenClawAgentDatabaseReadCandidateResource, "path" | "scope">[],
   retainedPaths: readonly string[] = [],
 ): void {
-  // Cleanup consumes captured physical paths, even when discovery found an unreadable directory.
   for (const pathname of validatedPaths.keys()) {
     if (
       !retainedPaths.some((retained) =>

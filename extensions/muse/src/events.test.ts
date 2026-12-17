@@ -1,4 +1,4 @@
-import type { FoldedItem, Turn, TurnOutcome } from "@muse-code/sdk";
+import { Session, type FoldedItem, type TurnOutcome } from "@muse-code/sdk";
 import type { AgentHarnessAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { AuthStorage, ModelRegistry } from "openclaw/plugin-sdk/agent-sessions";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -13,13 +13,9 @@ function item(
   return { itemId: kind, turnId: "turn", kind, status: "inProgress", revision: 1, ...extra };
 }
 
-it.each([false, true])("finalizes only background reminder work (tool=%s)", async (withTool) => {
-  const reachedReminder = createDeferred<void>();
-  const release = createDeferred<void>();
-  const completed = createDeferred<TurnOutcome>();
-  const order: string[] = [];
+function makeParams(order: string[]): AgentHarnessAttemptParamsV2 {
   const authStorage = AuthStorage.inMemory();
-  const params: AgentHarnessAttemptParamsV2 = {
+  return {
     runId: "run-finalization",
     sessionId: "session-finalization",
     workspaceDir: "/tmp/muse-events-test",
@@ -56,9 +52,15 @@ it.each([false, true])("finalizes only background reminder work (tool=%s)", asyn
       waitForApproval: async () => undefined,
     },
   };
-  const turn: Turn = {
-    turnId: "turn",
-    observedStart: true,
+}
+
+it.each([false, true])("finalizes only background reminder work (tool=%s)", async (withTool) => {
+  const reachedReminder = createDeferred<void>();
+  const release = createDeferred<void>();
+  const completed = createDeferred<TurnOutcome>();
+  const order: string[] = [];
+  const params = makeParams(order);
+  const turn: Parameters<typeof consumeTurn>[0] = {
     completed: completed.promise,
     async *deltas() {},
     async *items() {
@@ -87,7 +89,13 @@ it.each([false, true])("finalizes only background reminder work (tool=%s)", asyn
       order.push("turn/completed");
     },
   };
-  const operation = consumeTurn(turn, params, async () => void order.push("persisted"));
+  const session = new Session({ sessionId: "native", durability: { kind: "durable" } });
+  const operation = consumeTurn(
+    turn,
+    params,
+    async () => void order.push("persisted"),
+    session.fold.items,
+  );
   try {
     await awaitGateBeforeSettlement(
       reachedReminder.promise,
@@ -101,3 +109,77 @@ it.each([false, true])("finalizes only background reminder work (tool=%s)", asyn
   }
   expect(order.at(-1)).toBe("turn/completed");
 });
+
+it.each([false, true])(
+  "preserves text streamed before subscription (completed before attach: %s)",
+  async (completedBeforeAttach) => {
+    const session = new Session({ sessionId: "stream-session", durability: { kind: "durable" } });
+    const turnId = "stream-turn";
+    const itemId = "stream-answer";
+    const sourceRange = {
+      first: { id: "event-1", sequence: 1 },
+      last: { id: "event-1", sequence: 1 },
+      stream: { id: session.sessionId, kind: "session" },
+    };
+    let cursor = 0;
+    const apply = (method: string, params: Record<string, unknown>) =>
+      session.apply({
+        method,
+        params: { sessionId: session.sessionId, turnId, viewCursor: String(++cursor), ...params },
+      });
+    apply("turn/started", { commandId: turnId, sourceRange });
+    apply("item/started", {
+      item: { itemId, turnId, kind: "agentMessage", status: "inProgress", revision: 1, text: "" },
+    });
+    apply("item/delta", { itemId, delta: "started:" });
+    const finish = () => {
+      apply("item/delta", { itemId, delta: " hello" });
+      apply("item/completed", {
+        item: {
+          itemId,
+          turnId,
+          kind: "agentMessage",
+          status: "completed",
+          revision: 2,
+          text: "started: hello",
+        },
+        sourceRange,
+      });
+      apply("turn/completed", { terminal: "completed", sourceRange });
+    };
+    if (completedBeforeAttach) {
+      finish();
+    }
+    const streamed: string[] = [];
+    const recorded: string[] = [];
+    const params = makeParams([]);
+    params.onAgentEvent = (event) => {
+      if (event.stream === "assistant") {
+        streamed.push(String(event.data.delta));
+      }
+    };
+    const operation = consumeTurn(
+      session.turn(turnId),
+      params,
+      async (_id, messages) => {
+        for (const message of messages) {
+          if (message.role === "assistant") {
+            for (const content of message.content) {
+              if (content.type === "text") {
+                recorded.push(content.text);
+              }
+            }
+          }
+        }
+      },
+      session.fold.items,
+    );
+    if (!completedBeforeAttach) {
+      finish();
+    }
+    const result = await operation;
+    expect(result.visibleText).toBe("started: hello");
+    expect(streamed.join("")).toBe("started: hello");
+    expect(recorded).toEqual(["started: hello"]);
+  },
+);

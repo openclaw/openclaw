@@ -28,7 +28,6 @@ beforeAll(async () => {
 });
 
 async function loadRuntime() {
-  // Keep the real harness boundary, including its temporary tool-authority scope.
   installScriptedRunnerMocks({
     runEmbeddedAttempt: (params) => runAttempt(params),
     hookRunner: "full",
@@ -104,7 +103,6 @@ it.each(
     ];
     let toolRuns = 0;
     let finalizerRuns = 0;
-    // Each attempt, including the tool-free finalizer, must arrive under the child's own turn.
     const attemptTurns: Array<EmbeddedRunAttemptParams["replyOperation"]> = [];
     runAttempt.mockImplementation(async (params: EmbeddedRunAttemptParams) => {
       attemptTurns.push(params.replyOperation);
@@ -204,8 +202,6 @@ it.each(
               withTranscriptWrite: async (write) => await write(),
             },
             async () => {
-              // Admission happens independently, but the queued promise retains
-              // the originating parent ALS scopes just like an in-process send.
               child = released.then(() =>
                 runtime.run({
                   preparedRunAdmission: childAdmission,
@@ -231,7 +227,7 @@ it.each(
       const result =
         finalization === "closed"
           ? await expect(child)
-              .rejects.toThrow("admitted run authority is no longer active")
+              .rejects.toThrow("This agent run is no longer active. Start a new turn to retry.")
               .then(() => undefined)
           : await child;
       expect(toolRuns).toBe(1);

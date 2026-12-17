@@ -1,5 +1,7 @@
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { CustomMessageEntry } from "../../agents/sessions/session-manager-types.js";
 import {
+  readSessionTranscriptFailureRunId,
   readSessionTranscriptRunId,
   resolveTerminalAssistantTranscriptRunId,
 } from "../../sessions/transcript-events.js";
@@ -9,6 +11,7 @@ import {
   isOpenClawMessageToolMirrorAssistantMessage,
   isTranscriptOnlyOpenClawAssistantMessage,
 } from "../../shared/transcript-only-openclaw-assistant.js";
+import type { TranscriptMessageAppendResult } from "./session-accessor.sqlite-contract.js";
 import type {
   CustomMessageReport,
   PreparedTranscriptReport,
@@ -16,6 +19,30 @@ import type {
 } from "./session-accessor.sqlite-transcript-reports.types.js";
 import { SessionEntryNavigation, type SessionNavigationEntry } from "./session-entry-navigation.js";
 import type { SessionTranscriptReportFacts } from "./session-transcript-report-facts.js";
+
+export function isContextExcludedForeignFailureReceipt(
+  entry: CustomMessageEntry,
+  runId: string,
+): boolean {
+  const failedRunId =
+    entry.excludeFromContext === true
+      ? readSessionTranscriptFailureRunId(entry, { exact: true })
+      : undefined;
+  return failedRunId !== undefined && failedRunId !== runId;
+}
+
+export function assistantReportUpdate(
+  append: TranscriptMessageAppendResult<unknown> | undefined,
+  lifecycleRevision: string | undefined,
+) {
+  return append?.appended
+    ? {
+        messageId: append.messageId,
+        messageSeq: append.anchor ? append.anchor.activeMessagePosition + 1 : undefined,
+        lifecycleRevision,
+      }
+    : undefined;
+}
 
 type ReportNavigationEntry = SessionNavigationEntry & {
   seq: number;
@@ -52,11 +79,10 @@ export class TranscriptReportNavigation extends SessionEntryNavigation<ReportNav
     return { appendParentId: this.appendParentId, path: this.getBranch() };
   }
 
-  readCustomBranch(
+  customBranchSequences(
     leafEntryId: string | null,
-    customType: string,
-    readEvent: (seq: number) => Record<string, unknown> | undefined,
-  ): Iterable<Record<string, unknown>> | undefined {
+    candidates?: ReadonlySet<number>,
+  ): Iterable<number> | undefined {
     if (leafEntryId === null) {
       return [];
     }
@@ -66,10 +92,28 @@ export class TranscriptReportNavigation extends SessionEntryNavigation<ReportNav
     const branch = this.getBranch(leafEntryId);
     return (function* () {
       for (const entry of branch) {
-        if (entry.type !== "custom") {
-          continue;
+        if (entry.type === "custom" && (!candidates || candidates.has(entry.seq))) {
+          yield entry.seq;
         }
-        const event = readEvent(entry.seq);
+      }
+    })();
+  }
+
+  readCustomBranch(
+    leafEntryId: string | null,
+    customType: string,
+    readEvent: (seq: number) => Record<string, unknown> | undefined,
+  ): Iterable<Record<string, unknown>> | undefined {
+    if (leafEntryId === null) {
+      return [];
+    }
+    const sequences = this.customBranchSequences(leafEntryId);
+    if (!sequences) {
+      return undefined;
+    }
+    return (function* () {
+      for (const seq of sequences) {
+        const event = readEvent(seq);
         if (event?.customType === customType) {
           yield event;
         }
@@ -117,7 +161,6 @@ export function selectTranscriptReport(
   };
 }
 
-/** Only a settled visible answer owns buffered text; commentary and mirror receipts do not. */
 export function hasSettledTranscriptAssistant(
   branch: ReturnType<TranscriptReportNavigation["facts"]>,
   readEvent: (seq: number) => Record<string, unknown> | undefined,

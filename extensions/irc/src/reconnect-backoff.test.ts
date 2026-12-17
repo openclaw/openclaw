@@ -1,4 +1,3 @@
-// Irc tests cover reconnect backoff plugin behavior.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createIrcReconnectBackoff } from "./reconnect-backoff.js";
 

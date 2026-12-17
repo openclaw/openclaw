@@ -83,10 +83,10 @@ function resolveGeminiCliExecutionArgs(
     }
   }
 
-  // Gemini intersects file-based allowlists, where an empty intersection means
-  // unrestricted. The argv override bypasses that merge and prevents MCP startup.
   const allowedServer = ctx.toolAvailability.openClaw.length > 0 ? "openclaw" : crypto.randomUUID();
-  return [...args, GEMINI_ALLOWED_MCP_SERVERS_ARG, allowedServer, ...positionalArgs];
+  // Trust from argv applies after settings load, so workspace settings stay unloaded.
+  const trustArgs = args.includes("--skip-trust") ? [] : ["--skip-trust"];
+  return [...args, ...trustArgs, GEMINI_ALLOWED_MCP_SERVERS_ARG, allowedServer, ...positionalArgs];
 }
 
 export function buildGoogleGeminiCliBackend(): CliBackendPlugin {
@@ -102,8 +102,6 @@ export function buildGoogleGeminiCliBackend(): CliBackendPlugin {
         binaryName: "gemini",
       },
     },
-    // Gemini's published bundle owns inference; optional keychain/PTY modules
-    // are auth and tool integrations, not the inference transport.
     runtimeArtifact: {
       kind: "bundled-package-tree",
       packageName: "@google/gemini-cli",
@@ -118,8 +116,6 @@ export function buildGoogleGeminiCliBackend(): CliBackendPlugin {
     },
     bundleMcp: true,
     bundleMcpMode: "gemini-system-settings",
-    // Gemini compresses and persists its native history before requests; a second
-    // compactor would require API auth outside the CLI and discard its resume binding.
     ownsNativeCompaction: true,
     nativeToolMode: "selectable",
     toolAvailabilityEnforcement: "prepare-execution",
@@ -145,8 +141,6 @@ export function buildGoogleGeminiCliBackend(): CliBackendPlugin {
           systemSettingsPath:
             ctx.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH ?? process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH,
           toolAvailability: ctx.toolAvailability,
-          // Gemini owns a native per-process system-prompt file. Consume the private
-          // core bridge without making isolated completion a public CLI SDK contract.
           isolatedCompletionModelId: privateContext.isolatedCompletionModelId,
           isolatedCompletionPrompt: privateContext.isolatedCompletionPrompt,
           isolatedCompletionSystemPrompt: privateContext.isolatedCompletionSystemPrompt,

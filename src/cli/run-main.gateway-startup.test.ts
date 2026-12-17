@@ -1,5 +1,4 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
-// Register fixture mocks before modules that consume them.
 // oxfmt-ignore
 import {
   installRunMainTestHooks,
@@ -493,6 +492,16 @@ describe("runCli exit behavior", () => {
         expect(ensureCliExecutionBootstrapMock).not.toHaveBeenCalled();
       },
     );
+  });
+
+  it("does not pass the release forwarding guard to commands started by the Gateway", async () => {
+    await withEnvAsync({ OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1" }, async () => {
+      commanderParseAsyncMock.mockImplementationOnce(async () => {
+        expect(process.env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED).toBeUndefined();
+      });
+      await runCli(cliArgs("gateway", "run"));
+      expect(commanderParseAsyncMock).toHaveBeenCalled();
+    });
   });
 
   it("honors banner suppression on the gateway foreground fast path", async () => {

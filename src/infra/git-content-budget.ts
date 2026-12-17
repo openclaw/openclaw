@@ -1,8 +1,6 @@
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
-// Worker content reads and host-owned worktree maintenance share one child budget.
-// Slots survive lifecycle resets until their owning processes have settled.
 const budget = resolveGlobalSingleton(Symbol.for("openclaw.gitContentBudget"), () => ({
   active: 0,
   activeInteractive: 0,
@@ -40,10 +38,8 @@ export async function withContentGitSlot<T>(
     signal?.throwIfAborted();
     return await run();
   } finally {
-    // Cancellation can retire a worker before its Git process; retain the slot through cleanup.
     budget.active--;
     budget.activeInteractive -= Number(interactive);
-    // Prioritize polls without starving FIFO background work or preempting active children.
     const next =
       budget.interactiveWaiters.size > 0 &&
       (budget.waiters.size === 0 || budget.activeInteractive === 0)

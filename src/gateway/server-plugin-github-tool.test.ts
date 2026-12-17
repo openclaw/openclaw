@@ -35,7 +35,7 @@ import type { OpenClawPluginDefinition } from "../plugins/types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { captureGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { createRequestGatewayMethodRegistry } from "./server-methods.js";
 import { createControlUiRequestOptions } from "./server-methods/control-ui-request.test-support.js";
 import { controlUiHandlers } from "./server-methods/control-ui.js";
@@ -113,7 +113,7 @@ async function createFixture(allow?: string[], throughSearch = false) {
     profileName: "github-reader",
     scopes: ["operator.sessions.read"],
   });
-  const captured = await captureGatewayOperatorRunAuthority({ client, context });
+  const captured = await prepareGatewayOperatorRunAuthority({ client, context });
   if (captured) {
     cleanups.push(captured.release);
   }
@@ -241,16 +241,12 @@ async function createFixture(allow?: string[], throughSearch = false) {
     );
   return {
     config,
-    context,
     client,
     scope,
     host,
-    captured,
     registry,
     record,
     assemble,
-    tool,
-    tools,
     fetcher,
     read,
     search,
@@ -314,7 +310,6 @@ function installJobResponses(reader: Awaited<ReturnType<typeof createFixture>>) 
   };
 }
 
-// The plugin, admitted tool, Gateway routing and managed identity are real; only GitHub I/O is fixed.
 describe("GitHub agent reader", () => {
   it.each([false, true])(
     "reads a public job through the admitted reader (search dispatch=%s)",
@@ -433,6 +428,41 @@ describe("GitHub agent reader", () => {
     const requestsBeforeRetry = searchRequests();
     await expect(fixture.search()).rejects.toThrow(/rate limit/i);
     expect(searchRequests()).toBe(requestsBeforeRetry);
+  });
+
+  it("shares one search response across concurrent admitted calls, without sharing cancellation", async () => {
+    fixture = await createFixture();
+    const fetcher = expectDefined(fixture.fetcher.getMockImplementation(), "GitHub I/O fixture");
+    const started = Promise.withResolvers<void>();
+    const page = Promise.withResolvers<Response>();
+    let searches = 0;
+    fixture.fetcher.mockImplementation((input, init) => {
+      if (new URL(requestUrl(input)).pathname !== "/search/issues") {
+        return fetcher(input, init);
+      }
+      searches++;
+      started.resolve();
+      return page.promise.then((response) => response.clone());
+    });
+    const cancel = new AbortController();
+    const first = fixture.search({}, cancel.signal);
+    const cancelled = expect(first).rejects.toThrow();
+    await started.promise;
+    const second = fixture.search();
+    const different = fixture.search({ page: 2 });
+    await vi.waitFor(() => expect(searches).toBeGreaterThanOrEqual(2));
+    cancel.abort();
+    await cancelled;
+    page.resolve(
+      Response.json({
+        total_count: 21,
+        incomplete_results: false,
+        items: [searchItem(1, { body: "unused payload" })],
+      }),
+    );
+    expect((await second).details).toMatchObject({ page: 1, nextPage: 2 });
+    expect((await different).details).toMatchObject({ page: 2, nextPage: null });
+    expect(searches).toBe(2);
   });
 
   it("rejects query scope escapes and out-of-range pages before GitHub I/O", async () => {

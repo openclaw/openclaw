@@ -9,8 +9,8 @@ import {
   type SolidPanelTabStripTab as PanelTabStripTab,
   type PanelTabStripProps,
 } from "./panel-tab-strip-solid.tsx";
-import { panelTabStripCss } from "./panel-tab-strip-styles.ts";
 import sidePanelStyles from "../styles/chat/side-panel.css?inline";
+import panelTabStripCss from "./panel-tab-strip.css?inline";
 
 type RenderedTab = HTMLButtonElement;
 type StripProps = PanelTabStripProps<PanelTabStripTab>;
@@ -211,6 +211,20 @@ describe.skipIf(!hasBrowserLayout)("panel tab strip browser lifecycle", () => {
       expect(window.scrollY).toBe(scrollY);
     },
   );
+
+  it("uses the small control radius for desktop side-panel tabs", async () => {
+    const style = document.createElement("style");
+    style.id = "panel-tab-strip-browser-test-styles";
+    style.textContent = `:root { --radius-sm: 6px; --radius-md: 10px; }\n${panelTabStripCss}\n${sidePanelStyles}`;
+    document.head.append(style);
+    const header = host();
+    header.className = "side-panel__header";
+    await renderControlledStrip(header, [tab("a"), tab("b")], { presentation: "desktop" });
+    const active = await expectControlledSelection(header, "a");
+    const { borderRadius, height } = getComputedStyle(active);
+    expect(borderRadius).toBe("6px");
+    expect(height).toBe("28px");
+  });
 
   it.each(["shared", "per-tab"])("restores close focus (%s targets)", async (targets) => {
     const neighbor = host();

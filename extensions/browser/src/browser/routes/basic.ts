@@ -112,7 +112,6 @@ async function buildBrowserStatus(
   } else {
     cdpReady = await profileCtx.isTransportAvailable(STATUS_CDP_TRANSPORT_TIMEOUT_MS, signal);
     cdpHttp = cdpReady;
-    // Passive status observes HTTP/relay availability; deep doctor performs the live probe.
     pageReady = cdpReady;
   }
 
@@ -327,6 +326,11 @@ export function registerBrowserBasicRoutes(app: BrowserRouteRegistrar, ctx: Brow
     });
   }
 
+  registerBasicProfilePost(app, ctx, "/prewarm", async ({ req, res, profileCtx }) => {
+    await profileCtx.ensureBrowserAvailable({ prewarm: true, signal: req.signal });
+    res.json({ ok: true });
+  });
+
   registerBasicProfilePost(app, ctx, "/start", async ({ req, res, profileCtx }) => {
     let headless: boolean | undefined;
     if (Object.hasOwn(req.query ?? {}, "headless")) {
@@ -413,8 +417,6 @@ export function registerBrowserBasicRoutes(app: BrowserRouteRegistrar, ctx: Brow
 
   app.post("/profiles/import", async (req, res) => {
     const body = readBody(req);
-    // Fail closed on a malformed domain filter: a caller that meant to scope
-    // the import must never silently import every cookie instead.
     let domains: string[] | undefined;
     try {
       domains = parseSystemProfileDomains(body.domains);

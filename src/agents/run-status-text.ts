@@ -6,7 +6,6 @@ import {
 } from "./internal-runtime-context.js";
 
 function stripInlineLeakedInternalContext(value: string): string {
-  // Completion text can accidentally include hidden runtime context; strip it before status output.
   const beginIndex = value.indexOf(INTERNAL_RUNTIME_CONTEXT_BEGIN);
   if (
     beginIndex !== -1 &&

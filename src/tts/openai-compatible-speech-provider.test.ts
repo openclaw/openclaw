@@ -90,6 +90,15 @@ describe("createOpenAiCompatibleSpeechProvider", () => {
     vi.unstubAllEnvs();
   });
 
+  it("reports credential availability through the async readiness check", async () => {
+    const provider = createOpenAiCompatibleSpeechProvider(demoOptions);
+    vi.stubEnv("DEMO_API_KEY", "");
+    expect(await provider.isConfiguredAsync?.(defaultRequest)).toBe(false);
+
+    vi.stubEnv("DEMO_API_KEY", "test-key");
+    expect(await provider.isConfiguredAsync?.(defaultRequest)).toBe(true);
+  });
+
   it.each([
     ["global default", undefined, undefined, undefined, 30_000],
     ["provider default", 120_000, undefined, undefined, 120_000],

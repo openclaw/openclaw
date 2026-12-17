@@ -12,6 +12,7 @@ import { clearFollowupQueue } from "../../auto-reply/reply/queue/state.js";
 import type { ReplyOperationRunState } from "../../auto-reply/reply/reply-operation-run-state.js";
 import { prepareReplyToolAuthority } from "../../auto-reply/reply/reply-tool-authority.js";
 import { resolveFollowupRunToolAuthorityFingerprintAsync } from "../../auto-reply/reply/reply-tool-authority.test-support.js";
+import { prepareSteeringDelivery } from "../../auto-reply/reply/steering-delivery-preparation.js";
 import { createMockTypingController } from "../../auto-reply/reply/test-helpers.js";
 import { createTypingSignaler } from "../../auto-reply/reply/typing-mode.js";
 import {
@@ -31,6 +32,8 @@ import {
   beginReplyMessageInjectionTarget,
   captureCurrentReplyMessageInjectionTarget,
 } from "../../sessions/session-controller.message-injection.js";
+import * as joinObservation from "../../sessions/session-controller.message-join-observation.js";
+import { prepareReplyMessageContinuation } from "../../sessions/session-controller.message-join.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { steerSessionControllerOperation } from "../../sessions/session-controller.steer.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
@@ -38,13 +41,14 @@ import {
   createTestUserTurnTranscriptTarget,
   readTranscriptMessages,
 } from "../../sessions/user-turn-transcript.test-support.js";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
-  createAdmittedRunOperatorAuthority,
   prepareSystemAgentRunAdmission,
   readRunOperatorAuthority,
 } from "../admitted-run-context.js";
+import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { createDeferredEmbeddedRunLifecycleManager } from "../embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import {
   bindWorkerToolPreparation,
@@ -55,48 +59,13 @@ import { buildAgentInternalEventContext } from "../internal-events.js";
 import { RUNTIME_EVENT_USER_PROMPT } from "../internal-runtime-context.js";
 import { captureRequesterOrigin } from "../requester-origin.js";
 import { executePluginOwnedProcess } from "./execute-plugin.js";
+import { STEERING_CLI as CLI } from "./execute-plugin.steering.test-support.js";
 import { closePluginTestAdmissions, createExecution } from "./execute-plugin.test-support.js";
 import { captureCliRunToolAuthority } from "./tool-authority.js";
 
 const { buildAnthropicCliBackend } = await loadBundledPluginFacade<{
   buildAnthropicCliBackend: () => CliBackendPlugin;
 }>({ pluginId: "anthropic", artifactBasename: "api.js" });
-
-// One external process proves stdin delivery through the real public provider adapter.
-// Native scheduling variants belong to the Anthropic transport's protocol matrix.
-const CLI = String.raw`
-import { appendFileSync } from "node:fs";
-import { createInterface } from "node:readline";
-const send = value => process.stdout.write(JSON.stringify(value) + "\n");
-const inputs = new Map();
-let initial = true;
-for await (const line of createInterface({ input: process.stdin })) {
-  const message = JSON.parse(line);
-  if (message.type === "control_request") {
-    send({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response: {} } });
-  } else if (message.type === "user") {
-    const text = message.message.content;
-    appendFileSync("received.ndjson", JSON.stringify(text) + "\n");
-    appendFileSync("received-origins.ndjson", JSON.stringify(message.isSynthetic === true) + "\n");
-    inputs.set(message.uuid, { text, initial });
-    if (initial) send({ type: "system", subtype: "init", capabilities: ["msg_lifecycle_v1"] });
-    send({ type: "command_lifecycle", state: "started", command_uuid: message.uuid });
-    send({ type: "control_request", request_id: message.uuid, request: {
-      subtype: "hook_callback", callback_id: "UserPromptSubmit",
-      input: { hook_event_name: "UserPromptSubmit", prompt: text },
-    } });
-    initial = false;
-  } else if (message.type === "control_response") {
-    const input = inputs.get(message.response.request_id);
-    if (!input) continue;
-    appendFileSync("received-contexts.ndjson", JSON.stringify(message.response.response) + "\n");
-    if (input.text === "started-exit") process.exit(1);
-    if (!input.initial) send({ type: "command_lifecycle", state: input.text === "started-cancelled" ? "cancelled" : "completed", command_uuid: message.response.request_id });
-    send({ type: "system", subtype: "fixture_input", text: input.text });
-    if (input.text === "finish") send({ type: "result", subtype: "success", is_error: false, result: "finished" });
-  }
-}
-`;
 
 afterEach(() => {
   closePluginTestAdmissions();
@@ -114,7 +83,6 @@ it("steers configured, session and explicit inputs through current authority int
       agents: { defaults: { sandbox: { mode: "all" } }, entries: { main: {} } },
       tools: { sandbox: { tools: { deny: ["exec"] } }, exec: { security: "full", ask: "off" } },
     };
-    // Storage consumes the runtime-prepared config, including in a fresh Bun worker.
     setRuntimeConfigSnapshot(config);
     const policyScope = { agentId: "main", sessionKey: policyKey };
     await upsertSessionEntryCore(policyScope, {
@@ -135,24 +103,21 @@ it("steers configured, session and explicit inputs through current authority int
       senderIsOwner: true,
       traceAuthorized: false,
     });
-    let rejectSourceCleanup = false;
-    params.assertCurrent = Object.assign(() => {}, {
-      prepareSessionSourceScope: async () => ({
-        checks: [],
-        assertCurrent: () => {},
-        release: () => {
-          if (rejectSourceCleanup) {
-            throw new Error("Source scope cleanup failed after stdin submission");
-          }
-        },
-      }),
-    });
     context.workspaceDir = root;
     context.cwd = root;
     params.inputProvenance = { kind: "internal_system", sourceTool: "future_wake" };
     const recordInput = (text: string, provenance?: InputProvenance) =>
       createUserTurnTranscriptRecorder({
         input: { text, idempotencyKey: text, provenance },
+        target: createTestUserTurnTranscriptTarget({ sessionKey, sessionId, cwd: root }),
+      });
+    const recordDocument = (idempotencyKey: string) =>
+      createUserTurnTranscriptRecorder({
+        input: {
+          text: "field note",
+          idempotencyKey,
+          media: [{ kind: "document", fileName: "field.md", contentType: "text/markdown" }],
+        },
         target: createTestUserTurnTranscriptTarget({ sessionKey, sessionId, cwd: root }),
       });
     const followupRun = createQueueTestRun({ prompt: "initial", originatingChannel: "webchat" });
@@ -171,13 +136,11 @@ it("steers configured, session and explicit inputs through current authority int
       executionMode: "agent",
       config,
     });
-    const execute = expectDefined(prepared?.execute, "Claude native transport");
+    const execute = expectDefined(prepared?.executeV2, "Claude native transport");
     const ready = createDeferred();
-    const cleanupInputObserved = createDeferred();
     const completionObserved = createDeferred();
     const observations = new Map([
       ["initial", ready],
-      ["post-submit-cleanup", cleanupInputObserved],
       [RUNTIME_EVENT_USER_PROMPT, completionObserved],
     ]);
     const run = executePluginOwnedProcess({
@@ -268,7 +231,8 @@ it("steers configured, session and explicit inputs through current authority int
             : undefined,
         });
         expect(resolvedQueue.mode).toBe("steer");
-        const recorder = recordInput(route.text);
+        const recorder =
+          route.text === "explicit steer" ? recordDocument(route.text) : recordInput(route.text);
         const incoming = {
           ...followupRun,
           prompt: route.text,
@@ -298,7 +262,6 @@ it("steers configured, session and explicit inputs through current authority int
       expect(followup).not.toHaveBeenCalled();
       expect(await readInputs()).toEqual(["initial", ...routeInputs]);
 
-      // A forwarded completion steered into the running turn keeps its own origin and context.
       const completion = recordInput(RUNTIME_EVENT_USER_PROMPT, {
         kind: "inter_session",
         sourceTool: "subagent_announce",
@@ -320,7 +283,13 @@ it("steers configured, session and explicit inputs through current authority int
       const queuedCompletion = await beginReplyMessageInjectionTarget(
         target,
         RUNTIME_EVENT_USER_PROMPT,
-        { userTurnTranscriptRecorder: completion, currentInboundContext: { text, fragments } },
+        {
+          userTurnTranscriptRecorder: completion,
+          currentInboundContext: {
+            text: "draft",
+            consumeForSubmission: () => ({ text, fragments }),
+          },
+        },
       );
       await expect(queuedCompletion.outcome).resolves.toMatchObject({ status: "accepted" });
       await completionObserved.promise;
@@ -335,14 +304,12 @@ it("steers configured, session and explicit inputs through current authority int
         "The fixture count is 42.",
       );
       expect(await readInputs()).toEqual(["initial", ...routeInputs]);
-      // Initial host turn, human steers, then the forwarded completion.
       expect(await readLines("received-origins.ndjson")).toEqual([
         true,
         ...routes.map(() => false),
         true,
       ]);
 
-      // A recorder failure before native acceptance rejects the input instead of losing it.
       const unresolvedRecorder = recordInput("unresolved input");
       vi.spyOn(unresolvedRecorder, "resolveMessage").mockRejectedValueOnce(new Error("preflight"));
       const unresolved = await beginReplyMessageInjectionTarget(target, "unresolved input", {
@@ -352,7 +319,6 @@ it("steers configured, session and explicit inputs through current authority int
       expect(await readInputs()).toEqual(["initial", ...routeInputs]);
       expect(unresolvedRecorder.hasPersisted()).toBe(false);
 
-      // Revoke stored policy after selection but before the ordered final worker read.
       const read = sessionReads.withSessionEntriesFromStoresInWorker;
       let revoked = false;
       vi.spyOn(sessionReads, "withSessionEntriesFromStoresInWorker").mockImplementation(
@@ -393,16 +359,15 @@ it("steers configured, session and explicit inputs through current authority int
       await expect(refused.acceptance).resolves.toBe(false);
       const refusal = await refused.outcome;
       expect(revoked, JSON.stringify(refusal)).toBe(true);
-      // Changed execution policy leaves unconsumed input eligible for a fresh followup.
       expect(refusal).toMatchObject({ status: "rejected", reason: "tool_authority_mismatch" });
       expect(await readInputs()).toEqual(["initial", ...routeInputs]);
       vi.restoreAllMocks();
-      rejectSourceCleanup = true;
-      const uncertain = await beginReplyMessageInjectionTarget(target, "post-submit-cleanup");
-      await expect(uncertain.acceptance).resolves.toBe(true);
-      await expect(uncertain.outcome).resolves.toMatchObject({ status: "indeterminate" });
-      rejectSourceCleanup = false;
-      await cleanupInputObserved.promise;
+      const deniedRecorder = recordDocument("refuse-before-start");
+      const denied = await beginReplyMessageInjectionTarget(target, "refuse-before-start", {
+        userTurnTranscriptRecorder: deniedRecorder,
+      });
+      await expect(denied.outcome).resolves.toMatchObject({ status: "rejected" });
+      expect(deniedRecorder.hasPersisted()).toBe(false);
       const exitRecorder = recordInput("started-exit");
       const exit = await beginReplyMessageInjectionTarget(target, "started-exit", {
         userTurnTranscriptRecorder: exitRecorder,
@@ -414,7 +379,7 @@ it("steers configured, session and explicit inputs through current authority int
       expect(await readInputs()).toEqual([
         "initial",
         ...routeInputs,
-        "post-submit-cleanup",
+        "refuse-before-start",
         "started-exit",
       ]);
       expect(exitRecorder.hasPersisted()).toBe(true);
@@ -423,13 +388,23 @@ it("steers configured, session and explicit inputs through current authority int
         sessionKey,
         storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
       });
-      expect(messages.map((message) => message.content)).toEqual(expectedInputs);
+      expect(messages.map((message) => message.content)).toEqual(
+        expectedInputs.map((input) => (input === "explicit steer" ? "field note" : input)),
+      );
+      expect(messages.find((message) => message.content === "field note")).toMatchObject({
+        __openclaw: {
+          media: [expect.objectContaining({ fileName: "field.md" })],
+          importedFrom: "claude-cli",
+          cliSessionId: "native-child-session",
+          externalId: await readFile(path.join(root, "document-uuid"), "utf8"),
+        },
+      });
       expect(followup).not.toHaveBeenCalled();
     } finally {
       operation.abortByUser();
       await settled;
       operation.complete();
-      clearFollowupQueue(sessionKey);
+      clearFollowupQueue(sessionKey, "reset");
       await prepared?.cleanup?.();
     }
   });
@@ -440,21 +415,15 @@ it("steers a spawned Claude child for its requester and refuses other sources", 
     const root = state.workspaceDir;
     const requesterKey = "agent:main:dashboard:coordinator";
     const childKey = "agent:main:subagent:claude-child";
+    openOpenClawAgentDatabase({ agentId: "main" });
     const config: OpenClawConfig = { tools: { exec: { security: "full", ask: "off" } } };
     const { context } = await createExecution({ config, timeoutMs: 30_000 });
     const { params } = context;
     const { sessionId } = params;
-    let revoked = false;
-    // Spawn admits the child with the requester's operator source and origin.
-    const operatorAuthority = createAdmittedRunOperatorAuthority({
+    const operatorAuthority = createTestOperatorAuthority({
       profileId: "owner",
       scopes: ["operator.read", "operator.write"],
       gatewayAccessGrant: null,
-      assertCurrent: () => {
-        if (revoked) {
-          throw new Error("operator source revoked");
-        }
-      },
     });
     const admission = prepareSystemAgentRunAdmission(
       config,
@@ -483,17 +452,20 @@ it("steers a spawned Claude child for its requester and refuses other sources", 
       sessionKey: childKey,
       spawnedBy: requesterKey,
       requesterOrigin,
+      messageProvider: "webchat",
+      messageChannel: "webchat",
       workspaceDir: root,
       cwd: root,
       replyOperation: operation,
     });
     context.workspaceDir = root;
     context.cwd = root;
-    // Same binding CLI preparation gives a direct child turn.
+    const observe = vi.spyOn(joinObservation, "captureReplyMessageJoinObservation");
     using callerAuthority = captureCliRunToolAuthority(params, {
       agentId: "main",
       workspaceDir: root,
       cwd: root,
+      agentDir: root,
     });
     const { fingerprint } = await callerAuthority.bindQuestions(
       { provider: params.provider, model: context.modelId },
@@ -501,7 +473,6 @@ it("steers a spawned Claude child for its requester and refuses other sources", 
     );
     params.toolAuthorityFingerprint = fingerprint;
     operation.setPhase("running");
-    // Session lanes hand the turn to the CLI through a placeholder native owner.
     const lifecycle = createDeferredEmbeddedRunLifecycleManager({
       runId: params.runId,
       sessionId,
@@ -518,7 +489,7 @@ it("steers a spawned Claude child for its requester and refuses other sources", 
       executionMode: "agent",
       config,
     });
-    const execute = expectDefined(prepared?.execute, "Claude native transport");
+    const execute = expectDefined(prepared?.executeV2, "Claude native transport");
     const ready = createDeferred();
     const run = executePluginOwnedProcess({
       context,
@@ -541,7 +512,6 @@ it("steers a spawned Claude child for its requester and refuses other sources", 
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line));
-    // The sessions_send steering request, as its delivery owner builds it.
     const steer = (
       text: string,
       origin: typeof requesterOrigin = requesterOrigin,
@@ -564,20 +534,92 @@ it("steers a spawned Claude child for its requester and refuses other sources", 
       });
     try {
       await ready.promise;
+      const continueAs = async (operatorProfileId: string) => {
+        const delivery = prepareSteeringDelivery({ agentId: "main", assertCurrent() {} });
+        try {
+          const join = await prepareReplyMessageContinuation({
+            target: expectDefined(captureCurrentReplyMessageInjectionTarget(childKey), "target"),
+            delivery,
+            assertCurrent() {},
+            input: {
+              kind: "continuation",
+              caller: {
+                sessionKey: childKey,
+                operatorAuthority: createTestOperatorAuthority({
+                  ...operatorAuthority,
+                  profileId: operatorProfileId,
+                }),
+                messageProvider: "webchat",
+                originatingChannel: "webchat",
+                spawnedBy: requesterKey,
+                senderIsOwner: false,
+                disableTools: false,
+                inputProvenance: { kind: "external_user" },
+              },
+              config,
+              executionSelection: observe.mock.results[0]?.value.executionSelection,
+            },
+          });
+          if (join.kind === "prepared") {
+            join.release();
+          }
+          return join;
+        } finally {
+          delivery.release();
+        }
+      };
+      expect((await continueAs("owner")).kind).toBe("prepared");
+      expect((await continueAs("guest")).kind).toBe("unsupported");
       await expect(steer("guidance")).resolves.toMatchObject({ status: "accepted" });
       expect(await readInputs()).toEqual(["initial", "guidance"]);
       await expect(
         steer("other human", { ...requesterOrigin, operatorProfileId: "guest" }),
       ).resolves.toMatchObject({ status: "rejected", reason: "requester_origin_mismatch" });
+      const participant = (allowCollaborativeSteering: boolean) =>
+        steerSessionControllerOperation({
+          operation,
+          text: "participant",
+          abortOnUnconfirmedTranscript: false,
+          options: {
+            isInboundUserMessage: true,
+            allowCollaborativeSteering,
+            steeringMode: "all",
+            debounceMs: 0,
+            waitForTranscriptCommit: true,
+            toolAuthorityOverlay: {
+              sessionKey: childKey,
+              messageProvider: "webchat",
+              originatingChannel: "webchat",
+              operatorAuthority: createTestOperatorAuthority({
+                ...operatorAuthority,
+                profileId: "guest",
+              }),
+              senderId: "guest",
+              senderIsOwner: false,
+              disableTools: false,
+              traceAuthorized: false,
+              inputProvenance: { kind: "external_user" },
+            },
+            userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+              input: {
+                text: "participant",
+                idempotencyKey: `participant-${allowCollaborativeSteering}`,
+              },
+              target: createTestUserTurnTranscriptTarget({ sessionKey: childKey, sessionId }),
+            }),
+          },
+        });
+      expect([await participant(false), await participant(true)]).toMatchObject([
+        { status: "rejected", reason: "collaborative_steering_disabled" },
+        { status: "accepted" },
+      ]);
       await expect(
         steer("other policy", requesterOrigin, {
           ...config,
           tools: { ...config.tools, deny: ["read"] },
         }),
       ).resolves.toMatchObject({ status: "rejected", reason: "tool_authority_mismatch" });
-      revoked = true;
-      await expect(steer("revoked source")).resolves.toMatchObject({ status: "rejected" });
-      expect(await readInputs()).toEqual(["initial", "guidance"]);
+      expect(await readInputs()).toEqual(["initial", "guidance", "participant"]);
     } finally {
       operation.abortByUser();
       await settled;

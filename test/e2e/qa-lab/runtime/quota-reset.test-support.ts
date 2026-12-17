@@ -21,6 +21,7 @@ import { coerceAuthProfileState } from "../../../../src/agents/auth-profiles/sta
 import { createAuthProfileStoreRuntime } from "../../../../src/agents/auth-profiles/store.js";
 import { GatewayClientRequestError } from "../../../../src/gateway/client.js";
 import { connectGatewayClient } from "../../../../src/gateway/test-helpers.e2e.js";
+import { readActiveGatewayLockIdentity } from "../../../../src/infra/gateway-lock.js";
 import { openNodeSqliteDatabase } from "../../../../src/infra/node-sqlite.js";
 import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.js";
 import { resolveOpenClawStateSqlitePath } from "../../../../src/state/openclaw-state-db.paths.js";
@@ -167,7 +168,7 @@ export async function startQuotaProvider(
     requests.push(recorded);
     return recorded;
   };
-  const usage = () => {
+  const usage = (accountId: RequestRecord["accountId"]) => {
     const usageExhausted =
       primaryExhausted() || phase === "ordinary-rate-limit-with-exhausted-usage";
     const window = (seconds: number, usedPercent = usageExhausted ? 100 : 2) => ({
@@ -177,6 +178,8 @@ export async function startQuotaProvider(
       reset_after_seconds: resetAt - Math.floor(Date.now() / 1000),
     });
     return {
+      account_id: accountId === "quota-alternate-account" ? accountId : ACCOUNT_ID,
+      user_id: "quota-test-user",
       plan_type: "pro",
       rate_limit: {
         allowed: !usageExhausted,
@@ -215,7 +218,6 @@ export async function startQuotaProvider(
       phase === "ordinary-rate-limit" ||
       phase === "ordinary-rate-limit-with-capacity" ||
       phase === "ordinary-rate-limit-with-exhausted-usage";
-    // Ordinary throttles carry the provider's retry timing; it alone sets the cooldown.
     const headers: Record<string, string> = ordinaryRateLimit
       ? { "retry-after": String(ORDINARY_RATE_LIMIT_RETRY_AFTER_MS / 1000) }
       : primaryExhausted() && source === "codex_rate_limits"
@@ -259,10 +261,7 @@ export async function startQuotaProvider(
       let body: Record<string, unknown> | undefined;
       try {
         body = asRecord(JSON.parse(request.body ?? "null"));
-      } catch {
-        // An unidentified request cannot consume an inference-specific observer.
-      }
-      // Codex prewarm completes successfully without generating the inference being observed.
+      } catch {}
       if (
         body?.model === observer.model &&
         !(
@@ -357,7 +356,6 @@ export async function startQuotaProvider(
           default_account_id: ACCOUNT_ID,
         });
       } else if (requestPath === "/core-wham/usage" || requestPath === "/backend-api/wham/usage") {
-        // Preserve the native block source only on the original quota failure.
         if (
           requestPath === "/core-wham/usage" &&
           ((source === "codex_rate_limits" && phase === "initial-exhaustion") ||
@@ -367,7 +365,7 @@ export async function startQuotaProvider(
         } else if (phase === "revoked") {
           json(403, { error: { message: "Account deactivated" } });
         } else {
-          const value = usage();
+          const value = usage(recorded.accountId);
           const hold = requestPath === "/core-wham/usage" ? nextUsageHold : undefined;
           if (hold) {
             nextUsageHold = undefined;
@@ -408,8 +406,6 @@ export async function startQuotaProvider(
           json(200, {
             access_token: syntheticAccessToken(),
             refresh_token: "synthetic-rotated-refresh",
-            // Quota recovery should not introduce the CLI's one-day expiry warning.
-            // Expiry scenarios control the original credential with expiresDuringBlock.
             expires_in: 2 * 86_400,
           });
         }
@@ -610,7 +606,6 @@ export async function createQuotaResetFixture(
 ) {
   const tempDirs = useAutoCleanupTempDirTracker((cleanup) => context.onTestFinished(cleanup));
   const root = tempDirs.make("openclaw-quota-reset-");
-  // Native workspace routing requires an HTTPS backend; retain certificate verification.
   const caPath = path.join(root, "provider-ca.pem");
   const keyPath = path.join(root, "provider-key.pem");
   let tls: { key: Buffer; cert: Buffer } | undefined;
@@ -692,12 +687,11 @@ export async function createQuotaResetFixture(
       : [process.execPath, "--import", preload.href],
     startTimeoutMs: 120_000,
     env: {
-      // Route owned loopback providers directly while retaining external proxy routing.
+      VITEST: undefined,
+      NODE_ENV: undefined,
       NO_PROXY: noProxy,
       no_proxy: noProxy,
       ...(tls ? { NODE_EXTRA_CA_CERTS: caPath, CODEX_CA_CERTIFICATE: caPath } : {}),
-      // Dashboard bootstrap codes and auth readbacks must use the Gateway's
-      // advanced clock. NODE_OPTIONS also carries it through CLI respawns.
       NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${preload.href}`]
         .filter(Boolean)
         .join(" "),
@@ -795,7 +789,6 @@ export async function createQuotaResetFixture(
             [MODEL]: { agentRuntime: { id: runtime } },
             ...(includeBackup ? { [BACKUP_MODEL]: { agentRuntime: { id: "openclaw" } } } : {}),
           },
-          // Keep background Activity recaps out of the scenario-controlled provider phases.
           utilityModel: scopedCooldown ? `openai/${UTILITY_MODEL_ID}` : "",
           workspace: "~/workspace",
           skipBootstrap: true,
@@ -812,7 +805,6 @@ export async function createQuotaResetFixture(
     }
     console.error(gateway.logs());
   });
-  // Keep initial credentials outside the CLI's one-day expiry warning window.
   const expires = expiresDuringBlock ? Date.now() + 2 * 86_400_000 : Date.UTC(2036, 0, 1);
   const access = syntheticAccessToken(expires);
   const alternateProfileId = "openai:quota-alternate";
@@ -823,8 +815,6 @@ export async function createQuotaResetFixture(
       async (_params, run) => run(),
     ),
   );
-  // Quota recovery uses shared auth, including the external saved-block writer.
-  // Bind the fresh fixture's owner explicitly; an agent-local seed is not equivalent.
   runAuthProfileWriteTransaction(
     undefined,
     (database, owner) =>
@@ -863,6 +853,9 @@ export async function createQuotaResetFixture(
     { env: gateway.env },
   );
   await gateway.startGateway();
+  expect(await readActiveGatewayLockIdentity({ env: gateway.env })).toMatchObject({
+    port: gateway.port,
+  });
   gateway.child?.once("exit", (code, signal) =>
     console.error("Quota fixture Gateway exit", { code, signal }),
   );
@@ -896,8 +889,6 @@ export async function createQuotaResetFixture(
       null,
       2,
     );
-  // The Gateway creates the agent database on its first write. A history read
-  // that races that creation is refused as retryable; retry it like the Control UI.
   const readHistory = async (key: string): Promise<ChatHistory> => {
     const deadline = Date.now() + 60_000;
     while (true) {

@@ -4,8 +4,10 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { isWithinDir } from "@openclaw/fs-safe/path";
 import { isControlUiFocusPath } from "@openclaw/session-url-contract";
+import { isSelfContainedSvg } from "../../packages/gateway-protocol/src/svg-image.js";
 import { resolveGatewayPublicOrigin } from "../config/gateway-public-origin.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { HttpRepresentationEncoding } from "../infra/http-content-encoding.js";
 import { resolveAvatarMime } from "../shared/avatar-policy.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import {
@@ -43,10 +45,18 @@ import {
   respondHeadForControlUiFile,
 } from "./control-ui-static.js";
 import { authorizeControlUiReadRequestOrReply } from "./http-auth-utils.js";
-import { sendHttpImageResponse } from "./http-image-response.js";
+import {
+  applyHttpImageContentSecurityPolicy,
+  createHttpImageRepresentation,
+  sendHttpImageResponse,
+} from "./http-image-response.js";
 import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js";
 import { getRemoteControlUiIngressContext } from "./ingress-attribution.js";
-import { readControlUiRootAsset, type ControlUiRootState } from "./server-control-ui-root.js";
+import {
+  readControlUiRootAsset,
+  type ControlUiRootState,
+  type ReadyControlUiRoot,
+} from "./server-control-ui-root.js";
 import { isTerminalConfigEnabled } from "./terminal/enabled.js";
 
 const ROOT_PREFIX = "/";
@@ -60,10 +70,8 @@ type ControlUiRequestOptions = Partial<GatewayHttpRequestAuthOptions> & {
   terminalEnabled?: boolean;
   agentId?: string;
   root?: ControlUiRootState;
-  /** Protected session-entry restores the canonical route before any app script runs. */
   sessionEntryPath?: string;
   isSessionEntryCurrent?: () => boolean;
-  /** Startup owns the asset-free recovery document; static serving detects missing bytes. */
   onUnavailableDocument?: () => boolean;
 };
 
@@ -101,8 +109,6 @@ export async function handleControlUiAvatarRequest(
     return true;
   }
 
-  // Avatar bytes are the image behind agent.identity.get's avatar URL, so they
-  // share its session-read authority instead of assistant media file access.
   const requestAuth = await authorizeControlUiReadRequestOrReply({
     ...opts,
     req,
@@ -113,7 +119,6 @@ export async function handleControlUiAvatarRequest(
   if (!requestAuth) {
     return true;
   }
-  requestAuth.assertCurrent();
 
   try {
     const identity = await resolveAssistantIdentityAvatar({ cfg: opts.config, agentId });
@@ -124,7 +129,6 @@ export async function handleControlUiAvatarRequest(
         url.searchParams.get("meta") !== "1" &&
         (req.method !== "HEAD" || url.searchParams.has("v")),
     });
-    requestAuth.assertCurrent();
     const resolved = projection.resolution;
     if (url.searchParams.get("meta") === "1") {
       const avatarUrl =
@@ -141,8 +145,6 @@ export async function handleControlUiAvatarRequest(
       const image = await (
         await loadAvatarThumbnail()
       ).readGatewayAvatarThumbnail(projection.image);
-      requestAuth.assertCurrent();
-      // Browser HTTP caches must not reuse authenticated bytes after a credential switch.
       res.setHeader("vary", "Authorization, Cookie");
       sendHttpImageResponse({
         req,
@@ -164,20 +166,34 @@ export async function handleControlUiAvatarRequest(
       return true;
     }
 
-    res.setHeader("Content-Type", resolveAvatarMime(projection.file.path));
-    res.setHeader("Cache-Control", "no-cache");
+    const contentType = resolveAvatarMime(projection.file.path);
     if (req.method === "HEAD") {
       res.statusCode = 200;
-      // Admission records GET's exact byte count without reading the avatar.
-      res.setHeader("Content-Length", String(projection.file.stat.size));
+      res.setHeader("content-type", contentType);
+      res.setHeader("cache-control", "no-cache");
+      res.setHeader("cross-origin-resource-policy", "same-origin");
+      res.setHeader("x-content-type-options", "nosniff");
+      applyHttpImageContentSecurityPolicy(res);
+      res.setHeader("content-disposition", 'attachment; filename="avatar"');
+      res.setHeader("content-length", String(projection.file.stat.size));
       res.end();
       return true;
     }
-    res.end(projection.file.body);
+    const body = projection.file.body ? Buffer.from(projection.file.body) : undefined;
+    if (!body || (contentType === "image/svg+xml" && !isSelfContainedSvg(body.toString("utf8")))) {
+      respondControlUiNotFound(res);
+      return true;
+    }
+    sendHttpImageResponse({
+      req,
+      res,
+      image: createHttpImageRepresentation(body, contentType),
+      filename: "avatar",
+      cacheControl: "no-cache",
+    });
     return true;
   } catch {
     if (!res.writableEnded && !res.destroyed) {
-      requestAuth.assertCurrent();
       respondControlUiNotFound(res);
     }
     return true;
@@ -204,6 +220,29 @@ function isSafeRelativePath(relPath: string) {
   );
 }
 
+async function readTrialReleaseAsset(
+  root: ReadyControlUiRoot,
+  fileRel: string,
+  readBody: boolean,
+  encodings: readonly HttpRepresentationEncoding[],
+) {
+  const { readTrial, resolvePrefix } = await import("../update/store.js");
+  const trial = await readTrial().catch(() => null);
+  for (const release of trial ? [trial.target, trial.previous] : []) {
+    const uiRoot = path.join(path.resolve(resolvePrefix(), release), "dist", "control-ui");
+    const realPath = await fs.promises.realpath(uiRoot).catch(() => null);
+    if (!realPath || realPath === root.realPath) {
+      continue;
+    }
+    const source = { kind: "bundled" as const, path: uiRoot, realPath };
+    const asset = await readControlUiRootAsset(source, fileRel, readBody, encodings);
+    if (asset) {
+      return { source, asset };
+    }
+  }
+  return undefined;
+}
+
 export async function handleControlUiHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -217,9 +256,6 @@ export async function handleControlUiHttpRequest(
   const url = new URL(urlRaw, "http://localhost");
   const basePath = normalizeControlUiBasePath(opts?.basePath);
   const pathname = url.pathname;
-  // The embedded terminal ships ghostty-web (WASM); the index CSP carries the
-  // WASM relaxation whenever the terminal is enabled (the default) and stays
-  // strict once operators opt out with gateway.terminal.enabled: false.
   const terminalEnabled = opts?.terminalEnabled ?? isTerminalConfigEnabled(opts?.config);
   const route = classifyControlUiRequest({
     basePath,
@@ -264,7 +300,6 @@ export async function handleControlUiHttpRequest(
       terminalEnabled,
     );
     if (bootstrap) {
-      bootstrap.requestAuth.assertCurrent();
       sendControlUiJson(res, 200, bootstrap.config);
     }
     return true;
@@ -328,7 +363,6 @@ export async function handleControlUiHttpRequest(
       : `${rel}index.html`;
   let fileRel: string;
   try {
-    // Decode the artifact name once, after route ownership and before path validation.
     fileRel = decodeURIComponent(requested);
   } catch {
     respondControlUiNotFound(res);
@@ -345,14 +379,10 @@ export async function handleControlUiHttpRequest(
   }
 
   const isBundledRoot = rootState.kind === "bundled";
-  // Bundled sidecars are implementation artifacts selected through
-  // Accept-Encoding. Configured roots retain ordinary .br/.gz resources.
   if (isBundledRoot && [".br", ".gz"].includes(path.extname(fileRel).toLowerCase())) {
     respondControlUiNotFound(res);
     return true;
   }
-  // Vite fingerprints every file emitted under the bundled assets directory.
-  // Configured roots remain revalidated because their naming is not our contract.
   const fingerprintedAsset = isBundledRoot && fileRel.startsWith("assets/");
   const publicAssetBuildId = isBundledRoot ? rootState.publicAssetBuildId : undefined;
   const immutableAsset =
@@ -368,14 +398,20 @@ export async function handleControlUiHttpRequest(
   const encodings = resolveControlUiAssetEncodings({
     req,
     contentPath: fileRel,
-    // The mutable worker still revalidates; representation encoding is independent
-    // of the immutable cache policy used by fingerprinted assets.
     precompressed: fingerprintedAsset || (isBundledRoot && fileRel === "sw.js"),
   });
-  let asset = await readControlUiRootAsset(rootState, fileRel, readBody, encodings);
+  let source = rootState;
+  let asset = await readControlUiRootAsset(source, fileRel, readBody, encodings);
+  const sibling =
+    !asset && fingerprintedAsset
+      ? await readTrialReleaseAsset(rootState, fileRel, readBody, encodings)
+      : undefined;
+  if (sibling) {
+    ({ source, asset } = sibling);
+  }
   if (!asset) {
-    // Missing assets stay 404; dotted routes can still use the SPA document.
     if (isControlUiStaticAssetExtension(path.extname(fileRel).toLowerCase())) {
+      res.setHeader("Cache-Control", "no-store");
       respondControlUiNotFound(res);
       return true;
     }
@@ -389,7 +425,6 @@ export async function handleControlUiHttpRequest(
   }
 
   while (asset) {
-    // Both requested and physical index aliases retain document preparation.
     if (
       path.basename(fileRel) === "index.html" ||
       path.basename(asset.file.path) === "index.html"
@@ -408,7 +443,6 @@ export async function handleControlUiHttpRequest(
         return true;
       }
       if (!asset.file.body) {
-        // Document aliases need the source HTML before dynamic preparation/compression.
         asset = await readControlUiRootAsset(rootState, fileRel, true);
         continue;
       }
@@ -435,9 +469,7 @@ export async function handleControlUiHttpRequest(
         opts?.getRuntimeConfig?.() ?? opts?.config,
         publicAssetBuildId,
         opts?.sessionEntryPath,
-        () =>
-          bootstrap?.requestAuth.hasCurrentClientAuthority() !== false &&
-          opts?.isSessionEntryCurrent?.() !== false,
+        () => opts?.isSessionEntryCurrent?.() !== false,
         opts?.auth?.mode === "trusted-proxy",
         bootstrap?.config,
       );
@@ -452,7 +484,7 @@ export async function handleControlUiHttpRequest(
     ) {
       return true;
     }
-    asset = await readControlUiRootAsset(rootState, fileRel, true, encodings);
+    asset = await readControlUiRootAsset(source, fileRel, true, encodings);
   }
   if (!opts?.onUnavailableDocument?.()) {
     respondControlUiNotFound(res);

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
-  loadReleaseNotesForTag,
+  loadPublicationReleaseNotes,
   regularStableVersionFromReleaseBody,
   renderGithubReleaseNotes,
   verifyGithubReleaseNotes,
@@ -22,14 +22,15 @@ export function inspectPublishReleasePage(input: {
   tag: string;
   sourceSha: string;
   toolingSha: string;
+  toolingRoot?: string;
   retiredLineReason?: string;
+  dependencyEvidenceRequired?: boolean;
   runGh: PublishPreflightGh;
 }) {
-  // Initial publication always renders the frozen notes, including when no
-  // release page exists yet. Check this before the expensive child dispatches.
-  const notes = loadReleaseNotesForTag({
+  const notes = loadPublicationReleaseNotes({
     rootDir: process.cwd(),
-    ref: input.sourceSha,
+    toolingRoot: input.toolingRoot,
+    targetSha: input.sourceSha,
     tag: input.tag,
   });
   const version = parseReleaseVersion(notes.version);
@@ -37,7 +38,6 @@ export function inspectPublishReleasePage(input: {
   let mainPackageVersion: unknown;
   let lookup: ReturnType<typeof readPublishPreflightRelease> | undefined;
   if (version && classifyReleaseTrain(version) === "extended-stable") {
-    // Retirement remains bound to the publisher main context, not Latest.
     mainPackageVersion = requirePreflightRecord(
       JSON.parse(
         execFileSync("git", ["show", `${input.toolingSha}:package.json`], { encoding: "utf8" }),
@@ -45,8 +45,6 @@ export function inspectPublishReleasePage(input: {
       "publisher package.json",
     ).version;
     lookup = readPublishPreflightRelease(input.runGh, input.repo, input.tag);
-    // A public page retains the version observed when it was first rendered.
-    // Drafts can be replaced and must use the currently published regular stable.
     if (
       lookup.state === "found" &&
       !lookup.release.draft &&
@@ -67,6 +65,7 @@ export function inspectPublishReleasePage(input: {
     tag: input.tag,
     repository: input.repo,
     contributionRecordPath: notes.recordPath ?? undefined,
+    contributionRecordCommit: notes.contributionRecordCommit,
     regularStableVersion,
     mainPackageVersion,
     retiredLineReason: input.retiredLineReason,
@@ -77,7 +76,6 @@ export function inspectPublishReleasePage(input: {
     return undefined;
   }
   const release = lookup.release;
-  // The publisher's gh release view turns a nullable REST body into an empty string.
   const body = release.body ?? "";
   if (typeof body !== "string") {
     throw new Error("Existing release body is missing.");
@@ -97,7 +95,11 @@ export function inspectPublishReleasePage(input: {
       (asset) => asset.name === `openclaw-${input.tag.slice(1)}-dependency-evidence.zip`,
     );
     const hasProof = body.includes("### Release verification");
-    if (!canonical.matches || !hasAsset || (hasProof && !body.includes(input.sourceSha))) {
+    if (
+      !canonical.matches ||
+      (input.dependencyEvidenceRequired !== false && !hasAsset) ||
+      (hasProof && !body.includes(input.sourceSha))
+    ) {
       throw new Error(
         "Public release has incomplete or noncanonical postpublish evidence for this exact source. Reconcile that release before retrying the initial publisher.",
       );
@@ -111,6 +113,7 @@ export function inspectStableCloseoutPreflight(input: {
   tag: string;
   sourceSha: string;
   attempt: string;
+  toolingRoot?: string;
   runId: string;
   runGh: PublishPreflightGh;
 }): ReleasePublishGate[] {
@@ -180,9 +183,11 @@ export function inspectStableCloseoutPreflight(input: {
     );
     const version = String(tagPackageJson.version);
     const mainRelease = loadReleaseChangelog({ rootDir: process.cwd(), ref: mainSha, version });
-    const tagRelease = loadReleaseChangelog({
+    const tagRelease = loadPublicationReleaseNotes({
       rootDir: process.cwd(),
-      ref: input.sourceSha,
+      toolingRoot: input.toolingRoot,
+      targetSha: input.sourceSha,
+      tag: input.tag,
       version,
     });
     const lookup = readPublishPreflightRelease(input.runGh, input.repo, input.tag);
@@ -223,8 +228,6 @@ export function inspectStableCloseoutPreflight(input: {
     const sourceErrors = result.errors.filter((reason: string) =>
       /^(?:main (?:package\.json|CHANGELOG\.md|changelog)|release tag package\.json)/u.test(reason),
     );
-    // Main absorbs the shipped version/changelog after publication. Readiness
-    // is advisory here; making it a publish prerequisite would deadlock the release.
     add(
       "main-source",
       sourceErrors.length ? "WARN" : "PASS",

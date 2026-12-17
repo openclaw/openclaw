@@ -65,6 +65,7 @@ describe("canCallGatewayMethod", () => {
     ["chat.metadata", "operator.read", true],
     ["chat.startup", "operator.read", true],
     ["chat.history", "operator.read", true],
+    ["plugins.controlUi.list", "operator.read", true],
     ["sessions.create", "operator.write", false],
     ["chat.send", "operator.write", false],
     ["config.get", "operator.admin", false],
@@ -79,7 +80,7 @@ describe("canCallGatewayMethod", () => {
   });
 
   it.each([
-    ["disconnected", { connected: false }],
+    ["disconnected", { connected: false, methods: ["skills.update"] }],
     ["method unavailable", { methods: [], scopes: ["operator.admin"] }],
     ["scope insufficient", { methods: ["skills.update"], scopes: ["operator.write"] }],
     ["method catalog omitted", { scopes: ["operator.admin"] }],

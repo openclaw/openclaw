@@ -119,7 +119,7 @@ export function createGatewayWorkerPlacementReclaimBarriers(
       assertCancellationCurrent = assertCurrent,
       pendingSettlement?: Promise<unknown>,
     ) => {
-      const reason = createAgentRunDirectAbortError();
+      const reason = createAgentRunDirectAbortError("placement-reclaim");
       assertCurrent();
       closeWorkAdmissions(reason);
       let released: Promise<void> | undefined;
@@ -138,7 +138,6 @@ export function createGatewayWorkerPlacementReclaimBarriers(
             identities: lifecycleIdentities,
           }).released;
         } catch (error) {
-          // The synchronous abort producer must still persist its terminal/partial outcome.
           interruptionError = toErrorObject(error, "Session work interruption failed");
         }
       };
@@ -166,13 +165,9 @@ export function createGatewayWorkerPlacementReclaimBarriers(
             },
           },
           assertCurrent: assertCancellationCurrent,
-          // A queued dispatch can coexist with local chat before any placement exists.
-          // Interrupt only after canonical abort snapshots partials and retires approvals.
           ...(pendingSettlement ? { onCancellationStarted: interrupt } : {}),
         });
         interrupt();
-        // Caller timeouts do not settle provider work. Keep this exact operation outside
-        // the native-turn deadline, then bound the remaining admission/turn drains.
         await settled;
         if (interruptionError !== undefined) {
           throw interruptionError;
@@ -239,16 +234,11 @@ export function createGatewayWorkerPlacementReclaimBarriers(
     };
     const assertCurrent = Object.assign(
       () => {
-        authorize?.();
+        (authorize?.assertWorkerLifetime ?? authorize)?.();
         assertTargetCurrent();
       },
       {
-        // Transport waits keep caller custody; both write grants check the retained generation.
         assertWorkerLifetime: () => (authorize?.assertWorkerLifetime ?? authorize)?.(),
-        assertWorkerGrant: () => {
-          (authorize?.assertWorkerGrant ?? authorize)?.();
-          assertTargetCurrent();
-        },
       },
     );
     const placement = await params.placements.getAsync(sessionId);
@@ -260,17 +250,14 @@ export function createGatewayWorkerPlacementReclaimBarriers(
       !dispatch &&
       (!placement || placement.state === "local" || placement.state === "reclaimed")
     ) {
-      // A predecessor Stop is an ordering dependency, not authority to cancel local chat.
       await pending?.settled;
       assertCurrent();
       return await run(assertCurrent);
     }
-    // This lease blocks ingress without a mutex: predecessors must still be able to
-    // settle their lifecycle work before Stop enters session cleanup.
     const release = closeSessionControllerAdmission({
       scope: target.storePath,
       identities: lifecycleIdentities,
-      reason: createAgentRunDirectAbortError(),
+      reason: createAgentRunDirectAbortError("placement-reclaim"),
     });
     try {
       const cancelRunningWork =
@@ -285,8 +272,6 @@ export function createGatewayWorkerPlacementReclaimBarriers(
             assertCurrent();
             const current = params.placements.get(sessionId);
             const captured = pending?.currentPlacement();
-            // A predecessor can retain an older phase after its captured dispatch completes.
-            // Keep the newest recorded fact within the lifecycle just revalidated above.
             const expected =
               captured && (!placement || captured.generation > placement.generation)
                 ? captured
@@ -368,10 +353,7 @@ export function createGatewayWorkerPlacementReclaimBarriers(
           }
           assertBindingCurrent();
           using resolved = await resolveReclaimTarget();
-          // Sharing mutations use this lifecycle fence too. Reauthorize after every wait and
-          // immediately before drain so revoked callers cannot commit stale placement authority.
           assertBindingCurrent();
-          // Eligibility ends at this operation's drain, unlike caller authority during teardown.
           beforeDrain?.();
           resolved.assertCurrent(getRuntimeConfig());
           const assertDrainCurrent = () => {
@@ -388,9 +370,6 @@ export function createGatewayWorkerPlacementReclaimBarriers(
               assertDrainCurrent();
               return;
             }
-            // This held lifecycle may replace its own repository binding with a managed
-            // worktree. Keep caller/session generation here; prepared recovery retains
-            // the writer independently, rather than retaining the pre-handoff cwd.
             authorize?.();
             const entry = context.readCurrentTarget().entry;
             if (
@@ -437,8 +416,6 @@ export function createGatewayWorkerPlacementReclaimBarriers(
             `Session ${sessionKey} changed before failed cloud worker cleanup. Retry.`,
           );
         }
-        // Failed teardown is still a session mutation: reauthorize inside the shared lifecycle
-        // fence before provider cleanup or the failed-to-local transition becomes durable.
         authorize?.();
       };
       return await runSessionMutation({
@@ -446,8 +423,6 @@ export function createGatewayWorkerPlacementReclaimBarriers(
         scope: target.storePath,
         identities: lifecycleIdentities,
         prepare: async (lifecycle) => {
-          // A preceding failed cleanup may already have returned this placement to local.
-          // Its idempotent result must not cancel work admitted after that completed Stop.
           const placement = await params.placements.getAsync(sessionId);
           assertCurrent();
           if (placement?.state === "failed") {

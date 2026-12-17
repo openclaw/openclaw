@@ -1,12 +1,3 @@
-/**
- * Warm swarm-summary owner microbenchmark; no Gateway, database, or live state.
- * Native Node can load this owner because its imports are type-only.
- * node scripts/perf/gateway-fresh-array-measure.ts --root <revision> \
- *   --iterations 3000 --mode cpu --label base
- * Repeat with --mode allocation, counterbalancing base/candidate launch order.
- * Compare equal iterations and output hashes; CPU comes from the untraced pass,
- * allocation from a separate sampling pass including already-collected objects.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
@@ -16,6 +7,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { SubagentRunReadRecord } from "../../src/agents/subagents/registry/subagent-registry-read.types.js";
+import type * as SwarmSummary from "../../src/agents/subagents/registry/subagent-session-swarm-summary.js";
 import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
@@ -29,10 +21,12 @@ const { values } = parseArgs({
 const iterations = Number(values.iterations);
 assert(Number.isSafeInteger(iterations) && iterations > 0, "iterations must be positive");
 assert(values.mode === "cpu" || values.mode === "allocation", "mode must be cpu or allocation");
-const source = path.join(realpathSync(values.root), "src/gateway/session-swarm-summary.ts");
+const source = path.join(
+  realpathSync(values.root),
+  "src/agents/subagents/registry/subagent-session-swarm-summary.ts",
+);
 const sourceSha256 = createHash("sha256").update(readFileSync(source)).digest("hex");
-const { buildSessionSwarmSummary }: typeof import("../../src/gateway/session-swarm-summary.js") =
-  await import(pathToFileURL(source).href);
+const { buildSessionSwarmSummary }: typeof SwarmSummary = await import(pathToFileURL(source).href);
 const sessionKey = "agent:main:dashboard:synthetic";
 const groupCount = 40;
 const runsPerGroup = 250;

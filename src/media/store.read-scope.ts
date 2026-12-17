@@ -20,6 +20,28 @@ import { MEDIA_FILE_MODE } from "./store.shared.js";
 
 type ReadScope = NonNullable<ReturnType<typeof captureChannelReadScope>>;
 
+export async function writeReadScopeMediaBuffer(params: {
+  dir: string;
+  id: string;
+  bytes: Uint8Array;
+  scope?: ReadScope;
+  assertCommitAllowed?: () => void;
+}): Promise<void> {
+  await writeReadScopeMedia({
+    dir: params.dir,
+    tempPrefix: `.${params.id}`,
+    scope: params.scope,
+    assertCommitAllowed: params.assertCommitAllowed,
+    durable: true,
+    write: async (handle) => {
+      params.scope?.assertCurrent();
+      params.assertCommitAllowed?.();
+      await handle.writeFile(params.bytes);
+      return { id: params.id };
+    },
+  });
+}
+
 const exitCleanups = resolveGlobalSingleton(Symbol.for("openclaw.readMediaExitCleanup"), () => {
   const callbacks = new Set<() => void>();
   registerProcessExitCleanup(() => {
@@ -54,7 +76,6 @@ async function captureDirectoryGuard(dir: string): Promise<(handle?: FileHandle)
   };
 }
 
-/** Publishes guarded media; a read scope retains its descriptor until host acceptance. */
 export async function writeReadScopeMedia<T extends { id: string }>(params: {
   dir: string;
   tempPrefix: string;
@@ -91,7 +112,6 @@ export async function writeReadScopeMedia<T extends { id: string }>(params: {
       );
     }
   }
-  // Own one sibling file; cleanup must never recurse into substituted staging contents.
   const temporaryPath = buildRandomTempFilePath({
     rootDir: mediaRoot.rootReal,
     prefix: params.tempPrefix,
@@ -115,7 +135,6 @@ export async function writeReadScopeMedia<T extends { id: string }>(params: {
         previous?.();
         assertDelegatedCustody?.();
       };
-      // A native metadata commit may outlive the ordinary reply or process exit.
       if (cleanupAtExit) {
         exitCleanups.delete(cleanupAtExit);
       }
@@ -154,8 +173,6 @@ export async function writeReadScopeMedia<T extends { id: string }>(params: {
                   },
                 });
               } catch (error) {
-                // A missing or substituted output is not ours to remove. Operational
-                // failures still reach the read owner's cleanup diagnostics.
                 if (!isUnownedMediaPath(error)) {
                   failures.push(error);
                 }
@@ -229,7 +246,6 @@ export async function writeReadScopeMedia<T extends { id: string }>(params: {
     assertCurrent();
     const result = await params.write(retained);
     assertPublicationAllowed();
-    // Match sibling publication's mode finalization, including restrictive caller umasks.
     try {
       await retained.chmod(MEDIA_FILE_MODE);
     } catch (error) {

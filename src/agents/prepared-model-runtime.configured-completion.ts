@@ -6,10 +6,8 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveLoadedProviderRuntimePlugin } from "../plugins/provider-hook-runtime.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { indexFirstByKey } from "../shared/dedupe-by-key.js";
-import {
-  normalizeConfiguredProviderModel,
-  resolveExplicitModelWithRegistry,
-} from "./embedded-agent-runner/model.registry-resolution.js";
+import { DEFAULT_PROVIDER } from "./defaults.js";
+import { resolveExplicitModelWithRegistry } from "./embedded-agent-runner/model.registry-resolution.js";
 import { resolveManifestModelCatalogProviderAliasMetadata } from "./embedded-agent-runner/model.static-catalog.js";
 import { modelCatalogRowToEntry } from "./model-catalog-entry.js";
 import { modelKey } from "./model-ref-shared.js";
@@ -46,8 +44,6 @@ export async function completeConfiguredRuntimeModels(
   }
   const { input, configuredModelRefs, configuredRuntimeModels, env } = agentFacts;
   const { config, agentDir, workspaceDir } = input;
-  // Both startup and full discovery complete static misses from their captured registry;
-  // borrowing an ambient plugin generation would change configured model ownership.
   return withPluginRuntimeGenerationScope(
     {
       metadataSnapshot: pluginGeneration.pluginMetadataSnapshot,
@@ -74,7 +70,6 @@ export async function completeConfiguredRuntimeModels(
             workspaceDir,
             env,
           });
-          // Complete only the synchronous fallback owners already used by this path.
           if (!runtimeProvider?.resolveDynamicModel) {
             continue;
           }
@@ -113,7 +108,6 @@ export async function completeConfiguredRuntimeModels(
   );
 }
 
-/** Prepare prompt aliases without promoting execution defaults into catalog metadata. */
 export function prepareConfiguredModelAliases(
   agentFacts: PreparedModelRuntimeAgentFacts,
   pluginGeneration: PreparedModelRuntimePluginGeneration,
@@ -142,7 +136,7 @@ export function prepareConfiguredModelAliases(
       });
       const policy = createModelVisibilityPolicyWithFallbacks({
         ...selection,
-        defaultProvider: defaults.provider,
+        defaultProvider: defaults?.provider ?? DEFAULT_PROVIDER,
         defaultModel: defaults,
         catalog: [
           ...modelRegistry.getAll().map(modelCatalogRowToEntry),
@@ -173,18 +167,7 @@ export function prepareConfiguredModelAliases(
           workspaceDir,
           manifestAlias,
         });
-        const supported = resolved
-          ? resolved.kind === "resolved"
-          : normalizeConfiguredProviderModel({
-              provider: ref.provider,
-              modelId: ref.model,
-              cfg: config,
-              agentDir,
-              workspaceDir,
-              providerMetadataOwners: pluginGeneration.pluginMetadataSnapshot.owners,
-              manifestAlias,
-            });
-        return supported ? [{ alias, ...ref }] : [];
+        return !resolved || resolved.kind === "resolved" ? [{ alias, ...ref }] : [];
       });
     },
   );

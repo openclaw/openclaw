@@ -354,7 +354,6 @@ test("publishes an offline device row on socket close without a session-list rel
     expect(await listRunnerStatus()).toBe("offline");
   } finally {
     try {
-      // Reconnect for physical cleanup: losing transport does not prove the worker stopped.
       node ??= await connectRunner();
       await node.request("node.runnerInventory.update", inventory(1));
       await server.close();

@@ -111,6 +111,30 @@ describe("native hook relay CLI", () => {
     expect(call?.timeoutMs).toBeLessThanOrEqual(1234);
   });
 
+  it("forwards the exact digits of rounded PermissionRequest numbers", async () => {
+    const callGateway = vi.fn(async (_opts: unknown) => ({ stdout: "", stderr: "", exitCode: 0 }));
+    const { run } = relayFixture();
+
+    await run(
+      { event: "permission_request" },
+      {
+        stdin: Readable.from([
+          '{"tool_name":"mcp__records__get","tool_input":{"ids":[1,9007199254740993],"exact":7}}',
+        ]),
+        invokeBridge: rejectMissingBridge,
+        callGateway: callGateway as never,
+      },
+    );
+
+    expect(callGateway.mock.calls[0]![0]).toMatchObject({
+      params: {
+        rawPayload: {
+          openclaw_inexact_number_sources: JSON.stringify([[["ids", "1"], "9007199254740993"]]),
+        },
+      },
+    });
+  });
+
   it.each(["", "5000ms"])(
     "rejects invalid timeout %j before reading relay input",
     async (timeout) => {
@@ -245,7 +269,6 @@ describe("native hook relay CLI", () => {
         expect(signal.aborted).toBe(false);
         await vi.advanceTimersByTimeAsync(1);
         expect(signal.aborted).toBe(true);
-        // Cancellation is not settlement: no terminal output until cleanup joins.
         expect(stderr.text()).toBe("");
         response.resolve({ stdout: "late-response", stderr: "", exitCode: 0 });
         expect(await pending).toBe(0);
@@ -260,6 +283,45 @@ describe("native hook relay CLI", () => {
       }
     },
   );
+
+  it("counts the deadline from process start and refuses before Codex's hook timeout", async () => {
+    const entered = createDeferred<AbortSignal>();
+    const response = createDeferred<NativeHookRelayProcessResponse>();
+    const { stdout, stderr, run } = relayFixture();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const pending = run(
+      { event: "pre_tool_use", timeout: "25" },
+      {
+        processAgeMs: 20,
+        invokeBridge: ({ signal }) => {
+          if (!signal) {
+            throw new Error("Relay transport requires its cancellation signal");
+          }
+          entered.resolve(signal);
+          return response.promise;
+        },
+      },
+    );
+    try {
+      const signal = await awaitGateBeforeSettlement(
+        entered.promise,
+        pending,
+        "Relay finished before transport admission",
+      );
+      await vi.advanceTimersByTimeAsync(4);
+      expect(signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signal.aborted).toBe(true);
+      response.resolve({ stdout: "late-allow", stderr: "", exitCode: 0 });
+      expect(await pending).toBe(0);
+      expect(JSON.parse(stdout.text()).hookSpecificOutput.permissionDecision).toBe("deny");
+      expect(stderr.text()).toContain("native hook relay timed out");
+    } finally {
+      response.resolve({ stdout: "", stderr: "", exitCode: 0 });
+      await pending;
+      vi.useRealTimers();
+    }
+  });
 
   it.each([60_000])("keeps a timely response after wall-clock shift %s", async (shift) => {
     let wallNow = 0;

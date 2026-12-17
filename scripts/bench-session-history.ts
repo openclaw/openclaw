@@ -1,4 +1,3 @@
-// Synthetic session-history owner benchmark. No operator state is read or changed.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -9,6 +8,7 @@ import { mock } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import type { TranscriptEvent } from "../src/config/sessions/session-accessor.sqlite-contract.js";
+import { runtimeNeedsTypeScriptLoader } from "../src/infra/runtime-worker-url.js";
 import { parseStrictIntegerOption } from "./lib/strict-integer-option.ts";
 
 const profiles = {
@@ -307,7 +307,6 @@ async function worker(stateDir: string, profile: Profile, operation: Operation) 
     return { returned: result.events.length, total: result.totalMessages };
   };
   try {
-    // Runtime config preparation and imports precede this first read; OS caches are not flushed.
     const firstRead = await measure(read);
     for (let index = 0; index < 5; index += 1) {
       await read();
@@ -389,12 +388,20 @@ async function main() {
   const { waitForSessionTranscriptIndexReconcilesInStateDir } =
     await import("../src/config/sessions/session-transcript-reconcile.js");
   const { openOpenClawAgentDatabase } = await import("../src/state/openclaw-agent-db.js");
+  const workerEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    TMPDIR: stateDir,
+    TMP: stateDir,
+    TEMP: stateDir,
+  };
+  delete workerEnv.TSX_DISABLE_CACHE;
+  const workerEntry = fileURLToPath(import.meta.url);
+  const workerArgs = runtimeNeedsTypeScriptLoader(workerEntry) ? ["--import", "tsx"] : [];
   const results: unknown[] = [];
   try {
     for (const name of selected) {
       const profile = name as Profile;
       await replaceTranscriptEvents(scopeFor(stateDir, profile), fixture(profile));
-      // Projection readiness precedes lease release; a synchronous child would block that cleanup.
       await waitForSessionTranscriptIndexReconcilesInStateDir(stateDir);
       if (values.analyze) {
         openOpenClawAgentDatabase({
@@ -407,9 +414,8 @@ async function main() {
         const child = spawnSync(
           process.execPath,
           [
-            "--import",
-            "tsx",
-            fileURLToPath(import.meta.url),
+            ...workerArgs,
+            workerEntry,
             "--worker",
             stateDir,
             "--profile",
@@ -419,7 +425,7 @@ async function main() {
             "--samples",
             String(samples),
           ],
-          { env: process.env, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
+          { env: workerEnv, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
         );
         if (child.status !== 0) {
           throw new Error(child.stderr || child.stdout || String(child.error));
@@ -435,7 +441,7 @@ async function main() {
       platform: `${process.platform}-${process.arch}`,
       cpus: os.cpus()[0]?.model,
       methodology:
-        "Fresh-process first read excludes runtime config preparation and module import and includes database open; this is not whole-process startup time. OS caches are not flushed. Warm elapsed and CPU totals sum only measured reads; reads per second uses measured elapsed time. Warm samples exclude setup and tracing. Heap deltas are uncollected observations, not allocation totals. Trace counts rows delivered to JS, not rows scanned inside SQLite.",
+        "Fresh-process first read excludes runtime config preparation and module import and includes database open; this is not whole-process startup time. OS caches are not flushed. Source workers may reuse an invocation-private TypeScript transform cache. Warm elapsed and CPU totals sum only measured reads; reads per second uses measured elapsed time. Warm samples exclude setup and tracing. Heap deltas are uncollected observations, not allocation totals. Trace counts rows delivered to JS, not rows scanned inside SQLite.",
       profiles,
       analyzed: values.analyze ?? false,
       results,

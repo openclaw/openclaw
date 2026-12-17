@@ -1,5 +1,3 @@
-// Channel status patch factories centralize timestamp fields that multiple
-// runtime paths send into the gateway status store.
 import { isChannelIngressUnavailableError } from "../channels/message/ingress-unavailable.js";
 import type { ChannelAccountSnapshot } from "../channels/plugins/types.core.js";
 import { extractErrorCode, formatErrorMessage } from "../infra/errors.js";
@@ -38,7 +36,6 @@ type StoppedChannelStatusExtras = Partial<
   Omit<ChannelAccountSnapshot, keyof StoppedChannelStatusPatch>
 >;
 
-/** Creates a connected-channel status patch with matching connection/event timestamps. */
 export function createConnectedChannelStatusPatch(at: number = Date.now()) {
   return {
     connected: true as const,
@@ -47,14 +44,12 @@ export function createConnectedChannelStatusPatch(at: number = Date.now()) {
   };
 }
 
-/** Creates a transport-activity patch for health/activity monitors. */
 export function createTransportActivityStatusPatch(at: number = Date.now()) {
   return {
     lastTransportActivityAt: at,
   };
 }
 
-/** Creates a ready patch that clears any retained terminal-auth verdict. */
 export function channelReadyPatch(): ReadyChannelStatusPatch;
 export function channelReadyPatch<TExtras extends ReadyChannelStatusExtras>(
   extras: TExtras,
@@ -73,7 +68,6 @@ export function channelReadyPatch(
   };
 }
 
-/** Creates a terminal blocked patch with a required operator-facing error. */
 export function channelBlockedPatch(lastError: string): BlockedChannelStatusPatch;
 export function channelBlockedPatch<TExtras extends BlockedChannelStatusExtras>(
   lastError: string,
@@ -91,7 +85,6 @@ export function channelBlockedPatch(
   };
 }
 
-/** Classifies startup failures before transport cleanup or retry policy can hide their cause. */
 export function channelStartFailurePatch(error: unknown): Omit<
   ChannelAccountSnapshot,
   "accountId"
@@ -109,7 +102,6 @@ export function channelStartFailurePatch(error: unknown): Omit<
   };
 }
 
-/** Creates the shared patch emitted after a channel account has stopped. */
 export function channelStoppedPatch(): StoppedChannelStatusPatch;
 export function channelStoppedPatch<TExtras extends StoppedChannelStatusExtras>(
   extras: TExtras,
@@ -137,9 +129,6 @@ export function sanitizeAbortedTaskStatusPatch(
   delete next.lastStopAt;
   delete next.lifecycle;
 
-  // A stale task may still emit a late "connected" heartbeat after the gateway
-  // has already aborted it and marked restart recovery pending. Do not let that
-  // old task make the stopped runtime look connected again.
   if (next.connected === true) {
     delete next.connected;
     delete next.lastConnectedAt;
@@ -147,9 +136,6 @@ export function sanitizeAbortedTaskStatusPatch(
     delete next.lastTransportActivityAt;
   }
 
-  // Preserve actionable lifecycle diagnostics (for example a stop-timeout
-  // recovery error) against late stale-task status patches that merely clear
-  // plugin transport errors.
   if (next.lastError === null && current.lastError) {
     delete next.lastError;
   }

@@ -192,6 +192,8 @@ describe("update-cli", () => {
       const earlier = update.createUpdateRun({ trigger: "cli" }).runId;
       recordUpdateRunOwedStep(earlier, "shell-completion", "EACCES: permission denied");
       recordUpdateRunOwedStep(earlier, "service-definition", "install failed");
+      recordUpdateRunOwedStep(earlier, "plugin-convergence", "plugin registry exploded");
+      recordUpdateRunOwedStep(earlier, "post-plugin-doctor", "state database is locked");
       finishUpdateRun(earlier, { status: "succeeded" });
 
       await runCli(["repair", "--json", "--yes"]);
@@ -264,7 +266,12 @@ describe("update-cli", () => {
       });
       if (!requestedChannel) {
         mocks.loadInstalledPluginIndexInstallRecords.mockResolvedValueOnce(postDoctorRecords);
-        mocks.syncPluginsForUpdateChannel.mockImplementationOnce(syncChanged);
+        mocks.syncPluginsForUpdateChannel.mockImplementationOnce(async ({ config }) =>
+          pluginSyncResult(
+            { ...config, plugins: { ...config?.plugins, allow: ["post-plugin"] } },
+            true,
+          ),
+        );
         mocks.updateNpmInstalledPlugins.mockImplementation(async ({ config }) =>
           npmPluginUpdateResult(config),
         );

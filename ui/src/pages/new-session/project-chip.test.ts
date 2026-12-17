@@ -2,21 +2,13 @@ import { describe, expect, it } from "vitest";
 import { pathDisplayName } from "../../lib/path-display.ts";
 import { projectCloneInput, resolveProjectChip } from "./project-chip.ts";
 
-const projects = [
-  {
-    id: "openclaw",
-    displayName: "OpenClaw",
-    repositoryIdentity: "acme-labs/console",
-    repoRoot: "/workspace/openclaw",
-    source: "registered" as const,
-  },
-  {
-    id: "website",
-    displayName: "Website",
-    repoRoot: "/workspace/site",
-    source: "workspace" as const,
-  },
-];
+const project = {
+  id: "openclaw",
+  displayName: "OpenClaw",
+  repositoryIdentity: "acme-labs/console",
+  repoRoot: "/workspace/openclaw",
+  source: "registered" as const,
+};
 
 describe("What chip state", () => {
   it.each([
@@ -30,9 +22,7 @@ describe("What chip state", () => {
     const state = resolveProjectChip({
       folder: "",
       workspace: "/workspace",
-      projectId: "",
       selectedRemoteProject: null,
-      projects,
       recents: [],
       projectQuery: query,
     });
@@ -41,16 +31,13 @@ describe("What chip state", () => {
   });
 
   it("matches canonically equivalent Unicode in the workspace row", () => {
-    // Stored NFD path segment; user types NFC (precomposed é).
     const nfcQuery = "Caf\u00e9";
     const nfdWorkspace = "/workspace/Cafe\u0301";
     expect(pathDisplayName(nfdWorkspace)).not.toBe(nfcQuery);
     const state = resolveProjectChip({
       folder: "",
       workspace: nfdWorkspace,
-      projectId: "",
       selectedRemoteProject: null,
-      projects,
       recents: [],
       projectQuery: nfcQuery,
     });
@@ -71,9 +58,8 @@ describe("What chip state", () => {
     const state = resolveProjectChip({
       folder: "",
       workspace: "/workspace",
-      projectId: "openclaw",
+      selectedProject: project,
       selectedRemoteProject: null,
-      projects,
       recents: [
         { kind: "project", projectId: "openclaw", displayName: "OpenClaw" },
         folderRecent,
@@ -84,6 +70,25 @@ describe("What chip state", () => {
 
     expect(state.recents).toEqual([folderRecent, repositoryRecent]);
     expect(state.label).toBe("acme-labs/console");
+  });
+
+  it.each([
+    { name: "beside the workspace row", workspace: "/workspace", expected: 4 },
+    { name: "without a workspace row", workspace: "", expected: 5 },
+  ])("keeps Recent to five rows $name", ({ workspace, expected }) => {
+    const recents = Array.from({ length: 8 }, (_, index) => ({
+      kind: "folder" as const,
+      folder: `/work/folder-${index}`,
+      displayName: `folder-${index}`,
+    }));
+    const state = resolveProjectChip({
+      folder: "",
+      workspace,
+      selectedRemoteProject: null,
+      recents,
+      projectQuery: "",
+    });
+    expect(state.recents).toEqual(recents.slice(0, expected));
   });
 
   it.each([

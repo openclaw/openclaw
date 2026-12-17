@@ -7,9 +7,11 @@ import {
   type ExecAsk,
   type ExecSecurity,
 } from "../infra/exec-approvals.js";
-import { applyExecPolicyLayer } from "../infra/exec-policy.js";
+import {
+  applyExecPolicyLayer,
+  isWindowsShellWrapperAllowlistBlocked,
+} from "../infra/exec-policy.js";
 
-/** One config owner for system.run and plugin-hosted execution. */
 export function resolveNodeExecConfigPolicy(params: {
   cfg: OpenClawConfig;
   agentId: string | undefined;
@@ -46,15 +48,7 @@ export function evaluateSystemRunPolicy(params: {
   cmdInvocation: boolean;
   shellWrapperInvocation: boolean;
 }) {
-  // POSIX node execution intentionally uses `/bin/sh -lc` as a transport wrapper.
-  // Keep allowlist decisions based on the analyzed inner shell payload there.
-  // Windows `cmd.exe /c` wrappers still require explicit approval because they
-  // change execution semantics for builtins and quoting/parsing behavior.
-  const shellWrapperBlocked =
-    params.security === "allowlist" &&
-    params.shellWrapperInvocation &&
-    params.isWindows &&
-    params.cmdInvocation;
+  const shellWrapperBlocked = isWindowsShellWrapperAllowlistBlocked(params);
   const analysisOk = shellWrapperBlocked ? false : params.analysisOk;
   const allowlistSatisfied = shellWrapperBlocked ? false : params.allowlistSatisfied;
   const approvedByAsk = params.approvalDecision !== null || params.approved === true;

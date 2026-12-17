@@ -153,8 +153,6 @@ async function readAccentPresentation(page: Page) {
   });
 }
 
-/** Resolves --primary-hover to concrete channels via a painted probe; computed
- * custom-property reads return the raw color-mix() expression, not a color. */
 async function readResolvedPrimaryHover(page: Page): Promise<number[]> {
   return page.evaluate(() => {
     const probe = document.createElement("div");
@@ -162,7 +160,6 @@ async function readResolvedPrimaryHover(page: Page): Promise<number[]> {
     document.body.append(probe);
     const value = getComputedStyle(probe).backgroundColor;
     probe.remove();
-    // Chromium serializes mixed colors as color(srgb r g b) with 0-1 floats.
     const channels = (value.match(/\d+(?:\.\d+)?/g) ?? []).slice(0, 3).map(Number);
     return channels.every((channel) => channel <= 1)
       ? channels.map((channel) => channel * 255)
@@ -273,8 +270,6 @@ suite.define(() => {
       await expectPressed(mintPreset);
       await expectAccent(page, mintAccent, "#000000");
       await expect.poll(() => readPersistedSettings(page)).toMatchObject({ accent: mintAccent });
-      // Dark Knot primary buttons hover on --primary-hover; it must track the
-      // selected accent (mint mixed 18% toward white), not the theme default.
       const hoverChannels = await readResolvedPrimaryHover(page);
       const expectedHover = [0x52, 0xc9, 0x9a].map((channel) =>
         Math.round(channel * 0.82 + 255 * 0.18),
@@ -369,21 +364,22 @@ suite.define(() => {
       await page.keyboard.press("Escape");
       const sidebar = page.locator("openclaw-app-sidebar");
       await sidebar.getByRole("button", { name: "Pages", exact: true }).click();
-      const usage = sidebar.locator(".sidebar-pages__entry").filter({
-        has: page.locator('[data-sidebar-entry="route:usage"]'),
+      const dashboards = sidebar.locator(".sidebar-pages__entry").filter({
+        has: page.locator('[data-sidebar-entry="route:dashboards"]'),
       });
-      const pinnedUsage = sidebar.locator('.sidebar-rail__pin[data-sidebar-entry="route:usage"]');
+      const pinnedDashboards = sidebar.locator(
+        '.sidebar-rail__pin[data-sidebar-entry="route:dashboards"]',
+      );
       const pinsBefore = await sidebar
         .locator(".sidebar-rail__pin")
         .evaluateAll((pins) => pins.map((pin) => pin.getAttribute("data-sidebar-entry")));
-      expect(await pinnedUsage.count()).toBe(0);
-      await usage.getByRole("button", { name: "Pin", exact: true }).click();
-      await pinnedUsage.getByRole("link", { name: "Usage", exact: true }).waitFor();
-      await usage.getByRole("button", { name: "Unpin", exact: true }).waitFor();
-      // Without a writable profile, personal navigation is browser-local, never global config.
+      expect(await pinnedDashboards.count()).toBe(0);
+      await dashboards.getByRole("button", { name: "Pin", exact: true }).click();
+      await pinnedDashboards.getByRole("link", { name: "Dashboards", exact: true }).waitFor();
+      await dashboards.getByRole("button", { name: "Unpin", exact: true }).waitFor();
       await expect
         .poll(() => readPersistedSettings(page))
-        .toMatchObject({ railShortcuts: [...pinsBefore, "route:usage"] });
+        .toMatchObject({ railShortcuts: [...pinsBefore, "route:dashboards"] });
       await expectRequestCounts(gateway, noPreferenceWrites);
 
       await page.reload();
@@ -394,12 +390,12 @@ suite.define(() => {
 
       await page.keyboard.press("Escape");
       await page.keyboard.press("Escape");
-      await pinnedUsage.getByRole("link", { name: "Usage", exact: true }).waitFor();
+      await pinnedDashboards.getByRole("link", { name: "Dashboards", exact: true }).waitFor();
       await sidebar.getByRole("button", { name: "Pages", exact: true }).click();
-      await usage.getByRole("button", { name: "Unpin", exact: true }).waitFor();
+      await dashboards.getByRole("button", { name: "Unpin", exact: true }).waitFor();
       await expect
         .poll(() => readPersistedSettings(page))
-        .toMatchObject({ railShortcuts: [...pinsBefore, "route:usage"] });
+        .toMatchObject({ railShortcuts: [...pinsBefore, "route:dashboards"] });
       await expectRequestCounts(gateway, noPreferenceWrites);
     });
   });
@@ -422,7 +418,7 @@ suite.define(() => {
       await importer.locator("button.primary").click();
       await expect
         .poll(async () => (await importer.getByRole("alert").textContent())?.trim())
-        .toBe("Couldn’t import the theme. Check the link and try again.tweakcn returned HTTP 503.");
+        .toBe("There was a problem importing the theme.tweakcn returned HTTP 503.");
       expect(await gateway.getRequests("config.patch")).toHaveLength(0);
 
       await gateway.setMethodResponse(
@@ -516,7 +512,6 @@ suite.define(() => {
       async ({ page }) => {
         const gateway = await installMockGateway(page, {
           methodResponses: {
-            // Locale unset: the reported bare empty box came from this state.
             "config.get": configResponse({ theme: "claw" }, "locale-omitted-1"),
             "config.schema": computeBaseConfigSchemaResponse({
               generatedAt: "2026-10-15T00:00:00.000Z",
@@ -529,11 +524,9 @@ suite.define(() => {
         await waitForControlUiSettingsTakeover(page);
         await gateway.waitForRequest("config.get");
 
-        // Appearance → Language still owns the setting.
         const languageRow = settingsRow(page, "Language");
         await expect.poll(() => languageRow.locator("openclaw-select-picker").count()).toBe(1);
 
-        // The generic UI prefs form must not re-render it as a bare text box.
         await page.getByRole("tab", { name: "UI", exact: true }).click();
         const panel = page.locator("#config-section-panel");
         await expect.poll(() => panel.locator(".settings-row").count()).toBeGreaterThan(0);

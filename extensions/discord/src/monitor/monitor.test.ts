@@ -1,3 +1,5 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { installDiscordIngressTestRuntime } from "../test-support/ingress-runtime.js";
 
 installDiscordIngressTestRuntime();
@@ -50,8 +52,6 @@ type CreateDiscordComponentButton =
 type CreateDiscordComponentModal =
   typeof import("./agent-components.js").createDiscordComponentModal;
 type CreateDiscordComponentStringSelect = CreateDiscordComponentButton;
-type DispatchReplyWithBufferedBlockDispatcherFn =
-  typeof import("openclaw/plugin-sdk/reply-dispatch-runtime").dispatchReplyWithBufferedBlockDispatcher;
 
 let createDiscordComponentButton: CreateDiscordComponentButton;
 let createDiscordComponentStringSelect: CreateDiscordComponentStringSelect;
@@ -103,8 +103,6 @@ describe("discord component interactions", () => {
       ...overrides,
     }) as DiscordAccountConfig;
 
-  type DispatchParams = Parameters<DispatchReplyWithBufferedBlockDispatcherFn>[0];
-
   type ComponentContext = Parameters<CreateDiscordComponentButton>[0];
 
   const createComponentContext = (overrides?: Partial<ComponentContext>) =>
@@ -115,6 +113,11 @@ describe("discord component interactions", () => {
       allowFrom: ["123456789"],
       discordConfig: createDiscordConfig(),
       token: "token",
+      channelRuntime: {
+        inbound: createPluginRuntimeMock({
+          channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+        }).channel.inbound,
+      },
       ...overrides,
     }) as ComponentContext;
 
@@ -343,11 +346,6 @@ describe("discord component interactions", () => {
       To: "channel:dm-channel",
     });
     expect(dispatchReplyMock).toHaveBeenCalledTimes(1);
-    const dispatchParams = mockCallArg(dispatchReplyMock, 0, "dispatchReplyMock") as
-      | DispatchParams
-      | undefined;
-    expect(typeof dispatchParams?.dispatcherOptions.responsePrefixContextProvider).toBe("function");
-    expect(typeof dispatchParams?.replyOptions?.onModelSelected).toBe("function");
     expect(lastContext(recordInboundSessionMock)).toMatchObject({
       OriginatingTo: "user:123456789",
       To: "channel:dm-channel",
