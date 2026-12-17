@@ -62,15 +62,15 @@ export async function prepareTelegramConversationRouteOwnersAsync(
     }
     const { topicConfig } = resolveTelegramScopedGroupConfig(accountConfig, chatId, threadSpec.id);
     const routeInspection = prepareTelegramConversationRouteInspection({
-        cfg: params.cfg,
-        accountId,
-        chatId,
-        isGroup: conversation.kind !== "direct",
-        isDmTopic,
-        threadSpec,
-        senderId,
-        topicAgentId: topicConfig?.agentId,
-      });
+      cfg: params.cfg,
+      accountId,
+      chatId,
+      isGroup: conversation.kind !== "direct",
+      isDmTopic,
+      threadSpec,
+      senderId,
+      topicAgentId: topicConfig?.agentId,
+    });
     return {
       conversation: routeInspection.conversation,
       resolve(inspection: ConversationBindingInspection) {

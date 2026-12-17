@@ -788,9 +788,12 @@ describe("Telegram conversation bindings", () => {
     async (inspect) => {
       await fixture.createManager({ accountId: "default", persist: false });
       const accountId = "default";
-      const cfg = config({ accounts: defaultAccounts }, {
-        agents: { ownership: "explicit", entries: { main: {}, invoices: {} } },
-      });
+      const cfg = config(
+        { accounts: defaultAccounts },
+        {
+          agents: { ownership: "explicit", entries: { main: {}, invoices: {} } },
+        },
+      );
       const targetSessionKey = "agent:invoices:acp:private-topic";
       await getSessionBindingService().bind({
         conversation: { channel: "telegram", accountId, conversationId: "456:topic:77" },
@@ -798,13 +801,24 @@ describe("Telegram conversation bindings", () => {
         targetKind: "session",
         targetSessionKey,
       });
-      const resolve = inspect ? inspectTelegramConversationRouteAsync : resolveTelegramConversationRoute;
-      const input = { cfg, accountId, chatId: 456, senderId: 456, isGroup: false, threadSpec: { scope: "dm" as const, id: 77 } };
+      const resolve = inspect
+        ? inspectTelegramConversationRouteAsync
+        : resolveTelegramConversationRoute;
+      const input = {
+        cfg,
+        accountId,
+        chatId: 456,
+        senderId: 456,
+        isGroup: false,
+        threadSpec: { scope: "dm" as const, id: 77 },
+      };
       await expect(resolve({ ...input, isDmTopic: true })).resolves.toMatchObject({
         bindingMode: { kind: "runtime-bound", sessionKey: targetSessionKey },
         route: { agentId: "invoices", sessionKey: targetSessionKey },
       });
-      await expect(resolve({ ...input, isDmTopic: false })).rejects.toMatchObject({ code: "AGENT_SELECTION_REQUIRED" });
+      await expect(resolve({ ...input, isDmTopic: false })).rejects.toMatchObject({
+        code: "AGENT_SELECTION_REQUIRED",
+      });
     },
   );
   it.each([false, true])(

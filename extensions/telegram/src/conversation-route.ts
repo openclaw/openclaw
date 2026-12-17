@@ -103,7 +103,10 @@ function telegramRouteConfig(cfg: OpenClawConfig) {
 function resolveTelegramAgentRoute(
   params: ResolveTelegramConversationRouteParams,
   defaultAgentId?: string,
-  conversationId = buildTelegramConversationId({ chatId: params.chatId, thread: params.threadSpec }),
+  conversationId = buildTelegramConversationId({
+    chatId: params.chatId,
+    thread: params.threadSpec,
+  }),
 ) {
   const resolvedThreadId = params.threadSpec.id;
   const peerId = params.isGroup
@@ -188,7 +191,9 @@ function resolveTelegramRouteInspection(
           accountId: params.accountId,
           conversationId: params.isGroup ? conversationId : peerId,
           parentConversationId:
-            conversationId !== String(params.chatId) || params.isGroup ? String(params.chatId) : undefined,
+            conversationId !== String(params.chatId) || params.isGroup
+              ? String(params.chatId)
+              : undefined,
         },
       });
       if (configured.bindingResolution) {
@@ -198,7 +203,8 @@ function resolveTelegramRouteInspection(
           sessionKey: configured.boundSessionKey ?? configured.route.sessionKey,
         };
       }
-      explicitlyBound ||= Boolean(configured.bindingResolution) ||
+      explicitlyBound ||=
+        Boolean(configured.bindingResolution) ||
         route.matchedBy === "binding.peer" ||
         route.matchedBy === "binding.peer.parent" ||
         route.matchedBy === "binding.peer.wildcard";
@@ -219,13 +225,19 @@ function resolveTelegramRouteInspection(
   };
 }
 
-export function prepareTelegramConversationRouteInspection(input: ResolveTelegramConversationRouteParams) {
+export function prepareTelegramConversationRouteInspection(
+  input: ResolveTelegramConversationRouteParams,
+) {
   // A reply-chain ID can address delivery, but must not match a native topic
   // binding. Explicit direct-chat routing policy still applies to the parent.
-  const params = input.threadSpec.scope === "dm" && input.threadSpec.id != null && !input.isDmTopic
-    ? { ...input, threadSpec: { scope: "dm" as const } }
-    : input;
-  const conversationId = buildTelegramConversationId({ chatId: params.chatId, thread: params.threadSpec });
+  const params =
+    input.threadSpec.scope === "dm" && input.threadSpec.id != null && !input.isDmTopic
+      ? { ...input, threadSpec: { scope: "dm" as const } }
+      : input;
+  const conversationId = buildTelegramConversationId({
+    chatId: params.chatId,
+    thread: params.threadSpec,
+  });
   return {
     conversation: { channel: "telegram", accountId: params.accountId, conversationId },
     resolve: (inspection: ConversationBindingInspection) =>
@@ -245,7 +257,9 @@ export async function inspectTelegramConversationRouteAsync(
   params: ResolveTelegramConversationRouteParams,
 ): Promise<TelegramConversationRouteResult> {
   const prepared = prepareTelegramConversationRouteInspection(params);
-  const inspection = await getSessionBindingService().inspectByConversationAsync(prepared.conversation);
+  const inspection = await getSessionBindingService().inspectByConversationAsync(
+    prepared.conversation,
+  );
   return prepared.resolve(inspection);
 }
 

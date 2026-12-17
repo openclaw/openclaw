@@ -593,9 +593,14 @@ it("lists a runtime-bound Telegram topic without assigning its sibling or a save
   }));
   const owners = (agentId: string) =>
     resolveConversationRouteEligibilitiesForAgent({ config: cfg, agentId, conversations });
-  const list = (agentId: string) => runGatewayConversationList({
-    config: cfg, agentId, channel: scope.channel, threads: { accountId: scope.accountId, parent: "456" }, limit: 10,
-  });
+  const list = (agentId: string) =>
+    runGatewayConversationList({
+      config: cfg,
+      agentId,
+      channel: scope.channel,
+      threads: { accountId: scope.accountId, parent: "456" },
+      limit: 10,
+    });
   try {
     expect(await owners("invoices")).toEqual(["denied", "eligible", "denied"]);
     expect(await owners("main")).toEqual(["denied", "denied", "denied"]);
