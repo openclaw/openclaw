@@ -65,8 +65,10 @@ import {
 } from "../state/agent-database-preparation-context.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel.js";
 import { ADMIN_SCOPE } from "./operator-scopes.js";
+import type { ResumableQuestion } from "./question-manager.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
+import { restoreRestartQuestions } from "./session-restart-questions.js";
 import {
   hasInterruptedCommittedRequesterSettleInput,
   prepareRestartCompletionCustody,
@@ -100,6 +102,7 @@ export async function persistRunningSessionsForRestart(params: {
   cfg: OpenClawConfig;
   signal?: AbortSignal;
   collectNotice?: (notice: RestartResumeNotice) => void;
+  questions?: readonly ResumableQuestion[];
 }): Promise<void> {
   const summary = createRestartResumeSummary("shutdown");
   const publish = () => summary.publish();
@@ -118,7 +121,17 @@ async function persistRunningSessions(
 ): Promise<void> {
   const assertCurrent = () => params.signal?.throwIfAborted();
   assertCurrent();
-  const sessions = await selectLiveRestartResumeSessions(params.cfg, summary);
+  const questions = params.questions ?? [];
+  const sessions = await selectLiveRestartResumeSessions(
+    params.cfg,
+    summary,
+    questions.map(({ agentId, sessionKey, operatorSource }) => ({
+      agentId,
+      sessionKey,
+      operatorSource,
+      needsResume: false,
+    })),
+  );
   const selectors = new Map<string, { first: SessionIdentity; batch: SessionIdentity[] }>();
   for (const session of sessions.values()) {
     const key = JSON.stringify([session.agentId, session.storePath]);
@@ -177,7 +190,18 @@ async function persistRunningSessions(
               !session.interruptedOperation &&
               !session.sourceRunId &&
               isCompletedRequesterSettleTurn(entry);
-            if (!session.needsResume || completedSettleWait) {
+            const needsResume = session.needsResume && !completedSettleWait;
+            const asked = questions.filter(
+              (question) =>
+                question.agentId === session.agentId && question.sessionKey === sessionKey,
+            );
+            const carried =
+              ownerSkip ||
+              session.scheduledAutomation ||
+              (needsResume && asked.some((question) => question.restored))
+                ? []
+                : asked.map((question) => question.record);
+            if (!needsResume && !carried.length) {
               preserve.push(savedSession);
               summary.record(
                 session.agentId,
@@ -202,6 +226,7 @@ async function persistRunningSessions(
                 ? entry.resumeAfterRestart?.sourceRunId
                 : session.sourceRunId,
               ...(directChat ? { directChat: true } : {}),
+              ...(carried.length ? { questions: carried } : {}),
               operatorSource: recoverRetainedRequester
                 ? { kind: "unavailable", reason: "no-source" }
                 : session.operatorSource,
@@ -629,6 +654,28 @@ async function resumeRestartStore(
           summary.record(agentId, sessionKey, "parked");
           log.warn(
             `Parked restart resume (yield-waiting): ${truncateUtf16Safe(JSON.stringify({ agentId, sessionKey }), 1024)}`,
+          );
+        } else if (
+          marker.questions?.length &&
+          !pendingShell &&
+          !marker.memoryImport &&
+          (await restoreRestartQuestions(
+            context,
+            {
+              agentId,
+              sessionKey,
+              operatorSource: selectRestartResumeOperatorSource(entry, marker),
+            },
+            marker.questions,
+          ))
+        ) {
+          summary.record(agentId, sessionKey, "awaiting-question");
+          await acknowledgeRestartResumeMarker(
+            { ...target, agentId, sessionKey },
+            entry,
+            marker,
+            assertRecoveryCurrent,
+            false,
           );
         } else {
           let failed = false;

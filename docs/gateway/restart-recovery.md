@@ -696,6 +696,14 @@ An installation stopped for longer than six hours before upgrading loses this
 one-time resume; send a new message to continue. Old execution and authority
 snapshots are not restored.
 
+When the interrupted turn was waiting on an ordinary
+[`ask_user` question](/tools/ask-user), the shutdown marker carries the question
+instead. Startup restores it with its original deadline and sends no resume input;
+its answer, Skip, or expiry later continues the conversation in a new turn under
+the same recorded requester rules. Another graceful restart carries a still-pending
+restored question again. The startup summary counts these sessions as
+`awaiting-question`.
+
 Startup consumes the shutdown marker and orphaned run identity together and sends
 one resume input. It does not replay the request or tool call. The input stays
 in history; external effects are not guaranteed exactly once.
