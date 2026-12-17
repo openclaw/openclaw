@@ -14,10 +14,21 @@ import { projectSessionDisplayMessage } from "./session-display-projection.js";
 
 export const SESSION_ROW_TRANSCRIPT_PREVIEW_MAX_BYTES = 64 * 1024;
 
-type TitleEntry = Pick<InternalSessionEntry, "titleFallbackReady" | "displayName" | "label" | "delivery" | "topicName" | "topicNameRoute" | "chatType">;
+type TitleEntry = Pick<
+  InternalSessionEntry,
+  | "titleFallbackReady"
+  | "displayName"
+  | "label"
+  | "delivery"
+  | "topicName"
+  | "topicNameRoute"
+  | "chatType"
+>;
 
 export function needsSessionRowFallbackTitle(entry: TitleEntry) {
-  return Boolean(entry.titleFallbackReady && !entry.label && !resolveSessionDeliveryDisplayName(entry));
+  return Boolean(
+    entry.titleFallbackReady && !entry.label && !resolveSessionDeliveryDisplayName(entry),
+  );
 }
 
 export function owesSessionRowTranscriptFacts(facts: {

@@ -44,7 +44,10 @@ export function directThreadTitleRef(owner: Partial<DirectThreadTitleOwner>) {
 }
 
 export function resolveSessionDeliveryDisplayName(
-  entry?: Pick<SessionEntry, "delivery" | "chatType" | "topicName" | "topicNameRoute" | "displayName">,
+  entry?: Pick<
+    SessionEntry,
+    "delivery" | "chatType" | "topicName" | "topicNameRoute" | "displayName"
+  >,
 ) {
   const topicName = normalizeOptionalString(entry?.topicName);
   if (!entry || !topicName || entry.chatType === "group" || entry.chatType === "channel") {
@@ -68,8 +71,8 @@ export function resolveSessionDeliveryDisplayName(
   // reader, including transcript fallback, must discard the same stale copy.
   return (privateTitle || entry.topicNameRoute !== undefined) &&
     normalizeOptionalString(entry.displayName) === topicName
-      ? undefined
-      : entry.displayName;
+    ? undefined
+    : entry.displayName;
 }
 
 export function deliveryWithoutMirroredTitle(

@@ -64,7 +64,9 @@ export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEnt
     isGroupSession &&
     entry?.displayName === compactGroupFallback
       ? undefined
-      : isGroupSession ? entry?.displayName : resolveSessionDeliveryDisplayName(entry);
+      : isGroupSession
+        ? entry?.displayName
+        : resolveSessionDeliveryDisplayName(entry);
   const displayName =
     storedDisplayName ??
     groupTitle ??

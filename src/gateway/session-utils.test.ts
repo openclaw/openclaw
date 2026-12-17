@@ -32,8 +32,8 @@ import { loadSessionEntryAsync } from "./session-entry-load.test-support.js";
 import { buildGatewaySessionSnapshot } from "./session-event-payload.js";
 import { projectSessionActor } from "./session-identity-projection.js";
 import { buildSessionRowFixture, listSessionFixture } from "./session-list.test-support.js";
-import { resolveSessionStoreAgentId, resolveSessionStoreKey } from "./session-store-key.js";
 import { needsSessionRowFallbackTitle } from "./session-row-transcript-preview.js";
+import { resolveSessionStoreAgentId, resolveSessionStoreKey } from "./session-store-key.js";
 import { deriveSessionTitle } from "./session-utils-core.js";
 import {
   getSessionDefaults,
@@ -1372,33 +1372,40 @@ describe("session list selected model display", () => {
 });
 
 describe("deriveSessionTitle", () => {
-  test.each(["other account", "unknown owner"])("excludes inactive topic mirrors from derived rows for %s", async (owner) => {
-    const deliveryFor = (accountId: string) => normalizeSessionDeliveryState({
-      context: { channel: "telegram", to: "telegram:42001", accountId, threadId: 77 },
-    });
-    const key = "agent:main:main";
-    const inactive = makeSession("sdk-edit", {
-      chatType: "direct",
-      delivery: deliveryFor("work"),
-      topicName: "Outlook",
-      topicNameRoute: owner === "other account" ? deliveryThreadTitleRoute(deliveryFor("alerts")) : null,
-      displayName: "Outlook",
-    });
-    const list = (value: SessionEntry) =>
-      listSessions(mainAgentConfig, { [key]: value }, { includeDerivedTitles: true });
-    const [row] = (await list(inactive)).sessions;
-    expect(row?.key).toBe(key);
-    expect.soft(row.displayName).toBeUndefined();
-    expect.soft(row.derivedTitle).toBeUndefined();
-    expect.soft(deriveSessionTitle(inactive, "new conversation")).toBe("New conversation");
-    expect.soft(needsSessionRowFallbackTitle({ ...inactive, titleFallbackReady: true })).toBe(true);
-    const [manual] = (await list({ ...inactive, label: "Manual" })).sessions;
-    expect(manual).toMatchObject({ displayName: "Manual", derivedTitle: "Manual" });
-    expect(deriveSessionTitle({ ...inactive, displayName: "Local" })).toBe("Local");
-    expect(deriveSessionTitle({ ...inactive, delivery: deliveryFor("alerts") })).toBe(
-      owner === "other account" ? "Outlook" : undefined,
-    );
-  });
+  test.each(["other account", "unknown owner"])(
+    "excludes inactive topic mirrors from derived rows for %s",
+    async (owner) => {
+      const deliveryFor = (accountId: string) =>
+        normalizeSessionDeliveryState({
+          context: { channel: "telegram", to: "telegram:42001", accountId, threadId: 77 },
+        });
+      const key = "agent:main:main";
+      const inactive = makeSession("sdk-edit", {
+        chatType: "direct",
+        delivery: deliveryFor("work"),
+        topicName: "Outlook",
+        topicNameRoute:
+          owner === "other account" ? deliveryThreadTitleRoute(deliveryFor("alerts")) : null,
+        displayName: "Outlook",
+      });
+      const list = (value: SessionEntry) =>
+        listSessions(mainAgentConfig, { [key]: value }, { includeDerivedTitles: true });
+      const [row] = (await list(inactive)).sessions;
+      expect(row?.key).toBe(key);
+      expect.soft(row.displayName).toBeUndefined();
+      expect.soft(row.derivedTitle).toBeUndefined();
+      expect.soft(deriveSessionTitle(inactive, "new conversation")).toBe("New conversation");
+      expect
+        .soft(needsSessionRowFallbackTitle({ ...inactive, titleFallbackReady: true }))
+        .toBe(true);
+      const [manual] = (await list({ ...inactive, label: "Manual" })).sessions;
+      expect(manual).toMatchObject({ displayName: "Manual", derivedTitle: "Manual" });
+      expect(deriveSessionTitle({ ...inactive, displayName: "Local" })).toBe("Local");
+      expect(deriveSessionTitle({ ...inactive, delivery: deliveryFor("alerts") })).toBe(
+        owner === "other account" ? "Outlook" : undefined,
+      );
+    },
+  );
 
   const entry: SessionEntry = makeSession("abcd1234-5678-90ef-ghij-klmnopqrstuv");
   test.each([
