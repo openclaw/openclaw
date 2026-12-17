@@ -107,8 +107,6 @@ var isNodeWorkerComputerInput = (() => {
       /^openclaw:computer-resource:v1:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
       /(^action$|^executionId$|^windowRef$|^observationId$|^steps$)/u,
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
-      /\S/u,
-      /\S/u,
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
     ],
@@ -1429,24 +1427,23 @@ var isNodeWorkerComputerInput = (() => {
                   unique_68 !== null &&
                   !Array.isArray(unique_68) &&
                   "click" in unique_68 &&
-                  "role" in unique_68 &&
-                  Object.getOwnPropertyNames(unique_68).length === 2 &&
+                  Object.getOwnPropertyNames(unique_68).length === 1 &&
                   typeof unique_68.click == "string" &&
                   (unique_68.click.length >= 2 ||
-                    (unique_68.click.length >= 1 && CodePointCount(unique_68.click) >= 1)) &&
-                  External[70].test(unique_68.click) &&
-                  typeof unique_68.role == "string" &&
-                  (unique_68.role.length >= 2 ||
-                    (unique_68.role.length >= 1 && CodePointCount(unique_68.role) >= 1)) &&
-                  External[71].test(unique_68.role)) ||
+                    (unique_68.click.length >= 1 && CodePointCount(unique_68.click) >= 1))) ||
                 (typeof unique_68 == "object" &&
                   unique_68 !== null &&
                   !Array.isArray(unique_68) &&
                   "type" in unique_68 &&
-                  Object.getOwnPropertyNames(unique_68).length === 1 &&
+                  "elementRef" in unique_68 &&
+                  Object.getOwnPropertyNames(unique_68).length === 2 &&
                   typeof unique_68.type == "string" &&
                   (unique_68.type.length >= 2 ||
-                    (unique_68.type.length >= 1 && CodePointCount(unique_68.type) >= 1))),
+                    (unique_68.type.length >= 1 && CodePointCount(unique_68.type) >= 1)) &&
+                  typeof unique_68.elementRef == "string" &&
+                  (unique_68.elementRef.length >= 2 ||
+                    (unique_68.elementRef.length >= 1 &&
+                      CodePointCount(unique_68.elementRef) >= 1))),
             ) &&
             value.params.steps.length >= 1 &&
             value.params.steps.length <= 64)) &&
@@ -1455,7 +1452,7 @@ var isNodeWorkerComputerInput = (() => {
         !Array.isArray(value.params) &&
         "executionId" in value.params &&
         typeof value.params.executionId == "string" &&
-        External[72].test(value.params.executionId)) ||
+        External[70].test(value.params.executionId)) ||
       (typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -1466,7 +1463,7 @@ var isNodeWorkerComputerInput = (() => {
         typeof value.operation == "string" &&
         value.operation === "close" &&
         typeof value.executionId == "string" &&
-        External[73].test(value.executionId) &&
+        External[71].test(value.executionId) &&
         typeof value.reason == "string" &&
         (value.reason.length >= 2 ||
           (value.reason.length >= 1 && CodePointCount(value.reason) >= 1)) &&

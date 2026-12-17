@@ -622,8 +622,6 @@ var validateComputerActParams = (() => {
         /^openclaw:computer-resource:v1:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
         /(^action$|^executionId$|^windowRef$|^observationId$|^steps$)/u,
         /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
-        /\S/u,
-        /\S/u,
       ],
       check_0 = (value) =>
         (typeof value == "object" &&
@@ -1662,24 +1660,22 @@ var validateComputerActParams = (() => {
                 unique_66 !== null &&
                 !Array.isArray(unique_66) &&
                 "click" in unique_66 &&
-                "role" in unique_66 &&
-                Object.getOwnPropertyNames(unique_66).length === 2 &&
+                Object.getOwnPropertyNames(unique_66).length === 1 &&
                 typeof unique_66.click == "string" &&
                 (unique_66.click.length >= 2 ||
-                  (unique_66.click.length >= 1 && CodePointCount(unique_66.click) >= 1)) &&
-                External[67].test(unique_66.click) &&
-                typeof unique_66.role == "string" &&
-                (unique_66.role.length >= 2 ||
-                  (unique_66.role.length >= 1 && CodePointCount(unique_66.role) >= 1)) &&
-                External[68].test(unique_66.role)) ||
+                  (unique_66.click.length >= 1 && CodePointCount(unique_66.click) >= 1))) ||
               (typeof unique_66 == "object" &&
                 unique_66 !== null &&
                 !Array.isArray(unique_66) &&
                 "type" in unique_66 &&
-                Object.getOwnPropertyNames(unique_66).length === 1 &&
+                "elementRef" in unique_66 &&
+                Object.getOwnPropertyNames(unique_66).length === 2 &&
                 typeof unique_66.type == "string" &&
                 (unique_66.type.length >= 2 ||
-                  (unique_66.type.length >= 1 && CodePointCount(unique_66.type) >= 1))),
+                  (unique_66.type.length >= 1 && CodePointCount(unique_66.type) >= 1)) &&
+                typeof unique_66.elementRef == "string" &&
+                (unique_66.elementRef.length >= 2 ||
+                  (unique_66.elementRef.length >= 1 && CodePointCount(unique_66.elementRef) >= 1))),
           ) &&
           value.steps.length >= 1 &&
           value.steps.length <= 64);

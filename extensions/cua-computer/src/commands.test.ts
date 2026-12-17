@@ -1,4 +1,7 @@
-import { registerComputerUseProvider } from "openclaw/plugin-sdk/computer-use";
+import {
+  COMPUTER_USE_V2_ACTION_NAMES,
+  registerComputerUseProvider,
+} from "openclaw/plugin-sdk/computer-use";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { resizeToJpeg } from "openclaw/plugin-sdk/media-runtime";
 import type { OpenClawPluginNodeHostCommand } from "openclaw/plugin-sdk/plugin-entry";
@@ -130,6 +133,7 @@ describe("cua-computer provider", () => {
     const passive = createTestProvider(session, "darwin", endpoint);
     expect(passive.isAvailable()).toBe(true);
     const declared = passive.capabilities();
+    expect(COMPUTER_USE_V2_ACTION_NAMES).not.toContain("run_steps");
     expect(declared.features).toEqual({
       recording: true,
       agentCursor: false,
@@ -286,6 +290,36 @@ describe("cua-computer provider", () => {
     });
   });
 
+  it("stops before typing after a click even when the driver reports success", async () => {
+    const { session, callTool } = windowDriver(() =>
+      cuaToolResult({ ok: true, executed: 2, observation: { state: fixtures.windowState } }),
+    );
+    const computer = await execution(session);
+    const { windowRef, observationId, elementRef } = await windowTarget(computer);
+    const batch = await computer.read<WindowObservation>("run_steps", {
+      windowRef,
+      observationId,
+      steps: [
+        { click: elementRef },
+        { click: elementRef },
+        { type: "private", elementRef },
+        { click: elementRef },
+      ],
+    });
+    expectLastTool(
+      callTool,
+      "run_steps",
+      expect.objectContaining({
+        steps: [{ click: elementToken }, { click: elementToken }],
+      }),
+    );
+    expect(batch).toMatchObject({
+      ok: false,
+      details: { executed: 2, failedStep: 3, code: "unverified_focus" },
+    });
+    expect(batch.observation.observationId).not.toBe(observationId);
+  });
+
   it("keeps batches on the observed window and reports partial input without leaking native refs", async () => {
     const { session, callTool } = windowDriver(() =>
       cuaToolResult(
@@ -308,40 +342,43 @@ describe("cua-computer provider", () => {
       ),
     );
     const computer = await execution(session);
-    const { windowRef, observationId } = await windowTarget(computer);
+    const { windowRef, observationId, elementRef } = await windowTarget(computer);
     const plan = {
       windowRef,
       observationId,
-      steps: [{ click: "Body", role: "text field" }, { type: " a " }, { type: "later" }],
+      steps: [{ type: " a ", elementRef }, { click: elementRef }, { click: elementRef }],
     };
     await expect(
       computer.send("run_steps", {
         ...plan,
-        steps: [{ type: " a " }, { click: "Save", role: "button", pid: 99 }],
+        steps: [
+          { type: " a ", elementRef },
+          { click: elementRef, pid: 99 },
+        ],
       }),
     ).rejects.toThrow("COMPUTER_INVALID_REQUEST");
     expect(callTool).toHaveBeenCalledTimes(2);
     await expect(
       computer.send("run_steps", {
         ...plan,
-        steps: [{ type: "early" }, { click: "Bo", role: "text field" }],
+        steps: [{ type: "early", elementRef }, { click: "Body" }],
       }),
-    ).rejects.toThrow("step 2");
+    ).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
     expect(callTool).toHaveBeenCalledTimes(2);
     const batch = await computer.read("run_steps", plan);
     expectLastTool(callTool, "run_steps", {
       ...nativeWindow,
       steps: [
+        { type_text: { text: " a ", ...elementToken } },
         { click: elementToken },
-        { type_text: { text: " a " } },
-        { type_text: { text: "later" } },
+        { click: elementToken },
       ],
       observe: { include_screenshot: false, tree_format: "both", since: null },
     });
     expect(batch).toMatchObject({
       ok: false,
       details: {
-        completed: 1,
+        executed: 2,
         failedStep: 2,
         code: "background_unavailable",
         recovery: expect.stringContaining("foreground"),
@@ -354,12 +391,18 @@ describe("cua-computer provider", () => {
     callTool.mockResolvedValueOnce(
       cuaToolResult(
         { code: "background_unavailable" },
-        { isError: true, errorCode: "background_unavailable" },
+        { isError: true, errorCode: "background_unavailable", text: "private receipt" },
       ),
     );
     await expect(
-      computer.send("run_steps", { ...plan, observationId: next.observation.observationId }),
-    ).rejects.toThrow("COMPUTER_REFUSED_background_unavailable");
+      computer.send("run_steps", {
+        windowRef,
+        observationId: next.observation.observationId,
+        steps: [{ type: "text", elementRef: next.observation.elements[0]!.elementRef }],
+      }),
+    ).rejects.toThrow(
+      /^COMPUTER_REFUSED_background_unavailable: Check the window, then use a single foreground action if needed\.$/,
+    );
   });
 
   it("never moves the desktop pointer using window-relative coordinates", async () => {

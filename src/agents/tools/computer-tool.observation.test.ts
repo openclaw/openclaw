@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getImageMetadata } from "../../media/image-ops.js";
 import { createSolidPngBuffer } from "../../plugin-sdk/test-helpers/image-fixtures.js";
 import type { ComputerActResult } from "../../plugins/computer-use-contract.js";
+import { extractToolErrorMessage } from "../embedded-agent-tool-results.js";
 import type { ComputerToolTransport } from "./computer-tool-shared.js";
 import {
   createVisionComputerTool,
@@ -137,16 +138,36 @@ describe("computer targeted action observations", () => {
       includeScreenshot: false,
     });
     expect(initial.content.some((b) => b.type === "image")).toBe(false);
-    const steps = [{ click: "Save", role: "button" }, { type: " title " }];
+    const steps = [{ type: " title ", elementRef: "element-1" }, { click: "element-1" }];
     await expect(
       tool.execute("bad", {
         action: "run_steps",
         windowRef,
         observationId,
-        steps: [...steps, { script: "x" }],
+        steps: [{ type: "no target" }],
       }),
     ).rejects.toThrow("run_steps");
-    await tool.execute("batch", { action: "run_steps", windowRef, observationId, steps });
+    await expect(
+      tool.execute("misplaced", {
+        action: "run_steps",
+        windowRef,
+        observationId,
+        elementRef: "element-1",
+        steps,
+      }),
+    ).rejects.toThrow("run_steps");
+    invoke.mockResolvedValueOnce({
+      ...observationResult(2),
+      ok: false,
+      details: { displayText: "private receipt", failedStep: 2, recovery: "Check the window." },
+    });
+    const stopped = await tool.execute("batch", {
+      action: "run_steps",
+      windowRef,
+      observationId,
+      steps,
+    });
+    expect(extractToolErrorMessage(stopped)).toBe("Step 2 failed. Check the window.");
     expect(invoke).toHaveBeenCalledTimes(2);
     expect(invoke.mock.calls[1]?.[0].commandParams).toMatchObject({
       windowRef,
@@ -166,6 +187,9 @@ describe("computer targeted action observations", () => {
       steps,
     });
     expect(failed.details).toMatchObject({ ok: false, result: { details: { failedStep: 1 } } });
+    expect(extractToolErrorMessage(failed)).toBe(
+      "Batch failed. Check the window before continuing.",
+    );
     const image = await tool.execute("pixels", { action: "get_window_state", windowRef });
     expect(image.content.some((b) => b.type === "image")).toBe(true);
   });

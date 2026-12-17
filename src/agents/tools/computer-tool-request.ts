@@ -262,9 +262,13 @@ export function buildComputerActParams(params: {
         observationId: input.observationId,
         steps: input.steps,
       };
-      if (!validateComputerActParams(batch) || input.deliveryMode !== undefined) {
+      if (
+        !validateComputerActParams(batch) ||
+        input.deliveryMode !== undefined ||
+        input.elementRef !== undefined
+      ) {
         throw new Error(
-          "run_steps needs windowRef, observationId and 1–64 named clicks or text entries. Omit deliveryMode. Use bring_to_front first for focused editing.",
+          "run_steps needs windowRef, observationId and 1–64 text or click steps. Place element references inside each step. Omit deliveryMode.",
         );
       }
       return batch;

@@ -464,23 +464,15 @@ export async function handleWindowAct(
     }
     case "run_steps": {
       const { ref, target } = requireWindowTarget(driver, state, input);
-      const observation = resolveObservation(state, input.observationId!, ref);
-      const elements = [...observation.elements.values()];
-      const role = (value?: string) => value?.trim().toLowerCase().replace(/^ax/, "");
-      const steps = input.steps!.map((step, index) => {
-        if ("type" in step) {
-          return { type_text: { text: step.type } };
-        }
-        const matches = elements.filter(
-          (element) => element.label === step.click && role(element.role) === role(step.role),
-        );
-        if (matches.length !== 1 || !matches[0]?.elementToken) {
-          throw new Error(
-            `COMPUTER_INVALID_REQUEST: step ${index + 1} needs one exact label and role. No steps ran. Read the window again or use a single targeted click.`,
-          );
-        }
-        return { click: { element_token: matches[0].elementToken } };
+      resolveObservation(state, input.observationId!, ref);
+      const steps = input.steps!.map((step) => {
+        const elementRef = "click" in step ? step.click : step.elementRef;
+        const targetArgs = elementArgs(state, { ...input, elementRef }, ref);
+        return "click" in step
+          ? { click: targetArgs }
+          : { type_text: { text: step.type, ...targetArgs } };
       });
+      const stoppedAt = steps.findIndex((step, i) => step.type_text && steps[i - 1]?.click);
       state.observation = undefined;
       const result = await callWindowTool(
         driver,
@@ -489,12 +481,12 @@ export async function handleWindowAct(
         {
           pid: target.pid,
           window_id: target.windowId,
-          steps,
+          steps: stoppedAt < 0 ? steps : steps.slice(0, stoppedAt),
           observe: { include_screenshot: false, tree_format: "both", since: null },
         },
         signal,
       );
-      return JSON.stringify(windowStepsResult(result, state, ref, target));
+      return JSON.stringify(windowStepsResult(result, state, ref, target, stoppedAt));
     }
     case "get_window_state": {
       verifyGeneration(state, driver.generation);

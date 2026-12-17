@@ -89,12 +89,14 @@ const PARTIAL_EFFECT = 1 as import("@trycua/cua-driver").ActionEffect;
 const VALUE_READBACK_EVIDENCE = 0 as import("@trycua/cua-driver").ActionEvidenceKind;
 
 export function platformActions(platform: NodeJS.Platform): ComputerUseV2ActionName[] {
-  return COMPUTER_USE_V2_ACTION_NAMES.filter(
+  const actions: ComputerUseV2ActionName[] = COMPUTER_USE_V2_ACTION_NAMES.filter(
     (action) =>
       action !== "hold_key" &&
       action !== "wait" &&
       (platform === "linux" || (action !== "left_mouse_down" && action !== "left_mouse_up")),
   );
+  actions.push("run_steps");
+  return actions;
 }
 
 function boundedItems<T>(items: T[]): { items: T[]; truncated: number } {
@@ -219,6 +221,10 @@ export async function callWindowTool(
   const refusalCode =
     (result.isError ? result.errorCode : undefined) ?? structuredRefusalCode(result);
   if (result.isError || refusalCode) {
+    if (name === "run_steps") {
+      const { code, recovery } = stepFailure(refusalCode);
+      throw new Error(`COMPUTER_REFUSED_${code}: ${recovery}`);
+    }
     if (
       refusalCode &&
       [
@@ -380,8 +386,6 @@ export function windowObservation(
     }
     const elementRef = issueElementRef(observation, {
       elementIndex: parsed.data.element_index,
-      label: parsed.data.label,
-      role: parsed.data.role,
       ...(parsed.data.element_token ? { elementToken: parsed.data.element_token } : {}),
       ...(snapshotId ? { snapshotId } : {}),
     });
@@ -445,6 +449,11 @@ export function windowObservation(
 
 function stepFailure(code: unknown) {
   switch (code) {
+    case "unverified_focus":
+      return {
+        code,
+        recovery: "Typing stopped after a click. Check the new view and target the intended field.",
+      };
     case "background_unavailable":
     case "background_occluded":
     case "off_space_or_ax_unresolved":
@@ -474,21 +483,20 @@ export function windowStepsResult(
   state: CuaFrameState,
   windowRef: string,
   window: { pid: number; windowId: number },
+  stoppedAt: number,
 ): ComputerActResult {
   const batch = projectedToolDetails(result, "run_steps");
-  const failed = typeof batch.failed_step === "number" ? batch.failed_step : undefined;
-  const ok = !result.isError && batch.ok === true;
-  const receipt = ok
-    ? { completed: batch.executed }
-    : failed === undefined
-      ? { error: "Batch failed. Check the window before continuing." }
-      : {
-          completed: failed,
-          failedStep: failed + 1,
-          ...stepFailure(
-            Array.isArray(batch.steps) ? asOptionalRecord(batch.steps[failed])?.code : batch.code,
-          ),
-        };
+  const ran = !result.isError && batch.ok === true;
+  const failed = ran ? stoppedAt : batch.failed_step;
+  const code = ran
+    ? "unverified_focus"
+    : Array.isArray(batch.steps) && typeof failed === "number"
+      ? asOptionalRecord(batch.steps[failed])?.code
+      : batch.code;
+  const receipt =
+    typeof failed === "number" && failed >= 0
+      ? { failedStep: failed + 1, ...stepFailure(code) }
+      : {};
   const observed = asOptionalRecord(asOptionalRecord(batch.observation)?.state);
   const view =
     observed?.pid === window.pid && observed.window_id === window.windowId
@@ -496,9 +504,9 @@ export function windowStepsResult(
       : undefined;
   return {
     ...view,
-    ok,
+    ok: ran && stoppedAt < 0,
     effect: "unverifiable",
-    details: { ...view?.details, ...receipt },
+    details: { ...view?.details, executed: batch.executed, ...receipt },
   };
 }
 
