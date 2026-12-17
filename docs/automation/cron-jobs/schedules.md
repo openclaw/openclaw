@@ -57,9 +57,9 @@ Job-level policies for periodic checks that respect quiet hours and agent-wide a
 
 `idleOnly: true` checks the whole agent, so on busy shared agents continuations may defer indefinitely. Leave it unset for normal admission.
 
-`activeHours.start` and `end` use `HH:MM`; only `end` accepts `24:00`. Equal start and end define an empty window. `timezone` accepts `user` (default, the configured user timezone), `local` (Gateway host), or an IANA timezone, independent of the cron `--tz`.
+`activeHours.start` and `end` use `HH:MM`; only `end` accepts `24:00`. Equal start and end define an empty window. `timezone` accepts `user` (default, the configured user timezone), `local` (Gateway host), or an IANA timezone, independent of the cron `--tz`. The window uses local wall-clock time across daylight saving changes.
 
-A one-shot `at` job due outside its window stays pending until the window opens. Recurring `every` and `cron` schedules skip out-of-window occurrences; the job shows **Skipped** as its last result without adding history. A manual force-run bypasses cadence but still respects active hours.
+A one-shot `at` job due outside its window stays pending until the window opens. Editing its active hours, or changing `agents.defaults.userTimezone` while it waits on a `user` window, rechecks the new window at once. Recurring `every` and `cron` schedules skip out-of-window occurrences; the job shows **Skipped** as its last result without adding history. An explicit **Run now** attempt still appears in history. Waiting webhooks on recurring `user` windows follow the next eligible scheduled turn. A manual force-run bypasses cadence but still respects active hours.
 
 ```bash
 openclaw automations add \
@@ -288,11 +288,11 @@ The script must return `{ fire, message?, state? }`. The previous state is froze
 
 - `fire: false` saves state and reschedules without run history. If a fired payload fails, its returned `state` is **not** saved, so the next check can fire again; keep scripts read-only and put actions in the payload.
 - Trigger schedules have a 30-second minimum interval. Each evaluation has a 30-second budget and up to 5 tool calls. Up to three conditions evaluate at once; others queue by due time. Scheduled checks do not use run slots; only a fired payload does. A check started by a manual or stream run, or for a job with a script payload, takes a run slot first.
-- Manual runs (`openclaw automations run <job-id>` or `action: "run"`) evaluate the gate first. A quiet result is recorded as skipped (`trigger condition not met`). `runMode: "force"` checks now; the default `runMode: "due"` checks only when due.
+- Manual runs (`openclaw automations run <job-id>` or `action: "run"`) evaluate the gate first. A quiet result is recorded as skipped (`trigger condition not met`). The tool defaults to `runMode: "due"` and checks only when due; pass `runMode: "force"` to check now.
 - Saving a condition or script payload rejects code that would fail every run: a call to a tool that is neither built in nor matched by the job's `toolsAllow` (globs, any letter case), a `fire` value that is not `true` or `false`, or reading `.stdout`, `.stderr`, `.output`, or `.text` from an `exec()` result (use `aggregated`). Code inside branches, loops, `try`/`catch`, or after `&&`, `||`, `??` is not checked, nor is a call to a name tested with `typeof`; code in a function body is checked as if the function runs. A `toolsAllow` that can grant plugin tools (`*`, a plugin group, or a plugin id) skips the tool-name check.
 - A new or changed enabled `every` watcher inside its active hours runs its first check right after save; its failure goes to the owning conversation, and a first check that fires runs the payload. `cron` schedules and out-of-window watchers wait for their first time.
 - `openclaw doctor --fix` converts trigger scripts that call `tools.call('exec', args)` and read `.result.details`; it reports scripts it cannot convert and does not convert standalone script payloads.
-- Changing the condition script or script payload resets saved state; changing only the run-once setting keeps it. Editing a running watcher's condition, state, task, or permissions protects the edit from the old run. Changing only the interval, pacing, name, or execution settings does not rearm a run-once watcher whose run is in progress.
+- Changing the condition script or script payload resets saved state; changing only the run-once setting keeps it. Editing a running watcher's condition, state, task, or permissions protects the edit from the old run. Changing only its timing (cron expression, time zone, stagger, exact timing, interval, anchor, or pacing, including switching between cron and interval), name, or execution settings does not rearm a run-once watcher whose run is in progress; the new settings stay saved.
 - Switching a repeating job to run once while webhook notices are pending saves with a warning; later notices may be missed.
 - Removing or disabling a job during evaluation cancels it before the payload starts.
 

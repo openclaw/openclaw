@@ -87,7 +87,9 @@ Any turn admitted with `operator.admin` can ask the agent to list, inspect, upda
 
 When `tools.gatewayPolicy.automations.scope` is `"caller"`, model turns keep ordinary caller scope even for administrators and channel owners. `allowCommandJobs: false` also blocks model changes to and runs of command jobs. See [Gateway tool policy](/gateway/config-tools/tool-policy#automation-scope-and-command-jobs).
 
-Administrators can create recurring jobs in chat, including `timeoutSeconds: 0`. With `operator.cron` or `operator.write`, you can create personal automations in chats you own or created, and edit automations you own or created from any chat. Switching chats does not redirect delivery or transfer execution authority. Remote administration does not grant local-host or provider-read authority.
+Administrators can create recurring jobs in chat, including `timeoutSeconds: 0`. With `operator.cron` or `operator.write`, you can create personal automations in chats you own or created, and edit automations you own or created from any chat. With `operator.write` in a writable turn, you can run your own non-command, non-stream jobs and check their history. Switching chats does not redirect delivery or transfer execution authority. Remote administration does not grant local-host or provider-read authority.
+
+Save or enable your agent-turn automation as its signed-in `operator.write` owner to capture missing authority; runs and workers retain it. Read-only access, `operator.cron`, owner assignment, pausing, and transferring cannot authorize execution, and script copies need separate authorization.
 
 Management access is granted when the turn is admitted and applies only to that run. Channel owner membership is rechecked against the current owner list before each change; allowlists, wildcards, display names, account IDs, and session routes do not establish ownership. If access is denied or expires, retry from a fresh owner or administrator turn, or use the **Automations** page. After `sessions_yield`, a verified continuation keeps its existing scheduling rights; removal from the owner list, cancellation, session reset or archive, a new user turn, or a Gateway restart ends them. Ordinary inter-session messages and child results do not grant management access. Each admin request is logged under `cron: admin management`.
 
@@ -146,7 +148,7 @@ openclaw automations edit <jobId> --clear-agent
 - `--webhook <url>` on `add|create|edit` POSTs the finished run payload. It cannot combine with `--announce`, `--channel`, `--to`, `--thread-id`, or `--account`. The URL follows the [strict outbound policy](/automation/cron-jobs/delivery#delivery-and-output); configure `cron.webhookSsrfPolicy` for a private receiver.
 - On `edit`, `--clear-channel`, `--clear-to`, `--clear-thread-id`, and `--clear-account` unset one routing field each (not alongside the matching set flag). `--no-deliver` only disables runner fallback delivery.
 - `automations run <jobId>` returns after enqueueing. `--wait` polls the `runId` (default timeout `10m`, poll interval `2s`) and exits `0` only for `completionStatus: "succeeded"`.
-- The agent tool's `run` action returns the finished run when it ends within `timeoutMs` (default 60 seconds, max 10 minutes), else its `runId` for the `runs` action. Main-session jobs and jobs in the calling session (including `session:global` and main-session aliases under global scope) return at once, since they start after the turn ends.
+- The agent tool's `run` action defaults to `runMode: "due"`; pass `runMode: "force"` to run now (a not-due result says so). It returns the finished run when it ends within `timeoutMs` (default 60 seconds, max 10 minutes), else its `runId` for the `runs` action. Main-session jobs and jobs in the calling session (including `session:global` and main-session aliases under global scope) return at once, since they start after the turn ends.
 - Gateway event sources can call `cron.run` with `mode: "if-enabled"` so they never override a disabled job. Operator run-now uses `force`.
 - Clearing **Timeout (seconds)** in the Control UI restores the [default runtime budget](/automation/cron-jobs/how-it-works). In `cron.update`, a number sets it, `timeoutSeconds: null` clears it, and omission keeps it. New jobs omit the field.
 
@@ -158,7 +160,7 @@ Archiving a session (Control UI, or `sessions.patch { key, archived: true, expec
 
 ### Run timing and one-shots
 
-- Run-now delivery measures lateness from when the request was accepted. Automatic and `--due` runs measure from the scheduled time, or for a one-shot held by active hours, from when its window first opens. Quiet hours do not count toward the three-hour late-start limit.
+- Run-now delivery measures lateness from when the request was accepted. Automatic and `--due` runs measure from the scheduled time or retry deadline, including restart recovery; a one-shot held by active hours measures from its first permitted start. Quiet hours do not count toward the three-hour late-start limit.
 - A manual run preserves the job's recurring cadence or future one-shot occurrence. Running a paused future one-shot leaves it paused.
 - After a timed one-shot fails with no retries left, fix the cause and run `openclaw automations enable <jobId>` for one fresh attempt. If only required delivery failed, enabling reruns the payload. Enabling a completed one-shot does not rerun it. A one-shot disabled during its run is not replayed on enable; use **Run now** or set a new time.
 - Re-enabling an auto-disabled job or an exhausted stream resets its failure counters. API clients reconciling a `declarationKey` can do the same with explicit `enabled: true`; declarations that omit it keep stopped jobs stopped.
@@ -178,20 +180,6 @@ Gateway clients read a run's conversation with `cron.history`, a job `id`, and a
 
 The agent `automations` tool's `list` returns compact summaries (`id`, `name`, `enabled`, `effectiveAgentId`, `nextRunAt`, `nextRunAtMs`, `scheduleKind`, `lastRunAt`, `lastRunStatus`), plus `schedule` for time-based jobs. `effectiveAgentId` is `null` when ownership is unresolved. Use `automations(action: "get", jobId: "...")` for a full definition. Direct callers can pass `compact: true` to `cron.list`. `cron.add` returns a delivery dry-run preview with the resolved route or rejection reason.
 
-### Switch to script
-
-An isolated agent turn can show **Run this automation as a script?** when its whole alert decision is one comparison against one command's numeric output, for example: “Run `cat disk.txt`. If usage is at or above 85, say so. Otherwise reply NO_REPLY.” The rule can name a metric that its alert format binds to the reading, such as `Alert if the salinity is above 3%. For an alert, say "Salinity: N%." with N replaced by the reading.`
-
-To qualify:
-
-- With units, the alert must contain the **unconverted** reading in those units, and at least two distinct alert readings must show the format.
-- Every run uses the same replayable `exec` call (same `command`, `workdir`, `env`, `timeoutSeconds`) and prints one number. `record_result` calls don't count.
-- Both alerts and quiet runs appear, followed by at least four agreeing runs, each with its reading.
-- A saved timeout must be a whole number from 1 to 900 seconds; without one, the script uses 300 seconds.
-- No offer for jobs that skip when scratch is empty, jobs with a condition trigger, `cron.triggers.enabled: false`, disabled host execution, or parent-bound isolated turns.
-
-**Switch to script** replaces the agent turn with a [script payload](/automation/cron-jobs/payloads#script-payloads) that repeats the `exec` call, compares with the instructed limit, and keeps the alert text and any recorded dashboard outcome. Schedule and delivery stay the same; the script can use only `exec`. The offer shows average tokens per run, applies only to the job version it was made for, and clears on any edit. It appears as `scriptOffer` on a one-job `cron.runs` response and in `state.scriptOffer` (with `tokensPerRun`), and the Control UI Inbox lists it.
-
 <Note>
 Model overrides:
 
@@ -201,6 +189,26 @@ Model overrides:
 - `--fallbacks ...` replaces fallbacks for the job; `--fallbacks ""` makes the run strict. `--clear-fallbacks` removes the override.
 
 </Note>
+
+### Automation reviews
+
+Once a day per agent, OpenClaw reviews one recurring agent-turn automation in the background and may offer a better version of it. The review starts right after a successful run of an automation that:
+
+- is enabled and runs on an `every` or `cron` schedule
+- has at least five runs since its last review (or ever, if it was never reviewed)
+- has no pending offer, and wasn't already reviewed in its current version
+
+The review is a hidden fork of the run that just finished. It sees that run's transcript, the automation's definition, and a summary of its recent runs. It uses the agent's default model, not a model the automation pins. It runs under the automation's own authority: it gets read-only tools plus `exec` when the automation's tools allow it, never more than the automation could use. It can't send messages or change the automation, and nothing it does appears in a chat. Reviews, including failed ones, run at most once per agent every 24 hours, so a frequent automation can't multiply the cost.
+
+The review ends with one of these outcomes:
+
+- **Run this automation as a script?** The work is the same mechanical steps every run. The offer is a [script payload](/automation/cron-jobs/payloads#script-payloads) that calls only `exec`, with the average tokens a run currently uses. It's only offered when the Gateway would accept that script for this automation: the automation's tools already allow `exec`, it has no condition trigger or parent binding, it doesn't skip runs on empty scratch, `cron.triggers.enabled` isn't `false`, host execution is allowed, and its saved timeout fits the script limit.
+- **Improve this automation's instructions?** The work needs a model, but its runs show the instructions cause misses, wasted work or noise. The offer is a complete replacement for the instructions.
+- No offer, when the automation already runs well.
+
+An offer appears on the automation's page with the reason, the proposed script or instructions, and an apply button, and once in the Control UI Inbox under System. **Switch to script** replaces the payload with the script; schedule and delivery stay as they were. **Use new instructions** replaces only the message. Both save through the normal update path for the version the offer was made for.
+
+Any change to the automation's definition, including pausing it, drops a pending offer. The review itself isn't repeated until the definition changes again. Gateway clients read the result in the job's `state.review`: `reviewedAtMs`, `configRevision`, and an optional `offer` (`{ kind: "script", script, reason, tokensPerRun? }` or `{ kind: "prompt", message, reason }`).
 
 ## Configuration
 

@@ -212,7 +212,7 @@ it(
               scopes,
             });
             owners.unshift(actor);
-            return { actor, device };
+            return { actor };
           };
           const { actor: owner } = await connectOwner("setup-owner");
           const { actor: sameOwner } = await connectOwner("replacement-owner");

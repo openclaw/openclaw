@@ -1,5 +1,8 @@
 import type { SessionAccessScope } from "../config/sessions/session-accessor.js";
-import { projectPublicSessionEntry } from "../config/sessions/session-entry-projection.js";
+import {
+  projectPublicForkSource,
+  projectPublicSessionEntry,
+} from "../config/sessions/session-entry-projection.js";
 import {
   readSessionEntryByIdReadOnlyInWorker,
   readSessionEntryReadOnlyInWorker,
@@ -60,6 +63,7 @@ export function projectPluginSessionEntry(entry: InternalSessionEntry): SessionE
   return projectPublicSessionEntry(entry);
 }
 
+/** A plugin-owned copy of an entry. The fork's recorded room stays internal, as on reads. */
 export function copyMutableSessionEntry<T extends InternalSessionEntry | null>(entry: T): T {
   if (!entry) {
     return entry;
@@ -77,6 +81,9 @@ export function copyMutableSessionEntry<T extends InternalSessionEntry | null>(e
       Reflect.set(parent, key, child);
       pending.push(child);
     }
+  }
+  if (copied.forkSource) {
+    copied.forkSource = projectPublicForkSource(copied.forkSource);
   }
   return copied;
 }

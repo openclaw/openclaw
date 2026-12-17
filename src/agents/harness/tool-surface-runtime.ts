@@ -196,9 +196,10 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
           codeModeSkills,
         })
       : [];
-    const controls = gateParticipation
-      ? createdControls.map((tool) => gateParticipation(tool) ?? tool)
-      : createdControls;
+    const controls =
+      gateParticipation && !codeModeControlsEnabled
+        ? createdControls.map((tool) => gateParticipation(tool) ?? tool)
+        : createdControls;
     const compacted = applyAgentToolSurfaceCatalog({
       ...params,
       tools: [...controls, ...effectiveTools],
