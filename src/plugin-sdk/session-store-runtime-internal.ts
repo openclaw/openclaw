@@ -13,7 +13,16 @@ import {
   sessionThreadTitleRoute,
   type DirectThreadTitleOwner,
 } from "../config/sessions/thread-title.js";
-import type { InternalSessionEntry, SessionEntry } from "../config/sessions/types.js";
+import type { InternalSessionEntry, SessionEntry as PublicSessionEntry } from "../config/sessions/types.js";
+
+export interface SessionEntry extends PublicSessionEntry {
+  /** SDK read metadata. A spread edit can be distinguished from an unchanged title replay. */
+  readonly topicNameSnapshot?: Readonly<{
+    name: string;
+    source?: PublicSessionEntry["topicNameSource"];
+    detached?: boolean;
+  }>;
+}
 
 export type SessionStoreReadParams = {
   agentId?: string;
@@ -152,12 +161,13 @@ export function copyMutableSessionEntry(entry: InternalSessionEntry | null): Ses
   return copied;
 }
 
-export function projectPluginSessionEntryPatch(input: SessionEntry): SessionEntry;
-export function projectPluginSessionEntryPatch(input: Partial<SessionEntry>): Partial<SessionEntry>;
+export function projectPluginSessionEntryPatch(input: SessionEntry): PublicSessionEntry;
+export function projectPluginSessionEntryPatch(input: Partial<SessionEntry>): Partial<PublicSessionEntry>;
 export function projectPluginSessionEntryPatch(
   input: Partial<SessionEntry>,
-): Partial<SessionEntry> {
-  const { topicNameSnapshot: snapshot, ...patch } = projectPublicSessionEntryPatch(input);
+): Partial<PublicSessionEntry> {
+  const { topicNameSnapshot: snapshot, ...fields } = input;
+  const patch = projectPublicSessionEntryPatch(fields);
   if (!snapshot || !Object.hasOwn(patch, "topicName") || patch.topicName === snapshot.name) {
     return patch;
   }

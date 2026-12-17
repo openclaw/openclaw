@@ -57,7 +57,7 @@ import {
   resolveMaintenanceConfigFromInput,
 } from "../config/sessions/store-maintenance.js";
 import type { ResolvedSessionMaintenanceConfigInput } from "../config/sessions/store-maintenance.js";
-import type { AmbientTranscriptWatermark, SessionEntry } from "../config/sessions/types.js";
+import type { AmbientTranscriptWatermark } from "../config/sessions/types.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
@@ -66,6 +66,7 @@ import {
   getSessionEntryAsync,
   projectPluginSessionEntry,
   projectPluginSessionEntryPatch,
+  type SessionEntry,
   type SessionStoreEntrySummary,
   type SessionStoreReadParams,
   toSessionAccessScope,
@@ -717,5 +718,5 @@ export {
   resolveThreadFlag,
 } from "../config/sessions/reset.js";
 export { resolveSendPolicy } from "../sessions/send-policy.js";
-export type { SessionEntry } from "../config/sessions/types.js";
+export type { SessionEntry };
 export type { SessionScope } from "../config/sessions/types.js";

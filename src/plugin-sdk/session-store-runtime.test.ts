@@ -511,6 +511,7 @@ describe("session-store-runtime", () => {
       };
       await seedMirroredTopic(scope.sessionKey);
       const before = await read();
+      expect(before.topicNameSnapshot?.name).toBe("Budget");
       await write({ ...before, topicName: "Forecast" });
       const renamed = await read();
       expect.soft(renamed).toMatchObject({
