@@ -55,12 +55,17 @@ export function deliveryWithoutMirroredTitle(
   return { ...delivery, origin };
 }
 
-export function sessionThreadTitleRoute(entry?: Pick<SessionEntry, "topicNameRoute" | "delivery">) {
+export function deliveryThreadTitleRoute(delivery?: SessionEntry["delivery"]) {
+  const route = deliveryContextFromSession({delivery});
+  return directThreadTitleRef({ ...route, peerId: route?.to });
+}
+
+export function sessionThreadTitleRoute(entry?: Pick<SessionEntry, "topicName" | "topicNameRoute" | "delivery">) {
   if (entry?.topicNameRoute !== undefined) {
     return entry.topicNameRoute ?? undefined;
   }
   const origin = sessionDeliveryOrigin(entry);
-  if (origin?.threadId != null) {
+  if (entry?.topicName && origin?.threadId != null) {
     return directThreadTitleRef({
       channel: origin.provider,
       accountId: origin.accountId,
@@ -68,6 +73,5 @@ export function sessionThreadTitleRoute(entry?: Pick<SessionEntry, "topicNameRou
       threadId: origin.threadId,
     });
   }
-  const route = deliveryContextFromSession(entry);
-  return directThreadTitleRef({ ...route, peerId: route?.to });
+  return deliveryThreadTitleRoute(entry?.delivery);
 }
