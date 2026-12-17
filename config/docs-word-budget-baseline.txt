@@ -44,7 +44,7 @@ docs/cli/doctor/sqlite-maintenance.md	58
 docs/cli/doctor/state-migrations.md	59
 docs/cli/gateway/query.md	41
 docs/cli/gateway/restart-and-supervision.md	39
-docs/cli/gateway/service.md	48
+docs/cli/gateway/service.md	49
 docs/cli/infer.md	46
 docs/cli/memory.md	53
 docs/cli/migrate.md	31
@@ -77,7 +77,7 @@ docs/concepts/memory-builtin.md	42
 docs/concepts/memory-provenance.md	31
 docs/concepts/memory.md	32
 docs/concepts/messages.md	35
-docs/concepts/model-failover.md	106
+docs/concepts/model-failover.md	107
 docs/concepts/models.md	81
 docs/concepts/multi-agent.md	40
 docs/concepts/multi-user.md	72
@@ -123,7 +123,7 @@ docs/gateway/operator-scopes.md	133
 docs/gateway/pairing.md	40
 docs/gateway/portals.md	46
 docs/gateway/postgresql.md	125
-docs/gateway/prometheus.md	142
+docs/gateway/prometheus.md	42
 docs/gateway/protocol/operator-methods.md	36
 docs/gateway/protocol/rpc-bootstrap-and-events.md	65
 docs/gateway/protocol/rpc-session-control.md	105
