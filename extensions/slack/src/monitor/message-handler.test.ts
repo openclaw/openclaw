@@ -701,55 +701,99 @@ describe("createSlackMessageHandler", () => {
     },
   );
 
-  it("batches replies across root startup but separates replies after completion", async () => {
-    await withDurableDms(async ({ ctx, receiveDm, waitForBuffered, flush, ingress, queue }) => {
-      const thread = { channel: "C_TEST", channel_type: "channel", thread_ts: "0.9" } as const;
-      const route = resolveSlackAgentRoute({
-        cfg: ctx.cfg,
-        accountId: ctx.accountId,
-        peer: { kind: "channel", id: thread.channel },
-      });
-      prepareMock.mockResolvedValue({ ctxPayload: {}, route });
-      dispatchMock.mockImplementation(async ({ turnAdoptionLifecycle }) => {
-        turnAdoptionLifecycle?.onDeferred?.();
-      });
-      await receiveDm("first", "1.0", thread);
-      await waitForBuffered("1.0");
-      const finishRoot = sessionRuns.registerSlackSessionRun(
-        ctx,
-        { channelId: thread.channel, requestRootTs: thread.thread_ts },
-        route,
-      );
-      try {
-        await receiveDm("second", "1.1", thread);
-        await waitForBuffered("1.0", "1.1");
-        finishRoot();
-        await receiveDm("third", "1.2", thread);
-        await flush("1.0", "1.1", "1.2");
-        await ingress.waitForIdle();
-        expect(prepareMock.mock.calls).toMatchObject([
-          [
-            {
-              message: { text: "first\nsecond", [draftReplySession]: route.sessionKey },
-              opts: { sourceMessageIds: ["1.0", "1.1"] },
-            },
-          ],
-          [
-            {
-              message: { text: "third", [draftReplySession]: undefined },
-              opts: { sourceMessageIds: ["1.2"] },
-            },
-          ],
-        ]);
-        for (const [turn] of dispatchMock.mock.calls) {
-          await turn.turnAdoptionLifecycle!.onAdopted();
+  it.each([undefined, "0.9"])(
+    "batches original-request replies without adopting later publishers (%s)",
+    async (rootThreadTs) => {
+      await withDurableDms(async ({ ctx, receiveDm, waitForBuffered, flush, ingress, queue }) => {
+        const thread = { channel: "C_TEST", channel_type: "channel", thread_ts: "0.9" } as const;
+        const address = { channelId: thread.channel, threadTs: thread.thread_ts };
+        const route = resolveSlackAgentRoute({
+          cfg: ctx.cfg,
+          accountId: ctx.accountId,
+          peer: { kind: "channel", id: thread.channel },
+        });
+        const account = createSlackTestAccount({ replyToMode: "off" });
+        prepareMock.mockImplementation(async (params) => {
+          if (!params) {
+            throw new Error("Missing Slack preparation input");
+          }
+          const routing = await resolveSlackRoutingContext({
+            ctx: params.ctx,
+            account,
+            message: params.message,
+            chatType: "channel",
+          });
+          return {
+            ctxPayload: { SessionKey: routing.sessionKey },
+            route: { ...routing.route, dispatchSessionKey: routing.sessionKey },
+          };
+        });
+        let finishPublisher: (() => void) | undefined;
+        dispatchMock.mockImplementation(async ({ ctxPayload, turnAdoptionLifecycle }) => {
+          if (!finishPublisher && ctxPayload.SessionKey === route.sessionKey) {
+            finishPublisher = sessionRuns.registerSlackSessionRun(ctx, address, route);
+          }
+          turnAdoptionLifecycle?.onDeferred?.();
+        });
+        await receiveDm("first", "1.0", thread);
+        await waitForBuffered("1.0");
+        const finishRoot = sessionRuns.registerSlackSessionRun(
+          ctx,
+          { ...address, threadTs: rootThreadTs, requestRootTs: thread.thread_ts },
+          route,
+        );
+        try {
+          const rootPublishers = sessionRuns.getSlackSessionRuns(ctx, address);
+          expect(rootPublishers).toHaveLength(rootThreadTs ? 1 : 0);
+          await receiveDm("second", "1.1", thread);
+          await waitForBuffered("1.0", "1.1");
+          finishRoot();
+          expect(rootPublishers.every((target) => !target.isActive())).toBe(true);
+          expect(sessionRuns.getSlackThreadReplySessionKey(ctx, address)).toBeUndefined();
+          await receiveDm("third", "1.2", thread);
+          await waitForBuffered("1.0", "1.1", "1.2");
+          await vi.waitFor(() => expect(finishPublisher).toBeTypeOf("function"));
+          await receiveDm("fourth", "1.3", thread);
+          await flush("1.0", "1.1", "1.2", "1.3");
+          await ingress.waitForIdle();
+          expect(prepareMock.mock.calls).toMatchObject([
+            [
+              {
+                message: { text: "first\nsecond", [draftReplySession]: route.sessionKey },
+                opts: { sourceMessageIds: ["1.0", "1.1"] },
+              },
+            ],
+            [
+              {
+                message: { text: "third", [draftReplySession]: undefined },
+                opts: { sourceMessageIds: ["1.2"] },
+              },
+            ],
+            [
+              {
+                message: { text: "fourth", [draftReplySession]: route.sessionKey },
+                opts: { sourceMessageIds: ["1.3"] },
+              },
+            ],
+          ]);
+          expect(dispatchMock.mock.calls.map(([turn]) => turn.ctxPayload.SessionKey)).toEqual([
+            route.sessionKey,
+            `${route.sessionKey}:thread:${thread.thread_ts}`,
+            route.sessionKey,
+          ]);
+          for (const [turn] of dispatchMock.mock.calls) {
+            await turn.turnAdoptionLifecycle!.onAdopted();
+          }
+          expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
+        } finally {
+          finishRoot();
+          finishPublisher?.();
         }
-        expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
-      } finally {
-        finishRoot();
-      }
-    });
-  });
+        expect(sessionRuns.getSlackSessionRuns(ctx, address)).toEqual([]);
+        expect(sessionRuns.getSlackThreadReplySessionKey(ctx, address)).toBeUndefined();
+      });
+    },
+  );
 
   it("separates replies received before and after a group DM task finishes", async () => {
     useRealDebouncer = createRealDebouncer;

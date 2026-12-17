@@ -56,33 +56,45 @@ export function registerSlackSessionRun(
   address: SlackSessionAddress & { requestRootTs?: string },
   route: ResolvedAgentRoute,
 ): () => void {
-  const threadTs = address.threadTs ?? address.requestRootTs;
-  if (!threadTs) {
+  const keys = [
+    ...(address.threadTs ? [addressKey(address)] : []),
+    ...(address.requestRootTs
+      ? [addressKey({ ...address, threadTs: address.requestRootTs }, "request")]
+      : []),
+  ];
+  if (keys.length === 0) {
     return () => {};
   }
   const byAddress = runs.get(ctx.app) ?? new Map<string, Set<SlackSessionRunTarget>>();
   runs.set(ctx.app, byAddress);
-  const key = addressKey({ ...address, threadTs }, address.threadTs ? "publisher" : "request");
-  const targets = byAddress.get(key) ?? new Set<SlackSessionRunTarget>();
-  byAddress.set(key, targets);
-  const target = { route, isActive: () => targets.has(target) };
-  targets.add(target);
-  return () => {
-    targets.delete(target);
-    if (targets.size === 0 && byAddress.get(key) === targets) {
-      byAddress.delete(key);
-    }
-  };
+  const releases = keys.map((key) => {
+    const targets = byAddress.get(key) ?? new Set<SlackSessionRunTarget>();
+    byAddress.set(key, targets);
+    const target = { route, isActive: () => targets.has(target) };
+    targets.add(target);
+    return () => {
+      targets.delete(target);
+      if (targets.size === 0 && byAddress.get(key) === targets) {
+        byAddress.delete(key);
+      }
+    };
+  });
+  return () => releases.forEach((release) => release());
+}
+
+export function getSlackRequestSessionKey(ctx: SlackMonitorContext, address: SlackSessionAddress) {
+  return [...(runs.get(ctx.app)?.get(addressKey(address, "request")) ?? [])].at(-1)?.route
+    .sessionKey;
 }
 
 export function getSlackThreadReplySessionKey(
   ctx: SlackMonitorContext,
   address: SlackSessionAddress,
 ) {
-  const requests = runs.get(ctx.app)?.get(addressKey(address, "request"));
-  return requests
-    ? [...requests].at(-1)?.route.sessionKey
-    : getSlackSessionRuns(ctx, address).at(-1)?.route.sessionKey;
+  return (
+    getSlackRequestSessionKey(ctx, address) ??
+    getSlackSessionRuns(ctx, address).at(-1)?.route.sessionKey
+  );
 }
 
 export function getSlackSessionRuns(ctx: SlackMonitorContext, address: SlackSessionAddress) {

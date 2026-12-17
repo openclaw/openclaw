@@ -31,7 +31,7 @@ import {
   resolveSlackDebounceThreadTs,
 } from "./message-handler/debounce-key.js";
 import type { PreparedSlackMessage, SlackMessageSourceOptions } from "./message-handler/types.js";
-import { getSlackThreadReplySessionKey } from "./session-run-targets.js";
+import { getSlackRequestSessionKey, getSlackThreadReplySessionKey } from "./session-run-targets.js";
 import { createSlackThreadTsResolver } from "./thread-resolution.js";
 
 const loadSlackMessagePipeline = createLazyRuntimeModule(
@@ -69,6 +69,7 @@ function resolveReplyRootSessionKey(
   ctx: SlackMonitorContext,
   message: SlackMessageEvent,
   eventScope?: SlackEventScope,
+  lookupSessionKey = getSlackThreadReplySessionKey,
 ): string | undefined {
   const { channel, channel_type, thread_ts, ts } = message;
   if (
@@ -79,7 +80,7 @@ function resolveReplyRootSessionKey(
       channel,
     ) !== "im"
   ) {
-    return getSlackThreadReplySessionKey(ctx, {
+    return lookupSessionKey(ctx, {
       channelId: channel,
       threadTs: thread_ts,
       eventScope,
@@ -130,7 +131,14 @@ export function createSlackMessageHandler(params: {
       if (
         first &&
         first.replyRootSessionKey === undefined &&
-        entry.replyRootSessionKey !== undefined
+        entry.replyRootSessionKey !== undefined &&
+        entry.replyRootSessionKey ===
+          resolveReplyRootSessionKey(
+            ctx,
+            entry.message,
+            entry.opts.eventScope,
+            getSlackRequestSessionKey,
+          )
       ) {
         for (const queued of pending) {
           queued.replyRootSessionKey ??= entry.replyRootSessionKey;
@@ -272,7 +280,12 @@ export function createSlackMessageHandler(params: {
               }
               const replyRootSessionKey =
                 last.replyRootSessionKey ??
-                resolveReplyRootSessionKey(runtimeContext, last.message, last.opts.eventScope);
+                resolveReplyRootSessionKey(
+                  runtimeContext,
+                  last.message,
+                  last.opts.eventScope,
+                  getSlackRequestSessionKey,
+                );
               if (last.replyRootSessionKey === undefined && replyRootSessionKey !== undefined) {
                 for (const entry of entries) {
                   entry.replyRootSessionKey ??= replyRootSessionKey;
