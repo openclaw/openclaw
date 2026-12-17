@@ -196,6 +196,26 @@ it("does not offer originals whose destination database was replaced after the m
   expect(archives.filter((file) => fs.existsSync(file))).toEqual(archives);
 });
 
+it("settles an interrupted disposal whose original is gone even when its destination was replaced", async () => {
+  let interrupted!: ReturnType<typeof storedManifest>;
+  const report = await storedInstall((destinations, completedAt) => {
+    interrupted = storedManifest(destinations, completedAt, { intendedAt: completedAt });
+    fs.unlinkSync(interrupted.manifest.targets[0]!.completedMoves[0]!.archivePath);
+    const replaced = destinations[0]!;
+    fs.copyFileSync(replaced, `${replaced}.next`);
+    fs.renameSync(`${replaced}.next`, replaced);
+  });
+  const archives = interrupted.manifest.targets.map(
+    (target) => target.completedMoves[0]!.archivePath,
+  );
+  expect(outcomes(report, archives)[0]).toEqual([
+    "disposed",
+    "completed-interrupted-disposal",
+    undefined,
+  ]);
+  expect(fs.existsSync(archives[0]!)).toBe(false);
+});
+
 it("settles stored disposal receipts whose original is already gone", async () => {
   let interrupted!: ReturnType<typeof storedManifest>;
   let untouched!: ReturnType<typeof storedManifest>;

@@ -70,8 +70,19 @@ export function resolveRecoveryArtifact(
   );
 }
 
-function destinationWasReplaced({ target }: Pick<RecoveryArtifactReference, "target">): boolean {
+function destinationWasReplaced({
+  target,
+  move,
+}: Pick<RecoveryArtifactReference, "target" | "move">): boolean {
   const recorded = target.databaseIdentity;
+  const disposal = move.artifact?.disposal;
+  if (
+    disposal?.state === "pending-disposal" &&
+    !statMigrationPath(move.archivePath) &&
+    !statMigrationPath(disposal.claimPath)
+  ) {
+    return false;
+  }
   const live = recorded && statMigrationPath(target.sqlitePath, { bigint: true });
   return Boolean(recorded && live?.isFile() && String(live.ino) !== recorded.ino);
 }
