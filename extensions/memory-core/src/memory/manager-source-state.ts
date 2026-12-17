@@ -91,14 +91,7 @@ export async function inspectMemorySourceState(params: {
     source: "memory",
     dirty:
       indexedByPath.size !== entries.length ||
-      entries.some((entry) => {
-        const indexed = indexedByPath.get(entry.path);
-        return (
-          indexed?.hash !== entry.hash ||
-          indexed.mtime !== entry.mtimeMs ||
-          indexed.size !== entry.size
-        );
-      }),
+      entries.some((entry) => indexedByPath.get(entry.path)?.hash !== entry.hash),
     eligible: entries.length,
     issues: [
       ...(entries.length === 0 ? ["no eligible memory files found"] : []),

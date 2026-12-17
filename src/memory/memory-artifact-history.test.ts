@@ -5,6 +5,7 @@ import { afterEach, expect, it } from "vitest";
 import { declareAgentWorkspaceAccess } from "../agents/workspace-access.js";
 import {
   createCorePluginStateKeyedStore,
+  registerMigratedPluginStateEntry,
   resetPluginStateStoreForTests,
 } from "../plugin-state/plugin-state-store.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
@@ -13,6 +14,7 @@ import {
   listHistoricalMemoryArtifactWrites,
 } from "./memory-artifact-history.js";
 import { resourceWorkspaceKey } from "./memory-artifact-identity.js";
+import { listMemoryArtifactProvenance } from "./memory-artifact-provenance-deprecated.js";
 
 afterEach(() => resetPluginStateStoreForTests());
 const store = (namespace: string) =>
@@ -37,6 +39,34 @@ const row = (workspaceKey: string, relativePath: string, sessionId: string) => (
   reservationId: "old-write",
   ...observation(sessionId),
 });
+
+it("keeps creation order and entry-key ties in the deprecated listing", () =>
+  withStateDirEnv("memory-history-order-", async ({ stateDir }) => {
+    const workspaceDir = path.join(stateDir, "workspace");
+    const workspaceKey = resourceWorkspaceKey(workspaceDir, null);
+    const paths = ["MEMORY.md", "USER.md", "memory/notes.md"].toSorted((left, right) =>
+      key(workspaceKey, left).localeCompare(key(workspaceKey, right)),
+    );
+    for (const [index, relativePath] of paths.entries()) {
+      registerMigratedPluginStateEntry({
+        pluginId: "core:memory-artifact-provenance",
+        namespace: "workspace-files",
+        maxEntries: 50_000,
+        key: key(workspaceKey, relativePath),
+        value: row(workspaceKey, relativePath, relativePath),
+        createdAtMs: index === 2 ? 1 : 2,
+      });
+    }
+    const expected = [paths[2], paths[0], paths[1]];
+    expect(
+      (await listMemoryArtifactProvenance({ workspaceDir })).map((entry) => entry.relativePath),
+    ).toEqual(expected);
+    expect(
+      (await listHistoricalMemoryArtifactWrites({ workspaceDir })).map(
+        (entry) => entry.relativePath,
+      ),
+    ).toEqual(expected);
+  }));
 
 it("reads local retained writes without modifying the archive", () =>
   withStateDirEnv("memory-history-", async ({ stateDir }) => {

@@ -234,7 +234,12 @@ export async function listHistoricalMemoryArtifactWrites(params: {
         await addLegacySource(key, undefined, physicalRoot, true);
       }
     }
-    const result = new Map<string, { relativePath: string; provenance: HistoricalProvenance }>();
+    const candidates: Array<{
+      key: string;
+      createdAt: number;
+      relativePath: string;
+      provenance: HistoricalProvenance;
+    }> = [];
     const seenSources = new Set<string>();
     for (const source of sources) {
       const projection = targetRoot ? (source.physicalRoot ?? targetRoot) : undefined;
@@ -270,9 +275,22 @@ export async function listHistoricalMemoryArtifactWrites(params: {
           continue;
         }
         for (const observation of observations(record)) {
-          const key = JSON.stringify([relativePath, observation]);
-          result.set(key, { relativePath, provenance: observation });
+          candidates.push({
+            key: entry.key,
+            createdAt: entry.createdAt,
+            relativePath,
+            provenance: observation,
+          });
         }
+      }
+    }
+    const result = new Map<string, { relativePath: string; provenance: HistoricalProvenance }>();
+    for (const entry of candidates.toSorted(
+      (left, right) => left.createdAt - right.createdAt || left.key.localeCompare(right.key),
+    )) {
+      const key = JSON.stringify([entry.relativePath, entry.provenance]);
+      if (!result.has(key)) {
+        result.set(key, { relativePath: entry.relativePath, provenance: entry.provenance });
       }
     }
     return [...result.values()];

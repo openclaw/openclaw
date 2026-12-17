@@ -191,7 +191,8 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
           this.dirty = true;
         }
         const refreshMetadata =
-          !unresolvedRepair && (existing.mtime !== entry.mtimeMs || existing.size !== entry.size);
+          (!existing.fileQuarantine || restoreProvenance) &&
+          (existing.mtime !== entry.mtimeMs || existing.size !== entry.size);
         if (restoreProvenance || refreshMetadata) {
           await withMemoryWorkspaceLock(this.workspaceDir, async () => {
             const database = this.database;

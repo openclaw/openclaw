@@ -83,7 +83,7 @@ describe("memory search provenance enrichment", () => {
       manager = await fixture.getFreshManager(cfg, purpose, purpose === "cli");
       if (purpose === "cli") {
         expect((await manager.statusAsync()).sourceCounts).toContainEqual(
-          expect.objectContaining({ source: "memory", dirty: touched }),
+          expect.objectContaining({ source: "memory", dirty: false }),
         );
       }
       if (failure !== "none") {
@@ -146,65 +146,88 @@ describe("memory search provenance enrichment", () => {
     },
   );
 
-  it("preserves the original timestamp after repeated rejected provenance repairs", async () => {
-    const content = "Violet uncertain origin.";
-    using archive = vi
-      .spyOn(memoryRuntime, "listHistoricalMemoryArtifactWrites")
-      .mockResolvedValue([
-        {
-          relativePath: "MEMORY.md",
-          provenance: { fileHash: hashText(content), originClass: "untrusted", observedAt: 1 },
-        },
-      ]);
-    const file = path.join(fixture.paths.workspace, "MEMORY.md");
-    await fs.writeFile(file, content);
-    const cfg = fixture.createConfig({ vectorEnabled: false });
-    let manager = await fixture.getPersistentManager(cfg);
-    await manager.sync({ reason: "test" });
-    let writer = memoryIndexFixtureWriter(manager);
-    const originalSource = writer
-      .prepare(
-        "SELECT hash, mtime, size FROM memory_index_sources WHERE source = 'memory' AND path = 'MEMORY.md'",
-      )
-      .get();
-    const stat = await fs.stat(file);
-    const changedMtime = Math.floor(stat.mtimeMs) + 60_000;
-    writer
-      .prepare(`UPDATE memory_index_chunk_provenance SET origin_class = 'untrusted', observed_at = ?
+  it.each(["available", "late"])(
+    "preserves the original timestamp after repeated rejected provenance repairs (history: %s)",
+    async (history) => {
+      const content = "Violet uncertain origin.";
+      using archive = vi
+        .spyOn(memoryRuntime, "listHistoricalMemoryArtifactWrites")
+        .mockResolvedValue([
+          {
+            relativePath: "MEMORY.md",
+            provenance: { fileHash: hashText(content), originClass: "untrusted", observedAt: 1 },
+          },
+        ]);
+      const file = path.join(fixture.paths.workspace, "MEMORY.md");
+      await fs.writeFile(file, content);
+      const cfg = fixture.createConfig({ vectorEnabled: false });
+      let manager = await fixture.getPersistentManager(cfg);
+      await manager.sync({ reason: "test" });
+      let writer = memoryIndexFixtureWriter(manager);
+      const originalSource = writer
+        .prepare(
+          "SELECT hash, mtime, size FROM memory_index_sources WHERE source = 'memory' AND path = 'MEMORY.md'",
+        )
+        .get();
+      const stat = await fs.stat(file);
+      const changedMtime = Math.floor(stat.mtimeMs) + 60_000;
+      writer
+        .prepare(`UPDATE memory_index_chunk_provenance SET origin_class = 'untrusted', observed_at = ?
       WHERE chunk_id IN (SELECT id FROM memory_index_chunks WHERE path = 'MEMORY.md')`)
-      .run(changedMtime);
-    const chunks = writer
-      .prepare("SELECT id, hash, embedding FROM memory_index_chunks ORDER BY id")
-      .all();
-    const embeds = fixture.provider.embedBatchCalls;
-    await manager.close();
-    await fs.utimes(file, stat.atime, new Date(changedMtime));
-    manager = await fixture.getFreshManager(cfg, "cli", true);
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+        .run(changedMtime);
+      const chunks = writer
+        .prepare("SELECT id, hash, embedding FROM memory_index_chunks ORDER BY id")
+        .all();
+      const embeds = fixture.provider.embedBatchCalls;
+      await manager.close();
+      await fs.utimes(file, stat.atime, new Date(changedMtime));
+      manager = await fixture.getFreshManager(cfg, "cli", true);
+      if (history === "late") {
+        archive.mockResolvedValueOnce([]);
+      }
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await manager.sync({ reason: "cli" });
+        writer = memoryIndexFixtureWriter(manager);
+        expect(
+          writer
+            .prepare(
+              "SELECT hash, mtime, size FROM memory_index_sources WHERE source = 'memory' AND path = 'MEMORY.md'",
+            )
+            .get(),
+        ).toEqual(originalSource);
+        expect(
+          writer
+            .prepare(
+              "SELECT p.origin_class, p.observed_at FROM memory_index_chunks c JOIN memory_index_chunk_provenance p ON p.chunk_id = c.id WHERE c.source = 'memory' AND c.path = 'MEMORY.md'",
+            )
+            .all(),
+        ).toEqual([{ origin_class: "untrusted", observed_at: changedMtime }]);
+        expect(
+          writer.prepare("SELECT id, hash, embedding FROM memory_index_chunks ORDER BY id").all(),
+        ).toEqual(chunks);
+        expect(fixture.provider.embedBatchCalls).toBe(embeds);
+      }
+      expect(archive).toHaveBeenCalled();
+      expect(await fs.readFile(file, "utf8")).toBe(content);
+      await manager.close();
+      manager = await fixture.getFreshManager(cfg, "cli", true);
+      expect((await manager.statusAsync()).sourceCounts).toContainEqual(
+        expect.objectContaining({ source: "memory", dirty: false }),
+      );
+      await manager.close();
+      await fs.writeFile(file, "Violet owner revision.");
+      manager = await fixture.getFreshManager(cfg, "cli", true);
+      expect((await manager.statusAsync()).sourceCounts).toContainEqual(
+        expect.objectContaining({ source: "memory", dirty: true }),
+      );
       await manager.sync({ reason: "cli" });
-      writer = memoryIndexFixtureWriter(manager);
       expect(
-        writer
-          .prepare(
-            "SELECT hash, mtime, size FROM memory_index_sources WHERE source = 'memory' AND path = 'MEMORY.md'",
-          )
-          .get(),
-      ).toEqual(originalSource);
-      expect(
-        writer
-          .prepare(
-            "SELECT p.origin_class, p.observed_at FROM memory_index_chunks c JOIN memory_index_chunk_provenance p ON p.chunk_id = c.id WHERE c.source = 'memory' AND c.path = 'MEMORY.md'",
-          )
-          .all(),
-      ).toEqual([{ origin_class: "untrusted", observed_at: changedMtime }]);
-      expect(
-        writer.prepare("SELECT id, hash, embedding FROM memory_index_chunks ORDER BY id").all(),
-      ).toEqual(chunks);
-      expect(fixture.provider.embedBatchCalls).toBe(embeds);
-    }
-    expect(archive).toHaveBeenCalled();
-    expect(await fs.readFile(file, "utf8")).toBe(content);
-  });
+        (await manager.search("owner revision", { lexicalOnly: true, minScore: 0 })).find(
+          (hit) => hit.path === "MEMORY.md",
+        )?.provenance?.originClass,
+      ).toBe("agent");
+    },
+  );
 
   it.each([
     { name: "body keywords", query: "violet", vector: false },
