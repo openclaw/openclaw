@@ -566,6 +566,7 @@ describe("handleFeishuMessage command authorization", () => {
   ] as const)(
     "retains host admission without promoting the sender identity: %j",
     async (senderId, authentication) => {
+      const messageId = `msg-dm-admission-${authentication}`;
       await withOpenClawTestState({ scenario: "minimal" }, async () => {
         const cfg = createFeishuTestConfig(
           { dmPolicy: "allowlist", allowFrom: ["ou_sender"] },
@@ -577,19 +578,19 @@ describe("handleFeishuMessage command authorization", () => {
         await withRegisteredChannelIngress(
           { plugin: feishuPlugin, config: cfg, setRuntime: setFeishuRuntime },
           async (runtime) => {
-            const buildContext = vi.fn(runtime.channel.inbound.buildContext);
+            const buildContext = vi.spyOn(runtime.channel.inbound, "buildContext");
             botRuntime.channel.inbound.ingress = runtime.channel.inbound.ingress;
-            botRuntime.channel.inbound.buildContext = buildContext;
+            botRuntime.channel.inbound.buildContext = runtime.channel.inbound.buildContext;
             botRuntime.channel.routing.resolveAgentRoute =
               runtime.channel.routing.resolveAgentRoute;
             setFeishuRuntime(botRuntime);
             await receiveConfigured(
-              { messageId: "msg-dm-admission", sender: { sender_id: senderId }, chatId: "oc_chat" },
+              { messageId, sender: { sender_id: senderId }, chatId: "oc_chat" },
               cfg,
             );
             const ingress = buildContext.mock.calls[0]?.[0].channelIngress;
             expect(
-              ingress && "state" in ingress
+              ingress && typeof ingress === "object" && "state" in ingress
                 ? ingress.state.allowlists.dm.match.matchedPairs
                 : undefined,
             ).toMatchObject([{ subjectAuthentication: authentication }]);
@@ -597,7 +598,7 @@ describe("handleFeishuMessage command authorization", () => {
             expect(context).toMatchObject({
               SessionKey: "agent:main:feishu:direct:ou_sender",
               SenderId: "ou_sender",
-              MessageSid: "msg-dm-admission",
+              MessageSid: messageId,
               NativeChannelId: "oc_chat",
             });
             expect(
