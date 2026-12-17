@@ -36,6 +36,7 @@ export type LlamaCppDraftRecipe = {
 
 export type LlamaCppModelRecipe = {
   model: ModelDefinitionConfig;
+  parameterCount: number;
   sizeBytes: number;
   memoryBytes: number;
   minimumSystemMemoryBytes: number;
@@ -51,6 +52,7 @@ function modelRecipe(params: {
   file: string;
   revision: string;
   sha256: string;
+  parameterCount: number;
   sizeBytes: number;
   memoryGiB: number;
   minimumSystemGiB: number;
@@ -64,6 +66,7 @@ function modelRecipe(params: {
   const source = params.source ?? `hf:${params.repository}/${params.file}#${params.revision}`;
   return {
     model: buildLlamaCppModel({ ...params, source }),
+    parameterCount: params.parameterCount,
     sizeBytes: params.sizeBytes,
     memoryBytes: params.memoryGiB * GIB,
     minimumSystemMemoryBytes: params.minimumSystemGiB * GIB,
@@ -88,6 +91,7 @@ export const LLAMA_CPP_MODEL_RECIPES: readonly LlamaCppModelRecipe[] = [
     file: "Qwen3.8-27B-UD-Q4_K_M.gguf",
     revision: "4ca720788d1e01f1bff70c033e0d0028fd02e502",
     sha256: "322e194ff79741c7baa497c240f677f54b201b0efab44ca8e50f122b39123482",
+    parameterCount: 27_320_697_856,
     sizeBytes: 16_464_440_224,
     memoryGiB: 22,
     minimumSystemGiB: 32,
@@ -102,6 +106,7 @@ export const LLAMA_CPP_MODEL_RECIPES: readonly LlamaCppModelRecipe[] = [
     file: "Muse-Glimmer-30B-KQuant-17GB-Q4_K_M.gguf",
     revision: "70bf1b61ac09f91b24d39038091b41c582bc5d7a",
     sha256: "4cc57c0f51040a226e5a72cc47b7613f7772950e460a665f7083de89f183f60e",
+    parameterCount: 27_854_794_240,
     sizeBytes: 16_756_683_904,
     memoryGiB: 20,
     minimumSystemGiB: 32,
@@ -135,6 +140,7 @@ export const LLAMA_CPP_MODEL_RECIPES: readonly LlamaCppModelRecipe[] = [
     file: "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
     revision: "c099eb48e663fd284577b04978a94ffccb261841",
     sha256: "f2c28b3dc4776931ac6f879e11f203dec637ea0f14267a86ec8f6165f63f293f",
+    parameterCount: 25_233_142_046,
     sizeBytes: 16_947_541_728,
     memoryGiB: 22,
     minimumSystemGiB: 32,
@@ -147,6 +153,7 @@ export const LLAMA_CPP_MODEL_RECIPES: readonly LlamaCppModelRecipe[] = [
     file: "gemma-4-12b-it-Q4_K_M.gguf",
     revision: "fc034cfff751157913579611efad8462ac1be606",
     sha256: "0a270ec9fe6b34f4a0d33992b6135117b484ebc4766ab76b51d4ae8c457e4c42",
+    parameterCount: 11_907_350_576,
     sizeBytes: 7_121_861_440,
     memoryGiB: 12,
     minimumSystemGiB: 24,
@@ -161,6 +168,7 @@ export const LLAMA_CPP_MODEL_RECIPES: readonly LlamaCppModelRecipe[] = [
     file: "Qwen3.5-9B-Q4_K_M.gguf",
     revision: "3885219b6810b007914f3a7950a8d1b469d598a5",
     sha256: "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+    parameterCount: 8_953_803_264,
     sizeBytes: 5_680_522_464,
     memoryGiB: 10,
     minimumSystemGiB: 16,
@@ -174,6 +182,7 @@ export const LLAMA_CPP_MODEL_RECIPES: readonly LlamaCppModelRecipe[] = [
     file: "gemma-4-E4B-it-Q4_K_M.gguf",
     revision: DEFAULT_LLAMA_CPP_MODEL_REVISION,
     sha256: DEFAULT_LLAMA_CPP_MODEL_SHA256,
+    parameterCount: 7_518_069_290,
     sizeBytes: DEFAULT_LLAMA_CPP_MODEL_SIZE_BYTES,
     memoryGiB: 10,
     minimumSystemGiB: 16,
@@ -187,6 +196,7 @@ export const LLAMA_CPP_MODEL_RECIPES: readonly LlamaCppModelRecipe[] = [
     file: "Qwen3.5-4B-Q4_K_M.gguf",
     revision: "e87f176479d0855a907a41277aca2f8ee7a09523",
     sha256: "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+    parameterCount: 4_205_751_296,
     sizeBytes: 2_740_937_888,
     memoryGiB: 6,
     minimumSystemGiB: 8,
@@ -200,6 +210,7 @@ export const LLAMA_CPP_MODEL_RECIPES: readonly LlamaCppModelRecipe[] = [
     file: "gemma-4-E2B-it-Q4_K_M.gguf",
     revision: "0314792d7f1f7e229411f620751375812bb9faf2",
     sha256: "740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8",
+    parameterCount: 4_647_450_147,
     sizeBytes: 3_106_738_272,
     memoryGiB: 6,
     minimumSystemGiB: 8,

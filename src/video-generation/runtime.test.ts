@@ -93,6 +93,17 @@ function useCapturingProvider(
   return requests;
 }
 
+it("reports an ignored size when the model accepts the requested ratio directly", async () => {
+  const requests = useCapturingProvider({
+    capabilities: { generate: { supportsAspectRatio: true, aspectRatios: ["16:9", "9:16"] } },
+  });
+  const result = await runGenerateVideo({ size: "1280x720", aspectRatio: "9:16" });
+  expect(requests[0]).toMatchObject({ size: undefined, aspectRatio: "9:16" });
+  expect(result.ignoredOverrides).toEqual([{ key: "size", value: "1280x720" }]);
+  expect(result.normalization).toBeUndefined();
+  expect(result.metadata).toEqual({});
+});
+
 it.each([undefined, 7])(
   "resolves %s seconds and duration hints independently on fallback",
   async (durationSeconds) => {

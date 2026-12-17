@@ -52,6 +52,10 @@ function childEnv(): NodeJS.ProcessEnv {
   env.NO_COLOR = "1";
   delete env.OPENCLAW_SKIP_CHANNELS;
   delete env.OPENCLAW_SKIP_CRON;
+  delete env.OPENCLAW_TEST_MINIMAL_GATEWAY;
+  delete env.OPENCLAW_GATEWAY_TOKEN;
+  delete env.OPENCLAW_SKIP_PROVIDERS;
+  delete env.OPENCLAW_DISABLE_BUNDLED_PLUGINS;
   return env;
 }
 
@@ -267,6 +271,32 @@ it("clears restored agent selectors before the next file", () => {
   expect(process.env.HOME).toBe(process.env.OPENCLAW_TEST_HOME);
   expect(process.env.OPENCLAW_AGENT_DIR).toBeUndefined();
   expect(process.env.PI_CODING_AGENT_DIR).toBeUndefined();
+});
+`,
+    "02-e-gateway-suite-env.test.ts": `import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { installGatewayTestHooks } from ${sourcePath("gateway/test-helpers.server.ts")};
+beforeAll(() => vi.stubEnv("OPENCLAW_GATEWAY_TOKEN", "outer-fixture-token"));
+afterAll(() => {
+  expect(process.env.OPENCLAW_GATEWAY_TOKEN).toBe("outer-fixture-token");
+});
+describe("Gateway suite", () => {
+  installGatewayTestHooks({ scope: "suite", prepareServer: false });
+  it("temporarily overrides the Gateway suite modes", () => {
+    for (const key of ["OPENCLAW_TEST_MINIMAL_GATEWAY", "OPENCLAW_SKIP_PROVIDERS", "OPENCLAW_DISABLE_BUNDLED_PLUGINS"]) {
+      expect(process.env[key]).toBe("1");
+      vi.stubEnv(key, "0");
+    }
+  });
+});
+`,
+    "02-f-gateway-suite-env.test.ts": `import { expect, it } from "vitest";
+it("restores the environment before the next file after a Gateway suite override", () => {
+  expect(process.env.OPENCLAW_TEST_MINIMAL_GATEWAY).toBeUndefined();
+  expect(process.env.OPENCLAW_GATEWAY_TOKEN).toBeUndefined();
+  expect(process.env.OPENCLAW_SKIP_PROVIDERS).toBeUndefined();
+  expect(process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS).toBeUndefined();
+  expect(process.env.OPENCLAW_SKIP_CHANNELS).toBeUndefined();
+  expect(process.env.OPENCLAW_SKIP_CRON).toBeUndefined();
 });
 `,
     "03-a-runtime-store.test.ts": `import { createPluginRuntimeStore } from ${sourcePath("plugin-sdk/runtime-store.ts")};
@@ -613,8 +643,8 @@ async function assertCompletion(
 
   expect(report.testResults.map((file) => file.name).toSorted()).toEqual(expected.files);
   expect(report).toMatchObject({
-    numTotalTests: 87,
-    numPassedTests: 85,
+    numTotalTests: 89,
+    numPassedTests: 87,
     numPendingTests: 1,
     numFailedTests: 1,
     numTodoTests: 0,
