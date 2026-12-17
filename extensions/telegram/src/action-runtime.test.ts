@@ -848,7 +848,10 @@ describe("Telegram registered action authority and input contracts", () => {
         expect(requests.map((r) => r.method)).toEqual(["getChat", "deleteForumTopic"]);
         resetTelegramTopicNameCacheForTest();
         const saved = await runtime.state
-          .openKeyedStoreV2({ namespace: `telegram.topic-name-cache.${scope.cacheId}`, maxEntries: 2048 })
+          .openKeyedStoreV2({
+            namespace: `telegram.topic-name-cache.${scope.cacheId}`,
+            maxEntries: 2048,
+          })
           .lookup("456:77");
         expect.soft(saved).toMatchObject({ name: "Original" });
         if (origin === "previous bot") {
@@ -962,13 +965,15 @@ describe("Telegram registered action authority and input contracts", () => {
       const old = { name: "Earlier", updatedAt: 17, ...(observed ? { observedAt: 16 } : {}) };
       await cache.register("456:77", old);
       const list = async () =>
-        (await prepareTelegramThreadListing({
-          cfg,
-          accountId,
-          agentId: "main",
-          parent: "456",
-          ...directoryContext,
-        })).entries;
+        (
+          await prepareTelegramThreadListing({
+            cfg,
+            accountId,
+            agentId: "main",
+            parent: "456",
+            ...directoryContext,
+          })
+        ).entries;
       expect(await list()).toMatchObject([{ id: "456:topic:77", name: old.name }]);
       const deletion = await invoke(
         "thread-delete",
