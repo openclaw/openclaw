@@ -120,7 +120,9 @@ function projectThreadPage(
         source:
           entry.source ??
           (row.observedFromSession ? "session" : row.importedThread ? "imported" : "registry"),
-        observedAt: entry.observedAt ?? (row.observedFromSession ? row.lastSeenAt : undefined),
+        observedAt: row.observedFromSession
+          ? Math.max(row.lastSeenAt, entry.observedAt ?? row.lastSeenAt)
+          : entry.observedAt,
         closed: entry.closed,
         hidden: entry.hidden,
       },
@@ -485,7 +487,11 @@ export async function runGatewayConversationList(params: {
       });
     };
     const visible = new Set(eligible.map((row) => row.conversationRef));
-    if (listing.onRegistered && discovery.routesComplete && [...discovery.refs].every((ref) => visible.has(ref))) {
+    if (
+      listing.onRegistered &&
+      discovery.routesComplete &&
+      [...discovery.refs].every((ref) => visible.has(ref))
+    ) {
       try {
         await listing.onRegistered();
       } catch (error) {
