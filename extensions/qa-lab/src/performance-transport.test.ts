@@ -256,3 +256,39 @@ it(
     expect((await lifetime.stop()).process).toBe("confirmed-stopped");
   },
 );
+
+it("exports final artifacts without recreating an already finalized runtime", async () => {
+  const root = await directory();
+  const tempRoot = path.join(root, "runtime");
+  const outputDir = path.join(root, "output");
+  const artifact = path.join(outputDir, "final.json");
+  await fs.mkdir(tempRoot);
+  await fs.writeFile(path.join(tempRoot, "config.json"), '{"fixture":true}');
+  const transport = await createQaPerformanceTransport({
+    outputDir,
+    imports: [],
+    onProcessSpawn: () => {},
+    transport: {
+      prefix: ["/usr/bin/env"],
+      binary: nodeExecPath,
+      cwd: root,
+      env: { HOME: root, PATH: "/usr/bin:/bin" },
+      gatewayProxy: ["unused"],
+      cleanupProxy: ["unused"],
+    },
+  });
+  let stopped = false;
+  cleanups.push(() => (stopped ? Promise.resolve() : transport!.stop()));
+  await transport!.run(
+    nodeExecPath,
+    ["-e", "require('node:fs').writeFileSync(process.argv[1],'final evidence')", artifact],
+    { OPENCLAW_QA_TEMP_ROOT: tempRoot },
+    root,
+  );
+  await fs.rm(tempRoot, { recursive: true });
+  await fs.rm(artifact);
+  await transport!.stop();
+  stopped = true;
+  await expect(fs.stat(tempRoot)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await fs.readFile(artifact, "utf8")).toBe("final evidence");
+});

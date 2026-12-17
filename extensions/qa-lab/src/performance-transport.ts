@@ -154,12 +154,13 @@ export class Transport {
     this.request({op:"stage",dirs,files});
     this.save(state);
   }
-  sync() {
+  sync(paths = ["runtime", "artifacts"]) {
     const state = this.state();
-    const files = JSON.parse(this.request({op:"snapshot",paths:["runtime","artifacts"]}));
+    const files = JSON.parse(this.request({op:"snapshot",paths}));
     for(const file of files) {
       if(typeof file.path !== "string" || file.path.split("/").some(p => !p || p === "." || p === "..") || !/^(runtime|artifacts)\//.test(file.path)) throw Error("invalid candidate readback path");
       const [kind,...parts] = file.path.split("/");
+      if (!paths.includes(kind)) throw Error("unexpected candidate readback scope");
       const root = kind === "runtime" ? state.tempRoot : this.outputDir;
       if(!root || file.path.endsWith(".log")) continue;
       let target = root;
@@ -299,9 +300,10 @@ export async function createQaPerformanceTransport(params: {
   const { Transport } = (await import(pathToFileURL(modulePath).href)) as {
     Transport: new (options: typeof config) => Omit<
       QaPerformanceTransport,
-      "wrapCommand" | "stop" | "binary"
+      "wrapCommand" | "stop" | "binary" | "sync"
     > & {
       request(request: unknown): string;
+      sync(paths?: Array<"runtime" | "artifacts">): void;
     };
   };
   const runtime = new Transport(config);
@@ -357,7 +359,7 @@ export async function createQaPerformanceTransport(params: {
       if (options?.keepTemp) {
         return;
       }
-      runtime.sync();
+      runtime.sync(["artifacts"]);
       runtime.request({ op: "remove" });
       await fs.rm(controlDir, { recursive: true, force: true });
     },
