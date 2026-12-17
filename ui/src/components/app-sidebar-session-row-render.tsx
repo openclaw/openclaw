@@ -163,6 +163,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
       const bounds = rowElement.getBoundingClientRect();
       const offset = event.clientY - bounds.top;
       if (
+        organizer.draggingSessionPin ||
         !organizer.canNestDraggedSession ||
         !canReceiveChild() ||
         offset <= bounds.height / 4 ||

@@ -1,10 +1,11 @@
 import { createMemo, createSignal, Errored, For, Loading, Show } from "solid-js";
-import type { GatewaySessionRow } from "../api/types.ts";
+import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { createTimeout } from "../lib/reactive/timers.ts";
 import { resolveSessionDisplayName } from "../lib/session-display.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
+import { appendSessionResults } from "../lib/sessions/reconcile.ts";
 import {
   areUiSessionKeysEquivalent,
   canArchiveSessionRow,
@@ -35,12 +36,16 @@ export function pickSessionParent(
       modal.render(() => {
         let input!: HTMLInputElement;
         const [query, setQuery] = createSignal("");
-        const [search, setSearch] = createSignal("");
-        const debounce = createTimeout(() => setSearch(input.value.trim()), 180);
+        const [request, setRequest] = createSignal<{
+          text: string;
+          previous?: SessionsListResult;
+          offset?: number;
+        }>({ text: "" });
+        const debounce = createTimeout(() => setRequest({ text: input.value.trim() }), 180);
         const title = () => t("sessionsView.moveUnderTitle", { name: session.label });
         const candidates = createMemo(async () => {
-          const text = search();
-          const result = await requestSessionListParams(
+          const { text, previous, offset } = request();
+          const page = await requestSessionListParams(
             scope.client,
             {
               ...SESSION_SEARCH_SCOPE,
@@ -49,15 +54,24 @@ export function pickSessionParent(
               archived: false,
               agentId: resolveUiSessionRowAgentId(session, scope.selectedAgentId),
               limit: 100,
+              ...(offset ? { offset } : {}),
               includeDerivedTitles: true,
               ...(text ? { search: text, searchTitlesOnly: true } : {}),
             },
             () => !modal.settled && isCurrent(),
             { signal: scope.signal },
           );
-          if (!result || modal.settled || !isCurrent()) {
-            return [];
+          if (!page || modal.settled || !isCurrent()) {
+            return { choices: [], more: undefined };
           }
+          const result = previous ? appendSessionResults(previous, page) : page;
+          const next = page.nextOffset ?? (offset ?? 0) + page.sessions.length;
+          if (result.hasMore && next <= (offset ?? 0)) {
+            throw new Error("Session list pagination did not advance.");
+          }
+          const more = result.hasMore
+            ? () => setRequest({ text, previous: result, offset: next })
+            : undefined;
           const rows = new Map(
             [...(scope.sessions.state.result?.sessions ?? []), ...result.sessions].map((row) => [
               row.key,
@@ -69,7 +83,7 @@ export function pickSessionParent(
             hello: scope.gateway.snapshot.hello,
           });
           const sourceParent = resolveUiSessionPlacementParentKey(rows.get(session.key) ?? session);
-          return result.sessions.filter((row) => {
+          const choices = result.sessions.filter((row) => {
             if (
               !canArchiveSessionRow(row, mainKey) ||
               !possibleSessionParent(session, row) ||
@@ -91,6 +105,7 @@ export function pickSessionParent(
             }
             return true;
           });
+          return { choices, more };
         });
         const close = () => modal.finish(null);
         return (
@@ -127,16 +142,20 @@ export function pickSessionParent(
                     )}
                   >
                     <Loading
-                      on={search()}
+                      on={request()}
                       fallback={<span role="status">{t("common.loading")}</span>}
                     >
                       <Show
-                        when={query() === search()}
+                        when={query() === request().text}
                         fallback={<span role="status">{t("common.loading")}</span>}
                       >
                         <For
-                          each={candidates()}
-                          fallback={<span role="status">{t("sessionsView.noParents")}</span>}
+                          each={candidates().choices}
+                          fallback={
+                            <Show when={!candidates().more}>
+                              <span role="status">{t("sessionsView.noParents")}</span>
+                            </Show>
+                          }
                         >
                           {(row) => (
                             <button type="button" class="btn" onClick={() => modal.finish(row)}>
@@ -144,6 +163,11 @@ export function pickSessionParent(
                             </button>
                           )}
                         </For>
+                        <Show when={candidates().more}>
+                          <button type="button" class="btn" onClick={() => candidates().more?.()}>
+                            {t("sessionsView.loadMore")}
+                          </button>
+                        </Show>
                       </Show>
                     </Loading>
                   </Errored>

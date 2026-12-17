@@ -47,12 +47,13 @@ export async function showSessionMoveUndo(
   if (nested) {
     host.pruneSidebarSessionEntry(session.key);
   }
-  const restoreRoot = session.visibleSidebarParentKey === null || session.sidebarRoot === true;
-  const returnParent = resolveUiSessionPlacementParentKey(session);
+  const restoreRoot = session.sidebarRoot === true;
+  const returnParent = session.sidebarParentHidden
+    ? undefined
+    : resolveUiSessionPlacementParentKey({ ...session, visibleSidebarParentKey: undefined });
   const hasSavedParent = session.sidebarParentHidden || session.sidebarParentKey || returnParent;
-  if (hasSavedParent && !(nested && restoreRoot)) {
+  if (hasSavedParent && !restoreRoot) {
     const allowed =
-      !restoreRoot &&
       returnParent &&
       readSessionMethodAccess(scope.gateway.snapshot, sessionMoveAccess(session)).allowed &&
       (await canRestoreParent(session, scope, returnParent));

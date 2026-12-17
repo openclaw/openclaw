@@ -25,6 +25,7 @@ import "./app-sidebar.tsx";
 
 async function mountFamily(
   options: {
+    paged?: boolean;
     activeParent?: boolean;
     parentOnly?: boolean;
     beforePatch?: Promise<void>;
@@ -79,6 +80,21 @@ async function mountFamily(
     if (method === "sessions.list") {
       const rows = [parent, child, ...destinations];
       const search = params.search;
+      if (options.paged && params.limit === 100) {
+        const first = params.offset === undefined;
+        return {
+          ...sessionsResult(
+            first
+              ? [child, ...destinations.slice(1)]
+              : params.offset === 3
+                ? [destinations[0]!]
+                : [],
+            2,
+          ),
+          hasMore: first,
+          nextOffset: first ? 3 : undefined,
+        };
+      }
       return {
         ...sessionsResult(
           typeof search === "string"
@@ -234,11 +250,68 @@ it("moves a demoted saved child out of Pinned without forgetting its pin", async
   expect(await placementsAfter(true)).toEqual(["pinned"]);
 });
 
-it.each(["promoted", "archived parent", "hidden parent"])(
-  "restores top-level placement for a %s chat after a picker move",
+it("reorders two pins on a center drop without writing session placement", async () => {
+  const { sidebar, family, patches } = await mountFamily({
+    destinations: true,
+    promoted: true,
+    activeParent: true,
+  });
+  const first = family.child.key,
+    second = "agent:main:planning";
+  sidebar.sidebarEntries = [`session:${first}`, `session:${second}`];
+  sidebar.onUpdateSidebarEntries = (entries) => {
+    sidebar.sidebarEntries = entries;
+  };
+  await sidebar.updateComplete;
+  const pin = (key: string) =>
+    sidebar.querySelector<HTMLElement>(
+      `[data-session-section="pinned"] .sidebar-recent-session[data-session-key="${key}"]`,
+    )!;
+  const transfer = createDataTransferStub();
+  const drag = (key: string, type: string) => {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientY: 20 });
+    Object.defineProperty(event, "dataTransfer", { value: transfer });
+    pin(key).dispatchEvent(event);
+  };
+  vi.spyOn(pin(second), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 200, 40));
+  drag(first, "dragstart");
+  drag(second, "dragover");
+  drag(second, "drop");
+  await sidebar.updateComplete;
+  expect(sidebar.sidebarEntries).toEqual([`session:${second}`, `session:${first}`]);
+  expect(patches).toEqual([]);
+});
+
+it("continues past a filtered picker page without reporting no eligible sessions", async () => {
+  const { sidebar, family, patches } = await mountFamily({
+    destinations: true,
+    promoted: true,
+    paged: true,
+  });
+  const modal = createModalDialogTestFixture();
+  try {
+    const row = sidebar.findSidebarMenuSessionByKey(family.child.key)!;
+    const operation = modal.track(
+      runSessionAction(sidebar.sessionOrganizer, row, { kind: "move-under-session" }),
+    );
+    const results = () => document.querySelector(".session-parent-picker__results");
+    await expect.poll(() => results()?.textContent).toContain("Load more");
+    expect(results()?.textContent).not.toContain("No eligible sessions");
+    results()?.querySelector<HTMLButtonElement>("button")!.click();
+    await expect.poll(() => results()?.textContent).toBe("Release planning");
+    results()?.querySelector<HTMLButtonElement>("button")!.click();
+    await operation;
+    expect(patches[0]?.sidebarParentKey).toBe("agent:main:planning");
+  } finally {
+    await modal.cleanup();
+  }
+});
+
+it.each(["promoted", "archived parent", "hidden parent", "filtered parent"])(
+  "uses stored placement rather than visible placement for Undo (%s)",
   async (previous) => {
     const { sidebar, family, patches } = await mountFamily({
-      activeParent: true,
+      activeParent: previous !== "archived parent",
       destinations: true,
       promoted: true,
     });
@@ -268,7 +341,11 @@ it.each(["promoted", "archived parent", "hidden parent"])(
         );
       await expect
         .poll(() => choices().map((button) => button.textContent))
-        .toEqual(["Archived parent", "Release planning"]);
+        .toEqual(
+          previous === "archived parent"
+            ? ["Release planning"]
+            : ["Archived parent", "Release planning"],
+        );
       const input = document.querySelector<HTMLInputElement>(".session-parent-picker input")!;
       input.value = "planning";
       input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -293,17 +370,27 @@ it.each(["promoted", "archived parent", "hidden parent"])(
           sidebarParentKey: "agent:main:planning",
         }),
       ]);
+      if (previous === "hidden parent" || previous === "archived parent") {
+        const notice = show.mock.calls.at(-1)?.[0];
+        expect(notice?.onAction).toBeUndefined();
+        expect(notice?.message).toContain("can’t undo");
+        expect(patches).toHaveLength(1);
+        return;
+      }
       show.mock.calls.at(-1)?.[0].onAction?.();
       await expect
         .poll(() => patches[1])
         .toMatchObject({
-          sidebarRoot: true,
+          ...(previous === "promoted"
+            ? { sidebarRoot: true }
+            : { sidebarParentKey: family.parent.key }),
           expectedSidebarParentKey: "agent:main:planning",
           expectedSidebarRoot: false,
           expectedSessionId: "child-id",
         });
       expect(patches[1]).not.toHaveProperty("pinned");
-      expect(patches[1]?.sidebarParentKey).toBeNull();
+      expect(patches[1]?.sidebarParentKey).toBe(previous === "promoted" ? null : family.parent.key);
+      expect(patches[1]?.sidebarRoot).toBe(previous === "promoted" ? true : undefined);
     } finally {
       await modal.cleanup();
     }

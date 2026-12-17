@@ -195,11 +195,19 @@ export class SessionOrganizer {
     return this.sessionDragActions?.promote === true;
   }
 
+  get draggingSessionPin(): boolean {
+    return (
+      this.draggingSession !== null &&
+      this.draggingSidebarEntry ===
+        serializeSidebarEntry({ type: "session", key: this.draggingSession.key })
+    );
+  }
+
   get draggingPinToOther(): boolean {
     const pin = this.draggingSession;
     return (
       pin !== null &&
-      this.draggingSidebarEntry === serializeSidebarEntry({ type: "session", key: pin.key }) &&
+      this.draggingSessionPin &&
       sidebarReturnSection(pin, this.deps.effectiveSessionsGrouping(), true) === "ungrouped" &&
       this.deps.isOrdinaryPinRoot(pin)
     );
