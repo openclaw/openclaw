@@ -14932,6 +14932,12 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     expect(telegramDispatch.run).toContain('[[ "$child_head_sha" != "$PARENT_WORKFLOW_SHA" ]]');
     expect(telegramDispatch.run).not.toContain("commits/main");
     expect(telegramDispatch.run).not.toContain("dispatch_attempt");
+    expect(telegramDispatch.run).toContain("for _ in $(seq 1 1080); do");
+    expect(telegramDispatch.run).toContain("if ((read_failures <= 3)); then");
+    expect(telegramDispatch.run).toContain('if [[ "$conclusion" != "success" ]]; then');
+    expect(
+      telegramDispatch.run?.slice(telegramDispatch.run.indexOf("read_failures=0")),
+    ).not.toContain("gh workflow run");
     expect(telegramCaller["continue-on-error"]).toBeUndefined();
     expect(telegramCaller.outputs?.identity_verified).toBe(
       "${{ steps.dispatch.outputs.identity_verified }}",

@@ -570,11 +570,12 @@ export async function importChatGptConversations(params: {
     const operations = new Map<string, ChatGptImportOperation>();
     let runId: string | undefined;
     const nowIso = resolveMemoryWikiTimestamp(params.nowMs);
+    let createdCount = 0;
+    let updatedCount = 0;
     const importPlans: Array<{
       relativePath: string;
       existing: string;
       rendered: string;
-      operation: ChatGptImportOperation;
     }> = [];
 
     for (const record of records) {
@@ -592,17 +593,20 @@ export async function importChatGptConversations(params: {
       const operation: ChatGptImportOperation =
         existing === stabilized ? "skip" : existing ? "update" : "create";
       operations.set(record.pagePath, operation);
-      importPlans.push({
-        relativePath: record.pagePath,
-        existing,
-        rendered: stabilized,
-        operation,
-      });
+      if (operation === "skip") {
+        continue;
+      }
+      if (operation === "create") {
+        createdCount += 1;
+      } else {
+        updatedCount += 1;
+      }
+      if (!params.dryRun) {
+        importPlans.push({ relativePath: record.pagePath, existing, rendered: stabilized });
+      }
     }
 
-    const createdCount = importPlans.filter((plan) => plan.operation === "create").length;
-    const updatedCount = importPlans.filter((plan) => plan.operation === "update").length;
-    const skippedCount = importPlans.length - createdCount - updatedCount;
+    const skippedCount = records.length - createdCount - updatedCount;
     const changedCount = createdCount + updatedCount;
     let indexUpdatedFiles: string[] = [];
 
@@ -637,9 +641,6 @@ export async function importChatGptConversations(params: {
       };
 
       for (const plan of importPlans) {
-        if (plan.operation === "skip") {
-          continue;
-        }
         await writeTrackedImportPage({
           vaultRoot: params.config.vault.path,
           runDir: importRunDir,
