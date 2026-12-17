@@ -603,7 +603,9 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       this.headerPresentation.platform = null;
       if (catalogRouteKey) {
         void this.loadHeaderPlatform(startupClient, startupGeneration);
-        void this.loadCatalogSession(catalogRouteKey, false);
+        void this.loadCatalogSession(catalogRouteKey, false).finally(() => {
+          void finishStartup();
+        });
         return;
       }
       const historyRefresh = refreshPageChat(state, {

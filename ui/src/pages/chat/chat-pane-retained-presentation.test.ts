@@ -7,6 +7,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { SessionWorkspaceGetResult } from "../../api/types.ts";
 import { chatInputOwnerForContext } from "../../app/chat-input-owner.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
+import { buildCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
@@ -44,7 +45,10 @@ import { createSessionCapabilityFixture } from "./chat-session-capability.test-s
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
 import { resetChatComposerState } from "./components/chat-composer.tsx";
-import { openSessionWorkspaceFile } from "./components/chat-session-workspace.ts";
+import {
+  openSessionWorkspaceFile,
+  prepareSessionWorkspace,
+} from "./components/chat-session-workspace.ts";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
@@ -124,6 +128,73 @@ describe("chat pane retained presentation lifecycle", () => {
       },
     };
   }
+
+  it.each(["initial connection", "reconnect"])(
+    "publishes the shared roster for catalog Files after %s",
+    async (transition) => {
+      const fixture = createMountedPanes([]);
+      const roster: NonNullable<ChatPageHost["agentsList"]> = {
+        defaultId: "main",
+        mainKey: "main",
+        scope: "per-sender",
+        agents: [{ id: "main" }],
+      };
+      fixture.context.agents.state.agentsList = roster;
+      const key = buildCatalogSessionKey(
+        { catalogId: "claude", hostId: "gateway:local", threadId: "files" },
+        "main",
+      );
+      const pane = fixture.mount(key);
+      await pane.updateComplete;
+      await vi.dynamicImportSettled();
+      if (transition === "reconnect") {
+        pane.state.agentsList = roster;
+        const snapshot = fixture.context.gateway.snapshot;
+        pane.applyGatewaySnapshot({ ...snapshot, phase: "reconnecting" });
+        pane.applyGatewaySnapshot(snapshot);
+      }
+      await vi.waitFor(() => {
+        expect(pane.state.agentsList).not.toBeNull();
+        expect(pane.state.agentsList).toBe(fixture.context.agents.state.agentsList);
+      });
+      const request = vi.spyOn(pane.state.client!, "request");
+      prepareSessionWorkspace(pane.state, { expanded: true, presented: true });
+      await vi.waitFor(() =>
+        expect(request.mock.calls.some(([method]) => method === "sessions.files.list")).toBe(true),
+      );
+    },
+  );
+
+  it("rejects a retired catalog startup roster", async () => {
+    const fixture = createMountedPanes([]);
+    const previous: NonNullable<ChatPageHost["agentsList"]> = {
+      defaultId: "main",
+      mainKey: "main",
+      scope: "per-sender",
+      agents: [{ id: "main" }],
+    };
+    const current = { ...previous, defaultId: "research", agents: [{ id: "research" }] };
+    const pending = createDeferred<NonNullable<ChatPageHost["agentsList"]>>();
+    fixture.context.agents.state.agentsList = previous;
+    const ensure = vi
+      .spyOn(fixture.context.agents, "ensureList")
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue(current);
+    const pane = fixture.mount(
+      buildCatalogSessionKey(
+        { catalogId: "claude", hostId: "gateway:local", threadId: "files" },
+        "main",
+      ),
+    );
+    await vi.waitFor(() => expect(ensure).toHaveBeenCalledOnce());
+    pane.applyGatewaySnapshot({ ...fixture.context.gateway.snapshot, phase: "reconnecting" });
+    fixture.context.agents.state.agentsList = current;
+    pane.applyGatewaySnapshot(versionsSnapshot(pane, "research"));
+    await vi.waitFor(() => expect(pane.state.agentsList).toBe(current));
+    pending.resolve(previous);
+    await vi.dynamicImportSettled();
+    expect(pane.state.agentsList).toBe(current);
+  });
 
   it.each(["input", "initial admission"])(
     "retires opaque Matrix thread Versions through %s",
