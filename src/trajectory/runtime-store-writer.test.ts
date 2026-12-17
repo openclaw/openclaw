@@ -981,3 +981,30 @@ it.each(["committed", "refused"] as const)(
     });
   },
 );
+
+it("reserves the explicit prefix before later maintenance while its background append settles", async () => {
+  await withTrajectoryState("trajectory-explicit-prefix", async ({ target, state }) => {
+    const recorder = await createRecorder(target);
+    const background = pauseAppend();
+    for (let index = 0; index < 32; index++) {
+      recorder.recordEvent("background");
+    }
+    let flush: Promise<void> | undefined;
+    try {
+      await background.committed.promise;
+      recorder.recordEvent("before-maintenance");
+      flush = recorder.flush();
+      const atMaintenance = runOpenClawAgentWriteAdmission(
+        { agentId: target.agentId, path: target.storePath, env: state.env },
+        () => loadSqliteTrajectoryRuntimeEventRowsSync(target).map(({ event }) => event.type),
+      );
+      background.settlement.resolve({ kind: "completed" });
+      const [types] = await Promise.all([atMaintenance, flush]);
+      expect(types).toEqual([...Array<string>(32).fill("background"), "before-maintenance"]);
+    } finally {
+      background.settlement.resolve({ kind: "completed" });
+      await flush;
+      await retention.accepted;
+    }
+  });
+});

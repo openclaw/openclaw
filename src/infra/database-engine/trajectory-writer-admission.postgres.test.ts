@@ -1,0 +1,225 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
+import { Client } from "pg";
+import { describe, expect, it, vi } from "vitest";
+import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import { createSessionWorkerExecutionSource } from "../../config/sessions/session-worker-execution-source.js";
+import { createDeferredCore } from "../../shared/deferred.js";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import * as executionOwner from "../../state/openclaw-agent-execution.js";
+import { agentDatabaseWriteAdmissionState } from "../../state/openclaw-agent-write-admission-state.js";
+import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
+import { createSqliteTrajectoryRuntimeSink } from "../../trajectory/runtime-store-writer.js";
+import { createTrajectoryEvent } from "../../trajectory/runtime-store.test-support.js";
+import { withEngineStoreAdmission } from "./admission-scope.js";
+import { mixedAgentConnection, useMixedAgentPair } from "./mixed-agent.conformance.test-support.js";
+import { getPostgresPhysicalFacts } from "./physical-facts.js";
+
+async function fixture() {
+  const sessionId = randomUUID();
+  const { target, schema } = withEngineStoreAdmission(() => {
+    const agent = openOpenClawAgentDatabase({ agentId: "main" });
+    const name = getPostgresPhysicalFacts(agent.db)?.namespace;
+    assert(name && /^[a-z0-9_]+$/.test(name));
+    const session = {
+      agentId: "main",
+      storePath: agent.path,
+      sessionId,
+      sessionKey: `agent:main:${sessionId}`,
+    };
+    replaceSessionEntrySync(session, { sessionId, updatedAt: 1 });
+    return { target: session, schema: `"${name}"` };
+  });
+  const sink = await createSqliteTrajectoryRuntimeSink({
+    env: process.env,
+    maxRuntimeFileBytes: 65536,
+    sessionId,
+    sessionTarget: target,
+  });
+  assert(sink);
+  const event = createTrajectoryEvent({
+    sessionId,
+    runId: randomUUID(),
+    type: "test.trajectory-admission",
+  });
+  sink.write(event, JSON.stringify(event));
+  const rows = async (db: Client) =>
+    (
+      await db.query(
+        `SELECT event_json::jsonb AS event FROM ${schema}.trajectory_runtime_events WHERE session_id=$1 ORDER BY seq`,
+        [sessionId],
+      )
+    ).rows;
+  return {
+    target,
+    schema,
+    sink,
+    event,
+    rows,
+    options: { agentId: "main", path: target.storePath },
+  };
+}
+
+async function connect() {
+  const db = new Client({ connectionString: mixedAgentConnection });
+  await db.connect();
+  return db;
+}
+
+describe.skipIf(!mixedAgentConnection)("trajectory writer admission", () => {
+  useMixedAgentPair("postgres", "postgres");
+
+  it("uses independent native writers for two trajectory-only flushes", async ({ annotate }) => {
+    const a = await fixture(),
+      b = await fixture();
+    const execution = await executionOwner.captureOpenClawAgentDatabaseExecutionAsync(a.options);
+    const holder = await connect(),
+      observer = await connect();
+    const work: Promise<void>[] = [];
+    try {
+      await execution.prepare(
+        createSessionWorkerExecutionSource(
+          () => execution.assertCurrent(),
+          "trajectory fixture expired",
+        ),
+      );
+      const firstLane = execution.reserveSessionLane?.();
+      assert(firstLane);
+      try {
+        expect(firstLane.canUsePeer).toBe(false);
+      } finally {
+        firstLane.release();
+      }
+      await holder.query("BEGIN");
+      const pid = (
+        await holder.query<{ pid: number }>(
+          `SELECT pg_backend_pid() AS pid FROM ${a.schema}.session_windows WHERE session_id=$1 FOR UPDATE`,
+          [a.target.sessionId],
+        )
+      ).rows[0]!.pid;
+      const blocked = async () =>
+        (
+          await observer.query<{ pid: number }>(
+            "SELECT pid FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))",
+            [pid],
+          )
+        ).rows;
+      work.push(a.sink.flush());
+      await expect.poll(blocked, { timeout: 5000 }).toHaveLength(1);
+      const [waiter] = await blocked();
+      work.push(b.sink.flush());
+      await expect.poll(() => b.rows(observer), { timeout: 5000 }).toEqual([{ event: b.event }]);
+      expect(await blocked()).toEqual([waiter]);
+      expect(await a.rows(observer)).toEqual([]);
+      await annotate(
+        JSON.stringify({
+          holder: pid,
+          stillBlocked: waiter?.pid,
+          pendingSession: a.target.sessionId,
+          durableSession: b.target.sessionId,
+          durableRun: b.event.runId,
+        }),
+      );
+      const nextA = { ...a.event, type: "same-session-successor" };
+      a.sink.write(nextA, JSON.stringify(nextA));
+      work.push(a.sink.flush());
+      const barrier = runOpenClawAgentWriteAdmission(a.options, async () => ({
+        left: await a.rows(observer),
+        right: await b.rows(observer),
+      }));
+      const nextB = { ...b.event, type: "after-maintenance" };
+      b.sink.write(nextB, JSON.stringify(nextB));
+      work.push(b.sink.flush());
+      await holder.query("ROLLBACK");
+      const [atBarrier] = await Promise.all([barrier, ...work] as const);
+      expect(atBarrier.left).toEqual([{ event: a.event }, { event: nextA }]);
+      expect(atBarrier.right).toEqual([{ event: b.event }]);
+      expect(await b.rows(observer)).toEqual([{ event: b.event }, { event: nextB }]);
+    } finally {
+      await holder.query("ROLLBACK");
+      await Promise.allSettled(work);
+      await Promise.all([holder.end(), observer.end()]);
+      await execution.release();
+    }
+  }, 60000);
+
+  it("reserves a flush before delayed execution discovery so later maintenance sees its commit", async () => {
+    const a = await fixture(),
+      observer = await connect();
+    const entered = createDeferredCore(),
+      release = createDeferredCore();
+    const capture = executionOwner.captureOpenClawAgentDatabaseExecutionAsync;
+    using discovery = vi
+      .spyOn(executionOwner, "captureOpenClawAgentDatabaseExecutionAsync")
+      .mockImplementationOnce(async (...args) => {
+        entered.resolve();
+        await release.promise;
+        return capture(...args);
+      });
+    const flush = a.sink.flush();
+    try {
+      await entered.promise;
+      expect(discovery.mock.calls[0]?.[0].path).toBe(a.options.path);
+      const atMaintenance = runOpenClawAgentWriteAdmission(a.options, () => a.rows(observer));
+      release.resolve();
+      const [rows] = await Promise.all([atMaintenance, flush]);
+      expect(rows).toEqual([{ event: a.event }]);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([flush]);
+      await observer.end();
+    }
+  });
+
+  it("reports the native trajectory append and its completed host reservation", async ({
+    annotate,
+  }) => {
+    const a = await fixture();
+    const diagnostics = channel("openclaw.agent-database.reservation");
+    const seen: unknown[] = [];
+    const observe = (v: unknown) => {
+      seen.push(v);
+    };
+    const entered = createDeferredCore(),
+      release = createDeferredCore();
+    const barrier = runOpenClawAgentWriteAdmission(
+      a.options,
+      async () => {
+        entered.resolve();
+        await release.promise;
+      },
+      false,
+      { operationLabel: "trajectory-test.maintenance" },
+    );
+    diagnostics.subscribe(observe);
+    let append: Promise<void> | undefined;
+    try {
+      await entered.promise;
+      append = a.sink.flush();
+      await expect
+        .poll(
+          () => agentDatabaseWriteAdmissionState.queues.get(a.options.path)?.pending.length ?? 0,
+        )
+        .toBeGreaterThan(0);
+      release.resolve();
+      await Promise.all([barrier, append]);
+      expect(seen).toContainEqual(
+        expect.objectContaining({
+          operation: "worker",
+          workerOperations: expect.arrayContaining(["trajectory.events.append"]),
+          holderAtEnqueue: expect.objectContaining({ operation: "trajectory-test.maintenance" }),
+          outcome: "ok",
+          reentrant: false,
+          queueWaitMs: expect.any(Number),
+          writerExecutionMs: expect.any(Number),
+        }),
+      );
+      await annotate(JSON.stringify(seen));
+    } finally {
+      release.resolve();
+      await Promise.allSettled([barrier, append]);
+      diagnostics.unsubscribe(observe);
+    }
+  });
+});
