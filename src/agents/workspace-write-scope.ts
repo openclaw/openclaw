@@ -7,9 +7,8 @@ import {
   resolvePathPrefix,
   resolvePathPrefixSync,
 } from "@openclaw/fs-safe/advanced";
-import { hasErrnoCode } from "../infra/errno.js";
+import { isNotFoundPathError } from "@openclaw/fs-safe/path";
 import { readGitMetadataFile } from "../infra/git-root.js";
-import { statIfExists } from "../infra/path-existence.js";
 import { isPathInside } from "../infra/path-guards.js";
 
 type WorkspaceReads<T> = Generator<() => Promise<void>, T>;
@@ -46,12 +45,23 @@ function* realpath(filePath: string, synchronous: boolean): WorkspaceReads<strin
   );
 }
 
-function* statPath(filePath: string, synchronous: boolean): WorkspaceReads<fs.Stats | undefined> {
-  return yield* read(
-    synchronous,
-    () => fs.statSync(filePath, { throwIfNoEntry: false }),
-    () => statIfExists(filePath),
-  );
+function* statPath(
+  filePath: string,
+  synchronous: boolean,
+  method: "stat" | "lstat" = "stat",
+): WorkspaceReads<fs.Stats | undefined> {
+  try {
+    return yield* read(
+      synchronous,
+      () => (method === "lstat" ? fs.lstatSync(filePath) : fs.statSync(filePath)),
+      () => asyncFs[method](filePath),
+    );
+  } catch (error) {
+    if (isNotFoundPathError(error)) {
+      return undefined;
+    }
+    throw error;
+  }
 }
 
 const MAX_GIT_METADATA_BYTES = 1024 * 1024;
@@ -146,25 +156,14 @@ function* findRepository(
 ): WorkspaceReads<Repository | undefined> {
   for (let directory = start; ; directory = path.dirname(directory)) {
     const gitFile = path.join(directory, ".git");
-    let stat: fs.Stats | undefined;
     try {
-      stat = yield* read(
-        synchronous,
-        () => fs.lstatSync(gitFile),
-        () => asyncFs.lstat(gitFile),
-      );
-    } catch (error) {
-      if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
-        return undefined;
+      const stat = yield* statPath(gitFile, synchronous, "lstat");
+      if (!stat) {
+        if (path.dirname(directory) === directory) {
+          return undefined;
+        }
+        continue;
       }
-    }
-    if (!stat) {
-      if (path.dirname(directory) === directory) {
-        return undefined;
-      }
-      continue;
-    }
-    try {
       if (stat.isDirectory()) {
         const gitDir = yield* realpath(gitFile, synchronous);
         return { directory, gitFile, gitDir, commonDir: gitDir, kind: "primary" };

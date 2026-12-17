@@ -304,17 +304,30 @@ async function expectMutationsDenied(
   }
 }
 
-it("keeps ordinary project files editable when a stale Git pointer names their directory", async () => {
-  const root = tempDirs.make("openclaw-workspace-stale-marker-");
-  const project = path.join(root, "project");
-  await fs.mkdir(path.join(project, "objects"), { recursive: true });
-  await fs.writeFile(path.join(project, "HEAD"), "project data\n");
-  await fs.writeFile(path.join(root, ".git"), "gitdir: project\n");
-  const target = path.join(project, "README.md");
-  await fs.writeFile(target, "draft\n");
-  await fileTools(root)("edit", { path: target, edits: [{ oldText: "draft", newText: "ready" }] });
-  await expect(fs.readFile(target, "utf8")).resolves.toBe("ready\n");
-});
+it.each(["directory", "broken symlink"])(
+  "allows README edits under a stale Git pointer when objects is a %s",
+  async (layout) => {
+    const root = tempDirs.make("openclaw-workspace-stale-marker-");
+    const project = path.join(root, "project");
+    const objects = path.join(project, "objects");
+    await fs.mkdir(project);
+    if (layout === "directory") {
+      await fs.mkdir(objects);
+    } else {
+      await fs.writeFile(path.join(project, "cache"), "project data\n");
+      await fs.symlink(path.join(project, "cache", "objects"), objects, "dir");
+    }
+    await fs.writeFile(path.join(project, "HEAD"), "project data\n");
+    await fs.writeFile(path.join(root, ".git"), "gitdir: project\n");
+    const target = path.join(project, "README.md");
+    await fs.writeFile(target, "draft\n");
+    await fileTools(root)("edit", {
+      path: target,
+      edits: [{ oldText: "draft", newText: "ready" }],
+    });
+    await expect(fs.readFile(target, "utf8")).resolves.toBe("ready\n");
+  },
+);
 
 it("edits the README but protects Git files when a stale commondir names the workspace", async () => {
   const root = tempDirs.make("openclaw-workspace-stale-common-");

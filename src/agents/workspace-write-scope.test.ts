@@ -91,6 +91,18 @@ it("ignores oversized symlinked gitfiles and preserves spaces in directory names
   await expectRoot(root, target, root);
 });
 
+it("checks for Git storage beyond a broken objects symlink", async () => {
+  const root = tempDirs.make("openclaw-workspace-broken-objects-");
+  const storage = path.join(root, "storage");
+  await fs.mkdir(storage);
+  await fs.writeFile(path.join(root, ".git"), "gitdir: storage\n");
+  await fs.writeFile(path.join(storage, "cache"), "project data\n");
+  await fs.symlink(path.join(storage, "cache", "objects"), path.join(storage, "objects"), "dir");
+  await expectRoot(root, path.join(storage, "README.md"), root);
+  await fs.writeFile(path.join(storage, "HEAD"), "ref: refs/heads/main\n");
+  await expectProtected(root, path.join(storage, "config"));
+});
+
 it("leaves ordinary files writable with missing or malformed Git markers", async () => {
   const root = tempDirs.make("openclaw-workspace-marker-");
   const target = path.join(root, "config");
