@@ -97,6 +97,7 @@ it("keeps the session path when a read starts without cached files", async () =>
     if (!view) {
       throw new Error("Expected a committed read preview");
     }
+    expect(await view.prepareRead(path.join(view.directory, "missing", "guide.md"))).toBe(true);
     return view.directory;
   };
   const first = await readPath("session-one");

@@ -196,7 +196,7 @@ export async function prepareCheckoutPreview(params: {
     ? { repository, commit, recordRef, id, name, worktreePath: directory, contentKey: key }
     : undefined;
   let restoreIndex: Promise<void> | undefined;
-  async function list(relative: string) {
+  async function list(relative: string, forRead = false) {
     if (content?.listing?.relative === relative) {
       return content.listing.entries;
     }
@@ -205,6 +205,21 @@ export async function prepareCheckoutPreview(params: {
       ["ls-tree", "-z", `${commit}:${relative}`],
       options,
     );
+    if (forRead && relative && result.code !== 0 && result.termination === "exit") {
+      const parent = await runGit(
+        directory,
+        ["--literal-pathspecs", "ls-tree", "-z", commit, "--", relative],
+        options,
+      );
+      if (parent.code === 0 && parent.termination === "exit") {
+        if (!parent.stdout) {
+          return [];
+        }
+        if (parent.stdout.startsWith("120000 ")) {
+          return undefined;
+        }
+      }
+    }
     if (result.code !== 0 || result.termination !== "exit") {
       throw commandError("git ls-tree", result);
     }
@@ -230,7 +245,11 @@ export async function prepareCheckoutPreview(params: {
     }
     const parent = path.posix.dirname(relative);
     const basename = path.posix.basename(relative);
-    const entry = (await list(parent === "." ? "" : parent)).find((item) => item.name === basename);
+    const entries = await list(parent === "." ? "" : parent, true);
+    if (!entries) {
+      return false;
+    }
+    const entry = entries.find((item) => item.name === basename);
     if (!entry) {
       return true;
     }
@@ -277,7 +296,6 @@ export async function prepareCheckoutPreview(params: {
     canonicalWorkspaceDir: repository.sourceRoot,
     projectKey: projectKeyFromOrigin(directory, repository.originUrl),
     defaultRef: repository.originUrl ? recordRef : undefined,
-    localOnly: !repository.originUrl,
     get disposed() {
       return files.disposed;
     },

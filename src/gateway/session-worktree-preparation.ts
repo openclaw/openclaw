@@ -409,13 +409,7 @@ export async function prepareSessionWorktree(params: {
           ...createParams,
           repoRoot: workspace,
           baseRef: params.baseRef ?? preview?.defaultRef,
-          checkoutCommit:
-            preview?.localOnly &&
-            params.checkoutCommit &&
-            params.baseRef &&
-            readGitHead(workspace)?.ref === `refs/heads/${params.baseRef}`
-              ? undefined
-              : params.checkoutCommit,
+          checkoutCommit: params.checkoutCommit,
           prepareCheckout: params.prepareCheckout,
           runSetupScript: sandboxRequired ? false : params.runSetupScript,
           provisionIgnoredFiles: !sandboxRequired,
@@ -713,6 +707,13 @@ export async function prepareSessionWorktreeCreation(params: {
   }
   const baseCommit = resolvedBase?.value;
   if (params.deferWorktree && typeof workspace === "string") {
+    const localDefault =
+      baseCommit &&
+      baseRef &&
+      !name &&
+      !withSource &&
+      readGitHead(workspace)?.ref === `refs/heads/${baseRef}` &&
+      !(await resolveRepository(workspace)).originUrl;
     return {
       ok: true,
       value: {
@@ -725,7 +726,7 @@ export async function prepareSessionWorktreeCreation(params: {
             : {}),
           name,
           baseRef,
-          baseCommit,
+          baseCommit: localDefault ? undefined : baseCommit,
           titleSource: params.titleSource,
         },
       },
