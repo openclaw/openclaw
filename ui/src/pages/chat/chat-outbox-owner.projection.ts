@@ -3,7 +3,7 @@ import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
   outboxPayloadMatchesOwner,
   outboxStorageScope,
-} from "../../lib/chat/outbox-payload-store.runtime.ts";
+} from "../../lib/chat/outbox-store-scope.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import { applyStoredChatOutboxScope, type ChatComposerScope } from "../../lib/chat/outbox-store.ts";
 import type { ChatOutboxReloadBinding } from "./chat-outbox-reload-recovery.ts";

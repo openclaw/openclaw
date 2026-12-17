@@ -1,13 +1,13 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import { outboxStorageScope } from "../../lib/chat/outbox-payload-store.runtime.ts";
 import {
   captureChatOutboxRecoveryDestination as captureDestination,
   readChatOutboxRecovery as readRecovery,
   restoreChatOutboxRecovery as restoreRecovery,
 } from "../../lib/chat/outbox-recovery.ts";
 import { listStoredChatOutboxes as listOutboxes } from "../../lib/chat/outbox-store-projection.ts";
+import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
 import {
   captureChatOutboxAdmission as captureAdmission,
   storageTargetForComposer,

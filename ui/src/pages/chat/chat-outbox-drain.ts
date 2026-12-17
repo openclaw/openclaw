@@ -8,7 +8,7 @@ import {
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
+import { visibleStoredSessionMatches } from "../../lib/sessions/navigation.ts";
 import { isUiGlobalSessionKey } from "../../lib/sessions/session-key.ts";
 import {
   captureChatCommandTarget,
@@ -25,13 +25,16 @@ import {
   settleChatOutboxRetry,
 } from "./chat-outbox-retry.ts";
 import { collectChatOutboxes, readChatOutboxLane } from "./chat-outbox-scopes.ts";
-import { chatProviderReviewRow, holdProviderReviewQueuedInputs } from "./chat-provider-review.ts";
+import {
+  storedChatProviderReviewRow,
+  holdProviderReviewQueuedInputs,
+} from "./chat-provider-review.ts";
 import { parkedChatQueueRows } from "./chat-queue-pause.ts";
 import { readQueuedMessageById, updateQueuedMessage } from "./chat-queue.ts";
 import type { PendingComposerSnapshot } from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import {
-  chatSendHoldReason,
+  storedChatSendHoldReason,
   chatOfflineQueueStorageError,
   surfaceChatDeliveryFailure,
 } from "./chat-send-support.ts";
@@ -142,7 +145,7 @@ async function drainStoredChatOutbox(
 ): Promise<void> {
   while (true) {
     const host = lane.host;
-    if (chatProviderReviewRow(host, scope.sessionKey, scope.agentId)?.providerReview) {
+    if (storedChatProviderReviewRow(host, scope.sessionKey, scope.agentId)?.providerReview) {
       holdProviderReviewQueuedInputs(host, scope.sessionKey, scope.agentId);
       return;
     }
@@ -150,7 +153,7 @@ async function drainStoredChatOutbox(
       !host.connected ||
       !host.client ||
       chatOutboxOwner(host).admissions.has(scope) ||
-      chatSendHoldReason(host, scope.sessionKey, false, scope.agentId)
+      storedChatSendHoldReason(host, scope.sessionKey, false, scope.agentId)
     ) {
       return;
     }
@@ -192,7 +195,7 @@ async function drainStoredChatOutbox(
       chatOutboxOwner(host).syncHost(host);
       return;
     }
-    const visible = visibleSessionMatches(host, outbox.sessionKey, outbox.agentId);
+    const visible = visibleStoredSessionMatches(host, outbox.sessionKey, outbox.agentId);
     if (item.localCommandName) {
       const setCommandState = (sendState: ChatQueueItem["sendState"], sendError?: string) =>
         updateQueuedMessage(host, item.id, (entry) => ({
@@ -267,7 +270,7 @@ async function drainStoredChatOutbox(
           continue;
         }
       }
-      if (chatSendHoldReason(host, outbox.sessionKey, false, outbox.agentId)) {
+      if (storedChatSendHoldReason(host, outbox.sessionKey, false, outbox.agentId)) {
         return;
       }
       const claimed = setCommandState("executing-command");
@@ -280,7 +283,7 @@ async function drainStoredChatOutbox(
         host.connected &&
         host.client === commandClient &&
         host.connectionEpoch === commandConnectionEpoch &&
-        visibleSessionMatches(host, outbox.sessionKey, outbox.agentId);
+        visibleStoredSessionMatches(host, outbox.sessionKey, outbox.agentId);
       const failCommand = (error: string, expose = false): void => {
         const updated = setCommandState("failed", error);
         if (!updated || expose) {
@@ -307,7 +310,7 @@ async function drainStoredChatOutbox(
           const error =
             (commandStillCurrent ? host.lastError : null) ??
             `Command /${item.localCommandName} failed.`;
-          const paneHidden = !visibleSessionMatches(host, outbox.sessionKey, outbox.agentId);
+          const paneHidden = !visibleStoredSessionMatches(host, outbox.sessionKey, outbox.agentId);
           return failCommand(error, !commandStillCurrent && paneHidden);
         }
         if (dispatchResult === "uncertain") {
@@ -427,7 +430,7 @@ export async function scheduleStoredChatOutboxDrain(
   const key = storedChatOutboxScopeKey(scope);
   const lanes = storedChatOutboxLanes.get(client) ?? new Map<string, StoredChatOutboxDrainLane>();
   storedChatOutboxLanes.set(client, lanes);
-  const candidateOwnsScope = visibleSessionMatches(host, scope.sessionKey, scope.agentId);
+  const candidateOwnsScope = visibleStoredSessionMatches(host, scope.sessionKey, scope.agentId);
   if (consumeChatOutboxRetry(host, key, candidateOwnsScope, itemId)) {
     return undefined;
   }
@@ -442,7 +445,8 @@ export async function scheduleStoredChatOutboxDrain(
     if (
       !existing.host.connected ||
       existing.host.client !== client ||
-      (!visibleSessionMatches(existing.host, scope.sessionKey, scope.agentId) && candidateOwnsScope)
+      (!visibleStoredSessionMatches(existing.host, scope.sessionKey, scope.agentId) &&
+        candidateOwnsScope)
     ) {
       existing.host = host;
       existing.rerun ||= existing.waitingForVisibleOwner === true && candidateOwnsScope;
@@ -526,7 +530,7 @@ export async function flushStoredChatOutbox(
   dependencies: ChatOutboxDrainDependencies,
 ) {
   const outbox = listStoredChatOutboxes(host).find((candidate) =>
-    visibleSessionMatches(host, candidate.sessionKey, candidate.agentId),
+    visibleStoredSessionMatches(host, candidate.sessionKey, candidate.agentId),
   );
   if (outbox) {
     await scheduleStoredChatOutboxDrain(host, outbox, dependencies, undefined, undefined, true);

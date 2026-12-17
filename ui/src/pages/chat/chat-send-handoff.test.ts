@@ -2,7 +2,7 @@ import { setImmediate as afterMicrotasks } from "node:timers/promises";
 import { afterEach, assert, expect, it, onTestFinished, vi } from "vitest";
 // @vitest-environment node
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { outboxStorageScope } from "../../lib/chat/outbox-payload-store.runtime.ts";
+import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";

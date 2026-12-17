@@ -9,7 +9,7 @@ import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { scopedAgentIdForSession, visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
   areUiSessionKeysEquivalent,
-  resolveUiConversationIdentity,
+  resolveStoredUiConversationIdentity,
   type UiSessionDefaultsHost,
 } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
@@ -193,7 +193,7 @@ export async function dispatchChatSlashCommand(
     target && runId
       ? chatOutboxOwner(host).admissions.beginRequest(
           host,
-          resolveUiConversationIdentity(host, target.sessionKey, target.agentId),
+          resolveStoredUiConversationIdentity(host, target.sessionKey, target.agentId),
           runId,
         )
       : undefined;

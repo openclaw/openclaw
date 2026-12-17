@@ -15,7 +15,7 @@ import { hasPrivateChatDisplay } from "../../lib/chat/private-command-display.ts
 import {
   isUiGlobalSessionKey,
   resolveUiDefaultAgentId,
-  uiLiveConversationMatches,
+  uiConversationMatches,
 } from "../../lib/sessions/session-key.ts";
 import { materializeVisibleAssistantStreamMessages } from "./chat-history-stream.ts";
 import type { ChatEventPayload } from "./chat-history.ts";
@@ -139,7 +139,7 @@ export function handleChatGatewayEvent(
     payload.state === "final" && payload.seq === 0 && payload.runId?.startsWith("inject-")
       ? payload.runId.slice("inject-".length)
       : null;
-  const sessionMatches = uiLiveConversationMatches(
+  const sessionMatches = uiConversationMatches(
     state,
     state.sessionKey,
     payload.sessionKey,

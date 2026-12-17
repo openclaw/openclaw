@@ -25,6 +25,7 @@ import {
   resolveUiKnownSelectedGlobalAgentId,
   resolveUiSelectedGlobalAgentId,
   uiConversationMatches,
+  storedUiConversationMatches,
   uiSessionRowMatchesSelectedChat,
 } from "./session-key.ts";
 export type SessionArchivedFilter = "active" | "snoozed" | "archived" | "all";
@@ -142,6 +143,14 @@ export function visibleSessionMatches(
   agentId: string | undefined,
 ): boolean {
   return uiConversationMatches(host, host.sessionKey, sessionKey, agentId);
+}
+
+export function visibleStoredSessionMatches(
+  host: SessionScopeHostWithKey,
+  sessionKey: string,
+  agentId: string | undefined,
+): boolean {
+  return storedUiConversationMatches(host, host.sessionKey, sessionKey, agentId);
 }
 
 export function filterSessionRows(

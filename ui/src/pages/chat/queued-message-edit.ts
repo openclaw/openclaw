@@ -6,7 +6,7 @@ import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
 import { storageTargetForGateway } from "../../lib/chat/outbox-store.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import {
   getChatAttachmentDataUrl,
   releaseDisplacedChatAttachmentPayloads,
@@ -64,7 +64,7 @@ function currentQueuedMessageEditOwner(host: QueuedMessageEditHost) {
     return null;
   }
   return {
-    ...resolveUiConversationIdentity(host, host.sessionKey),
+    ...resolveStoredUiConversationIdentity(host, host.sessionKey),
     gatewayOwner: storageTargetForGateway(host.settings?.gatewayUrl).gatewayOwner,
     recoveryScope: host.client?.recoveryScope?.trim() || undefined,
   };
@@ -109,7 +109,7 @@ export function isQueuedMessageBeingEdited(
       pane.chatQueuedEdit?.id === id &&
       pane.chatQueuedEdit.gatewayOwner === gatewayOwner &&
       storedChatOutboxScopeKey(pane.chatQueuedEdit) ===
-        storedChatOutboxScopeKey(resolveUiConversationIdentity(pane, pane.sessionKey)),
+        storedChatOutboxScopeKey(resolveStoredUiConversationIdentity(pane, pane.sessionKey)),
   );
 }
 

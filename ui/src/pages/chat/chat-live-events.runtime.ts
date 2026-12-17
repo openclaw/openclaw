@@ -10,10 +10,10 @@ import { extractText } from "../../lib/chat/message-extract.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
 import { pickFreshestObserverDigest } from "../../lib/observer-digest.ts";
 import {
-  areUiLiveSessionKeysEquivalent,
+  areUiSessionKeysEquivalent,
   isUiGlobalSessionKey,
-  uiLiveConversationMatches,
-  resolveUiConversationIdentity,
+  uiConversationMatches,
+  resolveStoredUiConversationIdentity,
 } from "../../lib/sessions/session-key.ts";
 import { selectedGlobalEventAgentId } from "./chat-agent-id.ts";
 import { handleChatGatewayEvent, type ChatEventPayload } from "./chat-gateway.ts";
@@ -68,8 +68,8 @@ function replayPendingSessionMessageReload(
   if (
     !pendingSessionKey ||
     !payloadSessionKey ||
-    !areUiLiveSessionKeysEquivalent(pendingSessionKey, payloadSessionKey) ||
-    !areUiLiveSessionKeysEquivalent(payloadSessionKey, state.sessionKey) ||
+    !areUiSessionKeysEquivalent(pendingSessionKey, payloadSessionKey) ||
+    !areUiSessionKeysEquivalent(payloadSessionKey, state.sessionKey) ||
     state.chatRunId
   ) {
     return false;
@@ -97,7 +97,7 @@ function finalAssistantReplyHasPullRequestLink(
 ): boolean {
   if (
     payload?.state !== "final" ||
-    !uiLiveConversationMatches(state, state.sessionKey, payload.sessionKey, payload.agentId)
+    !uiConversationMatches(state, state.sessionKey, payload.sessionKey, payload.agentId)
   ) {
     return false;
   }
@@ -169,7 +169,7 @@ function applyPageGatewayEvent(
         () => {
           const sessionMatches = Boolean(
             payload &&
-            uiLiveConversationMatches(state, state.sessionKey, payload.sessionKey, payload.agentId),
+            uiConversationMatches(state, state.sessionKey, payload.sessionKey, payload.agentId),
           );
           const recoveryRunId =
             (payload?.state === "error" || payload?.state === "final") &&
@@ -260,7 +260,7 @@ function applyPageGatewayEvent(
       apply();
       return;
     }
-    const scope = resolveUiConversationIdentity(
+    const scope = resolveStoredUiConversationIdentity(
       state,
       terminalPayload.sessionKey,
       isUiGlobalSessionKey(terminalPayload.sessionKey)
@@ -290,7 +290,7 @@ function applyPageGatewayEvent(
     const payload = event.payload as SessionObserverDigest | undefined;
     if (
       !payload ||
-      !uiLiveConversationMatches(state, state.sessionKey, payload.sessionKey, payload.agentId) ||
+      !uiConversationMatches(state, state.sessionKey, payload.sessionKey, payload.agentId) ||
       !observerDigestMatchesAuthoritativeRun(state, payload)
     ) {
       return;

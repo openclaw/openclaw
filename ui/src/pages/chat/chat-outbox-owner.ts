@@ -7,16 +7,14 @@ import {
   outboxOwnerKey,
   storedChatOutboxItemNeedsReview,
 } from "../../lib/chat/outbox-owner-registry.ts";
-import {
-  outboxPayloadMatchesOwner,
-  outboxStorageScope,
-} from "../../lib/chat/outbox-payload-store.runtime.ts";
 import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import {
   readStoredChatOutbox as read,
   listStoredChatOutboxes as listOutboxes,
 } from "../../lib/chat/outbox-store-projection.ts";
 import {
+  outboxPayloadMatchesOwner,
+  outboxStorageScope,
   type StoredChatOutboxScope as Scope,
   storedChatOutboxScopeKey,
 } from "../../lib/chat/outbox-store-scope.ts";
@@ -25,7 +23,7 @@ import {
   type captureChatOutboxAdmission,
   type ChatComposerScope,
 } from "../../lib/chat/outbox-store.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 import { retireChatFailureInMemory } from "./chat-failure-evidence.ts";
 import { ChatOutboxAdmissions } from "./chat-outbox-admissions.ts";
@@ -104,7 +102,7 @@ class ChatOutboxGatewayOwner {
       return existing;
     }
     host.chatQueue = host.chatQueue.filter((item) => outboxPayloadMatchesOwner(host, item));
-    const scope = resolveUiConversationIdentity(host, host.sessionKey);
+    const scope = resolveStoredUiConversationIdentity(host, host.sessionKey);
     const durableSeen = new Set(read(host, scope)?.queue.map((item) => item.id));
     const created: HostProjection = { byScope: new Map(), durableSeen };
     if (!previous && host.chatQueue.length) {
@@ -228,7 +226,7 @@ class ChatOutboxGatewayOwner {
     }
     readOfflineStorageScope(host);
     const previousQueue = host.chatQueue;
-    const queue = this.snapshot(host, resolveUiConversationIdentity(host, host.sessionKey));
+    const queue = this.snapshot(host, resolveStoredUiConversationIdentity(host, host.sessionKey));
     if (queue.length || previousQueue.length) {
       replaceChatOutboxQueue(host, queue, options.notify);
     }
@@ -360,7 +358,7 @@ class ChatOutboxGatewayOwner {
   }
   retirePendingRun(host: Host, runId: string): ChatQueueItem[] {
     const removed = host.chatQueue.filter((item) => item.pendingRunId === runId);
-    const scope = resolveUiConversationIdentity(host, host.sessionKey);
+    const scope = resolveStoredUiConversationIdentity(host, host.sessionKey);
     const state = this.state(host);
     const local = state.byScope.get(storedChatOutboxScopeKey(scope));
     if (local) {

@@ -9,7 +9,7 @@ import { createConnectionBootstrapCoordinator } from "../app/connection-bootstra
 import type { ApplicationContext } from "../app/context.ts";
 import { client as mockClient, createGatewayHarness } from "../app/overlays-access.test-support.ts";
 import type { SidebarAttentionStore } from "../app/sidebar-attention-store.ts";
-import { outboxStorageScope } from "../lib/chat/outbox-payload-store.runtime.ts";
+import { outboxStorageScope } from "../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../lib/chat/outbox-store.ts";
 import { readCronInventory } from "../lib/cron/inventory.ts";
 import { invalidateModelAuthStatusRequests } from "../lib/model-auth-request-state.ts";

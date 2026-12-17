@@ -12,11 +12,14 @@ import { canSubmitBeforeChatHistory, parseSlashCommand } from "../../lib/chat/co
 import { extractCompanionCommandQuestion } from "../../lib/chat/companion-question.ts";
 import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity.ts";
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
-import { outboxStorageScope } from "../../lib/chat/outbox-payload-store.runtime.ts";
+import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { captureMcpAppContext } from "../../lib/mcp-app-context.ts";
 import { scopedAgentIdForSession, visibleSessionMatches } from "../../lib/sessions/navigation.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import {
+  resolveUiConversationIdentity,
+  resolveStoredUiConversationIdentity,
+} from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { uploadsEnabled, uploadsDisabledMessage } from "../../lib/uploads.ts";
 import { generateUUID } from "../../lib/uuid.ts";
@@ -150,6 +153,7 @@ export async function handleSendChat(
   const submittedOwnerIsCurrent = captureOutboxPayloadOwner(host);
   const scopeIsCurrent = () => submittedOwnerIsCurrent() && host.sessionKey === submittedSessionKey;
   let expectedLeafEntryId = resolveDisplayedLeafEntryId(host);
+  const submittedStoredScope = resolveStoredUiConversationIdentity(host, submittedSessionKey);
   const submitGuardOptions = {
     attachments: fromComposer ? attachmentsToSend : [],
     scope: resolveUiConversationIdentity(host, submittedSessionKey),
@@ -358,7 +362,7 @@ export async function handleSendChat(
         }
         const cleared = clearComposer("annotations");
         recordHistory();
-        const recoveryScope = resolveUiConversationIdentity(host, submittedSessionKey);
+        const recoveryScope = submittedStoredScope;
         scheduleChatScroll(host, true, false, { source: "manual" });
         await sendDetachedCommandMessage(host, message, {
           attachments,
@@ -435,9 +439,7 @@ export async function handleSendChat(
         ) {
           return;
         }
-        const recoveryScope = isRunCommand
-          ? submitGuardOptions.scope
-          : resolveUiConversationIdentity(host, submittedSessionKey);
+        const recoveryScope = submittedStoredScope;
         recordHistory();
         const recoveryComposer = exportsSession
           ? undefined

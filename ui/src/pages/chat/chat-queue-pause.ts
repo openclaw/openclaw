@@ -5,7 +5,7 @@ import {
   storedChatOutboxScopeKey,
 } from "../../lib/chat/outbox-store-scope.ts";
 import type { ChatComposerScope } from "../../lib/chat/outbox-store.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 
 type Host = ChatComposerScope & { sessionKey: string; chatQueue?: readonly ChatQueueItem[] };
@@ -22,7 +22,7 @@ function pauseKey(host: ChatComposerScope, scope: StoredChatOutboxScope): string
 }
 
 function paneScope(host: Host): StoredChatOutboxScope {
-  return resolveUiConversationIdentity(host, host.sessionKey);
+  return resolveStoredUiConversationIdentity(host, host.sessionKey);
 }
 
 export function setChatQueuePaused(host: Host, paused: boolean, scope = paneScope(host)): void {

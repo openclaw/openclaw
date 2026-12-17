@@ -4,9 +4,9 @@ import type { GatewayEventFrame } from "../../api/gateway.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { readSessionChangedEvent } from "../../lib/sessions/reconcile.ts";
 import {
-  areUiLiveSessionKeysEquivalent,
+  areUiSessionKeysEquivalent,
   isUiGlobalSessionKey,
-  uiLiveConversationMatches,
+  uiConversationMatches,
   resolveUiGlobalAliasAgentId,
   resolveUiSelectedGlobalAgentId,
 } from "../../lib/sessions/session-key.ts";
@@ -114,7 +114,7 @@ function finishSessionMessageRunReconcile(
     supersedeInFlight: needsRunObservation,
   })
     .finally(() => {
-      if (!areUiLiveSessionKeysEquivalent(state.sessionKey, sessionKey)) {
+      if (!areUiSessionKeysEquivalent(state.sessionKey, sessionKey)) {
         return;
       }
       void flushChatQueueForEvent(state);
@@ -133,7 +133,7 @@ function handleSessionMessageEvent(
   if (!event || !globalSessionEventMatchesChat(state, event)) {
     return false;
   }
-  const matchesChat = uiLiveConversationMatches(
+  const matchesChat = uiConversationMatches(
     state,
     state.sessionKey,
     event.key,
@@ -217,7 +217,7 @@ function handleSessionsChangedEvent(
   const matchesChat = Boolean(
     event &&
     globalSessionEventMatchesChat(state, event) &&
-    uiLiveConversationMatches(state, state.sessionKey, event.key, event.agentId ?? undefined),
+    uiConversationMatches(state, state.sessionKey, event.key, event.agentId ?? undefined),
   );
   const source = asNullableRecord(payload);
   const sharingRole = selectedChatSessionRow(state)?.sharingRole;

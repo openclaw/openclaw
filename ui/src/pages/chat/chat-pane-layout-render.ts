@@ -10,7 +10,7 @@ import { latestBrowserTabCards } from "../../lib/chat/browser-tab-preview.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
 import { focusComposerInput } from "../../lib/composer-input.ts";
 import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { resolveSessionWorkspace } from "../../lib/sessions/workspace.ts";
 import { PaneOutboxRecovery } from "./chat-outbox-recovery.tsx";
 import { sidebarPanelDefinitions } from "./chat-pane-embedded-panels.ts";
@@ -170,7 +170,9 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
               state.connected && state.client?.recoveryScopeReady
                 ? state.client.recoveryScope
                 : null,
-              storedChatOutboxScopeKey(resolveUiConversationIdentity(state, state.sessionKey)),
+              storedChatOutboxScopeKey(
+                resolveStoredUiConversationIdentity(state, state.sessionKey),
+              ),
               state.currentSessionId,
             ]),
             onRestored: () => {

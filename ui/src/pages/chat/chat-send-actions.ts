@@ -10,7 +10,7 @@ import {
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
-import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
+import { visibleStoredSessionMatches } from "../../lib/sessions/navigation.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
@@ -238,7 +238,7 @@ export async function retryQueuedChatMessage(
     (item.sendState === "held" || Boolean(item.attachmentStorageError));
   const reviewedSessionId =
     needsReviewedBinding &&
-    visibleSessionMatches(host, located.scope.sessionKey, located.scope.agentId)
+    visibleStoredSessionMatches(host, located.scope.sessionKey, located.scope.agentId)
       ? host.currentSessionId?.trim()
       : undefined;
   if (needsReviewedBinding && !reviewedSessionId) {

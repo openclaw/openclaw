@@ -1,27 +1,14 @@
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import { t } from "../../i18n/index.ts";
-import { readBlobAsDataUrl } from "../../lib/blob-data-url.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import {
-  outboxPayloadTab,
-  readOutboxPayload,
-  removeOutboxPayloads,
-  writeOutboxPayload,
-  type OutboxPayloadFailure,
-} from "../../lib/chat/outbox-payload-store.runtime.ts";
+import type { OutboxPayloadFailure } from "../../lib/chat/outbox-payload-store.runtime.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import { storageTargetForGateway, type ChatComposerScope } from "../../lib/chat/outbox-store.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { isIncognitoComposerScope } from "./composer-persistence-state.ts";
-import { captureDurableChatAttachments } from "./durable-composer-persistence.ts";
+import type { PayloadResult } from "./outbox-payloads.runtime.ts";
 
 type Host = ChatComposerScope & { sessionKey?: string };
-type PayloadUpdate = Pick<ChatQueueItem, "attachments" | "attachmentPayload"> & {
-  attachmentStorageError?: undefined;
-};
-type PayloadResult =
-  | { status: "ready"; update: PayloadUpdate }
-  | { status: "failed"; reason: OutboxPayloadFailure };
 
 export function outboxPayloadError(reason: OutboxPayloadFailure): string {
   return t(
@@ -43,7 +30,7 @@ export function failOutboxPayload(item: ChatQueueItem, reason: OutboxPayloadFail
 }
 
 function payloadScope(host: Host, item?: ChatQueueItem) {
-  return resolveUiConversationIdentity(
+  return resolveStoredUiConversationIdentity(
     host,
     item?.sessionKey ?? host.sessionKey ?? "",
     item?.agentId,
@@ -82,103 +69,16 @@ async function preparePayload(
     return { status: "failed", reason: "unavailable" };
   }
   const isCurrent = captureOutboxPayloadOwner(host, scope);
-  let tabId: string;
+  const gatewayOwner = storageTargetForGateway(host.settings?.gatewayUrl).gatewayOwner;
+  let runtime: typeof import("./outbox-payloads.runtime.ts");
   try {
-    tabId = await outboxPayloadTab();
+    // Capture ownership before loading storage so a changed account cannot claim
+    // the previous owner's attachment while its module is loading.
+    runtime = await import("./outbox-payloads.runtime.ts");
   } catch {
     return { status: "failed", reason: "unavailable" };
   }
-  if (!isCurrent()) {
-    return { status: "failed", reason: "unavailable" };
-  }
-  const owner = {
-    tabId,
-    gatewayOwner: storageTargetForGateway(host.settings?.gatewayUrl).gatewayOwner,
-    recoveryScope,
-    queueId: item.id,
-  };
-  if (item.attachmentPayload) {
-    const result = await readOutboxPayload(owner, item.attachmentPayload);
-    if (result.status === "failed") {
-      return result;
-    }
-    const metadata = item.attachments ?? [];
-    if (
-      result.value.length !== metadata.length ||
-      result.value.some((attachment, index) => {
-        const expected = metadata[index]!;
-        return (
-          attachment.mimeType !== expected.mimeType ||
-          attachment.fileName !== expected.fileName ||
-          attachment.origin !== expected.origin ||
-          attachment.sizeBytes !== expected.sizeBytes
-        );
-      })
-    ) {
-      return { status: "failed", reason: "missing" };
-    }
-    if (!isCurrent()) {
-      return { status: "failed", reason: "unavailable" };
-    }
-    try {
-      const attachments = await Promise.all(
-        result.value.map(async (attachment, index) => ({
-          ...metadata[index]!,
-          ...(attachment.selectionAnnotation
-            ? { selectionAnnotation: attachment.selectionAnnotation }
-            : {}),
-          dataUrl: await readBlobAsDataUrl(attachment.blob),
-        })),
-      );
-      if (!isCurrent()) {
-        return { status: "failed", reason: "unavailable" };
-      }
-      const update = {
-        attachments,
-        attachmentPayload: item.attachmentPayload,
-        attachmentStorageError: undefined,
-      };
-      if (purpose === "send" && item.attachmentPayload.tabId !== tabId) {
-        const copy = await writeOutboxPayload(owner, result.value);
-        if (copy.status === "failed") {
-          return copy;
-        }
-        if (!isCurrent()) {
-          await removeOutboxPayloads([copy.value]);
-          return { status: "failed", reason: "unavailable" };
-        }
-        return {
-          status: "ready",
-          update: {
-            ...update,
-            attachmentPayload: copy.value,
-          },
-        };
-      }
-      return { status: "ready", update };
-    } catch {
-      return { status: "failed", reason: "missing" };
-    }
-  }
-  if (purpose === "handoff" || item.attachmentStorageError === "missing") {
-    return { status: "failed", reason: "missing" };
-  }
-  const attachments = captureDurableChatAttachments(item.attachments ?? []);
-  if (!attachments) {
-    return { status: "failed", reason: "missing" };
-  }
-  const result = await writeOutboxPayload(owner, attachments);
-  if (result.status === "failed") {
-    return result;
-  }
-  if (!isCurrent()) {
-    await removeOutboxPayloads([result.value]);
-    return { status: "failed", reason: "unavailable" };
-  }
-  return {
-    status: "ready",
-    update: { attachmentPayload: result.value, attachmentStorageError: undefined },
-  };
+  return runtime.preparePayload(item, purpose, { gatewayOwner, recoveryScope, isCurrent });
 }
 
 const pendingPayloads = new Map<string, Promise<PayloadResult>>();
@@ -222,7 +122,10 @@ export async function prepareOutboxPayload(
 }
 
 export function retireOutboxPayload(item: Pick<ChatQueueItem, "attachmentPayload">): void {
-  if (item.attachmentPayload) {
-    void removeOutboxPayloads([item.attachmentPayload]);
+  const reference = item.attachmentPayload;
+  if (reference) {
+    void import("../../lib/chat/outbox-payload-store.runtime.ts")
+      .then(({ removeOutboxPayloads }) => removeOutboxPayloads([reference]))
+      .catch(() => {});
   }
 }

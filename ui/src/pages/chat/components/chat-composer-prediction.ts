@@ -3,7 +3,7 @@ import { createStore, onCleanup } from "solid-js";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../../api/gateway.ts";
 import type { ApplicationGateway } from "../../../app/gateway.ts";
 import { focusComposerInput, readComposerEditor } from "../../../lib/composer-input.ts";
-import { areUiLiveSessionKeysEquivalent } from "../../../lib/sessions/session-key.ts";
+import { areUiSessionKeysEquivalent } from "../../../lib/sessions/session-key.ts";
 
 type ComposerPredictionSource = {
   gateway: Pick<ApplicationGateway, "subscribeEvents">;
@@ -123,7 +123,7 @@ export function createComposerPrediction(read: () => ComposerPredictionSource | 
       !current.eligible ||
       !isRecord(payload) ||
       typeof payload.sessionKey !== "string" ||
-      !areUiLiveSessionKeysEquivalent(current.sessionKey, payload.sessionKey)
+      !areUiSessionKeysEquivalent(current.sessionKey, payload.sessionKey)
     ) {
       return;
     }

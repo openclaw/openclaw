@@ -5,7 +5,7 @@ import {
   visibleSessionMatches,
 } from "../../lib/sessions/navigation.ts";
 import {
-  resolveUiLiveConversationIdentity,
+  resolveUiConversationIdentity,
   resolveUiDefaultAgentId,
 } from "../../lib/sessions/session-key.ts";
 import { chatHistoryRequests, type ChatBranchesQueryState } from "./chat-history-state.ts";
@@ -16,7 +16,7 @@ import {
 } from "./session-snapshot-key.ts";
 
 export function chatBranchConversationIdentity(state: ChatState, sessionKey = state.sessionKey) {
-  const identity = resolveUiLiveConversationIdentity(state, sessionKey);
+  const identity = resolveUiConversationIdentity(state, sessionKey);
   // Bare keys omit a canonical agent; bind their advertised default owner so
   // same-epoch changes retire reads and presentation, independent of the picker.
   return {

@@ -16,6 +16,7 @@ import {
   normalizeDefaultMainSessionAliasForUi,
   resolveUiSelectedSessionAgentId,
   resolveUiConversationIdentity,
+  resolveStoredUiConversationIdentity,
   uiSessionRowMatchesSelectedChat,
 } from "../../lib/sessions/session-key.ts";
 import { reconcileSessionRunTerminal } from "../../lib/sessions/session-run-terminal.ts";
@@ -383,7 +384,7 @@ export async function replayPendingChatAbort(host: ChatAbortHost): Promise<boole
 
 export async function handleAbortChat(host: ChatAbortHost, opts?: ChatAbortOptions): Promise<void> {
   host.cancelScheduledRetry?.();
-  const scope = resolveUiConversationIdentity(host, host.sessionKey);
+  const scope = resolveStoredUiConversationIdentity(host, host.sessionKey);
   chatOutboxOwner(host).admissions.cancelRequests(host, scope);
   setChatQueuePaused(host, true, scope);
   const disconnectedIntent =

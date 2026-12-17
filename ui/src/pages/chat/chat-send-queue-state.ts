@@ -5,8 +5,11 @@ import {
   INTERRUPTED_SETTINGS_WAIT_ERROR,
   sameQueuedDeliveryVersion,
 } from "../../lib/chat/outbox-store-codec.ts";
-import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import {
+  visibleSessionMatches,
+  visibleStoredSessionMatches,
+} from "../../lib/sessions/navigation.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   getAcceptedChatHistorySession,
@@ -22,7 +25,11 @@ import type {
   QueuedChatStorageMode,
 } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import { chatProviderReviewRow, holdProviderReviewQueuedInputs } from "./chat-provider-review.ts";
+import {
+  chatProviderReviewRow,
+  storedChatProviderReviewRow,
+  holdProviderReviewQueuedInputs,
+} from "./chat-provider-review.ts";
 import { parkedChatQueueRows } from "./chat-queue-pause.ts";
 import { readQueuedMessageById, updateQueuedMessage } from "./chat-queue.ts";
 import { restoreRejectedChatDelivery } from "./chat-send-composer.ts";
@@ -31,10 +38,14 @@ import { reconnectSafeQueuedSendState } from "./chat-send-eligibility.ts";
 import { resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import {
   chatSendHoldReason,
+  storedChatSendHoldReason,
   surfaceChatDeliveryFailure,
   chatOfflineQueueStorageError,
 } from "./chat-send-support.ts";
-import { getPendingChatPickerPatch } from "./chat-settings-patches.ts";
+import {
+  getPendingChatPickerPatch,
+  getPendingStoredChatPickerPatch,
+} from "./chat-settings-patches.ts";
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
 import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
 
@@ -49,7 +60,7 @@ export function resolveQueuedChatLeaf(
     return options.expectedLeafEntryId;
   }
   return options?.routingSessionKey &&
-    visibleSessionMatches(host, item.sessionKey ?? host.sessionKey, item.agentId)
+    visibleStoredSessionMatches(host, item.sessionKey ?? host.sessionKey, item.agentId)
     ? resolveDisplayedLeafEntryId(host)
     : undefined;
 }
@@ -63,7 +74,11 @@ export function waitForQueuedChatHistory(
   | Promise<{ item: ChatQueueItem; expectedLeafEntryId: string | null | undefined } | null>
   | undefined {
   const sessionKey = item.sessionKey ?? queuedSessionKey;
-  if (!host.connected || !host.client || !visibleSessionMatches(host, sessionKey, item.agentId)) {
+  const ownsTarget = () =>
+    options?.routingSessionKey === undefined
+      ? visibleStoredSessionMatches(host, sessionKey, item.agentId)
+      : visibleSessionMatches(host, options.routingSessionKey, item.agentId);
+  if (!host.connected || !host.client || !ownsTarget()) {
     return undefined;
   }
   const historyReady = !host.chatLoading && !isInitialChatHistoryUnavailable(host);
@@ -90,7 +105,7 @@ export function waitForQueuedChatHistory(
       !loaded ||
       !connectionIsCurrent() ||
       host.sessions !== sessions ||
-      !visibleSessionMatches(host, sessionKey, item.agentId) ||
+      !ownsTarget() ||
       !current ||
       !sameQueuedDeliveryVersion(current, item) ||
       isQueuedMessageBeingEdited(host, item.id)
@@ -149,12 +164,14 @@ export function finishChatDeliveryAdmission(
 ): ChatQueueItem | QueuedChatSendResult {
   const route = options?.routingSessionKey ?? queueSessionKey;
   const setState = deliveryStateWriter(host, storageMode, item.id);
-  const routeVisible = (agentId = item.agentId) => visibleSessionMatches(host, route, agentId);
+  const routeMatches =
+    options?.routingSessionKey === undefined ? visibleStoredSessionMatches : visibleSessionMatches;
+  const routeVisible = (agentId = item.agentId) => routeMatches(host, route, agentId);
   const current = readQueuedMessageById(host, item.id);
   if (!current) {
     return "failed";
   }
-  const scope = resolveUiConversationIdentity(host, queueSessionKey, current.agentId);
+  const scope = resolveStoredUiConversationIdentity(host, queueSessionKey, current.agentId);
   if (
     current.sendState === "held" ||
     isQueuedMessageBeingEdited(host, current.id) ||
@@ -171,13 +188,20 @@ export function finishChatDeliveryAdmission(
     surfaceChatDeliveryFailure(host, route, current.agentId, error);
     return "failed";
   }
-  if (chatProviderReviewRow(host, route, current.agentId)?.providerReview) {
+  const readReview =
+    options?.routingSessionKey === undefined ? storedChatProviderReviewRow : chatProviderReviewRow;
+  if (readReview(host, route, current.agentId)?.providerReview) {
     holdProviderReviewQueuedInputs(host, route, current.agentId);
     return "pending";
   }
   const sendsDuringActiveRun = Boolean(current.queueMode || options?.allowActiveRunSend);
   if (
-    chatSendHoldReason(host, route, false, current.agentId) ||
+    (options?.routingSessionKey === undefined ? storedChatSendHoldReason : chatSendHoldReason)(
+      host,
+      route,
+      false,
+      current.agentId,
+    ) ||
     chatOutboxOwner(host).admissions.has(scope) ||
     (options?.routingSessionKey && !routeVisible(current.agentId)) ||
     (!sendsDuringActiveRun &&
@@ -205,10 +229,15 @@ export async function settleDeliverySettings(
 ): Promise<QueuedChatSendResult> {
   const route = options?.routingSessionKey ?? queueSessionKey;
   const setState = deliveryStateWriter(host, storageMode, item.id);
-  const routeVisible = (agentId = item.agentId) => visibleSessionMatches(host, route, agentId);
+  const routeMatches =
+    options?.routingSessionKey === undefined ? visibleStoredSessionMatches : visibleSessionMatches;
+  const routeVisible = (agentId = item.agentId) => routeMatches(host, route, agentId);
   const consumed = new Set<Promise<boolean>>();
-  let pendingSettings =
-    options?.pendingSettings ?? getPendingChatPickerPatch(host, route, item.agentId);
+  const readPending =
+    options?.routingSessionKey === undefined
+      ? getPendingStoredChatPickerPatch
+      : getPendingChatPickerPatch;
+  let pendingSettings = options?.pendingSettings ?? readPending(host, route, item.agentId);
   let current = pendingSettings ? readQueuedMessageById(host, item.id) : item;
 
   while (pendingSettings && !consumed.has(pendingSettings)) {
@@ -238,7 +267,7 @@ export async function settleDeliverySettings(
       }
       return "failed";
     }
-    pendingSettings = getPendingChatPickerPatch(host, route, current.agentId);
+    pendingSettings = readPending(host, route, current.agentId);
   }
   if (consumed.size) {
     current = setState(reconnectSafeQueuedSendState(host));

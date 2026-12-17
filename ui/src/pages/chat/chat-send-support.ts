@@ -11,16 +11,16 @@ import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts
 import { chatOutboxDeliveryKey } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
-import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
+import { visibleStoredSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
-  areUiSessionKeysEquivalent,
+  areStoredUiSessionKeysEquivalent,
   isUiGlobalSessionKey,
   normalizeAgentId,
 } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { isExpiredIncognitoSession } from "./chat-history-state.ts";
 import { getChatPendingInputs } from "./chat-pending-inputs.ts";
-import { chatProviderReviewRow } from "./chat-provider-review.ts";
+import { chatProviderReviewRow, storedChatProviderReviewRow } from "./chat-provider-review.ts";
 import {
   readDeliveredQueuedChatSendForRun,
   readQueuedMessageById,
@@ -85,13 +85,22 @@ export function chatSendAdmissionHoldReason(
   sessionKey: string,
   agentId?: string,
 ): string | null {
+  return readChatSendAdmissionHoldReason(host, sessionKey, agentId, chatProviderReviewRow);
+}
+
+function readChatSendAdmissionHoldReason(
+  host: ChatHost,
+  sessionKey: string,
+  agentId: string | undefined,
+  readRow: typeof chatProviderReviewRow | typeof storedChatProviderReviewRow,
+): string | null {
   if (sessionKey === host.sessionKey && host.isRouteSessionPending?.()) {
     return t("chat.thread.loading");
   }
   if (isExpiredIncognitoSession(host, sessionKey)) {
     return t("chat.incognitoExpiredTitle");
   }
-  const sendDisabledReason = chatProviderReviewRow(host, sessionKey, agentId)?.sendDisabledReason;
+  const sendDisabledReason = readRow(host, sessionKey, agentId)?.sendDisabledReason;
   if (sendDisabledReason) {
     return sendDisabledReason;
   }
@@ -108,6 +117,22 @@ export function chatSendHoldReason(
     (host.gatewayWorkPaused ? t("chat.queue.states.waitingForReconnect") : null) ??
     chatSendAdmissionHoldReason(host, sessionKey, agentId) ??
     chatSendPendingReason(host, sessionKey, initialTurnPending)
+  );
+}
+
+export function storedChatSendHoldReason(
+  host: ChatHost,
+  sessionKey: string,
+  initialTurnPending = false,
+  agentId?: string,
+): string | null {
+  return (
+    (host.gatewayWorkPaused ? t("chat.queue.states.waitingForReconnect") : null) ??
+    readChatSendAdmissionHoldReason(host, sessionKey, agentId, storedChatProviderReviewRow) ??
+    chatConnectionPendingReason(host) ??
+    (initialTurnPending || host.hasPendingStoredInitialTurn?.(sessionKey)
+      ? t("chat.queue.initialTurnPending")
+      : null)
   );
 }
 
@@ -139,8 +164,9 @@ function preserveDeliveredUserTurn(
   if (submission?.kind !== "delivered" || !submission.pending) {
     return;
   }
+  // Delivered submissions retain their admitted outbox address, including command steers.
   const { sessionKey, agentId, message } = submission;
-  if (visibleSessionMatches(state, sessionKey, agentId)) {
+  if (visibleStoredSessionMatches(state, sessionKey, agentId)) {
     if (
       !submission.sessionId ||
       !state.currentSessionId ||
@@ -184,7 +210,7 @@ export function retireDeliveredQueuedUserTurn(
       remembered.pending = false;
     }
     if (
-      visibleSessionMatches(host, scope.sessionKey, scope.agentId) &&
+      visibleStoredSessionMatches(host, scope.sessionKey, scope.agentId) &&
       (!stored?.sessionId || stored.sessionId === host.currentSessionId)
     ) {
       retireChatSubmissionDisplay(host, new Set([runId]), { awaitTranscriptReceipt: true });
@@ -298,7 +324,7 @@ export function retireDeliveredQueuedUserTurn(
 }
 
 export function surfaceChatDeliveryFailure(
-  host: Parameters<typeof visibleSessionMatches>[0] & {
+  host: Parameters<typeof visibleStoredSessionMatches>[0] & {
     lastError?: string | null;
     chatError?: string | null;
     sessionsResult?: SessionsListResult | null;
@@ -309,7 +335,7 @@ export function surfaceChatDeliveryFailure(
   options: { inline?: boolean } = {},
 ): void {
   const message = formatUiError(error);
-  if (visibleSessionMatches(host, sessionKey, agentId)) {
+  if (visibleStoredSessionMatches(host, sessionKey, agentId)) {
     host.lastError = options.inline ? null : message;
     host.chatError = options.inline ? null : message;
     return;
@@ -317,7 +343,7 @@ export function surfaceChatDeliveryFailure(
   const scopedAgentId = agentId ? normalizeAgentId(agentId) : undefined;
   const row = host.sessionsResult?.sessions.find(
     (session) =>
-      areUiSessionKeysEquivalent(session.key, sessionKey) &&
+      areStoredUiSessionKeysEquivalent(session.key, sessionKey) &&
       (!isUiGlobalSessionKey(sessionKey) ||
         !scopedAgentId ||
         (session.agentId !== undefined && normalizeAgentId(session.agentId) === scopedAgentId)),

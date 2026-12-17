@@ -1,7 +1,10 @@
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import { getSafeSessionStorage } from "../../local-storage.ts";
-import { resolveUiConversationIdentity, hasUiSessionDefaults } from "../sessions/session-key.ts";
+import {
+  resolveStoredUiConversationIdentity,
+  hasUiSessionDefaults,
+} from "../sessions/session-key.ts";
 import type {
   ChatAttachment,
   ChatGoalDraftMode,
@@ -10,8 +13,8 @@ import type {
   HumanMention,
 } from "./chat-types.ts";
 import { findChatSubmissionMessage } from "./history-message-identity.ts";
-import { outboxPayloadCanRecover } from "./outbox-payload-store.runtime.ts";
 import { nextDraftRevision, readDraftRevisionState } from "./outbox-store-draft-state.ts";
+import { outboxPayloadCanRecover } from "./outbox-store-scope.ts";
 import type { ComposerStorageTarget, StoredChatOutboxScope } from "./outbox-store-scope.ts";
 import {
   hasStoredComposerDraftInput,
@@ -205,7 +208,7 @@ export function captureChatOutboxRecoveryDestination(
   const store = readStoredOutboxStore(storage, target);
   resolvePendingComposerSessions(store, state);
   const storeSessionKey = storedChatOutboxScopeKey(
-    resolveUiConversationIdentity(state, scope.sessionKey, scope.agentId),
+    resolveStoredUiConversationIdentity(state, scope.sessionKey, scope.agentId),
   );
   const session = store.sessions[storeSessionKey] ?? null;
   return {
@@ -257,12 +260,15 @@ export function retireDeliveredChatOutboxRecovery(
   }
   const messages = state.chatMessages;
   const sessionId = state.currentSessionId;
-  const scopeKey = storedChatOutboxScopeKey(resolveUiConversationIdentity(state, state.sessionKey));
+  const scopeKey = storedChatOutboxScopeKey(
+    resolveStoredUiConversationIdentity(state, state.sessionKey),
+  );
   const isCurrent = () =>
     state.chatMessages === messages &&
     state.currentSessionId === sessionId &&
     Boolean(state.sessionKey) &&
-    storedChatOutboxScopeKey(resolveUiConversationIdentity(state, state.sessionKey!)) === scopeKey;
+    storedChatOutboxScopeKey(resolveStoredUiConversationIdentity(state, state.sessionKey!)) ===
+      scopeKey;
   const delivered = (item: ChatQueueItem) => {
     if (item.sessionId && item.sessionId !== sessionId) {
       return false;
@@ -349,7 +355,7 @@ function consumeChatOutboxRecovery(
       if (!destination) {
         return null;
       }
-      const scope = resolveUiConversationIdentity(
+      const scope = resolveStoredUiConversationIdentity(
         state,
         destination.scope.sessionKey,
         destination.scope.agentId,
@@ -443,7 +449,7 @@ function consumeChatOutboxRecovery(
       const changesConversation =
         source &&
         storedChatOutboxScopeKey(
-          resolveUiConversationIdentity(state, source.sessionKey, source.agentId),
+          resolveStoredUiConversationIdentity(state, source.sessionKey, source.agentId),
         ) !== key;
       store.sessions[key] = {
         ...session,

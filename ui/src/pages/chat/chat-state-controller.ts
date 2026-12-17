@@ -3,7 +3,7 @@ import { t } from "../../i18n/index.ts";
 import type { ChatGoalDraftMode, ChatQueueItem, HumanMention } from "../../lib/chat/chat-types.ts";
 import { createComposerDraftSource } from "../../lib/chat/composer-draft-changes.ts";
 import { parseStoredChatOutboxScope } from "../../lib/chat/outbox-store.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { releaseDisplacedChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import { disposeSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
@@ -408,7 +408,10 @@ export function createChatState<TState extends ChatPageHost>(
 
   function hasPrivateComposerInput(state: TState): boolean {
     return (
-      isIncognitoComposerScope(state, resolveUiConversationIdentity(state, state.sessionKey)) &&
+      isIncognitoComposerScope(
+        state,
+        resolveStoredUiConversationIdentity(state, state.sessionKey),
+      ) &&
       Boolean(
         state.chatMessage ||
         state.chatAttachments.length ||

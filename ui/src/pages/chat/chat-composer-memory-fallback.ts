@@ -9,7 +9,7 @@ import {
 } from "../../lib/chat/outbox-store-scope.ts";
 import { parseStoredChatOutboxScope } from "../../lib/chat/outbox-store.ts";
 import {
-  resolveUiConversationIdentity,
+  resolveStoredUiConversationIdentity,
   hasUiSessionDefaults,
 } from "../../lib/sessions/session-key.ts";
 import { releaseDisplacedChatAttachmentPayloads } from "./attachment-payload-store.ts";
@@ -43,7 +43,7 @@ function resolveChatComposerMemoryFallback(
       source &&
       state.chatComposerFallbackByScope[key]?.awaitingDefaults &&
       storedChatOutboxScopeKey(
-        resolveUiConversationIdentity(state, source.sessionKey, source.agentId),
+        resolveStoredUiConversationIdentity(state, source.sessionKey, source.agentId),
       ) === scopeKey
     ) {
       fallbackSourceKeys.add(key);

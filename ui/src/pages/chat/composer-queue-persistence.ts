@@ -1,10 +1,6 @@
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
-  outboxPayloadMatchesOwner,
-  outboxStorageScope,
-} from "../../lib/chat/outbox-payload-store.runtime.ts";
-import {
   INTERRUPTED_SETTINGS_WAIT_ERROR,
   MAX_STORED_QUEUE_ITEMS,
   normalizeStoredQueueItem,
@@ -12,6 +8,8 @@ import {
   type StoredComposerSession,
 } from "../../lib/chat/outbox-store-codec.ts";
 import {
+  outboxPayloadMatchesOwner,
+  outboxStorageScope,
   storedChatOutboxScopeKey,
   type StoredChatOutboxScope,
 } from "../../lib/chat/outbox-store-scope.ts";

@@ -460,6 +460,18 @@ describe("session message cache", () => {
 
   it.each([
     {
+      name: "Matrix direct-message thread IDs",
+      sessionKey: " Agent:Ops:Matrix:Direct:peer:Thread:$Ab ",
+      canonicalKey: "agent:ops:matrix:direct:peer:thread:$Ab",
+      distinctKey: "agent:ops:matrix:direct:peer:thread:$ab",
+    },
+    {
+      name: "Matrix main-session thread IDs",
+      sessionKey: "Agent:Ops:Main:Thread:$Ab",
+      canonicalKey: "agent:ops:main:thread:$Ab",
+      distinctKey: "agent:ops:main:thread:$ab",
+    },
+    {
       name: "Matrix room and thread IDs",
       sessionKey: "Agent:Ops:Matrix:Channel:!Room:Example.Org:Thread:$Event",
       canonicalKey: "agent:ops:matrix:channel:!Room:Example.Org:thread:$Event",

@@ -19,7 +19,6 @@ import {
   parseAgentSessionKey,
   resolveUiSessionNavigationParentKey,
   uiConversationMatches,
-  uiLiveConversationMatches,
 } from "../../lib/sessions/session-key.ts";
 import { commitCurrentChatHistorySnapshot } from "./chat-history-snapshot.ts";
 import { resolveChatPaneParentSession } from "./chat-pane-header-identity.ts";
@@ -576,7 +575,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
               incoming.sessionId === previousSessionId ||
               incoming.sessionId !== replacement.observation.sessionId ||
               incoming.sessionId !== replacement.observation.row?.sessionId ||
-              !uiLiveConversationMatches(
+              !uiConversationMatches(
                 state,
                 state.sessionKey,
                 incoming.key,
@@ -595,7 +594,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
             observation?.isCurrent() &&
             incoming.sessionId === observation.sessionId &&
             incoming.sessionId === observation.row?.sessionId &&
-            uiLiveConversationMatches(
+            uiConversationMatches(
               state,
               state.sessionKey,
               incoming.key,

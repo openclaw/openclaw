@@ -216,3 +216,18 @@ it.each([
 ])("projects pin eligibility for %j", (row, expected) => {
   expect(K.isPinnableUiSessionRow(row)).toBe(expected);
 });
+
+it("canonicalizes bare opaque thread prefixes without folding their event IDs", () => {
+  expect(K.resolveUiConversationIdentity({}, " MAIN:THREAD:$Ab ")).toEqual({
+    sessionKey: "main:thread:$Ab",
+  });
+  expect(K.uiConversationMatches({}, "main:thread:$Ab", " MAIN:THREAD:$Ab ")).toBe(true);
+  expect(K.uiConversationMatches({}, "main:thread:$Ab", "main:thread:$ab")).toBe(false);
+  expect(K.resolveUiConversationIdentity({}, "Unqualified-Note")).toEqual({
+    sessionKey: "Unqualified-Note",
+  });
+  expect(K.canonicalUiSessionKeyForPersistence({}, " MAIN:THREAD:$Ab ")).toBe("MAIN:THREAD:$Ab");
+  expect(K.canonicalUiSessionKeyForPersistence({}, " Agent:Main:Main:Thread:$Ab ")).toBe(
+    "agent:main:main:thread:$ab",
+  );
+});

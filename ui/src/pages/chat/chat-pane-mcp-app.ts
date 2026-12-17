@@ -21,7 +21,7 @@ import type { ChatComposerScope } from "../../lib/chat/outbox-store.ts";
 import { publishMcpAppContext } from "../../lib/mcp-app-context.ts";
 import { mcpAppMessageInput } from "../../lib/mcp-app-message.ts";
 import { listen } from "../../lib/reactive/listener.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
@@ -170,7 +170,7 @@ export function createChatPaneMcpApps(options: {
         const selectionIntent = context.agentSelection.intentRevision;
         const request = chatOutboxOwner(state).admissions.beginRequest(
           state,
-          resolveUiConversationIdentity(state, state.sessionKey),
+          resolveStoredUiConversationIdentity(state, state.sessionKey),
           generateUUID(),
         );
         try {

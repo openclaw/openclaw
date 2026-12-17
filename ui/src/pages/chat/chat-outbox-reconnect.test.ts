@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
@@ -13,6 +14,13 @@ import {
   resumeStoredChatOutboxes,
   retryQueuedChatMessage,
 } from "./chat-send-actions.ts";
+import { deliverChatQueueItem } from "./chat-send-delivery.ts";
+import { finishChatDeliveryAdmission, settleDeliverySettings } from "./chat-send-queue-state.ts";
+import {
+  getPendingChatPickerPatch,
+  getPendingStoredChatPickerPatch,
+  patchChatSessionSettings,
+} from "./chat-settings-patches.ts";
 import { queued } from "./chat-thread-fixtures.test-support.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { handleAbortChat } from "./run-lifecycle.ts";
@@ -187,4 +195,198 @@ it("replays attempted durable and memory-only sends FIFO with their original key
   expect(listStoredChatOutboxes(host)).toEqual([]);
   expect(host.chatQueue).toEqual([]);
   expect(chatOutboxOwner(host).hasVolatile(host, "b")).toBe(false);
+});
+
+it.each([false, true])(
+  "delivers stored fallback but rejects another raw opaque route (explicit: %s)",
+  async (explicit) => {
+    const first = "agent:main:main:thread:$Ab";
+    const second = "agent:main:main:thread:$ab";
+    const host = makeChatHost({
+      sessionKey: first,
+      chatQueue: [
+        queued("delivery-scope", "Retained input", 1, "waiting-idle", {
+          sendRunId: "retained-route-id",
+        }),
+      ],
+      requestHandlers: { "chat.history": idleChatHistory(first), "chat.send": ack("ok") },
+    });
+    admitHostQueueItems(host);
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    const item = host.chatQueue[0]!;
+    const result = await deliverChatQueueItem(
+      host,
+      item,
+      explicit ? { routingSessionKey: second } : {},
+    );
+    expect(result).toBe(explicit ? "pending" : "sent");
+    const sends = requestCalls(host.request, "chat.send");
+    expect(sends).toHaveLength(explicit ? 0 : 1);
+    if (!explicit) {
+      expect(sends[0]?.[1]).toMatchObject({
+        sessionKey: first.toLowerCase(),
+        message: "Retained input",
+        idempotencyKey: "retained-route-id",
+      });
+    }
+  },
+);
+
+it.each([false, true])(
+  "keeps stored fallback distinct from a captured raw route (explicit: %s)",
+  async (explicit) => {
+    const first = "agent:main:main:thread:$Ab";
+    const second = "agent:main:main:thread:$ab";
+    const host = makeChatHost({
+      sessionKey: first,
+      chatRunId: "busy",
+      requestHandlers: {},
+      chatQueue: [
+        queued("scope-control", "Retained message", 1, "waiting-idle", {
+          sendRunId: "same-idempotency",
+        }),
+      ],
+    });
+    admitHostQueueItems(host);
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    const item = host.chatQueue[0]!;
+    const storedKey = item.sessionKey!;
+    const options = explicit ? { routingSessionKey: first } : undefined;
+    expect(finishChatDeliveryAdmission(host, item, "durable", storedKey, options)).toBe("pending");
+    const pending = createDeferred<boolean>();
+    host.chatRunId = null;
+    const settled = settleDeliverySettings(
+      host,
+      item,
+      "durable",
+      storedKey,
+      {
+        ...options,
+        pendingSettings: pending.promise,
+        previousDraft: "Restore me",
+        previousAttachments: [],
+      },
+      () => "sent",
+    );
+    host.sessionKey = second;
+    pending.resolve(false);
+    expect(await settled).toBe("failed");
+    expect(host.chatMessage).toBe(explicit ? "" : "Restore me");
+    expect(storedKey).toBe(first.toLowerCase());
+    if (explicit) {
+      expect(listStoredChatOutboxes(host)[0]?.queue[0]).toMatchObject({
+        sessionKey: storedKey,
+        sendRunId: "same-idempotency",
+        sendState: "failed",
+      });
+    }
+  },
+);
+
+it("waits for a raw Matrix picker before delivering its stored outbox", async () => {
+  const first = "agent:main:main:thread:$Ab";
+  const second = "agent:main:main:thread:$ab";
+  const host = makeChatHost({
+    sessionKey: first,
+    requestHandlers: {},
+    chatQueue: [queued("held-picker", "Retained input", 1, "waiting-idle")],
+  });
+  admitHostQueueItems(host);
+  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  const patch = createDeferred<Awaited<ReturnType<typeof host.sessions.patch>>>();
+  const patchSpy = vi.spyOn(host.sessions, "patch").mockReturnValue(patch.promise);
+  onTestFinished(() => patchSpy.mockRestore());
+  const operation = patchChatSessionSettings(host, first, { model: "openai/test-model" });
+  onTestFinished(async () => {
+    patch.resolve(null);
+    await operation;
+  });
+  const ownPending = getPendingChatPickerPatch(host, first);
+  expect(ownPending).toBeDefined();
+  expect(getPendingChatPickerPatch(host, second)).toBeUndefined();
+  expect(getPendingStoredChatPickerPatch(host, second)).toBe(ownPending);
+  const item = host.chatQueue[0]!;
+  const deliver = vi.fn(() => "sent" as const);
+  const settled = settleDeliverySettings(
+    host,
+    item,
+    "durable",
+    item.sessionKey!,
+    undefined,
+    deliver,
+  );
+  try {
+    await Promise.resolve();
+    expect(deliver).not.toHaveBeenCalled();
+    expect(host.chatQueue[0]?.sendState).toBe("waiting-model");
+  } finally {
+    patch.resolve({ ok: true, path: "", key: first, entry: { sessionId: "matrix-session" } });
+    await operation;
+  }
+  expect(await settled).toBe("sent");
+  expect(deliver).toHaveBeenCalledOnce();
+  expect(getPendingStoredChatPickerPatch(host, second)).toBeUndefined();
+});
+
+it.each([false, true])(
+  "joins every colliding stored picker without changing raw identity (reject: %s)",
+  async (reject) => {
+    const first = "agent:main:main:thread:$Ab";
+    const second = "agent:main:main:thread:$ab";
+    const host = makeChatHost({ sessionKey: first, requestHandlers: {} });
+    const a = createDeferred<Awaited<ReturnType<typeof host.sessions.patch>>>();
+    const b = createDeferred<Awaited<ReturnType<typeof host.sessions.patch>>>();
+    const spy = vi
+      .spyOn(host.sessions, "patch")
+      .mockImplementation((key) => (key === first ? a.promise : b.promise));
+    onTestFinished(() => spy.mockRestore());
+    const firstOperation = patchChatSessionSettings(host, first, { model: "openai/first" });
+    const secondOperation = patchChatSessionSettings(host, second, { model: "openai/second" });
+    onTestFinished(async () => {
+      a.resolve(null);
+      b.resolve(null);
+      await Promise.all([firstOperation, secondOperation]);
+    });
+    expect(getPendingChatPickerPatch(host, first)).not.toBe(
+      getPendingChatPickerPatch(host, second),
+    );
+    const joined = getPendingStoredChatPickerPatch(host, first)!;
+    let finished = false;
+    void joined.then(() => {
+      finished = true;
+    });
+    a.resolve({ ok: true, path: "", key: first, entry: { sessionId: "first" } });
+    await firstOperation;
+    expect(finished).toBe(false);
+    b.resolve(reject ? null : { ok: true, path: "", key: second, entry: { sessionId: "second" } });
+    await secondOperation;
+    expect(await joined).toBe(!reject);
+    expect(getPendingStoredChatPickerPatch(host, first)).toBeUndefined();
+  },
+);
+
+it("keeps the latest stored picker when its raw predecessor settles", async () => {
+  const key = "agent:main:main:thread:$Ab";
+  const host = makeChatHost({ sessionKey: key, requestHandlers: {} });
+  const old = createDeferred<Awaited<ReturnType<typeof host.sessions.patch>>>();
+  const next = createDeferred<Awaited<ReturnType<typeof host.sessions.patch>>>();
+  const spy = vi
+    .spyOn(host.sessions, "patch")
+    .mockReturnValueOnce(old.promise)
+    .mockReturnValueOnce(next.promise);
+  onTestFinished(() => spy.mockRestore());
+  const oldOperation = patchChatSessionSettings(host, key, { model: "openai/old" });
+  const nextOperation = patchChatSessionSettings(host, key, { model: "openai/next" });
+  onTestFinished(async () => {
+    old.resolve(null);
+    next.resolve(null);
+    await Promise.all([oldOperation, nextOperation]);
+  });
+  const latest = getPendingChatPickerPatch(host, key);
+  old.resolve({ ok: true, path: "", key, entry: { sessionId: "old" } });
+  await oldOperation;
+  expect(getPendingStoredChatPickerPatch(host, key.toLowerCase())).toBe(latest);
+  next.resolve({ ok: true, path: "", key, entry: { sessionId: "next" } });
+  await nextOperation;
+  expect(getPendingStoredChatPickerPatch(host, key)).toBeUndefined();
 });

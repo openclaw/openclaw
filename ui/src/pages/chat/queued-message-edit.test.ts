@@ -134,6 +134,7 @@ it("saves a queued edit during startup and sends the correction once", async () 
   let pending = true;
   const { host, sendRequest } = sendFixture([{ sendState: "waiting-idle" }], {
     hasPendingInitialTurn: () => pending,
+    hasPendingStoredInitialTurn: () => pending,
     requestHandlers: { "chat.history": idleChatHistory(SESSION_KEY) },
   });
   startEdit(host, "queued-1", "corrected follow-up");

@@ -348,6 +348,7 @@ describe("chat attachment terminal retirement", () => {
       } else {
         await waitForFast(() => expect(read).toHaveBeenCalled());
         expect(listStoredChatOutboxes(visible)[0]?.queue[0]?.id).toBe(item.id);
+        await vi.dynamicImportSettled();
         expect(cleanup).not.toHaveBeenCalled();
       }
       const credential =
@@ -395,6 +396,7 @@ describe("chat attachment terminal retirement", () => {
       }
       hydration.resolve();
       await Promise.all(pendingRetirements);
+      await vi.dynamicImportSettled();
       credential?.mockRestore();
       if (consumesDuringHydration) {
         expect(visible.chatRunId).toBeNull();
@@ -440,6 +442,7 @@ describe("chat attachment terminal retirement", () => {
       await loadChatHistory(visible);
 
       expect(listStoredChatOutboxes(visible)).toStrictEqual([]);
+      await vi.dynamicImportSettled();
       expect(cleanup).toHaveBeenCalledWith([item.attachmentPayload]);
       expect(request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
     } finally {

@@ -140,6 +140,7 @@ function clearOutbox(host: Host) {
   writeStore(sessionStorage, ownedTarget, store);
 }
 async function settleCleanup(cleanup: MockInstance<typeof payloadStore.removeOutboxPayloads>) {
+  await vi.dynamicImportSettled();
   await Promise.all(
     cleanup.mock.results.flatMap((result) => (result.type === "return" ? [result.value] : [])),
   );
@@ -251,10 +252,11 @@ it.each(["agent:main:topic", "global"])(
     expect(restored.sendRunId).toBeUndefined();
     expect(restored.sessionId).toBeUndefined();
     await expectBytes(host, restored);
+    await settleCleanup(cleanup);
     expect(cleanup).not.toHaveBeenCalled();
     clearOutbox(host);
-    expect(cleanup).toHaveBeenCalledWith([item.attachmentPayload]);
     await settleCleanup(cleanup);
+    expect(cleanup).toHaveBeenCalledWith([item.attachmentPayload]);
     await expectUnavailable(host, restored, "missing");
   },
 );
@@ -279,10 +281,12 @@ it("keeps source Blob bytes across quota migration and explicit transfer failure
   expect(restoreRecovery(host, entry, destination)).toBe("storage-failed");
   expect(sessionStorage.getItem(target.key)).toBe(before);
   await expectBytes(host, item);
+  await settleCleanup(cleanup);
   expect(cleanup).not.toHaveBeenCalled();
   write.mockRestore();
   expect(restoreRecovery(host, entry, destination)).toBe("restored");
   await expectBytes(host, item);
+  await settleCleanup(cleanup);
   expect(cleanup).not.toHaveBeenCalled();
 });
 
@@ -392,6 +396,7 @@ it("partitions a mixed-principal v3 bucket while retaining foreign recovery acro
   expect(restoreRecovery(b, ownedA, destination)).toBe("conflict");
   expect(restoreRecovery(a, ownedA, destination)).toBe("restored");
   clearOutbox(a);
+  await settleCleanup(cleanup);
   expect(cleanup).toHaveBeenCalledWith([first.attachmentPayload]);
   expect(cleanup).toHaveBeenCalledTimes(1);
   await expectBytes(b, second);
@@ -437,6 +442,7 @@ it.each(["failed-remove", "deferred-legacy", "unreadable-legacy"])(
     } else {
       writeStore(sessionStorage, target, store);
     }
+    await settleCleanup(cleanup);
     expect(cleanup).not.toHaveBeenCalled();
     await expectBytes(host, item);
   },

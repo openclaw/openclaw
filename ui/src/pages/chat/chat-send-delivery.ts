@@ -6,7 +6,11 @@ import {
 } from "../../lib/chat/outbox-store-codec.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { scopedAgentIdForSession, visibleSessionMatches } from "../../lib/sessions/navigation.ts";
+import {
+  scopedAgentIdForSession,
+  visibleSessionMatches,
+  visibleStoredSessionMatches,
+} from "../../lib/sessions/navigation.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   flushStoredChatOutbox,
@@ -26,7 +30,10 @@ import {
   waitForQueuedChatHistory,
 } from "./chat-send-queue-state.ts";
 import { surfaceChatDeliveryFailure } from "./chat-send-support.ts";
-import { getPendingChatPickerPatch } from "./chat-settings-patches.ts";
+import {
+  getPendingChatPickerPatch,
+  getPendingStoredChatPickerPatch,
+} from "./chat-settings-patches.ts";
 import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 
@@ -110,10 +117,12 @@ export async function deliverChatQueueItem(
   const sessionKey = item.sessionKey ?? host.sessionKey;
   const storageMode = options.storageMode ?? "durable";
   const routingSessionKey = options.routingSessionKey ?? sessionKey;
+  const routeMatches =
+    options.routingSessionKey === undefined ? visibleStoredSessionMatches : visibleSessionMatches;
   const deliveryConnectionIsCurrent = captureChatConnectionOwner(host, false);
   const deliveryAgentId =
     item.agentId ?? scopedAgentIdForSession(host, routingSessionKey) ?? undefined;
-  const sendOptions = { ...options, routingSessionKey, storageMode };
+  const sendOptions = { ...options, storageMode };
   let result: QueuedChatSendResult;
   if (storageMode === "memory") {
     result = await sendQueuedChatMessage(host, item.id, sendOptions, sessionKey);
@@ -126,7 +135,10 @@ export async function deliverChatQueueItem(
       return "pending";
     }
     const drain = async (admittedItem: ChatQueueItem): Promise<QueuedChatSendResult> => {
-      const routeVisible = visibleSessionMatches(host, routingSessionKey, admittedItem.agentId);
+      const routeVisible = routeMatches(host, routingSessionKey, admittedItem.agentId);
+      if (options.routingSessionKey !== undefined && !routeVisible) {
+        return "pending";
+      }
       if (
         routeVisible &&
         !admittedItem.queueMode &&
@@ -169,7 +181,9 @@ export async function deliverChatQueueItem(
     const initialSettings = item.localCommandName
       ? undefined
       : (sendOptions.pendingSettings ??
-        getPendingChatPickerPatch(host, routingSessionKey, item.agentId));
+        (options?.routingSessionKey === undefined
+          ? getPendingStoredChatPickerPatch
+          : getPendingChatPickerPatch)(host, routingSessionKey, item.agentId));
     result = initialSettings
       ? await settleDeliverySettings(
           host,
@@ -181,15 +195,12 @@ export async function deliverChatQueueItem(
         )
       : await drain(item);
   }
-  if (
-    deliveryConnectionIsCurrent() &&
-    visibleSessionMatches(host, routingSessionKey, deliveryAgentId)
-  ) {
+  if (deliveryConnectionIsCurrent() && routeMatches(host, routingSessionKey, deliveryAgentId)) {
     scheduleChatScroll(host, true, true);
   }
   if (
     result === "sent" &&
-    visibleSessionMatches(host, sessionKey, deliveryAgentId) &&
+    visibleStoredSessionMatches(host, sessionKey, deliveryAgentId) &&
     !host.chatRunId
   ) {
     void flushStoredChatOutbox(host, chatOutboxDrainDependencies);

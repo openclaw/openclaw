@@ -506,6 +506,19 @@ describe("persistent chat session snapshots", () => {
     expect(await readRawRecord(sessionKey, METADATA)).toBeUndefined();
   });
 
+  it.each(["direct", "prewarmed"])("retires a v19 folded Matrix snapshot (%s)", async (mode) => {
+    const foldedKey = key("agent:main:main:thread:$ab");
+    await putRawRecord(foldedKey, boardSnapshot(foldedKey, "Ambiguous thread reply"), {
+      projectionVersion: 19,
+    });
+    if (mode === "prewarmed") {
+      void prewarmChatSnapshot(foldedKey);
+    }
+    expect(await new SessionSnapshotStore().read(foldedKey)).toBeNull();
+    expect(await readRawRecord(foldedKey)).toBeUndefined();
+    expect(await readRawRecord(foldedKey, METADATA)).toBeUndefined();
+  });
+
   it("purges all legacy unscoped history rather than adopting an unknown account", async () => {
     const privateKey = "agent:main:dashboard:incognito-old";
     const orphanedKey = "agent:main:subagent:incognito-metadata-only";

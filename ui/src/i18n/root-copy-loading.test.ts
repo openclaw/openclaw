@@ -70,3 +70,30 @@ it("loads executor-only copy when a slash command is executed", async () => {
     "Couldn’t access this session. Open another session and try again.",
   );
 });
+
+it("keeps send-time provider copy eager and loads review copy with its controller", async () => {
+  const { manager } = await loadI18n();
+  const expectSendCopy = () => {
+    expect(manager.t("chat.providerReview.pausedBody")).toBe(
+      "The provider couldn’t confirm the agent understood your instructions. Review its findings before continuing.",
+    );
+    expect(manager.t("chat.providerReview.queuedInputHeld")).toBe(
+      "Held when the provider paused this session. Review the findings before retrying this message.",
+    );
+  };
+  expectSendCopy();
+  await import("../pages/chat/chat-provider-review.ts");
+  expectSendCopy();
+  expect(manager.t("chat.providerReview.review")).toBe("chat.providerReview.review");
+
+  await manager.setLocale("de");
+  await import("../pages/chat/chat-provider-review-controller.tsx");
+  const { registerChatProviderReviewEnglish } =
+    await import("./locales/en-chat-provider-review.ts");
+  for (const [key, value] of Object.entries(
+    registerChatProviderReviewEnglish.catalog.chat.providerReview,
+  )) {
+    expect(manager.t(`chat.providerReview.${key}`)).toBe(value);
+  }
+  expect(manager.t("common.health")).toBe("Gesundheit");
+});

@@ -2,7 +2,7 @@ import type { DurableComposerDraftScope } from "../../lib/chat/composer-draft-st
 import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { nextDraftRevision } from "../../lib/chat/outbox-store-draft-state.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import { replaceChatOutboxQueue } from "./chat-outbox-queue.ts";
 import type {
@@ -82,7 +82,7 @@ function restoreChatComposerState(
     return false;
   }
   if (
-    !isIncognitoComposerScope(state, resolveUiConversationIdentity(state, sessionKey)) &&
+    !isIncognitoComposerScope(state, resolveStoredUiConversationIdentity(state, sessionKey)) &&
     (!options.preserveCurrent ||
       (!state.chatMessage && !state.chatGoalDraftMode && !state.chatReplyTarget))
   ) {
@@ -377,7 +377,7 @@ export class ChatComposerPersistence {
     }
     return (
       (this.#pending ?? (this.#isUnchanged(state) ? this.#lastPersisted : null))?.scope ??
-      resolveUiConversationIdentity(state, state.sessionKey)
+      resolveStoredUiConversationIdentity(state, state.sessionKey)
     );
   }
 
@@ -565,7 +565,7 @@ export class ChatComposerPersistence {
   }
 
   #resolveDurableScope(state: DurableChatComposerPersistenceState) {
-    const scope = resolveUiConversationIdentity(state, state.sessionKey);
+    const scope = resolveStoredUiConversationIdentity(state, state.sessionKey);
     if (isIncognitoComposerScope(state, scope)) {
       return null;
     }
@@ -589,7 +589,9 @@ export class ChatComposerPersistence {
       return;
     }
     const scope = resolveChatComposerDurableScope(state);
-    if (isIncognitoComposerScope(state, resolveUiConversationIdentity(state, state.sessionKey))) {
+    if (
+      isIncognitoComposerScope(state, resolveStoredUiConversationIdentity(state, state.sessionKey))
+    ) {
       if (scope) {
         if (
           !this.#isUnchanged(state) ||

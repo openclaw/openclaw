@@ -1490,7 +1490,13 @@ const startupEnglish = {
     copyError: "Copy error",
     providerAccessRemoved:
       "This reply stopped because the provider was signed out. Sign in again or choose another model.",
-    providerReview: {},
+    // Queue admission needs this copy before the review controller loads.
+    providerReview: {
+      pausedBody:
+        "The provider couldn’t confirm the agent understood your instructions. Review its findings before continuing.",
+      queuedInputHeld:
+        "Held when the provider paused this session. Review the findings before retrying this message.",
+    },
     providerPolicy: {},
     diskSpace: {},
     workerRuntimeInstall: {},

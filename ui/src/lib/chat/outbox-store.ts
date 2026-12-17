@@ -11,7 +11,7 @@ import {
   normalizeAgentId,
   parseAgentSessionKey,
   hasUiSessionDefaults,
-  resolveUiConversationIdentity,
+  resolveStoredUiConversationIdentity,
 } from "../sessions/session-key.ts";
 import type { ChatQueueItem } from "./chat-types.ts";
 import {
@@ -230,7 +230,7 @@ export function resolvePendingComposerSessions(
     if (!source) {
       continue;
     }
-    const resolved = resolveUiConversationIdentity(state, source.sessionKey, source.agentId);
+    const resolved = resolveStoredUiConversationIdentity(state, source.sessionKey, source.agentId);
     const nextKey = storedChatOutboxScopeKey(resolved);
     const { awaitingDefaults: _, ...session } = pending;
     const destination = store.sessions[nextKey];
@@ -277,7 +277,7 @@ export function captureChatOutboxAdmission(
     inlineFailureRunIds,
     owner: readOfflineStorageScope(state),
     gatewayOwner: storageTargetForGateway(state.settings?.gatewayUrl).gatewayOwner,
-    scope: resolveUiConversationIdentity(state, sessionKey, agentId),
+    scope: resolveStoredUiConversationIdentity(state, sessionKey, agentId),
     awaitingDefaults: !hasUiSessionDefaults(state),
   };
 }

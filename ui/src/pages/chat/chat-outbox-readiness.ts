@@ -9,10 +9,10 @@ import type { StoredChatOutbox } from "../../lib/chat/outbox-store-projection.ts
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import {
   scopedAgentListParamsForRefreshTarget,
-  visibleSessionMatches,
+  visibleStoredSessionMatches,
 } from "../../lib/sessions/navigation.ts";
 import {
-  areUiSessionKeysEquivalent,
+  areStoredUiSessionKeysEquivalent,
   isUiGlobalSessionKey,
 } from "../../lib/sessions/session-key.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
@@ -24,7 +24,7 @@ import {
 } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import {
-  chatSendHoldReason,
+  storedChatSendHoldReason,
   chatOfflineQueueStorageError,
   surfaceChatDeliveryFailure,
 } from "./chat-send-support.ts";
@@ -47,7 +47,7 @@ export async function reconcileStoredChatOutboxHead(
     const row =
       !isUiGlobalSessionKey(outbox.sessionKey) || host.sessions.state.agentId === outbox.agentId
         ? host.sessions.state.result?.sessions.find((session) =>
-            areUiSessionKeysEquivalent(session.key, outbox.sessionKey),
+            areStoredUiSessionKeysEquivalent(session.key, outbox.sessionKey),
           )
         : undefined;
     if (row && isSessionRunStateActive(row)) {
@@ -58,7 +58,7 @@ export async function reconcileStoredChatOutboxHead(
   const runGeneration = host.chatRunLifecycleGeneration;
   const sessionId = host.currentSessionId;
   const sessions = host.sessions;
-  const visible = visibleSessionMatches(host, outbox.sessionKey, outbox.agentId);
+  const visible = visibleStoredSessionMatches(host, outbox.sessionKey, outbox.agentId);
   const readRecoveryAgentId = () => {
     if (outbox.agentId || isUiGlobalSessionKey(outbox.sessionKey)) {
       return outbox.agentId;
@@ -66,7 +66,8 @@ export async function reconcileStoredChatOutboxHead(
     const held = sessionId
       ? host.sessionsResult?.sessions.find(
           (row) =>
-            row.sessionId === sessionId && areUiSessionKeysEquivalent(row.key, outbox.sessionKey),
+            row.sessionId === sessionId &&
+            areStoredUiSessionKeysEquivalent(row.key, outbox.sessionKey),
         )
       : undefined;
     return scopedAgentListParamsForRefreshTarget(host, {
@@ -84,13 +85,13 @@ export async function reconcileStoredChatOutboxHead(
     host.client === client &&
     host.connectionEpoch === connectionEpoch &&
     host.connected &&
-    !chatSendHoldReason(host, outbox.sessionKey, false, outbox.agentId);
+    !storedChatSendHoldReason(host, outbox.sessionKey, false, outbox.agentId);
   const ownsRecovery = () =>
     isCurrent() &&
     host.sessions === sessions &&
     host.currentSessionId === sessionId &&
     readRecoveryAgentId() === recoveryAgentId &&
-    visibleSessionMatches(host, outbox.sessionKey, outbox.agentId);
+    visibleStoredSessionMatches(host, outbox.sessionKey, outbox.agentId);
   try {
     const history = await client.request<ChatHistoryResult>(
       "chat.history",
@@ -146,7 +147,7 @@ export async function reconcileStoredChatOutboxHead(
       ownsRecovery() &&
       host.chatRunId === runId &&
       host.chatRunLifecycleGeneration === runGeneration &&
-      visibleSessionMatches(host, outbox.sessionKey, outbox.agentId)
+      visibleStoredSessionMatches(host, outbox.sessionKey, outbox.agentId)
     ) {
       const result = reconcile(row);
       if (
@@ -172,7 +173,7 @@ export async function reconcileStoredChatOutboxHead(
       }
       clearPendingQueueItemsForRun(host, runId);
     }
-    return visibleSessionMatches(host, outbox.sessionKey, outbox.agentId) && isChatBusy(host)
+    return visibleStoredSessionMatches(host, outbox.sessionKey, outbox.agentId) && isChatBusy(host)
       ? "blocked"
       : "send";
   } catch (error) {

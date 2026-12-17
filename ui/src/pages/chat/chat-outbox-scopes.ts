@@ -7,10 +7,10 @@ import {
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
 import {
-  areUiSessionKeysEquivalent,
+  areStoredUiSessionKeysEquivalent,
   isUiGlobalSessionKey,
   normalizeAgentId,
-  resolveUiConversationIdentity,
+  resolveStoredUiConversationIdentity,
 } from "../../lib/sessions/session-key.ts";
 import { readSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
@@ -35,7 +35,7 @@ export function collectChatOutboxes(host: ChatHost, event?: GatewayEventFrame): 
     listStoredChatOutboxes(host).map((outbox) => [storedChatOutboxScopeKey(outbox), outbox]),
   );
   for (const item of chatOutboxOwner(host).allItems(host)) {
-    const scope = resolveUiConversationIdentity(
+    const scope = resolveStoredUiConversationIdentity(
       host,
       item.sessionKey ?? host.sessionKey,
       item.agentId,
@@ -51,7 +51,7 @@ export function collectChatOutboxes(host: ChatHost, event?: GatewayEventFrame): 
   return [...scopes.values()].filter(
     (outbox) =>
       !eventScope ||
-      (areUiSessionKeysEquivalent(outbox.sessionKey, eventScope.key) &&
+      (areStoredUiSessionKeysEquivalent(outbox.sessionKey, eventScope.key) &&
         (!isUiGlobalSessionKey(outbox.sessionKey) ||
           (eventScope.agentId !== null &&
             outbox.agentId === normalizeAgentId(eventScope.agentId)))),

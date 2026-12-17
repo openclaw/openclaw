@@ -6,7 +6,7 @@ import type {
   HumanMention,
 } from "../../lib/chat/chat-types.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
-import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
+import { visibleStoredSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
   getChatAttachmentDataUrl,
   releaseChatAttachmentPayloads,
@@ -170,7 +170,7 @@ export function submittedCommandScopeIsVisible(
 ): boolean {
   return (
     submittedCommandConnectionIsCurrent(host, recovery) &&
-    visibleSessionMatches(host, recovery.scope.sessionKey, recovery.scope.agentId)
+    visibleStoredSessionMatches(host, recovery.scope.sessionKey, recovery.scope.agentId)
   );
 }
 
@@ -251,7 +251,7 @@ function restoreFailedCommandComposer(
   const fallbackHost = chatCommandRecoveryHost(owner);
   if (
     owner.canRestoreComposer?.() === false ||
-    !visibleSessionMatches(owner, recovery.scope.sessionKey, recovery.scope.agentId)
+    !visibleStoredSessionMatches(owner, recovery.scope.sessionKey, recovery.scope.agentId)
   ) {
     if (!fallbackHost) {
       return composer.previousAttachments.length === 0;
@@ -384,7 +384,7 @@ export function restoreRejectedChatDelivery(
   const plan = strictComposerRestore(host, snapshot);
   return (
     host.canRestoreComposer?.() === true &&
-    visibleSessionMatches(host, item.sessionKey ?? host.sessionKey, item.agentId) &&
+    visibleStoredSessionMatches(host, item.sessionKey ?? host.sessionKey, item.agentId) &&
     (snapshot.previousDraft !== undefined || snapshot.previousAttachments !== undefined) &&
     plan.complete &&
     cancelChatDelivery(host, item, snapshot)

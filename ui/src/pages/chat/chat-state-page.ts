@@ -198,6 +198,8 @@ export function createPageState(
     sessions: context.sessions,
     readChatAgentsList: () =>
       context.agents.state.client === state.client ? context.agents.state.agentsList : null,
+    hasPendingStoredInitialTurn: (sessionKey: string) =>
+      context.placementStartup.hasPendingStoredTurn(sessionKey),
     hasPendingInitialTurn: (sessionKey: string) =>
       context.placementStartup.hasPendingTurn(sessionKey),
     chatSubmissions: context.chatSubmissions,

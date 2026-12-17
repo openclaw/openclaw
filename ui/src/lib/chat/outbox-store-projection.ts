@@ -2,7 +2,7 @@ import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-
 import { notifyListeners } from "../../../../src/shared/listeners.js";
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import { getSafeSessionStorage } from "../../local-storage.ts";
-import { resolveUiConversationIdentity } from "../sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../sessions/session-key.ts";
 import { compareChatQueueOrder } from "./chat-queue-order.ts";
 import type { ChatQueueItem } from "./chat-types.ts";
 import type { DurableChatDraftPresence } from "./composer-draft-store.runtime.ts";
@@ -12,8 +12,8 @@ import {
   storedChatOutboxItemNeedsReview,
   subscribeChatOutboxAttentionChanges,
 } from "./outbox-owner-registry.ts";
-import { outboxPayloadMatchesOwner } from "./outbox-payload-store.runtime.ts";
 import type { StoredComposerSession } from "./outbox-store-codec.ts";
+import { outboxPayloadMatchesOwner } from "./outbox-store-scope.ts";
 import type { StoredChatOutboxScope } from "./outbox-store-scope.ts";
 import {
   hasStoredComposerDraftInput,
@@ -316,7 +316,7 @@ function summarizeStoredChatOutboxes(
   const attentionCount = (scopeKey: string) => idsByScope.get(scopeKey)?.attention.size ?? 0;
   const total = [...idsByScope.values()].reduce((count, ids) => count + ids.all.size, 0);
   const sessionScopeKey = (sessionKey: string) =>
-    storedChatOutboxScopeKey(resolveUiConversationIdentity(state, sessionKey));
+    storedChatOutboxScopeKey(resolveStoredUiConversationIdentity(state, sessionKey));
   return {
     signature: JSON.stringify([
       total,

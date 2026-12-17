@@ -8,7 +8,10 @@ import {
 } from "../../lib/chat/outbox-store-codec.ts";
 import { chatOutboxDeliveryKey, storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
 import { isAgentRuntimeRestrictionErrorDetails } from "../../lib/protocol-validators.generated/session-input.js";
-import { scopedAgentIdForSession, visibleSessionMatches } from "../../lib/sessions/navigation.ts";
+import {
+  scopedAgentIdForSession,
+  visibleStoredSessionMatches,
+} from "../../lib/sessions/navigation.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { discardChatAttachmentDataUrls } from "./attachment-payload-store.ts";
 import { readChatResetTargetAccess, reserveSteerOrder } from "./chat-commands.ts";
@@ -39,7 +42,7 @@ import {
   settleDeliverySettings,
   updateQueuedSendItem,
 } from "./chat-send-queue-state.ts";
-import { requestChatSend } from "./chat-send-request.ts";
+import { requestStoredChatSend } from "./chat-send-request.ts";
 import {
   chatOfflineQueueStorageError,
   retireDeliveredQueuedUserTurn,
@@ -196,7 +199,7 @@ export async function sendPreparedChatQueueItem(
         sessionKey,
         sessionId:
           item.sessionId ??
-          (visibleSessionMatches(host, sessionKey, prepared.agentId)
+          (visibleStoredSessionMatches(host, sessionKey, prepared.agentId)
             ? (host.currentSessionId ?? undefined)
             : undefined),
         agentId: prepared.agentId,
@@ -214,7 +217,7 @@ export async function sendPreparedChatQueueItem(
         sessionKey,
         ...(prepared.agentId ? { agentId: prepared.agentId } : {}),
       };
-      const isVisible = () => visibleSessionMatches(host, sessionKey, prepared.agentId);
+      const isVisible = () => visibleStoredSessionMatches(host, sessionKey, prepared.agentId);
       const recoverNativeRuntime =
         allowNativeRecovery && isVisible()
           ? captureChatNativeRuntimeRecovery(host, route)
@@ -292,7 +295,7 @@ export async function sendPreparedChatQueueItem(
             );
           }
         }
-        const ack = await requestChatSend(host, {
+        const ack = await requestStoredChatSend(host, {
           message,
           workContext: prepared.workContext,
           appContext: prepared.appContext,

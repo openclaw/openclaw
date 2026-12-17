@@ -13,7 +13,7 @@ import type { ChatComposerScope } from "../../lib/chat/outbox-store.ts";
 import type { SenderIdentity } from "../../lib/chat/sender-label.ts";
 import type { SessionScopeHost } from "../../lib/sessions/index.ts";
 import { scopedAgentIdForSession } from "../../lib/sessions/navigation.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
@@ -61,7 +61,7 @@ export function keepVolatileQueuedMessage(
   agentId?: string,
   options: { retryable?: boolean } = {},
 ): ChatQueueItem {
-  const scope = resolveUiConversationIdentity(host, sessionKey, agentId ?? item.agentId);
+  const scope = resolveStoredUiConversationIdentity(host, sessionKey, agentId ?? item.agentId);
   return chatOutboxOwner(host).keep(host, scope, item, options.retryable);
 }
 
@@ -95,7 +95,7 @@ export function readChatQueueForScope(
   sessionKey: string,
   agentId?: string,
 ): ChatQueueItem[] {
-  const scope = resolveUiConversationIdentity(host, sessionKey, agentId);
+  const scope = resolveStoredUiConversationIdentity(host, sessionKey, agentId);
   return chatOutboxOwner(host).snapshot(host, scope);
 }
 

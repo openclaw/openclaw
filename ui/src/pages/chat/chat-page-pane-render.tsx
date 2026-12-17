@@ -9,7 +9,7 @@ import type { BoardFace } from "../../lib/board/settings.ts";
 import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import {
-  areUiLiveSessionKeysEquivalent,
+  areUiSessionKeysEquivalent,
   parseAgentSessionKey,
 } from "../../lib/sessions/session-key.ts";
 import type { DropIndicator } from "./chat-page-drop-indicator.ts";
@@ -136,7 +136,7 @@ export type ChatPageSnapshot = ReturnType<typeof createChatPageSnapshot>;
 function ChatPageSession(props: { options: ChatPagePaneRenderOptions; sessionKey: string }) {
   const visible = () =>
     props.sessionKey === props.options.pane.sessionKey ||
-    areUiLiveSessionKeysEquivalent(props.sessionKey, props.options.pane.sessionKey);
+    areUiSessionKeysEquivalent(props.sessionKey, props.options.pane.sessionKey);
   const presented = () =>
     props.options.presented && visible() && (!props.options.narrow || props.options.active);
   const active = () => props.options.active && visible();
@@ -164,7 +164,7 @@ function ChatPageSession(props: { options: ChatPagePaneRenderOptions; sessionKey
   };
   const routeData = () =>
     props.options.data &&
-    areUiLiveSessionKeysEquivalent(props.sessionKey, props.options.data.sessionKey)
+    areUiSessionKeysEquivalent(props.sessionKey, props.options.data.sessionKey)
       ? props.options.data
       : undefined;
   const retainedRoute = createMemo<SessionChatRouteData | undefined>(

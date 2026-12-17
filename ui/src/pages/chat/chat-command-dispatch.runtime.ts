@@ -8,7 +8,7 @@ import { chatOutboxDeliveryKey } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
   isUiSelectedGlobalSessionKey,
-  resolveUiConversationIdentity,
+  resolveStoredUiConversationIdentity,
   resolveUiSelectedGlobalAgentId,
   resolveUiDefaultAgentId,
 } from "../../lib/sessions/session-key.ts";
@@ -202,7 +202,7 @@ export async function dispatchCapturedChatSlashCommand(
       "available",
     );
     if (message && host.chatSubmissions) {
-      const scope = resolveUiConversationIdentity(host, target.sessionKey, target.agentId);
+      const scope = resolveStoredUiConversationIdentity(host, target.sessionKey, target.agentId);
       const submission = host.chatSubmissions.retain({
         kind: "delivered",
         deliveryKey: chatOutboxDeliveryKey(host, scope, pendingRunId),

@@ -12,8 +12,8 @@ import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
-import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { visibleStoredSessionMatches } from "../../lib/sessions/navigation.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { refreshChatBranches } from "./chat-history-branches.ts";
 import { setChatError } from "./chat-history-state.ts";
@@ -147,7 +147,7 @@ export function settleQueuedChatSendFailure(
       reportFailure(chatOfflineQueueStorageError());
       return restore ? "failed" : "pending";
     }
-    if (!awaitingGateway && visibleSessionMatches(host, sessionKey, prepared.agentId)) {
+    if (!awaitingGateway && visibleStoredSessionMatches(host, sessionKey, prepared.agentId)) {
       setChatError(
         host,
         retryDelayMs === null
@@ -167,7 +167,7 @@ export function settleQueuedChatSendFailure(
   if (!restoreCommand) {
     setState("failed", error);
   }
-  if (visibleSessionMatches(host, sessionKey, prepared.agentId) && activeLeafChanged) {
+  if (visibleStoredSessionMatches(host, sessionKey, prepared.agentId) && activeLeafChanged) {
     void Promise.all([loadChatHistory(host), refreshChatBranches(host)]);
   }
   reportFailure(error, { inline: storageMode === "durable" && !restoreCommand });
@@ -184,7 +184,7 @@ export async function prepareQueuedChatPayload(
   const sessionKey = queued.sessionKey ?? queuedSessionKey;
   const ownerIsCurrent = captureOutboxPayloadOwner(
     host,
-    resolveUiConversationIdentity(host, sessionKey, queued.agentId),
+    resolveStoredUiConversationIdentity(host, sessionKey, queued.agentId),
   );
   const payload = await prepareOutboxPayload(host, { ...queued, sessionKey });
   const current = readQueuedMessageById(host, id);

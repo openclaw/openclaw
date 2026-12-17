@@ -511,3 +511,30 @@ describe.each(["steer", "redirect"] as const)("handleSendChat /%s recovery", (co
     });
   }
 });
+
+it("keeps a run command's captured recovery scope when defaults change during its reply", async () => {
+  const pending = createDeferred<{ runId: string; status: "timeout" }>();
+  const attachment = createStagedAttachment("captured-scope-file");
+  const host = makeChatHost({
+    sessionKey: "main",
+    chatMessage: "/redirect correction",
+    chatAttachments: [attachment],
+    agentsList: { defaultId: "main", mainKey: "main", scope: "per-sender", agents: [] },
+    requestHandlers: { "chat.send": () => pending.promise },
+  });
+  const captured = storedChatOutboxScopeKey(
+    captureChatOutboxAdmission(host, host.sessionKey).scope,
+  );
+  const send = handleSendChat(host);
+  await vi.waitFor(() => expect(findChatSendPayload(host)).toBeDefined());
+  host.agentsList = { defaultId: "work", mainKey: "workspace", scope: "per-sender", agents: [] };
+  host.chatMessage = "New owner's draft";
+  pending.resolve({ runId: "held-command", status: "timeout" });
+  await send;
+  expect(host.chatMessage).toBe("New owner's draft");
+  expect(Object.keys(host.chatComposerFallbackByScope)).toEqual([captured]);
+  expect(host.chatComposerFallbackByScope[captured]?.message).toBe("/redirect correction");
+  expect(
+    getChatAttachmentDataUrl(host.chatComposerFallbackByScope[captured]!.attachments[0]!),
+  ).toBe(attachmentDataUrl);
+});

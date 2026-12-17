@@ -22,7 +22,7 @@ import {
 import { formatDateTimeMs } from "../../lib/format.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 
 registerEnglishCatalog(registerChatComposerEnglish);
@@ -218,7 +218,7 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
         setError(t("chat.outboxRecoveryConflict"));
         return undefined;
       }
-      const scope = resolveUiConversationIdentity(host, host.sessionKey);
+      const scope = resolveStoredUiConversationIdentity(host, host.sessionKey);
       const destination = captureChatOutboxRecoveryDestination(host, scope);
       const durableScope = { ...owner, scopeKey: `chat:v3:${storedChatOutboxScopeKey(scope)}` };
       const store: Awaited<typeof draftStore> = yield loadDraftStore();
@@ -379,7 +379,7 @@ function RecoveryRow(props: {
     const entry = props.entry;
     const scope = parseStoredChatOutboxScope("id" in entry ? entry.sourceScopeKey : entry.scopeKey);
     const currentScope = props.host
-      ? resolveUiConversationIdentity(props.host, props.host.sessionKey)
+      ? resolveStoredUiConversationIdentity(props.host, props.host.sessionKey)
       : undefined;
     const source =
       scope &&

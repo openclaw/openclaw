@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
@@ -21,10 +22,17 @@ import {
 } from "./chat-host.test-support.ts";
 import { admitQueuedMessageForSession } from "./chat-outbox-admission.test-support.ts";
 import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
-import { chatProviderReviewRow, holdProviderReviewQueuedInputs } from "./chat-provider-review.ts";
+import { admitHostQueueItems } from "./chat-outbox-recovery.test-support.ts";
+import {
+  chatProviderReviewRow,
+  storedChatProviderReviewRow,
+  holdProviderReviewQueuedInputs,
+} from "./chat-provider-review.ts";
 import { flushChatQueueForEvent, retryQueuedChatMessage } from "./chat-send-actions.ts";
 import { deliverChatQueueItem } from "./chat-send-delivery.ts";
+import { finishChatDeliveryAdmission } from "./chat-send-queue-state.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
+import { queued } from "./chat-thread-fixtures.test-support.ts";
 import { ChatComposerPersistence } from "./composer-persistence.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
@@ -390,3 +398,57 @@ it.each(["consumed", "pending", "disconnected"] as const)(
     }
   },
 );
+
+it.each([
+  { reverse: false, disabled: false },
+  { reverse: true, disabled: false },
+  { reverse: false, disabled: true },
+  { reverse: true, disabled: true },
+])(
+  "holds a stored Matrix outbox for a live blocker ($reverse, $disabled)",
+  ({ reverse, disabled }) => {
+    const first = "agent:main:main:thread:$Ab";
+    const second = "agent:main:main:thread:$ab";
+    const blocked = {
+      ...paused,
+      key: first,
+      providerReview: disabled ? undefined : paused.providerReview,
+      ...(disabled ? { sendDisabledReason: "Session paused" } : {}),
+    };
+    const clear = { ...paused, key: second, providerReview: undefined };
+    const rows = reverse ? [clear, blocked] : [blocked, clear];
+    const host = makeChatHost({
+      sessionKey: second,
+      sessionsResult: sessionsResult(rows, 10),
+      requestHandlers: {},
+      chatQueue: [queued("held-review", "Retained input", 1, "waiting-idle")],
+    });
+    admitHostQueueItems(host);
+    expect(chatProviderReviewRow(host, second)?.providerReview).toBeUndefined();
+    expect(chatProviderReviewRow(host, second)?.sendDisabledReason).toBeUndefined();
+    const held = storedChatProviderReviewRow(host, second);
+    expect(disabled ? held?.sendDisabledReason : held?.providerReview).toEqual(
+      disabled ? "Session paused" : paused.providerReview,
+    );
+    const outbox = expectDefined(listStoredChatOutboxes(host)[0], "stored provider-review outbox");
+    const item = expectDefined(outbox.queue[0], "stored queued input");
+    expect(outbox.sessionKey).toBe(second.toLowerCase());
+    expect(finishChatDeliveryAdmission(host, item, "durable", outbox.sessionKey)).toBe("pending");
+  },
+);
+
+it("keeps a stored global blocker scoped to the selected agent", () => {
+  const unrelated = { ...paused, key: "global", agentId: "other" };
+  const selected = { ...paused, key: "global", agentId: "research", providerReview: undefined };
+  const host = makeChatHost({
+    sessionKey: "global",
+    assistantAgentId: "research",
+    sessionsResult: sessionsResult([unrelated, selected], 10),
+    requestHandlers: {},
+  });
+  expect(storedChatProviderReviewRow(host, "global")).toMatchObject({ agentId: "research" });
+  expect(storedChatProviderReviewRow(host, "global")?.providerReview).toBeUndefined();
+  expect(storedChatProviderReviewRow(host, "global", "other")?.providerReview).toEqual(
+    paused.providerReview,
+  );
+});
