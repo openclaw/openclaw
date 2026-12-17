@@ -90,6 +90,10 @@ const FAL_VIDEO_MODELS = [
   "fal-ai/wan/v2.2-a14b/text-to-video",
   "fal-ai/wan/v2.2-a14b/image-to-video",
 ];
+// Only the listed endpoints have a known input contract. Custom paths may use
+// the same suffix and accept different reference types.
+const textToVideoModels = FAL_VIDEO_MODELS.filter((model) => model.endsWith("/text-to-video"));
+const imageToVideoModels = FAL_VIDEO_MODELS.filter((model) => model.endsWith("/image-to-video"));
 const SEEDANCE_REFERENCE_MAX_IMAGES = 9;
 const SEEDANCE_REFERENCE_MAX_VIDEOS = 3;
 const SEEDANCE_REFERENCE_MAX_AUDIOS = 3;
@@ -216,7 +220,10 @@ function resolveFalVideoModelCapabilities(
     : { supportsAudio: false };
   return {
     generate: controls,
-    imageToVideo: { enabled: true, ...controls },
+    imageToVideo: {
+      enabled: !textToVideoModels.includes(normalizeLowercaseStringOrEmpty(model)),
+      ...controls,
+    },
     ...(isFalSeedance2ReferenceModel(model)
       ? { videoToVideo: { enabled: true, ...controls } }
       : {}),
@@ -294,11 +301,7 @@ function buildFalVideoRequestBody(
 
   const input = req.inputImages?.[0];
   if (input) {
-    requestBody.image_url =
-      normalizeOptionalString(input.url) ??
-      (input.buffer
-        ? toImageDataUrl({ buffer: input.buffer, mimeType: input.mimeType })
-        : undefined);
+    requestBody.image_url = resolveFalReferenceUrl(input, "image/png", "reference image");
   }
   // MiniMax Live on fal currently documents prompt + optional image_url only.
   // Keep the default model conservative so queue requests do not hang behind
@@ -314,17 +317,19 @@ function validateFalVideoReferenceInputs(req: VideoGenerationRequest, model: str
   const imageCount = req.inputImages?.length ?? 0;
   const videoCount = req.inputVideos?.length ?? 0;
   const audioCount = req.inputAudios?.length ?? 0;
+  const id = normalizeLowercaseStringOrEmpty(model);
   if (
-    normalizeLowercaseStringOrEmpty(model) === HEYGEN_VIDEO_AGENT_MODEL &&
+    (id === HEYGEN_VIDEO_AGENT_MODEL || textToVideoModels.includes(id)) &&
     (imageCount || videoCount)
   ) {
+    const label = id === HEYGEN_VIDEO_AGENT_MODEL ? "HeyGen Video Agent" : `fal/${model}`;
     const references = videoCount
       ? imageCount
         ? "images and videos together"
         : "reference videos"
       : "reference images";
     throw new Error(
-      `HeyGen Video Agent does not support ${references}. Remove the reference files or choose a video model that supports them.`,
+      `${label} does not support ${references}. Remove the reference files or choose a video model that supports them.`,
     );
   }
   if (isFalSeedance2ReferenceModel(model)) {
@@ -351,6 +356,17 @@ function validateFalVideoReferenceInputs(req: VideoGenerationRequest, model: str
   }
   if (audioCount > 0) {
     throw new Error("fal video generation does not support audio reference inputs.");
+  }
+  if (imageToVideoModels.includes(id)) {
+    const image = req.inputImages?.[0];
+    if (!image) {
+      throw new Error(
+        `fal/${model} requires a starting image. Add an image or choose a text-to-video model.`,
+      );
+    }
+    if (!normalizeOptionalString(image.url) && !image.buffer?.length) {
+      throw new Error("fal reference image is missing media data.");
+    }
   }
   if (imageCount > 1) {
     throw new Error("fal video generation supports at most one image reference.");
@@ -395,9 +411,7 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
     isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: "fal", ...ctx }),
     resolveModelCapabilities: ({ model, inputImageRoles }) => {
       const endpoint = normalizeLowercaseStringOrEmpty(model);
-      const textOnly =
-        isFalPromptOnlyVideoModel(model) ||
-        (FAL_VIDEO_MODELS.includes(endpoint) && endpoint.endsWith("/text-to-video"));
+      const textOnly = isFalPromptOnlyVideoModel(model) || textToVideoModels.includes(endpoint);
       const supported = isFalSeedance2ReferenceModel(model) ? "reference_image" : "first_frame";
       if (
         inputImageRoles?.some(
@@ -409,6 +423,10 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
       return resolveFalVideoModelCapabilities(model);
     },
     catalogByModel: {
+      ...Object.fromEntries(textToVideoModels.map((id) => [id, { modes: ["generate"] as const }])),
+      ...Object.fromEntries(
+        imageToVideoModels.map((id) => [id, { modes: ["imageToVideo"] as const }]),
+      ),
       [DEFAULT_FAL_VIDEO_MODEL]: {
         modes: ["generate", "imageToVideo"],
         capabilities: {

@@ -203,8 +203,13 @@ The bundled `fal` video-generation provider defaults to
     - `fal/bytedance/seedance-2.0/image-to-video`
     - `fal/bytedance/seedance-2.0/reference-to-video`
 
-    MiniMax Live and HeyGen requests send only the prompt plus an optional
-    single reference image; other overrides are not forwarded. Seedance supports text, image and reference video routes for
+    Use a listed `text-to-video` endpoint for a prompt alone. The listed
+    `image-to-video` endpoints require one starting image. For a video reference,
+    choose a Seedance `reference-to-video` endpoint. OpenClaw skips incompatible
+    endpoints before submission and tries the next configured fallback.
+
+    HeyGen requests send only the prompt. MiniMax Live also accepts one optional
+    untagged image; other overrides are not forwarded. Seedance supports text, image and reference video routes for
     `2.0`, `2.0/fast`, `2.0/mini`, `2.0/us`, `2.5`, `2.5/flash`, `2.5/us`, `2.6` and `2.6/flash`.
     For example, use `fal/bytedance/seedance-2.5/flash/reference-to-video`.
     Durations are 4-15 seconds for 2.0 and 4-30 seconds otherwise. All support audio.

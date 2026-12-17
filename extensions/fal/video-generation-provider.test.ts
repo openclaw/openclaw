@@ -124,27 +124,100 @@ describe("fal video generation provider", () => {
     };
   }
 
-  it.each([
-    "fal-ai/minimax/video-01-live",
-    "bytedance/seedance-2.0/fast/text-to-video",
-    "bytedance/seedance-2.0/text-to-video",
-    "fal-ai/kling-video/v2.1/master/text-to-video",
-    "fal-ai/wan/v2.2-a14b/text-to-video",
-  ])("refuses an explicit first frame on text-only endpoint %s before I/O", async (model) => {
-    const provider = buildFalVideoGenerationProvider();
+  it("keeps MiniMax Live untagged images distinct from explicit frame roles", async () => {
     mockCompletedFalVideoJob();
     await expect(
       generateRuntimeVideo(
         {
           cfg: {},
-          modelOverride: `fal/${model}`,
+          modelOverride: "fal/fal-ai/minimax/video-01-live",
           prompt: "Animate this",
           inputImages: [{ url: "https://example.com/frame.png", role: "first_frame" }],
         },
-        runtimeWithProvider(provider),
+        runtimeWithProvider(buildFalVideoGenerationProvider()),
       ),
     ).rejects.toThrow(/does not support reference image inputs/u);
     expect(fetchGuardMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "bytedance/seedance-2.0/fast/text-to-video",
+    "bytedance/seedance-2.0/text-to-video",
+    "bytedance/seedance-2.6/flash/text-to-video",
+    "fal-ai/kling-video/v2.1/master/text-to-video",
+    "fal-ai/wan/v2.2-a14b/text-to-video",
+  ])("lists only prompt generation and rejects both image forms on %s", async (model) => {
+    mockCompletedFalVideoJob();
+    const provider = buildFalVideoGenerationProvider();
+    expect(provider.catalogByModel?.[model]?.modes).toEqual(["generate"]);
+    for (const role of [undefined, "first_frame"] as const) {
+      const inputImages = [{ url: "https://example.com/frame.png", role }];
+      await expect(
+        generateRuntimeVideo(
+          { cfg: {}, modelOverride: `fal/${model}`, prompt: "Animate this", inputImages },
+          runtimeWithProvider(provider),
+        ),
+      ).rejects.toThrow(/does not support image-to-video generation/u);
+      await expectRejected({ model, inputImages }, "does not support reference images");
+    }
+    expect(fetchGuardMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "bytedance/seedance-2.0/fast/image-to-video",
+    "bytedance/seedance-2.0/image-to-video",
+    "bytedance/seedance-2.5/us/image-to-video",
+    "fal-ai/wan/v2.2-a14b/image-to-video",
+  ])("requires a starting image for %s and skips it for prompt-only fallback", async (model) => {
+    const provider = buildFalVideoGenerationProvider();
+    mockCompletedFalVideoJob();
+    const generate = vi.spyOn(provider, "generateVideo");
+    expect(provider.catalogByModel?.[model]?.modes).toEqual(["imageToVideo"]);
+    await expectRejected({ model }, "requires a starting image");
+    expect(fetchGuardMock).not.toHaveBeenCalled();
+    const fallback = model.replace("/image-to-video", "/text-to-video");
+    const video = { primary: `fal/${model}`, fallbacks: [`fal/${fallback}`] };
+    await generateRuntimeVideo(
+      {
+        cfg: { agents: { defaults: { mediaModels: { video } } } },
+        prompt: "Animate this",
+        autoProviderFallback: false,
+      },
+      runtimeWithProvider(provider),
+    );
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(requireFetchGuardCall(1).url).toBe(`https://queue.fal.run/${fallback}`);
+    expect(getSubmitBody()).toEqual({ prompt: "Animate this" });
+  });
+
+  it("rejects empty starting images without submitting a job", async () => {
+    mockCompletedFalVideoJob();
+    const model = "fal-ai/wan/v2.2-a14b/image-to-video";
+    for (const image of [{ url: " " }, { buffer: Buffer.alloc(0) }]) {
+      await expectRejected({ model, inputImages: [image] }, "missing media data");
+    }
+    expect(fetchGuardMock).not.toHaveBeenCalled();
+  });
+
+  it("sends the untagged starting image only to the compatible fallback", async () => {
+    const fallback = "fal-ai/wan/v2.2-a14b/image-to-video";
+    const video = {
+      primary: "fal/fal-ai/kling-video/v2.1/master/text-to-video",
+      fallbacks: [`fal/${fallback}`],
+    };
+    const image = "https://example.com/frame.png";
+    mockCompletedFalVideoJob();
+    await generateRuntimeVideo(
+      {
+        cfg: { agents: { defaults: { mediaModels: { video } } } },
+        prompt: "Animate this",
+        inputImages: [{ url: image }],
+        autoProviderFallback: false,
+      },
+      runtimeWithProvider(buildFalVideoGenerationProvider()),
+    );
+    expect(requireFetchGuardCall(1).url).toBe(`https://queue.fal.run/${fallback}`);
+    expect(getSubmitBody()).toEqual({ prompt: "Animate this", image_url: image });
   });
 
   it("skips an incompatible endpoint and sends the reference only to the fallback", async () => {
@@ -164,6 +237,12 @@ describe("fal video generation provider", () => {
     expect(result.attempts).toHaveLength(1);
     expect(requireFetchGuardCall(1).url).toBe(`https://queue.fal.run/${referenceModel}`);
     expect(getSubmitBody()).toMatchObject({ image_urls: [image] });
+  });
+
+  it("does not require a starting image for an unlisted image-to-video path", async () => {
+    mockCompletedFalVideoJob();
+    await generateVideo({ model: "fal-ai/unlisted/image-to-video" });
+    expect(getSubmitBody()).toEqual({ prompt: "Animate this" });
   });
 
   it("preserves explicit first-frame forwarding for an unlisted endpoint", async () => {
@@ -387,7 +466,10 @@ describe("fal video generation provider", () => {
     mockQueueResult(payload);
     fetchGuardMock.mockResolvedValueOnce(releasedVideo());
 
-    const result = await generateVideo({ model: "fal-ai/wan/v2.2-a14b/image-to-video" });
+    const result = await generateVideo({
+      model: "fal-ai/wan/v2.2-a14b/image-to-video",
+      inputImages: references("image", 1),
+    });
 
     expect(result.videos[0]?.url).toBe(rawVideoUrl);
     expect(result.metadata).toEqual({
