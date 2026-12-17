@@ -15,7 +15,6 @@ import {
   normalizeDefaultMainSessionAliasForUi,
   parseAgentSessionKey,
   resolveUiConversationIdentity,
-  resolveUiSessionPlacementParentKey,
   uiConversationMatches,
   type UiSessionDefaultsHost,
 } from "../lib/sessions/session-key.ts";
@@ -24,6 +23,7 @@ import {
   createExistingSessionMatcher,
   matchesExistingSession,
 } from "../lib/sessions/session-row-reconcile.ts";
+import { resolveUiSessionPlacementParentKey } from "../lib/sessions/sidebar-placement.ts";
 import {
   collectKnownSessionRows,
   evictArchivedSessionLineage,

@@ -19,7 +19,6 @@ import {
   isSubagentSessionKey,
   normalizeDefaultMainSessionAliasForUi,
   parseAgentSessionKey,
-  sidebarChildren,
 } from "./session-key.ts";
 import {
   buildSessionListParams,
@@ -46,6 +45,7 @@ import type {
   SessionRefreshOptions,
   SessionRefreshOutcome,
 } from "./session-types.ts";
+import { sidebarChildren } from "./sidebar-placement.ts";
 
 type SessionListRowLookup = (key: string, agentId?: string | null) => GatewaySessionRow | undefined;
 

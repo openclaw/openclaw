@@ -20,7 +20,6 @@ import {
   canArchiveSessionRow,
   canDeleteSessionRows,
   isPinnableUiSessionRow,
-  canPromoteSidebarSession,
   buildAgentMainSessionKey,
   resolveUiConfiguredMainKey,
 } from "../../lib/sessions/session-key.ts";
@@ -28,6 +27,7 @@ import {
   canCopySessionMarkdown,
   runSessionNavigationAction,
 } from "../../lib/sessions/session-menu-navigation.ts";
+import { canPromoteSidebarSession } from "../../lib/sessions/sidebar-placement.ts";
 import { pluginSessionMenuActions } from "../../plugins/control-ui-actions.ts";
 import type { SessionsPageMutationResult } from "./mutation-runner.ts";
 

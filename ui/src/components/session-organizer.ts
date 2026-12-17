@@ -17,11 +17,13 @@ import { sidebarReturnSection } from "../lib/sessions/grouping.ts";
 import { isSessionDeferredPatch } from "../lib/sessions/patch.ts";
 import {
   areUiSessionKeysEquivalent,
-  resolveUiSessionPlacementParentKey,
   resolveUiSessionRowAgentId,
   canToggleSessionPin,
-  canPromoteSidebarSession,
 } from "../lib/sessions/session-key.ts";
+import {
+  resolveUiSessionPlacementParentKey,
+  canPromoteSidebarSession,
+} from "../lib/sessions/sidebar-placement.ts";
 import { findSidebarSessionInTree } from "./app-sidebar-session-navigation-logic.ts";
 import {
   loadStoredCollapsedSessionSections,

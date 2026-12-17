@@ -1,10 +1,8 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { isCloudWorkerPlacementState } from "../../components/session-row-badge-presentation.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
-import {
-  areUiSessionKeysEquivalent,
-  resolveUiSessionPlacementParentKey,
-} from "../../lib/sessions/session-key.ts";
+import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import { resolveUiSessionPlacementParentKey } from "../../lib/sessions/sidebar-placement.ts";
 import { resolveSessionWorkspace } from "../../lib/sessions/workspace.ts";
 
 export function resolveChatPaneWorkspace(params: {

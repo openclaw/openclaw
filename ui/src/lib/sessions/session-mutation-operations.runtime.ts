@@ -14,12 +14,12 @@ import {
 } from "./create.ts";
 import {
   changesSessionPlacement,
-  isPlacementExpectation,
   type SessionPatch,
   type SessionPatchOptions,
   type SessionPatchResult,
   type SessionPatchRoute,
 } from "./patch.ts";
+import { isPlacementExpectation } from "./placement-guards.ts";
 import { projectSessionArchiveFields } from "./session-archive-state.ts";
 import { resolveSessionCreateParams } from "./session-create-params.ts";
 import { releaseSessionPatchPreview, type SessionPatchPreview } from "./session-deferred-patch.ts";

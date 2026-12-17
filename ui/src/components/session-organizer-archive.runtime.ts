@@ -12,17 +12,19 @@ import {
 } from "../lib/sessions/child-session-data.ts";
 import { customSnoozeStorageKey, rememberCustomSnooze } from "../lib/sessions/custom-snooze.ts";
 import { fetchPagedSessionRows } from "../lib/sessions/paged-session-rows.ts";
-import { expectedPlacement, expectedSessionPlacement } from "../lib/sessions/patch.ts";
+import { expectedPlacement, expectedSessionPlacement } from "../lib/sessions/placement-guards.ts";
 import {
   areUiSessionKeysEquivalent,
-  resolveUiSessionPlacementParentKey,
-  sidebarChildren,
   resolveUiSessionRowAgentId,
   isSubagentSessionKey,
 } from "../lib/sessions/session-key.ts";
 import { isRejectedSessionMutation } from "../lib/sessions/session-mutation-operations.runtime.ts";
 import { requestSessionListParams } from "../lib/sessions/session-requests.ts";
 import { formatSessionSnoozeWakeTime } from "../lib/sessions/session-snooze.ts";
+import {
+  resolveUiSessionPlacementParentKey,
+  sidebarChildren,
+} from "../lib/sessions/sidebar-placement.ts";
 import { showToast } from "../lib/toast.ts";
 import { startSidebarArchiveExit } from "./app-sidebar-archive-exit.ts";
 import type { SidebarSessionMutationScope } from "./app-sidebar-session-types.ts";

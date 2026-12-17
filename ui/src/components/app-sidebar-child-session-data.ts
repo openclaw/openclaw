@@ -13,9 +13,9 @@ import {
   isUiGlobalSessionKey,
   normalizeAgentId,
   parseAgentSessionKey,
-  resolveUiSessionPlacementParentKey,
 } from "../lib/sessions/session-key.ts";
 import { matchesExistingSession } from "../lib/sessions/session-row-reconcile.ts";
+import { resolveUiSessionPlacementParentKey } from "../lib/sessions/sidebar-placement.ts";
 
 const MAX_SESSION_LINEAGE_DEPTH = 16;
 

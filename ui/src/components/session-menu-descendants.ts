@@ -1,5 +1,6 @@
 import type { GatewaySessionRow } from "../api/types.ts";
-import { isSubagentSessionKey, sidebarChildren } from "../lib/sessions/session-key.ts";
+import { isSubagentSessionKey } from "../lib/sessions/session-key.ts";
+import { sidebarChildren } from "../lib/sessions/sidebar-placement.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 
 export function sidebarSessionHasArchiveDescendants(

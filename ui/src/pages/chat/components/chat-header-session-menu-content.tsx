@@ -28,7 +28,6 @@ import {
   canDeleteSessionRows,
   isNativeCatalogAdoptionSessionKey,
   isPinnableUiSessionRow,
-  canPromoteSidebarSession,
   parseAgentSessionKey,
   resolveUiConfiguredMainKey,
   resolveUiConversationIdentity,
@@ -37,6 +36,7 @@ import {
   canCopySessionMarkdown,
   canSplitSessionView,
 } from "../../../lib/sessions/session-menu-navigation.ts";
+import { canPromoteSidebarSession } from "../../../lib/sessions/sidebar-placement.ts";
 import { isChatBubbleMode, setChatBubbleMode } from "../chat-bubble-mode.ts";
 import { ChatPaneHeaderMemo } from "../chat-pane-header-memo.ts";
 import { ChatPaneNativeSessionActions } from "../chat-pane-native-session-actions.ts";

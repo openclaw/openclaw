@@ -17,9 +17,9 @@ import {
   isUiSelectedGlobalSessionKey,
   resolveUiConfiguredMainKey,
   parseAgentSessionKey,
-  resolveUiSessionPlacementParentKey,
   uiConversationMatches,
 } from "../../lib/sessions/session-key.ts";
+import { resolveUiSessionPlacementParentKey } from "../../lib/sessions/sidebar-placement.ts";
 import { commitCurrentChatHistorySnapshot } from "./chat-history-snapshot.ts";
 import { resolveChatPaneParentSession } from "./chat-pane-header-identity.ts";
 import { ChatPaneSessionCreation } from "./chat-pane-session-creation.ts";

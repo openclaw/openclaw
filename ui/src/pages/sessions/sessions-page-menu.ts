@@ -5,7 +5,7 @@ import { hasSessionArchiveDescendants } from "../../components/session-menu-desc
 import { fetchSessionMenuWork } from "../../components/session-menu-work.ts";
 import { moveSessionFromMenu } from "../../components/session-placement-action.ts";
 import { t } from "../../i18n/index.ts";
-import { expectedSessionPlacement } from "../../lib/sessions/patch.ts";
+import { expectedSessionPlacement } from "../../lib/sessions/placement-guards.ts";
 import { setSessionInvolvement as writeSessionInvolvement } from "../../lib/sessions/session-involvement-write.runtime.ts";
 import { sessionAgentId, sessionPathAgentId } from "./agent-scope.ts";
 import type { createSessionsArchive } from "./archive-actions.ts";

@@ -12,9 +12,11 @@ import {
   areUiSessionKeysEquivalent,
   isSubagentSessionKey,
   normalizeDefaultMainSessionAliasForUi,
+} from "../lib/sessions/session-key.ts";
+import {
   resolveUiSessionPlacementParentKey,
   sidebarChildren,
-} from "../lib/sessions/session-key.ts";
+} from "../lib/sessions/sidebar-placement.ts";
 
 export function isImplicitHomeLinkedRoot(row: GatewaySessionRow): boolean {
   return (
