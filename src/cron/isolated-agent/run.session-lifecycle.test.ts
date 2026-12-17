@@ -206,6 +206,70 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
     },
   );
 
+  it("keeps attempt timeouts separate from the cron budget across a restart resume", async () => {
+    const actualSession = await vi.importActual<typeof import("./session.js")>("./session.js");
+    resolveCronSessionMock.mockImplementation(actualSession.prepareCronSession);
+    loadSessionEntryMock.mockImplementation(actualSession.loadCronSessionEntryLatest);
+    const storePath = path.join(sessionDirs.make(), "openclaw-agent.sqlite");
+    const jobId = "restart-timeout";
+    const onExecutionStarted = vi.fn();
+    const run = (state?: Record<string, unknown>) =>
+      runCronIsolatedAgentTurn(
+        makeIsolatedAgentParamsFixture({
+          agentId: "main",
+          cfg: { session: { store: storePath }, agents: { defaults: { timeoutSeconds: 60 } } },
+          sessionKey: `cron:${jobId}`,
+          trigger: "cron",
+          onExecutionStarted,
+          job: makeIsolatedAgentJobFixture({
+            id: jobId,
+            delivery: { mode: "none" },
+            ...(state ? { state: state as never } : {}),
+          }),
+        }),
+      );
+    runEmbeddedAgentMock.mockImplementation(async (runParams: RunEmbeddedAgentParams) => {
+      await runParams.onExecutionStarted?.();
+      return { payloads: [{ text: "ok" }], meta: { durationMs: 1 } };
+    });
+    runEmbeddedAgentMock.mockRejectedValueOnce(createAgentRunRestartAbortError());
+
+    const aborted = await run();
+    expect(aborted.interruptedByRestart).toBe(true);
+    expect(runEmbeddedAgentMock.mock.lastCall?.[0].timeoutMs).toBe(60_000);
+
+    for (const [remainingTimeoutMs, expected] of [
+      [45 * 60_000, 60_000],
+      [5_000, 5_000],
+    ] as const) {
+      runEmbeddedAgentMock.mockRejectedValueOnce(createAgentRunRestartAbortError());
+      await run({
+        restartResume: {
+          receiptId: "receipt",
+          sessionId: aborted.sessionId,
+          phase: "running",
+          remainingTimeoutMs,
+        },
+      });
+      expect(runEmbeddedAgentMock.mock.lastCall?.[0].timeoutMs).toBe(expected);
+    }
+    const resumed = await run({
+      restartResume: {
+        receiptId: "receipt",
+        sessionId: aborted.sessionId,
+        phase: "running",
+        remainingTimeoutMs: 45 * 60_000,
+      },
+    });
+    expect(resumed.status).toBe("ok");
+    expect(resumed.sessionId).toBe(aborted.sessionId);
+    expect(runEmbeddedAgentMock.mock.lastCall?.[0].timeoutMs).toBe(60_000);
+    expect(onExecutionStarted).toHaveBeenCalled();
+    for (const [info] of onExecutionStarted.mock.calls) {
+      expect(info).not.toHaveProperty("timeoutMs");
+    }
+  });
+
   it("persists current-session CLI prompt provenance in the detached transcript", async () => {
     const dir = sessionDirs.make();
     const sessionId = "cron-provenance-run";

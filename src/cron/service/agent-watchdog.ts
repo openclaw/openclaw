@@ -208,14 +208,6 @@ export function createCronAgentWatchdog(params: {
         return;
       }
       clearSetupTimeout();
-      if (info?.timeoutMs !== undefined) {
-        if (timeoutId) {
-          remainingTimeoutMs -= monotonicNow() - timeoutStartedAt;
-          clearTimeout(timeoutId);
-          timeoutId = undefined;
-        }
-        remainingTimeoutMs = Math.min(remainingTimeoutMs, info.timeoutMs);
-      }
       startTimeout();
       if (params.executionKind === "command") {
         state = "executing";

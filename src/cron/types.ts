@@ -243,7 +243,6 @@ export type CronAgentExecutionPhase = EmbeddedAgentExecutionPhase;
 
 export type CronAgentExecutionStarted = {
   jobId: string;
-  timeoutMs?: number;
   agentId?: string;
   sessionId?: string;
   sessionKey?: string;

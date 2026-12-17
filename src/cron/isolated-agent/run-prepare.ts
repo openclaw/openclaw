@@ -443,15 +443,19 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
 
         const explicitTimeoutSeconds =
           input.job.payload.kind === "agentTurn" ? input.job.payload.timeoutSeconds : undefined;
+        const remainingTimeoutMs = input.job.state?.restartResume?.remainingTimeoutMs;
+        const configuredTimeoutMs = resolveAgentTimeoutMs({
+          cfg: cfgWithAgentDefaults,
+          overrideSeconds: explicitTimeoutSeconds,
+        });
         const timeoutMs =
-          input.job.state?.restartResume?.remainingTimeoutMs ??
-          resolveAgentTimeoutMs({
-            cfg: cfgWithAgentDefaults,
-            overrideSeconds: explicitTimeoutSeconds,
-          });
+          remainingTimeoutMs === undefined
+            ? configuredTimeoutMs
+            : Math.min(configuredTimeoutMs, remainingTimeoutMs);
         const runTimeoutOverrideMs =
-          input.job.state?.restartResume?.remainingTimeoutMs ??
-          resolveCronRunTimeoutOverrideMs(explicitTimeoutSeconds);
+          remainingTimeoutMs === undefined
+            ? resolveCronRunTimeoutOverrideMs(explicitTimeoutSeconds)
+            : timeoutMs;
         const agentPayload =
           input.job.payload.kind === "agentTurn"
             ? { ...input.job.payload, toolsAllow: resolveCronRunToolsAllow(input.job) }

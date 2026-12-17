@@ -305,7 +305,6 @@ async function runCronIsolatedAgentTurnInTrace(
                   sessionId: prepared.context.currentRunSessionId(),
                   sessionKey: prepared.context.runSessionKey,
                   runId,
-                  timeoutMs: prepared.context.timeoutMs,
                   ...(info?.isFallback === true ? { isFallback: true } : {}),
                   phase: "runner_entered",
                   provider: info?.provider ?? prepared.context.liveSelection.provider,
