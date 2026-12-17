@@ -3,6 +3,12 @@ import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import {
+  createTestRegistry,
+  getActivePluginRegistry,
+  resetPluginRuntimeStateForTest,
+  setActivePluginRegistry,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
 import { useSessionStoreTempDirs } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
@@ -14,6 +20,7 @@ import {
 } from "./bot-media-timers.test-support.js";
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
 import { runTelegramChannelInboundEventWithHarness } from "./bot.test-helpers.js";
+import { telegramPlugin } from "./channel.js";
 import { telegramPromptContextHistory } from "./group-history-window.js";
 import type {
   TelegramIngressMonitorOptions,
@@ -430,7 +437,7 @@ describe("Telegram durable ingress coalescing", () => {
     { kind: "album command", edited: "/reset", keepOriginal: true },
   ])(
     "uses pre-flush edits without changing command handling: $kind",
-    async (testCase, { signal }) => {
+    async (testCase, { signal, onTestFinished }) => {
       const group = testCase.kind.startsWith("group");
       const album = testCase.kind.startsWith("album");
       const forward = testCase.kind === "forward";
@@ -438,6 +445,20 @@ describe("Telegram durable ingress coalescing", () => {
       const batched = album || forward || fragment || testCase.kind === "batch";
       const nativeSkill = testCase.kind === "native skill";
       const hiddenSkill = testCase.kind === "hidden slash skill";
+      const textCommandsDisabled = testCase.kind === "album command";
+      if (textCommandsDisabled) {
+        const previous = getActivePluginRegistry();
+        setActivePluginRegistry(
+          createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
+        );
+        onTestFinished(() => {
+          if (previous) {
+            setActivePluginRegistry(previous);
+          } else {
+            resetPluginRuntimeStateForTest();
+          }
+        });
+      }
       const workspace = path.join(stateDir, "workspace");
       if (hiddenSkill) {
         const skillDir = path.join(workspace, "skills", "hiddenbuffer");
@@ -458,6 +479,7 @@ describe("Telegram durable ingress coalescing", () => {
               }
             : {}),
           ...(testCase.kind === "custom reset" ? { session: { resetTriggers: ["/fresh"] } } : {}),
+          ...(textCommandsDisabled ? { commands: { text: false } } : {}),
           agents: {
             entries: {
               main: {

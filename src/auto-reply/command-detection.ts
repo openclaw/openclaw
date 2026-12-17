@@ -1,3 +1,4 @@
+import { DEFAULT_RESET_TRIGGERS } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { matchPluginCommand } from "../plugins/commands.js";
 import type { prepareSkillCommandsForWorkspace } from "../skills/discovery/chat-commands.runtime.js";
@@ -96,6 +97,7 @@ export async function hasExecutableCommand(
     })();
     return workspaceSkills;
   };
+  const { resolveSessionResetCommand } = await import("./reply/session-reset-command.js");
   for (const candidate of typeof text === "string" ? [text] : text) {
     const raw = stripInboundMetadata(candidate.trim());
     if (options.groupContext && hasControlCommand(raw, cfg, options)) {
@@ -110,23 +112,22 @@ export async function hasExecutableCommand(
         )
       : raw;
     const body = normalizeCommandBody(prepared, { ...options, preserveArguments: true });
-    if (cfg.session?.resetTriggers?.length) {
-      const { resolveSessionResetCommand } = await import("./reply/session-reset-command.js");
-      const reset = resolveSessionResetCommand({
-        ctx: { ...options.groupContext, BotUsername: options.botUsername },
-        cfg,
-        agentId:
-          options.agentId ??
-          (await import("../agents/agent-scope-config.js")).resolveDefaultAgentId(cfg),
-        isGroup: Boolean(options.groupContext),
-        commandText: body,
-        rawText: raw,
-        resetTriggers: cfg.session.resetTriggers,
-        resetAuthorized: true,
-      });
-      if (reset.matchedResetTriggerLower) {
-        return true;
-      }
+    const reset = resolveSessionResetCommand({
+      ctx: { ...options.groupContext, BotUsername: options.botUsername },
+      cfg,
+      agentId:
+        options.agentId ??
+        (await import("../agents/agent-scope-config.js")).resolveDefaultAgentId(cfg),
+      isGroup: Boolean(options.groupContext),
+      commandText: body,
+      rawText: raw,
+      resetTriggers: cfg.session?.resetTriggers?.length
+        ? cfg.session.resetTriggers
+        : DEFAULT_RESET_TRIGGERS,
+      resetAuthorized: true,
+    });
+    if (reset.matchedResetTriggerLower) {
+      return true;
     }
     if (isAbortRequestText(body, options) || isBangCommandInput(body)) {
       return true;
