@@ -11,7 +11,11 @@ import {
 } from "../../infra/outbound/message-action-contracts.js";
 import { hasAcceptedMessageActionResult } from "../../infra/outbound/message-action-result-acceptance.js";
 import { resolveOutboundSessionRoute } from "../../infra/outbound/outbound-session.js";
-import { buildAgentMainSessionKey, buildAgentPeerSessionKey } from "../../routing/session-key.js";
+import {
+  buildAgentMainSessionKey,
+  buildAgentPeerSessionKey,
+  resolveLinkedDirectPeerId,
+} from "../../routing/session-key.js";
 import { readToolResultDetails } from "../tool-result-error.js";
 import { ToolInputError } from "./common.js";
 import { createSessionsSendTool } from "./sessions-send-tool.js";
@@ -90,15 +94,20 @@ export async function prepareMessageSendRun(params: {
     // Only a per-account, per-channel direct session holds just this chat. Broader DM scopes and
     // identity links share one session across accounts or channels.
     (route.chatType === "direct" &&
-      route.baseSessionKey !==
-        buildAgentPeerSessionKey({
-          agentId: params.agentId,
-          channel,
-          accountId: params.accountId,
-          peerKind: "direct",
-          peerId: route.peer.id,
-          dmScope: "per-account-channel-peer",
-        })) ||
+      (resolveLinkedDirectPeerId({
+        identityLinks: cfg.session?.identityLinks,
+        channel,
+        peerId: route.peer.id,
+      }) !== null ||
+        route.baseSessionKey !==
+          buildAgentPeerSessionKey({
+            agentId: params.agentId,
+            channel,
+            accountId: params.accountId,
+            peerKind: "direct",
+            peerId: route.peer.id,
+            dmScope: "per-account-channel-peer",
+          }))) ||
     route.sessionKey ===
       buildAgentMainSessionKey({ agentId: params.agentId, mainKey: cfg.session?.mainKey })
   ) {

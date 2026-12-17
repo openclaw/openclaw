@@ -237,6 +237,19 @@ describe("message send with run", () => {
       { sessionId: "linked-session", updatedAt: Date.now() },
     );
     await expect(prepare({ target: "user:U1" }, { cfg: linked })).rejects.toThrow(/of its own/);
+    const canonical = {
+      ...config,
+      session: {
+        ...config.session,
+        dmScope: "per-account-channel-peer",
+        identityLinks: { u1: ["slack:U1", "slack:U2"] },
+      },
+    } satisfies OpenClawConfig;
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey: "agent:main:slack:default:direct:u1" },
+      { sessionId: "canonical-session", updatedAt: Date.now() },
+    );
+    await expect(prepare({ target: "user:U1" }, { cfg: canonical })).rejects.toThrow(/of its own/);
   });
 
   it("refuses a direct chat whose session other accounts share", async () => {
