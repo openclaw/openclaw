@@ -525,6 +525,51 @@ describe("session-store-runtime", () => {
     },
   );
 
+  it.each(["apply", "prepare"])(
+    "applies timestamped delivery and title edits from %s while protecting copied titles",
+    async (write) => {
+      const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+      const latest = { ...scope, readConsistency: "latest" } as const;
+      const read = (accountId: string) =>
+        getSessionEntryAsync({
+          ...latest,
+          threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: 77 },
+        });
+      const update = (patch: Partial<SessionEntry>) =>
+        write === "apply"
+          ? applySessionEntryPatch({ ...scope, patch })
+          : prepareSessionEntryPatch({ ...scope, prepare: () => patch });
+      await seedMirroredTopic(scope.sessionKey);
+      const original = await read("alerts");
+      if (!original) {
+        throw new Error("Missing saved alerts topic");
+      }
+      const delivery = normalizeSessionDeliveryState({
+        context: { channel: "telegram", accountId: "work", to: "telegram:456", threadId: "77" },
+      });
+      expect.soft(original.topicNameRoute).toBeTruthy();
+      const { sessionId, updatedAt } = original;
+      await update({ sessionId, updatedAt, delivery, topicName: "Forecast" });
+      const renamed = await read("work");
+      expect.soft(renamed).toMatchObject({ topicName: "Forecast", topicNameSource: "explicit" });
+      expect.soft(renamed?.topicNameRoute).not.toBe(original.topicNameRoute);
+      expect.soft((await read("alerts"))?.topicName).toBe("Budget");
+      await update({ ...original, delivery, label: "Accounts" });
+      const active = await getSessionEntryAsync(latest);
+      expect.soft(active).toMatchObject({ topicName: "Forecast", label: "Accounts" });
+      await update({ sessionId, updatedAt: active?.updatedAt, delivery, topicName: undefined });
+      await update({ ...renamed, label: "Review" });
+      const cleared = await getSessionEntryAsync(latest);
+      expect.soft(cleared?.topicName).toBeUndefined();
+      expect.soft(cleared?.displayName).toBeUndefined();
+      expect.soft(cleared?.label).toBe("Review");
+      expect.soft((await read("alerts"))?.topicName).toBe("Budget");
+      await update({ ...original, label: "Restore" });
+      expect.soft((await getSessionEntryAsync(latest))?.topicName).toBe("Budget");
+      expect((await read("work"))?.topicName).toBeUndefined();
+    },
+  );
+
   it.each(["upsert", "apply", "prepare"] as const)(
     "keeps a cleared private title empty when replaying an older snapshot through %s",
     async (write) => {
@@ -554,7 +599,8 @@ describe("session-store-runtime", () => {
       if (!saved?.topicName) {
         throw new Error("Missing private title");
       }
-      expect(Boolean(saved.topicNameRoute)).toBe(!legacy);
+      expect(Boolean(loadInternalSessionEntry(scope)?.topicNameRoute)).toBe(!legacy);
+      expect(saved.topicNameRoute).toBeTruthy();
       const entry = { ...saved, label: "Quarterly review" };
       await applySessionEntryPatch({ ...scope, patch: { topicName: undefined } });
       if (write === "upsert") {

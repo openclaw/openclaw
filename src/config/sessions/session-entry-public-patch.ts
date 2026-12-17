@@ -85,23 +85,16 @@ export function preserveGenerationPrivateFields(
   }
   const { topicName, topicNameRoute, topicNameSource, otherThreadTitles } = persistedEntry;
   const writesDelivery = Object.hasOwn(publicPatch, "delivery");
-  // A partial patch can carry both identity fields. Only a returned title route or
-  // a legacy entry carrying delivery identifies a snapshot of the previous title.
-  const snapshot =
-    publicPatch.topicNameRoute !== undefined ||
-    (writesDelivery && publicPatch.sessionId !== undefined && publicPatch.updatedAt !== undefined);
+  // A returned title carries its owner, even when the owner is unknown (null).
+  // Delivery, sessionId and updatedAt are all valid fields of a deliberate patch.
+  const scopedSnapshot = publicPatch.topicNameRoute !== undefined;
   const delivery = writesDelivery ? publicPatch.delivery : persistedEntry.delivery;
-  const includesTitle = Object.hasOwn(publicPatch, "topicName");
-  const route = snapshot || includesTitle ? sessionThreadTitleRoute({ delivery }) : undefined;
-  const scoped = Boolean(
-    topicNameRoute !== undefined ||
-    otherThreadTitles ||
-    route ||
-    (writesDelivery &&
-      (snapshot || includesTitle) &&
-      sessionThreadTitleRoute({ delivery: persistedEntry.delivery })),
+  const writesTitle = !scopedSnapshot && Object.hasOwn(publicPatch, "topicName");
+  const route = writesTitle ? sessionThreadTitleRoute({ delivery }) : undefined;
+  const editScopedTitle = writesTitle && Boolean(
+    topicNameRoute !== undefined || otherThreadTitles || route ||
+    (writesDelivery && sessionThreadTitleRoute({ delivery: persistedEntry.delivery })),
   );
-  const scopedSnapshot = snapshot && (scoped || publicPatch.topicNameRoute !== undefined);
   const copiedTitle =
     scopedSnapshot && publicPatch.topicName && publicPatch.displayName === publicPatch.topicName;
   const presentation =
@@ -110,16 +103,11 @@ export function preserveGenerationPrivateFields(
     publicPatch.displayName !== persistedEntry.displayName
       ? { ...persistedEntry, displayName: publicPatch.displayName }
       : persistedEntry;
-  const writesTitle = !scopedSnapshot && includesTitle;
   const keepTitle = scopedSnapshot || (!writesTitle && (topicName || topicNameRoute !== undefined));
-  const editScopedTitle = writesTitle && scoped;
   const editTitle = editScopedTitle || (writesTitle && publicPatch.topicName !== topicName);
-  const nextDelivery =
-    scopedSnapshot && writesDelivery
-      ? deliveryWithoutMirroredTitle(publicPatch)
-      : editTitle
-        ? deliveryWithoutMirroredTitle({ topicName, topicNameRoute, delivery })
-        : delivery;
+  const nextDelivery = editTitle
+    ? deliveryWithoutMirroredTitle({ topicName, topicNameRoute, delivery })
+    : delivery;
   const patch: Partial<InternalSessionEntry> = {
     ...publicPatch,
     ...(!Object.hasOwn(publicPatch, "lifecycleRevision") &&
