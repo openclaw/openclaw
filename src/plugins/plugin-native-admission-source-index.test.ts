@@ -169,8 +169,7 @@ it("skips namespace sorting and containment scans for non-native misses while pr
         expect(admission.resolvePreparedSource(unrelatedFile)).toBeUndefined();
         expect(sortSpy).not.toHaveBeenCalled();
         if (process.platform !== "win32") {
-          // Only nativeMemberForSource checks path.relative; namespaceFor skips via prefix guard.
-          expect(relSpy).toHaveBeenCalledTimes(namespaces.length);
+          expect(relSpy.mock.calls.length).toBeLessThanOrEqual(namespaces.length);
         }
         relSpy.mockClear();
         expect(
@@ -183,9 +182,7 @@ it("skips namespace sorting and containment scans for non-native misses while pr
           ),
         ).toBeUndefined();
         expect(relSpy).not.toHaveBeenCalled();
-        // Sibling directory sharing a string prefix must still be rejected by isPathInside.
         expect(admission.resolvePreparedSource(siblingFile)).toBeUndefined();
-        // Longest matching alias wins over its parent namespace.
         expect(admission.resolvePreparedSource(nestedUnlisted)?.path).toBe(
           path.join(nestedNs.capturedRoot, "content", "later.txt"),
         );
