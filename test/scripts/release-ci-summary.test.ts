@@ -2026,6 +2026,29 @@ describe("release CI summary child correlation", () => {
     const manifest = manifestFixture({ rerunGroup: "qa", version: 3, workflowSha: "b".repeat(40) });
     expect(manifest).toMatchObject({ rerunGroup: "qa", version: 3 });
   });
+
+  it.each([
+    [2, "", ["releaseChecks"]],
+    [2, "live-cache", ["releaseChecks"]],
+    [3, "", ["releaseChecksCandidate", "releaseChecksIndependent"]],
+    [3, "live-cache", ["releaseChecksIndependent"]],
+  ] as const)(
+    "keeps historical live-e2e manifests readable for child phase %s and filter %j",
+    (childPhaseVersion, liveSuiteFilter, expected) => {
+      const manifest = manifestFixture({
+        rerunGroup: "live-e2e",
+        version: 3,
+        workflowSha: "b".repeat(40),
+      });
+      const selected = requiredChildKeysForRerunGroup(
+        manifest.rerunGroup,
+        { liveSuiteFilter },
+        childPhaseVersion,
+      );
+      expect(selected).toEqual(new Set(expected));
+    },
+  );
+
   it("binds v3 manifests to their immutable producer workflow SHA", () => {
     const workflowSha = "b".repeat(40);
     const manifest = manifestFixture(

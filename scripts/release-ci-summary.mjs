@@ -48,6 +48,7 @@ import {
   MAX_RELEASE_ARTIFACT_BYTES,
   normalizeReleaseCoveragePolicy,
   readReleaseJobListing,
+  recordedRerunGroupSelectsChild,
   releaseWatcherJobName,
   releaseCompositeJobsSha256,
   releaseChildSpec,
@@ -761,12 +762,17 @@ export function requiredChildKeysForRerunGroup(
   childPhaseVersion = 2,
 ) {
   const childKeys = childDispatchesForPhaseVersion(childPhaseVersion)
-    .filter((child) => releaseChildSpec(child.manifestKey).rerunGroups.includes(rerunGroup))
+    .filter((child) =>
+      recordedRerunGroupSelectsChild(releaseChildSpec(child.manifestKey), rerunGroup),
+    )
     .map((child) => child.manifestKey);
   if (childKeys.length === 0 && rerunGroup !== "build-only") {
     throw new Error(`release validation manifest rerun group is invalid: ${rerunGroup}`);
   }
   const selectedKeys = new Set(childKeys);
+  if (rerunGroup === "live-e2e" && String(validationInputs.liveSuiteFilter ?? "").trim()) {
+    selectedKeys.delete("releaseChecksCandidate");
+  }
   if (
     rerunGroup === "all" &&
     ((typeof validationInputs.npmTelegramPackageSpec === "string" &&

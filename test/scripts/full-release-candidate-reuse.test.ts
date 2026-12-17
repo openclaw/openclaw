@@ -748,6 +748,15 @@ describe("sealed full release candidate verification", () => {
     );
   });
 
+  it("verifies a candidate sealed by the retired producer workflow", async () => {
+    const manifest = structuredClone(fullReleaseCandidateManifestFixture());
+    const workflowPath = ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml";
+    manifest.producer.workflowPath = workflowPath;
+    manifest.publisher.workflowPath = workflowPath;
+    const { binding, verification } = await verificationFixture(manifest);
+    await expect(verifySealedFullReleaseCandidate(verification)).resolves.toEqual(binding);
+  });
+
   it("rechecks the exact evidence archive and producer tuple", async () => {
     const { archive, manifest, metadata, binding, verification } = await verificationFixture();
     await expect(

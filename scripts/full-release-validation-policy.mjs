@@ -1080,9 +1080,14 @@ function canonicalSkippedPlanChild(spec, { evidenceReuse, expected }) {
   };
 }
 
+export function recordedRerunGroupSelectsChild(spec, rerunGroup) {
+  const groups = rerunGroup === "live-e2e" ? ["qa-suites", "qa-docker"] : [rerunGroup];
+  return groups.some((group) => spec.rerunGroups.includes(group));
+}
+
 function executionPlanChildRequired(spec, rerunGroup) {
   if (spec.key !== "npmTelegram") {
-    return spec.rerunGroups.includes(rerunGroup);
+    return recordedRerunGroupSelectsChild(spec, rerunGroup);
   }
   return rerunGroup === "all" || rerunGroup === "npm-telegram";
 }
