@@ -201,6 +201,28 @@ it("routes only remote PDFs through the configured media proxy", async () => {
   );
 });
 
+it("rejects conflicting media and managed proxies only for remote PDFs", async () => {
+  const { pdf, loadSpy } = await native({
+    config: {
+      ...pdfConfig(ANTHROPIC),
+      proxy: { proxyUrl: "http://proxy-a.example.org:3128" },
+      tools: { media: { remoteProxyUrl: "http://proxy-b.example.org:3128" } },
+    },
+    workspaceDir: agentDir,
+  });
+  vi.stubEnv("OPENCLAW_PROXY_ACTIVE", "1");
+  try {
+    await expect(pdf.execute("pdf", { pdf: "https://example.org/file.pdf" })).rejects.toThrow(
+      "Unset tools.media.remoteProxyUrl",
+    );
+    expect(loadSpy).not.toHaveBeenCalled();
+    await pdf.execute("pdf", { pdf: await writePdf("local.pdf", agentDir) });
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 it("passes web_fetch SSRF policy to remote PDF loading and marks the result as network content", async () => {
   const { pdf, loadSpy } = await native({
     config: {

@@ -48,6 +48,10 @@ To route only HTTPS downloads by `pdf` and `view_image`, set
 Leave it unset to keep the existing download route. This setting does not
 change model requests, local file access, or sandbox restrictions.
 
+If managed routing is active (for example, through `proxy.proxyUrl` or
+`OPENCLAW_PROXY_URL`), leave `tools.media.remoteProxyUrl` unset. With both
+enabled, `pdf` and `view_image` reject remote downloads before connecting.
+
 Use a trusted proxy that checks the destination after DNS resolution and
 blocks private networks. OpenClaw still applies the configured SSRF policy
 to the requested URL and redirects. The explicit proxy requires HTTPS targets

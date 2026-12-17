@@ -531,7 +531,7 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "tools.media.models":
     "Media-understanding model list. Use image, audio, or video capability tags on every entry so each pipeline selects only compatible fallbacks.",
   "tools.media.remoteProxyUrl":
-    "HTTP(S) forward proxy for HTTPS downloads by pdf and view_image. Use a trusted proxy that blocks private destinations. Local files and model requests keep their existing routes.",
+    "HTTP(S) forward proxy for HTTPS downloads by pdf and view_image. Leave unset when managed proxy routing is active or remote downloads will fail. Use a trusted proxy that blocks private destinations. Local files and model requests keep their existing routes.",
   "tools.media.concurrency":
     "Maximum number of concurrent media understanding operations per turn across image, audio, and video tasks. Lower this in resource-constrained deployments to prevent CPU/network saturation.",
   "tools.media.image.enabled":

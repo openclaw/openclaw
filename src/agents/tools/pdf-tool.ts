@@ -48,7 +48,7 @@ import { coerceImageModelConfig } from "./image-tool.helpers.js";
 import {
   buildMediaReferenceDetails,
   buildTextToolResult,
-  REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS,
+  resolveRemoteMediaDownloadOptions,
   resolveMediaToolSandboxConfig,
   resolveMediaToolReferenceAccess,
   resolveMediaAnalysisParams,
@@ -245,12 +245,7 @@ export function createPdfTool(options?: {
           : {
               localRoots,
               ...(options?.workspaceDir ? { workspaceDir: options.workspaceDir } : {}),
-              ...(isHttpUrl
-                ? {
-                    readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS,
-                    proxyUrl: options?.config?.tools?.media?.remoteProxyUrl,
-                  }
-                : {}),
+              ...(isHttpUrl ? resolveRemoteMediaDownloadOptions(options?.config) : {}),
               ssrfPolicy: remoteMediaSsrfPolicy,
               ...(signal ? { requestInit: { signal } } : {}),
             }),
