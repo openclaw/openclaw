@@ -39,8 +39,13 @@ import {
 } from "./action-params.js";
 import { isTelegramInlineButtonsEnabled } from "./inline-buttons.js";
 import { rejectTelegramNativeButtonParams } from "./native-button-params.js";
+import {
+  matchesTelegramTopicAddress,
+  normalizeTelegramChatId,
+  parseTelegramTarget,
+  telegramThreadParent,
+} from "./targets.js";
 import { resolveTelegramAccountBotId } from "./token.js";
-import { matchesTelegramTopicAddress, normalizeTelegramChatId, parseTelegramTarget, telegramThreadParent } from "./targets.js";
 import {
   buildTelegramConversationId,
   resolveTelegramDeliveryThread,

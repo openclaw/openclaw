@@ -100,14 +100,21 @@ export async function registerConfirmedThread(
 ) {
   params.assertCurrent();
   const observedAt = Date.now();
-  const identity = await resolveDirectoryIdentity(params, params.entry, "observed", params.entry.threadOwnerId);
+  const identity = await resolveDirectoryIdentity(
+    params,
+    params.entry,
+    "observed",
+    params.entry.threadOwnerId,
+  );
   if (!identity || identity.threadId !== params.entry.threadId) {
     throw new Error("A confirmed thread could not be routed to its original address.");
   }
   const prepared = await prepareConversationRouteEligibilitiesForAgent({
     config: params.config,
     agentId: params.agentId,
-    conversations: [{ ...identity, target: identity.deliveryTarget, threadOwnerId: params.entry.threadOwnerId }],
+    conversations: [
+      { ...identity, target: identity.deliveryTarget, threadOwnerId: params.entry.threadOwnerId },
+    ],
   });
   try {
     const authorize = () => {

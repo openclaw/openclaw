@@ -30,7 +30,11 @@ import type {
   TelegramSendResult,
 } from "./send-message-types.js";
 import { recordSentMessage } from "./sent-message-cache.js";
-import { matchesTelegramTopicAddress, parseTelegramTarget, resolveTelegramTargetChatType } from "./targets.js";
+import {
+  matchesTelegramTopicAddress,
+  parseTelegramTarget,
+  resolveTelegramTargetChatType,
+} from "./targets.js";
 import { resolveTelegramSendThreadSpec } from "./thread-spec.js";
 
 type PreparedTelegramOutbound = {
@@ -220,10 +224,9 @@ export async function prepareTelegramOutbound(params: {
     requestedThreadId: params.thread?.messageThreadId,
     chatId,
     threadSpec,
-    promptThread:
-      matchesTelegramTopicAddress(target, threadSpec?.id)
-        ? { successfulSendThread: threadSpec }
-        : { contextThread: threadSpec },
+    promptThread: matchesTelegramTopicAddress(target, threadSpec?.id)
+      ? { successfulSendThread: threadSpec }
+      : { contextThread: threadSpec },
     threadParams,
     request:
       params.wrapChatNotFound === false

@@ -42,14 +42,20 @@ function expectActions(
 
 describe("telegram actions contract", () => {
   it("scopes confirmed private addresses to the selected bot", () => {
-    const project = (botToken: string) => telegramPlugin.threading?.resolveConfirmedThread?.({
-      cfg: telegramConfig({ accounts: { default: { botToken: "123456:fixture" }, work: { botToken } } }),
-      accountId: "work",
-      action: "topic-create",
-      params: { to: "405" },
-      result: { ok: true, chatId: "405", topicId: 7 },
+    const project = (botToken: string) =>
+      telegramPlugin.threading?.resolveConfirmedThread?.({
+        cfg: telegramConfig({
+          accounts: { default: { botToken: "123456:fixture" }, work: { botToken } },
+        }),
+        accountId: "work",
+        action: "topic-create",
+        params: { to: "405" },
+        result: { ok: true, chatId: "405", topicId: 7 },
+      });
+    expect(project("654321:work-fixture")).toMatchObject({
+      id: "405:topic:7",
+      threadOwnerId: "654321",
     });
-    expect(project("654321:work-fixture")).toMatchObject({ id: "405:topic:7", threadOwnerId: "654321" });
     expect(project("654321:rotated")).toEqual(project("654321:work-fixture"));
     expect(() => project("unknown")).toThrow(/bot identity/);
   });
