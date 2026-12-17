@@ -634,6 +634,41 @@ describe("usage archive identity", () => {
     });
   });
 
+  it("keeps a normalized registered archive distinct from a primary with the same basename", async () => {
+    const manager = transcript(29);
+    const sessionId = manager.getSessionId();
+    const scope = scopeFor("./" + sessionId);
+    await seed(scope, 17);
+    await deleteSessionEntryLifecycle({
+      agentId: scope.agentId,
+      storePath: scope.storePath,
+      archiveTranscript: true,
+      target: { canonicalKey: scope.sessionKey, storeKeys: [scope.sessionKey] },
+    });
+    const archive = expectDefined((await listTranscripts("main"))[0], "registered archive");
+    expect(archive.sessionId).toBe(scope.sessionId);
+    expect(path.basename(archive.sourcePath).startsWith(sessionId + ".jsonl.deleted.")).toBe(true);
+    const primary = path.join(state.sessionsDir(), sessionId + ".jsonl");
+    await fs.writeFile(primary, serialize(manager));
+    await expectTotal("main", 46);
+    const archived = { sessionFile: archive.sourcePath, sessionId: scope.sessionId };
+    const live = { sessionFile: primary, sessionId };
+    for (const target of [archived, live]) {
+      await refreshCostUsageCacheForAgent({ ...main, sessionFiles: [target.sessionFile] });
+      expect(
+        await cachedSessions({ ...main, sessions: [archived, live], requestRefresh: false }),
+      ).toMatchObject({
+        summaries: [{ totalTokens: 17 }, { totalTokens: 29 }],
+        cacheStatus: { status: "fresh", cachedFiles: 2, pendingFiles: 0 },
+      });
+      expect(
+        readRollups("main")
+          .map((row) => row.key)
+          .toSorted(),
+      ).toEqual([archive.sourcePath, primary].toSorted());
+    }
+  });
+
   it("counts a live transcript and its compressed replacements once across refreshes", async () => {
     const { manager, sessionFile, sessionId } = await archiveFixture();
     const primary = path.join(state.sessionsDir(), sessionId + ".jsonl");

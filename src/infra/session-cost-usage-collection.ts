@@ -185,6 +185,9 @@ async function readUsageCostSqliteFiles(
   markers: SqliteSessionFileMarker[],
   access: UsageCostCollectionAccess,
 ): Promise<Array<UsageCostSqliteFile | undefined>> {
+  if (markers.length === 0) {
+    return [];
+  }
   const statsByIndex = await access.readSqliteStats(markers);
   return markers.map((marker, index): UsageCostSqliteFile | undefined => {
     const stats = statsByIndex[index];
@@ -214,14 +217,18 @@ type UsageCostSqliteEntry = Pick<
 >;
 
 export function resolveUsageCostTranscriptSourcePath(
-  source: Pick<UsageCostTranscriptFile, "kind" | "sourcePath">,
+  source: Pick<UsageCostTranscriptFile, "kind" | "sourcePath" | "sessionId">,
 ): string {
   const { sourcePath } = source;
   if (source.kind === "sqlite" || sourcePath.endsWith(".jsonl")) {
     return sourcePath;
   }
   const id = parseUsageCountedSessionIdFromFileName(path.basename(sourcePath));
-  return id ? path.join(path.dirname(sourcePath), id + ".jsonl") : sourcePath;
+  // A registered ID can normalize to another session's basename. Keep its
+  // physical archive key instead of treating that session as its primary.
+  return id && (source.sessionId === undefined || source.sessionId === id)
+    ? path.join(path.dirname(sourcePath), id + ".jsonl")
+    : sourcePath;
 }
 
 export async function listUsageCountedTranscriptFiles(
@@ -302,26 +309,15 @@ export async function readUsageCostTranscriptSourceStats(
   return [...files, ...sqliteFiles.filter((file) => file !== undefined)];
 }
 
-async function resolveUsageCostTranscriptSource(
-  sourcePath: string,
-  access: UsageCostCollectionAccess,
-): Promise<UsageCostTranscriptSource | undefined> {
-  const marker = parseSqliteSessionFileMarker(sourcePath);
-  if (marker) {
-    return (await readUsageCostSqliteFiles([marker], access))[0];
-  }
+async function readUsageJsonlSource(sourcePath: string): Promise<UsageCostJsonlSource | undefined> {
   if (sessionArchiveCachePrefix(sourcePath)) {
     return undefined;
   }
   try {
-    const primary = resolveUsageCostTranscriptSourcePath({ kind: "jsonl", sourcePath });
-    const sibling =
-      primary !== sourcePath && (await fs.promises.lstat(primary).catch(ignoreMissingPath));
-    const live = sibling && sibling.isFile();
-    const stats = live ? sibling : await fs.promises.stat(sourcePath);
+    const stats = await fs.promises.stat(sourcePath);
     return {
       kind: "jsonl",
-      sourcePath: live ? primary : sourcePath,
+      sourcePath,
       sessionId: parseUsageCountedSessionIdFromFileName(path.basename(sourcePath)) ?? undefined,
       mtimeMs: stats.mtimeMs,
       stats,
@@ -351,7 +347,7 @@ async function resolveUsageCostTranscriptSources(
       const file = requestedSource(sqliteFiles[sqliteIndex++], index);
       return async () => file;
     }
-    return () => resolveUsageCostTranscriptSource(sessionFile, access);
+    return () => readUsageJsonlSource(sessionFile);
   });
   const { results, hasError, firstError } = await runTasksWithConcurrency({
     tasks,
@@ -423,20 +419,24 @@ export async function resolveUsageCostTranscriptPaths(
   sessionFiles: readonly string[],
   access: UsageCostCollectionAccess,
 ): Promise<Array<string | undefined>> {
-  const { results, hasError, firstError } = await runTasksWithConcurrency({
-    tasks: sessionFiles.map((sessionFile) => async () => {
-      const marker = parseSqliteSessionFileMarker(sessionFile);
-      if (marker) {
-        const storePath = access.resolveSqliteStorePath(marker.agentId, marker.storePath);
-        return formatSqliteSessionFileMarker({ ...marker, storePath });
-      }
-      const source = await resolveUsageCostTranscriptSource(sessionFile, access);
-      return source && resolveUsageCostTranscriptSourcePath(source);
-    }),
-    limit: USAGE_COST_TRANSCRIPT_STAT_CONCURRENCY,
+  const jsonl: number[] = [];
+  const paths = sessionFiles.map((sessionFile, index) => {
+    const marker = parseSqliteSessionFileMarker(sessionFile);
+    if (!marker) {
+      jsonl.push(index);
+      return undefined;
+    }
+    const storePath = access.resolveSqliteStorePath(marker.agentId, marker.storePath);
+    return formatSqliteSessionFileMarker({ ...marker, storePath });
   });
-  if (hasError) {
-    throw firstError;
+  if (jsonl.length) {
+    const files = await resolveUsageCostTranscriptFiles(
+      jsonl.map((index) => sessionFiles[index]!),
+      access,
+    );
+    for (const [position, index] of jsonl.entries()) {
+      paths[index] = files[position]?.filePath;
+    }
   }
-  return results;
+  return paths;
 }

@@ -57,7 +57,7 @@ export function createSupersededArchiveKeyResolver(
       continue;
     }
     for (const sourcePath of [file.sourcePath, ...(file.aliases ?? [])]) {
-      if (sourcePath === key) {
+      if (sourcePath === key && !sourcePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)) {
         continue;
       }
       currentKeys.set(
