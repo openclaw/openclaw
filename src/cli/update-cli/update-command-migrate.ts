@@ -44,7 +44,10 @@ import {
   isAgentDatabaseCorruptionRefusal,
 } from "../../state/agent-database-admission.js";
 import { withArtifactPreservingStateReads } from "../../state/artifact-preserving-state-reads.js";
-import { getOpenClawDatabaseReadinessFailure } from "../../state/openclaw-database-preflight.js";
+import {
+  getIndeterminateAgentDatabaseId,
+  getOpenClawDatabaseReadinessFailure,
+} from "../../state/openclaw-database-preflight.js";
 import { VERSION } from "../../version.js";
 import { measureGatewayBootstrapStep } from "../startup-trace.js";
 import { automaticallyCleanUpdateRecovery } from "./automatic-cleanup.js";
@@ -184,7 +187,12 @@ export async function updateMigrateCommand(backupRoot: string): Promise<void> {
   const preflight = await measure("schema-preflight", () => prepareDoctorDatabasePreflight());
   const corrupt = [
     ...preflight.indeterminate.map(
-      (row) => [row.agentId, row.path, getOpenClawDatabaseReadinessFailure(row)] as const,
+      (row) =>
+        [
+          getIndeterminateAgentDatabaseId(row),
+          row.path,
+          getOpenClawDatabaseReadinessFailure(row),
+        ] as const,
     ),
     ...(preflight.agentRefusals ?? []).map(
       (refusal) =>

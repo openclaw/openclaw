@@ -84,6 +84,13 @@ export { preflightOpenClawStateDatabasePath } from "./openclaw-database-prefligh
 export { OpenClawDatabaseSchemaPreflightError } from "./openclaw-database-preflight.messages.js";
 
 const indeterminateCauses = new WeakMap<IndeterminateOpenClawDatabase, unknown>();
+const indeterminateAgentIds = new WeakMap<IndeterminateOpenClawDatabase, string>();
+
+export function getIndeterminateAgentDatabaseId(
+  database: IndeterminateOpenClawDatabase,
+): string | undefined {
+  return database.agentId ?? indeterminateAgentIds.get(database);
+}
 
 export function getOpenClawDatabaseReadinessFailure(
   database: IndeterminateOpenClawDatabase,
@@ -675,9 +682,11 @@ export async function preflightOpenClawDatabaseSchemas(
           kind: "agent",
           path: agentPath,
           reason: formatErrorMessage(error),
-          ...(row.agentId ? { agentId: row.agentId } : {}),
         };
         indeterminateCauses.set(failure, error);
+        if (row.agentId) {
+          indeterminateAgentIds.set(failure, row.agentId);
+        }
         inspection.indeterminate.push(failure);
       } finally {
         if (agentSnapshot) {
