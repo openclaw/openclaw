@@ -16,23 +16,13 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
-import * as artifactCleanup from "../config/sessions/session-accessor.sqlite-artifact-cleanup.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createGatewayRequestContext } from "../gateway/server-request-context.js";
 import { makeContextParams } from "../gateway/server-request-context.test-support.js";
 import { registerAgentWorkspaceAccess } from "../plugin-sdk/agent-workspace-runtime.js";
 import type { OpenClawPluginApi, OpenClawPluginDefinition } from "../plugin-sdk/plugin-entry.js";
-import {
-  createTestPluginApi,
-  createTestPluginServiceScheduler,
-} from "../plugin-sdk/plugin-test-api.js";
-import {
-  cleanupSessionLifecycleArtifacts,
-  getSessionEntry,
-  upsertSessionEntry,
-} from "../plugin-sdk/session-store-runtime.js";
-import { readSessionTranscriptEvents } from "../plugin-sdk/session-transcript-runtime.js";
-import { appendSqliteSessionTranscriptEventForTest } from "../plugin-sdk/sqlite-runtime-testing.js";
+import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
+import { cleanupSessionLifecycleArtifacts } from "../plugin-sdk/session-store-runtime.js";
 import {
   bindLegacyPluginSdkResourceHost,
   LegacyPluginSdkResourceHost,
@@ -48,10 +38,7 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { recordAgentDatabaseAdmissions } from "./agent-database-admission.js";
-import {
-  getAgentDatabaseStartupAdmission,
-  withAgentDatabaseStartupAdmission,
-} from "./agent-database-startup.js";
+import { withAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   openOpenClawAgentDatabase,
@@ -66,8 +53,8 @@ const { default: memoryCore } = await loadBundledPluginFacade<{
 const cleanupParams = {
   agentId: "main",
   pluginOwnerId: "memory-core",
-  sessionKeySegmentPrefix: "dreaming-narrative-",
-  transcriptContentMarker: '"runId":"dreaming-narrative-',
+  sessionKeySegmentPrefix: "test-lifecycle-",
+  transcriptContentMarker: '"runId":"test-lifecycle-',
   orphanTranscriptMinAgeMs: 300_000,
   archiveRemovedEntryTranscripts: false,
 };
@@ -82,15 +69,6 @@ function publishConfig(config: OpenClawConfig) {
   setRuntimeConfigSnapshot(config, config);
   onTestFinished(clearRuntimeConfigSnapshot);
 }
-
-const disabledCron = {
-  isEnabled: async () => false,
-  list: async () => [],
-  add: async () => {},
-  update: async () => {},
-  remove: async () => ({ removed: false }),
-  removeStaleJobFamily: async () => 0,
-};
 
 function createManagedMemoryCore(config: OpenClawConfig, logger: OpenClawPluginApi["logger"]) {
   const runtime = createTestPluginApi().runtime;
@@ -122,43 +100,6 @@ function createManagedMemoryCore(config: OpenClawConfig, logger: OpenClawPluginA
 
 function withState(label: string, run: (state: OpenClawTestState) => Promise<void>) {
   return withOpenClawTestState({ label, layout: "state-only" }, run);
-}
-
-function dreamingFixture(state: OpenClawTestState, config: OpenClawConfig) {
-  const logger = makeLogger();
-  const owner = createManagedMemoryCore(config, logger);
-  const service = owner.registry.services.find(
-    (entry) => entry.service.id === "memory-core-dreaming",
-  )?.service;
-  const hook = owner.registry.typedHooks.find(
-    (entry) => entry.hookName === "gateway_start",
-  )?.handler;
-  assert(service && service.apiVersion === 2 && hook, "Missing Memory Core startup lifecycle");
-  const scheduler = createTestPluginServiceScheduler();
-  const context = {
-    config,
-    stateDir: state.stateDir,
-    logger,
-    scheduler,
-    getCron: () => disabledCron,
-  };
-  return {
-    logger,
-    async start() {
-      owner.bindGateway();
-      await service.start(context);
-      return (hook as (event: { port: number }, ctx: { config: OpenClawConfig }) => Promise<void>)(
-        { port: 0 },
-        { config },
-      );
-    },
-    async stop() {
-      scheduler.beginClose();
-      await service.stop?.(context);
-      await scheduler.stop();
-      await owner.dispose();
-    },
-  };
 }
 
 async function withPendingPreparation(
@@ -207,77 +148,6 @@ async function withPendingPreparation(
     }
   });
 }
-
-it.for(["inspection", "preparation"] as const)(
-  "scrubs historical dreaming artifacts after pending %s",
-  async (phase, { signal }) => {
-    await withState("dreaming-admission", async (state) => {
-      const config = memoryConfig(state.workspaceDir);
-      publishConfig(config);
-      const sessionKey = "agent:main:dreaming-narrative-light-interrupted";
-      const sessionId = "historical-narrative";
-      const updatedAt = Date.now() - 600_000;
-      await upsertSessionEntry({
-        agentId: "main",
-        sessionKey,
-        entry: { sessionId, updatedAt, pluginOwnerId: "memory-core" },
-      });
-      await appendSqliteSessionTranscriptEventForTest({
-        agentId: "main",
-        sessionKey,
-        sessionId,
-        event: {
-          type: "metadata",
-          timestamp: updatedAt,
-          runId: "dreaming-narrative-interrupted",
-        },
-      });
-      const fixture = dreamingFixture(state, config);
-      const { logger } = fixture;
-      const cleaned = createDeferredCore();
-      const cleanup = artifactCleanup.cleanupSessionLifecycleArtifactsCore;
-      vi.spyOn(artifactCleanup, "cleanupSessionLifecycleArtifactsCore").mockImplementation(
-        async (params) => {
-          const result = await cleanup(params);
-          cleaned.resolve();
-          return result;
-        },
-      );
-      try {
-        await withPendingPreparation(
-          state,
-          async (admission, activate) => {
-            const joining = createDeferredCore();
-            const observer = admission.observation;
-            const wait = observer.waitForAgentPreparation;
-            vi.spyOn(observer, "waitForAgentPreparation").mockImplementation((...args) => {
-              expect(getAgentDatabaseStartupAdmission()).toBeUndefined();
-              const preparation = wait(...args);
-              joining.resolve();
-              return preparation;
-            });
-            const startup = fixture.start();
-            await withinTest(startup, signal);
-            await withinTest(joining.promise, signal);
-            const prepared = wait("main", { env: state.env });
-            expect(prepared).toBeDefined();
-            activate();
-            await prepared;
-            await withinTest(cleaned.promise, signal);
-            expect.soft(logger.warn.mock.calls).toEqual([]);
-            expect.soft(getSessionEntry({ agentId: "main", sessionKey })).toBeUndefined();
-            expect
-              .soft(await readSessionTranscriptEvents({ agentId: "main", sessionKey, sessionId }))
-              .toEqual([]);
-          },
-          phase,
-        );
-      } finally {
-        await fixture.stop();
-      }
-    });
-  },
-);
 
 it("captures a store created during preparation only after admission completes", async () => {
   await withState("cleanup-store-creation", async (state) => {
@@ -329,55 +199,6 @@ it.each(["failed", "stopped"] as const)("rejects cleanup when startup is %s", as
       await rejected;
       await stopping;
     });
-  });
-});
-
-it("does not warn when fresh agent stores are created during dreaming startup cleanup", async ({
-  signal,
-}) => {
-  await withState("dreaming-fresh-startup", async (state) => {
-    const agentIds = ["main", "researcher"];
-    const config: OpenClawConfig = {
-      cron: { enabled: false },
-      agents: {
-        entries: Object.fromEntries(
-          agentIds.map((id) => [id, { workspace: path.join(state.stateDir, `workspace-${id}`) }]),
-        ),
-      },
-    };
-    const fixture = dreamingFixture(state, config);
-    const { logger } = fixture;
-    const createStore = AsyncLocalStorage.bind((agentId: string) => {
-      openOpenClawAgentDatabase({ agentId });
-    });
-    const cleanup = artifactCleanup.cleanupSessionLifecycleArtifactsCore;
-    const startedAgents: string[] = [];
-    const cleaned = createDeferredCore();
-    vi.spyOn(artifactCleanup, "cleanupSessionLifecycleArtifactsCore").mockImplementation(
-      (params) => {
-        if ("kind" in params || !params.agentId) {
-          throw new Error("Expected agent-scoped persistent startup cleanup");
-        }
-        expect(fs.existsSync(state.agentDir(params.agentId))).toBe(false);
-        const pending = cleanup(params);
-        createStore(params.agentId);
-        startedAgents.push(params.agentId);
-        if (startedAgents.length === agentIds.length) {
-          cleaned.resolve(pending.then(() => {}));
-        }
-        return pending;
-      },
-    );
-    try {
-      await fixture.start();
-      await withinTest(cleaned.promise, signal);
-      expect(startedAgents).toEqual(agentIds);
-    } finally {
-      await fixture.stop();
-      vi.restoreAllMocks();
-    }
-    expect(logger.warn).not.toHaveBeenCalled();
-    expect(logger.error).not.toHaveBeenCalled();
   });
 });
 

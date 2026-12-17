@@ -106,6 +106,18 @@ function retainMeasuredBuckets(
       merged[key] = known[key];
     }
   }
+  // Inheriting a numeric read bucket also inherits its coverage. An
+  // authoritative read, even zero, replaces both.
+  if (normalized.cacheRead === undefined && !report.cacheTelemetry && known.cacheTelemetry) {
+    merged.cacheTelemetry = known.cacheTelemetry;
+    if (
+      known.cacheUnmeasuredInput !== undefined &&
+      merged.input === known.input &&
+      merged.cacheWrite === known.cacheWrite
+    ) {
+      merged.cacheUnmeasuredInput = known.cacheUnmeasuredInput;
+    }
+  }
   return USAGE_COST_COMPONENTS.reduce((sum, key) => sum + (merged[key] ?? 0), 0) <= report.total
     ? merged
     : report;

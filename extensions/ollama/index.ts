@@ -84,6 +84,7 @@ import {
 import { registerOllamaPullGatewayMethods } from "./src/pull-gateway.js";
 import {
   buildAppGuidedOllamaModel,
+  createOllamaSetupModelLookup,
   findAvailableOllamaModelName,
   orderPreferredOllamaModelIds,
 } from "./src/setup-model-selection.js";
@@ -199,11 +200,8 @@ async function discoverAppGuidedOllamaModel(
     return null;
   }
   const configuredModels = connection.existing?.models ?? [];
-  const requestedConfiguredModel = requestedModelId
-    ? configuredModels.find(
-        (candidate) => findAvailableOllamaModelName(candidate.id, [requestedModelId]) !== undefined,
-      )
-    : undefined;
+  const configuredModel = createOllamaSetupModelLookup(configuredModels, connection.baseUrl);
+  const requestedConfiguredModel = requestedModelId ? configuredModel(requestedModelId) : undefined;
   const requestOptions = {
     ...connection.discoveryAccess,
     ...(ctx.signal ? { signal: ctx.signal } : {}),
@@ -252,7 +250,9 @@ async function discoverAppGuidedOllamaModel(
       },
       showInfo,
       configuredCloudModel,
-      configuredMaxTokens: requestedConfiguredModel?.maxTokens,
+      configuredModel: configuredModel(candidateId),
+      providerApi: connection.existing?.api,
+      providerMaxTokens: connection.existing?.maxTokens,
     });
     if (model) {
       break;

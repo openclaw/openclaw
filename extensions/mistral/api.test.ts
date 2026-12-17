@@ -8,6 +8,7 @@ import {
   MISTRAL_SMALL_4_ID,
   MISTRAL_SMALL_LATEST_ID,
 } from "./api.js";
+import { buildMistralProvider } from "./provider-catalog.js";
 import { resolveThinkingProfile } from "./provider-policy-api.js";
 
 const transportCompat = {
@@ -30,7 +31,7 @@ function mistralRequestParams(
       ...applyMistralModelCompat(model),
     }),
     emptyContext,
-    { reasoningEffort },
+    { reasoningEffort, temperature: 0 },
   );
 }
 
@@ -291,6 +292,30 @@ describe("applyMistralModelCompat", () => {
 });
 
 describe("mistral reasoning_effort request shape", () => {
+  it.each(["mistral-5-flash", "mistral-5-0-flash", "mistral-5-nano", "mistral-5-0-nano"])(
+    "omits temperature and maps required reasoning for %s",
+    (id) => {
+      const model = buildMistralProvider().models.find((row) => row.id === id);
+      expect(model).toMatchObject({
+        reasoning: true,
+        input: ["text", "image"],
+        contextWindow: 1_048_576,
+      });
+      for (const [level, effort] of [
+        ["off", "low"],
+        ["low", "low"],
+        ["medium", "high"],
+        ["high", "high"],
+        ["xhigh", "max"],
+        ["max", "max"],
+      ] as const) {
+        const params = mistralRequestParams({ ...model }, level);
+        expect(params).not.toHaveProperty("temperature");
+        expect(params.reasoning_effort).toBe(effort);
+      }
+    },
+  );
+
   it("sends the mapped effort for a bundled reasoning row", () => {
     expect(
       mistralRequestParams({ id: MISTRAL_SMALL_LATEST_ID, reasoning: true }, "high"),

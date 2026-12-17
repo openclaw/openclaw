@@ -12,6 +12,7 @@ import {
 } from "../../media/media-facts.js";
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import { isSteeredTurnInput } from "../../sessions/user-turn-transcript.metadata.js";
+import { isSchedulerNoticeContextMessage } from "../../shared/transcript-model-context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { createReplayAnswerPredicate } from "../embedded-agent-runner/replay-history-sanitization.js";
 import { deriveContextPromptTokens, normalizeUsage } from "../usage.js";
@@ -128,6 +129,8 @@ export function resolveHandoffMaxBytes(params: {
     resolveContextHandoffLimits(params.config),
   );
 }
+
+const SCHEDULER_NOTICE_ITEM_ROLE = "schedulerNotice";
 
 type HandoffItem<T> = {
   value: T;
@@ -997,12 +1000,17 @@ export function selectSwitchView(params: {
       const elidedResult = stubHandoffToolResult(message, id, historyTool);
       elided ||= elidedResult !== message;
       const stubbed = withoutContextUsage(elidedResult);
+      const answersNotice = group?.role === SCHEDULER_NOTICE_ITEM_ROLE && message.role === "user";
       if (
         group &&
-        ((message.role !== "user" && message.role !== "assistant") ||
+        (answersNotice ||
+          (message.role !== "user" && message.role !== "assistant") ||
           insidePair(index) ||
           (message.role === "user" && isLateMedia(message)))
       ) {
+        if (answersNotice) {
+          group.role = "user";
+        }
         group.value.push(stubbed);
         group.bytes += measure(stubbed);
         group.count = (group.count ?? 1) + 1;
@@ -1011,7 +1019,8 @@ export function selectSwitchView(params: {
       }
       items.push({
         value: [stubbed],
-        role: message.role,
+        // A quoted scheduler notice travels with the reply after it and never takes a user pin.
+        role: isSchedulerNoticeContextMessage(message) ? SCHEDULER_NOTICE_ITEM_ROLE : message.role,
         bytes: measure(stubbed),
         ids: id ? [id] : [],
       });
