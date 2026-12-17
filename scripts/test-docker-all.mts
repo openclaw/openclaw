@@ -476,17 +476,11 @@ export function githubWorkflowRerunCommand(
     "-f",
     `ref=${shellQuote(ref)}`,
     "-f",
-    "include_repo_e2e=false",
-    "-f",
     `include_release_path_suites=${releasePath ? "true" : "false"}`,
     "-f",
     "include_openwebui=false",
     "-f",
     `docker_lanes=${shellQuote(laneNames.join(" "))}`,
-    "-f",
-    "include_live_suites=false",
-    "-f",
-    "live_models_only=false",
   ];
   if (allowUnreleasedChangelog) {
     fields.push("-f", "allow_unreleased_changelog=true");

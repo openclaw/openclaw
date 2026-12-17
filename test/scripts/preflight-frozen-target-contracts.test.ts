@@ -218,7 +218,6 @@ describe("update-channel switch contracts", () => {
         const request = buildFrozenTargetWorkflowRequest({
           ADMISSION_INPUTS: JSON.stringify({
             docker_lanes: "update-channel-switch",
-            include_live_suites: false,
             include_release_path_suites: false,
             release_profile: "beta",
           }),

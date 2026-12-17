@@ -23,8 +23,6 @@ scenario:
       liveRunner: docker
       releaseProfiles:
         - full
-      suiteGroup: docker-live-models
-      provider: opencode-go
     args:
       - --scenario
       - live-models-opencode-go-docker

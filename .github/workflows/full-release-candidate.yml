@@ -135,10 +135,8 @@ jobs:
       package_only: ${{ fromJSON(inputs.request_json).packageOnly == true }}
       package_published: ${{ fromJSON(inputs.request_json).packagePublished }}
       release_soak: ${{ fromJSON(inputs.request_json).releaseSoak }}
-      include_repo_e2e: false
       include_release_path_suites: false
       include_openwebui: false
-      include_live_suites: false
       enable_prepublish_plugin_registry: true
       published_upgrade_survivor_scenarios: ${{ join(fromJSON(inputs.request_json).upgradeSurvivorScenarios, ',') }}
       published_upgrade_survivor_baseline: ${{ fromJSON(inputs.request_json).upgradeBaseline }}

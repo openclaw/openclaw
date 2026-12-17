@@ -25,7 +25,6 @@ scenario:
       liveRunner: media
       releaseProfiles:
         - full
-      suiteGroup: native-live-extensions-media-video
     args:
       - --scenario
       - native-live-extensions-media-video-c

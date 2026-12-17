@@ -631,6 +631,7 @@ async function main() {
     for (const workflow of [
       "openclaw-release-checks.yml",
       "openclaw-live-and-e2e-checks-reusable.yml",
+      "openclaw-qa-live-suites.yml",
     ]) {
       await sampleWorkflow(workflow, "release");
     }

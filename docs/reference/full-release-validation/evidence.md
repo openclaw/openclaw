@@ -302,6 +302,7 @@ remain unchanged. Missing or changed required receipts still block recovery.
 - `.github/workflows/full-release-candidate.yml`
 - `.github/workflows/openclaw-release-checks.yml`
 - `.github/workflows/openclaw-live-and-e2e-checks-reusable.yml`
+- `.github/workflows/openclaw-qa-live-suites.yml`
 - `.github/workflows/plugin-prerelease.yml`
 - `.github/workflows/install-smoke.yml`
 - `.github/workflows/install-smoke-reusable.yml`

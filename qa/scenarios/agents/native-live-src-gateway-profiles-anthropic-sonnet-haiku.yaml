@@ -26,7 +26,6 @@ scenario:
       liveRunner: native
       releaseProfiles:
         - full
-      suiteGroup: native-live-src-gateway-profiles-anthropic
     args:
       - --scenario
       - native-live-src-gateway-profiles-anthropic-sonnet-haiku

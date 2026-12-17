@@ -23,8 +23,6 @@ scenario:
       liveRunner: docker
       releaseProfiles:
         - full
-      suiteGroup: docker-live-models
-      provider: openrouter
     args:
       - --scenario
       - live-models-openrouter-docker

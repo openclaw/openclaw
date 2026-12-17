@@ -23,7 +23,6 @@ scenario:
       liveRunner: docker
       releaseProfiles:
         - full
-      suiteGroup: live-gateway-advisory-docker
     args:
       - --scenario
       - live-gateway-advisory-docker-xai-zai

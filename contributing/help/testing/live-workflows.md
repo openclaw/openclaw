@@ -57,13 +57,12 @@ When debugging real providers/models (requires real creds):
     Disable the extra checks with `OPENCLAW_LIVE_MODEL_FILE_PROBE=0` or
     `OPENCLAW_LIVE_MODEL_IMAGE_PROBE=0` when isolating provider failures.
   - CI coverage: daily `OpenClaw Scheduled Live And E2E Checks` and manual
-    `OpenClaw Release Checks` both call the reusable live/E2E workflow with
-    `include_live_suites: true`, which includes Docker live model matrix jobs
-    sharded by provider.
-  - For focused CI reruns, dispatch `OpenClaw Live And E2E Checks (Reusable)`
-    with `include_live_suites: true` and `live_models_only: true`.
+    `OpenClaw Release Checks` both call `QA Lab Live Suites`, which runs one
+    Docker live model scenario per provider.
+  - For focused CI reruns, dispatch `QA Lab Live Suites` with the scenario ids
+    in `scenarios`, for example `live-models-openai-docker live-models-xai-docker`.
   - Add new high-signal provider secrets to `scripts/ci-hydrate-live-auth.sh`
-    plus `.github/workflows/openclaw-live-and-e2e-checks-reusable.yml` and its
+    plus `.github/workflows/openclaw-qa-live-suites.yml` and its
     scheduled/release callers.
 - Native Codex bound-chat smoke: `pnpm test:docker:live-codex-bind`
   - Runs a Docker live lane against the Codex app-server path, binds a

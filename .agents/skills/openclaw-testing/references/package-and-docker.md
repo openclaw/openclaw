@@ -50,12 +50,12 @@ For new or changed Docker lanes, use
 
 Prefer the prepared GitHub workflow for Docker/release proof. Select
 `docker_lanes` in `openclaw-live-and-e2e-checks-reusable.yml` and disable unrelated
-live, repository E2E, and release-path suites where the selected lane permits.
-For model selection, use `live_models_only=true` plus a specific
-`live_model_providers` allowlist; verify logs show the selected providers/models.
+release-path suites where the selected lane permits.
 Live, repository E2E, and OpenShell suites are QA Lab scenarios in `qa/scenarios`
-that run `test/e2e/qa-lab/runtime/live-suite.ts`. `scripts/plan-live-suites.mts`
-selects them. For native live shards,
+that run `test/e2e/qa-lab/runtime/live-suite.ts`. Dispatch them with
+`openclaw-qa-live-suites.yml`; its `scenarios` input takes a list of scenario ids,
+for example `live-models-openai-docker` for one provider's models. Verify logs
+show the selected providers/models. For native live shards,
 `node scripts/test-live-shard.mjs <shard> --list` shows exact files.
 
 Inspect the scheduler before allocating expensive proof:

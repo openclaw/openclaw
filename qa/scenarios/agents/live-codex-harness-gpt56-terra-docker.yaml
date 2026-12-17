@@ -24,7 +24,6 @@ scenario:
       releaseProfiles:
         - stable
         - full
-      suiteGroup: live-codex-harness-gpt56-docker
     args:
       - --scenario
       - live-codex-harness-gpt56-terra-docker

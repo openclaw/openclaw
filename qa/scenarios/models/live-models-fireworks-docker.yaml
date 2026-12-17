@@ -23,8 +23,6 @@ scenario:
       liveRunner: docker
       releaseProfiles:
         - full
-      suiteGroup: docker-live-models
-      provider: fireworks
     args:
       - --scenario
       - live-models-fireworks-docker

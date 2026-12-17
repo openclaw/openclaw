@@ -617,7 +617,7 @@ for that package boundary.
 
 ### Advisory Bun release checks
 
-Maintainers can dispatch `openclaw-live-and-e2e-checks-reusable.yml` on `main`
+Maintainers can dispatch `openclaw-qa-live-suites.yml` on `main`
 with `test_runtime=bun`. The manual input offers `node` and `bun`; reusable
 callers accept the same values as a string. Node remains the default, including
 the existing Release Checks and Full Release Validation callers.
@@ -629,11 +629,9 @@ For the normal stable release repo/live selection:
 
 ```sh
 target_sha="$(gh api repos/openclaw/openclaw/commits/main --jq .sha)"
-gh workflow run openclaw-live-and-e2e-checks-reusable.yml --ref main \
+gh workflow run openclaw-qa-live-suites.yml --ref main \
   -f ref="$target_sha" -f test_runtime=bun -f release_test_profile=stable \
-  -f include_repo_e2e=true -f include_live_suites=true \
-  -f include_release_path_suites=false -f include_openwebui=false \
-  -f gateway_repo_e2e_use_github_hosted_runners=false \
+  -f gateway_use_github_hosted_runners=false \
   -f allow_unreleased_changelog=true
 ```
 

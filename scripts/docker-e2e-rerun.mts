@@ -200,17 +200,11 @@ function ghWorkflowCommand(
     "-f",
     `ref=${shellQuote(ref)}`,
     "-f",
-    "include_repo_e2e=false",
-    "-f",
     `include_release_path_suites=${releasePath ? "true" : "false"}`,
     "-f",
     "include_openwebui=false",
     "-f",
     `docker_lanes=${shellQuote(lanes.join(" "))}`,
-    "-f",
-    "include_live_suites=false",
-    "-f",
-    "live_models_only=false",
   ];
   if (reuseInputs.bareImage) {
     fields.push("-f", `docker_e2e_bare_image=${shellQuote(reuseInputs.bareImage)}`);

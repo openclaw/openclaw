@@ -21,7 +21,6 @@ scenario:
     timeoutMs: 4500000
     config:
       liveRunner: runtime
-      suiteGroup: repo-e2e-ui
       releaseProfiles:
         - beta
         - minimum

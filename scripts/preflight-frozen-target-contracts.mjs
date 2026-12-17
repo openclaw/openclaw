@@ -227,12 +227,8 @@ async function planWorkflowAdmission(input) {
       "runReleaseSoak",
       "qaFilterSeen",
       "liveSuiteFilter",
-      "liveModelsOnly",
-      "liveModelProviders",
-      "includeLiveSuites",
       "includeReleasePathSuites",
       "includeOpenWebUI",
-      "includeRepoE2e",
       "prepareOnly",
       "dockerLanes",
       "targetedDockerLaneGroupSize",
@@ -254,7 +250,6 @@ async function planWorkflowAdmission(input) {
       if (
         [
           "dockerLanes",
-          "liveModelProviders",
           "telegramScenarios",
           "upgradeSurvivorBaselines",
           "upgradeSurvivorScenarios",
@@ -351,7 +346,6 @@ async function planWorkflowAdmission(input) {
       dockerLanes: profile.docker_lanes,
       includeOpenWebUI: profile.include_openwebui,
       includeReleasePathSuites: profile.include_release_path_suites,
-      includeLiveSuites: false,
     });
   } else {
     const releaseGroups = [
@@ -380,7 +374,6 @@ async function planWorkflowAdmission(input) {
       }
       if (groups.docker_required && !options.packageOverride) {
         add({
-          includeLiveSuites: false,
           includeReleasePathSuites: true,
           includeOpenWebUI: options.releaseProfile !== "beta",
           dockerLanes: "",
@@ -392,7 +385,6 @@ async function planWorkflowAdmission(input) {
         !options.acceptanceOverride
       ) {
         add({
-          includeLiveSuites: false,
           includeReleasePathSuites: false,
           includeOpenWebUI: false,
           dockerLanes: groups.package_acceptance_lanes,
@@ -404,7 +396,6 @@ async function planWorkflowAdmission(input) {
     }
     if (input.workflow === "parent" && ["all", "plugin-prerelease"].includes(options.rerunGroup)) {
       add({
-        includeLiveSuites: false,
         includeReleasePathSuites: false,
         includeOpenWebUI: false,
         dockerLanes: createPluginPrereleaseTestPlan().dockerLanes.join(" "),

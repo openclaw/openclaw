@@ -79,6 +79,10 @@ export const EXACT_TOOLING_TARGETS = new Map<string, string[]>([
     [packageAcceptance, workflowGuards, "release-workflow-matrix-plan", installDocker],
   ],
   [
+    ".github/workflows/openclaw-qa-live-suites.yml",
+    [packageAcceptance, "release-no-push-workflow", "release-workflow-matrix-plan"],
+  ],
+  [
     ".github/workflows/plugin-clawhub-release.yml",
     [packageAcceptance, "plugin-release-git-lifecycle", workflowGuards],
   ],

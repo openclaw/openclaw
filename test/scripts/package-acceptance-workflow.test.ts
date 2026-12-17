@@ -54,6 +54,7 @@ import { gitPathShimGuard } from "./git-path-shim.test-support.js";
 
 const PACKAGE_ACCEPTANCE_WORKFLOW = ".github/workflows/package-acceptance.yml";
 const LIVE_E2E_WORKFLOW = ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml";
+const QA_LIVE_WORKFLOW = ".github/workflows/openclaw-qa-live-suites.yml";
 const INSTALL_SMOKE_REUSABLE_WORKFLOW = ".github/workflows/install-smoke-reusable.yml";
 const CROSS_OS_RELEASE_CHECKS_REUSABLE_WORKFLOW =
   ".github/workflows/openclaw-cross-os-release-checks-reusable.yml";
@@ -564,7 +565,7 @@ function liveAdmissionFixture(
   return frozenWorkflowFixture(
     LIVE_E2E_WORKFLOW,
     "validate_selected_ref",
-    { include_live_suites: false, include_release_path_suites: false, ...inputs },
+    { include_release_path_suites: false, ...inputs },
     files,
     overrides,
     toolingPaths,
@@ -1303,7 +1304,6 @@ describe("frozen admission workflow barriers", () => {
         {
           docker_lanes: "published-upgrade-survivor update-migration",
           targeted_docker_lane_group_size: 1,
-          include_live_suites: true,
           live_suite_filter: "live-gateway-docker",
           include_release_path_suites: false,
           published_upgrade_survivor_baseline: "openclaw@2026.9.1",
@@ -1434,7 +1434,6 @@ exec ${shellEscape(bash)} "$@"
     const inputs = {
       docker_lanes: "onboard codex-on-demand",
       targeted_docker_lane_group_size: 1,
-      include_live_suites: false,
       include_release_path_suites: false,
     };
     const f = frozenWorkflowFixture(
@@ -1555,7 +1554,6 @@ exec ${shellEscape(bash)} "$@"
         file,
         jobName,
         {
-          include_live_suites: true,
           include_release_path_suites: false,
           live_suite_filter: "docker-live-models",
           suite_profile: "custom",
@@ -1697,7 +1695,6 @@ exec ${shellEscape(bash)} "$@"
           release_test_profile: "beta",
           rerun_group: "live-e2e",
           live_suite_filter: "live-gateway-docker",
-          include_live_suites: true,
           include_release_path_suites: false,
           suite_profile: "custom",
           docker_lanes: "onboard plugins-offline",
@@ -1831,7 +1828,6 @@ exec ${shellEscape(bash)} "$@"
         docker_lanes: "onboard root-managed-vps-upgrade",
         targeted_docker_lane_group_size: 1,
         published_upgrade_survivor_baseline: "openclaw@2026.9.1",
-        include_live_suites: true,
         live_suite_filter: "live-gateway-docker",
         include_release_path_suites: false,
         allow_frozen_target_scenario_omissions: true,
@@ -1870,7 +1866,6 @@ exec ${shellEscape(bash)} "$@"
       suite_profile: "custom",
       docker_lanes: "onboard",
       targeted_docker_lane_group_size: 2,
-      include_live_suites: false,
       allow_frozen_target_scenario_omissions: true,
     };
     const fixture = frozenWorkflowFixture(
@@ -1992,7 +1987,7 @@ exec ${shellEscape(bash)} "$@"
       },
     },
   ])("preserves multiline $name through actual workflow admission", (entry) => {
-    const common = { include_live_suites: false, include_release_path_suites: false };
+    const common = { include_release_path_suites: false };
     const fixture = frozenWorkflowFixture(
       entry.file,
       entry.job,
@@ -2257,12 +2252,9 @@ exec ${shellEscape(bash)} "$@"
       suite_profile: "full",
       npm_telegram_package_spec: "",
       release_package_spec: "",
-      include_live_suites: true,
-      include_repo_e2e: true,
       include_release_path_suites: true,
       include_openwebui: true,
       live_suite_filter: "",
-      live_model_providers: "",
       docker_lanes: "",
       release_test_profile: "full",
       emit_candidate_evidence: true,
@@ -2406,7 +2398,6 @@ exec ${shellEscape(bash)} "$@"
       const inputs = {
         docker_lanes: lane,
         include_release_path_suites: false,
-        include_live_suites: false,
         allow_frozen_target_scenario_omissions: true,
         published_upgrade_survivor_baseline: "openclaw@2026.9.1",
         published_upgrade_survivor_baselines: "openclaw@2026.9.1",
@@ -2849,7 +2840,6 @@ exec ${shellEscape(bash)} "$@"
 
   it("records a parser-free unselected workflow without implying execution coverage", () => {
     const f = frozenWorkflowFixture(LIVE_E2E_WORKFLOW, "validate_selected_ref", {
-      include_live_suites: true,
       include_release_path_suites: false,
       live_suite_filter: "live-cache",
       allow_frozen_target_scenario_omissions: true,
@@ -9118,7 +9108,6 @@ test "$package_manager" = "pnpm@12.1.0"
     expect(result.status).toBe(0);
     expect(outputs).toMatchObject({
       docker_lanes: "",
-      include_live_suites: "false",
       include_openwebui: "false",
       include_release_path_suites: "false",
       telegram_enabled: "true",
@@ -10934,7 +10923,7 @@ describe("package artifact reuse", () => {
 
   it("separates daily live checks from the secretless weekly upgrade survivors", () => {
     const workflow = readWorkflow(SCHEDULED_LIVE_CHECKS_WORKFLOW);
-    const daily = workflowJob(SCHEDULED_LIVE_CHECKS_WORKFLOW, "live_and_openwebui_checks");
+    const daily = workflowJob(SCHEDULED_LIVE_CHECKS_WORKFLOW, "docker_checks");
     const weekly = workflowJob(SCHEDULED_LIVE_CHECKS_WORKFLOW, "weekly_upgrade_survivors");
 
     expect(workflow.on?.schedule).toEqual([{ cron: "23 4 * * *" }, { cron: "41 6 * * 1" }]);
@@ -10945,6 +10934,9 @@ describe("package artifact reuse", () => {
       enable_prepublish_plugin_registry: true,
       ref: "${{ github.sha }}",
     });
+    const live = workflowJob(SCHEDULED_LIVE_CHECKS_WORKFLOW, "live_checks");
+    expect(live.if).toBe(daily.if);
+    expect(live.with).toEqual({ allow_unreleased_changelog: true, ref: "${{ github.sha }}" });
     expect(weekly.if).toBe(
       "github.repository == 'openclaw/openclaw' && github.event_name == 'schedule' && github.event.schedule == '41 6 * * 1'",
     );
@@ -10956,10 +10948,8 @@ describe("package artifact reuse", () => {
     });
     expect(weekly.with).toMatchObject({
       ref: "${{ github.sha }}",
-      include_repo_e2e: false,
       include_release_path_suites: false,
       include_openwebui: false,
-      include_live_suites: false,
       allow_unreleased_changelog: true,
       docker_lanes: "update-migration",
       published_upgrade_survivor_baselines: "2026.7.1 2026.8.1",
@@ -10994,7 +10984,7 @@ describe("package artifact reuse", () => {
   });
 
   it("reports missing decision provider coverage before setup and continues the native shard", () => {
-    const job = workflowJob(LIVE_E2E_WORKFLOW, "validate_live_provider_suites");
+    const job = workflowJob(QA_LIVE_WORKFLOW, "validate_live_provider_suites");
     const step = workflowStep(job, "Report missing decision provider coverage");
     const names = job.steps!.map((entry) => entry.name);
     expect(names.indexOf(step.name)).toBeGreaterThan(names.indexOf("Checkout selected ref"));
@@ -11022,13 +11012,11 @@ describe("package artifact reuse", () => {
       ["validate_live_provider_suites", "native"],
       ["validate_live_media_provider_suites", "media"],
     ] as const) {
-      const job = workflowJob(LIVE_E2E_WORKFLOW, jobName);
-      expect(job.needs).toEqual(["validate_selected_ref", "plan_release_workflow_matrices"]);
-      expect(job.if).toBe(
-        `(!inputs.prepare_only) && inputs.include_live_suites && needs.plan_release_workflow_matrices.outputs.live_${runner}_suites != '[]'`,
-      );
+      const job = workflowJob(QA_LIVE_WORKFLOW, jobName);
+      expect(job.needs).toBe("plan");
+      expect(job.if).toBe(`needs.plan.outputs.live_${runner}_suites != '[]'`);
       expect(job.strategy?.matrix?.include).toBe(
-        `\${{ fromJSON(needs.plan_release_workflow_matrices.outputs.live_${runner}_suites) }}`,
+        `\${{ fromJSON(needs.plan.outputs.live_${runner}_suites) }}`,
       );
       const run = workflowStep(job, "Run ${{ matrix.label }}");
       expect(run["working-directory"]).toBe(".release-harness");
@@ -11048,12 +11036,16 @@ describe("package artifact reuse", () => {
       expect(upload.with?.name).toContain("live-suite-${{ matrix.suite_id }}-");
       expect(upload.with?.path).toContain(".release-harness/.artifacts/qa-e2e/live/");
     }
-    const planner = workflowJob(LIVE_E2E_WORKFLOW, "plan_release_workflow_matrices");
-    expect(workflowStep(planner, "Plan live suite scenarios")).toMatchObject({
-      if: "inputs.include_live_suites || inputs.include_repo_e2e || inputs.live_suite_filter != ''",
-      env: { LIVE_SUITE_FILTER: "${{ inputs.live_suite_filter }}" },
+    const plan = workflowStep(workflowJob(QA_LIVE_WORKFLOW, "plan"), "Plan live suite scenarios");
+    expect(plan).toMatchObject({
+      env: {
+        RELEASE_TEST_PROFILE: "${{ inputs.release_test_profile }}",
+        SCENARIOS: "${{ inputs.scenarios }}",
+      },
       run: "node --import tsx scripts/plan-live-suites.mts",
+      "working-directory": ".release-harness",
     });
+    expect(plan.if).toBeUndefined();
   });
 
   it.each([
@@ -11082,7 +11074,7 @@ describe("package artifact reuse", () => {
     const githubEnv = join(root, "github-env");
     writeFileSync(githubEnv, "");
     const step = workflowStep(
-      workflowJob(LIVE_E2E_WORKFLOW, "validate_live_docker_provider_suites"),
+      workflowJob(QA_LIVE_WORKFLOW, "validate_live_docker_provider_suites"),
       "Select live suite credentials",
     );
     const result = runWorkflowShellScript(step.run ?? "", {
@@ -11092,12 +11084,10 @@ describe("package artifact reuse", () => {
     expect(readFileSync(githubEnv, "utf8").split("\n").filter(Boolean)).toEqual(expected);
   });
 
-  it("forwards the Coding Plan secret through scheduled, release, and package callers", () => {
+  it("forwards the Coding Plan secret through scheduled and release callers", () => {
     for (const [file, job] of [
-      [".github/workflows/openclaw-scheduled-live-checks.yml", "live_and_openwebui_checks"],
+      [".github/workflows/openclaw-scheduled-live-checks.yml", "live_checks"],
       [RELEASE_CHECKS_WORKFLOW, "live_repo_e2e_release_checks"],
-      [RELEASE_CHECKS_WORKFLOW, "package_acceptance_release_checks"],
-      [PACKAGE_ACCEPTANCE_WORKFLOW, "docker_acceptance"],
     ] as const) {
       expect(workflowJob(file, job).secrets).toMatchObject({
         ZAI_CODING_API_KEY: "${{ secrets.ZAI_CODING_API_KEY }}",
@@ -11108,7 +11098,7 @@ describe("package artifact reuse", () => {
   it.each(["fixture-coding-key", ""])(
     "isolates the Z.AI Coding Plan credential (%s)",
     (codingKey) => {
-      const job = workflowJob(LIVE_E2E_WORKFLOW, "validate_live_provider_suites");
+      const job = workflowJob(QA_LIVE_WORKFLOW, "validate_live_provider_suites");
       const step = job.steps?.find((entry) => entry.name === "Select Z.AI Coding Plan credential");
       const root = tempDirs.make("zai-coding-credential-");
       const githubEnv = join(root, "github-env");
@@ -11143,7 +11133,7 @@ describe("package artifact reuse", () => {
   );
 
   it("scopes decision provider credentials to the native harness suite", () => {
-    const job = workflowJob(LIVE_E2E_WORKFLOW, "validate_live_provider_suites");
+    const job = workflowJob(QA_LIVE_WORKFLOW, "validate_live_provider_suites");
     for (const name of [
       "CELERIS_API_KEY",
       "FASTINO_API_KEY",
@@ -11153,15 +11143,15 @@ describe("package artifact reuse", () => {
       expect(job.env?.[name]).toBe(
         "${{ matrix.suite_id == 'native-live-test' && secrets." + name + " || '' }}",
       );
+      expect(readWorkflow(QA_LIVE_WORKFLOW).on?.workflow_call?.secrets?.[name]).toEqual({
+        required: false,
+      });
       for (const path of [LIVE_E2E_WORKFLOW, PACKAGE_ACCEPTANCE_WORKFLOW]) {
-        expect(readWorkflow(path).on?.workflow_call?.secrets?.[name]).toEqual({ required: false });
+        expect(readWorkflow(path).on?.workflow_call?.secrets, path).not.toHaveProperty(name);
       }
       for (const [path, jobName] of [
-        [SCHEDULED_LIVE_CHECKS_WORKFLOW, "live_and_openwebui_checks"],
+        [SCHEDULED_LIVE_CHECKS_WORKFLOW, "live_checks"],
         [RELEASE_CHECKS_WORKFLOW, "live_repo_e2e_release_checks"],
-        [RELEASE_CHECKS_WORKFLOW, "package_acceptance_release_checks"],
-        [PACKAGE_ACCEPTANCE_WORKFLOW, "docker_acceptance"],
-        [PACKAGE_ACCEPTANCE_WORKFLOW, "docker_acceptance_registry"],
       ] as const) {
         expect(workflowJob(path, jobName).secrets, `${path}: ${jobName}`).toMatchObject({
           [name]: "${{ secrets." + name + " }}",
@@ -11171,8 +11161,8 @@ describe("package artifact reuse", () => {
   });
 
   it("shards broad native live tests instead of one serial live-all job", () => {
-    const workflow = readFileSync(LIVE_E2E_WORKFLOW, "utf8");
-    const nativeLiveJob = workflowJob(LIVE_E2E_WORKFLOW, "validate_live_provider_suites");
+    const workflow = readFileSync(QA_LIVE_WORKFLOW, "utf8");
+    const nativeLiveJob = workflowJob(QA_LIVE_WORKFLOW, "validate_live_provider_suites");
 
     expect(workflow).not.toContain("suite_id: live-all");
     expect(workflow).not.toContain("command: pnpm test:live\n");
@@ -11191,7 +11181,7 @@ describe("package artifact reuse", () => {
     );
     for (const job of [
       nativeLiveJob,
-      workflowJob(LIVE_E2E_WORKFLOW, "validate_live_media_provider_suites"),
+      workflowJob(QA_LIVE_WORKFLOW, "validate_live_media_provider_suites"),
     ]) {
       const setup = workflowStep(job, "Setup trusted release harness");
       expect(setup).toMatchObject({
@@ -11205,7 +11195,7 @@ describe("package artifact reuse", () => {
         names.indexOf("Hydrate live auth/profile inputs"),
       );
     }
-    const mediaLiveJob = workflowJob(LIVE_E2E_WORKFLOW, "validate_live_media_provider_suites");
+    const mediaLiveJob = workflowJob(QA_LIVE_WORKFLOW, "validate_live_media_provider_suites");
     const chromiumInstall = workflowStep(
       mediaLiveJob,
       "Install Chromium for A-K live browser tests",
@@ -11221,7 +11211,6 @@ describe("package artifact reuse", () => {
     expect(mediaStepNames.indexOf(chromiumInstall.name)).toBeLessThan(
       mediaStepNames.indexOf("Hydrate live auth/profile inputs"),
     );
-    expectTextToIncludeAll(workflow, ["LIVE_SUITE_FILTER: ${{ inputs.live_suite_filter }}"]);
     expect(workflow).not.toContain("OPENCLAW_LIVE_CLI_BACKEND_USE_CI_SAFE_CODEX_CONFIG=1");
     expect(workflow).not.toContain('service_tier=\\"fast\\"');
     expect(workflow).not.toContain("OPENCLAW_LIVE_CLI_BACKEND_ARGS=");
@@ -11272,7 +11261,7 @@ describe("package artifact reuse", () => {
   });
 
   it("runs Docker live harnesses from trusted helper scripts", () => {
-    const providerSuites = workflowJob(LIVE_E2E_WORKFLOW, "validate_live_docker_provider_suites");
+    const providerSuites = workflowJob(QA_LIVE_WORKFLOW, "validate_live_docker_provider_suites");
     const scenarios = readFileSync("scripts/lib/docker-e2e-scenarios.mts", "utf8");
     const harness = readFileSync("scripts/test-live-codex-harness-docker.sh", "utf8");
     const codexLiveTest = readFileSync("src/gateway/gateway-codex-harness.live.test.ts", "utf8");
@@ -11296,8 +11285,8 @@ describe("package artifact reuse", () => {
       env: {
         OPENCLAW_FROZEN_CODEX_SUITE_ID: "${{ matrix.suite_id }}",
         OPENCLAW_FROZEN_TARGET_ROOT: "${{ github.workspace }}",
-        OPENCLAW_SELECTED_SHA: "${{ needs.validate_selected_ref.outputs.selected_sha }}",
-        OPENCLAW_WORKFLOW_SHA: "${{ needs.validate_selected_ref.outputs.workflow_sha }}",
+        OPENCLAW_SELECTED_SHA: "${{ needs.plan.outputs.selected_sha }}",
+        OPENCLAW_WORKFLOW_SHA: "${{ needs.plan.outputs.workflow_sha }}",
       },
       run: "node .release-harness/scripts/resolve-frozen-codex-live-suite.mjs",
     });
@@ -11307,7 +11296,6 @@ describe("package artifact reuse", () => {
       "Verify and load live-test image artifact",
       "Setup Node environment",
       "Hydrate live auth/profile inputs",
-      "Log in to GHCR",
     ]) {
       expect(workflowStep(providerSuites, stepName).if, stepName).toContain(
         "steps.codex_compat.outputs.run_lane != 'false'",
@@ -11574,6 +11562,7 @@ describe("package artifact reuse", () => {
       for (const [jobName, job] of Object.entries(readWorkflow(workflowPath).jobs ?? {})) {
         if (
           job.uses === `./${LIVE_E2E_WORKFLOW}` ||
+          job.uses === `./${QA_LIVE_WORKFLOW}` ||
           job.uses === `./${PACKAGE_ACCEPTANCE_WORKFLOW}`
         ) {
           expect(job.secrets, `${workflowPath}:${jobName}`).toMatchObject({
@@ -11582,11 +11571,11 @@ describe("package artifact reuse", () => {
         }
       }
     }
-    expect(
-      workflowJob(SCHEDULED_LIVE_CHECKS_WORKFLOW, "live_and_openwebui_checks").secrets,
-    ).toMatchObject({
-      DEEPSEEK_API_KEY: "${{ secrets.DEEPSEEK_API_KEY }}",
-    });
+    for (const job of ["docker_checks", "live_checks"]) {
+      expect(workflowJob(SCHEDULED_LIVE_CHECKS_WORKFLOW, job).secrets, job).toMatchObject({
+        DEEPSEEK_API_KEY: "${{ secrets.DEEPSEEK_API_KEY }}",
+      });
+    }
     expect(
       workflowJob(SCHEDULED_LIVE_CHECKS_WORKFLOW, "weekly_upgrade_survivors").secrets,
     ).toBeUndefined();
@@ -12670,7 +12659,7 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     expect(workflow).not.toContain("advisory:");
     expectTextToIncludeAll(workflow, [
       "suite_filter: ${{ needs.resolve_target.outputs.cross_os_suite_filter }}",
-      "live_suite_filter: ${{ needs.resolve_target.outputs.repo_live_suite_filter }}",
+      "scenarios: ${{ needs.resolve_target.outputs.repo_live_suite_filter }}",
       "if: needs.resolve_target.outputs.package_required == 'true'",
       "if: needs.resolve_target.outputs.docker_required == 'true'",
       'if [[ "$release_profile" == "stable" || "$release_profile" == "full" ]]; then\n            run_release_soak=true',
@@ -12706,12 +12695,12 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       'printf \'ANTHROPIC_OAUTH_TOKEN=%s\\n\' "$access_token" >>"$GITHUB_ENV"',
     );
     for (const jobName of ["validate_live_provider_suites"]) {
-      expect(workflowJob(LIVE_E2E_WORKFLOW, jobName).env?.ANTHROPIC_OAUTH_TOKEN).toBe(
+      expect(workflowJob(QA_LIVE_WORKFLOW, jobName).env?.ANTHROPIC_OAUTH_TOKEN).toBe(
         "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}",
       );
     }
     expect(
-      workflowJob(LIVE_E2E_WORKFLOW, "validate_live_docker_provider_suites").env
+      workflowJob(QA_LIVE_WORKFLOW, "validate_live_docker_provider_suites").env
         ?.ANTHROPIC_OAUTH_TOKEN,
     ).toBe(
       "${{ startsWith(matrix.suite_id, 'live-models-') && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}",

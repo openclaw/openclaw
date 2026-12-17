@@ -151,7 +151,6 @@ export function createPackageAcceptanceSelection(options = {}) {
     docker_lanes: lanes,
     include_release_path_suites: releasePath,
     include_openwebui: openwebui,
-    include_live_suites: false,
     telegram_enabled: telegramMode !== "none",
     telegram_mode: telegramMode,
     telegram_scenarios: scenarios,
@@ -205,10 +204,10 @@ export function createReleaseSourceSelection(options = {}) {
         });
       }
     }
-    if (isEnabled(options.includeLiveSuites) && !isEnabled(options.liveModelsOnly)) {
+    if (isEnabled(options.includeLiveSuites)) {
       codexSuites.push(
         ...selectFrozenCodexLiveSuites({
-          filter: String(options.liveSuiteFilter ?? "").trim(),
+          scenarios: String(options.liveSuiteFilter ?? ""),
           releaseProfile,
         }),
       );

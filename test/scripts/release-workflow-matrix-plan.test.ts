@@ -25,10 +25,8 @@ import { liveSuiteOptions } from "./live-suite-options.test-support.ts";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-function workflow(): WorkflowDocument {
-  return readWorkflow(
-    ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml",
-  ) as WorkflowDocument;
+function workflow(name = "openclaw-live-and-e2e-checks-reusable"): WorkflowDocument {
+  return readWorkflow(`.github/workflows/${name}.yml`) as WorkflowDocument;
 }
 
 type WorkflowStep = Partial<Record<"id" | "if" | "name" | "run", string>> & {
@@ -204,12 +202,8 @@ describe("scripts/plan-release-workflow-matrix.mjs", () => {
           inputs: {
             prepare_only: true,
             include_release_path_suites: true,
-            include_live_suites: true,
             include_openwebui: true,
-            include_repo_e2e: true,
-            live_suite_filter: "",
             docker_lanes: "",
-            live_model_providers: "",
             release_test_profile: "full",
           },
           needs: {
@@ -217,9 +211,6 @@ describe("scripts/plan-release-workflow-matrix.mjs", () => {
             plan_release_workflow_matrices: {
               outputs: {
                 docker_e2e_count: "1",
-                live_docker_suites: "[{}]",
-                live_media_suites: "[{}]",
-                live_native_suites: "[{}]",
               },
             },
           },
@@ -321,11 +312,12 @@ describe("scripts/plan-release-workflow-matrix.mjs", () => {
   });
 
   it("builds provider owners used by every direct and Gateway Docker live lane", () => {
-    const definition = workflow();
+    const definition = workflow("openclaw-qa-live-suites");
     const bash = process.platform === "darwin" ? resolveWorkflowBash() : "bash";
     const outputDir = tempDirs.make("openclaw-live-image-selection-");
     const outputPath = path.join(outputDir, "outputs");
-    symlinkSync(path.resolve("scripts"), path.join(outputDir, "scripts"), "dir");
+    mkdirSync(path.join(outputDir, ".release-harness"));
+    symlinkSync(path.resolve("scripts"), path.join(outputDir, ".release-harness/scripts"), "dir");
     mkdirSync(path.join(outputDir, ".release-target"));
     symlinkSync(
       path.resolve("extensions"),
@@ -338,17 +330,12 @@ describe("scripts/plan-release-workflow-matrix.mjs", () => {
       GITHUB_OUTPUT: outputPath,
       GITHUB_STEP_SUMMARY: path.join(outputDir, "summary"),
       SELECTED_SHA: "a".repeat(40),
-      SHARED_IMAGE_POLICY: "no-push-artifact",
     };
-    const plannerJob = requiredJob(definition, "plan_release_workflow_matrices");
-    const { steps } = plannerJob;
-    const setup = requiredStep(plannerJob.steps, "Setup admission Node.js");
-    expect(setup.if).toBeUndefined();
-    expect(setup.env).toMatchObject({ REQUESTED_NODE_VERSION: "24.22.1" });
-    expect(setup.run).toContain("source .github/actions/setup-pnpm-store-cache/ensure-node.sh");
-    expect(setup.run).toContain('openclaw_ensure_node "$REQUESTED_NODE_VERSION"');
-    const planner = requiredStep(plannerJob.steps, "Plan shared live image plugins");
-    expect(steps.indexOf(setup)).toBeLessThan(steps.indexOf(planner));
+    const { steps } = requiredJob(definition, "plan");
+    const planner = requiredStep(steps, "Plan shared live image plugins");
+    expect(steps.indexOf(requiredStep(steps, "Setup trusted release harness"))).toBeLessThan(
+      steps.indexOf(planner),
+    );
     runFixture(bash, ["-c", expectDefined(planner.run, "planner command")], env, outputDir);
     const selected = readFileSync(outputPath, "utf8").trim().split("=")[1];
     const step = requiredStep(
@@ -367,15 +354,8 @@ describe("scripts/plan-release-workflow-matrix.mjs", () => {
       }).map((entry: { id: string }) => entry.id),
     );
     const providers = new Set<string>();
-    for (const { suite_id: id } of createLiveSuitePlan({
-      includeLiveSuites: true,
-      includeRepoE2e: false,
-      liveModelProviders: "",
-      liveModelsOnly: false,
-      liveSuiteFilter: "",
-      prepareOnly: false,
-      releaseProfile: "full",
-    }).docker) {
+    for (const { suite_id: id } of createLiveSuitePlan({ releaseProfile: "full", scenarios: "" })
+      .docker) {
       const settings = liveSuiteOptions(id).env;
       for (const provider of [
         settings.OPENCLAW_LIVE_PROVIDERS,

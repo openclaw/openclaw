@@ -24,8 +24,6 @@ scenario:
       releaseProfiles:
         - stable
         - full
-      suiteGroup: docker-live-models
-      provider: minimax
     args:
       - --scenario
       - live-models-minimax-docker

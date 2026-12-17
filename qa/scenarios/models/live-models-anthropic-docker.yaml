@@ -24,8 +24,6 @@ scenario:
       releaseProfiles:
         - stable
         - full
-      suiteGroup: docker-live-models
-      provider: anthropic
     args:
       - --scenario
       - live-models-anthropic-docker

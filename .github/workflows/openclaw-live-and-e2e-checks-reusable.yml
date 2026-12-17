@@ -1,27 +1,12 @@
 name: OpenClaw Live And E2E Checks (Reusable)
 
-run-name: ${{ inputs.test_runtime == 'bun' && 'OpenClaw Live And E2E Checks (Bun advisory)' || 'OpenClaw Live And E2E Checks (Reusable)' }}
-
 on:
   workflow_dispatch:
     inputs:
-      test_runtime:
-        description: Native test runtime; Bun is advisory and Docker product lanes retain Node
-        required: false
-        default: node
-        type: choice
-        options:
-          - node
-          - bun
       ref:
         description: Ref, tag, or SHA to validate
         required: true
         type: string
-      include_repo_e2e:
-        description: Whether to run pnpm test:e2e plus repo-specific extra E2E lanes
-        required: false
-        default: true
-        type: boolean
       include_release_path_suites:
         description: Whether to run the Docker release-path suites
         required: false
@@ -90,26 +75,6 @@ on:
         required: false
         default: ""
         type: string
-      include_live_suites:
-        description: Whether to run live-provider coverage
-        required: false
-        default: true
-        type: boolean
-      live_models_only:
-        description: Whether to run only the Docker live model matrix when live suites are enabled
-        required: false
-        default: false
-        type: boolean
-      live_model_providers:
-        description: Comma/space separated provider ids for the Docker live model matrix; blank runs all providers
-        required: false
-        default: ""
-        type: string
-      live_suite_filter:
-        description: Optional exact live suite id to run for focused failed-shard recovery; blank runs all selected suites
-        required: false
-        default: ""
-        type: string
       release_test_profile:
         description: Release coverage profile for live/Docker/provider breadth
         required: false
@@ -119,11 +84,6 @@ on:
           - beta
           - stable
           - full
-      gateway_repo_e2e_use_github_hosted_runners:
-        description: Use GitHub-hosted Gateway repo E2E when the overall hosted-runner option is enabled
-        required: false
-        default: true
-        type: boolean
       use_github_hosted_runners:
         description: Use GitHub-hosted runners where supported, including OpenWebUI
         required: false
@@ -212,11 +172,6 @@ on:
         description: Docker image archive SHA-256
         value: ${{ jobs.prepare_docker_e2e_image.outputs.image_archive_sha256 }}
     inputs:
-      test_runtime:
-        description: Native test runtime (node or bun); Bun is advisory
-        required: false
-        default: node
-        type: string
       runner_group:
         description: Optional dedicated release runner group; empty retains the current labels
         required: false
@@ -255,11 +210,6 @@ on:
         description: Ref, tag, or SHA to validate
         required: true
         type: string
-      include_repo_e2e:
-        description: Whether to run pnpm test:e2e
-        required: false
-        default: false
-        type: boolean
       include_release_path_suites:
         description: Whether to run the Docker release-path suites
         required: false
@@ -445,82 +395,17 @@ on:
         required: false
         default: ""
         type: string
-      include_live_suites:
-        description: Whether to run live-provider coverage
-        required: false
-        default: true
-        type: boolean
-      live_models_only:
-        description: Whether to run only the Docker live model matrix when live suites are enabled
-        required: false
-        default: false
-        type: boolean
-      live_model_providers:
-        description: Comma/space separated provider ids for the Docker live model matrix; blank runs all providers
-        required: false
-        default: ""
-        type: string
-      live_suite_filter:
-        description: Optional exact live suite id to run for focused failed-shard recovery; blank runs all selected suites
-        required: false
-        default: ""
-        type: string
       release_test_profile:
         description: Release coverage profile for live/Docker/provider breadth
         required: false
         default: stable
         type: string
-      gateway_repo_e2e_use_github_hosted_runners:
-        description: Use GitHub-hosted Gateway repo E2E when the overall hosted-runner option is enabled
-        required: false
-        default: true
-        type: boolean
       use_github_hosted_runners:
         description: Use GitHub-hosted runners where supported, including OpenWebUI
         required: false
         default: true
         type: boolean
     secrets:
-      ABLITERATION_API_KEY:
-        required: false
-      AZURE_SPEECH_KEY:
-        required: false
-      AZURE_SPEECH_REGION:
-        required: false
-      BASETEN_API_KEY:
-        required: false
-      OPENCLAW_LIVE_R2_ACCOUNT_ID:
-        required: false
-      OPENCLAW_LIVE_R2_BUCKET:
-        required: false
-      OPENCLAW_LIVE_R2_ACCESS_KEY_ID:
-        required: false
-      OPENCLAW_LIVE_R2_SECRET_ACCESS_KEY:
-        required: false
-      ELEVENLABS_API_KEY:
-        required: false
-      FEATHERLESS_API_KEY:
-        required: false
-      OPENCLAW_LIVE_GITHUB_COPILOT_TOKEN:
-        required: false
-      OPENCLAW_GOOGLE_MEET_LIVE_MEETING:
-        required: false
-      OPENCLAW_GOOGLE_MEET_CLIENT_ID:
-        required: false
-      OPENCLAW_GOOGLE_MEET_CLIENT_SECRET:
-        required: false
-      OPENCLAW_GOOGLE_MEET_REFRESH_TOKEN:
-        required: false
-      GRADIUM_API_KEY:
-        required: false
-      INWORLD_API_KEY:
-        required: false
-      MODEL_API_KEY:
-        required: false
-      VOLCENGINE_TTS_API_KEY:
-        required: false
-      OPENCLAW_DISCORD_SMOKE_BOT_TOKEN:
-        required: false
       OPENAI_API_KEY:
         required: false
       OPENAI_BASE_URL:
@@ -535,15 +420,7 @@ on:
         required: false
       BYTEPLUS_API_KEY:
         required: false
-      CELERIS_API_KEY:
-        required: false
       CEREBRAS_API_KEY:
-        required: false
-      FASTINO_API_KEY:
-        required: false
-      NACE_API_KEY:
-        required: false
-      PERPLEXITY_API_KEY:
         required: false
       DEEPINFRA_API_KEY:
         required: false
@@ -565,8 +442,6 @@ on:
         required: false
       MINIMAX_API_KEY:
         required: false
-      NOVITA_API_KEY:
-        required: false
       OPENCODE_API_KEY:
         required: false
       OPENCODE_ZEN_API_KEY:
@@ -587,8 +462,6 @@ on:
         required: false
       OPENROUTER_API_KEY:
         required: false
-      PIXVERSE_API_KEY:
-        required: false
       QWEN_API_KEY:
         required: false
       FAL_KEY:
@@ -604,8 +477,6 @@ on:
       XAI_API_KEY:
         required: false
       ZAI_API_KEY:
-        required: false
-      ZAI_CODING_API_KEY:
         required: false
       Z_AI_API_KEY:
         required: false
@@ -653,7 +524,6 @@ jobs:
       toJSON(inputs.runner_group), toJSON('ubuntu-24.04'))) || ('ubuntu-24.04') }}
     timeout-minutes: 30
     outputs:
-      test_bun_artifact_id: ${{ steps.test_bun_artifact.outputs.artifact-id }}
       fs_safe_native_contract: ${{ steps.frozen_admission.outputs.fs_safe_native_contract }}
       execution_lanes: ${{ steps.frozen_admission.outputs.execution_lanes }}
       package_artifact_present: ${{ steps.validate.outputs.package_artifact_present }}
@@ -665,15 +535,6 @@ jobs:
       upgrade_baselines: ${{ steps.upgrade_baselines.outputs.baselines }}
       upgrade_baseline_scope: ${{ steps.upgrade_baselines.outputs.baseline_scope }}
     steps:
-      - name: Validate test runtime
-        env:
-          TEST_RUNTIME: ${{ inputs.test_runtime }}
-        run: |
-          case "$TEST_RUNTIME" in
-            node|bun) ;;
-            *) echo "::error::test_runtime must be node or bun"; exit 1 ;;
-          esac
-
       - name: Setup supported Node runtime
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -686,9 +547,6 @@ jobs:
         id: workflow
         env:
           JOB_CONTEXT: ${{ toJSON(job) }}
-          TEST_RUNTIME: ${{ inputs.test_runtime }}
-          CALLER_REPOSITORY: ${{ github.repository }}
-          CALLER_SHA: ${{ github.sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -705,13 +563,6 @@ jobs:
           if (typeof job.workflow_sha !== "string" || !/^[0-9a-f]{40}$/u.test(job.workflow_sha)) {
             throw new Error("job.workflow_sha must be a full lowercase commit SHA");
           }
-          if (
-            process.env.TEST_RUNTIME === "bun" &&
-            (job.workflow_repository.toLowerCase() !== process.env.CALLER_REPOSITORY?.toLowerCase() ||
-              job.workflow_sha !== process.env.CALLER_SHA)
-          ) {
-            throw new Error("Bun advisory checks require caller and called workflow at the same repository and SHA; use a direct dispatch.");
-          }
           const outputPath = process.env.GITHUB_OUTPUT;
           if (!outputPath) {
             throw new Error("GITHUB_OUTPUT is required");
@@ -723,7 +574,6 @@ jobs:
           NODE
 
       - name: Checkout workflow repository
-        if: inputs.test_runtime != 'bun'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Ref trust needs every branch and tag, but no historical file blobs.
@@ -732,41 +582,6 @@ jobs:
           sparse-checkout: package.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
-
-      - name: Checkout workflow repository for Bun
-        if: inputs.test_runtime == 'bun'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          filter: blob:none
-          sparse-checkout: |
-            package.json
-            .github/actions/setup-test-bun
-            scripts/stage-openclaw-bun.sh
-            scripts/lib/openclaw-bun.json
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-
-      # The identity check above binds this default checkout to the called workflow.
-      # Prepare the pinned executable before any other source checkout.
-      - name: Setup Bun test runtime
-        if: inputs.test_runtime == 'bun' && !inputs.prepare_only
-        uses: ./.github/actions/setup-test-bun
-
-      - name: Pack Bun test runtime
-        if: inputs.test_runtime == 'bun' && !inputs.prepare_only
-        run: tar -czf "$RUNNER_TEMP/test-bun.tar.gz" -C "$(dirname "$(command -v bun)")" bun
-
-      - name: Upload Bun test runtime
-        id: test_bun_artifact
-        if: inputs.test_runtime == 'bun' && !inputs.prepare_only
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: test-bun-${{ github.run_id }}-${{ github.run_attempt }}-${{ job.check_run_id }}
-          path: ${{ runner.temp }}/test-bun.tar.gz
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 1
 
       - name: Materialize selected-source contract resolver
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1117,13 +932,6 @@ jobs:
       docker_e2e_count: ${{ steps.plan.outputs.docker_e2e_count }}
       docker_e2e_groups: ${{ steps.plan.outputs.docker_e2e_groups }}
       docker_e2e_omitted_json: ${{ steps.plan.outputs.docker_e2e_omitted_json }}
-      live_docker_suites: ${{ steps.live_suites.outputs.live_docker_suites }}
-      live_gateway_suites: ${{ steps.live_suites.outputs.live_gateway_suites }}
-      live_image_extensions: ${{ steps.live_image.outputs.live_image_extensions }}
-      live_media_suites: ${{ steps.live_suites.outputs.live_media_suites }}
-      live_native_suites: ${{ steps.live_suites.outputs.live_native_suites }}
-      live_runtime_suites: ${{ steps.live_suites.outputs.live_runtime_suites }}
-      live_openshell_suites: ${{ steps.live_suites.outputs.live_openshell_suites }}
     steps:
       - name: Checkout trusted release harness
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1141,49 +949,6 @@ jobs:
           source .github/actions/setup-pnpm-store-cache/ensure-node.sh
           openclaw_ensure_node "$REQUESTED_NODE_VERSION"
 
-      - name: Setup QA scenario catalog
-        if: inputs.include_live_suites || inputs.include_repo_e2e || inputs.live_suite_filter != ''
-        uses: ./.github/actions/setup-node-env
-        with:
-          cache-mode: off
-          node-version: ${{ env.NODE_VERSION }}
-          install-bun: "false"
-
-      - name: Plan live suite scenarios
-        id: live_suites
-        if: inputs.include_live_suites || inputs.include_repo_e2e || inputs.live_suite_filter != ''
-        env:
-          INCLUDE_LIVE_SUITES: ${{ inputs.include_live_suites }}
-          INCLUDE_REPO_E2E: ${{ inputs.include_repo_e2e }}
-          LIVE_MODEL_PROVIDERS: ${{ inputs.live_model_providers }}
-          LIVE_MODELS_ONLY: ${{ inputs.live_models_only }}
-          LIVE_SUITE_FILTER: ${{ inputs.live_suite_filter }}
-          PREPARE_ONLY: ${{ inputs.prepare_only }}
-          RELEASE_TEST_PROFILE: ${{ inputs.release_test_profile }}
-        run: node --import tsx scripts/plan-live-suites.mts
-
-      - name: Checkout selected live plugin metadata
-        if: inputs.include_live_suites
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.validate_selected_ref.outputs.selected_sha }}
-          path: .release-target
-          persist-credentials: false
-          sparse-checkout: |
-            extensions/*/openclaw.plugin.json
-            extensions/*/package.json
-          sparse-checkout-cone-mode: false
-
-      - name: Plan shared live image plugins
-        id: live_image
-        if: inputs.include_live_suites
-        env:
-          OPENCLAW_LIVE_PROVIDERS: ${{ inputs.live_model_providers }}
-        # Trusted roster/tooling, selected target metadata; no target code executes here.
-        run: |
-          live_image_extensions="$(node scripts/print-live-docker-plugin-selection.mjs .release-target)"
-          echo "live_image_extensions=$live_image_extensions" >> "$GITHUB_OUTPUT"
-
       - name: Plan release workflow matrices
         id: plan
         env:
@@ -1194,203 +959,6 @@ jobs:
           PREPARE_ONLY: ${{ inputs.prepare_only }}
           PUBLISHED_UPGRADE_SURVIVOR_BASELINES: ${{ needs.validate_selected_ref.outputs.upgrade_baselines }}
         run: node scripts/plan-release-workflow-matrix.mjs >> "$GITHUB_OUTPUT"
-
-  validate_repo_e2e_gateway:
-    name: Gateway E2E${{ inputs.test_runtime == 'bun' && ' (Bun advisory)' || '' }}
-    needs: [validate_selected_ref, plan_release_workflow_matrices]
-    if: (!inputs.prepare_only) && inputs.include_repo_e2e && needs.plan_release_workflow_matrices.outputs.live_gateway_suites != '[]'
-    uses: ./.github/workflows/openclaw-repo-e2e-reusable.yml
-    with:
-      test_runtime: ${{ inputs.test_runtime }}
-      test_bun_artifact_id: ${{ needs.validate_selected_ref.outputs.test_bun_artifact_id }}
-      runner_group: ${{ inputs.runner_group }}
-      ref: ${{ needs.validate_selected_ref.outputs.selected_sha }}
-      workflow_repository: ${{ needs.validate_selected_ref.outputs.workflow_repository }}
-      workflow_sha: ${{ needs.validate_selected_ref.outputs.workflow_sha }}
-      build_profile: full
-      suites: ${{ needs.plan_release_workflow_matrices.outputs.live_gateway_suites }}
-      use_github_hosted_runners: ${{ inputs.use_github_hosted_runners && inputs.gateway_repo_e2e_use_github_hosted_runners }}
-      allow_unreleased_changelog: ${{ inputs.allow_unreleased_changelog }}
-      allow_frozen_target_scenario_omissions: ${{ inputs.allow_frozen_target_scenario_omissions }}
-
-  validate_repo_e2e_runtime:
-    name: UI and plugin E2E${{ inputs.test_runtime == 'bun' && ' (Bun advisory)' || '' }}
-    needs: [validate_selected_ref, plan_release_workflow_matrices]
-    if: (!inputs.prepare_only) && inputs.include_repo_e2e && needs.plan_release_workflow_matrices.outputs.live_runtime_suites != '[]'
-    uses: ./.github/workflows/openclaw-repo-e2e-reusable.yml
-    with:
-      test_runtime: ${{ inputs.test_runtime }}
-      test_bun_artifact_id: ${{ needs.validate_selected_ref.outputs.test_bun_artifact_id }}
-      runner_group: ${{ inputs.runner_group }}
-      ref: ${{ needs.validate_selected_ref.outputs.selected_sha }}
-      workflow_repository: ${{ needs.validate_selected_ref.outputs.workflow_repository }}
-      workflow_sha: ${{ needs.validate_selected_ref.outputs.workflow_sha }}
-      build_profile: ciArtifacts
-      requires_sandbox_image: false
-      suites: ${{ needs.plan_release_workflow_matrices.outputs.live_runtime_suites }}
-      use_github_hosted_runners: ${{ inputs.use_github_hosted_runners }}
-      allow_unreleased_changelog: ${{ inputs.allow_unreleased_changelog }}
-      allow_frozen_target_scenario_omissions: ${{ inputs.allow_frozen_target_scenario_omissions }}
-
-  validate_special_e2e:
-    name: ${{ inputs.test_runtime == 'bun' && 'validate_special_e2e (Bun advisory)' || 'validate_special_e2e' }}
-    cache-mode: read
-    needs: [validate_selected_ref, plan_release_workflow_matrices]
-    if: (!inputs.prepare_only) && inputs.include_repo_e2e && needs.plan_release_workflow_matrices.outputs.live_openshell_suites != '[]'
-    runs-on: &linux_runner_xlarge >-
-      ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
-      toJSON(inputs.runner_group), toJSON(inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
-      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-xlarge' || 'blacksmith-8vcpu-ubuntu-2404'))) || (inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
-      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-xlarge' || 'blacksmith-8vcpu-ubuntu-2404') }}
-    timeout-minutes: ${{ matrix.timeout_minutes }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.plan_release_workflow_matrices.outputs.live_openshell_suites) }}
-    steps:
-      - name: Checkout selected ref
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.validate_selected_ref.outputs.selected_sha }}
-          fetch-depth: 1
-
-      - name: Checkout trusted release harness
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          repository: ${{ needs.validate_selected_ref.outputs.workflow_repository }}
-          ref: ${{ needs.validate_selected_ref.outputs.workflow_sha }}
-          fetch-depth: 1
-          path: .release-harness
-
-      - name: Setup Node environment
-        uses: ./.github/actions/setup-node-env
-        with:
-          cache-mode: restore
-          node-version: ${{ env.NODE_VERSION }}
-          install-bun: "true"
-
-      - name: Setup trusted release harness
-        uses: ./.release-harness/.github/actions/setup-release-harness
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
-      - name: Download Bun test runtime
-        id: test_bun_download
-        if: inputs.test_runtime == 'bun'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.validate_selected_ref.outputs.test_bun_artifact_id }}
-          path: ${{ runner.temp }}/test-bun-runtime
-
-      - &activate_test_bun
-        name: Activate Bun test runtime
-        if: steps.test_bun_download.outcome == 'success'
-        shell: bash
-        run: |
-          set -euo pipefail
-          bun_dir="$(mktemp -d "$RUNNER_TEMP/openclaw-test-bun.XXXXXX")"
-          tar -xzf "$RUNNER_TEMP/test-bun-runtime/test-bun.tar.gz" -C "$bun_dir"
-          "$bun_dir/bun" --version
-          "$bun_dir/bun" --revision
-          echo "$bun_dir" >> "$GITHUB_PATH"
-
-
-      - name: Install OpenShell CLI
-        shell: bash
-        run: |
-          set -euo pipefail
-          # The installer also starts a systemd gateway. Install only the verified
-          # package so the E2E shell below is the sole gateway lifecycle owner.
-          package_path="$(mktemp "${RUNNER_TEMP}/openshell.XXXXXX.deb")"
-          trap 'rm -f "$package_path"' EXIT
-          curl -LsSf --connect-timeout 10 --max-time 120 \
-            -o "$package_path" \
-            https://github.com/ai-openshell/openshell/releases/download/v0.1.11/openshell_0.1.11-1_amd64.deb
-          printf '%s  %s\n' \
-            523f1dc8b7fce84fc7da5cfe868728eb95273b392168aa907fb85ec0bfe84825 \
-            "$package_path" | sha256sum --check -
-          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y "$package_path"
-          openshell --version
-
-      - &run_live_suite
-        name: Run ${{ matrix.label }}
-        env:
-          OPENCLAW_VITEST_RUNTIME: ${{ inputs.test_runtime }}
-          SUITE_ID: ${{ matrix.suite_id }}
-        shell: bash
-        working-directory: .release-harness
-        run: |
-          set -euo pipefail
-          export OPENCLAW_QA_LIVE_SOURCE_ROOT="$GITHUB_WORKSPACE"
-          node --import tsx scripts/qa-lab.mts suite --scenario "$SUITE_ID" --output-dir .artifacts/qa-e2e/live
-
-      - name: Redact OpenShell gateway log
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-          log_base="$RUNNER_TEMP/openshell-e2e-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          trap 'rm -f "$log_base.raw.log" "$log_base.redacted.tmp"' EXIT
-          trap 'exit 130' INT
-          trap 'exit 143' TERM
-          # Logging runs after owned-process/PKI cleanup, never extending its
-          # cancellation grace. Only this bounded, redacted file may be uploaded.
-          if timeout --foreground --kill-after=1s 5s node --input-type=module - \
-            "$log_base.raw.log" > "$log_base.redacted.tmp" 2>/dev/null <<'NODE'
-          import fs from "node:fs";
-          import { stripVTControlCharacters } from "node:util";
-          import { redactSensitiveText } from "./dist/plugin-sdk/logging-core.js";
-          const fd = fs.openSync(process.argv[2], "r");
-          try {
-            const size = fs.fstatSync(fd).size;
-            const start = Math.max(0, size - 1024 * 1024);
-            const buffer = Buffer.alloc(size - start);
-            const bytes = fs.readSync(fd, buffer, 0, buffer.length, start);
-            let text = buffer.subarray(0, bytes).toString("utf8");
-            if (start > 0) {
-              const newline = text.indexOf("\n");
-              text = newline < 0 ? "" : text.slice(newline + 1);
-            }
-            text = text.slice(0, text.lastIndexOf("\n") + 1);
-            // v0.0.109 logs SSH bearer UUIDs as session_id/object.id, not token.
-            // Remove full values before canonical redaction, including in spans.
-            text = stripVTControlCharacters(text).replace(
-              /[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/gi, "[redacted-uuid]",
-            );
-            process.stdout.write(redactSensitiveText(text, { mode: "tools" }));
-          } finally {
-            fs.closeSync(fd);
-          }
-          NODE
-          then
-            mv "$log_base.redacted.tmp" "$log_base.log"
-            tail -n 120 "$log_base.log"
-          else
-            echo "OpenShell gateway log omitted: source or canonical redaction unavailable."
-          fi
-
-      - name: Upload redacted OpenShell gateway log
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: openshell-gateway-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/openshell-e2e-${{ github.run_id }}-${{ github.run_attempt }}.log
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - &upload_live_suite
-        name: Upload live suite evidence
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: live-suite-${{ matrix.suite_id }}-${{ needs.validate_selected_ref.outputs.selected_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            .release-harness/.artifacts/qa-e2e/live/
-            .artifacts/qa-e2e/
-          retention-days: 14
-          if-no-files-found: warn
 
   plan_docker_lane_groups:
     needs: [validate_selected_ref, plan_release_workflow_matrices]
@@ -1453,7 +1021,11 @@ jobs:
     needs: [validate_selected_ref, prepare_docker_e2e_image, plan_docker_lane_groups]
     if: (!inputs.prepare_only) && needs.plan_docker_lane_groups.outputs.groups_json != '[]'
     name: Docker E2E (${{ matrix.group.label }})
-    runs-on: *linux_runner_xlarge
+    runs-on: &linux_runner_xlarge >-
+      ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
+      toJSON(inputs.runner_group), toJSON(inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
+      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-xlarge' || 'blacksmith-8vcpu-ubuntu-2404'))) || (inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
+      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-xlarge' || 'blacksmith-8vcpu-ubuntu-2404') }}
     timeout-minutes: ${{ matrix.group.timeout_minutes || 60 }}
     strategy:
       fail-fast: false
@@ -3176,677 +2748,3 @@ jobs:
               --artifact-run-attempt "$GITHUB_RUN_ATTEMPT"
           )"
           printf 'json=%s\n' "$(jq -cer . <<< "$binding")" >> "$GITHUB_OUTPUT"
-
-  prepare_live_test_image:
-    needs: [validate_selected_ref, plan_release_workflow_matrices]
-    if: inputs.include_live_suites && (inputs.live_suite_filter == '' || startsWith(inputs.live_suite_filter, 'live-') || startsWith(inputs.live_suite_filter, 'docker-live-models'))
-    runs-on: *linux_runner_xlarge
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      packages: read
-    outputs:
-      live_image: ${{ steps.image.outputs.live_image }}
-      image_exists: ${{ steps.image_exists.outputs.exists }}
-      image_artifact_name: ${{ steps.image_artifact.outputs.artifact_name }}
-      image_archive_sha256: ${{ steps.image_artifact.outputs.archive_sha256 }}
-      image_artifact_id: ${{ steps.upload_image_artifact.outputs.artifact-id }}
-      image_artifact_digest: ${{ steps.upload_image_artifact.outputs.artifact-digest }}
-      image_artifact_run_id: ${{ github.run_id }}
-      image_artifact_run_attempt: ${{ github.run_attempt }}
-    env:
-      DOCKER_BUILD_SUMMARY: "false"
-      DOCKER_BUILD_RECORD_UPLOAD: "false"
-    steps:
-      - name: Checkout selected ref
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.validate_selected_ref.outputs.selected_sha }}
-          fetch-depth: 1
-          persist-credentials: false
-
-      - name: Resolve shared live-test image tag
-        id: image
-        shell: bash
-        env:
-          SELECTED_SHA: ${{ needs.validate_selected_ref.outputs.selected_sha }}
-          SHARED_IMAGE_POLICY: ${{ inputs.shared_image_policy }}
-          LIVE_IMAGE_EXTENSIONS: ${{ needs.plan_release_workflow_matrices.outputs.live_image_extensions }}
-        run: |
-          set -euo pipefail
-          repository="${GITHUB_REPOSITORY,,}"
-          live_image_extensions="$LIVE_IMAGE_EXTENSIONS"
-          # Keep the tag within Docker's length limit as the provider roster grows.
-          live_image_tag_suffix="plugins-$(printf '%s' "$live_image_extensions" | sha256sum | cut -c1-12)"
-          if [[ "$SHARED_IMAGE_POLICY" == "no-push-artifact" ]]; then
-            live_image="openclaw-live-test:${SELECTED_SHA}-${live_image_tag_suffix}"
-          else
-            live_image="ghcr.io/${repository}-live-test:${SELECTED_SHA}-${live_image_tag_suffix}"
-          fi
-          echo "live_image=${live_image}" >> "$GITHUB_OUTPUT"
-          echo "live_image_extensions=${live_image_extensions}" >> "$GITHUB_OUTPUT"
-          echo "Shared live-test image: \`${live_image}\`" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Log in to GHCR
-        if: inputs.shared_image_policy != 'no-push-artifact'
-        run: bash scripts/ci-docker-login-ghcr.sh
-        env:
-          GHCR_USERNAME: ${{ github.actor }}
-          GITHUB_TOKEN: ${{ github.token }}
-
-      - name: Check existing shared live-test image
-        id: image_exists
-        if: inputs.shared_image_policy != 'no-push-artifact'
-        env:
-          SHARED_IMAGE_POLICY: ${{ inputs.shared_image_policy }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if docker manifest inspect "${{ steps.image.outputs.live_image }}" >/dev/null 2>&1; then
-            echo "Shared live-test image already exists: ${{ steps.image.outputs.live_image }}"
-            echo "exists=1" >> "$GITHUB_OUTPUT"
-          else
-            if [[ "$SHARED_IMAGE_POLICY" == "existing-only" ]]; then
-              echo "shared_image_policy=existing-only forbids building or pushing a missing live-test image." >&2
-              exit 1
-            fi
-            echo "exists=0" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Setup Docker builder
-        if: inputs.shared_image_policy == 'no-push-artifact'
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        with:
-          version: v0.23.0
-
-      - name: Build shared live-test image
-        if: inputs.shared_image_policy == 'no-push-artifact'
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: ./Dockerfile
-          target: build
-          build-args: |
-            OPENCLAW_EXTENSIONS=${{ steps.image.outputs.live_image_extensions }}
-          platforms: linux/amd64
-          tags: ${{ steps.image.outputs.live_image }}
-          # Attestations remain on registry-published images; this path loads a local artifact.
-          sbom: false
-          provenance: false
-          load: true
-          push: false
-
-      # Keep trusted tooling outside the target's Docker build context. A frozen
-      # target must not accidentally package the current checkout into its image.
-      - name: Checkout trusted release harness
-        if: inputs.shared_image_policy == 'no-push-artifact'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ needs.validate_selected_ref.outputs.workflow_repository }}
-          ref: ${{ needs.validate_selected_ref.outputs.workflow_sha }}
-          path: .release-harness
-          persist-credentials: false
-
-      - name: Setup supported Node runtime
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          package-manager-cache: false
-
-      - name: Pack live-test image artifact
-        id: image_artifact
-        if: inputs.shared_image_policy == 'no-push-artifact'
-        env:
-          LIVE_IMAGE: ${{ steps.image.outputs.live_image }}
-          SHARED_IMAGE_ARTIFACT_NAMESPACE: ${{ inputs.shared_image_artifact_namespace }}
-          TARGET_SHA: ${{ needs.validate_selected_ref.outputs.selected_sha }}
-          WORKFLOW_SHA: ${{ needs.validate_selected_ref.outputs.workflow_sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          artifact_dir="${RUNNER_TEMP}/live-test-shared-image"
-          artifact_name="live-test-shared-image-${SHARED_IMAGE_ARTIFACT_NAMESPACE}-${TARGET_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          bash .release-harness/scripts/docker/shared-image-artifact.sh \
-            pack "$artifact_dir" live-test "$TARGET_SHA" "$WORKFLOW_SHA" "$LIVE_IMAGE"
-          archive_sha256="$(jq -er '.archive.sha256 | select(test("^[a-f0-9]{64}$"))' \
-            "$artifact_dir/shared-image-artifact.json")"
-          {
-            echo "artifact_name=$artifact_name"
-            echo "artifact_path=$artifact_dir"
-            echo "archive_sha256=$archive_sha256"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Upload live-test image artifact
-        id: upload_image_artifact
-        if: inputs.shared_image_policy == 'no-push-artifact'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ steps.image_artifact.outputs.artifact_name }}
-          path: ${{ steps.image_artifact.outputs.artifact_path }}
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
-
-  validate_live_provider_suites:
-    name: Native live suites (${{ matrix.label }})${{ inputs.test_runtime == 'bun' && ' (Bun advisory)' || '' }}
-    needs: [validate_selected_ref, plan_release_workflow_matrices]
-    if: (!inputs.prepare_only) && inputs.include_live_suites && needs.plan_release_workflow_matrices.outputs.live_native_suites != '[]'
-    runs-on: &linux_runner_medium >-
-      ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
-      toJSON(inputs.runner_group), toJSON(inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
-      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat' || 'blacksmith-2vcpu-ubuntu-2404'))) || (inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
-      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat' || 'blacksmith-2vcpu-ubuntu-2404') }}
-    timeout-minutes: ${{ matrix.timeout_minutes }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.plan_release_workflow_matrices.outputs.live_native_suites) }}
-    env:
-      CELERIS_API_KEY: ${{ matrix.suite_id == 'native-live-test' && secrets.CELERIS_API_KEY || '' }}
-      FASTINO_API_KEY: ${{ matrix.suite_id == 'native-live-test' && secrets.FASTINO_API_KEY || '' }}
-      NACE_API_KEY: ${{ matrix.suite_id == 'native-live-test' && secrets.NACE_API_KEY || '' }}
-      PERPLEXITY_API_KEY: ${{ matrix.suite_id == 'native-live-test' && secrets.PERPLEXITY_API_KEY || '' }}
-      ELEVENLABS_API_KEY: ${{ matrix.suite_id == 'native-live-extensions-l-n' && secrets.ELEVENLABS_API_KEY || '' }}
-      MODEL_API_KEY: ${{ matrix.suite_id == 'native-live-extensions-l-n' && secrets.MODEL_API_KEY || '' }}
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
-      ANTHROPIC_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-      ANTHROPIC_API_TOKEN: ${{ secrets.ANTHROPIC_API_TOKEN }}
-      ANTHROPIC_API_KEY_OLD: ${{ secrets.ANTHROPIC_API_KEY_OLD }}
-      BYTEPLUS_API_KEY: ${{ secrets.BYTEPLUS_API_KEY }}
-      CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
-      DEEPINFRA_API_KEY: ${{ secrets.DEEPINFRA_API_KEY }}
-      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-      DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
-      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-      KIE_API_KEY: ${{ secrets.KIE_API_KEY }}
-      KIMI_API_KEY: ${{ secrets.KIMI_API_KEY }}
-      MODELSTUDIO_API_KEY: ${{ secrets.MODELSTUDIO_API_KEY }}
-      MOONSHOT_API_KEY: ${{ secrets.MOONSHOT_API_KEY }}
-      MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
-      MINIMAX_API_KEY: ${{ secrets.MINIMAX_API_KEY }}
-      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-      OPENCODE_ZEN_API_KEY: ${{ secrets.OPENCODE_ZEN_API_KEY }}
-      OPENCLAW_LIVE_BROWSER_CDP_URL: ${{ secrets.OPENCLAW_LIVE_BROWSER_CDP_URL }}
-      OPENCLAW_LIVE_SETUP_TOKEN: ${{ secrets.OPENCLAW_LIVE_SETUP_TOKEN }}
-      OPENCLAW_LIVE_SETUP_TOKEN_MODEL: ${{ secrets.OPENCLAW_LIVE_SETUP_TOKEN_MODEL }}
-      OPENCLAW_LIVE_SETUP_TOKEN_PROFILE: ${{ secrets.OPENCLAW_LIVE_SETUP_TOKEN_PROFILE }}
-      OPENCLAW_LIVE_SETUP_TOKEN_VALUE: ${{ secrets.OPENCLAW_LIVE_SETUP_TOKEN_VALUE }}
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
-      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-      QWEN_API_KEY: ${{ secrets.QWEN_API_KEY }}
-      FAL_KEY: ${{ secrets.FAL_KEY }}
-      RUNWAY_API_KEY: ${{ secrets.RUNWAY_API_KEY }}
-      DEEPGRAM_API_KEY: ${{ secrets.DEEPGRAM_API_KEY }}
-      TOGETHER_API_KEY: ${{ secrets.TOGETHER_API_KEY }}
-      VYDRA_API_KEY: ${{ secrets.VYDRA_API_KEY }}
-      XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
-      ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
-      Z_AI_API_KEY: ${{ secrets.Z_AI_API_KEY }}
-      BYTEPLUS_ACCESS_KEY_ID: ${{ secrets.BYTEPLUS_ACCESS_KEY_ID }}
-      BYTEPLUS_SECRET_ACCESS_KEY: ${{ secrets.BYTEPLUS_SECRET_ACCESS_KEY }}
-      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-      OPENCLAW_CODEX_AUTH_JSON: ${{ secrets.OPENCLAW_CODEX_AUTH_JSON }}
-      OPENCLAW_CODEX_CONFIG_TOML: ${{ secrets.OPENCLAW_CODEX_CONFIG_TOML }}
-      OPENCLAW_CLAUDE_JSON: ${{ secrets.OPENCLAW_CLAUDE_JSON }}
-      OPENCLAW_CLAUDE_CREDENTIALS_JSON: ${{ secrets.OPENCLAW_CLAUDE_CREDENTIALS_JSON }}
-      OPENCLAW_CLAUDE_SETTINGS_JSON: ${{ secrets.OPENCLAW_CLAUDE_SETTINGS_JSON }}
-      OPENCLAW_CLAUDE_SETTINGS_LOCAL_JSON: ${{ secrets.OPENCLAW_CLAUDE_SETTINGS_LOCAL_JSON }}
-      OPENCLAW_GEMINI_SETTINGS_JSON: ${{ secrets.OPENCLAW_GEMINI_SETTINGS_JSON }}
-      FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
-      OPENCLAW_LIVE_VIDEO_GENERATION_SKIP_PROVIDERS: ""
-      OPENCLAW_LIVE_VYDRA_VIDEO: "1"
-      OPENCLAW_VITEST_MAX_WORKERS: "2"
-    steps:
-      # Hosted release workers have exhausted disk during dependency/image setup.
-      # Reclaim unused toolchains before the checkouts and installs grow further.
-      - name: Reclaim hosted runner disk
-        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
-          sudo docker image prune --all --force >/dev/null 2>&1 || true
-          df -h /
-
-      - name: Checkout selected ref
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.validate_selected_ref.outputs.selected_sha }}
-          fetch-depth: 1
-
-      - name: Checkout trusted live shard harness
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          repository: ${{ needs.validate_selected_ref.outputs.workflow_repository }}
-          ref: ${{ needs.validate_selected_ref.outputs.workflow_sha }}
-          fetch-depth: 1
-          path: .release-harness
-
-      - name: Report missing decision provider coverage
-        if: matrix.suite_id == 'native-live-test'
-        shell: bash
-        run: |
-          if [[ -f test/decision-index-providers.live.test.ts && -z "${CELERIS_API_KEY:-}${FASTINO_API_KEY:-}${NACE_API_KEY:-}${PERPLEXITY_API_KEY:-}" ]]; then
-            echo "::warning file=test/decision-index-providers.live.test.ts::No Celeris, Fastino, Nace, or Perplexity key is available to this job. Their live decision cases will skip. Check the job's credential configuration. The remaining tests will run."
-          fi
-
-      - name: Setup Node environment
-        uses: ./.github/actions/setup-node-env
-        with:
-          cache-mode: restore
-          node-version: ${{ env.NODE_VERSION }}
-          install-bun: "true"
-
-      - name: Setup trusted release harness
-        uses: ./.release-harness/.github/actions/setup-release-harness
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
-      - name: Install Chromium for native live browser tests
-        if: matrix.suite_id == 'native-live-test'
-        timeout-minutes: 15
-        uses: ./.release-harness/.github/actions/setup-playwright-chromium
-        with:
-          cache-mode: restore
-
-      - name: Select Z.AI Coding Plan credential
-        if: matrix.suite_id == 'native-live-src-agents-zai-coding'
-        shell: bash
-        env:
-          ZAI_CODING_API_KEY: ${{ secrets.ZAI_CODING_API_KEY }}
-        run: |
-          set -euo pipefail
-          : "${ZAI_CODING_API_KEY:?Set the ZAI_CODING_API_KEY Actions secret for Coding Plan tests}"
-          # Select before profile hydration; never fall back to standard API billing.
-          printf 'ZAI_API_KEY=%s\nZ_AI_API_KEY=\n' "$ZAI_CODING_API_KEY" >> "$GITHUB_ENV"
-
-      - name: Hydrate live auth/profile inputs
-        if: matrix.suite_id != 'live-cache'
-        run: bash scripts/ci-hydrate-live-auth.sh
-
-      - name: Download Bun test runtime
-        id: test_bun_download
-        if: inputs.test_runtime == 'bun'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.validate_selected_ref.outputs.test_bun_artifact_id }}
-          path: ${{ runner.temp }}/test-bun-runtime
-
-      - *activate_test_bun
-
-      - *run_live_suite
-
-      - *upload_live_suite
-
-  validate_live_docker_provider_suites:
-    name: Docker live suites (${{ matrix.label }})
-    needs: [validate_selected_ref, prepare_live_test_image, plan_release_workflow_matrices]
-    if: (!inputs.prepare_only) && inputs.include_live_suites && needs.plan_release_workflow_matrices.outputs.live_docker_suites != '[]'
-    runs-on: *linux_runner_xlarge
-    timeout-minutes: ${{ matrix.timeout_minutes }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.plan_release_workflow_matrices.outputs.live_docker_suites) }}
-    env:
-      ANTHROPIC_OAUTH_TOKEN: ${{ startsWith(matrix.suite_id, 'live-models-') && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-      ANTHROPIC_API_TOKEN: ${{ secrets.ANTHROPIC_API_TOKEN }}
-      ANTHROPIC_API_KEY_OLD: ${{ secrets.ANTHROPIC_API_KEY_OLD }}
-      BYTEPLUS_API_KEY: ${{ secrets.BYTEPLUS_API_KEY }}
-      CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
-      DEEPINFRA_API_KEY: ${{ secrets.DEEPINFRA_API_KEY }}
-      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-      DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
-      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-      KIE_API_KEY: ${{ secrets.KIE_API_KEY }}
-      KIMI_API_KEY: ${{ secrets.KIMI_API_KEY }}
-      MODELSTUDIO_API_KEY: ${{ secrets.MODELSTUDIO_API_KEY }}
-      MOONSHOT_API_KEY: ${{ secrets.MOONSHOT_API_KEY }}
-      MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
-      MINIMAX_API_KEY: ${{ secrets.MINIMAX_API_KEY }}
-      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-      OPENCODE_ZEN_API_KEY: ${{ secrets.OPENCODE_ZEN_API_KEY }}
-      OPENCLAW_LIVE_BROWSER_CDP_URL: ${{ secrets.OPENCLAW_LIVE_BROWSER_CDP_URL }}
-      OPENCLAW_LIVE_SETUP_TOKEN: ${{ secrets.OPENCLAW_LIVE_SETUP_TOKEN }}
-      OPENCLAW_LIVE_SETUP_TOKEN_MODEL: ${{ secrets.OPENCLAW_LIVE_SETUP_TOKEN_MODEL }}
-      OPENCLAW_LIVE_SETUP_TOKEN_PROFILE: ${{ secrets.OPENCLAW_LIVE_SETUP_TOKEN_PROFILE }}
-      OPENCLAW_LIVE_SETUP_TOKEN_VALUE: ${{ secrets.OPENCLAW_LIVE_SETUP_TOKEN_VALUE }}
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
-      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-      QWEN_API_KEY: ${{ secrets.QWEN_API_KEY }}
-      FAL_KEY: ${{ secrets.FAL_KEY }}
-      RUNWAY_API_KEY: ${{ secrets.RUNWAY_API_KEY }}
-      DEEPGRAM_API_KEY: ${{ secrets.DEEPGRAM_API_KEY }}
-      TOGETHER_API_KEY: ${{ secrets.TOGETHER_API_KEY }}
-      VYDRA_API_KEY: ${{ secrets.VYDRA_API_KEY }}
-      XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
-      ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
-      Z_AI_API_KEY: ${{ secrets.Z_AI_API_KEY }}
-      BYTEPLUS_ACCESS_KEY_ID: ${{ secrets.BYTEPLUS_ACCESS_KEY_ID }}
-      BYTEPLUS_SECRET_ACCESS_KEY: ${{ secrets.BYTEPLUS_SECRET_ACCESS_KEY }}
-      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-      OPENCLAW_CODEX_AUTH_JSON: ${{ secrets.OPENCLAW_CODEX_AUTH_JSON }}
-      OPENCLAW_CODEX_CONFIG_TOML: ${{ secrets.OPENCLAW_CODEX_CONFIG_TOML }}
-      OPENCLAW_CLAUDE_JSON: ${{ secrets.OPENCLAW_CLAUDE_JSON }}
-      OPENCLAW_CLAUDE_CREDENTIALS_JSON: ${{ secrets.OPENCLAW_CLAUDE_CREDENTIALS_JSON }}
-      OPENCLAW_CLAUDE_SETTINGS_JSON: ${{ secrets.OPENCLAW_CLAUDE_SETTINGS_JSON }}
-      OPENCLAW_CLAUDE_SETTINGS_LOCAL_JSON: ${{ secrets.OPENCLAW_CLAUDE_SETTINGS_LOCAL_JSON }}
-      OPENCLAW_GEMINI_SETTINGS_JSON: ${{ secrets.OPENCLAW_GEMINI_SETTINGS_JSON }}
-      FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
-      OPENCLAW_LIVE_IMAGE: ${{ needs.prepare_live_test_image.outputs.live_image }}
-      OPENCLAW_LIVE_REQUIRE_LOCAL_IMAGE: ${{ inputs.shared_image_policy == 'no-push-artifact' && '1' || '0' }}
-      OPENCLAW_SELECTED_SHA: ${{ needs.validate_selected_ref.outputs.selected_sha }}
-      OPENCLAW_SKIP_DOCKER_BUILD: "1"
-      OPENCLAW_TOOLING_SHA: ${{ needs.validate_selected_ref.outputs.workflow_sha }}
-      OPENCLAW_LIVE_VIDEO_GENERATION_SKIP_PROVIDERS: ""
-      OPENCLAW_LIVE_VYDRA_VIDEO: "1"
-      OPENCLAW_VITEST_MAX_WORKERS: "2"
-    steps:
-      - name: Checkout selected ref
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.validate_selected_ref.outputs.selected_sha }}
-          fetch-depth: 1
-          persist-credentials: false
-
-      # Hosted release workers have exhausted disk during dependency/image setup.
-      # Reclaim unused toolchains before the checkouts and installs grow further.
-      - name: Reclaim hosted runner disk
-        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
-          sudo docker image prune --all --force >/dev/null 2>&1 || true
-          df -h /
-
-      - name: Checkout trusted live shard harness
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ needs.validate_selected_ref.outputs.workflow_repository }}
-          ref: ${{ needs.validate_selected_ref.outputs.workflow_sha }}
-          fetch-depth: 1
-          path: .release-harness
-          persist-credentials: false
-
-      - name: Setup supported Node runtime
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          package-manager-cache: false
-
-      - name: Resolve frozen Codex live compatibility
-        id: codex_compat
-        env:
-          OPENCLAW_FROZEN_CODEX_SUITE_ID: ${{ matrix.suite_id }}
-          OPENCLAW_FROZEN_TARGET_ROOT: ${{ github.workspace }}
-          OPENCLAW_SELECTED_SHA: ${{ needs.validate_selected_ref.outputs.selected_sha }}
-          OPENCLAW_WORKFLOW_SHA: ${{ needs.validate_selected_ref.outputs.workflow_sha }}
-        run: node .release-harness/scripts/resolve-frozen-codex-live-suite.mjs
-
-      - name: Validate live-test image artifact binding
-        if: steps.codex_compat.outputs.run_lane != 'false' && inputs.shared_image_policy == 'no-push-artifact'
-        env:
-          ARTIFACT_DIGEST: ${{ needs.prepare_live_test_image.outputs.image_artifact_digest }}
-          ARTIFACT_ID: ${{ needs.prepare_live_test_image.outputs.image_artifact_id }}
-          ARTIFACT_NAME: ${{ needs.prepare_live_test_image.outputs.image_artifact_name }}
-          ARTIFACT_RUN_ATTEMPT: ${{ needs.prepare_live_test_image.outputs.image_artifact_run_attempt }}
-          ARTIFACT_RUN_ID: ${{ needs.prepare_live_test_image.outputs.image_artifact_run_id }}
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash .release-harness/scripts/docker/shared-image-artifact.sh \
-            verify-upload "live-test image" \
-            "$ARTIFACT_ID" "$ARTIFACT_NAME" "$ARTIFACT_DIGEST" \
-            "$ARTIFACT_RUN_ID" "$ARTIFACT_RUN_ATTEMPT"
-
-      - name: Download live-test image artifact
-        if: steps.codex_compat.outputs.run_lane != 'false' && inputs.shared_image_policy == 'no-push-artifact'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.prepare_live_test_image.outputs.image_artifact_id }}
-          path: .artifacts/live-test-image
-          run-id: ${{ needs.prepare_live_test_image.outputs.image_artifact_run_id }}
-          github-token: ${{ github.token }}
-
-      - name: Verify and load live-test image artifact
-        if: steps.codex_compat.outputs.run_lane != 'false' && inputs.shared_image_policy == 'no-push-artifact'
-        env:
-          ARCHIVE_SHA256: ${{ needs.prepare_live_test_image.outputs.image_archive_sha256 }}
-          LIVE_IMAGE: ${{ needs.prepare_live_test_image.outputs.live_image }}
-          OPENCLAW_SHARED_IMAGE_RUN_ATTEMPT: ${{ needs.prepare_live_test_image.outputs.image_artifact_run_attempt }}
-          OPENCLAW_SHARED_IMAGE_RUN_ID: ${{ needs.prepare_live_test_image.outputs.image_artifact_run_id }}
-          TARGET_SHA: ${{ needs.validate_selected_ref.outputs.selected_sha }}
-          WORKFLOW_SHA: ${{ needs.validate_selected_ref.outputs.workflow_sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          OPENCLAW_SHARED_IMAGE_ARCHIVE_SHA256="$ARCHIVE_SHA256" \
-            bash .release-harness/scripts/docker/shared-image-artifact.sh \
-            load .artifacts/live-test-image live-test "$TARGET_SHA" "$WORKFLOW_SHA" "$LIVE_IMAGE"
-
-      - name: Setup Node environment
-        if: steps.codex_compat.outputs.run_lane != 'false'
-        uses: ./.github/actions/setup-node-env
-        with:
-          cache-mode: restore
-          node-version: ${{ env.NODE_VERSION }}
-          install-bun: "true"
-
-      - name: Setup trusted release harness
-        if: steps.codex_compat.outputs.run_lane != 'false'
-        uses: ./.release-harness/.github/actions/setup-release-harness
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
-      - name: Hydrate live auth/profile inputs
-        if: steps.codex_compat.outputs.run_lane != 'false'
-        run: bash scripts/ci-hydrate-live-auth.sh
-
-      - name: Log in to GHCR
-        if: steps.codex_compat.outputs.run_lane != 'false' && inputs.shared_image_policy != 'no-push-artifact'
-        run: bash .release-harness/scripts/ci-docker-login-ghcr.sh
-        env:
-          GHCR_USERNAME: ${{ github.actor }}
-          GITHUB_TOKEN: ${{ github.token }}
-
-      - name: Select live suite credentials
-        if: steps.codex_compat.outputs.run_lane != 'false'
-        env:
-          LIVE_SUITE_ID: ${{ matrix.suite_id }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ -n "${OPENCLAW_CLAUDE_CREDENTIALS_JSON:-}" || -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]]; then
-            claude_auth=subscription
-          else
-            claude_auth=api-key
-          fi
-          case "$LIVE_SUITE_ID" in
-            live-cli-backend-docker)
-              echo "OPENCLAW_LIVE_CLI_BACKEND_AUTH=$claude_auth" >> "$GITHUB_ENV"
-              ;;
-            live-acp-bind-docker)
-              agents=claude,codex
-              if [[ -n "${GEMINI_API_KEY:-}" || -n "${GOOGLE_API_KEY:-}" ]]; then
-                agents+=,gemini
-              fi
-              echo "OPENCLAW_LIVE_ACP_BIND_CLAUDE_AUTH=$claude_auth" >> "$GITHUB_ENV"
-              echo "OPENCLAW_LIVE_ACP_BIND_AGENTS=$agents" >> "$GITHUB_ENV"
-              ;;
-          esac
-
-      - name: Run ${{ matrix.label }}
-        if: steps.codex_compat.outputs.run_lane != 'false'
-        env:
-          SUITE_ID: ${{ matrix.suite_id }}
-        shell: bash
-        working-directory: .release-harness
-        run: |
-          set -euo pipefail
-          export OPENCLAW_QA_LIVE_SOURCE_ROOT="$GITHUB_WORKSPACE"
-          node --import tsx scripts/qa-lab.mts suite --scenario "$SUITE_ID" --output-dir .artifacts/qa-e2e/live
-
-      - name: Upload live suite evidence
-        if: always() && steps.codex_compat.outputs.run_lane != 'false'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: live-suite-${{ matrix.suite_id }}-${{ needs.validate_selected_ref.outputs.selected_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .release-harness/.artifacts/qa-e2e/live/
-          retention-days: 14
-          if-no-files-found: warn
-
-  validate_live_media_provider_suites:
-    name: Live media suites (${{ matrix.label }})${{ inputs.test_runtime == 'bun' && ' (Bun advisory)' || '' }}
-    needs: [validate_selected_ref, plan_release_workflow_matrices]
-    if: (!inputs.prepare_only) && inputs.include_live_suites && needs.plan_release_workflow_matrices.outputs.live_media_suites != '[]'
-    runs-on: *linux_runner_medium
-    container:
-      image: ghcr.io/openclaw/openclaw-live-media-runner:ubuntu-24.04
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ github.token }}
-    timeout-minutes: ${{ matrix.timeout_minutes }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.plan_release_workflow_matrices.outputs.live_media_suites) }}
-    env:
-      ABLITERATION_API_KEY: ${{ matrix.suite_id == 'native-live-extensions-a-k' && secrets.ABLITERATION_API_KEY || '' }}
-      AZURE_SPEECH_KEY: ${{ matrix.suite_id == 'native-live-extensions-a-k' && secrets.AZURE_SPEECH_KEY || '' }}
-      AZURE_SPEECH_REGION: ${{ matrix.suite_id == 'native-live-extensions-a-k' && secrets.AZURE_SPEECH_REGION || '' }}
-      BASETEN_API_KEY: ${{ matrix.suite_id == 'native-live-extensions-a-k' && secrets.BASETEN_API_KEY || '' }}
-      OPENCLAW_LIVE_R2_ACCOUNT_ID: ${{ matrix.suite_id == 'native-live-extensions-a-k' && secrets.OPENCLAW_LIVE_R2_ACCOUNT_ID || '' }}
-      OPENCLAW_LIVE_R2_BUCKET: ${{ matrix.suite_id == 'native-live-extensions-a-k' && secrets.OPENCLAW_LIVE_R2_BUCKET || '' }}
-      OPENCLAW_LIVE_R2_ACCESS_KEY_ID: ${{ matrix.suite_id == 'native-live-extensions-a-k' && secrets.OPENCLAW_LIVE_R2_ACCESS_KEY_ID || '' }}
-      OPENCLAW_LIVE_R2_SECRET_ACCESS_KEY: ${{ matrix.suite_id == 'native-live-extensions-a-k' && secrets.OPENCLAW_LIVE_R2_SECRET_ACCESS_KEY || '' }}
-      ELEVENLABS_API_KEY: ${{ matrix.suite_id == 'native-live-extensions-a-k' && secrets.ELEVENLABS_API_KEY || '' }}
-      FEATHERLESS_API_KEY: ${{ matrix.suite_id == 'native-live-extensions-a-k' && secrets.FEATHERLESS_API_KEY || '' }}
-      OPENCLAW_LIVE_GITHUB_COPILOT_TOKEN: ${{ matrix.suite_id == 'native-live-extensions-a-k' && secrets.OPENCLAW_LIVE_GITHUB_COPILOT_TOKEN || '' }}
-      OPENCLAW_GOOGLE_MEET_LIVE_MEETING: ${{ matrix.suite_id == 'native-live-extensions-a-k' && secrets.OPENCLAW_GOOGLE_MEET_LIVE_MEETING || '' }}
-      OPENCLAW_GOOGLE_MEET_CLIENT_ID: ${{ matrix.suite_id == 'native-live-extensions-a-k' && secrets.OPENCLAW_GOOGLE_MEET_CLIENT_ID || '' }}
-      OPENCLAW_GOOGLE_MEET_CLIENT_SECRET: ${{ matrix.suite_id == 'native-live-extensions-a-k' && secrets.OPENCLAW_GOOGLE_MEET_CLIENT_SECRET || '' }}
-      OPENCLAW_GOOGLE_MEET_REFRESH_TOKEN: ${{ matrix.suite_id == 'native-live-extensions-a-k' && secrets.OPENCLAW_GOOGLE_MEET_REFRESH_TOKEN || '' }}
-      GRADIUM_API_KEY: ${{ matrix.suite_id == 'native-live-extensions-a-k' && secrets.GRADIUM_API_KEY || '' }}
-      INWORLD_API_KEY: ${{ matrix.suite_id == 'native-live-extensions-a-k' && secrets.INWORLD_API_KEY || '' }}
-      DISCORD_BOT_TOKEN: ${{ matrix.suite_id == 'native-live-extensions-a-k' && secrets.OPENCLAW_DISCORD_SMOKE_BOT_TOKEN || '' }}
-      VOLCENGINE_TTS_API_KEY: ${{ matrix.suite_id == 'native-live-extensions-media-audio' && secrets.VOLCENGINE_TTS_API_KEY || '' }}
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-      ANTHROPIC_API_TOKEN: ${{ secrets.ANTHROPIC_API_TOKEN }}
-      ANTHROPIC_API_KEY_OLD: ${{ secrets.ANTHROPIC_API_KEY_OLD }}
-      BYTEPLUS_API_KEY: ${{ secrets.BYTEPLUS_API_KEY }}
-      CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
-      DEEPINFRA_API_KEY: ${{ secrets.DEEPINFRA_API_KEY }}
-      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-      DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
-      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-      KIE_API_KEY: ${{ secrets.KIE_API_KEY }}
-      KIMI_API_KEY: ${{ secrets.KIMI_API_KEY }}
-      MODELSTUDIO_API_KEY: ${{ secrets.MODELSTUDIO_API_KEY }}
-      MOONSHOT_API_KEY: ${{ secrets.MOONSHOT_API_KEY }}
-      MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
-      MINIMAX_API_KEY: ${{ secrets.MINIMAX_API_KEY }}
-      NOVITA_API_KEY: ${{ secrets.NOVITA_API_KEY }}
-      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-      OPENCODE_ZEN_API_KEY: ${{ secrets.OPENCODE_ZEN_API_KEY }}
-      OPENCLAW_LIVE_BROWSER_CDP_URL: ${{ secrets.OPENCLAW_LIVE_BROWSER_CDP_URL }}
-      OPENCLAW_LIVE_SETUP_TOKEN: ${{ secrets.OPENCLAW_LIVE_SETUP_TOKEN }}
-      OPENCLAW_LIVE_SETUP_TOKEN_MODEL: ${{ secrets.OPENCLAW_LIVE_SETUP_TOKEN_MODEL }}
-      OPENCLAW_LIVE_SETUP_TOKEN_PROFILE: ${{ secrets.OPENCLAW_LIVE_SETUP_TOKEN_PROFILE }}
-      OPENCLAW_LIVE_SETUP_TOKEN_VALUE: ${{ secrets.OPENCLAW_LIVE_SETUP_TOKEN_VALUE }}
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
-      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-      PIXVERSE_API_KEY: ${{ secrets.PIXVERSE_API_KEY }}
-      QWEN_API_KEY: ${{ secrets.QWEN_API_KEY }}
-      FAL_KEY: ${{ secrets.FAL_KEY }}
-      RUNWAY_API_KEY: ${{ secrets.RUNWAY_API_KEY }}
-      DEEPGRAM_API_KEY: ${{ secrets.DEEPGRAM_API_KEY }}
-      TOGETHER_API_KEY: ${{ secrets.TOGETHER_API_KEY }}
-      VYDRA_API_KEY: ${{ secrets.VYDRA_API_KEY }}
-      XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
-      ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
-      Z_AI_API_KEY: ${{ secrets.Z_AI_API_KEY }}
-      BYTEPLUS_ACCESS_KEY_ID: ${{ secrets.BYTEPLUS_ACCESS_KEY_ID }}
-      BYTEPLUS_SECRET_ACCESS_KEY: ${{ secrets.BYTEPLUS_SECRET_ACCESS_KEY }}
-      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-      OPENCLAW_CODEX_AUTH_JSON: ${{ secrets.OPENCLAW_CODEX_AUTH_JSON }}
-      OPENCLAW_CODEX_CONFIG_TOML: ${{ secrets.OPENCLAW_CODEX_CONFIG_TOML }}
-      OPENCLAW_CLAUDE_JSON: ${{ secrets.OPENCLAW_CLAUDE_JSON }}
-      OPENCLAW_CLAUDE_CREDENTIALS_JSON: ${{ secrets.OPENCLAW_CLAUDE_CREDENTIALS_JSON }}
-      OPENCLAW_CLAUDE_SETTINGS_JSON: ${{ secrets.OPENCLAW_CLAUDE_SETTINGS_JSON }}
-      OPENCLAW_CLAUDE_SETTINGS_LOCAL_JSON: ${{ secrets.OPENCLAW_CLAUDE_SETTINGS_LOCAL_JSON }}
-      OPENCLAW_GEMINI_SETTINGS_JSON: ${{ secrets.OPENCLAW_GEMINI_SETTINGS_JSON }}
-      FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
-      OPENCLAW_LIVE_VIDEO_GENERATION_SKIP_PROVIDERS: ""
-      OPENCLAW_LIVE_VYDRA_VIDEO: "1"
-      OPENCLAW_VITEST_MAX_WORKERS: "2"
-    steps:
-      - name: Checkout selected ref
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.validate_selected_ref.outputs.selected_sha }}
-          fetch-depth: 1
-
-      - name: Checkout trusted live shard harness
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          repository: ${{ needs.validate_selected_ref.outputs.workflow_repository }}
-          ref: ${{ needs.validate_selected_ref.outputs.workflow_sha }}
-          fetch-depth: 1
-          path: .release-harness
-
-      - name: Verify preinstalled live media dependencies
-        shell: bash
-        run: |
-          set -euo pipefail
-          ffmpeg -version | head -1
-          ffprobe -version | head -1
-
-      - name: Setup Node environment
-        uses: ./.github/actions/setup-node-env
-        with:
-          cache-mode: restore
-          node-version: ${{ env.NODE_VERSION }}
-          install-bun: "true"
-
-      - name: Setup trusted release harness
-        uses: ./.release-harness/.github/actions/setup-release-harness
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
-      - name: Install Chromium for A-K live browser tests
-        if: matrix.suite_id == 'native-live-extensions-a-k'
-        timeout-minutes: 15
-        uses: ./.release-harness/.github/actions/setup-playwright-chromium
-        with:
-          cache-mode: restore
-
-      - name: Hydrate live auth/profile inputs
-        run: bash scripts/ci-hydrate-live-auth.sh
-
-      - name: Download Bun test runtime
-        id: test_bun_download
-        if: inputs.test_runtime == 'bun'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.validate_selected_ref.outputs.test_bun_artifact_id }}
-          path: ${{ runner.temp }}/test-bun-runtime
-
-      - *activate_test_bun
-
-      - *run_live_suite
-
-      - *upload_live_suite

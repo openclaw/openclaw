@@ -86,19 +86,14 @@ dispatches may use it only as a deliberate manual aggregate of `qa-parity` and
 `qa-live`. Live and QA-live filters must match their owning group; cross-OS
 filters are also accepted for `all`.
 Mismatches fail before scheduling and never widen to an unfiltered run.
-Valid filter ids are QA Lab live scenario ids and suite groups, including
-`live-cache`, `docker-live-models`, `live-gateway-docker`,
-`live-gateway-anthropic-docker`, `live-gateway-google-docker`,
-`live-gateway-minimax-docker`, `live-gateway-advisory-docker`,
-`live-cli-backend-docker`, `live-cli-cache-docker`, `live-acp-bind-docker`,
-`live-codex-harness-docker`, `openshell-e2e`, `repo-e2e-gateway`, and `repo-e2e-ui`.
+With `rerun_group=live-e2e`, the filter is a comma-separated list of QA Lab
+scenario ids, for example `live-cache`, `live-models-openai-docker`,
+`openshell-e2e`, or `repo-e2e-ui-1,repo-e2e-ui-2`. Listed scenarios run even when
+the release profile would not select them. Unknown ids fail before any suite runs.
 
 For a focused QA transport rerun, set `rerun_group=qa-live` and use the
 standard selector `qa-live-matrix`, `qa-live-buzz`, `qa-live-telegram`,
 `qa-live-discord`, `qa-live-whatsapp`, or `qa-live-slack`.
-
-The `live-gateway-advisory-docker` handle is an aggregate rerun handle for its
-three provider shards, so it still fans out to all additional Docker gateway jobs.
 
 Use `cross_os_suite_filter` with `rerun_group=cross-os` when one cross-OS lane
 failed. The filter accepts comma-separated OS ids, suite ids, or OS/suite pairs,

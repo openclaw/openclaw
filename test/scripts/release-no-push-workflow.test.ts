@@ -31,6 +31,7 @@ const RELEASE_CHECKS = ".github/workflows/openclaw-release-checks.yml";
 const PACKAGE_ACCEPTANCE = ".github/workflows/package-acceptance.yml";
 const PLUGIN_PRERELEASE = ".github/workflows/plugin-prerelease.yml";
 const LIVE_E2E = ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml";
+const QA_LIVE = ".github/workflows/openclaw-qa-live-suites.yml";
 const INSTALL_SMOKE = ".github/workflows/install-smoke.yml";
 const SHARED_IMAGE_PUBLISHER = ".github/workflows/openclaw-shared-image-publish-reusable.yml";
 const SCHEDULED_LIVE = ".github/workflows/openclaw-scheduled-live-checks.yml";
@@ -448,9 +449,9 @@ describe("release validation no-push transport", () => {
   );
 
   it("scopes release Gateway capacity to the existing repo E2E runner input", () => {
-    const live = readWorkflow(LIVE_E2E);
+    const live = readWorkflow(QA_LIVE);
     for (const entry of [live.on?.workflow_call, live.on?.workflow_dispatch]) {
-      expect(entry?.inputs?.gateway_repo_e2e_use_github_hosted_runners).toMatchObject({
+      expect(entry?.inputs?.gateway_use_github_hosted_runners).toMatchObject({
         type: "boolean",
         default: true,
         required: false,
@@ -458,11 +459,8 @@ describe("release validation no-push transport", () => {
     }
     const release = readWorkflow(RELEASE_CHECKS);
     expect(
-      job(release, "live_repo_e2e_release_checks").with?.gateway_repo_e2e_use_github_hosted_runners,
+      job(release, "live_repo_e2e_release_checks").with?.gateway_use_github_hosted_runners,
     ).toBe(false);
-    expect(
-      job(release, "docker_e2e_release_checks").with?.gateway_repo_e2e_use_github_hosted_runners,
-    ).toBeUndefined();
     expect(
       job(release, "live_repo_e2e_release_checks").with?.use_github_hosted_runners,
     ).toBeUndefined();
@@ -495,7 +493,7 @@ describe("release validation no-push transport", () => {
   });
 
   it("builds the sandbox image only for repo E2E consumers that require it", () => {
-    const live = readWorkflow(LIVE_E2E);
+    const live = readWorkflow(QA_LIVE);
     const repo = readWorkflow(".github/workflows/openclaw-repo-e2e-reusable.yml");
     const input = repo.on?.workflow_call?.inputs?.requires_sandbox_image;
     const image = step(job(repo, "test"), "Build sandbox image");
@@ -512,18 +510,8 @@ describe("release validation no-push transport", () => {
       ["validate_repo_e2e_runtime", "runtime", [false, false, false, false, false]],
     ] as const) {
       const caller = job(live, name);
-      expect(caller.with?.suites).toBe(
-        `\${{ needs.plan_release_workflow_matrices.outputs.live_${runner}_suites }}`,
-      );
-      const suites = createLiveSuitePlan({
-        includeLiveSuites: false,
-        includeRepoE2e: true,
-        liveModelProviders: "",
-        liveModelsOnly: false,
-        liveSuiteFilter: "",
-        prepareOnly: false,
-        releaseProfile: "beta",
-      })[runner];
+      expect(caller.with?.suites).toBe(`\${{ needs.plan.outputs.live_${runner}_suites }}`);
+      const suites = createLiveSuitePlan({ releaseProfile: "beta", scenarios: "" })[runner];
       expect(
         suites.map((suite) => admitted(caller.with?.requires_sandbox_image, suite)),
         name,
@@ -552,11 +540,11 @@ describe("release validation no-push transport", () => {
   ])(
     "routes Gateway capacity without changing runtime routing (hosted=%s, gatewayHosted=%s)",
     (hosted, gatewayHosted) => {
-      const live = readWorkflow(LIVE_E2E);
+      const live = readWorkflow(QA_LIVE);
       const repo = readWorkflow(".github/workflows/openclaw-repo-e2e-reusable.yml");
       const inputs = {
         use_github_hosted_runners: hosted,
-        gateway_repo_e2e_use_github_hosted_runners: gatewayHosted,
+        gateway_use_github_hosted_runners: gatewayHosted,
       };
       for (const [pipeline, expected] of [
         ["validate_repo_e2e_gateway", hosted && gatewayHosted],
@@ -1071,6 +1059,7 @@ describe("release validation no-push transport", () => {
 
   it.each([
     {
+      workflowPath: LIVE_E2E,
       producerName: "prepare_docker_e2e_image",
       readyName: "docker_e2e_image_ready",
       packStep: "Pack Docker E2E image artifact",
@@ -1079,6 +1068,7 @@ describe("release validation no-push transport", () => {
       consumers: ["validate_docker_lanes"],
     },
     {
+      workflowPath: QA_LIVE,
       producerName: "prepare_live_test_image",
       readyName: "live_test_image_ready",
       packStep: "Pack live-test image artifact",
@@ -1087,7 +1077,7 @@ describe("release validation no-push transport", () => {
       consumers: ["validate_live_docker_provider_suites"],
     },
   ])("$producerName owns failed image preparation without another runner", (fixture) => {
-    const workflow = readWorkflow(LIVE_E2E);
+    const workflow = readWorkflow(fixture.workflowPath);
     const producer = job(workflow, fixture.producerName);
     const pack = step(producer, fixture.packStep);
     const root = tempDirs.make("release-image-producer-failure-");
@@ -1155,7 +1145,8 @@ describe("release validation no-push transport", () => {
       [PACKAGE_ACCEPTANCE, "docker_acceptance"],
       [PACKAGE_ACCEPTANCE, "docker_acceptance_registry"],
       [INSTALL_SMOKE, "install_smoke"],
-      [SCHEDULED_LIVE, "live_and_openwebui_checks"],
+      [SCHEDULED_LIVE, "docker_checks"],
+      [SCHEDULED_LIVE, "live_checks"],
       [SCHEDULED_LIVE, "weekly_upgrade_survivors"],
       [UPDATE_MIGRATION, "update_migration"],
     ] as const;
@@ -1342,8 +1333,7 @@ describe("release validation no-push transport", () => {
     expect(live.with).toMatchObject({
       allow_unreleased_changelog:
         "${{ needs.resolve_target.outputs.allow_unreleased_changelog == 'true' }}",
-      shared_image_artifact_namespace: "release-live",
-      shared_image_policy: "no-push-artifact",
+      ref: "${{ needs.resolve_target.outputs.revision }}",
     });
     expect(docker.with).toMatchObject({
       allow_unreleased_changelog:
@@ -1419,16 +1409,16 @@ describe("release validation no-push transport", () => {
     });
     expect(
       new Set([
-        live.with?.shared_image_artifact_namespace,
         docker.with?.shared_image_artifact_namespace,
         acceptance.with?.shared_image_artifact_namespace,
         pluginDocker.with?.shared_image_artifact_namespace,
       ]).size,
-    ).toBe(4);
+    ).toBe(3);
   });
 
   it("builds shared images locally, verifies artifacts, and cannot fall back to a registry", () => {
     const workflow = readWorkflow(LIVE_E2E);
+    const liveWorkflow = readWorkflow(QA_LIVE);
     const dispatchPolicy = workflow.on?.workflow_dispatch?.inputs?.shared_image_policy;
     const callPolicy = workflow.on?.workflow_call?.inputs?.shared_image_policy;
     expect(dispatchPolicy).toMatchObject({
@@ -1464,7 +1454,7 @@ describe("release validation no-push transport", () => {
         .filter((candidate) => candidate.name?.startsWith("Checkout trusted "))
         .map((candidate) => ({ candidate, jobName })),
     );
-    expect(trustedCheckouts).toHaveLength(10);
+    expect(trustedCheckouts).toHaveLength(5);
     const binderCheckout = trustedCheckouts.find(
       ({ jobName }) => jobName === "bind_full_release_candidate_evidence",
     );
@@ -1490,7 +1480,7 @@ describe("release validation no-push transport", () => {
     const exactRevisionCheckouts = trustedCheckouts.filter(
       ({ jobName }) => jobName !== "bind_full_release_candidate_evidence",
     );
-    expect(exactRevisionCheckouts).toHaveLength(9);
+    expect(exactRevisionCheckouts).toHaveLength(4);
     for (const { candidate, jobName } of exactRevisionCheckouts) {
       expect(candidate.with, jobName).toMatchObject({
         repository: "${{ needs.validate_selected_ref.outputs.workflow_repository }}",
@@ -1500,7 +1490,7 @@ describe("release validation no-push transport", () => {
     }
 
     const dockerProducer = job(workflow, "prepare_docker_e2e_image");
-    const liveProducer = job(workflow, "prepare_live_test_image");
+    const liveProducer = job(liveWorkflow, "prepare_live_test_image");
     const liveProducerSteps = liveProducer.steps ?? [];
     const liveBuildIndex = liveProducerSteps.findIndex(
       (candidate) => candidate.name === "Build shared live-test image",
@@ -1561,12 +1551,12 @@ describe("release validation no-push transport", () => {
       "Package artifact selection requires the complete immutable artifact and package identity tuple.",
     );
     expect(validateSelectedRef.run).toContain('"$PACKAGE_SOURCE_SHA" == "$selected_sha"');
-    for (const name of [
-      "prepare_docker_e2e_image",
-      "prepare_live_test_image",
-      "validate_live_docker_provider_suites",
-    ]) {
-      const checkoutSteps = job(workflow, name).steps?.filter((candidate) =>
+    for (const [owner, name] of [
+      [workflow, "prepare_docker_e2e_image"],
+      [liveWorkflow, "prepare_live_test_image"],
+      [liveWorkflow, "validate_live_docker_provider_suites"],
+    ] as const) {
+      const checkoutSteps = job(owner, name).steps?.filter((candidate) =>
         candidate.uses?.startsWith("actions/checkout@"),
       );
       expect(checkoutSteps, name).not.toHaveLength(0);
@@ -1703,7 +1693,7 @@ describe("release validation no-push transport", () => {
         (candidate) => candidate.env?.WORKFLOW_SHA !== undefined && candidate !== binderRestore,
       ),
     );
-    expect(artifactPackAndLoadSteps).toHaveLength(4);
+    expect(artifactPackAndLoadSteps).toHaveLength(2);
     for (const artifactStep of artifactPackAndLoadSteps) {
       expect(artifactStep.env?.WORKFLOW_SHA, artifactStep.name).toBe(
         "${{ needs.validate_selected_ref.outputs.workflow_sha }}",
@@ -1716,21 +1706,18 @@ describe("release validation no-push transport", () => {
     });
     expectText(step(liveProducer, "Pack live-test image artifact").run, [
       "shared-image-artifact.sh",
-      "live-test-shared-image-${SHARED_IMAGE_ARTIFACT_NAMESPACE}-${TARGET_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}",
+      "live-test-shared-image-${TARGET_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}",
     ]);
     expect(step(liveProducer, "Upload live-test image artifact")).toMatchObject({
       id: "upload_image_artifact",
-      if: "inputs.shared_image_policy == 'no-push-artifact'",
       with: { "if-no-files-found": "error" },
     });
     expect(step(liveProducer, "Setup Docker builder")).toEqual({
       name: "Setup Docker builder",
-      if: "inputs.shared_image_policy == 'no-push-artifact'",
       uses: "docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
       with: { version: "v0.23.0" },
     });
     expect(step(liveProducer, "Build shared live-test image")).toMatchObject({
-      if: "inputs.shared_image_policy == 'no-push-artifact'",
       uses: "docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc",
       with: {
         context: ".",
@@ -1748,14 +1735,11 @@ describe("release validation no-push transport", () => {
     const dockerLoginCondition = step(dockerProducer, "Log in to GHCR").if;
     expect(dockerLoginCondition).toContain("shared_image_policy == 'existing-only'");
     expect(dockerLoginCondition).not.toContain("allow-push");
-    expect(step(liveProducer, "Log in to GHCR").if).toContain(
-      "shared_image_policy != 'no-push-artifact'",
-    );
     expect(step(dockerProducer, "Check existing shared Docker E2E images").if).toContain(
       "shared_image_policy == 'existing-only'",
     );
-    expect(step(liveProducer, "Check existing shared live-test image").if).toContain(
-      "shared_image_policy != 'no-push-artifact'",
+    expect(JSON.stringify(liveWorkflow.jobs)).not.toMatch(
+      /ci-docker-login-ghcr|docker (?:push|pull)/u,
     );
 
     const shellPushSteps = Object.entries(workflow.jobs ?? {}).flatMap(([jobName, workflowJob]) =>
@@ -1772,14 +1756,12 @@ describe("release validation no-push transport", () => {
       const owner = `needs.${producer}`;
       const docker = producer === "prepare_docker_e2e_image";
       for (const name of names) {
-        const consumer = job(workflow, name);
+        const consumer = job(docker ? workflow : liveWorkflow, name);
         expect(consumer.needs).toContain(producer);
-        expect(
-          consumer.env?.[
-            docker ? "OPENCLAW_DOCKER_E2E_REQUIRE_LOCAL_IMAGE" : "OPENCLAW_LIVE_REQUIRE_LOCAL_IMAGE"
-          ],
-        ).toContain("no-push-artifact");
         if (docker) {
+          expect(consumer.env?.OPENCLAW_DOCKER_E2E_REQUIRE_LOCAL_IMAGE).toContain(
+            "no-push-artifact",
+          );
           expect(step(consumer, "Download OpenClaw Docker E2E package").with).toMatchObject({
             ...outputRefs(owner, {
               "artifact-ids": "package_artifact_id",
@@ -1788,8 +1770,13 @@ describe("release validation no-push transport", () => {
             "github-token": "${{ github.token }}",
           });
         }
+        if (!docker) {
+          expect(consumer.env?.OPENCLAW_LIVE_REQUIRE_LOCAL_IMAGE).toBe("1");
+        }
         const binding = step(consumer, `Validate ${label} image artifact binding`);
-        expect(binding.if).toContain("shared_image_policy == 'no-push-artifact'");
+        expect(binding.if).toContain(
+          docker ? "shared_image_policy == 'no-push-artifact'" : "codex_compat.outputs.run_lane",
+        );
         expect(binding.env).toMatchObject({
           ...outputRefs(owner, {
             ARTIFACT_DIGEST: "image_artifact_digest",
@@ -1806,7 +1793,9 @@ describe("release validation no-push transport", () => {
           '"$ARTIFACT_RUN_ID" "$ARTIFACT_RUN_ATTEMPT"',
         ]);
         const download = step(consumer, `Download ${label} image artifact`);
-        expect(download.if).toContain("shared_image_policy == 'no-push-artifact'");
+        expect(download.if).toContain(
+          docker ? "shared_image_policy == 'no-push-artifact'" : "codex_compat.outputs.run_lane",
+        );
         expect(download.with).toMatchObject({
           ...outputRefs(owner, {
             "artifact-ids": "image_artifact_id",
@@ -1831,16 +1820,16 @@ describe("release validation no-push transport", () => {
           'OPENCLAW_SHARED_IMAGE_ARCHIVE_SHA256="$ARCHIVE_SHA256"',
           ...(docker ? ['OPENCLAW_SHARED_IMAGE_PACKAGE_SHA256="$PACKAGE_SHA256"'] : []),
         ]);
-        expect(
-          step(consumer, docker ? "Log in to GHCR for shared Docker E2E image" : "Log in to GHCR")
-            .if,
-        ).toContain("shared_image_policy != 'no-push-artifact'");
-        for (const pullName of docker
-          ? ["Pull shared bare Docker E2E image", "Pull shared functional Docker E2E image"]
-          : []) {
-          expect(step(consumer, pullName).if).toContain(
-            "shared_image_policy != 'no-push-artifact'",
-          );
+        if (docker) {
+          for (const registryStep of [
+            "Log in to GHCR for shared Docker E2E image",
+            "Pull shared bare Docker E2E image",
+            "Pull shared functional Docker E2E image",
+          ]) {
+            expect(step(consumer, registryStep).if).toContain(
+              "shared_image_policy != 'no-push-artifact'",
+            );
+          }
         }
       }
     }
@@ -1872,7 +1861,7 @@ describe("release validation no-push transport", () => {
     expect(JSON.stringify(liveWorkflow.jobs)).not.toContain("docker image push");
     expect(JSON.stringify(scheduled.jobs)).not.toContain("docker image push");
 
-    const scheduledValidation = job(scheduled, "live_and_openwebui_checks");
+    const scheduledValidation = job(scheduled, "docker_checks");
     const weeklyUpgradeSurvivors = job(scheduled, "weekly_upgrade_survivors");
     expect(permissionAt(scheduled.permissions, "packages", "none")).toBe("read");
     expectReadOnlyPackagePermission(scheduledValidation);

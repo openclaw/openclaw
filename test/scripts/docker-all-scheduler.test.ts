@@ -859,12 +859,9 @@ describe("scripts/test-docker-all scheduler", () => {
       [
         "gh workflow run 'openclaw-live-and-e2e-checks-reusable.yml' --ref 'main'",
         `-f ref='${"b".repeat(40)}'`,
-        "-f include_repo_e2e=false",
         "-f include_release_path_suites=false",
         "-f include_openwebui=false",
         "-f docker_lanes='install-e2e'",
-        "-f include_live_suites=false",
-        "-f live_models_only=false",
         "-f allow_unreleased_changelog=true",
         "-f published_upgrade_survivor_baseline='openclaw@2026.5.3'",
         "-f published_upgrade_survivor_baselines='openclaw@2026.5.3 openclaw@2026.5.2'",

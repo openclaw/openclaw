@@ -26,8 +26,6 @@ scenario:
         - minimum
         - stable
         - full
-      suiteGroup: docker-live-models
-      provider: openai
     args:
       - --scenario
       - live-models-openai-docker

@@ -23,7 +23,6 @@ scenario:
       liveRunner: docker
       releaseProfiles:
         - full
-      suiteGroup: live-gateway-anthropic-docker
     args:
       - --scenario
       - live-gateway-anthropic-docker-full

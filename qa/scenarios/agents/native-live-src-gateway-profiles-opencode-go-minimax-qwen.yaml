@@ -26,7 +26,6 @@ scenario:
       liveRunner: native
       releaseProfiles:
         - full
-      suiteGroup: native-live-src-gateway-profiles-opencode-go
     args:
       - --scenario
       - native-live-src-gateway-profiles-opencode-go-minimax-qwen

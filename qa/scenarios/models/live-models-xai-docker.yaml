@@ -23,8 +23,6 @@ scenario:
       liveRunner: docker
       releaseProfiles:
         - full
-      suiteGroup: docker-live-models
-      provider: xai
     args:
       - --scenario
       - live-models-xai-docker

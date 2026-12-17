@@ -13,110 +13,58 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 type Options = Parameters<typeof createLiveSuitePlan>[0];
 
 function plan(overrides: Partial<Options> = {}) {
-  return createLiveSuitePlan({
-    includeLiveSuites: true,
-    includeRepoE2e: true,
-    liveModelProviders: "",
-    liveModelsOnly: false,
-    liveSuiteFilter: "",
-    prepareOnly: false,
-    releaseProfile: "full",
-    ...overrides,
-  });
+  return createLiveSuitePlan({ releaseProfile: "full", scenarios: "", ...overrides });
+}
+
+function ids(overrides: Partial<Options> = {}) {
+  return Object.values(plan(overrides)).flatMap((rows) => rows.map((row) => row.suite_id));
 }
 
 describe("live suite plan", () => {
   it.each([
-    ["beta", 4, 0, 2],
-    ["minimum", 4, 0, 2],
-    ["stable", 15, 0, 15],
-    ["full", 28, 8, 25],
-  ])("selects the %s profile", (releaseProfile, native, media, docker) => {
+    ["beta", 4, 0, 2, 10],
+    ["minimum", 4, 0, 2, 10],
+    ["stable", 15, 0, 15, 10],
+    ["full", 28, 8, 25, 10],
+  ])("selects the %s profile", (releaseProfile, native, media, docker, repository) => {
     const selected = plan({ releaseProfile });
     expect([selected.native.length, selected.media.length, selected.docker.length]).toEqual([
       native,
       media,
       docker,
     ]);
-  });
-
-  it("selects nothing when live suites do not execute", () => {
-    for (const overrides of [{ includeLiveSuites: false }, { prepareOnly: true }]) {
-      expect(plan({ includeRepoE2e: false, ...overrides })).toEqual({
-        native: [],
-        media: [],
-        docker: [],
-        gateway: [],
-        runtime: [],
-        openshell: [],
-      });
-    }
-  });
-
-  it("limits model sweeps to the requested providers", () => {
-    const models = (overrides: Partial<Options>) =>
-      plan({ liveModelsOnly: true, ...overrides }).docker.map((row) => row.suite_id);
-    expect(models({ releaseProfile: "beta" })).toEqual(["live-models-openai-docker"]);
-    expect(models({ releaseProfile: "beta", liveModelProviders: "OpenCode, xai" })).toEqual([
-      "live-models-opencode-go-docker",
-      "live-models-xai-docker",
-    ]);
-    expect(models({ releaseProfile: "beta", liveModelProviders: "all" })).toHaveLength(10);
-    expect(() => models({ liveModelProviders: "nope" })).toThrow(
-      "Unknown live model provider 'nope'",
+    expect([...selected.gateway, ...selected.runtime, ...selected.openshell]).toHaveLength(
+      repository,
     );
   });
 
   it("keeps frozen Codex admission aligned with the scheduled Codex suites", () => {
     for (const releaseProfile of ["beta", "minimum", "stable", "full"]) {
-      for (const filter of ["", "live-codex-harness-docker", "live-codex-harness-gpt56-docker"]) {
-        const scheduled = () =>
-          plan({ releaseProfile, liveSuiteFilter: filter })
-            .docker.map((row) => row.suite_id)
-            .filter((id) => id.startsWith("live-codex-harness"));
-        const admitted = selectFrozenCodexLiveSuites({ filter, releaseProfile });
-        if (admitted.length === 0 && filter) {
-          expect(scheduled).toThrow("does not match any runnable suite");
-        } else {
-          expect(admitted.toSorted()).toEqual(scheduled().toSorted());
-        }
+      for (const scenarios of [
+        "",
+        "live-cache",
+        "live-codex-harness-docker",
+        "live-codex-harness-gpt56-sol-docker, live-codex-harness-gpt56-luna-docker",
+      ]) {
+        expect(selectFrozenCodexLiveSuites({ scenarios, releaseProfile }).toSorted()).toEqual(
+          ids({ releaseProfile, scenarios })
+            .filter((id) => id.startsWith("live-codex-harness"))
+            .toSorted(),
+        );
       }
     }
   });
 
-  it("accepts every selected suite and group as a focused filter", () => {
-    for (const releaseProfile of ["beta", "minimum", "stable", "full"]) {
-      const selected = plan({ releaseProfile });
-      for (const { suite_id: id } of [...selected.native, ...selected.media, ...selected.docker]) {
-        const focused = plan({ releaseProfile, liveSuiteFilter: id });
-        expect(
-          [...focused.native, ...focused.media, ...focused.docker].map((row) => row.suite_id),
-        ).toEqual([id]);
-      }
+  it("runs exactly the requested scenarios, whatever the release profile", () => {
+    for (const id of ids()) {
+      expect(ids({ releaseProfile: "beta", scenarios: id })).toEqual([id]);
     }
-    for (const [filter, count] of [
-      ["native-live-src-gateway-profiles-anthropic", 2],
-      ["native-live-src-gateway-profiles-opencode-go", 4],
-      ["native-live-extensions-media-video", 4],
-      ["live-gateway-advisory-docker", 3],
-      ["live-codex-harness-gpt56-docker", 3],
-      ["docker-live-models", 10],
-    ] as const) {
-      const focused = plan({ liveSuiteFilter: filter });
-      expect([...focused.native, ...focused.media, ...focused.docker], filter).toHaveLength(count);
-    }
-    expect(plan({ liveSuiteFilter: "openshell-e2e" })).toEqual({
-      native: [],
-      media: [],
-      docker: [],
-      gateway: [],
-      runtime: [],
-      openshell: [expect.objectContaining({ suite_id: "openshell-e2e", timeout_minutes: 60 })],
-    });
     expect(
-      plan({ includeLiveSuites: false, includeRepoE2e: true }).openshell.map((row) => row.suite_id),
-    ).toEqual(["openshell-e2e"]);
-    expect(plan({ includeRepoE2e: false }).openshell).toEqual([]);
+      ids({ scenarios: "live-models-xai-docker,\nrepo-e2e-ui-3 openshell-e2e" }).toSorted(),
+    ).toEqual(["live-models-xai-docker", "openshell-e2e", "repo-e2e-ui-3"]);
+    expect(plan({ scenarios: "openshell-e2e" }).openshell).toEqual([
+      expect.objectContaining({ suite_id: "openshell-e2e", timeout_minutes: 60 }),
+    ]);
     expect(liveSuiteOptions("openshell-e2e")).toMatchObject({
       script: "scripts/e2e/openshell-e2e.sh",
       providerMode: "mock-openai",
@@ -124,25 +72,13 @@ describe("live suite plan", () => {
     });
   });
 
-  it.each<Partial<Options> & { liveSuiteFilter: string }>([
-    { liveSuiteFilter: "native-live-src-gateway-profiles-opencode-go-unknown" },
-    { liveSuiteFilter: "unknown-live-suite" },
-    { liveSuiteFilter: "native-live-extensions-media-video-a", releaseProfile: "beta" },
-    { liveSuiteFilter: "native-live-extensions-media-video-a", liveModelsOnly: true },
-    {
-      liveSuiteFilter: "native-live-src-gateway-profiles-opencode-go-kimi",
-      releaseProfile: "stable",
-    },
-    {
-      liveSuiteFilter: "native-live-src-gateway-profiles-opencode-go-kimi",
-      includeLiveSuites: false,
-    },
-    { liveSuiteFilter: "openshell-e2e", includeRepoE2e: false },
-    { liveSuiteFilter: "docker-live-models", includeLiveSuites: false },
-  ])("rejects unavailable filter %o", (overrides) => {
-    expect(() => plan(overrides)).toThrow(
-      `live_suite_filter '${overrides.liveSuiteFilter}' does not match any runnable suite`,
-    );
+  it.each([
+    [{ scenarios: "unknown-live-suite" }, "Unknown QA Lab live suites: unknown-live-suite."],
+    [{ scenarios: "live-cache unknown-live-suite" }, "Unknown QA Lab live suites"],
+    [{ scenarios: " , " }, "scenarios must contain at least one QA Lab live suite"],
+    [{ releaseProfile: "nope" }, "release profile 'nope' selects no QA Lab live suites"],
+  ])("rejects selection %o", (overrides, message) => {
+    expect(() => plan(overrides)).toThrow(message);
   });
 
   it("binds each scenario to its shard, settings and source checkout", () => {
@@ -269,19 +205,13 @@ printf '%s\\n' "$*" >> "$CALLS"
     expect(readFileSync(calls, "utf8").trim().split("\n")).toHaveLength(commands);
   });
 
-  it("plans every repository E2E shard once and selects them individually or by group", () => {
-    const ids = (overrides: Partial<Options> = {}) => {
-      const { gateway, runtime } = plan({ includeLiveSuites: false, ...overrides });
-      return [gateway, runtime].map((rows) => rows.map((row) => row.suite_id));
-    };
+  it("plans every repository E2E shard once", () => {
+    const { gateway, runtime } = plan();
     const shards = (name: string) => [1, 2, 3, 4].map((shard) => `repo-e2e-${name}-${shard}`);
-    expect(ids().map((rows) => rows.toSorted())).toEqual([
+    expect([gateway, runtime].map((rows) => rows.map((row) => row.suite_id).toSorted())).toEqual([
       shards("gateway"),
       ["repo-e2e-agent-plugin-gateway", ...shards("ui")],
     ]);
-    expect(ids({ liveSuiteFilter: "repo-e2e-ui-3" })).toEqual([[], ["repo-e2e-ui-3"]]);
-    expect(ids({ liveSuiteFilter: "repo-e2e-gateway" })[0]).toHaveLength(4);
-    expect(ids({ includeLiveSuites: true, liveSuiteFilter: "live-cache" })).toEqual([[], []]);
     for (const [name, script] of [
       ["gateway", "test:e2e:gateway"],
       ["ui", "test:ui:e2e"],
