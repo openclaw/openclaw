@@ -446,6 +446,7 @@ export abstract class MemoryManagerSyncBase {
     targetArchiveFiles?: string[];
     progress?: MemorySyncProgressState;
   }): Promise<void> {
+    this.syncSignal?.throwIfAborted();
     const deferIndex = this.shouldDeferSourceWideBatch();
     const reindexProgress = this.reindexProgress;
     const memoryPlan = params.shouldSyncMemory
@@ -456,6 +457,7 @@ export abstract class MemoryManagerSyncBase {
           ...(deferIndex ? { deferIndex: true } : {}),
         })))
       : undefined;
+    this.syncSignal?.throwIfAborted();
     if (params.shouldSyncMemory && !deferIndex && reindexProgress) {
       reindexProgress.memoryComplete = true;
     }
@@ -475,6 +477,7 @@ export abstract class MemoryManagerSyncBase {
         memoryPlan.indexItems = remaining;
       }
     }
+    this.syncSignal?.throwIfAborted();
     if (reindexProgress?.yielded) {
       reindexProgress.memoryPlan = this.dirty ? undefined : memoryPlan;
       return;

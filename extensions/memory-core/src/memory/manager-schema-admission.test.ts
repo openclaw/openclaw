@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
+import * as memorySessions from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import {
   loadSqliteVecExtension,
   openOpenClawAgentDatabaseReadOnly,
@@ -19,9 +20,11 @@ import {
   openNodeSqliteDatabase,
   readSqliteDatabaseWriteTokenForPath,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
-import { createManagerIndexFixture } from "./manager-index.test-support.js";
+import { createManagerIndexFixture, holdMemoryTestOperation } from "./manager-index.test-support.js";
+import { MemoryIndexDatabase } from "./manager-database-context.js";
+import * as memorySourceState from "./manager-source-state.js";
 import { bindSqliteWorkerBackend } from "./manager-publication.worker.js";
 
 const { closeAllMemorySearchManagers, getMemorySearchManager } = await import("./index.js");
@@ -46,6 +49,76 @@ describe("memory index schema admission", () => {
   const fixture = createManagerIndexFixture({
     getMemorySearchManager,
     closeAllMemorySearchManagers,
+  });
+
+  it("cancels manager preflight without poisoning a later acquisition", async () => {
+    const controller = new AbortController();
+    const gate = holdMemoryTestOperation(() => undefined);
+    const inspectSources = memorySourceState.inspectMemorySourceState.bind(memorySourceState);
+    const inspection = vi.spyOn(memorySourceState, "inspectMemorySourceState").mockImplementationOnce(
+      async (params) => {
+        await gate.run();
+        return inspectSources(params);
+      },
+    );
+    const cfg = fixture.createConfig({ provider: "none", sources: ["memory"] });
+    const pending = getMemorySearchManager({
+      runInBackgroundContext: runInMemoryTestBackgroundContext,
+      cfg,
+      ...main,
+      purpose: "cli",
+      inspectSources: true,
+      signal: controller.signal,
+    });
+    try {
+      await Promise.race([gate.entered, pending]);
+      controller.abort(new Error("Preflight cancelled"));
+      gate.release();
+      const result = await pending;
+      expect(result.manager).toBeNull();
+      expect(result.error).toBeUndefined();
+      const retry = await fixture.getFreshManager(cfg, "cli", true);
+      expect((await retry.statusAsync()).sourceCounts?.find((source) => source.source === "memory")?.eligible).toBeGreaterThan(0);
+    } finally {
+      gate.release();
+      inspection.mockRestore();
+      const result = await pending.catch(() => undefined);
+      await result?.manager?.close?.();
+    }
+  });
+
+  it("does not read session source state after an interrupted corpus lookup", async () => {
+    const cfg = fixture.createConfig({ provider: "none", sources: ["memory", "sessions"], sessionMemory: true });
+    await fixture.seedSessionTranscript({
+      sessionId: "cancelled-corpus",
+      messages: [{ role: "user", content: "Remember the cobalt telescope.", timestamp: 1 }],
+    });
+    const manager = await fixture.getFreshManager(cfg, "cli");
+    const controller = new AbortController();
+    const cancelled = new Error("Corpus lookup cancelled");
+    const gate = holdMemoryTestOperation(() => undefined);
+    const listCorpus = memorySessions.listSessionTranscriptCorpusEntriesForAgent.bind(memorySessions);
+    const corpus = vi.spyOn(memorySessions, "listSessionTranscriptCorpusEntriesForAgent").mockImplementationOnce(
+      async (agentId, options) => {
+        const entries = await listCorpus(agentId, options);
+        await gate.run();
+        return entries;
+      },
+    );
+    const reads = vi.spyOn(MemoryIndexDatabase.prototype, "readSourceState");
+    const sync = manager.sync({ reason: "cli", force: true, signal: controller.signal });
+    try {
+      await Promise.race([gate.entered, sync]);
+      controller.abort(cancelled);
+      gate.release();
+      await expect(sync).rejects.toBe(cancelled);
+      expect(reads.mock.calls.some(([query]) => query.source === "sessions")).toBe(false);
+    } finally {
+      gate.release();
+      await Promise.allSettled([sync]);
+      corpus.mockRestore();
+      reads.mockRestore();
+    }
   });
 
   it("reports an uninitialized status without creating agent or registry databases", async () => {

@@ -100,10 +100,12 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     agentId: string;
     purpose?: MemoryIndexManagerPurpose;
     inspectSources?: boolean;
+    signal?: AbortSignal;
     acquireLocalService?: AcquireConfiguredProviderLocalService;
     runInBackgroundContext?: MemoryCoreRuntimeHost["runInBackgroundContext"];
     maintenanceSource?: MemoryIndexManager;
   }): Promise<MemoryIndexManager | null> {
+    params.signal?.throwIfAborted();
     const source = params.maintenanceSource;
     const memoryFiles = source?.memoryFiles ?? params.memoryFiles;
     memoryFiles?.assertCurrent();
@@ -146,6 +148,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
               let manager: MemoryIndexManager | undefined;
               let publishedDatabase: MemoryIndexDatabase | undefined;
               try {
+                params.signal?.throwIfAborted();
                 if (source && (!source.publishedDatabase.isOpen || purpose !== "maintenance")) {
                   throw new Error("Memory maintenance source connection is unavailable");
                 }
@@ -180,9 +183,11 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
                 });
                 managerRegistry.track(manager, key);
                 await manager.memoryWatcherReady;
+                params.signal?.throwIfAborted();
                 if (params.inspectSources) {
-                  await manager.inspectDiagnosticSourceState();
+                  await manager.inspectDiagnosticSourceState(params.signal);
                 }
+                params.signal?.throwIfAborted();
                 memoryFiles?.assertCurrent();
                 return manager;
               } catch (error) {

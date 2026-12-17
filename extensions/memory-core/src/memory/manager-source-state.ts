@@ -76,6 +76,7 @@ export async function resolveMemorySourceFileEntries(params: {
 
 export async function inspectMemorySourceState(params: {
   readIndexedRows: () => Promise<MemorySourceFileStateRow[]>;
+  signal?: AbortSignal;
   workspaceDir: string;
   settings: Pick<ResolvedMemorySearchConfig, "extraPaths" | "multimodal"> & {
     excludePaths?: readonly string[];
@@ -88,7 +89,10 @@ export async function inspectMemorySourceState(params: {
     ...params,
     onSkippedSymlinkRoot: (root) => skippedRoots.add(root),
   });
-  const indexedByPath = new Map((await params.readIndexedRows()).map((row) => [row.path, row]));
+  params.signal?.throwIfAborted();
+  const indexedRows = await params.readIndexedRows();
+  params.signal?.throwIfAborted();
+  const indexedByPath = new Map(indexedRows.map((row) => [row.path, row]));
   return {
     source: "memory",
     dirty:

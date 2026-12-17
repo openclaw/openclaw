@@ -183,11 +183,15 @@ export async function withMemoryCommand(params: {
           agentId,
           purpose: params.purpose,
           inspectSources: params.inspectSources,
+          signal: params.signal,
           acquireLocalService: params.acquireLocalService,
           runInBackgroundContext: params.runInBackgroundContext,
         }),
       onMissing: (error) => {
         if (!error?.trim()) {
+          if (params.signal?.aborted) {
+            return;
+          }
           defaultRuntime.log("Memory search disabled.");
           onUnavailable?.({ agentId, status: "disabled" });
           return;
@@ -202,7 +206,11 @@ export async function withMemoryCommand(params: {
       close: async (manager) => {
         await manager.close?.();
       },
-      run: async (manager) => params.run({ manager, cfg, agentId }),
+      run: async (manager) => {
+        if (!params.signal?.aborted) {
+          await params.run({ manager, cfg, agentId });
+        }
+      },
     });
   }
   return cfg;

@@ -142,6 +142,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       source: "memory",
       includeFileQuarantine: true,
     });
+    this.syncSignal?.throwIfAborted();
     const existingByPath = new Map(existingRows.map((row) => [row.path, row]));
     const activePaths = new Set(fileEntries.map((entry) => entry.path));
     const isFileQuarantine = (row: MemorySourceFileStateRow) =>
@@ -155,6 +156,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
           return undefined;
         })
       : [];
+    this.syncSignal?.throwIfAborted();
     const historicalQuarantine = new Set(
       retainedHistory
         ?.filter((entry) => entry.provenance.originClass === "untrusted")
@@ -269,6 +271,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     progress?: MemorySyncProgressState;
     prefixIndexItems?: MemoryIndexWorkItem[];
   }): Promise<void> {
+    this.syncSignal?.throwIfAborted();
     const rebuild = this.reindexProgress;
     if (rebuild && (rebuild.changedSessionFiles.size || rebuild.changedSessionTargets.size)) {
       const priorCorpus = rebuild.corpusEntries ?? [];
@@ -295,6 +298,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     }
     const corpusEntries =
       params.corpusEntries ?? rebuild?.corpusEntries ?? (await this.listSessionCorpusEntries());
+    this.syncSignal?.throwIfAborted();
     if (rebuild) {
       rebuild.corpusEntries = corpusEntries;
     }
@@ -329,6 +333,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       sessionPathForFile: (file) => this.sessionPathForCorpusEntry(corpusEntryForPath(file)),
     });
     const { activePaths, existingRows, indexAll } = sessionPlan;
+    this.syncSignal?.throwIfAborted();
     const sourceRows = new Map(
       (
         existingRows ??
@@ -338,6 +343,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
         }))
       ).map((row) => [row.path, row]),
     );
+    this.syncSignal?.throwIfAborted();
     log.debug("memory sync: indexing session files", {
       files: files.length,
       indexAll,
@@ -477,9 +483,11 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
           options: this.buildSessionEntryOptions(corpusEntryForPath(absPath)),
         })),
       );
+      this.syncSignal?.throwIfAborted();
       return await runWithConcurrency(
         selected.map((absPath, index) => async () => {
           try {
+            this.syncSignal?.throwIfAborted();
             const entry = await resolveSessionIndexEntry(absPath, entries[index] ?? null);
             if (!entry) {
               rebuild?.completedSessionFiles.add(absPath);

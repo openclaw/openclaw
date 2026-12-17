@@ -752,6 +752,22 @@ it.each(["index", "status --index"])(
   },
 );
 
+it("does not report disabled memory when manager acquisition is cancelled", async () => {
+  getRuntimeConfig.mockReturnValue(configuredAgents);
+  const controller = new AbortController();
+  getMemorySearchManager.mockImplementationOnce(async () => {
+    controller.abort();
+    return { manager: null };
+  });
+  const log = spyRuntimeLogs(defaultRuntime);
+  const error = spyRuntimeErrors(defaultRuntime);
+  const { runMemoryIndex } = await import("./cli.runtime.js");
+  await runMemoryIndex({}, undefined, controller.signal);
+  expect(getMemorySearchManager.mock.calls.map(([options]) => options.agentId)).toEqual(["main"]);
+  expectNotLogged(log, "Memory search disabled");
+  expectNotLogged(error, "failed");
+});
+
 it.each(["index", "status --index", "status --index --json"])(
   "reports a recorded sync failure through %s",
   async (command) => {
