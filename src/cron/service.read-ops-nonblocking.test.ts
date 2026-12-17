@@ -254,86 +254,85 @@ describe("CronService read operations", () => {
     expect(maintenance).not.toHaveBeenCalled();
   });
 
-  it(
-    "refreshes once per queued mutation boundary without losing later notifications",
-    async ({ signal }) => {
-      const jobs = Array.from({ length: 40 }, (_, index) => {
-        const everyMs = (index + 1) * 60_000;
-        return {
-          ...futureJob(`refresh-${index}`),
-          schedule: { kind: "every" as const, everyMs, anchorMs: nowMs },
-          state: { nextRunAtMs: nowMs + everyMs },
-        };
-      });
-      await writeCronStoreSnapshot({ storePath, jobs });
-      let dispatched = createDeferred();
-      const releaseReply = createDeferred();
-      let holdNextReply = false;
-      const refreshes = observeSchedulerRefreshes(() => {
-        dispatched.resolve();
-        if (holdNextReply) {
-          holdNextReply = false;
-          return releaseReply.promise;
-        }
-        return undefined;
-      });
-      const { cron, state, scheduler } = createService();
-      const releaseMutation = createDeferred();
-      const releaseLaterMutation = createDeferred();
-      const pending: Promise<unknown>[] = [];
-      try {
-        await cron.start();
-        await nextEventLoopTurn();
-        await Promise.all(refreshes);
-        refreshes.length = 0;
-        dispatched = createDeferred();
-        holdNextReply = true;
-
-        pending.push(locked(state, () => releaseMutation.promise));
-        for (let index = 0; index < 40; index += 1) {
-          sessionChanges.emit({ all: true, scope: "config" });
-        }
-        pending.push(
-          locked(state, async () => {
-            await releaseLaterMutation.promise;
-            state.schedulingPaused = true;
-          }),
-        );
-        sessionChanges.emit({ all: true, scope: "config" });
-        releaseMutation.resolve();
-        await withinTest(dispatched.promise, signal);
-        await nextEventLoopTurn();
-        expect(refreshes).toHaveLength(1);
-        expect(state.schedulingPaused).toBe(false);
-
-        releaseLaterMutation.resolve();
-        await Promise.all(pending);
-        dispatched = createDeferred();
-        releaseReply.resolve();
-        await withinTest(dispatched.promise, signal);
-        expect(refreshes).toHaveLength(2);
-        expect(state.schedulingPaused).toBe(true);
-
-        dispatched = createDeferred();
-        sessionChanges.emit({ all: true, scope: "config" });
-        await withinTest(dispatched.promise, signal);
-        expect(refreshes).toHaveLength(3);
-        await Promise.all(refreshes);
-        expect((await loadCronStore(storePath)).jobs.map(({ state: jobState }) => jobState)).toEqual(
-          jobs.map(({ state: jobState }) => jobState),
-        );
-      } finally {
-        releaseMutation.resolve();
-        releaseLaterMutation.resolve();
-        releaseReply.resolve();
-        await Promise.allSettled(pending);
-        await Promise.allSettled(refreshes);
-        cron.stop();
-        await state.schedulerDrain;
-        await scheduler.stop();
+  it("refreshes once per queued mutation boundary without losing later notifications", async ({
+    signal,
+  }) => {
+    const jobs = Array.from({ length: 40 }, (_, index) => {
+      const everyMs = (index + 1) * 60_000;
+      return {
+        ...futureJob(`refresh-${index}`),
+        schedule: { kind: "every" as const, everyMs, anchorMs: nowMs },
+        state: { nextRunAtMs: nowMs + everyMs },
+      };
+    });
+    await writeCronStoreSnapshot({ storePath, jobs });
+    let dispatched = createDeferred();
+    const releaseReply = createDeferred();
+    let holdNextReply = false;
+    const refreshes = observeSchedulerRefreshes(() => {
+      dispatched.resolve();
+      if (holdNextReply) {
+        holdNextReply = false;
+        return releaseReply.promise;
       }
-    },
-  );
+      return undefined;
+    });
+    const { cron, state, scheduler } = createService();
+    const releaseMutation = createDeferred();
+    const releaseLaterMutation = createDeferred();
+    const pending: Promise<unknown>[] = [];
+    try {
+      await cron.start();
+      await nextEventLoopTurn();
+      await Promise.all(refreshes);
+      refreshes.length = 0;
+      dispatched = createDeferred();
+      holdNextReply = true;
+
+      pending.push(locked(state, () => releaseMutation.promise));
+      for (let index = 0; index < 40; index += 1) {
+        sessionChanges.emit({ all: true, scope: "config" });
+      }
+      pending.push(
+        locked(state, async () => {
+          await releaseLaterMutation.promise;
+          state.schedulingPaused = true;
+        }),
+      );
+      sessionChanges.emit({ all: true, scope: "config" });
+      releaseMutation.resolve();
+      await withinTest(dispatched.promise, signal);
+      await nextEventLoopTurn();
+      expect(refreshes).toHaveLength(1);
+      expect(state.schedulingPaused).toBe(false);
+
+      releaseLaterMutation.resolve();
+      await Promise.all(pending);
+      dispatched = createDeferred();
+      releaseReply.resolve();
+      await withinTest(dispatched.promise, signal);
+      expect(refreshes).toHaveLength(2);
+      expect(state.schedulingPaused).toBe(true);
+
+      dispatched = createDeferred();
+      sessionChanges.emit({ all: true, scope: "config" });
+      await withinTest(dispatched.promise, signal);
+      expect(refreshes).toHaveLength(3);
+      await Promise.all(refreshes);
+      expect((await loadCronStore(storePath)).jobs.map(({ state: jobState }) => jobState)).toEqual(
+        jobs.map(({ state: jobState }) => jobState),
+      );
+    } finally {
+      releaseMutation.resolve();
+      releaseLaterMutation.resolve();
+      releaseReply.resolve();
+      await Promise.allSettled(pending);
+      await Promise.allSettled(refreshes);
+      cron.stop();
+      await state.schedulerDrain;
+      await scheduler.stop();
+    }
+  });
 
   it("retains one durable missing-schedule repair before the scheduler starts", async () => {
     const job = futureJob("unstarted-missing-next", nowMs, false);

@@ -438,6 +438,7 @@ function clearRetargetedCronAccounts(
       failureAccountRoute({ ...job, failureAlert: {} }),
     )
   ) {
+    failureDestination.accountId = undefined;
     clearedFailureAccount = true;
     preparedPatch = {
       ...preparedPatch,
