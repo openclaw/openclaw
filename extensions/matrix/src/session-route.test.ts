@@ -220,7 +220,34 @@ describe("resolveMatrixOutboundSessionRoute", () => {
       exact: false,
       bound: true,
     },
-  ])("claims a room id as canonical with $name", async ({ matrix, members, exact, bound }) => {
+    {
+      name: "user-scoped DMs, 3 members, thread, threadReplies off",
+      matrix: { threadReplies: "off" as const },
+      members: 3,
+      exact: false,
+      threadId: "$root",
+    },
+    {
+      name: "user-scoped DMs, 3 members, thread, threadReplies inbound",
+      matrix: { threadReplies: "inbound" as const },
+      members: 3,
+      exact: true,
+      threadId: "$root",
+    },
+    {
+      name: "user-scoped DMs, 3 members, thread, threadReplies always",
+      matrix: { threadReplies: "always" as const },
+      members: 3,
+      exact: true,
+      threadId: "$root",
+    },
+    {
+      name: "user-scoped DMs, 3 members, threadReplies always",
+      matrix: { threadReplies: "always" as const },
+      members: 3,
+      exact: false,
+    },
+  ])("sets room id exactness for $name", async ({ matrix, members, exact, bound, threadId }) => {
     const roomId = "!UIZ0YzC99dC1AyEM6mGl0_XNP8u8xeCCt_Zk8Uhkp70";
     syncedJoinedMemberCount.mockImplementation((id) => (id === roomId ? members : null));
     if (bound) {
@@ -242,6 +269,7 @@ describe("resolveMatrixOutboundSessionRoute", () => {
       cfg: { channels: { matrix } },
       agentId: "main",
       target: `room:${roomId}`,
+      threadId,
     });
 
     expect(route?.recipientSessionExact).toBe(exact);
