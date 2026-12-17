@@ -50,24 +50,22 @@ export async function buildCommandsListResult(params: {
   const nameSurface = scopeFilter === "text" ? "text" : "native";
   const provider = normalizeOptionalLowercaseString(params.provider);
 
-  const skillCommands = (
-    params.sessionEntry
-      ? await prepareSkillCommandsForWorkspace({
-          cfg: params.cfg,
-          agentId: params.agentId,
-          workspaceDir: resolveAgentWorkspaceDir(params.cfg, params.agentId),
-          sessionEntry: params.sessionEntry,
-          sessionKey: params.sessionKey,
-          ...params.projectSkillRoot,
-        })
-      : await prepareSkillCommandsForAgents({
-          cfg: params.cfg,
-          agentIds: [params.agentId],
-          sessionEntry: params.sessionEntry,
-          sessionKey: params.sessionKey,
-          ...params.projectSkillRoot,
-        })
-  ).toSorted((left, right) => left.skillName.localeCompare(right.skillName, "en"));
+  const skillCommands = params.sessionEntry
+    ? await prepareSkillCommandsForWorkspace({
+        cfg: params.cfg,
+        agentId: params.agentId,
+        workspaceDir: resolveAgentWorkspaceDir(params.cfg, params.agentId),
+        sessionEntry: params.sessionEntry,
+        sessionKey: params.sessionKey,
+        ...params.projectSkillRoot,
+      })
+    : await prepareSkillCommandsForAgents({
+        cfg: params.cfg,
+        agentIds: [params.agentId],
+        sessionEntry: params.sessionEntry,
+        sessionKey: params.sessionKey,
+        ...params.projectSkillRoot,
+      });
   const chatCommands = listChatCommandsForConfig(params.cfg, { skillCommands });
   const skillsByName = new Map(skillCommands.map((skill) => [skill.name, skill]));
 
