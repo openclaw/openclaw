@@ -357,6 +357,8 @@ it.each([false, true])(
       const reply = await getReplyFromConfig(
         buildTestCtx({
           Body: "Report status",
+          CommandBody: "Report status",
+          RawBody: "Report status",
           Provider: "telegram",
           Surface: "telegram",
           OriginatingChannel: "telegram",
@@ -369,9 +371,9 @@ it.each([false, true])(
         undefined,
         cfg,
       );
-      expect(requestErrors).toEqual([]);
-      expect(attempts).toEqual(fallback ? ["child/chosen", "origin/default"] : ["child/chosen"]);
       const text = (Array.isArray(reply) ? reply : [reply]).map((part) => part?.text).join("\n");
+      expect(requestErrors).toEqual([]);
+      expect(attempts, text).toEqual(fallback ? ["child/chosen", "origin/default"] : ["child/chosen"]);
       expect(text).toContain(`Model: ${fallback ? "origin/default" : "child/chosen"}`);
       expect(text.match(/Fallback chain: ([^\n]+)/)?.[1]).toBe("origin/default");
       expect(selections).toHaveLength(2);
