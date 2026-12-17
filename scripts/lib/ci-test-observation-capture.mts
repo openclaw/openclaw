@@ -250,6 +250,9 @@ export function createCiTestObservationCapture(options: {
         if (kind === "run" && Buffer.byteLength(output) > MAX_BYTES) {
           for (const invocation of observations.invocations) {
             for (const file of invocation.files) {
+              if (file.dependencies !== null) {
+                file.dependencyReason = "export-limit";
+              }
               file.dependencies = null;
             }
           }
