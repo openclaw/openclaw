@@ -341,7 +341,7 @@ async function resolveOrderedPatchPath(
   } catch (error) {
     const removed = findUnlinkedPath(unlinked, { lexical }, options);
     if (removed) {
-      if (!options.sandbox && options.workspaceOnly !== false && options.strictWorkspaceRoot) {
+      if (!options.sandbox && options.workspaceOnly !== false) {
         assertNoGitPathSegment(lexical);
       }
       const queueKey = removed.key;

@@ -516,20 +516,24 @@ it("preserves both files when a strict patch would delete Git metadata after a R
   await expect(fs.readFile(readme, "utf8")).resolves.toBe("replaced\n");
 });
 
-it("keeps the original file when a strict replacement would add a Git marker", async () => {
-  const { root } = await createNestedCheckout("regular worktree marker");
-  const original = path.join(root, "fixture");
-  await fs.writeFile(original, "original\n");
-  const execute = fileTools(root, { strictWorkspaceRoot: true });
-  const replace = (child: string) =>
-    execute("apply_patch", {
-      input: `*** Begin Patch\n*** Delete File: fixture\n*** Add File: fixture/${child}\n+new\n*** End Patch`,
-    });
-  await expect(replace(".git")).rejects.toThrow(/Git metadata/);
-  await expect(fs.readFile(original, "utf8")).resolves.toBe("original\n");
-  await replace("note.txt");
-  await expect(fs.readFile(path.join(original, "note.txt"), "utf8")).resolves.toBe("new\n");
-});
+it.each(["ordinary", "strict"])(
+  "preserves the original file when a replacement would add a Git marker in %s workspace mode",
+  async (mode) => {
+    const { root } = await createNestedCheckout("regular worktree marker");
+    const original = path.join(root, "fixture");
+    await fs.writeFile(original, "original\n");
+    const execute =
+      mode === "strict" ? fileTools(root, { strictWorkspaceRoot: true }) : fileTools(root);
+    const replace = (child: string) =>
+      execute("apply_patch", {
+        input: `*** Begin Patch\n*** Delete File: fixture\n*** Add File: fixture/${child}\n+new\n*** End Patch`,
+      });
+    await expect(replace(".git")).rejects.toThrow(/Git metadata/);
+    await expect(fs.readFile(original, "utf8")).resolves.toBe("original\n");
+    await replace("note.txt");
+    await expect(fs.readFile(path.join(original, "note.txt"), "utf8")).resolves.toBe("new\n");
+  },
+);
 
 it.each([
   "separate directory",
