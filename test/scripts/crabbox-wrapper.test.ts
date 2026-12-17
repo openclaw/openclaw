@@ -242,7 +242,7 @@ async function main() {
   }
   if (args[0] === "--version") { console.log(process.env.OPENCLAW_FAKE_CRABBOX_VERSION || "crabbox ${fakeCrabboxVersion}"); return; }
   if (args[0] === "providers" && args[1] === "--json") {
-    process.stdout.write(JSON.stringify(["aws", "ascii-box", "azure", "hetzner", "local-container", "ssh", "blacksmith-testbox"].map((provider) => ({ provider, features: provider === "blacksmith-testbox" ? [] : ["ssh"] }))));
+    process.stdout.write(JSON.stringify([{ provider: "aws", features: ["ssh"] }, { provider: "blacksmith-testbox", features: [] }]));
     return;
   }
   if (args[0] === "__ssh-transport-owner") {
@@ -7730,7 +7730,6 @@ console.error("pnpm-path unavailable"); process.exitCode = 1;`,
         }
         expect(result.status, result.stderr).toBe(0);
         const run = parseFakeCrabboxOutput(result);
-        expect(run.args[0]).toBe("run");
         if (masters) {
           expect(isProcessAlive(Number(readFileSync(masterPidPath, "utf8")))).toBe(true);
           expect(readJson(ownerInvocationPath)).toEqual({

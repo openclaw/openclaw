@@ -31,12 +31,10 @@ export async function startSshTransportOwner(
   readyTimeoutMs: number,
   graceMs: number,
 ) {
-  const ownerEnv = { ...env };
-  delete ownerEnv[sshTransportOwnerEnv];
   const child = spawn(invocation.command, invocation.args, {
     cwd,
     detached: true,
-    env: ownerEnv,
+    env,
     stdio: ["pipe", "pipe", "inherit"],
   });
   child.stdin.on("error", () => {});
@@ -63,7 +61,10 @@ export async function startSshTransportOwner(
           drainTimeoutMs: graceMs,
         });
       } catch (error) {
-        console.error("[crabbox] SSH transport owner cleanup failed: " + (error as Error).message);
+        console.error(
+          "[crabbox] SSH transport owner cleanup failed: " +
+            (error instanceof Error ? error.message : String(error)),
+        );
         process.exitCode ||= 1;
       }
     })());

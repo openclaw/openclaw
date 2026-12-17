@@ -2664,19 +2664,26 @@ function isNativeWindowsRemoteTarget(commandArgs: string[]) {
   return targetContext.target === "windows" && targetContext.windowsMode !== "wsl2";
 }
 
-function leaseMayOutliveRun(commandArgs: string[]) {
+function leaseRetentionOptions(commandArgs: string[]) {
   const { optionEntries } = parseCommandInvocation(help.text, commandArgs);
   const last = (name: string) => optionEntries.findLast((entry) => entry.name === name);
-  const stopAfter = last("stop-after")?.value.trim().toLowerCase();
+  return {
+    last,
+    retentionFlag: ["keep", "keep-on-failure"].find((name) => {
+      const option = last(name);
+      return option && !/^(?:0|f|F|false|FALSE|False)$/u.test(option.value);
+    }),
+    stopAfter: last("stop-after")?.value.trim().toLowerCase(),
+  };
+}
+
+function leaseMayOutliveRun(commandArgs: string[]) {
+  const { last, retentionFlag, stopAfter } = leaseRetentionOptions(commandArgs);
   if (stopAfter) {
     return stopAfter !== "always";
   }
   return (
-    ["id", "lease-id", "pool"].some((name) => last(name)?.value.trim()) ||
-    ["keep", "keep-on-failure"].some((name) => {
-      const option = last(name);
-      return option && !/^(?:0|f|F|false|FALSE|False)$/u.test(option.value);
-    })
+    Boolean(retentionFlag) || ["id", "lease-id", "pool"].some((name) => last(name)?.value.trim())
   );
 }
 
@@ -2689,54 +2696,42 @@ function sshTransportOwnerOptions() {
     return undefined;
   }
   return new Set(
-    text
-      .split(/\r?\n/u)
-      .map((line) => line.match(/^\s+-{1,2}([a-z0-9][a-z0-9-]*)\b/u)?.[1])
-      .filter((name) => name !== undefined && name !== "help"),
+    text.split(/\r?\n/u).flatMap((line) => {
+      const name = line.match(/^\s+-{1,2}([a-z0-9][a-z0-9-]*)\b/u)?.[1];
+      return name && name !== "help" ? [name] : [];
+    }),
   );
 }
 
-function sshTransportOwnerArgs(commandArgs: string[], accepted: ReadonlySet<string | undefined>) {
+function sshTransportOwnerArgs(commandArgs: string[], accepted: ReadonlySet<string>) {
   const { optionEntries } = parseCommandInvocation(help.text, commandArgs);
-  return optionEntries.flatMap(({ name, index }) => {
-    const arg = commandArgs[index] ?? "";
+  return optionEntries.flatMap(({ name, index, value }) => {
     if (!accepted.has(name)) {
       return [];
     }
-    return arg.includes("=") || !commandValueOptionsFromHelp.has(name)
-      ? [arg]
-      : [arg, commandArgs[index + 1] ?? ""];
+    const arg = commandArgs[index] ?? "";
+    return arg.includes("=") || !commandValueOptionsFromHelp.has(name) ? [arg] : [arg, value];
   });
 }
 
-function usesSshTransport(commandArgs: string[], providerName: string) {
+function usesSshTransport(commandArgs: string[]) {
   if (isWindowsRemoteTarget(commandArgs)) {
     return false;
   }
   const listed = checkedOutput(binary, ["providers", "--json"]);
+  if (listed.status !== 0) {
+    return true;
+  }
   let entries: unknown;
   try {
     entries = JSON.parse(listed.stdout);
   } catch {
     return true;
   }
-  const name = canonicalProviderName(providerName);
-  const entry =
-    listed.status === 0 && Array.isArray(entries)
-      ? entries.find(
-          (item: unknown) =>
-            typeof item === "object" &&
-            item !== null &&
-            "provider" in item &&
-            item.provider === name,
-        )
-      : undefined;
-  return !(
-    entry &&
-    "features" in entry &&
-    Array.isArray(entry.features) &&
-    !entry.features.includes("ssh")
-  );
+  const entry = Array.isArray(entries)
+    ? entries.find((item) => isRecord(item) && item.provider === canonicalProvider)
+    : undefined;
+  return !(isRecord(entry) && Array.isArray(entry.features) && !entry.features.includes("ssh"));
 }
 
 function isAwsMacosRemoteTarget(commandArgs: string[], providerName: string) {
@@ -3995,18 +3990,10 @@ let normalizedArgs = ensureAwsMacOnDemandMarket(
 normalizedArgs = ensureAwsBuildMemoryFloor(normalizedArgs, providerSelection);
 
 if (canonicalProvider === "aws" && ["run", "warmup"].includes(normalizedArgs[0] ?? "")) {
-  const { optionEntries } = parseCommandInvocation(help.text, normalizedArgs);
-  const retentionFlag = ["keep", "keep-on-failure"].find((name) => {
-    const option = optionEntries.findLast((entry) => entry.name === name);
-    return option && !/^(?:0|f|F|false|FALSE|False)$/u.test(option.value);
-  });
-  const stopAfter = optionEntries
-    .findLast(({ name }) => name === "stop-after")
-    ?.value.trim()
-    .toLowerCase();
+  const { last, retentionFlag, stopAfter } = leaseRetentionOptions(normalizedArgs);
   const leavesNewLease =
     normalizedArgs[0] === "run" &&
-    !optionEntries.findLast(({ name }) => name === "id")?.value.trim() &&
+    !last("id")?.value.trim() &&
     (stopAfter === "never" || stopAfter === "success" || stopAfter === "failure");
   if (retentionFlag || leavesNewLease) {
     console.error(
@@ -4475,7 +4462,7 @@ if (sourceStaging?.recorded) {
     );
   }
   if (process.platform === "linux") {
-    const sshTransport = usesSshTransport(normalizedArgs, provider);
+    const sshTransport = usesSshTransport(normalizedArgs);
     const ownerOptions = sshTransport ? sshTransportOwnerOptions() : undefined;
     if (ownerOptions) {
       sshTransportOwner = await startSshTransportOwner(
@@ -4491,15 +4478,14 @@ if (sourceStaging?.recorded) {
         childKillGraceMs,
       );
     }
-    const ownerFailure = ownerOptions
-      ? sshTransportOwner
-        ? ""
-        : "the Crabbox SSH transport owner did not start"
-      : ownerOptions === null
-        ? "checking for the Crabbox SSH transport owner timed out"
-        : sshTransport && leaseMayOutliveRun(normalizedArgs)
-          ? `${displayBinary} ${version} cannot keep lease SSH connections outside the staging writer; install a Crabbox release with __ssh-transport-owner support and rerun`
-          : "";
+    let ownerFailure = "";
+    if (ownerOptions === null) {
+      ownerFailure = "checking for the Crabbox SSH transport owner timed out";
+    } else if (ownerOptions && !sshTransportOwner) {
+      ownerFailure = "the Crabbox SSH transport owner did not start";
+    } else if (!ownerOptions && sshTransport && leaseMayOutliveRun(normalizedArgs)) {
+      ownerFailure = `${displayBinary} ${version} cannot keep lease SSH connections outside the staging writer; install a Crabbox release with __ssh-transport-owner support and rerun`;
+    }
     if (ownerFailure) {
       console.error(`[crabbox] ${ownerFailure}. The run was not started.`);
       await preparationCheckpoint();
