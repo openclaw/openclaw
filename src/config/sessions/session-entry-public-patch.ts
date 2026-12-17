@@ -86,13 +86,17 @@ export function preserveGenerationPrivateFields(
   const { topicName, topicNameRoute, topicNameSource, otherThreadTitles } = persistedEntry;
   const writesDelivery = Object.hasOwn(publicPatch, "delivery");
   const snapshot = publicPatch.sessionId !== undefined && publicPatch.updatedAt !== undefined;
+  const delivery = writesDelivery ? publicPatch.delivery : persistedEntry.delivery;
+  const includesTitle = Object.hasOwn(publicPatch, "topicName");
+  const route = snapshot || includesTitle ? sessionThreadTitleRoute({ delivery }) : undefined;
+  const scoped = Boolean(
+    topicNameRoute !== undefined ||
+      otherThreadTitles ||
+      route ||
+      (writesDelivery && (snapshot || includesTitle) && sessionThreadTitleRoute({ delivery: persistedEntry.delivery })),
+  );
   const scopedSnapshot = Boolean(
-    (snapshot &&
-      (topicNameRoute !== undefined ||
-        otherThreadTitles ||
-        publicPatch.topicNameRoute !== undefined ||
-        sessionThreadTitleRoute({ delivery: persistedEntry.delivery }) ||
-        sessionThreadTitleRoute({ delivery: publicPatch.delivery }))) ||
+    (snapshot && (scoped || publicPatch.topicNameRoute !== undefined)) ||
     (publicPatch.topicNameRoute && otherThreadTitles?.[publicPatch.topicNameRoute] !== undefined),
   );
   const copiedTitle =
@@ -103,12 +107,10 @@ export function preserveGenerationPrivateFields(
     publicPatch.displayName !== persistedEntry.displayName
       ? { ...persistedEntry, displayName: publicPatch.displayName }
       : persistedEntry;
-  const writesTitle = !scopedSnapshot && Object.hasOwn(publicPatch, "topicName");
+  const writesTitle = !scopedSnapshot && includesTitle;
   const keepTitle = scopedSnapshot || (!writesTitle && (topicName || topicNameRoute !== undefined));
-  const delivery = writesDelivery ? publicPatch.delivery : persistedEntry.delivery;
-  const editedRoute = writesTitle && !snapshot ? sessionThreadTitleRoute({ delivery }) : undefined;
-  const editTitle =
-    writesTitle && (editedRoute !== undefined || publicPatch.topicName !== topicName);
+  const editScopedTitle = writesTitle && !snapshot && scoped;
+  const editTitle = editScopedTitle || (writesTitle && publicPatch.topicName !== topicName);
   const nextDelivery =
     scopedSnapshot && writesDelivery
       ? deliveryWithoutMirroredTitle(publicPatch)
@@ -126,14 +128,14 @@ export function preserveGenerationPrivateFields(
       ? { topicName, topicNameRoute, topicNameSource, displayName: presentation.displayName }
       : {}),
   };
-  if (editedRoute) {
+  if (editScopedTitle) {
     return {
       ...patch,
       ...(nextDelivery !== delivery ? { delivery: nextDelivery } : {}),
       ...projectThreadTitle(
         presentation,
         sessionThreadTitleRoute(persistedEntry),
-        editedRoute,
+        route,
         publicPatch.topicName
           ? {
               topicName: publicPatch.topicName,

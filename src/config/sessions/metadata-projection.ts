@@ -293,7 +293,8 @@ export function projectSessionDeliveryChange(
         topicName: existing.topicName,
         topicNameRoute: existing.topicNameRoute,
       });
-  if (existing.topicName && !owner) {
+  const saved = route ? existing.otherThreadTitles?.[route] : undefined;
+  if (existing.topicName && !owner && saved === undefined) {
     return {
       delivery: nextDelivery,
       topicNameRoute: null,
@@ -302,12 +303,7 @@ export function projectSessionDeliveryChange(
   }
   return {
     delivery: nextDelivery,
-    ...projectThreadTitle(
-      existing,
-      owner,
-      route,
-      route ? existing.otherThreadTitles?.[route] : undefined,
-    ),
+    ...projectThreadTitle(existing, owner, route, saved),
   };
 }
 
