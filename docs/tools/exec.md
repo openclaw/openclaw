@@ -245,6 +245,8 @@ Example:
 | `auto`      | `allowlist` | `on-miss` | Allowlist/safe-bin matches run directly; eligible misses receive an `allow`, `deny`, or `ask` verdict from the native reviewer. |
 | `full`      | `full`      | `off`     | No ordinary policy prompts; see [strict inline eval](#inline-eval-strictinlineeval).                                            |
 
+These modes do not apply to ACP harnesses. A harness started with `sessions_spawn` runs as its own process under its own sandbox and approvals, so `deny` does not stop it. To block them as well, use `tools.deny: ["exec"]` or `acp.enabled: false`; see [ACP sandbox compatibility](/tools/acp-agents/delivery#sandbox-compatibility).
+
 Use `/exec ask=always` with a message to require human approval for that run. It does not persist to later messages. Use [session permission modes](/gateway/permission-modes) for session-wide policy.
 
 Auto-review approval is single-use. The reviewer returns `allow`, `deny`, or `ask`: `allow` runs a low- or medium-risk command once. `deny` returns a reason to the agent, which must choose a materially safer alternative or ask the user rather than work around the denial. `ask` requests human approval. When the reviewer detects a prompt-injection attempt aimed at its decision, it returns a high-risk `deny` to the agent. Reviewer failures, timeouts, and invalid responses also ask a human. Repeated denials remain denials.

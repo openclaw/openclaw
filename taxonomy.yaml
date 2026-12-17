@@ -10520,7 +10520,6 @@ surfaces:
           - docs/providers/google.md
           - docs/concepts/model-providers.md
           - docs/help/faq-models.md
-          - docs/help/testing-live.md
         search_anchors:
           - Direct Gemini chat
           - Multimodal inputs
@@ -11112,7 +11111,6 @@ surfaces:
         docs:
           - docs/providers/index.md
           - docs/concepts/model-providers.md
-          - docs/help/testing-live.md
           - docs/cli/onboard.md
         search_anchors:
           - Bedrock setup
@@ -11158,7 +11156,6 @@ surfaces:
             description: Covers Audio format diagnostics across text-to-speech, speech-to-text, realtime transcription, telephony audio, and related hosted speech, transcription, and audio providers behavior.
         docs:
           - docs/plugins/manifest.md
-          - docs/help/testing-live.md
           - docs/providers/index.md
         search_anchors:
           - Image generation providers
@@ -11214,7 +11211,6 @@ surfaces:
           - docs/providers/index.md
           - docs/concepts/model-providers.md
           - docs/plugins/manifest.md
-          - docs/help/testing-live.md
           - docs/cli/models.md
         search_anchors:
           - Provider directory
@@ -11525,7 +11521,6 @@ surfaces:
             description: Covers Remote Control across browser-control auth, navigation URL validation, delayed navigation guards, strict private-network SSRF policy, and related browser security, ssrf, and remote control behavior.
         docs:
           - docs/tools/browser-control.md
-          - docs/help/testing.md
           - docs/tools/browser.md
           - docs/gateway/security/index.md
           - docs/gateway/security/audit-checks.md

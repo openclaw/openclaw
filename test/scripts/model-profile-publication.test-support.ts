@@ -46,7 +46,12 @@ type ProfileCatalog = {
   provider: string;
   modelId: string;
   providerCatalogEntry?: string | null;
-  installedProfile?: { id: string; alternate: "off" | "high" };
+  pluginId?: string;
+  expectedDefaults: Readonly<Record<string, string | undefined>>;
+  installedProviders?: readonly string[];
+  installedProfiles: Readonly<Record<string, string>>;
+  alternate: "off" | "low" | "high";
+  effectiveAlternate?: "low" | "max";
 };
 
 type ProfileRow = { id: string; compat?: { defaultThinkingLevel?: string } };
@@ -62,10 +67,13 @@ function expectNoPrivateMarkers(value: unknown): void {
 }
 
 export async function expectPublishedProfileDefaults(
-  params: ProfileCatalog & {
-    profileFile: string;
-    expectedDefaults: Readonly<Record<string, string | undefined>>;
-  },
+  params: (
+    | ProfileCatalog
+    | (Pick<
+        ProfileCatalog,
+        "pluginDir" | "provider" | "modelId" | "providerCatalogEntry" | "expectedDefaults"
+      > & { bundled: true; profileId: string })
+  ) & { profileFile: string },
 ): Promise<void> {
   const root = path.join(repoRoot, "extensions", params.pluginDir);
   const sourceBytes = fs.readFileSync(path.join(root, "openclaw.plugin.json"), "utf8");
@@ -77,6 +85,9 @@ export async function expectPublishedProfileDefaults(
     fs.readFileSync(path.join(root, params.profileFile), "utf8"),
   );
   expect(profile.spec.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level });
+  expect("bundled" in params ? params.profileId : params.installedProfiles[params.modelId]).toBe(
+    `${profile.metadata.namespace}/${profile.metadata.name}`,
+  );
   await using referenceCache = createPluginCache();
   const reference = withPluginCache(referenceCache, () => loadPluginManifest(root));
   assert(reference.ok);
@@ -141,16 +152,28 @@ export async function expectPublishedProfileDefaults(
     };
     checkRows(models);
     checkPublicManifest(raw);
-    const packaged = expectDefined(
-      resolveAugmentedPluginNpmManifest({ repoRoot, packageDir: root }).manifest,
-      "package manifest",
-    );
+    // Plugins shipped only with the host publish a model catalog but have
+    // no separate npm runtime or installed-plugin admission path.
+    const bundled = "bundled" in params;
+    if (bundled) {
+      const pkg: unknown = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+      expect(pkg).toHaveProperty("private", true);
+      expect(pkg).not.toHaveProperty("openclaw.build.bundledDist", false);
+    }
+    const packaged = bundled
+      ? undefined
+      : expectDefined(
+          resolveAugmentedPluginNpmManifest({ repoRoot, packageDir: root }).manifest,
+          "package manifest",
+        );
     const packageBefore = structuredClone(packaged);
-    checkPublicManifest(packaged);
     const packageBytes = JSON.stringify(packaged);
-    const serializedPackage: unknown = JSON.parse(packageBytes);
-    assert(isRecord(serializedPackage));
-    checkPublicManifest(serializedPackage);
+    if (packaged) {
+      checkPublicManifest(packaged);
+      const serializedPackage: unknown = JSON.parse(packageBytes);
+      assert(isRecord(serializedPackage));
+      checkPublicManifest(serializedPackage);
+    }
     const seeds = Array.from({ length: 100 }, (_, index) => ({ id: `seed-${index}` }));
     const published = await assembleModelCatalogBundle({
       manifests: [
@@ -198,7 +221,9 @@ export async function expectPublishedProfileDefaults(
     expect(fs.readFileSync(manifestPath, "utf8")).toBe(sourceBytes);
     return checkRows;
   });
-  await expectInstalledProfileDefault({ ...params, level, checkInstalledRows });
+  if (!("bundled" in params)) {
+    await expectInstalledProfileDefault({ ...params, level, checkInstalledRows });
+  }
 }
 
 function writeModule(root: string, entry: string, source: string) {
@@ -211,7 +236,12 @@ async function expectInstalledProfileDefault({
   pluginDir,
   provider: providerId,
   providerCatalogEntry,
-  installedProfile,
+  pluginId: expectedPluginId,
+  installedProviders = [providerId],
+  installedProfiles,
+  expectedDefaults,
+  alternate,
+  effectiveAlternate,
   modelId,
   level,
   checkInstalledRows,
@@ -228,7 +258,8 @@ async function expectInstalledProfileDefault({
   const pluginId = sourcePlan.manifest.id;
   const spec = sourcePlan.packageJson.name;
   assert(typeof pluginId === "string" && typeof spec === "string");
-  expect(pluginId).toBe(providerId);
+  expect(pluginId).toBe(expectedPluginId ?? providerId);
+  expect(sourcePlan.manifest.providers).toContain(providerId);
 
   const root = tempDirs.make("openclaw-installed-profile-defaults-");
   const packageDir = path.join(root, "candidate", pluginDir);
@@ -299,21 +330,26 @@ async function expectInstalledProfileDefault({
       const [installed] = registry.plugins;
       assert(installed);
       expect(installed).toMatchObject({ id: pluginId, origin: "global", rootDir: installedRoot });
-      if (installedProfile) {
-        expect(installed.trust?.reason).toBe("trusted-official");
-        expect(structuredClone(installed.manifestModelDefaults)).toStrictEqual({
-          [providerId]: { models: [{ id: modelId, compat: { defaultThinkingLevel: level } }] },
-        });
-      } else {
-        expect(installed.manifestModelDefaults).toBeUndefined();
-      }
+      expect(installed.trust?.reason).toBe("trusted-official");
+      const admitted = installed.manifestModelDefaults?.[providerId];
+      assert(admitted);
+      expect(Object.keys(installed.manifestModelDefaults ?? {}).toSorted()).toEqual(
+        installedProviders.toSorted(),
+      );
+      const models = Object.keys(installedProfiles).map((id) => ({
+        id,
+        compat: { defaultThinkingLevel: expectDefined(expectedDefaults[id], id) },
+      }));
+      const byId = (a: ProfileRow, b: ProfileRow) => a.id.localeCompare(b.id);
+      expect(structuredClone(admitted.models).toSorted(byId)).toStrictEqual(models.toSorted(byId));
       if (providerCatalogEntry === null) {
         expect(source.manifest.providerCatalogEntry).toBeUndefined();
         expect(published.manifest.providerCatalogEntry).toBeUndefined();
         expect(installed.providerDiscoverySource).toBeUndefined();
       } else {
+        expect(source.manifest.providerCatalogEntry).toBe("./provider-discovery.ts");
         assert(typeof published.manifest.providerCatalogEntry === "string");
-        expect(published.manifest.providerCatalogEntry).toMatch(/^\.\/dist\//u);
+        expect(published.manifest.providerCatalogEntry).toBe("./dist/provider-discovery.js");
         expect(installed.providerDiscoverySource).toBe(
           path.resolve(installedRoot, published.manifest.providerCatalogEntry),
         );
@@ -332,28 +368,33 @@ async function expectInstalledProfileDefault({
       assert(provider);
       const declared = installed.modelCatalog?.providers?.[providerId];
       assert(declared);
-      expect(installedProfile ? structuredClone(declared) : declared).toStrictEqual(
+      expect(structuredClone(declared)).toStrictEqual(
         source.manifest.modelCatalog?.providers?.[providerId],
       );
       for (const projection of [declared.models, rows, provider.models]) {
-        if (!installedProfile) {
-          checkInstalledRows(projection);
-          continue;
-        }
         checkInstalledRows(structuredClone(projection));
+      }
+      for (const projection of [admitted.models, declared.models, rows, provider.models]) {
         for (const row of projection) {
-          if (row.id !== modelId) {
+          const profileId = installedProfiles[row.id];
+          if (!profileId) {
             expect(Object.getOwnPropertySymbols(row.compat ?? {})).toEqual([]);
             continue;
           }
-          expect(captureProfileDefaultSources([row.compat])).toEqual([
+          expect(captureProfileDefaultSources([row.compat])).toStrictEqual([
             {
-              profileId: installedProfile.id,
+              profileId,
               scope: "catalog",
               provider: providerId,
               pluginId,
-              model: modelId,
-              defaultThinkingLevel: level,
+              model: row.id,
+              defaultThinkingLevel: expectedDefaults[row.id],
+              ...(providerCatalogEntry === null
+                ? {}
+                : {
+                    providerCatalogEntry: "./provider-discovery.ts",
+                    packagedProviderCatalogEntry: "./dist/provider-discovery.js",
+                  }),
             },
           ]);
         }
@@ -367,47 +408,44 @@ async function expectInstalledProfileDefault({
       };
       const fromCatalog = { requestedLevel: level, level, supported: true };
       expect(resolveThinkingSelectionForModel(selection)).toStrictEqual(fromCatalog);
-      if (installedProfile) {
-        const alternate = installedProfile.alternate;
-        expect(alternate).not.toBe(level);
-        const preparedModelProfile = prepareThinkingProfileFixture({
-          provider: providerId,
-          modelId,
-          wireModelId: modelId,
-          level: alternate,
+      expect(alternate).not.toBe(level);
+      const preparedModelProfile = prepareThinkingProfileFixture({
+        provider: providerId,
+        modelId,
+        wireModelId: modelId,
+        level: alternate,
+      });
+      expect(
+        resolveThinkingSelectionForModel({ ...selection, preparedModelProfile }),
+      ).toStrictEqual({
+        requestedLevel: alternate,
+        level: effectiveAlternate ?? alternate,
+        supported: effectiveAlternate === undefined,
+        requestedProfileDefault: true,
+      });
+      for (const records of [{}, { [pluginId]: { ...installRecord, installPath: packageDir } }]) {
+        const untrusted = loadPluginManifestRegistryCore({
+          discovery,
+          env,
+          installRecords: records,
+          config,
         });
+        const [fallback] = untrusted.plugins;
+        assert(fallback);
+        expect(fallback.manifestModelDefaults).toBeUndefined();
+        const planned = planEffectiveModelCatalogRows({
+          registry: untrusted,
+          config,
+          providerFilter: providerId,
+        });
+        checkInstalledRows(planned.rows);
         expect(
-          resolveThinkingSelectionForModel({ ...selection, preparedModelProfile }),
-        ).toStrictEqual({
-          requestedLevel: alternate,
-          level: alternate,
-          supported: true,
-          requestedProfileDefault: true,
-        });
-        for (const records of [{}, { [pluginId]: { ...installRecord, installPath: packageDir } }]) {
-          const untrusted = loadPluginManifestRegistryCore({
-            discovery,
-            env,
-            installRecords: records,
-            config,
-          });
-          const [fallback] = untrusted.plugins;
-          assert(fallback);
-          expect(fallback.manifestModelDefaults).toBeUndefined();
-          const planned = planEffectiveModelCatalogRows({
-            registry: untrusted,
-            config,
-            providerFilter: providerId,
-          });
-          checkInstalledRows(planned.rows);
-          expect(
-            resolveThinkingSelectionForModel({
-              ...selection,
-              catalog: [...planned.rows],
-              preparedModelProfile,
-            }),
-          ).toStrictEqual(fromCatalog);
-        }
+          resolveThinkingSelectionForModel({
+            ...selection,
+            catalog: [...planned.rows],
+            preparedModelProfile,
+          }),
+        ).toStrictEqual(fromCatalog);
       }
       expect(Reflect.has(globalThis, activationKey)).toBe(false);
     });

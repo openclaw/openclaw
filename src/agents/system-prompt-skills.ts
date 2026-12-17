@@ -66,21 +66,21 @@ export function buildSkillsSection(params: {
             params.codeModeActive && installedSkillRead
               ? 'Scan `<available_skills>` for a matching workflow; load a known name or clear match with `skills.read("<name>")` inside `exec` before acting.'
               : installedSkillRead && installedSkillSearch
-                ? `\`<available_skills>\` lists names only; load an exact name that clearly fits by ${readCall} before acting.`
+                ? `\`<available_skills>\` lists names only. For a clear match, ${readCall} before acting.`
                 : installedSkillRead
-                  ? `Scan \`<available_skills>\` for a matching workflow; load a known name or clear match by ${readCall} before acting.`
+                  ? `Scan \`<available_skills>\` for a matching workflow. For a clear match, ${readCall} before acting.`
                   : `Scan \`<available_skills>\` for a matching workflow; read exact \`<location>\` with \`${params.readToolName}\` before acting.`,
           ]
         : [
             params.codeModeActive && installedSkillRead
               ? 'No skills listed here; load a known skill with `skills.read("<name>")` inside `exec`.'
               : installedSkillRead
-                ? `No skills listed here; load a known skill by ${readCall}.`
+                ? `No skills listed here. For a known skill, ${readCall}.`
                 : "No skills listed here.",
           ]),
       ...(installedSkillSearch
         ? [
-            `Only when the task needs workflow instructions or domain knowledge you lack, ${hasListedSkills ? "use a clearly matching listed name or search" : "search"} ${searchCall} (it matches installed skill descriptions). When the task names local files or data, read them first.`,
+            `Only when the task needs workflow instructions or domain knowledge you lack, search ${searchCall} unless you can read a clear match directly. Use the exact name or a few workflow keywords. If a result fits, read it by its returned ${installedSkillRead ? "name" : "location"} before acting. Read named local files or data first.`,
           ]
         : []),
       "Pick at most one up front; never invent names or paths. Batch external writes safely and honor 429/Retry-After.",

@@ -109,6 +109,7 @@ export async function runOpenAiCompatibleAgentCommand(params: {
   extraSystemPrompt?: string;
   modelOverride?: string;
   streamParams?: AgentStreamParams;
+  agentId: string;
   sessionKey: string;
   runId: string;
   messageChannel: string;
@@ -178,6 +179,8 @@ export async function runOpenAiCompatibleAgentCommand(params: {
         extraSystemPrompt: params.extraSystemPrompt || undefined,
         model: params.modelOverride,
         streamParams: params.streamParams,
+        // Global keys still need the selected agent when several agents exist.
+        agentId: params.agentId,
         sessionKey: params.sessionKey,
         runId: params.runId,
         deliver: false,

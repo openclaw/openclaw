@@ -42,8 +42,8 @@ async function outboundHeaders(...[remote = {}, config = {}]: Parameters<typeof 
 
 it.each([undefined, "https://API.MISTRAL.AI:443/v1/"])("default identity: %s", async (baseUrl) => {
   expect(await identity({ baseUrl })).toEqual({ provider: "mistral", model: "mistral-embed" });
+  expect(mistralMemoryEmbeddingProviderAdapter.resolveIndexModel?.("mistral/x")).toBe("x");
 });
-
 it("partitions endpoints and tenants without including rotated authentication headers", async () => {
   const routingHeaders = {
     "X-Tenant": "tenant-a",

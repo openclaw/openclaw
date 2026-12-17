@@ -1,7 +1,7 @@
 import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdown-plain-text";
 import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
+import type { CronReviewOffer } from "../../../../src/cron/review/review.js";
 import { cronRunEntryMatchesLink } from "../../../../src/cron/run-link.js";
-import type { CronScriptOffer } from "../../../../src/cron/script-offer.js";
 import type {
   CronCompactJob,
   CronJob,
@@ -48,7 +48,6 @@ type CronRunsSectionProps = Pick<
 > & {
   runsInProgress?: Array<Pick<CronCompactJob, "id" | "name" | "displayName" | "runningAtMs">>;
   emptyHint?: string;
-  scriptOffer?: CronScriptOffer | null;
   conditionActivity?: {
     checkCount: number;
     lastCheckedAtMs?: number;
@@ -215,37 +214,44 @@ function hasActiveRunFilters(filters: CronRunsSectionProps) {
     filters.runsSortDir === "asc"
   );
 }
-function ScriptOffer(props: { offer: CronScriptOffer; busy: boolean; onSwitch: () => void }) {
+function ReviewOffer(props: { offer: CronReviewOffer; busy: boolean; onApply: () => void }) {
   const [dismissed, setDismissed] = createSignal(false);
+  const script = () => props.offer.kind === "script";
   return (
     <Show when={!dismissed()}>
       <InlineAlert
         tone="success"
         role="none"
-        data-test-id="cron-script-offer"
-        title={t("cron.script.offerTitle")}
+        data-test-id="cron-review-offer"
+        title={script() ? t("cron.review.scriptTitle") : t("cron.review.promptTitle")}
         action={
           <>
             <button type="button" class="btn btn--sm" onClick={() => setDismissed(true)}>
-              {t("cron.script.notNow")}
+              {t("cron.review.notNow")}
             </button>
             <button
               type="button"
               class="btn btn--sm primary"
               disabled={props.busy}
-              onClick={() => props.onSwitch()}
+              onClick={() => props.onApply()}
             >
-              {t("cron.script.switch")}
+              {script() ? t("cron.review.switch") : t("cron.review.usePrompt")}
             </button>
           </>
         }
       >
-        {t("cron.script.offerBody")}
-        <Show when={props.offer.tokensPerRun}>
+        {props.offer.reason}
+        <Show when={props.offer.kind === "script" && props.offer.tokensPerRun}>
           {(tokens) => (
-            <> {t("cron.script.offerSavings", { count: formatCompactTokenCount(tokens()) })}</>
+            <> {t("cron.review.savings", { count: formatCompactTokenCount(tokens()) })}</>
           )}
         </Show>
+        <details class="cron-review-offer__details">
+          <summary>{script() ? t("cron.review.showScript") : t("cron.review.showPrompt")}</summary>
+          <pre class="mono">
+            {props.offer.kind === "script" ? props.offer.script : props.offer.message}
+          </pre>
+        </details>
       </InlineAlert>
     </Show>
   );
@@ -257,17 +263,18 @@ export function RunHistory(
     job?: CronJob;
     busy?: boolean;
     canManageJob?: (job: CronJob) => boolean;
-    onSwitchToScript?: (job: CronJob, script: string) => void;
+    onApplyReviewOffer?: (job: CronJob, offer: CronReviewOffer) => void;
   },
 ) {
   const filtersId = createUniqueId();
   const offer = () => {
     const job = props.job;
-    const matched = props.scriptOffer;
+    const review = job?.state.review;
+    const matched = review?.offer;
     return job &&
       matched &&
-      matched.configRevision === job.configRevision &&
-      props.onSwitchToScript &&
+      review.configRevision === job.configRevision &&
+      props.onApplyReviewOffer &&
       props.canManageJob?.(job) !== false
       ? { job, offer: matched }
       : undefined;
@@ -294,10 +301,10 @@ export function RunHistory(
       />
       <Show when={offer()}>
         {(current) => (
-          <ScriptOffer
+          <ReviewOffer
             offer={current().offer}
             busy={props.busy === true}
-            onSwitch={() => props.onSwitchToScript?.(current().job, current().offer.script)}
+            onApply={() => props.onApplyReviewOffer?.(current().job, current().offer)}
           />
         )}
       </Show>

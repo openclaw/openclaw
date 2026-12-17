@@ -1,6 +1,7 @@
 import { readChannelContextAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
 import { withNativeSubagentRequest } from "../../plugins/runtime/native-subagent-context.js";
+import { readToolGrant } from "../../shared/tool-grant.js";
 import { resolveCommandAuthorizationAsync } from "../command-auth.js";
 import {
   type CommandUserTurn,
@@ -52,7 +53,7 @@ function requesterState(state: NativeSubagentDispatchState, turn?: CommandUserTu
         sessionEntry: entry,
         senderIsOwner: owner.senderIsOwner,
         operatorAuthority: replyOptions?.operatorAuthority,
-        toolsAllow: replyOptions?.toolsAllow,
+        toolsAllow: readToolGrant(replyOptions),
         disableTools: replyOptions?.disableTools === true,
       }),
     messageChannel: state.ctx.OriginatingChannel ?? state.ctx.Provider ?? state.ctx.Surface,
