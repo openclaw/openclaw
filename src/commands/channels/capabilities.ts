@@ -5,7 +5,6 @@ import {
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { resolveChannelAccount } from "../../channels/account-resolution.js";
-import { hasChannelMessageSender } from "../../channels/message/adapter.js";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import { listAccountMessageActions } from "../../channels/plugins/message-action-discovery.js";
 import { listReadOnlyChannelPluginsForConfigAsync } from "../../channels/plugins/read-only.js";
@@ -300,9 +299,6 @@ export async function channelsCapabilitiesCommand(
           })
         : undefined;
       const available = await listAccountMessageActions(plugin, { cfg, accountId }, true);
-      if (!plugin.actions && hasChannelMessageSender(plugin)) {
-        available.push("send");
-      }
       const threadActions: ChannelThreadActions =
         configured && enabled ? resolveThreadActions(available, plugin.threading?.operations) : {};
       const actions = Array.from(new Set<string>(["send", "broadcast", ...available]));

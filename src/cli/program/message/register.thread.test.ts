@@ -358,6 +358,7 @@ describe("registerMessageThreadCommands", () => {
     );
     expect(messageCliMocks.command.mock.calls[0]?.[0]).toMatchObject({
       action,
+      cliThreadAction: "thread-reply",
       channel,
       target,
       message: "hello",

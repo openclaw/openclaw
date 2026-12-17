@@ -267,18 +267,16 @@ export async function prepareMessageRoute(params: {
       (rule) => rule.accountId === sender,
     );
   }
-  if (accountId) {
-    actionParams.accountId = accountId;
-  }
   if (
     dryRun &&
-    (isCliThreadAction(action) ||
+    (isCliThreadAction(input.cliThreadAction ?? action) ||
       action === "topic-create" ||
       (action === "reply" && channelPlugin.threading?.operations?.reply?.action === "reply"))
   ) {
-    if (!channelPlugin.actions?.handleAction) {
+    if (action !== "send" && !channelPlugin.actions?.handleAction) {
       throw new Error(`Message action ${action} not supported for channel ${channel}.`);
     }
+    accountId ??= resolveChannelDefaultAccountId({ plugin: channelPlugin, cfg });
     const available = await listAccountMessageActions(
       channelPlugin,
       {
@@ -302,6 +300,9 @@ export async function prepareMessageRoute(params: {
         `Message action ${action} is unavailable on this ${channel} account. Check channels capabilities.`,
       );
     }
+  }
+  if (accountId) {
+    actionParams.accountId = accountId;
   }
   const currentProvider = input.toolContext?.currentChannelProvider;
   if (currentProvider && currentProvider !== channel) {

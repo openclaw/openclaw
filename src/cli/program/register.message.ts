@@ -349,6 +349,9 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
           const { account, ...rest } = opts;
           const commandOptions = {
             ...rest,
+            ...(opts.dryRun === true && isCliThreadAction(requestedAction)
+              ? { cliThreadAction: requestedAction }
+              : {}),
             accountId: typeof account === "string" ? account : rest.accountId,
             action,
           };

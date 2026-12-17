@@ -12,6 +12,7 @@ import {
   normalizeConversationReadInvocationOrigin,
   type ConversationReadInvocationOrigin,
 } from "../../channels/plugins/conversation-read-origin.js";
+import type { CliThreadAction } from "../../channels/plugins/thread-actions.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type {
   ChannelId,
@@ -88,6 +89,7 @@ export type MessageActionInput = Pick<
   threadImport?: NonNullable<
     import("../../../packages/gateway-protocol/src/schema/agent.js").ConversationListParams["threads"]
   >["import"];
+  cliThreadAction?: CliThreadAction;
   interactiveThreadListing?: boolean;
   workspaceDir?: string;
   /** @internal Captured creation readiness; never persisted or sent to channel adapters. */

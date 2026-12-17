@@ -276,6 +276,52 @@ describe("runMessageAction plugin dispatch", () => {
     },
   );
 
+  it.each(["send", "topic-create"] as const)(
+    "checks the effective Telegram preview account before %s",
+    async (action) => {
+      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+        pluginId: "telegram",
+        artifactBasename: "channel-plugin-api.ts",
+      });
+      setTestPlugin(telegramPlugin, "telegram", "bundled");
+      const account = (botToken: string, enabled: boolean) => ({
+        botToken,
+        actions: { sendMessage: enabled, createForumTopic: enabled },
+      });
+      const { prepareMessageRoute } = await import("./message-action-routing.js");
+      const preview = (accountId?: string) =>
+        prepareMessageRoute({
+          input: {
+            cfg: {
+              channels: {
+                telegram: {
+                  defaultAccount: "home",
+                  accounts: {
+                    home: account("432165:home-fixture", false),
+                    work: account("432166:work-fixture", true),
+                  },
+                },
+              },
+            },
+            action, params: {}, dryRun: true,
+            conversationReadOrigin: "direct-operator",
+            cliThreadAction: action === "send" ? "thread-reply" : "thread-create",
+            gateway: { clientName: GATEWAY_CLIENT_NAMES.CLI, mode: GATEWAY_CLIENT_MODES.CLI },
+          },
+          agentId: "main",
+          actionParams: { channel: "telegram", target: action === "send" ? "-1001:topic:23" : "-1001", accountId },
+        });
+      try {
+        await expect(preview()).rejects.toThrow("unavailable");
+        await expect(preview("home")).rejects.toThrow("unavailable");
+        await expect(preview("work")).resolves.toMatchObject({ accountId: "work", dryRun: true });
+        expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+      } finally {
+        setActivePluginRegistry(createTestRegistry([]));
+      }
+    },
+  );
+
   it("posts to an unnamed Telegram group through a wildcard binding and refuses more-specific foreign destinations", async ({
     onTestFinished,
   }) => {
