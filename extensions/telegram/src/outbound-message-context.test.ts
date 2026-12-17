@@ -107,7 +107,7 @@ describe("recordOutboundMessageForPromptContext", () => {
   it.each(["matched", "different chat", "different topic"])(
     "records a confirmed inbox send only for a matching address (%s)",
     async (scenario) => {
-      await recordAndRead(
+      const recording = recordAndRead(
         {
           chat: { type: "supergroup", id: scenario === "different chat" ? -1002 : -1001 },
           direct_messages_topic: { topic_id: scenario === "different topic" ? 78 : 77 },
@@ -115,6 +115,11 @@ describe("recordOutboundMessageForPromptContext", () => {
         },
         { chatId: -1001, successfulSendThread: { scope: "direct-messages", id: 77 } },
       );
+      if (scenario === "different chat") {
+        await expect(recording).rejects.toThrow("in the owning chat");
+      } else {
+        await recording;
+      }
       const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId });
       const snapshot = await readTelegramTopicSnapshot("-1001", scope, "direct-messages");
       expect([...snapshot.keys()]).toEqual(scenario === "matched" ? [77] : []);
