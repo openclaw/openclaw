@@ -65,7 +65,12 @@ export function preserveGenerationPrivateFields(
   const writesDelivery = Object.hasOwn(publicPatch, "delivery");
   const snapshot = publicPatch.sessionId !== undefined && publicPatch.updatedAt !== undefined;
   const scopedSnapshot = Boolean(
-    (snapshot && (topicNameRoute !== undefined || otherThreadTitles)) ||
+    (snapshot &&
+      (topicNameRoute !== undefined ||
+        otherThreadTitles ||
+        publicPatch.topicNameRoute !== undefined ||
+        sessionThreadTitleRoute({ delivery: persistedEntry.delivery }) ||
+        sessionThreadTitleRoute({ delivery: publicPatch.delivery }))) ||
     (publicPatch.topicNameRoute && otherThreadTitles?.[publicPatch.topicNameRoute] !== undefined),
   );
   const copiedTitle =
