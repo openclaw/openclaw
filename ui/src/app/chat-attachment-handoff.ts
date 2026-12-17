@@ -200,6 +200,7 @@ export function createChatAttachmentHandoff(
       fallbacks,
       message = "",
       draftRevision,
+      attachmentCustody,
       goalMode,
       replyTarget,
       mentions,
@@ -215,7 +216,8 @@ export function createChatAttachmentHandoff(
         !goalMode &&
         !replyTarget &&
         attachments.length === 0 &&
-        fallbackEntries.length === 0
+        fallbackEntries.length === 0 &&
+        !attachmentCustody
       ) {
         releaseHandoff(previous);
         return;
@@ -242,6 +244,7 @@ export function createChatAttachmentHandoff(
         ...(incognito ? { incognito } : {}),
         message,
         ...(draftRevision !== undefined ? { draftRevision } : {}),
+        ...(attachmentCustody ? { attachmentCustody } : {}),
         ...(goalMode ? { goalMode } : {}),
         ...(replyTarget ? { replyTarget: { ...replyTarget } } : {}),
         ...(mentions?.length ? { mentions: mentions.map((mention) => ({ ...mention })) } : {}),
@@ -268,6 +271,7 @@ export function createChatAttachmentHandoff(
           ...(match.newSessionDraft ? { newSessionDraft: match.newSessionDraft } : {}),
           ...(match.message ? { message: match.message } : {}),
           ...(match.draftRevision !== undefined ? { draftRevision: match.draftRevision } : {}),
+          ...(match.attachmentCustody ? { attachmentCustody: match.attachmentCustody } : {}),
           ...(match.goalMode ? { goalMode: match.goalMode } : {}),
           ...(match.replyTarget ? { replyTarget: match.replyTarget } : {}),
           ...(match.mentions ? { mentions: match.mentions } : {}),

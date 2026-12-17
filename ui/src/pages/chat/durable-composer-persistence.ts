@@ -271,7 +271,8 @@ export class DurableChatComposerPersistence {
       if (!ownsRestore(current())) {
         return;
       }
-      if (draft?.attachments.length || draft?.goalAttachments?.length) {
+      const hasAttachments = Boolean(draft?.attachments.length || draft?.goalAttachments?.length);
+      if (hasAttachments) {
         onAttachmentsFound();
       }
       const active = current();
@@ -281,6 +282,16 @@ export class DurableChatComposerPersistence {
         draft &&
         baseline.attachmentVersion !== undefined &&
         baseline.attachmentVersion === attachmentVersion;
+      if (
+        !baseline.attachmentManifest &&
+        !hasAttachments &&
+        draft &&
+        draft.revision > active.revision &&
+        active.revision !== baseline.latestRevision &&
+        active.signature !== baseline.signature
+      ) {
+        return;
+      }
       if (
         !baseline.attachmentManifest &&
         (revision === undefined ||

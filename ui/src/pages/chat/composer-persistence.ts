@@ -55,6 +55,14 @@ type UnresolvedComposerAttachments = {
   version?: string;
   retire?: (attachment: ChatAttachment) => boolean;
 };
+type ComposerAttachmentMembership =
+  | UnresolvedComposerAttachments
+  | { scope: string; manifest: null };
+
+export type ComposerAttachmentCustody = {
+  membership: ComposerAttachmentMembership;
+  draftRevision: number;
+};
 
 function matchesStoredMetadata(
   stored: StoredChatComposerSnapshot | null,
@@ -121,8 +129,7 @@ export class ChatComposerPersistence {
   #lastPersisted: ChatComposerDraftSnapshot | null = null;
   #committedDraftRevision = 0;
   #latestDraftRevision = 0;
-  #durableRestoreProtected = false;
-  #attachmentMembership?: UnresolvedComposerAttachments | { scope: string; manifest: null };
+  #attachmentMembership?: ComposerAttachmentMembership;
   #durableOwner: ReturnType<typeof captureChatComposerOwner> | null = null;
   #durableRetiredScopeKey = "";
   #forceDurableOwnerRestore = false;
@@ -172,10 +179,16 @@ export class ChatComposerPersistence {
   waitForSubmissionAttachments(): Promise<boolean> | undefined {
     const state = this.#getState();
     const scope = state && this.#resolveDurableScope(state);
-    if (!state || !scope || !this.#hasUnresolved(scope)) {
+    const pending = scope && this.#unresolvedFor(scope);
+    if (!state || !scope || !pending) {
       return undefined;
     }
-    this.#retainUnresolved(scope);
+    if (pending.manifest) {
+      const live = new Set(state.chatAttachments?.map(chatAttachmentDraftId));
+      if (pending.manifest.visible.every((id) => live.has(id))) {
+        return undefined;
+      }
+    }
     const client = state.client;
     const revision = this.#latestDraftRevision;
     this.#synchronizeDurablePersistence();
@@ -331,38 +344,46 @@ export class ChatComposerPersistence {
     return "saved";
   }
 
-  start(source?: ChatComposerPersistence) {
+  captureAttachmentCustody(): ComposerAttachmentCustody | undefined {
+    const scope = this.durableScope;
+    const membership = this.#attachmentMembership;
+    return scope && membership?.scope === durableComposerScopeIdentity(scope)
+      ? { membership: { ...membership }, draftRevision: this.#latestDraftRevision }
+      : undefined;
+  }
+
+  start(custody?: ComposerAttachmentCustody) {
     const state = this.#getState();
     if (!state) {
       return;
     }
     this.#ready = true;
     this.#pending = null;
-    const unresolved = source && source.#unresolvedFor(this.#resolveDurableScope(state));
-    const stored = this.#adoptStoredBaseline(state, false, unresolved);
-    if (source && unresolved) {
-      this.#latestDraftRevision = Math.max(this.#latestDraftRevision, source.#latestDraftRevision);
-      source.#attachmentMembership = undefined;
-    }
+    const scope = this.#resolveDurableScope(state);
+    const transferred =
+      scope && custody?.membership.scope === durableComposerScopeIdentity(scope)
+        ? custody
+        : undefined;
+    const stored = this.#adoptStoredBaseline(state, false, transferred?.membership);
     const draft = chatDraftForPersistence(state);
-    this.#durableRestoreProtected =
-      !unresolved &&
-      ((state.chatAttachments?.length ?? 0) > 0 ||
-        (stored?.draft ?? "") !== draft.chatMessage ||
-        !matchesStoredMetadata(
-          stored,
-          draft.chatMentions,
-          state.chatGoalDraftMode,
-          state.chatReplyTarget,
-        ));
+    if (transferred) {
+      this.#latestDraftRevision = Math.max(this.#latestDraftRevision, transferred.draftRevision);
+    } else if (
+      (state.chatAttachments?.length ?? 0) > 0 ||
+      (stored?.draft ?? "") !== draft.chatMessage ||
+      !matchesStoredMetadata(
+        stored,
+        draft.chatMentions,
+        state.chatGoalDraftMode,
+        state.chatReplyTarget,
+      )
+    ) {
+      this.#latestDraftRevision = nextDraftRevision(this.#latestDraftRevision);
+    }
     this.#synchronizeDurablePersistence();
   }
 
   stop() {
-    const scope = this.durableScope;
-    if (scope && this.#durablePersistence.isRestoring(scope)) {
-      this.#retainUnresolved(scope);
-    }
     this.persistNow();
     this.#ready = false;
     this.#durablePersistence.resetRestoreScope();
@@ -379,7 +400,6 @@ export class ChatComposerPersistence {
     this.#pending = null;
     this.#clearTimer();
     this.#adoptStoredBaseline(state);
-    this.#durableRestoreProtected = false;
     this.#onRestored();
     return restored;
   }
@@ -387,7 +407,7 @@ export class ChatComposerPersistence {
   #adoptStoredBaseline(
     state: DurableChatComposerPersistenceState,
     useLatestAttempt = false,
-    transferred?: UnresolvedComposerAttachments,
+    transferred?: ComposerAttachmentMembership,
   ) {
     const { revisions, snapshot: stored } = loadChatComposerState(state, state.sessionKey);
     this.#committedDraftRevision = revisions.committed;
@@ -396,11 +416,11 @@ export class ChatComposerPersistence {
     const scope = this.#resolveDurableScope(state);
     this.#attachmentMembership =
       transferred ??
-      (scope && (stored?.attachmentManifest || stored?.attachmentVersion)
+      (scope
         ? {
             scope: durableComposerScopeIdentity(scope),
-            manifest: stored.attachmentManifest,
-            version: stored.attachmentVersion,
+            manifest: stored?.attachmentManifest,
+            version: stored?.attachmentVersion,
           }
         : undefined);
     this.#lastPersisted = this.#snapshot(state, revision, revision);
@@ -707,7 +727,6 @@ export class ChatComposerPersistence {
       }
       this.#durableOwner = null;
       this.#forceDurableOwnerRestore = false;
-      this.#durableRestoreProtected = false;
       void this.#durablePersistence.retire(scope, revision);
     }
   }
@@ -756,21 +775,15 @@ export class ChatComposerPersistence {
       restoreChatComposerState(state);
       this.#lastPersisted = null;
       this.#adoptStoredBaseline(state, true);
-      this.#durableRestoreProtected = false;
       this.#forceDurableOwnerRestore = true;
       this.#onRestored();
-    }
-    if (this.#durableRestoreProtected) {
-      this.#durableRestoreProtected = false;
-      this.#settleAttachments(scope);
-      const snapshot = this.#snapshot(state, nextDraftRevision(this.#latestDraftRevision));
-      this.#latestDraftRevision = snapshot.draftRevision;
-      this.#persistSnapshot(state, snapshot);
-      return;
     }
     this.#durablePersistence.restore(
       scope,
       () => {
+        if (!this.#attachmentsAreLive(scope)) {
+          this.#retainUnresolved(scope);
+        }
         const baseline = this.#snapshot(state);
         const unresolved = this.#unresolvedFor(scope);
         return {

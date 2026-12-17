@@ -438,8 +438,13 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     }
     chatState.composerPersistence.restore({ preserveCurrent: true });
     const sessionHandoff = this.takeSessionHandoff(pageState.sessionKey);
-    restorePaneStagedAttachments(this.context, this.paneId, pageState, mountGatewayOwner);
-    chatState.composerPersistence.start();
+    const custody = restorePaneStagedAttachments(
+      this.context,
+      this.paneId,
+      pageState,
+      mountGatewayOwner,
+    );
+    chatState.composerPersistence.start(custody);
     if (sessionHandoff) {
       this.applySessionHandoff(pageState.sessionKey, sessionHandoff);
     }
@@ -731,6 +736,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
           this.stagedAttachmentGatewayOwner,
           this.chatState.composerPersistence.draftRevision,
           this.chatState.composerPersistence.presentationOwner,
+          this.chatState.composerPersistence,
         );
       }
     }

@@ -82,6 +82,9 @@ export type MountedApplicationShell = {
   readonly routeOutlet?: ControlUiReadinessOutlet;
 };
 
+type ComposerAttachmentCustody =
+  import("../pages/chat/composer-persistence.ts").ComposerAttachmentCustody;
+
 type ChatAttachmentHandoffKey = {
   owner: ApplicationGateway["snapshot"]["client"];
   paneId: string;
@@ -95,6 +98,7 @@ export type ApplicationChatAttachmentHandoff = {
       fallbacks: Readonly<Record<string, ChatComposerMemoryFallback>>;
       message?: string;
       draftRevision?: number;
+      attachmentCustody?: ComposerAttachmentCustody;
       goalMode?: ChatGoalDraftMode | null;
       replyTarget?: ChatReplyTarget | null;
       mentions?: readonly HumanMention[];
@@ -108,6 +112,7 @@ export type ApplicationChatAttachmentHandoff = {
     fallbacks: Record<string, ChatComposerMemoryFallback>;
     message?: string;
     draftRevision?: number;
+    attachmentCustody?: ComposerAttachmentCustody;
     goalMode?: ChatGoalDraftMode | null;
     replyTarget?: ChatReplyTarget | null;
     mentions?: readonly HumanMention[];

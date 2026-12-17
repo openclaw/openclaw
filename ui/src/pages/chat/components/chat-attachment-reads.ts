@@ -153,6 +153,18 @@ export class ChatAttachmentReadLifecycle {
     return this.entries;
   }
 
+  reconcileRestoredOrder(attachments: readonly ChatAttachment[]): void {
+    const ready = new Map(
+      this.project(attachments)
+        .filter((entry) => entry.state === "ready")
+        .map((entry) => [entry.attachment.id, entry]),
+    );
+    const ordered = attachments.flatMap(({ id }) => ready.get(id) ?? []).values();
+    this.entries = this.entries.map((entry) =>
+      entry.state === "ready" ? (ordered.next().value ?? entry) : entry,
+    );
+  }
+
   complete(entry: ChatAttachmentRead): void {
     if (!this.entries.includes(entry)) {
       return;

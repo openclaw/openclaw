@@ -131,6 +131,20 @@ export async function handleSendChat(
     return undefined;
   }
   const fromComposer = messageOverride == null;
+  const stop = async (command: string) => {
+    if (host.connected && !requireChatSessionAction(host, "abort")) {
+      return;
+    }
+    host.chatRunError = null;
+    if (fromComposer) {
+      recordNonTranscriptInputHistory(host, command);
+    }
+    await handleAbortChat(host, { scope: "session", preserveDraft: !fromComposer });
+  };
+  if (!intent && !widgetPrompt && !requestedEditId && isChatStopCommand(rawMessage)) {
+    await stop(rawMessage);
+    return undefined;
+  }
   const readDisplayedMetadata = () =>
     draftMetadata(host.chatMentions, host.chatGoalDraftMode, host.chatReplyTarget);
   const displayedMetadata = fromComposer && readDisplayedMetadata();
@@ -290,12 +304,7 @@ export async function handleSendChat(
 
   if (!intent) {
     if (!widgetPrompt && isChatStopCommand(userMessage)) {
-      if (host.connected && !requireChatSessionAction(host, "abort")) {
-        return undefined;
-      }
-      host.chatRunError = null;
-      recordHistory();
-      await handleAbortChat(host, { scope: "session", preserveDraft: !fromComposer });
+      await stop(userMessage);
       return undefined;
     }
 

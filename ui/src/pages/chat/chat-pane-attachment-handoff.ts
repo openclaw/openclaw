@@ -127,6 +127,7 @@ export class ChatPaneComposerHandoff {
       state.chatMentions = transfer.mentions;
       state.chatAttachments = transfer.attachments;
       this.host.adoptAttachmentReads(transfer.reads);
+      this.host.persistence.schedule("replace");
     }
     return connectCreatedComposerQueue(this.context, state, transfer);
   }
@@ -275,7 +276,7 @@ export class ChatPaneComposerHandoff {
     target.ownsComposer = true;
     target.custody = this.custody;
     target.scope = target.currentScope();
-    target.host.persistence.start(this.host.persistence);
+    target.host.persistence.start(this.host.persistence.captureAttachmentCustody());
     publishQueuedMessageEdit(sourceState);
     publishQueuedMessageEdit(targetState);
     sourceState.composerDraftChanged?.();
@@ -296,10 +297,10 @@ export function restorePaneStagedAttachments(
   paneId: string,
   state: ChatPageHost,
   owner: ChatAttachmentGatewayOwner,
-): void {
+) {
   const restored = context.chatAttachmentHandoff.consume(handoffKey(paneId, state, owner));
   if (!restored) {
-    return;
+    return undefined;
   }
   const current =
     restored.draftRevision === undefined ||
@@ -335,6 +336,7 @@ export function restorePaneStagedAttachments(
       ...Object.values(state.chatComposerFallbackByScope).map((fallback) => fallback.attachments),
     ],
   );
+  return current ? restored.attachmentCustody : undefined;
 }
 
 export function preparePaneStagedAttachments(
@@ -344,6 +346,7 @@ export function preparePaneStagedAttachments(
   owner: ChatAttachmentGatewayOwner,
   draftRevision: number,
   presentationOwner?: ReturnType<typeof captureChatComposerOwner>,
+  persistence?: ChatComposerPersistence,
 ): void {
   if (
     presentationOwner &&
@@ -365,6 +368,7 @@ export function preparePaneStagedAttachments(
     goalMode: state.chatGoalDraftMode,
     replyTarget: state.chatReplyTarget,
     draftRevision,
+    attachmentCustody: persistence?.captureAttachmentCustody(),
     incognito: isIncognitoComposerScope(
       state,
       resolveUiConversationIdentity(state, state.sessionKey),

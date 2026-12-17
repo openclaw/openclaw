@@ -103,6 +103,7 @@ export function createChatState<TState extends ChatPageHost>(
       if (disposed || !stateValue) {
         return;
       }
+      attachmentReadsValue.reconcileRestoredOrder(stateValue.chatAttachments);
       publishComposerDraft();
       onStateChange?.();
     },

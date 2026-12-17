@@ -9,7 +9,9 @@ import {
 import { rewindChatHistory } from "../../pages/chat/chat-history-actions.ts";
 import {
   ChatPaneComposerHandoff,
+  preparePaneStagedAttachments,
   replacePaneStagedAttachmentGatewayOwner,
+  restorePaneStagedAttachments,
 } from "../../pages/chat/chat-pane-attachment-handoff.ts";
 import { createTestChatPane, getPaneTestRuntime } from "../../pages/chat/chat-pane.test-support.ts";
 import { handleSendChat } from "../../pages/chat/chat-send-submit.ts";
@@ -17,6 +19,7 @@ import { appendChatAttachmentFiles } from "../../pages/chat/components/chat-atta
 import * as composer from "../../pages/chat/composer-persistence.ts";
 import * as chatPersistence from "../../pages/chat/durable-composer-persistence.ts";
 import { recordNonTranscriptInputHistory } from "../../pages/chat/input-history.ts";
+import { readPastedText } from "../../pages/chat/pasted-text-card.ts";
 import * as newSession from "../../pages/new-session/draft-persistence.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import * as sessionKeys from "../sessions/session-key.ts";
@@ -123,6 +126,10 @@ const pendingRecoveryCases = [
   "rotation",
   "checkpoint retirement",
   "send after recall",
+  "first lookup",
+  "staged remount",
+  "preview order",
+  "known-empty send",
 ] as const;
 
 it.each(pendingRecoveryCases)(
@@ -157,7 +164,16 @@ it.each(pendingRecoveryCases)(
     const first = open();
     await first.persistence.restoring;
     const scope = first.persistence.durableScope!;
-    first.state.chatAttachments = [{ id: "original", mimeType: "image/png", dataUrl: original }];
+    first.state.chatAttachments = [
+      flow === "preview order"
+        ? {
+            id: "original",
+            mimeType: "text/plain",
+            origin: "paste",
+            dataUrl: `data:text/plain;base64,${btoa("original bytes")}`,
+          }
+        : { id: "original", mimeType: "image/png", dataUrl: original },
+    ];
     if (flow === "rotation" || flow === "checkpoint retirement") {
       first.state.chatAttachments.push({
         id: "annotation",
@@ -229,8 +245,42 @@ it.each(pendingRecoveryCases)(
         .toMatchObject({ status: "found", draft: { goalMode: { action: "edit" } } });
     }
     first.persistence.stop();
-    if (flow === "send without tab") {
+    if (flow === "send without tab" || flow === "first lookup" || flow === "staged remount") {
       sessionStorage.removeItem(storageTargetForComposer(first.state).key);
+    }
+    if (flow === "first lookup") {
+      const initial = open();
+      initial.state.handleChatDraftChange("Edited before lookup");
+      initial.persistence.persistNow();
+      initial.persistence.stop();
+      const reloaded = open();
+      await reloaded.persistence.restoring;
+      expect(reloaded.state.chatMessage).toBe("Edited before lookup");
+      expect(reloaded.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([original]);
+      await waitForAttachments(["original bytes"]);
+      return;
+    }
+
+    if (flow === "known-empty send") {
+      first.persistence.start();
+      await first.persistence.restoring;
+      first.owner.attachmentInputProps(first.state).onAttachmentsChange([]);
+      first.persistence.persistNow();
+      await waitForAttachments([]);
+      first.persistence.stop();
+      const recovery = vi.spyOn(IDBIndex.prototype, "getAll").mockImplementation(() => {
+        throw new DOMException("Recovery unavailable", "UnknownError");
+      });
+      onTestFinished(() => recovery.mockRestore());
+      const reloaded = open();
+      await reloaded.persistence.restoring;
+      await handleSendChat(reloaded.state);
+      expect(request).toHaveBeenCalledWith(
+        "chat.send",
+        expect.objectContaining({ message: "Original caption", attachments: undefined }),
+        expect.anything(),
+      );
+      return;
     }
 
     const held = createDeferred<() => void>();
@@ -245,6 +295,33 @@ it.each(pendingRecoveryCases)(
     let view = open();
     const release = await held.promise;
     expect(view.state.chatAttachments).toEqual([]);
+    if (flow === "preview order") {
+      view.owner.attachmentInputProps(view.state).onAttachmentsChange([
+        {
+          id: "added",
+          mimeType: "text/plain",
+          origin: "paste",
+          dataUrl: `data:text/plain;base64,${btoa("added bytes")}`,
+        },
+      ]);
+      view.owner.attachmentReads.project(view.state.chatAttachments);
+      release();
+      await view.persistence.restoring;
+      const preview = view.owner.attachmentReads.project(view.state.chatAttachments);
+      expect(preview.map(({ attachment }) => readPastedText(attachment))).toEqual([
+        "original bytes",
+        "added bytes",
+      ]);
+      await handleSendChat(view.state);
+      expect(request).toHaveBeenCalledWith(
+        "chat.send",
+        expect.objectContaining({
+          message: "Original caption\n\noriginal bytes\n\nadded bytes",
+        }),
+        expect.anything(),
+      );
+      return;
+    }
     if (flow === "send after recall") {
       recordNonTranscriptInputHistory(view.state, "Recalled prompt");
       const recalled = (key: "ArrowUp" | "ArrowDown") =>
@@ -317,7 +394,23 @@ it.each(pendingRecoveryCases)(
       await expect
         .poll(() => view.state.chatAttachments.map(getChatAttachmentDataUrl))
         .toEqual([added]);
-      if (flow === "handoff") {
+      if (flow === "staged remount") {
+        const context = view.pane.context;
+        preparePaneStagedAttachments(
+          context,
+          "p1",
+          view.state,
+          client,
+          view.persistence.draftRevision,
+          view.persistence.presentationOwner,
+          view.persistence,
+        );
+        view.persistence.stop();
+        view = open(false);
+        view.persistence.restore({ preserveCurrent: true });
+        const staged = restorePaneStagedAttachments(context, "p1", view.state, client);
+        view.persistence.start(staged);
+      } else if (flow === "handoff") {
         const context = view.pane.context;
         const register = (mounted: typeof view, region: "page" | "dock") => {
           const handoff = new ChatPaneComposerHandoff(context, {
