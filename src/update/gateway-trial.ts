@@ -259,13 +259,7 @@ export async function announceReady(buildId: string | null): Promise<void> {
   }
   const { promise, resolve, reject } = Promise.withResolvers<Trial | null>();
   const onMessage = (message: unknown) => {
-    if (
-      message &&
-      typeof message === "object" &&
-      "type" in message &&
-      message.type === "openclaw.trial" &&
-      "trial" in message
-    ) {
+    if (isRecord(message) && message.type === "openclaw.trial" && "trial" in message) {
       // SAFETY: the launcher is the only peer on this private Node IPC channel and sends its trial record.
       resolve(message.trial as Trial | null);
     }

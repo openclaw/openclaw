@@ -477,3 +477,32 @@ it("propagates unknown settlement after registry delivery", async () => {
     templateRegistry.markTemplateReadyAsync(env, prepared!.id, 101, options.commitGuard),
   ).rejects.toMatchObject({ code: "outcome-unknown", cause: failure });
 });
+
+it("keeps the template published when disk admission refuses an in-place advance", async () => {
+  const prepared = await idle();
+  const checkout = vi.fn(async () => {});
+  const full = new Error("worktree volume is full");
+  await expect(
+    prepare({
+      sourceCommit: "b".repeat(40),
+      contentKey: "commit-2",
+      backgroundUsedAt: 101,
+      requireSpace: async () => {
+        throw full;
+      },
+      advance: { inPlace: true, compatible: async () => true, checkout },
+    }),
+  ).rejects.toBe(full);
+  expect(checkout).not.toHaveBeenCalled();
+  expect(await list()).toEqual([
+    expect.objectContaining({
+      id: prepared!.id,
+      cacheKey: "repository-volume",
+      status: "ready",
+      contentKey: "commit-1",
+    }),
+  ]);
+  const reused = await prepare();
+  expect(reused?.id).toBe(prepared!.id);
+  await reused?.release();
+});

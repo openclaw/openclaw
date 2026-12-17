@@ -150,7 +150,12 @@ export async function createCopilotSessionSetup(params: {
               ? `${isMinimal ? "## Subagent Context" : "## Conversation Context"}\n${extraSystemPrompt}`
               : undefined,
           ];
-          return sections.filter((section) => section?.trim()).join("\n\n") || undefined;
+          const instructions = sections.filter((section) => section?.trim()).join("\n\n");
+          // Keep profile guidance inside the replaceable instructions so the
+          // SDK and llm_input receive the same final hook result on every turn.
+          return (
+            input.runtimePlan?.prompt.formatModelProfileInstructions?.(instructions) ?? instructions
+          );
         },
       },
       messages,
