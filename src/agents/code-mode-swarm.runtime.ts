@@ -137,6 +137,7 @@ async function runAgentSpawnBridge(params: {
   if (replay.status === "inactive") {
     throw new ToolInputError("agents.run launch is no longer active; start a new request.");
   }
+  params.runtime.codeModeToolCallStarted = true;
   if (replay.status === "accepted") {
     params.signal?.throwIfAborted();
     params.ctx.abortSignal?.throwIfAborted();

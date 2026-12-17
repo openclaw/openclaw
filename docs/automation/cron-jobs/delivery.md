@@ -123,7 +123,7 @@ When background recovery confirms the full result for the same run, the automati
 
 When announce delivery uses `channel: "last"` or omits `channel`, a provider-prefixed target such as `telegram:123` can select the channel before the scheduler falls back to session history or a single configured channel. Only prefixes advertised by the loaded plugin are provider selectors. If `delivery.channel` is explicit, the target prefix must name the same provider; `channel: "whatsapp"` with `to: "telegram:123"` is rejected instead of letting WhatsApp interpret the Telegram ID as a phone number. Target-kind and service prefixes (`channel:<id>`, `user:<id>`, `imessage:<handle>`, `sms:<number>`) stay channel-owned target syntax, not provider selectors.
 
-For isolated jobs, chat delivery is shared: if a chat route is available, the agent can use the `message` tool even with `--no-deliver`. If the agent sends to the configured/current target, OpenClaw skips the fallback announce. Otherwise `announce`, `webhook`, and `none` only control what the runner does with the final reply after the agent turn.
+For isolated jobs, chat delivery is shared: if a chat route is available, the agent can use the `message` tool even with `--no-deliver`. If the agent sends to the configured/current target, OpenClaw skips the fallback announce, unless every such send was a progress update (`final: false`). Otherwise `announce`, `webhook`, and `none` only control what the runner does with the final reply after the agent turn.
 
 A cron job can use the `message` tool with its agent’s own Telegram bots, shared bots, and bots without an account-wide agent binding. On another agent’s bot, the job can post to a chat or topic bound to its agent. A wildcard peer binding covers chats of the matching kind. For example, if Alpha has `peer: { kind: "group", id: "*" }` on Beta’s bot, Alpha can post in a group that has no individual binding. A more-specific chat or topic binding takes precedence, so a post to Beta’s topic is refused. OpenClaw captures these decisions when the run starts.
 
@@ -145,6 +145,12 @@ actions require an active bound Gateway.` Run the job on its owning Gateway.
 When an agent creates an isolated reminder from an active chat, OpenClaw stores the preserved live delivery target for the fallback announce route. If it must recover a saved route, it reads the selected agent’s session store—even when the session key is the unqualified `global` alias. Explicit delivery targets still take precedence. When a [default destination](#default-destinations) applies to the job's creator or agent, no chat route is stored and the default is used instead. Internal session keys may be lowercase; provider delivery targets are not reconstructed from those keys when current chat context is available.
 
 Implicit announce delivery uses configured channel allowlists to validate and reroute stale targets. DM pairing-store approvals are not fallback automation recipients; set `delivery.to` or configure the channel `allowFrom` entry when a scheduled job should proactively send to a DM.
+
+An inferred bare channel ID, alias, or target prefix is not a destination, even
+when a directory entry has the same name. This also applies to a saved `last`
+route whose recipient is exactly that namespace. Set `delivery.channel`
+explicitly or qualify `delivery.to`; this denial does not fall back to the first
+allowlisted recipient. Other native recipients keep the existing policy fallback.
 
 ### Default destinations
 
