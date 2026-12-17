@@ -495,7 +495,7 @@ describe("gateway send conversation ownership", () => {
     expect(mocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
   });
 
-  it("reserves the topic bot before dispatching a direct thread control", async () => {
+  function topicRoutingContext() {
     const cfg: OpenClawConfig = {
       agents: { entries: { qa: {} } },
       channels: { telegram: { accounts: { default: {}, builds: {} } } },
@@ -518,7 +518,48 @@ describe("gateway send conversation ownership", () => {
         },
       ],
     };
-    const context = makeContext(() => cfg);
+    return makeContext(() => cfg);
+  }
+
+  it("reserves the topic bot before confirming a normalized send and its retry", async () => {
+    const context = topicRoutingContext();
+    const plugin = registerMessageActionPlugin({
+      chatType: "group",
+      threading: {
+        deliveryThreadIds: {
+          send: ({ threadId }) => threadId === "-1001:topic:77" ? "77" : undefined,
+        },
+        resolveCurrentChannelId: ({ to, threadId }) => threadId == null ? to : `${to}:topic:${threadId}`,
+      },
+    });
+    plugin.config = { ...plugin.config, listAccountIds: () => ["default", "builds"] };
+    plugin.messaging = { ...plugin.messaging, inferTargetChatType: () => "group" };
+    const result = { ok: true, chatId: "-1001", receipt: { threadId: "77" } };
+    mocks.dispatchChannelMessageAction.mockResolvedValueOnce(jsonResult(result));
+    const send = (idempotencyKey: string, accountId?: string) =>
+      runMessageActionRequest({
+        channel: "telegram",
+        agentId: "qa",
+        idempotencyKey,
+        ...(accountId ? { accountId } : {}),
+        params: { target: "-1001", threadId: "-1001:topic:77", message: "hi" },
+      }, directCliClient(), context);
+
+    const first = await send("bound-send");
+    expect(firstRespondCall(first.respond).slice(0, 3)).toEqual([true, result, undefined]);
+    expect(lastDispatchChannelMessageActionCall()).toMatchObject({
+      accountId: "builds",
+      params: { to: "-1001", threadId: "77" },
+    });
+    const replay = await send("bound-send", "builds");
+    expect(firstRespondCall(replay.respond)[3]?.cached).toBe(true);
+    expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledOnce();
+    await send("override-send", "default");
+    expect(lastDispatchChannelMessageActionCall()?.accountId).toBe("default");
+  });
+
+  it("reserves the topic bot before dispatching a direct thread control", async () => {
+    const context = topicRoutingContext();
     mocks.getChannelPlugin.mockReturnValue({
       ...routePlugin("telegram"),
       messaging: { inferTargetChatType: () => "group" },
