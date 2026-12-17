@@ -72,7 +72,9 @@ export function normalizeMessageActionInput(params: {
         return String(value).trim();
       });
       if (new Set(values).size > 1) {
-        throw new Error(`Action ${params.action} received conflicting values for ${fields.join(", ")}. Pass one field or use matching IDs.`);
+        throw new Error(
+          `Action ${params.action} received conflicting values for ${fields.join(", ")}. Pass one field or use matching IDs.`,
+        );
       }
     }
   }
