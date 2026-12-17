@@ -221,7 +221,7 @@ export function isUpdateRunTerminalNoticeText(text: string): boolean {
     "\nFor details, open Settings → Updates in the Control UI or run `openclaw update status` in your terminal.",
     "\nFor details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
   );
-  const lines = currentText.split("\n");
+  const lines = currentText.replace(/\nSettings changed:\n(?:- [^\n]+\n)+/u, "\n").split("\n");
   if (
     /^Failed step: .+\./u.test(lines[1] ?? "") &&
     (lines.slice(2).join("\n").startsWith("Next: ") ||

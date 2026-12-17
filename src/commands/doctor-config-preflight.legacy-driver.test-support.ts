@@ -24,6 +24,8 @@ import {
   listUpdateRuns,
   recordUpdateRunStep,
 } from "../infra/update-run-ledger.js";
+import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
+import { updateRunStepsFromResultStep } from "../infra/update-run-step.js";
 import { buildUpdateDoctorEnv } from "../infra/update-runner-doctor.js";
 import { persistAgentSchemaMetadata } from "../state/openclaw-agent-db-metadata-write.js";
 import {
@@ -442,9 +444,10 @@ export function registerLegacyHeartbeatDriverTests() {
           }
           const jobsQuery = "SELECT * FROM cron_jobs ORDER BY store_key, sort_order, job_id";
           const [originalJobs] = queryAgent(databasePath, [jobsQuery]);
+          const resultPath = createUpdatePostInstallDoctorResultPath();
           const result = await runBuiltRuntime(
             runtimeRoot,
-            childEnv({}),
+            childEnv({ [UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV]: resultPath }),
             [
               "doctor",
               ...(repair ? ["--fix"] : []),
@@ -456,11 +459,18 @@ export function registerLegacyHeartbeatDriverTests() {
           const output = `${result.stdout}\n${result.stderr}`;
           expect(result.signal, output).toBeNull();
           expect(result.code, output).toBe(0);
-          if (!repair) {
-            expect(output.replaceAll("│", " ").replace(/\s+/gu, " ")).toContain(
-              "Moved legacy heartbeat settings to Automations.",
-            );
-          }
+          const receipt = await consumeUpdatePostInstallDoctorResult(resultPath);
+          expect(
+            renderUpdateRunSummary({
+              status: "succeeded",
+              reason: null,
+              steps: updateRunStepsFromResultStep({
+                name: "openclaw doctor",
+                exitCode: result.code,
+                configChanges: receipt?.configChanges,
+              }),
+            }),
+          ).toContain("Moved legacy heartbeat settings to Automations.");
           expect(output).toContain("Heartbeat delivery changed");
           expect(output).not.toContain("Gateway restarted");
           const saved = JSON.parse(fs.readFileSync(state.configPath, "utf8"));

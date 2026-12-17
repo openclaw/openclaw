@@ -170,7 +170,10 @@ export function renderUpdateRunSummary(
         ]
       : [];
   const settingsChanges = migrations.length
-    ? ["Settings changed:", ...migrations.map((message) => `- ${message}`)]
+    ? [
+        "Settings changed:",
+        ...migrations.map((message) => `- ${message.replace(/\s+/gu, " ").trim()}`),
+      ]
     : [];
   if (failedStep && (run.status === "succeeded" || run.status === "skipped")) {
     const pluginRetry =

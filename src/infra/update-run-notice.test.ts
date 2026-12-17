@@ -7,6 +7,14 @@ import { createPluginMaintenanceRetry, renderUpdateRunSummary } from "./update-r
 import type { UpdateRunRecord } from "./update-run-record.js";
 
 describe("update conversation notices", () => {
+  const migration = {
+    step: "doctor-config:openclaw doctor:0",
+    status: "completed" as const,
+    configChange: {
+      kind: "migration" as const,
+      message: "Moved legacy heartbeat settings to Automations.",
+    },
+  };
   const cases: [UpdateRunRecord["status"], string | null, string][] = [
     ["succeeded", null, "✅ OpenClaw updated."],
     [
@@ -29,7 +37,7 @@ describe("update conversation notices", () => {
     ],
   ];
   it.each(cases)("explains %s (%s) with its outcome", (status, reason, headline) => {
-    const record = { status, phase: "finished" as const, reason };
+    const record = { status, phase: "finished" as const, reason, steps: [migration] };
     const text = renderUpdateRunSummary(record);
     expect(isUpdateRunTerminalNoticeText(text)).toBe(status !== "running");
     expect(
@@ -37,6 +45,9 @@ describe("update conversation notices", () => {
     ).toBe(status !== "running");
     expect(text.split("\n")).toEqual([
       headline,
+      ...(status === "succeeded"
+        ? ["Settings changed:", `- ${migration.configChange.message}`]
+        : []),
       "For details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
     ]);
   });
@@ -54,11 +65,20 @@ describe("update conversation notices", () => {
         phase: "finished" as const,
         reason,
         after: { version: "2026.9.2" },
-        steps: [{ step: "plugins", status: "failed" as const }],
+        steps: [{ step: "plugins", status: "failed" as const }, migration],
         origin: { nextAction: action },
       };
       const text = renderUpdateRunSummary(record);
-      expect(text).toBe(`${expectedHeadline}\nFailed step: plugins.\nNext: ${action}`);
+      expect(text).toBe(
+        [
+          expectedHeadline,
+          "Failed step: plugins.",
+          ...(status === "succeeded"
+            ? ["Settings changed:", `- ${migration.configChange.message}`]
+            : []),
+          `Next: ${action}`,
+        ].join("\n"),
+      );
       const core =
         status === "succeeded"
           ? "OpenClaw updated to 2026.9.2"
