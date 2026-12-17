@@ -553,3 +553,15 @@ it("archives through an alias with attribution", async () => {
     projection.dispose();
   }
 });
+
+it("rejects a cycle when clearing promotion would restore a moved descendant", async () => {
+  const a = "agent:main:dashboard:a",
+    b = "agent:main:dashboard:b";
+  await seedSession(a);
+  await seedSession(b, { parentSessionKey: a, sidebarRoot: true });
+  expect(
+    (await invokePatchSession({ key: a, expectedSessionId: a, sidebarParentKey: b }))[0]?.[0],
+  ).toBe(true);
+  expectChanged(await invokePatchSession({ key: b, expectedSessionId: b, sidebarRoot: false }));
+  expect(readSession(b)?.sidebarRoot).toBe(true);
+});

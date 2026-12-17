@@ -220,7 +220,11 @@ export function projectSessionTree(params: {
       if (parentKey && rootKeys.has(parentKey) && !isSubagentSessionKey(parentKey)) {
         return false;
       }
-      if (row.category?.trim() || (parentKey && isSubagentSessionKey(parentKey))) {
+      if (
+        row.sidebarParentKey ||
+        row.category?.trim() ||
+        (parentKey && isSubagentSessionKey(parentKey))
+      ) {
         reattachedRoots.add(row.key);
       }
       return true;

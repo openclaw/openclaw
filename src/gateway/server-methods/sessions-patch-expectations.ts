@@ -245,8 +245,13 @@ export async function prepareSessionPatchTargets(params: {
     }
     for (const target of params.prepared) {
       const ancestors = target.fullPatch.expectedSidebarAncestors;
-      const destination = target.fullPatch.sidebarParentKey?.trim();
-      if ((!ancestors?.length && !destination) || params.outcomes[target.index] !== undefined) {
+      const restore =
+        target.fullPatch.sidebarRoot === false && target.initialEntry?.sidebarRoot === true;
+      const destination = restore ? null : target.fullPatch.sidebarParentKey?.trim();
+      if (
+        (!ancestors?.length && destination === undefined) ||
+        params.outcomes[target.index] !== undefined
+      ) {
         continue;
       }
       const originalGuard = mutationTargets[target.index]!.commitGuard;

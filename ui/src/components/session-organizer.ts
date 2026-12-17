@@ -213,14 +213,13 @@ export class SessionOrganizer {
   dragOverSession(event: DragEvent, target: SidebarRecentSession, eligible: boolean) {
     const source = this.draggingSession;
     const data = event.dataTransfer;
-    if (!source || !data || !sessionDragActive(data)) {
+    if (!source || source.category || !data || !sessionDragActive(data)) {
       return;
     }
     event.stopPropagation();
     const drop = event.type === "drop";
     const allowed =
       eligible &&
-      !source.category &&
       !source.snapshot &&
       !source.archived &&
       !source.incognito &&

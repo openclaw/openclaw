@@ -30,7 +30,7 @@ export async function prepareSessionPatchSidebarAncestors(params: {
   key: string;
   agentId: string;
   ancestors: readonly Ancestor[];
-  destination?: string;
+  destination?: string | null;
   assertCallerCurrent: () => void;
 }) {
   let active = true;
@@ -44,12 +44,11 @@ export async function prepareSessionPatchSidebarAncestors(params: {
   }> = [];
   const changed = () =>
     new SessionMutationAuthorizationChangedError(sessionChangedError(params.key));
+  const origin = (entry: SessionEntry) =>
+    normalizeOptionalString(entry.parentSessionKey) ?? normalizeOptionalString(entry.spawnedBy);
   const parentKey = (entry: SessionEntry) =>
-    entry.sidebarRoot
-      ? undefined
-      : (entry.sidebarParentKey ??
-        normalizeOptionalString(entry.parentSessionKey) ??
-        normalizeOptionalString(entry.spawnedBy));
+    entry.sidebarRoot ? undefined : (entry.sidebarParentKey ?? origin(entry));
+  const moving = params.destination !== undefined;
   const release = () => {
     active = false;
     for (const { read } of retained.splice(0).toReversed()) {
@@ -92,10 +91,10 @@ export async function prepareSessionPatchSidebarAncestors(params: {
     let agentId = params.agentId;
     let matched = 0;
     const visited = new Set<string>();
-    while (
-      key &&
-      (params.destination || retained.length === 0 || matched < params.ancestors.length)
-    ) {
+    while (key) {
+      if (!moving && retained.length > 0 && matched === params.ancestors.length) {
+        break;
+      }
       assertCurrent();
       if (retained.length >= 256) {
         throw changed();
@@ -125,7 +124,7 @@ export async function prepareSessionPatchSidebarAncestors(params: {
         }
         visited.add(identity);
         const expected =
-          !params.destination && retained.length > 0 && !isSubagentSessionKey(target.canonicalKey)
+          !moving && retained.length > 0 && !isSubagentSessionKey(target.canonicalKey)
             ? params.ancestors[matched++]
             : undefined;
         if (
@@ -140,13 +139,13 @@ export async function prepareSessionPatchSidebarAncestors(params: {
           sessionId: target.entry.sessionId,
           lifecycleRevision: target.entry.lifecycleRevision,
           parent: parentKey(target.entry),
-          ancestor: !params.destination && retained.length > 0,
+          ancestor: retained.length > 0 && (!moving || retained.length === 1),
           expected,
         });
         adopted = true;
         key =
-          retained.length === 1 && params.destination
-            ? params.destination
+          retained.length === 1 && moving
+            ? (params.destination ?? origin(target.entry))
             : parentKey(target.entry);
         agentId = parseAgentSessionKey(key)?.agentId ?? target.agentId;
       } finally {
