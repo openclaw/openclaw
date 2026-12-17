@@ -21,6 +21,7 @@ import { CONTROL_UI_CHAT_LOCALE_PRELOAD_NAMESPACES } from "./control-ui-chat-loc
 
 const localeModulePrefix = "virtual:openclaw-control-ui-locale/";
 const localeConfigHintsModulePrefix = "virtual:openclaw-control-ui-locale-config-hints/";
+const localeConfigHintKeysModule = `${localeConfigHintsModulePrefix}keys`;
 const localeNamespaceModulePrefix = "virtual:openclaw-control-ui-locale-namespace/";
 const resolvedLocaleModulePrefix = `\0${localeModulePrefix}`;
 export const resolvedLocaleConfigHintsModulePrefix = `\0${localeConfigHintsModulePrefix}`;
@@ -131,6 +132,36 @@ function namespaceSource(
     .join("\n")}`;
 }
 
+function configHintKeys(sourceCatalog: TranslationMap): string[] {
+  const { configHints = {} } = sourceCatalog;
+  return [...flattenTranslations({ configHints }).keys()];
+}
+
+// Every locale translates the same long setting keys. Ship them once and keep only
+// the translated strings, in key order, in each locale's chunk.
+function configHintKeysSource(sourceCatalog: TranslationMap): string {
+  return `const keys = ${JSON.stringify(configHintKeys(sourceCatalog))};
+export default (values) => {
+  const catalog = {};
+  keys.forEach((key, index) => {
+    if (typeof values[index] !== "string") return;
+    const parts = key.split(".");
+    const name = parts.pop();
+    let target = catalog;
+    for (const part of parts) target = target[part] ??= {};
+    target[name] = values[index];
+  });
+  return catalog;
+};`;
+}
+
+function configHintsSource(sourceCatalog: TranslationMap, configHints: TranslationMap): string {
+  const translated = flattenTranslations(configHints);
+  const values = configHintKeys(sourceCatalog).map((key) => translated.get(key) ?? 0);
+  return `import createConfigHints from ${JSON.stringify(localeConfigHintKeysModule)};
+export default createConfigHints(${JSON.stringify(values)});`;
+}
+
 export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin {
   let sourceAliases: Alias[] = [];
   let building = false;
@@ -203,7 +234,7 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
     resolveId: {
       filter: { id: /^virtual:openclaw-control-ui-locale(?:-config-hints|-namespace)?\// },
       handler(id) {
-        if (parseResolvedLocaleModuleId(`\0${id}`)) {
+        if (id === localeConfigHintKeysModule || parseResolvedLocaleModuleId(`\0${id}`)) {
           return `\0${id}`;
         }
         return null;
@@ -213,10 +244,10 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
       filter: { id: /^\0virtual:openclaw-control-ui-locale(?:-config-hints|-namespace)?\// },
       async handler(id) {
         const request = parseResolvedLocaleModuleId(id);
-        if (!request) {
+        const sharedKeys = id === `\0${localeConfigHintKeysModule}`;
+        if (!request && !sharedKeys) {
           return null;
         }
-        const memoryPath = path.join(i18nAssetsDir, `${request.locale}.tm.jsonl`);
         while (true) {
           const activeCache = catalogCache;
           activeCache.sourceCatalogLoad ??= loadCurrentSourceCatalog(sourceAliases).catch(
@@ -241,6 +272,10 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
             this.addWatchFile(watchFile);
             buildInputs?.add(watchFile);
           }
+          if (!request) {
+            return configHintKeysSource(sourceCatalogResult.catalog);
+          }
+          const memoryPath = path.join(i18nAssetsDir, `${request.locale}.tm.jsonl`);
           if (existsSync(memoryPath)) {
             this.addWatchFile(memoryPath);
             buildInputs?.add(memoryPath);
@@ -268,7 +303,7 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
             continue;
           }
           if (request.namespace === "configHints") {
-            return `export default ${JSON.stringify(partition.configHints)};`;
+            return configHintsSource(sourceCatalogResult.catalog, partition.configHints);
           }
           if (request.namespace) {
             return namespaceSource(partition, request.namespace);

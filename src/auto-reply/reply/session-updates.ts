@@ -18,7 +18,6 @@ import {
 import { captureSessionTranscriptStorageEnvironment } from "../../config/sessions/transcript-target-binding.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { isFastTestRuntimeEnv } from "../../infra/env.js";
 import { loadExecApprovalsReadOnlyAsync } from "../../infra/exec-approvals-store.js";
 import { resolveSessionSkillExecutionWorkspace } from "../../skills/loading/workspace-skill-roots.js";
 import { getRemoteSkillEligibility } from "../../skills/runtime/remote.js";
@@ -61,14 +60,6 @@ async function persistSkillSnapshot(params: {
   return persistedEntry ?? undefined;
 }
 
-function readSkillSnapshotState(entry: SessionEntry | undefined) {
-  return {
-    sessionEntry: entry,
-    skillsSnapshot: entry?.skillsSnapshot,
-    systemSent: entry?.systemSent ?? false,
-  };
-}
-
 export async function ensureSkillSnapshot(params: {
   agentId: string;
   reader?: SessionEntryCohortReader;
@@ -91,10 +82,6 @@ export async function ensureSkillSnapshot(params: {
   skillsSnapshot?: SessionEntry["skillsSnapshot"];
   systemSent: boolean;
 }> {
-  if (isFastTestRuntimeEnv()) {
-    return readSkillSnapshotState(params.sessionEntry);
-  }
-
   const {
     agentId,
     sessionEntry,
@@ -174,7 +161,7 @@ export async function ensureSkillSnapshot(params: {
       skillsSnapshot,
     });
     if (!nextEntry) {
-      return readSkillSnapshotState(undefined);
+      return { sessionEntry: undefined, skillsSnapshot: undefined, systemSent: false };
     }
   }
 
