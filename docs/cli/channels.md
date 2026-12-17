@@ -317,11 +317,9 @@ Unlike this recovery path, `openclaw channels logout` clears the account's crede
 
 ## Capabilities check
 
-`channels capabilities --json` includes a `threadActions` object per account.
-Its keys are the available thread operations and its values are the matching
-message actions. For example, Telegram can map `reply` to `send` with an explicit
-topic target. An empty object means no dedicated operations were discovered.
-A channel may still support automatic replies in an existing thread.
+In `channels capabilities --json`, each account's `threadActions` maps thread operations to message actions.
+Telegram can map `reply` to `send` for a topic target.
+An empty map still allows automatic replies where supported.
 
 Fetch provider capability hints (intents/scopes where available) plus static feature support:
 

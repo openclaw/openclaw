@@ -438,33 +438,10 @@ available for bounded reviewer presentation; its 16,384-character limit is uncha
 
 ## Session persistence
 
-`agent-sessions` exposes awaited SessionManager mutations and versioned extension
-actions. `session-store-runtime` provides `prepareSessionEntryPatch` for host
-preparation followed by a conditional worker commit, and `applySessionEntryPatch`
-for already prepared data. For raw transcript reads, await `loadTranscriptEvents`
-from `session-store-runtime`. See [session entry migration](/plugins/sdk-migration/how-to-migrate#prepare-session-entry-changes).
-
-When bot accounts share a session, pass `threadTitleFor` with `channel`, `accountId`,
-`peerId` and `threadId` to `getSessionEntryAsync`. Use the native chat ID from
-`route.peer.id` for `peerId`. A delivery target such as `telegram:456:topic:77`
-already includes the thread. Its peer is `456` and its thread is `77`.
-
-If the saved title belongs to a different conversation or its owner is unknown,
-the result omits the topic name, its source and any matching display name.
-Changing the delivery account does not transfer ownership of a saved title.
-A separate local label stays available. Saving a label through a scoped view
-keeps the session's active topic and the other accounts' titles intact.
-
-Patch `topicName` to override a topic title locally. Set it to `undefined` to
-remove the override. Telegram keeps its own title, which can reappear on the
-next message to the same bot. If the patch also switches `delivery`, the change
-applies to the selected account even when both accounts have the same title.
-A private title is explicit unless you supply a different `topicNameSource`.
-This keeps a chosen name such as `New Thread` safe from automatic naming.
-
-A complete session snapshot can carry a different bot's view, so saving it
-preserves the stored private titles. Use `recordSessionMetaFromInbound` with
-the conversation owner for native title updates.
+Use `agent-sessions` for awaited SessionManager mutations and versioned extension actions.
+In `session-store-runtime`, await `loadTranscriptEvents` for raw transcripts.
+See [prepareSessionEntryPatch for conditional commits and applySessionEntryPatch for prepared data](/plugins/sdk-migration/how-to-migrate#prepare-session-entry-changes)
+and [account-specific thread titles](/plugins/sdk-channel-plugins/sessions-and-bindings#private-thread-titles).
 
 For background work, capture the session generation before starting. Then
 await `api.runtime.system.postSessionNotice` to add a notice to that generation.

@@ -920,17 +920,6 @@ Write colocated tests in `src/channel.test.ts`:
     └── runtime.ts            # Runtime store (if needed)
 ```
 
-## Thread action discovery
-
-`channels capabilities` recognizes the account's advertised `thread-create`,
-`thread-list`, `thread-reply` and `topic-edit` actions. If your adapter uses a
-different action for an operation, declare the mapping in `actions.threadActions`
-on the SDK's `ChannelMessageActionAdapter`.
-For example, use `{ reply: "send" }` only when a send can target a thread.
-Share that mapping with `resolveCliActionRequest` and validate the destination
-before mapping a thread reply to a send. Discovery filters these declarations
-through the account's available actions. They grant no permissions.
-
 ## Delegated context reads
 
 Bundled actions can prove equivalence between provider-native delivery aliases and
@@ -1211,6 +1200,7 @@ resolve here.
 [Channel message adapter](/plugins/sdk-channel-plugins/message-adapter) — The `message` adapter surface: live and finalizer capabilities, progress visibility, commentary delivery, and native TTS voice delivery.
 
 - <a id="message-adapter"></a>[Message adapter](/plugins/sdk-channel-plugins/message-adapter#message-adapter)
+- [Thread action discovery](/plugins/sdk-channel-plugins/message-adapter#thread-action-discovery)
 - <a id="progress-visibility-acceptance"></a>[Progress visibility acceptance](/plugins/sdk-channel-plugins/message-adapter#progress-visibility-acceptance)
 - <a id="quiet-progress-presentation"></a>[Quiet progress presentation](/plugins/sdk-channel-plugins/message-adapter#quiet-progress-presentation)
 - <a id="quiet-acknowledgement-and-coalesced-progress"></a>[Quiet acknowledgement and coalesced progress](/plugins/sdk-channel-plugins/message-adapter#quiet-acknowledgement-and-coalesced-progress)
