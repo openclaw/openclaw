@@ -28,8 +28,10 @@ export function readSessionTranscriptTerminalModel(
 
 export function readSessionTranscriptTerminalModelFromTail(
   events: readonly { event: unknown }[],
+  newestContiguousEventCount = events.length,
 ): SessionTranscriptTerminalModel | null {
-  for (let index = events.length - 1; index >= 0; index -= 1) {
+  const first = events.length - newestContiguousEventCount;
+  for (let index = events.length - 1; index >= first; index -= 1) {
     const event = events[index]?.event;
     const message = asOptionalRecord(asOptionalRecord(event)?.message);
     if (typeof message?.provider === "string" && isTranscriptArtifactProvider(message.provider)) {

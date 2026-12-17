@@ -152,7 +152,10 @@ export function appendTranscriptEventInTransaction(
           });
           return {
             hasMessages: isArtifact || tail.totalMessages > 0,
-            terminalModel: readSessionTranscriptTerminalModelFromTail(tail.events),
+            terminalModel: readSessionTranscriptTerminalModelFromTail(
+              tail.events,
+              tail.newestContiguousEventCount,
+            ),
           };
         });
         if (prior.kind === "value") {

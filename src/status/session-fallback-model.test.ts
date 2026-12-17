@@ -46,6 +46,14 @@ it("finds the last run's reply behind delivery mirrors and command echoes", asyn
     ),
   ).toBeUndefined();
 
+  expect(
+    selectSessionTerminalFallbackModel(
+      { sessionId: "test", updatedAt: 0, lastRunId: "run-1" },
+      events,
+      0,
+    ),
+  ).toBeUndefined();
+
   await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
     const database = openOpenClawAgentDatabase({ agentId: "main", env });
     const sessionKey = "agent:main:fallback-test";

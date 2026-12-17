@@ -636,7 +636,10 @@ export function readSessionRowDatabaseFacts(
                 (storedTranscript &&
                   storedTranscript.lastAssistantMessage !== "unknown" &&
                   storedTranscript.hasMessages !== undefined &&
-                  (!entry.fallbackNotice || storedTranscript.terminalModel !== null))
+                  (entry.status !== "done" ||
+                    !entry.lastRunId ||
+                    !entry.fallbackNotice ||
+                    storedTranscript.terminalModel !== null))
                   ? storedTranscript
                   : (readSessionRowTranscriptFieldsInDatabase(database, {
                       ...transcriptScope,

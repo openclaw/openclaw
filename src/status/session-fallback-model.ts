@@ -90,7 +90,11 @@ export async function readSessionFallbackModelAsync(
       { ...completed.scope, sessionId: completed.entry.sessionId },
       { maxBytes: 256 * 1024, maxMessages: 8, offset: 0, readOnly: true },
     );
-    terminalModel = selectSessionTerminalFallbackModel(completed.entry, page.events);
+    terminalModel = selectSessionTerminalFallbackModel(
+      completed.entry,
+      page.events,
+      page.newestContiguousEventCount,
+    );
   } catch (error) {
     if (
       !isSessionTranscriptProjectionUnavailableError(error) &&
@@ -105,8 +109,9 @@ export async function readSessionFallbackModelAsync(
 export function selectSessionTerminalFallbackModel(
   entry: InternalSessionEntry,
   events: readonly { event: unknown }[],
+  newestContiguousEventCount?: number,
 ): SessionTerminalModel | undefined {
-  const terminal = readSessionTranscriptTerminalModelFromTail(events);
+  const terminal = readSessionTranscriptTerminalModelFromTail(events, newestContiguousEventCount);
   return terminal && terminal.runId === entry.lastRunId
     ? { modelProvider: terminal.modelProvider, model: terminal.model }
     : undefined;

@@ -131,9 +131,8 @@ export function readSessionRowTranscriptFieldsInDatabase(
           ...EMPTY_SESSION_ROW_TRANSCRIPT_PROJECTION,
           hasMessages: tail.totalMessages > 0,
           terminalModel: readSessionTranscriptTerminalModelFromTail(
-            terminalTail.events.slice(
-              terminalTail.events.length - Math.min(8, terminalTail.newestContiguousEventCount),
-            ),
+            terminalTail.events,
+            Math.min(8, terminalTail.newestContiguousEventCount),
           ),
           indexedSeq: projection.state.indexedSeq < 0 ? null : projection.state.indexedSeq,
         };

@@ -238,7 +238,11 @@ export async function withMemorySessionRows<T>(
                 databaseFacts: { ...facts, entry: current.entry },
                 relatedRows,
                 titleFields: title.fields,
-                terminalModel: selectSessionTerminalFallbackModel(entry, tail?.events ?? []),
+                terminalModel: selectSessionTerminalFallbackModel(
+                  entry,
+                  tail?.events ?? [],
+                  tail?.newestContiguousEventCount,
+                ),
               },
             });
           },
