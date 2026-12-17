@@ -726,6 +726,7 @@ describe("runMessageAction plugin dispatch", () => {
       const {prepareMessageRoute}=await import("./message-action-routing.js");
       for (const options of [{}, {gateway, forceCoreDelivery:true}, {gateway,requireQueuePersistence:true}, {gateway,dryRun:true}]) {
         const route = await prepareMessageRoute({
+          agentId:operator.agentId,
           input:{...operator,...options,action:"send",params:{}},
           actionParams:{channel:"accountchat",target:"channel:123",threadId:"77",message:"hi"},
         });
