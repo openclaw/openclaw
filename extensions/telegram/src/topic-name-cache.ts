@@ -235,6 +235,11 @@ function nextUpdatedAt(state: TopicNameStoreState): number {
   return state.lastUpdatedAt;
 }
 
+function topicForBot(entry: TopicEntry | undefined, scope?: TelegramTopicCacheScope) {
+  const botUserId = typeof scope === "object" ? scope.botUserId : undefined;
+  return botUserId && entry?.botUserId && entry.botUserId !== botUserId ? undefined : entry;
+}
+
 export async function updateTopicMetadata(
   chatId: number | string,
   threadId: number | string,
@@ -248,13 +253,13 @@ export async function updateTopicMetadata(
     const direct = !String(chatId).startsWith("-");
     const botUserId = direct && typeof scope === "object" ? scope.botUserId : undefined;
     const previous = state.store.get(key);
-    const otherBot = botUserId && previous?.botUserId && previous.botUserId !== botUserId;
+    const existing = topicForBot(previous, scope);
     const writesDetails = Object.keys(patch).length > 0;
-    // A read or rediscovery must never claim the previous bot's saved details.
-    if (otherBot && !writesDetails) {
+    // A confirmed observation can start an unnamed record for the replacement.
+    // Passive reads and late generated labels must leave the other bot's row alone.
+    if (previous && !existing && (typeof source === "object" || (!writesDetails && !observation))) {
       return undefined;
     }
-    const existing = otherBot ? undefined : previous;
     // A service edit can arrive while a generated rename is in flight.
     // Compare title facts here, before publishing, since reads also advance updatedAt.
     if (
@@ -334,13 +339,7 @@ export async function readTelegramTopicSnapshot(chatId: string, scope: TelegramT
   const prefix = `${chatId}:`;
   const entries = new Map<number, Readonly<TopicEntry>>();
   for (const [key, entry] of state.store) {
-    if (
-      !key.startsWith(prefix) ||
-      (typeof scope === "object" &&
-        entry.botUserId &&
-        scope.botUserId &&
-        entry.botUserId !== scope.botUserId)
-    ) {
+    if (!key.startsWith(prefix) || !topicForBot(entry, scope)) {
       continue;
     }
     const topicId = Number(key.slice(prefix.length));
@@ -355,6 +354,7 @@ export async function observeTelegramTopic(params: {
   cfg: OpenClawConfig;
   defaultAgentId?: string;
   accountId: string;
+  botUserId?: number;
   chatId: string | number;
   threadId: number;
 }) {
@@ -363,6 +363,11 @@ export async function observeTelegramTopic(params: {
     accountId: params.accountId,
     defaultAgentId: params.defaultAgentId,
   });
+  // A send can finish after the configured bot changed. Its private topic ID
+  // belongs to the sending bot, even if the account ID still matches.
+  if (!String(params.chatId).startsWith("-") && params.botUserId !== undefined && params.botUserId !== scope.botUserId) {
+    return;
+  }
   await updateTopicMetadata(params.chatId, params.threadId, {}, scope, "edit", "observe");
 }
 
@@ -452,7 +457,7 @@ export async function getTopicMetadata(
       logVerbose(`telegram: could not read topic observations: ${String(error)}`);
       return undefined;
     }
-    const cached = state.store.get(key);
+    const cached = topicForBot(state.store.get(key), keyScope);
     if (
       (kind === "creator" && cached?.creatorUserId === undefined) ||
       (kind === "known" && !cached)
@@ -464,7 +469,7 @@ export async function getTopicMetadata(
       return await updateTopicMetadata(chatId, threadId, {}, keyScope, "edit", observed);
     } catch (error) {
       logVerbose(`telegram: could not refresh topic metadata: ${String(error)}`);
-      return state.store.get(key);
+      return topicForBot(state.store.get(key), keyScope);
     }
   };
   const creator = owner ? await read(owner, "creator") : undefined;
