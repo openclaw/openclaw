@@ -168,12 +168,13 @@ export async function preparePostgresRecovery(params: {
       const captured =
         after &&
         (await readOptionalFingerprint(
-          () => fingerprintPostgresUpdate(anchor, params.config, params.signal),
+          () => fingerprintPostgresUpdate(anchor, params.config, params.signal, true),
           params.signal,
         ));
       if (
         !after ||
         !captured ||
+        !captured.imageGeneration ||
         before.generation !== after.generation ||
         before.databaseIdentity !== after.databaseIdentity ||
         captured.databaseIdentity !== after.databaseIdentity ||
@@ -184,21 +185,6 @@ export async function preparePostgresRecovery(params: {
         changed++;
         continue;
       }
-      const image = await readOptionalFingerprint(
-        () =>
-          fingerprintPostgresBackup(
-            anchor,
-            params.config,
-            undefined,
-            params.signal,
-            before.databaseIdentity,
-          ),
-        params.signal,
-      );
-      if (!image) {
-        changed++;
-        continue;
-      }
       params.signal?.throwIfAborted();
       save.run(
         params.runId,
@@ -206,7 +192,7 @@ export async function preparePostgresRecovery(params: {
         name,
         after.generation,
         after.databaseIdentity,
-        image,
+        captured.imageGeneration,
         sha256FileSync(anchor),
         after.refreshMetadata ? 1 : 0,
       );
@@ -289,6 +275,7 @@ export async function reusePreparedPostgresRecovery(params: {
         anchor,
         params.config,
         capture.database_identity,
+        capture.image_generation,
       );
       if (refreshedImage !== false) {
         assertCurrent();
@@ -328,6 +315,36 @@ export async function reusePreparedPostgresRecovery(params: {
     throw new Error("Prepared PostgreSQL recovery anchor changed during publication");
   }
   return true;
+}
+
+export function isPreparedPostgresRecoveryImage(params: {
+  releaseRoot: string;
+  runId: string;
+  anchorPath: string;
+}): boolean {
+  const captures = readCaptures(params.releaseRoot, params.runId);
+  if (captures.length === 0) {
+    return false;
+  }
+  const existing = readBackupEngine(params.anchorPath);
+  if (existing.engine !== "postgres") {
+    return false;
+  }
+  return captures.some((capture) => {
+    if (capture.retired === 1) {
+      return false;
+    }
+    const file = path.join(directory(params.releaseRoot), capture.anchor_name);
+    if (!fs.lstatSync(file).isFile() || sha256FileSync(file) !== capture.anchor_sha256) {
+      throw new Error("Prepared PostgreSQL recovery anchor changed; preserve it for inspection");
+    }
+    const prepared = readBackupEngine(file);
+    return (
+      prepared.engine === "postgres" &&
+      prepared.namespace === existing.namespace &&
+      prepared.storeId === existing.storeId
+    );
+  });
 }
 
 function independentAnchorMatches(root: string, file: string, expected: string): boolean {
@@ -400,12 +417,17 @@ export async function discardPreparedPostgresRecovery(params: {
       "Prepared PostgreSQL recovery disposition is unknown; preserve it for inspection",
     );
   }
-  for (const file of manifest?.files ?? []) {
-    const capture = captures.find((entry) => entry.source_path === file.live);
-    if (!capture) {
+  for (const capture of captures) {
+    const file = manifest?.files.find((entry) => entry.live === capture.source_path);
+    const published = capture.published_anchor_sha256;
+    if (!published && !file) {
       continue;
     }
-    const published = capture.published_anchor_sha256;
+    if (!file) {
+      throw new Error(
+        "Published PostgreSQL recovery manifest entry is missing; preserve it for inspection",
+      );
+    }
     const preimage = file.preimage && fs.lstatSync(file.preimage, { throwIfNoEntry: false });
     const survives =
       published &&

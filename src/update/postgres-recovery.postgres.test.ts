@@ -346,6 +346,94 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     expect(fs.readFileSync(receipt)).toEqual(evidence);
   }, 90_000);
 
+  it("seals the compared copy and full image from one snapshot", async () => {
+    const f = await fixture(41);
+    const scan = backup.fingerprintPostgresUpdate;
+    const copying = vi.spyOn(backup, "clonePostgresUpgrade");
+    let changed = false;
+    vi.spyOn(backup, "fingerprintPostgresUpdate").mockImplementation(async (...args) => {
+      const result = await scan(...args);
+      if (args[0] !== f.sourcePath && !changed) {
+        const image = readBackupEngine(args[0]);
+        if (image.engine !== "postgres") {
+          throw new Error("Expected prepared image");
+        }
+        await f.client.query(`UPDATE ${quote(image.namespace)}.config_machine_state
+          SET value_json = '"never-acknowledged"' WHERE state_key = 'proof.ack'`);
+        changed = true;
+      }
+      return result;
+    });
+    expect(await f.prepare()).toEqual({ prepared: 1, changed: 0 });
+    expect(changed).toBe(true);
+    await f.publish();
+    expect(copying).toHaveBeenCalledTimes(2);
+    expect(await f.value(f.preimage)).toBe('"before-capture"');
+    expect(await f.value(f.sourcePath)).toBe('"before-capture"');
+  }, 90_000);
+
+  it("rejects a non-metadata image write committed before metadata refresh starts", async () => {
+    const f = await fixture(42);
+    await f.writeHistory("validating");
+    await f.prepare();
+    await f.writeHistory("activating");
+    const refresh = backup.refreshPostgresUpdateRecovery;
+    const copying = vi.spyOn(backup, "clonePostgresUpgrade");
+    vi.spyOn(backup, "refreshPostgresUpdateRecovery").mockImplementationOnce(async (...args) => {
+      const image = readBackupEngine(args[1]);
+      if (image.engine !== "postgres") {
+        throw new Error("Expected prepared image");
+      }
+      await f.client.query(`UPDATE ${quote(image.namespace)}.config_machine_state
+        SET value_json = '"never-acknowledged"' WHERE state_key = 'proof.ack'`);
+      return refresh(...args);
+    });
+    await f.publish();
+    expect(copying).toHaveBeenCalledTimes(1);
+    expect(await f.value(f.preimage)).toBe('"before-capture"');
+    expect(await f.history(f.preimage)).toEqual(await f.history(f.sourcePath));
+  }, 90_000);
+
+  it("retires an adopted image through its receipt after retry recaptures the changed store", async () => {
+    const f = await fixture(41);
+    const second = path.join(f.root, "state", "second.sqlite");
+    await backup.clonePostgresUpgrade(f.sourcePath, second, f.config);
+    await f.prepare();
+    const privateRoot = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+    const privateAnchor = path.join(
+      privateRoot,
+      fs.readdirSync(privateRoot).find((file) => /^[a-f0-9]{64}\.sqlite$/u.test(file))!,
+    );
+    const captured = readBackupEngine(privateAnchor);
+    if (captured.engine !== "postgres") {
+      throw new Error("Expected prepared image");
+    }
+    const copying = vi
+      .spyOn(backup, "clonePostgresUpgrade")
+      .mockRejectedValueOnce(new Error("second store unavailable"));
+    await expect(f.publish([{ path: second, engine: "postgres" }])).rejects.toThrow(
+      "second store unavailable",
+    );
+    expect(readBackupEngine(f.preimage)).toEqual(captured);
+    await f.write("acknowledged-before-retry");
+    const retirement = vi.spyOn(backup, "retirePostgresUpgrade");
+    await f.publish([{ path: second, engine: "postgres" }]);
+    expect(copying).toHaveBeenCalledTimes(3);
+    expect(retirement).toHaveBeenCalledExactlyOnceWith(
+      privateAnchor,
+      f.config,
+      expect.any(Array),
+      expect.stringMatching(/^[a-f0-9]{64}$/u),
+    );
+    expect(
+      (await f.client.query("SELECT to_regnamespace($1) AS value", [captured.namespace])).rows[0]
+        ?.value,
+    ).toBeNull();
+    expect(fs.existsSync(privateRoot)).toBe(false);
+    expect(await f.value(f.preimage)).toBe('"acknowledged-before-retry"');
+    expect(await f.value(`${second}.pre-${f.generation}`)).toBe('"before-capture"');
+  }, 90_000);
+
   it("does not reuse an intermediate copy after source rows change back", async () => {
     const f = await fixture(41);
     const clone = backup.clonePostgresUpgrade;
@@ -365,7 +453,7 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     expect(await f.value(f.sourcePath)).toBe('"before-capture"');
   }, 90_000);
 
-  it.each(["missing", "live anchor", "private symlink"] as const)(
+  it.each(["missing", "live anchor", "private symlink", "manifest entry"] as const)(
     "retains the last private image when its published preimage is unsafe: %s",
     async (damage) => {
       const f = await fixture(41);
@@ -392,7 +480,19 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       );
       const expected = await f.value(anchor);
       await f.write("migrated-trial-write");
-      fs.unlinkSync(f.preimage);
+      if (damage === "manifest entry") {
+        const manifestPath = path.join(path.dirname(f.releaseRoot), ".restore");
+        const manifest = readStateUpgradeRestoreManifest(manifestPath)!;
+        fs.writeFileSync(
+          manifestPath,
+          JSON.stringify({
+            ...manifest,
+            files: manifest.files.filter((file) => file.live !== f.sourcePath),
+          }),
+        );
+      } else {
+        fs.unlinkSync(f.preimage);
+      }
       if (damage === "live anchor") {
         fs.copyFileSync(f.sourcePath, f.preimage);
       } else if (damage === "private symlink") {
@@ -447,7 +547,13 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     await f.writeHistory("activating");
     const wrongIdentity = "0".repeat(64);
     await expect(
-      backup.refreshPostgresUpdateRecovery(f.sourcePath, anchor, f.config, wrongIdentity),
+      backup.refreshPostgresUpdateRecovery(
+        f.sourcePath,
+        anchor,
+        f.config,
+        wrongIdentity,
+        await backup.fingerprintPostgresBackup(anchor, f.config),
+      ),
     ).rejects.toThrow(/database|identity|connection/u);
     expect(await f.history(anchor)).toEqual(before);
     await expect(
@@ -732,20 +838,27 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       }
       const updateTable = `${quote(image.namespace)}.update_runs`;
       const bootTable = `${quote(image.namespace)}.gateway_boot_lifecycle`;
+      const refresh = async () => {
+        const { databaseIdentity } = await backup.fingerprintPostgresUpdate(anchorPath, f.config);
+        const imageGeneration = await backup.fingerprintPostgresBackup(anchorPath, f.config);
+        return backup.refreshPostgresUpdateRecovery(
+          f.sourcePath,
+          anchorPath,
+          f.config,
+          databaseIdentity,
+          imageGeneration,
+        );
+      };
       if (failure === "unsafe shape") {
         await f.client.query(
           `CREATE RULE cutover_block_refresh AS ON DELETE TO ${bootTable} DO INSTEAD NOTHING`,
         );
-        expect(await backup.refreshPostgresUpdateRecovery(f.sourcePath, anchorPath, f.config)).toBe(
-          false,
-        );
+        expect(await refresh()).toBe(false);
       } else {
         await f.client.query(
           `ALTER TABLE ${updateTable} ADD CONSTRAINT cutover_history_phase CHECK (phase = 'validating')`,
         );
-        await expect(
-          backup.refreshPostgresUpdateRecovery(f.sourcePath, anchorPath, f.config),
-        ).rejects.toThrow("cutover_history_phase");
+        await expect(refresh()).rejects.toThrow("cutover_history_phase");
       }
       expect(await f.history(anchorPath)).toEqual(oldHistory);
       expect(await f.history(f.sourcePath)).toEqual(currentHistory);
@@ -754,11 +867,7 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       } else {
         await f.client.query(`ALTER TABLE ${updateTable} DROP CONSTRAINT cutover_history_phase`);
       }
-      const refreshed = await backup.refreshPostgresUpdateRecovery(
-        f.sourcePath,
-        anchorPath,
-        f.config,
-      );
+      const refreshed = await refresh();
       expect(refreshed).toMatch(/^[a-f0-9]{64}$/u);
       expect(refreshed).toBe(await backup.fingerprintPostgresBackup(anchorPath, f.config));
       expect(await f.history(anchorPath)).toEqual(currentHistory);

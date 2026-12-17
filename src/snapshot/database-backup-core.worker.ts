@@ -13,6 +13,7 @@ import {
 import { sha256File } from "../infra/directory-durability.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { isPostgresUpdateRecoveryMetadata } from "../infra/update-postgres-recovery-metadata.js";
 import { writePostgresExportEnvelope, type PostgresExportEnvelope } from "./export-envelope.js";
 import type { GitBackupIdentity } from "./git-backup-codec.js";
 import { createGitBackupRowTransform } from "./git-backup-sanitizer.js";
@@ -358,14 +359,31 @@ export async function fingerprintPostgresDatabase(params: {
 export async function fingerprintPostgresUpdateDatabase(params: {
   client: Client;
   anchor: Anchor;
+  includeImage?: boolean;
 }) {
   const { client, anchor } = params;
   await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
   try {
-    const generation = await inspectPostgresGeneration(client, anchor, undefined, true);
+    const inspected = await inspectPostgresGeneration(
+      client,
+      anchor,
+      undefined,
+      !params.includeImage,
+    );
+    const generation = {
+      ...inspected,
+      tables: Object.fromEntries(
+        Object.entries(inspected.tables).filter(
+          ([table]) => !isPostgresUpdateRecoveryMetadata(inspected.store, table),
+        ),
+      ),
+    };
     return {
       generation: fingerprintPostgresGeneration(anchor, generation),
       contents: fingerprintPostgresUpdateContents(anchor, generation),
+      imageGeneration: params.includeImage
+        ? fingerprintPostgresGeneration(anchor, inspected)
+        : undefined,
       databaseIdentity: await readPostgresConnectionIdentity(client),
       refreshMetadata: generation.store === "state",
     };

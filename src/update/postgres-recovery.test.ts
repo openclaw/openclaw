@@ -39,6 +39,7 @@ beforeEach(() => {
   );
   vi.spyOn(backup, "fingerprintPostgresUpdate").mockImplementation(async (file) => ({
     generation: fingerprint(file),
+    imageGeneration: fingerprint(file),
     contents: fingerprint(file),
     databaseIdentity: "a".repeat(64),
     refreshMetadata: false,
@@ -216,9 +217,13 @@ it.each([1, 2, 3])(
 
 it("recaptures when the optional full-image fingerprint is unavailable", async () => {
   const f = fixture();
-  vi.mocked(backup.fingerprintPostgresBackup).mockRejectedValueOnce(
-    new Error("online image fingerprint unavailable"),
-  );
+  const scan = vi.mocked(backup.fingerprintPostgresUpdate).getMockImplementation()!;
+  vi.mocked(backup.fingerprintPostgresUpdate).mockImplementation(async (...args) => {
+    if (args[3]) {
+      throw new Error("online image fingerprint unavailable");
+    }
+    return scan(...args);
+  });
   expect(await f.prepare()).toEqual({ prepared: 0, changed: 1 });
   expect(backup.retirePostgresUpgrade).toHaveBeenCalledTimes(1);
   await f.publish();
@@ -228,9 +233,13 @@ it("recaptures when the optional full-image fingerprint is unavailable", async (
 
 it("preserves the capture and reports cleanup failure after an optional scan fails", async () => {
   const f = fixture();
-  vi.mocked(backup.fingerprintPostgresBackup).mockRejectedValueOnce(
-    new Error("online image fingerprint unavailable"),
-  );
+  const scan = vi.mocked(backup.fingerprintPostgresUpdate).getMockImplementation()!;
+  vi.mocked(backup.fingerprintPostgresUpdate).mockImplementation(async (...args) => {
+    if (args[3]) {
+      throw new Error("online image fingerprint unavailable");
+    }
+    return scan(...args);
+  });
   vi.mocked(backup.retirePostgresUpgrade).mockRejectedValueOnce(new Error("retirement failed"));
   await expect(f.prepare()).rejects.toThrow("retirement failed");
   const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
@@ -243,9 +252,13 @@ it("preserves the capture and reports cleanup failure after an optional scan fai
 it("cleans up the copied image and propagates cancellation during its fingerprint", async () => {
   const f = fixture();
   const controller = new AbortController();
-  vi.mocked(backup.fingerprintPostgresBackup).mockImplementationOnce(async () => {
-    controller.abort(new Error("cancelled image scan"));
-    throw new Error("image fingerprint unavailable");
+  const scan = vi.mocked(backup.fingerprintPostgresUpdate).getMockImplementation()!;
+  vi.mocked(backup.fingerprintPostgresUpdate).mockImplementation(async (...args) => {
+    if (args[3]) {
+      controller.abort(new Error("cancelled image scan"));
+      throw new Error("image fingerprint unavailable");
+    }
+    return scan(...args);
   });
   await expect(
     preparePostgresRecovery({ ...f, sourcePaths: [f.sourcePath], signal: controller.signal }),
@@ -477,6 +490,7 @@ it.each(["refused", "failed"] as const)(
     const f = fixture();
     vi.mocked(backup.fingerprintPostgresUpdate).mockImplementation(async (file) => ({
       generation: fingerprint(file),
+      imageGeneration: fingerprint(file),
       contents: fingerprint(file),
       databaseIdentity: "a".repeat(64),
       refreshMetadata: true,
@@ -501,6 +515,7 @@ it.each(["fingerprint", "receipt"] as const)(
     const f = fixture();
     vi.mocked(backup.fingerprintPostgresUpdate).mockImplementation(async (file) => ({
       generation: fingerprint(file),
+      imageGeneration: fingerprint(file),
       contents: fingerprint(file),
       databaseIdentity: "a".repeat(64),
       refreshMetadata: true,
@@ -562,6 +577,7 @@ it("does not hide ownership loss during failed refreshed-image verification", as
   const f = fixture();
   vi.mocked(backup.fingerprintPostgresUpdate).mockImplementation(async (file) => ({
     generation: fingerprint(file),
+    imageGeneration: fingerprint(file),
     contents: fingerprint(file),
     databaseIdentity: "a".repeat(64),
     refreshMetadata: true,
@@ -597,6 +613,7 @@ it("refuses a changed metadata policy even when a recorded source digest matches
   await f.prepare();
   vi.mocked(backup.fingerprintPostgresUpdate).mockImplementation(async (file) => ({
     generation: fingerprint(file),
+    imageGeneration: fingerprint(file),
     contents: fingerprint(file),
     databaseIdentity: "a".repeat(64),
     refreshMetadata: true,
@@ -695,6 +712,7 @@ it("binds metadata refresh and full-image verification to the recorded database"
   const f = fixture();
   vi.mocked(backup.fingerprintPostgresUpdate).mockImplementation(async (file) => ({
     generation: fingerprint(file),
+    imageGeneration: fingerprint(file),
     contents: fingerprint(file),
     databaseIdentity: "a".repeat(64),
     refreshMetadata: true,
@@ -706,6 +724,7 @@ it("binds metadata refresh and full-image verification to the recorded database"
     expect.any(String),
     f.config,
     "a".repeat(64),
+    fingerprint(f.sourcePath),
   );
   expect(backup.fingerprintPostgresBackup).toHaveBeenLastCalledWith(
     expect.any(String),
@@ -720,6 +739,7 @@ it("recaptures when the verified image differs from the refresh connection's dig
   const f = fixture();
   vi.mocked(backup.fingerprintPostgresUpdate).mockImplementation(async (file) => ({
     generation: fingerprint(file),
+    imageGeneration: fingerprint(file),
     contents: fingerprint(file),
     databaseIdentity: "a".repeat(64),
     refreshMetadata: true,
@@ -735,3 +755,64 @@ it("recaptures when the verified image differs from the refresh connection's dig
   expect(backup.clonePostgresUpgrade).toHaveBeenCalledTimes(2);
   expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
 });
+
+it.each(["copy", "preimage", "live reads"] as const)(
+  "refuses fallback publication when drained custody is lost after %s",
+  async (phase) => {
+    const f = fixture();
+    let revoked = false;
+    const scope = createOpenClawDatabaseMaintenanceScope({
+      schemaMaintenance: true,
+      assertDatabaseAccess(file) {
+        if (file !== f.sourcePath) {
+          throw new Error("Fixture does not own this database");
+        }
+      },
+      assertOwnerCurrent() {
+        if (revoked) {
+          throw new Error("ownership lost");
+        }
+      },
+    });
+    const copy = vi.mocked(backup.clonePostgresUpgrade).getMockImplementation()!;
+    vi.mocked(backup.clonePostgresUpgrade).mockImplementation(async (...args) => {
+      const result = await copy(...args);
+      if (phase === "copy") {
+        revoked = true;
+      } else if (phase === "live reads") {
+        admitOpenClawMaintenanceLiveAuthorityReads(f.sourcePath);
+      }
+      return result;
+    });
+    const rename = fs.renameSync;
+    vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      rename(from, to);
+      if (phase === "preimage" && String(to) === f.targetPath) {
+        revoked = true;
+      }
+    });
+    await expect(
+      scope.run(() =>
+        publishStateUpgradeRestore(
+          {
+            file: path.join(f.root, "release", ".restore"),
+            stateDir: f.root,
+            runId: f.runId,
+            generation: "candidate",
+            existing: undefined,
+          },
+          {
+            targets: [{ path: f.sourcePath, engine: "postgres" }],
+            config: f.config,
+            allowPreparedPostgres: true,
+          },
+        ),
+      ),
+    ).rejects.toThrow(/ownership lost|drained source custody/u);
+    expect(fs.existsSync(path.join(f.root, "release", ".restore"))).toBe(false);
+    if (phase !== "preimage") {
+      expect(fs.existsSync(f.targetPath)).toBe(false);
+    }
+    expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
+  },
+);

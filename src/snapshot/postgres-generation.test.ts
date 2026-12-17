@@ -49,3 +49,12 @@ it("normalizes identifiers following an ordinary backslash string without changi
     fingerprint("recovery", String.raw`CHECK (a = E'\\' AND b = 'recovery.rows')`),
   );
 });
+
+it("preserves nested block-comment payloads and resumes normalization after the outer comment", () => {
+  expect(fingerprint("source", "/* outer /* inner */ source.rows */ SELECT source.rows")).not.toBe(
+    fingerprint("recovery", "/* outer /* inner */ recovery.rows */ SELECT recovery.rows"),
+  );
+  expect(fingerprint("source", "/* outer /* inner */ unchanged.rows */ SELECT source.rows")).toBe(
+    fingerprint("recovery", "/* outer /* inner */ unchanged.rows */ SELECT recovery.rows"),
+  );
+});

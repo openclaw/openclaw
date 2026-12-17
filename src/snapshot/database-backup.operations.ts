@@ -590,7 +590,8 @@ export async function refreshPostgresUpdateRecoveryInWorker(params: {
   sourcePath: string;
   anchorPath: string;
   config: OpenClawConfig;
-  databaseIdentity?: string;
+  databaseIdentity: string;
+  imageGeneration: string;
   assertCurrent: () => void;
 }): Promise<string | false> {
   params.assertCurrent();
@@ -622,6 +623,7 @@ export async function refreshPostgresUpdateRecoveryInWorker(params: {
       sourceNamespace: source.namespace,
       destinationNamespace: destination.namespace,
       assertCurrent: params.assertCurrent,
+      expectedImage: params.imageGeneration,
       verifyImage: async () =>
         fingerprintPostgresGeneration(
           destination,
@@ -643,7 +645,10 @@ export type BackupTask =
       operation: "refresh-update";
       params: Omit<Parameters<typeof refreshPostgresUpdateRecoveryInWorker>[0], "assertCurrent">;
     }
-  | { operation: "fingerprint-update"; params: { sourcePath: string; config: OpenClawConfig } }
+  | {
+      operation: "fingerprint-update";
+      params: { sourcePath: string; config: OpenClawConfig; includeImage?: boolean };
+    }
   | { operation: "retire-upgrade"; params: PostgresUpgradeRetirement }
   | { operation: "discard"; params: { config: OpenClawConfig; namespaces: string[] } }
   | { operation: "capture"; params: Omit<Capture, "assertCurrent"> }
@@ -672,7 +677,13 @@ export type BackupTask =
 export type BackupReply =
   | void
   | boolean
-  | { generation: string; contents: string; refreshMetadata: boolean; databaseIdentity: string }
+  | {
+      generation: string;
+      contents: string;
+      refreshMetadata: boolean;
+      databaseIdentity: string;
+      imageGeneration?: string;
+    }
   | { namespace: string }
   | PostgresExportEnvelope
   | string

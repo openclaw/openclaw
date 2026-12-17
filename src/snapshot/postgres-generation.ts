@@ -286,8 +286,26 @@ function normalizeUpdateCatalog(value: unknown, namespace: string): unknown {
     const parts: Array<string | { namespace: true }> = [];
     let offset = 0;
     const tokens =
-      /[eE]'(?:''|\\[\s\S]|[^'\\])*'|'(?:''|[^'])*'|"(?:[^"]|"")*"|(\$(?:[A-Za-z_][A-Za-z_0-9]*)?\$)[\s\S]*?\1|--[^\n]*|\/\*[\s\S]*?\*\/|[A-Za-z_][A-Za-z_0-9$]*/gu;
-    for (const match of value.matchAll(tokens)) {
+      /[eE]'(?:''|\\[\s\S]|[^'\\])*'|'(?:''|[^'])*'|"(?:[^"]|"")*"|(\$(?:[A-Za-z_][A-Za-z_0-9]*)?\$)[\s\S]*?\1|--[^\n]*|\/\*|[A-Za-z_][A-Za-z_0-9$]*/gu;
+    let match: RegExpExecArray | null;
+    while ((match = tokens.exec(value)) !== null) {
+      if (match[0] === "/*") {
+        let depth = 1;
+        let end = tokens.lastIndex;
+        while (depth > 0 && end < value.length) {
+          if (value.startsWith("/*", end)) {
+            depth++;
+            end += 2;
+          } else if (value.startsWith("*/", end)) {
+            depth--;
+            end += 2;
+          } else {
+            end++;
+          }
+        }
+        tokens.lastIndex = end;
+        continue;
+      }
       if (
         (match[0] === namespace || match[0] === quote(namespace)) &&
         /^\s*\./u.test(value.slice(match.index + match[0].length))

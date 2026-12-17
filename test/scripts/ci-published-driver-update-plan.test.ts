@@ -342,7 +342,12 @@ it("checks the exact sealed beta tuple before using the driver", () => {
       .digest("hex");
   const t = hash("t.tgz"),
     n = hash("next.tgz");
-  f.file("fixture.json", JSON.stringify({ sourceCommit: source, previous, next }));
+  f.file(
+    "provenance.json",
+    JSON.stringify({
+      builds: { sourceCommit: source, previous, next, hasLogicalMinReader: false },
+    }),
+  );
   f.file(
     "admission.json",
     JSON.stringify({
@@ -371,11 +376,14 @@ it("checks the exact sealed beta tuple before using the driver", () => {
   expect(run(version, "b".repeat(64)).status).not.toBe(0);
   expect(run(version, t, "b".repeat(40)).status).not.toBe(0);
   f.file(
-    "fixture.json",
+    "provenance.json",
     JSON.stringify({
-      sourceCommit: source,
-      previous: { ...previous, buildId: "other-build" },
-      next,
+      builds: {
+        sourceCommit: source,
+        previous: { ...previous, buildId: "other-build" },
+        next,
+        hasLogicalMinReader: false,
+      },
     }),
   );
   expect(run(version).status).not.toBe(0);
@@ -402,7 +410,7 @@ it("publishes a fixed fallback phase without overwriting detailed driver failure
   expect(f.read(file)).toBe(prior);
 });
 
-function runFakeCutover(marker: string, badOutput = "") {
+function runFakeCutover(marker: string, badOutput = "", hasLogicalMinReader = false) {
   const f = fixture("cutover-failure");
   const source = "a".repeat(40),
     version = "2026.12.14-beta.2",
@@ -442,6 +450,17 @@ function runFakeCutover(marker: string, badOutput = "") {
       break;
   }
   f.file("builder.json", JSON.stringify(builder));
+  f.file(
+    "src/src/state/postgres-schema.generated/state.postgres.sql",
+    [
+      'CREATE TABLE "schema_meta" (',
+      '  "meta_key" text NOT NULL,',
+      '  "schema_version" bigint NOT NULL,',
+      ...(hasLogicalMinReader ? ['  "min_reader" bigint,'] : []),
+      '  PRIMARY KEY ("meta_key")',
+      ");",
+    ].join("\n"),
+  );
   f.file("src/package.json", pkg);
   f.file("package/package.json", pkg);
   f.file("package/dist/build-info.json", JSON.stringify({ version, commit: source, buildId: id }));
@@ -458,7 +477,7 @@ function runFakeCutover(marker: string, badOutput = "") {
   f.file(wrapper, readFileSync(wrapper, "utf8"));
   f.executable("git", [
     "#!/bin/sh",
-    'case "$3" in rev-parse) echo "$CUTOVER_HARNESS_SHA";; status) :;; *) exit 2;; esac',
+    'case "$3" in rev-parse) echo "$CUTOVER_HARNESS_SHA";; status) :;; show) [ "$4" = "$CUTOVER_T_COMMIT:src/state/postgres-schema.generated/state.postgres.sql" ] && cat "$2/src/state/postgres-schema.generated/state.postgres.sql";; *) exit 2;; esac',
   ]);
   f.executable("docker", ["#!/bin/sh", "exit 99"]);
   f.file(
@@ -531,7 +550,13 @@ it.each([
   expect(readdirSync(f.file("evidence/public/reuse"))).toEqual([]);
   const projection = JSON.parse(f.read("evidence/public/provenance.json")).builds;
   const known = ["agentSchema", "buildId", "commit", "schema", "version"];
-  expect(Object.keys(projection).toSorted()).toEqual(["next", "previous", "sourceCommit"]);
+  expect(Object.keys(projection).toSorted()).toEqual([
+    "hasLogicalMinReader",
+    "next",
+    "previous",
+    "sourceCommit",
+  ]);
+  expect(projection.hasLogicalMinReader).toBe(false);
   expect(Object.keys(projection.previous).toSorted()).toEqual(known);
   expect(Object.keys(projection.next).toSorted()).toEqual(known);
   expect(projection.next).toMatchObject({
@@ -1146,23 +1171,27 @@ db.exec(\`CREATE TABLE openclaw_engine_anchor(store_id, engine, schema);
   INSERT INTO schema_meta VALUES ('primary',42);
   CREATE TABLE config_machine_state(state_key, value_json);\`);
 const observations = [];
-async function observe(label, mutation) {
+async function observe(label, mutation, expectedPresence = true) {
   db.exec(mutation);
   try {
-    const { minReader } = await inspect("rows.sqlite", process.cwd(), "rows.sqlite");
-    observations.push([label, minReader]);
+    const { minReader, logicalMinReader, hasLogicalMinReader } = await inspect("rows.sqlite", process.cwd(), "rows.sqlite", undefined, expectedPresence);
+    observations.push([label, minReader, logicalMinReader, hasLogicalMinReader]);
   } catch (error) {
     observations.push([label, error.message]);
   }
 }
-await observe("prior", "SELECT 1");
+await observe("prior", "SELECT 1", false);
 await observe("stale migrated floor", \`ALTER TABLE schema_meta ADD COLUMN min_reader;
   UPDATE openclaw_schema_meta SET version=43,min_reader=NULL;
   UPDATE schema_meta SET schema_version=43,min_reader=40;\`);
 await observe("raised", "UPDATE schema_meta SET min_reader=NULL");
+await observe("missing migrated column", "ALTER TABLE schema_meta DROP COLUMN min_reader");
+db.exec("ALTER TABLE schema_meta ADD COLUMN min_reader");
 await observe("changed rollback floor", \`UPDATE openclaw_schema_meta SET version=42,min_reader=40;
   UPDATE schema_meta SET schema_version=42,min_reader=41;\`);
 await observe("restored", "UPDATE schema_meta SET min_reader=40");
+await observe("restored NULL", "UPDATE schema_meta SET min_reader=NULL");
+await observe("lost rollback column", "ALTER TABLE schema_meta DROP COLUMN min_reader");
 db.close();
 console.log(JSON.stringify(observations));`,
   );
@@ -1171,18 +1200,21 @@ console.log(JSON.stringify(observations));`,
   });
   expect(result.status, result.stderr).toBe(0);
   expect(JSON.parse(result.stdout)).toEqual([
-    ["prior", 40],
+    ["prior", 40, null, false],
     ["stale migrated floor", expect.stringContaining("reader floor mismatch")],
-    ["raised", 43],
+    ["raised", 43, null, true],
+    ["missing migrated column", expect.stringContaining("logical reader-floor column")],
     ["changed rollback floor", expect.stringContaining("reader floor mismatch")],
-    ["restored", 40],
+    ["restored", 40, 40, true],
+    ["restored NULL", 40, null, true],
+    ["lost rollback column", expect.stringContaining("logical reader-floor column")],
   ]);
 });
 
 const receiptCanary = "synthetic/private-receipt-detail";
 const receiptLivePath = "/home/appuser/.openclaw/state/openclaw.sqlite";
 
-function cutoverDriverReceipts(mode: "reuse" | "recapture") {
+function cutoverDriverReceipts(mode: "reuse" | "recapture", hasLogicalMinReader = true) {
   const uuid = (n: number) =>
     `00000000-0000-4000-8000-${String(n + (mode === "reuse" ? 0 : 100)).padStart(12, "0")}`;
   const runId = uuid(1);
@@ -1210,7 +1242,8 @@ function cutoverDriverReceipts(mode: "reuse" | "recapture") {
     anchor,
     version,
     minReader: version === 42 ? 40 : 43,
-    logicalMinReader: version === 42 ? 40 : null,
+    logicalMinReader: hasLogicalMinReader && mode === "recapture" && version === 42 ? 40 : null,
+    hasLogicalMinReader,
     vals: {
       "voicewake.triggers": [marker],
       "state.schema.contentVersion": version,
@@ -1299,8 +1332,8 @@ function cutoverDriverReceipts(mode: "reuse" | "recapture") {
   };
 }
 
-function nestedReceiptFixture() {
-  const { f } = runFakeCutover("");
+function nestedReceiptFixture(hasLogicalMinReader = true, reportedPresence = hasLogicalMinReader) {
+  const { f } = runFakeCutover("", "", hasLogicalMinReader);
   const library = "scripts/lib/docker-e2e-image.sh";
   f.file(
     library,
@@ -1321,7 +1354,7 @@ docker_e2e_run_with_harness() {
 `,
   );
   for (const mode of ["reuse", "recapture"] as const) {
-    for (const [name, value] of Object.entries(cutoverDriverReceipts(mode))) {
+    for (const [name, value] of Object.entries(cutoverDriverReceipts(mode, reportedPresence))) {
       f.file(`${mode}/${name}.json`, JSON.stringify(value));
     }
   }
@@ -1344,33 +1377,47 @@ docker_e2e_run_with_harness() {
   };
 }
 
-it("exports only typed cutover receipts after validating the complete cell", () => {
-  const { f, run } = nestedReceiptFixture();
-  const result = run();
-  expect(result.status, result.stderr).toBe(0);
-  for (const mode of ["reuse", "recapture"] as const) {
-    const dir = "proof/public/" + mode + "/";
-    const sample = cutoverDriverReceipts(mode);
-    expect(readdirSync(f.file(dir)).toSorted()).toEqual([
-      "captured.json",
-      "cleanup.json",
-      "migrations.json",
-      "product.json",
-    ]);
-    const product = JSON.parse(f.read(dir + "product.json"));
-    expect(product.runId).toBe(sample.captured.runId);
-    expect(product.postCaptureAck.method).toBe(sample["product-evidence"].postCaptureAck.method);
-    expect(JSON.parse(f.read(dir + "captured.json")).runId).toBe(product.runId);
-    expect(JSON.parse(f.read(dir + "migrations.json"))).toMatchObject([
-      { runId: product.runId, preimage: product.restoredAnchor },
-    ]);
-    for (const receipt of readdirSync(f.file(dir))) {
-      expect(f.read(dir + receipt)).not.toContain(receiptCanary);
+it.each([true, false])(
+  "exports only typed cutover receipts for sealed reader-column presence %s",
+  (present) => {
+    const { f, run } = nestedReceiptFixture(present);
+    const result = run();
+    expect(result.status, result.stderr).toBe(0);
+    for (const mode of ["reuse", "recapture"] as const) {
+      const dir = "proof/public/" + mode + "/";
+      const sample = cutoverDriverReceipts(mode, present);
+      expect(readdirSync(f.file(dir)).toSorted()).toEqual([
+        "captured.json",
+        "cleanup.json",
+        "migrations.json",
+        "product.json",
+      ]);
+      const product = JSON.parse(f.read(dir + "product.json"));
+      expect(product.runId).toBe(sample.captured.runId);
+      expect(product.postCaptureAck.method).toBe(sample["product-evidence"].postCaptureAck.method);
+      expect(JSON.parse(f.read(dir + "captured.json"))).toMatchObject({
+        runId: product.runId,
+        image: {
+          hasLogicalMinReader: present,
+          logicalMinReader: sample.captured.image.logicalMinReader,
+        },
+      });
+      expect(JSON.parse(f.read(dir + "migrations.json"))).toMatchObject([
+        {
+          runId: product.runId,
+          preimage: product.restoredAnchor,
+          hasLogicalMinReader: present,
+          preHasLogicalMinReader: present,
+        },
+      ]);
+      for (const receipt of readdirSync(f.file(dir))) {
+        expect(f.read(dir + receipt)).not.toContain(receiptCanary);
+      }
+      expect(f.read("proof/private/" + mode + "/captured.json")).toContain(receiptCanary);
     }
-    expect(f.read("proof/private/" + mode + "/captured.json")).toContain(receiptCanary);
-  }
-  expect(result.stdout + result.stderr).not.toContain(receiptCanary);
-});
+    expect(result.stdout + result.stderr).not.toContain(receiptCanary);
+  },
+);
 
 it.each([
   ["product-evidence", ".source.engine = $canary"],
@@ -1389,6 +1436,11 @@ it.each([
   ["migration-11", ".pre.anchor.schema = $canary"],
   ["migration-11", '.build.buildId = "other-valid-build"'],
   ["migration-11", ".pre.minReader = true"],
+  ["migration-11", ".active.hasLogicalMinReader = false"],
+  ["migration-11", ".pre.hasLogicalMinReader = false"],
+  ["migration-11", ".pre.logicalMinReader = 40"],
+  ["state-restored", ".hasLogicalMinReader = false"],
+  ["captured", ".image.hasLogicalMinReader = 1"],
   ["migration-11", ".attempt = 2"],
   ["migration-11", ".private = ($canary * 8192)"],
   ["stop-service-exit", ".exitCode = false"],
@@ -1409,6 +1461,12 @@ it.each([
   expect(readdirSync(f.file("proof/public/reuse"))).toEqual([]);
   expect(JSON.parse(f.read("proof/public/failure.json")).stage).toBe("verify-receipts");
   expect(JSON.parse(f.read("proof/public/cleanup.json")).resourcesAbsent).toBe(true);
+});
+
+it("withholds consistently absent receipt columns when the sealed schema defines min_reader", () => {
+  const { f, run } = nestedReceiptFixture(true, false);
+  expect(run().status).not.toBe(0);
+  expect(readdirSync(f.file("proof/public/reuse"))).toEqual([]);
 });
 
 it("rejects a cutover receipt symlink even when the target is a valid receipt", () => {

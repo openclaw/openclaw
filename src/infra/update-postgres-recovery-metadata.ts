@@ -22,6 +22,7 @@ export async function refreshPostgresUpdateRecoveryMetadata(params: {
   destinationNamespace: string;
   assertCurrent: () => void;
   verifyImage: () => Promise<string>;
+  expectedImage: string;
 }): Promise<string | false> {
   const { client, sourceNamespace, destinationNamespace, assertCurrent } = params;
   if (sourceNamespace === destinationNamespace) {
@@ -36,6 +37,9 @@ export async function refreshPostgresUpdateRecoveryMetadata(params: {
     return false;
   };
   try {
+    if ((await params.verifyImage()) !== params.expectedImage) {
+      return await refuse();
+    }
     for (const table of POSTGRES_UPDATE_RECOVERY_METADATA_TABLES) {
       const source = `${quote(sourceNamespace)}.${quote(table)}`;
       const destination = `${quote(destinationNamespace)}.${quote(table)}`;

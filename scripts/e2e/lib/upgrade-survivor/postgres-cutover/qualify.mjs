@@ -19,7 +19,8 @@ import {
 } from "./observe.mjs";
 
 export async function inputs(directory, requestedVersion) {
-  const bound = json(path.join(directory, "fixture.json"));
+  const { builds: bound } = json(path.join(directory, "provenance.json"));
+  assert.equal(typeof bound.hasLogicalMinReader, "boolean");
   const admission = json(path.join(directory, "admission.json"));
   assert.equal(requestedVersion, bound.previous.version);
   assert.equal(bound.previous.version, admission.version);
@@ -143,7 +144,8 @@ export async function qualify({
     });
   const get = async (name, marker) =>
     assert.deepEqual(await gateway(name, "voicewake.get", {}), { triggers: [marker] });
-  const physical = (file, runId) => inspect(file, packageRoot, env.OPENCLAW_DATABASE_DSN, runId);
+  const physical = (file, runId) =>
+    inspect(file, packageRoot, env.OPENCLAW_DATABASE_DSN, runId, bound.hasLogicalMinReader);
   await who("before-build");
   const seed = "cutover-seed-" + randomUUID();
   await set("seed-ack", seed);
@@ -285,6 +287,7 @@ export async function qualify({
       storeId: before.anchor.store_id,
       floor: before.minReader,
       logicalMinReader: before.logicalMinReader,
+      hasLogicalMinReader: before.hasLogicalMinReader,
       artifacts,
       runId,
       preparedSchema: prep.anchor.schema,

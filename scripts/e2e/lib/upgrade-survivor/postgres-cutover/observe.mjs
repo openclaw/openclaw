@@ -20,7 +20,7 @@ export const launcher = path.join(prefix, "openclaw-launcher.mjs");
 export const armFile = path.join(state, "cutover-arm.json");
 export const tag = "fixture: verified committed PostgreSQL migration before listen";
 
-export async function inspect(file, root, dsn, runId) {
+export async function inspect(file, root, dsn, runId, expectedPresence) {
   const anchors = sqlFile(file, "SELECT store_id, engine, schema FROM openclaw_engine_anchor");
   assert.equal(anchors.length, 1);
   const [{ store_id, engine, schema }] = anchors;
@@ -63,7 +63,14 @@ export async function inspect(file, root, dsn, runId) {
     );
     const [logical] = await rows(`SELECT * FROM ${ns}.schema_meta WHERE meta_key='primary'`);
     assert.equal(uint(logical.schema_version), version);
-    const logicalMinReader = logical.min_reader == null ? null : uint(logical.min_reader);
+    const hasLogicalMinReader = Object.hasOwn(logical, "min_reader");
+    assert.equal(
+      hasLogicalMinReader,
+      expectedPresence,
+      "unexpected logical reader-floor column presence",
+    );
+    const logicalMinReader =
+      hasLogicalMinReader && logical.min_reader !== null ? uint(logical.min_reader) : null;
     const minReader = logicalMinReader ?? engineMinReader;
     assert.equal(minReader, engineMinReader, "PostgreSQL state reader floor mismatch");
     const vals = Object.fromEntries(
@@ -89,6 +96,7 @@ export async function inspect(file, root, dsn, runId) {
       version,
       minReader,
       logicalMinReader,
+      hasLogicalMinReader,
       vals,
       run,
       ownedNamespaces,
@@ -122,7 +130,8 @@ if (import.meta.main && process.argv[2] === "witness") {
   for (const suffix of ["-wal", "-shm", "-journal", ".seal"]) {
     assert(manifest.files.some((entry) => entry.live === live + suffix && entry.preimage === null));
   }
-  const inspectHere = (file) => inspect(file, root, process.env.OPENCLAW_DATABASE_DSN, trial.runId);
+  const inspectHere = (file) =>
+    inspect(file, root, process.env.OPENCLAW_DATABASE_DSN, trial.runId, arm.hasLogicalMinReader);
   const active = await inspectHere(live);
   const pre = await inspectHere(image);
   assert.equal(active.anchor.schema, arm.sourceSchema);

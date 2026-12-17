@@ -364,14 +364,16 @@ export function fingerprintPostgresUpdate(
   sourcePath: string,
   config: OpenClawConfig,
   signal?: AbortSignal,
+  includeImage = false,
 ) {
   return runBackupTask<{
     generation: string;
     contents: string;
     refreshMetadata: boolean;
     databaseIdentity: string;
+    imageGeneration?: string;
   }>(
-    { operation: "fingerprint-update", params: { sourcePath, config } },
+    { operation: "fingerprint-update", params: { sourcePath, config, includeImage } },
     () => signal?.throwIfAborted(),
     signal,
   );
@@ -381,10 +383,14 @@ export function refreshPostgresUpdateRecovery(
   sourcePath: string,
   anchorPath: string,
   config: OpenClawConfig,
-  databaseIdentity?: string,
+  databaseIdentity: string,
+  imageGeneration: string,
 ) {
   return runBackupTask<string | false>(
-    { operation: "refresh-update", params: { sourcePath, anchorPath, config, databaseIdentity } },
+    {
+      operation: "refresh-update",
+      params: { sourcePath, anchorPath, config, databaseIdentity, imageGeneration },
+    },
     () => {},
   );
 }

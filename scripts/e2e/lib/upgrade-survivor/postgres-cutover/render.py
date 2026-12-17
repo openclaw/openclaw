@@ -117,7 +117,22 @@ def driver(repo):
 """)
 
 
-def public_builds(admission_path, schemas_json, fixture_path):
+def has_logical_min_reader(ddl):
+    _, table = split(ddl, 'CREATE TABLE "schema_meta" (\n')
+    body, end, _ = table.partition("\n);")
+    require(end)
+    columns = set()
+    for line in body.splitlines():
+        if line == '  PRIMARY KEY ("meta_key")':
+            continue
+        field = re.fullmatch(r'  "([a-z_][a-z0-9_]*)" [^,]+,', line)
+        require(field and field[1] not in columns)
+        columns.add(field[1])
+    require({"meta_key", "schema_version"} <= columns)
+    return "min_reader" in columns
+
+
+def public_builds(admission_path, schemas_json, fixture_path, ddl):
     admission = json.loads(admission_path.read_bytes())
     schemas = json.loads(schemas_json)
     version, build_id, source = admission["version"], admission["buildId"], admission["source"]
@@ -148,7 +163,8 @@ def public_builds(admission_path, schemas_json, fixture_path):
     for key, expected in (("previous", previous), ("next", next_build)):
         if any(type(fixture[key][k]) is not type(v) or fixture[key][k] != v for k, v in expected.items()):
             raise ValueError()
-    return {"sourceCommit": source, "previous": previous, "next": next_build}
+    return {"sourceCommit": source, "previous": previous, "next": next_build,
+            "hasLogicalMinReader": has_logical_min_reader(ddl)}
 
 
 UUID = r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}"
@@ -198,11 +214,13 @@ def anchor(value):
             "schema": value["schema"]}
 
 
-def floors(image, version):
+def floors(image, version, present):
     same(image["version"], version)
+    same(image["hasLogicalMinReader"], present)
     floor = integer(image["minReader"], 1, version)
     logical = image["logicalMinReader"]
     if logical is not None:
+        require(present)
         same(logical, floor)
     return floor, logical
 
@@ -212,6 +230,8 @@ def public_receipts(raw, mode, builds):
     reuse = mode == "reuse"
     previous, successor = builds["previous"], builds["next"]
     old, new = previous["schema"], successor["schema"]
+    present = builds["hasLogicalMinReader"]
+    require(type(present) is bool)
     stop = read_receipt(raw / "stop-service-exit.json")
     same(stop["exitCode"], 0)
     same(stop["processTreeState"], "terminated")
@@ -245,9 +265,9 @@ def public_receipts(raw, mode, builds):
     captured_sha = matching(row["anchor_sha256"], SHA)
     same(row["refresh_metadata"], 1)
     same(snapshot["run"]["prepared"], False)
-    prior_floors = floors(before, old)
-    same(floors(snapshot, old), prior_floors)
-    same(floors(final, old), prior_floors)
+    prior_floors = floors(before, old, present)
+    same(floors(snapshot, old, present), prior_floors)
+    same(floors(final, old, present), prior_floors)
     same(final["run"]["run_id"], run_id)
     post = matching(product["postRestoreMarker"], "cutover-restored-" + UUID)
     same(final["vals"]["voicewake.triggers"], [post])
@@ -295,9 +315,9 @@ def public_receipts(raw, mode, builds):
             active, pre = witness["active"], witness["pre"]
             same(anchor(active["anchor"]), source)
             same(anchor(pre["anchor"]), restored)
-            floor, logical = floors(active, new)
+            floor, logical = floors(active, new, present)
             require(floor > old)
-            same(floors(pre, old), prior_floors)
+            same(floors(pre, old, present), prior_floors)
             same(pre["run"]["run_id"], run_id)
             same(pre["run"]["prepared"], True)
             for observation in (active, pre):
@@ -319,6 +339,7 @@ def public_receipts(raw, mode, builds):
                                "launcherSha": same(witness["launcherSha"], launcher),
                                "buildId": same(witness["build"]["buildId"], successor["buildId"]),
                                "version": new, "minReader": floor, "logicalMinReader": logical,
+                               "hasLogicalMinReader": present, "preHasLogicalMinReader": present,
                                "preVersion": old, "preMinReader": prior_floors[0],
                                "preLogicalMinReader": prior_floors[1], "preimage": restored, "imageSha": image_sha})
     migrations.sort(key=lambda item: item["attempt"])
@@ -337,7 +358,7 @@ def public_receipts(raw, mode, builds):
                                      "source_generation": matching(row["source_generation"], SHA),
                                      "image_generation": matching(row["image_generation"], SHA)},
                          "image": {"anchor": prepared, "version": old, "minReader": prior_floors[0],
-                                   "logicalMinReader": prior_floors[1]}},
+                                   "logicalMinReader": prior_floors[1], "hasLogicalMinReader": present}},
             "product": {"mode": mode, "runId": run_id, "decision": decision, "source": source, "prepared": prepared,
                         "restoredAnchor": restored, "postCaptureAck": public_ack, "restoredPid": restored_pid,
                         "preparedMarker": seed, "originalMarker": marker,
@@ -359,7 +380,7 @@ if sys.argv[1] == "public-receipts":
         sys.exit("invalid cutover driver receipts")
 elif sys.argv[1] == "public-builds":
     try:
-        builds = public_builds(Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]))
+        builds = public_builds(Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]), sys.stdin.read())
     except (KeyError, ValueError, TypeError, RecursionError, OSError):
         sys.exit("invalid cutover successor metadata")
     print(json.dumps(builds))

@@ -152,13 +152,15 @@ docker_e2e_docker_run_cmd run --rm --init --label "$label" --cap-drop ALL --secu
 for output in next.tgz fixture.json; do
   [[ ! -L "$work/inputs/$output" && -f "$work/inputs/$output" ]] || die "invalid cutover successor output: $output"
 done
-builds=$(python3 -B "$kit/render.py" public-builds "$public/admission.json" "$schemas" "$work/inputs/fixture.json")
+builds=$(git -C "$source_dir" show "$CUTOVER_T_COMMIT:src/state/postgres-schema.generated/state.postgres.sql" |
+  python3 -B "$kit/render.py" public-builds "$public/admission.json" "$schemas" "$work/inputs/fixture.json")
 read -r CUTOVER_NEXT_SHA256 _ < <(sha256sum "$work/inputs/next.tgz"); export CUTOVER_NEXT_SHA256
 jq -n --arg harness "$harness" --arg source "$CUTOVER_T_COMMIT" --arg t "$CUTOVER_T_SHA256" \
   --arg n "$CUTOVER_NEXT_SHA256" --arg bare "$bare" --arg pg "$pg_id" --arg pgRef "$pg" \
   --arg artifact "${CUTOVER_ARTIFACT_ID:-}" --arg run "${CUTOVER_ARTIFACT_RUN_ID:-}" \
   --argjson builds "$builds" \
   '{harness:$harness,source:$source,tSha256:$t,successorSha256:$n,bareImage:$bare,pgImage:$pg,pgDigest:$pgRef,artifactId:$artifact,producerRun:$run,builds:$builds}' >"$public/provenance.json"
+chmod 644 "$public/provenance.json"
 
 for CUTOVER_MODE in reuse recapture; do
   active_mode=$CUTOVER_MODE
@@ -201,7 +203,7 @@ for CUTOVER_MODE in reuse recapture; do
     -e CELL_DEADLINE_EPOCH_SECONDS -e CUTOVER_MODE -e CUTOVER_T_SHA256 -e CUTOVER_T_COMMIT \
     -e CUTOVER_NEXT_SHA256 -e OPENCLAW_UPGRADE_TEST_POSTGRES_DSN \
     -v "$kit:/proof:ro" -v "$archive:/inputs/t.tgz:ro" -v "$public/admission.json:/inputs/admission.json:ro" \
-    -v "$work/inputs/next.tgz:/inputs/next.tgz:ro" -v "$work/inputs/fixture.json:/inputs/fixture.json:ro" \
+    -v "$work/inputs/next.tgz:/inputs/next.tgz:ro" -v "$public/provenance.json:/inputs/provenance.json:ro" \
     -v "$work/projected/published-driver.mjs:/app/scripts/e2e/lib/upgrade-survivor/published-driver.mjs:ro" \
     -v "$raw:/tmp/cutover-evidence" "$bare" bash -euc '
       umask 022

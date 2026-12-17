@@ -12,11 +12,16 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { clonePostgresUpgrade, retirePostgresUpgrade } from "../snapshot/database-backup.js";
 import {
   discardPreparedPostgresRecovery,
+  isPreparedPostgresRecoveryImage,
   recordPreparedPostgresRecoveryPublication,
   reusePreparedPostgresRecovery,
 } from "../update/postgres-recovery.js";
 import { readTrial, resolvePrefix, type Trial } from "../update/store.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
+import {
+  getOpenClawDatabaseMaintenanceScope,
+  maintenanceOwnerHasSourceCustody,
+} from "./openclaw-state-maintenance-context.js";
 import type { DatabaseTarget } from "./state-upgrade-databases.js";
 import {
   invalidStateUpgradeRestoreManifest as invalid,
@@ -112,6 +117,7 @@ function completeProspectiveFiles(
   restore: StateUpgradeRestore,
   manifest: RestoreManifest,
   prospective: ReadonlyMap<string, readonly string[]>,
+  assertCurrent: () => void,
 ): (() => void) | undefined {
   if (prospective.size === 0) {
     return undefined;
@@ -132,7 +138,9 @@ function completeProspectiveFiles(
       ...manifest,
       files: manifest.files.filter((file) => !unused.has(file.live)),
     };
+    assertCurrent();
     writeLegacyAdditions(restore, narrowed.files);
+    assertCurrent();
     writeRestoreManifest(restore, narrowed);
   };
 }
@@ -152,7 +160,27 @@ export async function publishStateUpgradeRestore(
   const databasePaths = new Set(
     plan.targets.filter((target) => target.engine !== "file").map((target) => target.path),
   );
+  const assertCurrent = () => {
+    if (
+      !plan.allowPreparedPostgres ||
+      !plan.targets.some((target) => target.engine === "postgres")
+    ) {
+      return;
+    }
+    const scope = getOpenClawDatabaseMaintenanceScope();
+    if (!scope?.ownsSchemaMaintenance) {
+      throw new Error("Prepared PostgreSQL recovery requires exclusive maintenance ownership");
+    }
+    scope.assertOwnerCurrent();
+    for (const target of plan.targets) {
+      if (target.engine === "postgres" && !maintenanceOwnerHasSourceCustody(scope, target.path)) {
+        throw new Error("Prepared PostgreSQL recovery requires drained source custody");
+      }
+    }
+  };
+  assertCurrent();
   const retirePrepared = async () => {
+    assertCurrent();
     try {
       await discardPreparedPostgresRecovery({
         releaseRoot,
@@ -163,6 +191,7 @@ export async function publishStateUpgradeRestore(
     } catch {
       log.warn("Unused prepared PostgreSQL recovery images were retained for inspection.");
     }
+    assertCurrent();
   };
   const prospective = new Map<string, readonly string[]>();
   for (const target of plan.targets) {
@@ -206,11 +235,13 @@ export async function publishStateUpgradeRestore(
     }
     if (files.size !== restore.existing.files.length) {
       const refreshed = { ...restore.existing, files: [...files.values()] };
+      assertCurrent();
       writeLegacyAdditions(restore, refreshed.files);
+      assertCurrent();
       writeRestoreManifest(restore, refreshed);
     }
     await retirePrepared();
-    return completeProspectiveFiles(restore, restore.existing, prospective);
+    return completeProspectiveFiles(restore, restore.existing, prospective, assertCurrent);
   }
   const files: RestoreFile[] = [];
   for (const target of plan.targets) {
@@ -227,6 +258,7 @@ export async function publishStateUpgradeRestore(
     const startedAt = performance.now();
     let reused = false;
     if (target.engine === "postgres") {
+      assertCurrent();
       reused =
         plan.allowPreparedPostgres === true &&
         (await reusePreparedPostgresRecovery({
@@ -236,8 +268,10 @@ export async function publishStateUpgradeRestore(
           targetPath: temporary,
           config: plan.config,
         }));
+      assertCurrent();
       if (!reused) {
         await clonePostgresUpgrade(live, temporary, plan.config);
+        assertCurrent();
       }
       if (fs.existsSync(preimage)) {
         const existing = readBackupEngineImage(preimage, live);
@@ -247,8 +281,17 @@ export async function publishStateUpgradeRestore(
           next.engine === "postgres" &&
           existing.storeId === next.storeId &&
           existing.namespace === next.namespace;
-        if (!sameNamespace) {
+        if (
+          !sameNamespace &&
+          !isPreparedPostgresRecoveryImage({
+            releaseRoot,
+            runId: restore.runId,
+            anchorPath: preimage,
+          })
+        ) {
+          assertCurrent();
           await retirePostgresUpgrade(preimage, plan.config, [...databasePaths]);
+          assertCurrent();
         }
       }
     } else {
@@ -263,8 +306,11 @@ export async function publishStateUpgradeRestore(
         throw error;
       }
     }
+    assertCurrent();
     fsyncPath(temporary);
+    assertCurrent();
     fs.renameSync(temporary, preimage);
+    assertCurrent();
     fs.rmSync(temporary, { force: true });
     fsyncPath(path.dirname(preimage), true);
     if (target.engine === "postgres") {
@@ -296,12 +342,14 @@ export async function publishStateUpgradeRestore(
     }
   }
   const manifest: RestoreManifest = { v: 1, runId: restore.runId, files };
+  assertCurrent();
   if (prospective.size > 0) {
     writeLegacyAdditions(restore, files);
   }
+  assertCurrent();
   writeRestoreManifest(restore, manifest);
   await retirePrepared();
-  return completeProspectiveFiles(restore, manifest, prospective);
+  return completeProspectiveFiles(restore, manifest, prospective, assertCurrent);
 }
 
 function fsyncPath(pathname: string, directory = false): void {
