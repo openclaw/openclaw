@@ -20,7 +20,9 @@ import {
 
 const cliArgs = process.argv.slice(2);
 const system = cliArgs[0] === "--system";
-if (system) {
+const customUnit = cliArgs[0] === "--custom-unit";
+const unitName = customUnit ? "openclaw.service" : "openclaw-gateway.service";
+if (system || customUnit) {
   cliArgs.shift();
 }
 const [candidateArg, artifactsArg, ...baselines] = cliArgs;
@@ -37,7 +39,7 @@ assert.equal(process.getuid(), 0, "Run as root on a disposable Linux Crabbox gue
 assert(!fs.existsSync("/.dockerenv"), "Native systemd proof requires a VM");
 assert(
   candidateArg && artifactsArg,
-  "Usage: native-systemd.mjs [--system] candidate.tgz artifacts [baseline versions...]",
+  "Usage: native-systemd.mjs [--system | --custom-unit] candidate.tgz artifacts [baseline versions...]",
 );
 const artifacts = path.resolve(artifactsArg);
 fs.mkdirSync(artifacts, { recursive: true });
@@ -64,6 +66,7 @@ if (system) {
 }
 const summary = {
   flow: system ? "systemd-system" : "systemd-user",
+  unitName,
   candidateSha256: createHash("sha256").update(fs.readFileSync(candidateFile)).digest("hex"),
   cases: [],
 };
@@ -174,7 +177,7 @@ try {
         [
           ...(system ? [] : ["--user"]),
           "show",
-          "openclaw-gateway.service",
+          unitName,
           "--property=MainPID,ControlGroup,ActiveState,SubState,FragmentPath",
         ],
         { allowFailure },
@@ -198,7 +201,7 @@ try {
         assert.equal(facts.FragmentPath, "/etc/systemd/system/openclaw-gateway.service");
         assert.equal(facts.ControlGroup, "/system.slice/openclaw-gateway.service");
       } else {
-        assertNativeUnit(facts, { home, uid });
+        assertNativeUnit(facts, { home, uid, unitName });
       }
       assert(Number(facts.MainPID) > 0);
       const status = fs.readFileSync(`/proc/${facts.MainPID}/status`, "utf8");
@@ -279,7 +282,8 @@ try {
         run("service-reload", "systemctl", ["daemon-reload"]);
         run("service-start", "systemctl", ["start", "openclaw-gateway.service"]);
       } else {
-        asUser("service-install", cli, [
+        asUser("service-install", customUnit ? "env" : cli, [
+          ...(customUnit ? [`OPENCLAW_SYSTEMD_UNIT=${unitName}`, cli] : []),
           "gateway",
           "install",
           "--force",
@@ -693,19 +697,14 @@ try {
       (system ? run : asUser)(
         "journal",
         "journalctl",
-        [
-          system ? "--unit=openclaw-gateway.service" : "--user-unit=openclaw-gateway.service",
-          "--no-pager",
-          "-n",
-          "250",
-        ],
+        [`${system ? "--unit" : "--user-unit"}=${unitName}`, "--no-pager", "-n", "250"],
         { allowFailure: true },
       );
       unit("final-unit", true);
       (system ? run : asUser)(
         "stop",
         "systemctl",
-        [...(system ? [] : ["--user"]), "stop", "openclaw-gateway.service"],
+        [...(system ? [] : ["--user"]), "stop", unitName],
         {
           allowFailure: true,
         },

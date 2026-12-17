@@ -70,16 +70,16 @@ export function planNativeUpgradeSurvivor({ flow = "systemd", baselines = ["2026
   });
 }
 
-export function assertNativeUnit(unit, { home, uid }) {
+export function assertNativeUnit(unit, { home, uid, unitName = "openclaw-gateway.service" }) {
   assert.equal(unit.ActiveState, "active", "Native unit is not active");
   assert.equal(unit.SubState, "running", "Native unit is not running");
   assert(Number(unit.MainPID) > 0, "Native unit has no MainPID");
-  assert.equal(unit.FragmentPath, `${home}/.config/systemd/user/openclaw-gateway.service`);
+  assert.equal(unit.FragmentPath, `${home}/.config/systemd/user/${unitName}`);
   assert(
     unit.ControlGroup.startsWith(`/user.slice/user-${uid}.slice/user@${uid}.service/`),
     "Gateway is outside the native user manager",
   );
-  assert(unit.ControlGroup.endsWith("/openclaw-gateway.service"));
+  assert(unit.ControlGroup.endsWith(`/${unitName}`));
 }
 
 export function inspectNativeSystemState({ state, uid, packageRoot }) {
