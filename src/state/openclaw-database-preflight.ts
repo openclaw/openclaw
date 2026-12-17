@@ -4,11 +4,15 @@ import type { DatabaseSync } from "node:sqlite";
 import { listGatewayOwnedAgentIds } from "../agents/agent-roster.js";
 import {
   listConfiguredSessionStoreAgentIds,
+  listConfiguredAgentDatabaseClaimants,
+  resolveConfiguredAgentDatabaseTargets,
+  selectConfiguredAgentDatabaseOwner,
   resolveConfiguredAgentDatabaseCandidatePaths,
 } from "../config/sessions/targets.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { isSqliteCorruptionError } from "../infra/sqlite-error-diagnostics.js";
 import { deferSqliteSnapshotCleanupAfterRead } from "../infra/sqlite-readonly-location-cleanup.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { runSqliteDeferredTransactionSync } from "../infra/sqlite-transaction.js";
@@ -24,6 +28,7 @@ import {
   listAgentDatabaseAdmissionRefusals,
   readAgentDatabaseCorruption,
   recordAgentDatabaseAdmissions,
+  skipUnownedAgentDatabaseCorruption,
 } from "./agent-database-admission.js";
 import { getAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
 import type {
@@ -124,6 +129,7 @@ export async function assertOpenClawDatabasesReady(
       ...(options.operation === "gateway-startup" || options.operation === "gateway-restart"
         ? { skipCorruptAgentStores: true }
         : {}),
+      ...(options.operation === "gateway-restart" ? { publishCorruptAgentRefusals: false } : {}),
       ...(options.operation === "doctor"
         ? {
             configuredAgentDatabaseTargets: options.configuredAgentDatabaseTargets,
@@ -463,14 +469,40 @@ export async function preflightOpenClawDatabaseSchemas(
     return false;
   });
   const skipCorrupt = options.skipCorruptAgentStores === true;
+  const configuredOwners =
+    skipCorrupt && admissionConfig
+      ? resolveConfiguredAgentDatabaseTargets(admissionConfig, {
+          env: options.env,
+          registeredDatabases,
+        })
+      : undefined;
   const recordInspectionFailure = (
     row: { agentId?: string; path: string },
     inspection: OpenClawDatabaseSchemaPreflight,
     error: unknown,
   ): boolean => {
+    const owner = configuredOwners
+      ? selectConfiguredAgentDatabaseOwner(
+          configuredOwners,
+          nodePath.resolve(row.path),
+          row.agentId,
+        )
+      : row.agentId;
+    if (skipCorrupt && !owner && configuredOwners && isSqliteCorruptionError(error)) {
+      skipUnownedAgentDatabaseCorruption(
+        row.path,
+        options.publishCorruptAgentRefusals === false ? undefined : error,
+        options.env,
+        listConfiguredAgentDatabaseClaimants(configuredOwners, nodePath.resolve(row.path)),
+      );
+      return true;
+    }
     const refused =
-      row.agentId && skipCorrupt
-        ? classifyAgentDatabaseFailure(row.agentId, row.path, error, { env: options.env })
+      owner && skipCorrupt
+        ? classifyAgentDatabaseFailure(owner, row.path, error, {
+            env: options.env,
+            publish: options.publishCorruptAgentRefusals,
+          })
         : error;
     if (
       skipCorrupt &&

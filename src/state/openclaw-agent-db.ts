@@ -228,7 +228,13 @@ function* openOpenClawAgentDatabaseSteps(
   if (!existingIdentity) {
     quarantineOrphanedSqliteSidecars(pathname);
   }
-  revalidateAgentDatabaseTerminalOpen(pathname);
+  try {
+    revalidateAgentDatabaseTerminalOpen(pathname);
+  } catch (error) {
+    throw error instanceof AgentDatabaseAdmissionError && error.refusal.agentId === agentId
+      ? classifyAgentDatabaseFailure(agentId, pathname, error, databaseOptions)
+      : error;
+  }
   const persistedFailure = readOpenClawDatabaseQuarantineFailure("agent", pathname, {
     env: databaseOptions.env,
   });

@@ -24,6 +24,7 @@ import {
 import { upsertAuthProfileWithLockOrThrow } from "../agents/auth-profiles/upsert-with-lock.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { EMPTY_LEGACY_SESSION_SURFACES } from "../plugins/legacy-session-surfaces.types.js";
+import { listAgentDatabaseAdmissionRefusals } from "../state/agent-database-admission.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../state/openclaw-agent-db-resources.js";
 import {
@@ -1014,4 +1015,25 @@ it("keeps shared auth detection strict unless Gateway start opts into skipping a
     warnings: [expect.stringContaining("--session-sqlite-agent main")],
   });
   expect(fs.readFileSync(fixture.sourcePath)).toEqual(before);
+});
+
+it("skips a corrupt legacy main auth source without refusing a main that moved away", async () => {
+  const fixture = await createEmptyFixture(true);
+  closeOpenClawAgentDatabasesForTest();
+  fs.writeFileSync(fixture.sourcePath, Buffer.alloc(4096, "X"));
+  const custom = path.join(tempDirs.make("openclaw-shared-auth-moved-"), "agents");
+  const config: OpenClawConfig = {
+    session: { store: path.join(custom, "{agentId}", "sessions", "sessions.json") },
+    agents: { entries: { main: { agentDir: path.join(custom, "main", "agent") } } },
+  };
+  const detected = await fixture.detect({ config, skipCorruptAgentStores: true });
+  expect(detected).toMatchObject({
+    hasLegacy: true,
+    refusal: { name: "SharedAuthStoreSourceInspectionError" },
+  });
+  expect(await fixture.migrate(detected)).toMatchObject({
+    changes: [],
+    warnings: [expect.stringContaining("Shared auth migration skipped")],
+  });
+  expect(listAgentDatabaseAdmissionRefusals({ env: fixture.env })).toEqual([]);
 });

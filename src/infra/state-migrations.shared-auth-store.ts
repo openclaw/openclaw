@@ -29,6 +29,10 @@ import {
   resolveAuthProfileDatabaseOwnerId,
 } from "../agents/auth-profiles/sqlite.js";
 import { resolveLegacyInheritedAuthAgentId } from "../agents/legacy-inherited-auth-dir.js";
+import {
+  resolveConfiguredAgentDatabaseTargets,
+  selectConfiguredAgentDatabaseOwner,
+} from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { AgentDatabaseAdmissionError } from "../state/agent-database-admission.js";
@@ -56,6 +60,7 @@ import {
   getNodeSqliteKysely,
 } from "./kysely-sync.js";
 import type { EngineConnection } from "./sql-connection.js";
+import { isSqliteCorruptionError } from "./sqlite-error-diagnostics.js";
 import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.js";
 import { withLegacyMigrationStateLock } from "./state-migrations.lock.js";
 import {
@@ -557,11 +562,25 @@ export async function detectSharedAuthStoreMigration(params: {
   if (params.doctorOnlyStateMigrations !== true) {
     return source;
   }
-  const readRows = (sourcePath: string, agentId = "main") =>
-    inspectSharedAuthLegacyRowsReadOnlyAsync(
+  let unownedFailure: unknown;
+  const readRows = async (sourcePath: string, agentId = "main") => {
+    const reader =
+      params.skipCorruptAgentStores &&
+      selectConfiguredAgentDatabaseOwner(
+        resolveConfiguredAgentDatabaseTargets(params.config ?? {}, { env }),
+        path.resolve(sourcePath),
+        agentId,
+      );
+    return await inspectSharedAuthLegacyRowsReadOnlyAsync(
       sourcePath,
-      params.skipCorruptAgentStores ? { ...params, agentId } : params,
-    );
+      reader ? { ...params, agentId: reader } : params,
+    ).catch((error: unknown) => {
+      if (params.skipCorruptAgentStores && !reader && isSqliteCorruptionError(error)) {
+        unownedFailure = error;
+      }
+      throw error;
+    });
+  };
   const inspect = () =>
     withOpenClawStateDatabaseReadSnapshot(
       async () => {
@@ -602,7 +621,10 @@ export async function detectSharedAuthStoreMigration(params: {
       ? withArtifactPreservingStateReads(inspect, { agentDatabases: true })
       : inspect()
   ).catch((error: unknown) => {
-    if (params.skipCorruptAgentStores && error instanceof AgentDatabaseAdmissionError) {
+    if (
+      (params.skipCorruptAgentStores && error instanceof AgentDatabaseAdmissionError) ||
+      (error === unownedFailure && error instanceof Error)
+    ) {
       return { ...source, hasLegacy: true, refusal: error };
     }
     throw error;

@@ -7,6 +7,7 @@ import {
   tryResolveAmbientOwnerAgentId,
   tryResolveLegacyCompatibilityAgentId,
 } from "../agents/agent-scope-config.js";
+import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { collectNestedErrorCandidates } from "../infra/error-graph-internal.js";
@@ -24,7 +25,7 @@ import {
 import { resolveUpdateRehearsalRoot } from "../infra/update-rehearsal-paths.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { normalizeAgentId } from "../routing/session-key.js";
+import { isValidAgentId, normalizeAgentId } from "../routing/session-key.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
 import { resolveAgentCreationClaimAgentId } from "./agent-creation-claim.js";
@@ -173,30 +174,85 @@ export function isAgentDatabaseCorruptionRefusal(refusal: AgentDatabaseAdmission
   return admissionRefusalParts(refusal).some((part) => corruptRefusalStates.has(part));
 }
 
-export function classifyAgentDatabaseFailure(
-  agentId: string,
+const UNOWNED_CORRUPTION = "UnownedAgentDatabaseCorruptionError";
+
+export function isAgentDatabaseCorruptionLatched(pathname: string): boolean {
+  const known = agentDatabaseTerminalOpens.peek(pathname);
+  return known instanceof AgentDatabaseAdmissionError || known?.name === UNOWNED_CORRUPTION;
+}
+
+export function skipUnownedAgentDatabaseCorruption(
   pathname: string,
   error: unknown,
-  options: AdmissionOptions = {},
-): unknown {
-  const known = readAgentDatabaseCorruption(pathname);
-  if (known || error instanceof AgentDatabaseAdmissionError || !isSqliteCorruptionError(error)) {
-    return known ?? error;
+  env: NodeJS.ProcessEnv = process.env,
+  claimants: readonly string[] = [],
+): void {
+  const message =
+    claimants.length > 1
+      ? `Skipped corrupt database ${pathname}: configured agents ${claimants.join(", ")} all select it, so it cannot be attributed to one of them. Give each agent its own database in the config, then run openclaw doctor to recover it.`
+      : `Skipped corrupt database ${pathname}: no configured agent uses it. Move it out of ${resolveStateDir(env)} or run openclaw doctor to inspect retained data.`;
+  if (error !== undefined && !agentDatabaseTerminalOpens.peek(pathname)) {
+    const failure = new Error(message, { cause: error });
+    failure.name = UNOWNED_CORRUPTION;
+    agentDatabaseTerminalOpens.record(pathname, failure);
   }
-  const resolved = path.resolve(pathname);
-  const refusal = createAgentDatabaseInspectionRefusal({
-    agentId: normalizeAgentId(agentId),
-    paths: [resolved],
-    reason: `database ${resolved} is corrupt: ${formatErrorMessage(error)}`,
-    cause: error,
-  });
-  const refused = new AgentDatabaseAdmissionError(refusal);
-  const key = stateKey(options);
-  corruptRefusalStates.set(refusal, key);
-  const indexKey = `${key}\0${refusal.agentId}`;
-  corruptByAgent.set(indexKey, (corruptByAgent.get(indexKey) ?? new Set()).add(refused));
-  agentDatabaseTerminalOpens.record(resolved, refused);
-  log.error(`Agent ${refusal.agentId} ${refusal.reason}. ${refusal.repairHint}`);
+  log.warn(message);
+}
+
+export function classifyAgentDatabaseFailure(
+  owner: string | undefined,
+  pathname: string,
+  error: unknown,
+  options: AdmissionOptions & { publish?: boolean } = {},
+): unknown {
+  const agentId = owner && isValidAgentId(owner) && normalizeAgentId(owner) === owner && owner;
+  let refused = readAgentDatabaseCorruption(pathname);
+  const publish = options.publish !== false;
+  if (refused && !agentId) {
+    if (publish) {
+      corruptByAgent
+        .get(`${corruptRefusalStates.get(refused.refusal)}\0${refused.refusal.agentId}`)
+        ?.delete(refused);
+    }
+    return error;
+  }
+  let failure = error;
+  if (
+    refused &&
+    agentId &&
+    refused.refusal.agentId !== agentId &&
+    isSqliteCorruptionError(refused.cause)
+  ) {
+    failure = refused.cause;
+    refused = undefined;
+  }
+  if (!refused) {
+    if (
+      !agentId ||
+      failure instanceof AgentDatabaseAdmissionError ||
+      !isSqliteCorruptionError(failure)
+    ) {
+      return error;
+    }
+    const resolved = path.resolve(pathname);
+    const refusal = createAgentDatabaseInspectionRefusal({
+      agentId,
+      paths: [resolved],
+      reason: `database ${resolved} is corrupt: ${formatErrorMessage(failure)}`,
+      cause: failure,
+    });
+    refused = new AgentDatabaseAdmissionError(refusal);
+    corruptRefusalStates.set(refusal, stateKey(options));
+    if (!publish) {
+      return refused;
+    }
+    agentDatabaseTerminalOpens.record(resolved, refused);
+    log.error(`Agent ${agentId} ${refusal.reason}. ${refusal.repairHint}`);
+  }
+  if (publish && refused.refusal.agentId === agentId) {
+    const indexKey = `${stateKey(options)}\0${agentId}`;
+    corruptByAgent.set(indexKey, (corruptByAgent.get(indexKey) ?? new Set()).add(refused));
+  }
   return refused;
 }
 
