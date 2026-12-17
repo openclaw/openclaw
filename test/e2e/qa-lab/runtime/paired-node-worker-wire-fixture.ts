@@ -34,6 +34,7 @@ import {
   NODE_WORKSPACE_GIT_INSPECTION_VERSION,
   NODE_WORKSPACE_RESULT_VERSION,
 } from "../../../../src/infra/node-runner-inventory.js";
+import { createNodeInvokeResponder } from "../../../../src/node-host/client.js";
 import {
   coerceNodeInvokeInputPayload,
   coerceNodeInvokeCancelPayload,
@@ -517,6 +518,7 @@ export async function createPairedNodeWorkerHost(
   let pluginRuntime:
     | ReturnType<NonNullable<WireWorkerHostOptions["pluginRuntime"]>["start"]>
     | undefined;
+  let pluginRuntimeStopping = false;
   const invokeTasks = new Set<Promise<void>>();
   const invokeErrors: unknown[] = [];
   const commands: string[] = [];
@@ -648,6 +650,7 @@ export async function createPairedNodeWorkerHost(
       return;
     }
     const receiver = client;
+    const receiverRuntime = pluginRuntime;
     const frame = event.payload as NodeInvokeRequestPayload;
     commands.push(frame.command);
     frames.push(frame);
@@ -658,27 +661,38 @@ export async function createPairedNodeWorkerHost(
         : undefined;
     const task = Promise.resolve()
       .then(async () => await options.beforeInvoke?.(frame, host))
-      .then(
-        async () =>
-          await (options.pluginRuntime?.manifest.commands.includes(frame.command)
-            ? pluginRuntime!.invoke(frame)
-            : handleInvoke(frame, receiver, { current: async () => [] }, undefined, {
-                ...(sandboxIo
-                  ? {
-                      pluginCommandIo: sandboxIo.io,
-                      flushPluginCommandIo: sandboxIo.drain,
-                      signal: sandboxIo.signal,
-                    }
-                  : {}),
-                workerBundleInstaller: bundleInstaller,
-                workerSupervisor: supervisor,
-                workerWorkspace: workspace,
-                gatewayUrl:
-                  frame.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND
-                    ? (options.workerGatewayUrl ?? options.gateway.wsUrl)
-                    : (options.workspaceGatewayUrl?.(frame) ?? options.gateway.wsUrl),
-              })),
-      )
+      .then(async () => {
+        if (options.pluginRuntime?.manifest.commands.includes(frame.command)) {
+          if (
+            closing ||
+            pluginRuntimeStopping ||
+            !receiverRuntime ||
+            receiverRuntime !== pluginRuntime
+          ) {
+            const error = new Error("paired worker plugin runtime is unavailable");
+            await createNodeInvokeResponder(receiver, frame).error("UNAVAILABLE", error.message);
+            throw error;
+          }
+          await receiverRuntime.invoke(frame);
+          return;
+        }
+        await handleInvoke(frame, receiver, { current: async () => [] }, undefined, {
+          ...(sandboxIo
+            ? {
+                pluginCommandIo: sandboxIo.io,
+                flushPluginCommandIo: sandboxIo.drain,
+                signal: sandboxIo.signal,
+              }
+            : {}),
+          workerBundleInstaller: bundleInstaller,
+          workerSupervisor: supervisor,
+          workerWorkspace: workspace,
+          gatewayUrl:
+            frame.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND
+              ? (options.workerGatewayUrl ?? options.gateway.wsUrl)
+              : (options.workspaceGatewayUrl?.(frame) ?? options.gateway.wsUrl),
+        });
+      })
       .then(
         async () => await sandboxIo?.close(),
         async (error: unknown) => {
@@ -757,6 +771,7 @@ export async function createPairedNodeWorkerHost(
       client = await open();
     }
     pluginRuntime = options.pluginRuntime?.start({ client });
+    pluginRuntimeStopping = false;
     await host.publishInventory();
   };
   const drainInvokeTasks = async () => {
@@ -813,8 +828,12 @@ export async function createPairedNodeWorkerHost(
       }
     },
     async stopPluginCommands() {
-      await pluginRuntime?.close();
-      pluginRuntime = undefined;
+      const current = pluginRuntime;
+      pluginRuntimeStopping = true;
+      await current?.close();
+      if (pluginRuntime === current) {
+        pluginRuntime = undefined;
+      }
     },
     async waitForInvokes() {
       await drainInvokeTasks();
@@ -847,6 +866,7 @@ export async function createPairedNodeWorkerHost(
     },
     async stop() {
       closing = true;
+      pluginRuntimeStopping = true;
       const cancellation = pluginRuntime?.cancelAll();
       const current = client;
       client = undefined;
@@ -856,7 +876,7 @@ export async function createPairedNodeWorkerHost(
         current?.stopAndWait({ timeoutMs: 2_000 }) ?? Promise.resolve(),
       ]);
       await drainInvokeTasks();
-      const cleanup = await Promise.allSettled([supervisor.close(), pluginRuntime?.close()]);
+      const cleanup = await Promise.allSettled([supervisor.close(), host.stopPluginCommands()]);
       const failures = [...connectionCleanup, ...cleanup].flatMap((result) =>
         result.status === "rejected" ? [result.reason] : [],
       );

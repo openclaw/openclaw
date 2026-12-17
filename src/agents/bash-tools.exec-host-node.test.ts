@@ -27,6 +27,7 @@ type MockAllowlistSegment = {
   argv: string[];
 };
 type MockAllowlistResult = {
+  uncertainCwd?: boolean;
   allowlistMatches: unknown[];
   analysisOk: boolean;
   allowlistSatisfied: boolean;
@@ -1311,6 +1312,33 @@ describe("executeNodeHostCommand", () => {
     expect(evalEnvs.length).toBeGreaterThanOrEqual(2);
     expect(evalEnvs.every((env) => env?.PATH === "" && env?.Path === "")).toBe(true);
     await vi.waitFor(() => expect(approvalDecisionMock).toHaveBeenCalledTimes(1));
+  });
+
+  it("withholds node command markers and reusable coverage after a directory change", async () => {
+    const command = "cd /tmp && /bin/pwd";
+    mockGateway({ approvals: { version: 1, agents: {} } });
+    nodeApprovalsMock.mockReturnValue(
+      createNodeApprovals([
+        { pattern: nodeCommandMarker, source: "allow-always" },
+        { pattern: "/bin/pwd", source: "allow-always" },
+      ]),
+    );
+    allowlistMock.mockReturnValue({
+      ...analysis([segment(["cd", "/tmp"]), segment(["/bin/pwd"])], {
+        segmentAllowlistEntries: [null, null],
+      }),
+      uncertainCwd: true,
+    });
+    patternCoverageMock.mockReturnValue({ complete: true, patterns: [{ pattern: "/bin/pwd" }] });
+    setHostPolicy("allowlist", "on-miss");
+    approvalDecisionMock.mockRejectedValue(new Error("approval request failed"));
+    await expect(runNode({ command, security: "allowlist", ask: "on-miss" })).rejects.toThrow(
+      "exec denied: request-failed",
+    );
+    expect(commandMarkerMock).not.toHaveBeenCalled();
+    expect(persistenceMock).toHaveBeenCalledWith(expect.objectContaining({ uncertainCwd: true }));
+    expect(registerApprovalMock).toHaveBeenCalledTimes(1);
+    expectNoSystemRun();
   });
 
   it("reuses exact node allow-always command entries for prechecks", async () => {

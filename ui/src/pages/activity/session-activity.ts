@@ -112,12 +112,13 @@ export function reconcileSessionActivityRead(
   provenance: ActivityRowProvenance,
   revision: number,
 ): SessionsListResult {
-  const held = new Map(
-    (previous?.sessions ?? []).flatMap((row) => {
-      const identity = provenance.identity(row);
-      return identity ? [[identity, row] as const] : [];
-    }),
-  );
+  const held = new Map<string, GatewaySessionRow>();
+  for (const row of previous?.sessions ?? []) {
+    const identity = provenance.identity(row);
+    if (identity) {
+      held.set(identity, row);
+    }
+  }
   let orderChanged = false;
   const sessions = incoming.sessions.map((row) => {
     const identity = held.size ? provenance.identity(row) : null;

@@ -451,7 +451,10 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
     input.preparedUserTurnMessage as { timestamp?: unknown } | undefined
   )?.timestamp;
   const heartbeatFiltered = filterHeartbeatTranscriptArtifacts(input.messages);
-  let sessionMessages = normalizeAssistantReplayContent(heartbeatFiltered);
+  let sessionMessages = normalizeAssistantReplayContent(
+    heartbeatFiltered,
+    input.isRawModelRun ? undefined : input.preparedUserTurnMessage,
+  );
   if (sessionMessages !== heartbeatFiltered || sessionMessages.length < input.messages.length) {
     input.replaceSessionMessages(sessionMessages);
   } else {
