@@ -1273,10 +1273,11 @@ describe("session tool surface", () => {
       await persistSessionSystemPrompt(fixture.state, (type, data) =>
         sessionManager.appendCustomEntryAsync(type, data),
       );
-      const flush = (currentLean: boolean) =>
+      const flush = (currentLean: boolean, supportsTools = true) =>
         prepareMemoryFlushPrefix(
           {
             ...searchAttempt(currentLean),
+            model: { ...searchModel, compat: { ...searchModel.compat, supportsTools } },
             sessionManager,
             sessionPersistence: "detached",
             prompt: "Save.",
@@ -1287,6 +1288,7 @@ describe("session tool surface", () => {
       fixture.reload();
       expect(flush(lean)?.memoryFlushPin.prefix).toBe("Base.");
       expect(flush(!lean)).toBeUndefined();
+      expect(flush(lean, false)).toBeUndefined();
     },
   );
 

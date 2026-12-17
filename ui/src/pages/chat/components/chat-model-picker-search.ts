@@ -224,3 +224,12 @@ export function clearChatModelSearchOnEscape(event: KeyboardEvent): boolean {
 export function handleModelPickerKeydown(event: KeyboardEvent): void {
   chatModelSearchState(event.currentTarget)?.view?.onPickerKeydown(event);
 }
+
+const acpProviderTabs = new Map([
+  ["acp-copilot", "github-copilot"],
+  ["acp-opencode", "opencode"],
+  ["acp-qwen", "qwen"],
+  ["acp-vibe", "mistral"],
+]);
+
+export const modelProviderTab = (provider: string) => acpProviderTabs.get(provider) ?? provider;

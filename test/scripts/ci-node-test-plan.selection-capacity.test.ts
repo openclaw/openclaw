@@ -8,6 +8,7 @@ import { nodeTestVolumeEnvironment } from "../../scripts/lib/ci-node-test-groups
 import * as inventoryOwner from "../../scripts/lib/ci-node-test-inventory.mts";
 import {
   createNodeTestShardBundles,
+  createNodeTestVolumeBaseline,
   hasCompleteStartupCorpusCoverage,
   resolveStartupCorpusTestFiles,
   createSelectedNodeTestShardBundles,
@@ -34,23 +35,23 @@ it("retains the original eligible denominator across selected subsets and runtim
   ];
   const siblingConfig = "test/vitest/vitest.gateway-server-isolated.config.ts";
   const sibling = "src/gateway/gateway.prompt-cache.test.ts";
+  const eligibility = {
+    changedPaths: [...files, sibling],
+    includeReleaseOnlyRuntimeTests: false,
+    includePrExemptRuntimeTests: false,
+  };
   const volumeContext: NodeTestVolumeContext = {
     revision: "a".repeat(40),
     runtimePolicy: "dual-all" as const,
-    eligibility: {
-      changedPaths: [...files, sibling],
-      includeReleaseOnlyRuntimeTests: false,
-      includePrExemptRuntimeTests: false,
-    },
-    fullPlan: () =>
-      createNodeTestShardBundles({
-        ...volumeContext.eligibility,
-        runnerBackend: "hybrid",
-        compactMode: "pull-request",
-        includeReleaseOnlyPluginShards: false,
-        includeReleaseOnlyToolingShards: false,
-        includeProofTests: false,
-      }),
+    eligibility,
+    fullPlan: createNodeTestVolumeBaseline({
+      ...eligibility,
+      runnerBackend: "hybrid",
+      compactMode: "pull-request",
+      includeReleaseOnlyPluginShards: false,
+      includeReleaseOnlyToolingShards: false,
+      includeProofTests: false,
+    }),
   };
   const eligible = (name: string) =>
     inventoryOwner

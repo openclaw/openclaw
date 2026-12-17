@@ -17,6 +17,7 @@ import {
 export type { CodeModeApiVirtualFile } from "./code-mode-mcp-api.js";
 
 const FORBIDDEN_NAMESPACE_PATH_SEGMENTS = new Set(["__proto__", "constructor", "prototype"]);
+const MAX_INLINE_MCP_SERVER_CHARS = 2_000;
 const NAMESPACE_PATH_KEY_SEPARATOR = "\u0000";
 const RESERVED_NAMESPACE_GLOBALS = new Set([
   "ALL_TOOLS",
@@ -437,16 +438,32 @@ export function describeCodeModeNamespacesForPrompt(
   if (!plan) {
     return "";
   }
-  const servers = [...plan.servers.values()]
-    .toSorted((a, b) => a.identifier.localeCompare(b.identifier))
-    .map((server) => {
-      const nodeLabel = server.node ? mcpNodeLabel(server.node) : undefined;
-      return `${server.identifier}${nodeLabel ? ` (node: ${nodeLabel})` : ""}`;
-    });
+  // The callable index has its own budget. Keep complete names here so the model
+  // never sees a truncated identifier or half of a node label as a server.
+  const servers = [...plan.servers.values()].toSorted((a, b) =>
+    a.identifier.localeCompare(b.identifier),
+  );
+  let visible = "";
+  let shortened = "";
+  for (const [index, server] of servers.entries()) {
+    const nodeLabel = server.node ? mcpNodeLabel(server.node) : undefined;
+    const label = `${server.identifier}${nodeLabel ? ` (node: ${nodeLabel})` : ""}`;
+    const separator = visible ? ", " : "";
+    // Keep a complete fallback, including its notice, without shortening lists that fit.
+    const notice = `${separator}${servers.length - index}${index ? " more" : ""} in mcp/index.d.ts`;
+    if (visible.length + notice.length <= MAX_INLINE_MCP_SERVER_CHARS) {
+      shortened = visible + notice;
+    }
+    if (visible.length + separator.length + label.length > MAX_INLINE_MCP_SERVER_CHARS) {
+      visible = shortened;
+      break;
+    }
+    visible += separator + label;
+  }
   return [
     "MCP namespace globals are available in code mode:",
     "- MCP: MCP server tools grouped by server.",
-    `Read API files such as mcp/index.d.ts and mcp/<server>.d.ts for TypeScript-style MCP headers; visible servers: ${servers.join(", ")}. Node-backed name collisions use a sanitized node-id fragment prefix.`,
+    `Read API files such as mcp/index.d.ts and mcp/<server>.d.ts for TypeScript-style MCP headers; visible servers: ${visible}. Node-backed name collisions use a sanitized node-id fragment prefix.`,
     "Search native and MCP tools by task with catalog.search(query). MCP handles expose callableName, apiPath, and describe() for the exact header and schema. Call the handle or MCP.<server>.<tool>({ ...input }) with one object argument matching the header.",
   ].join("\n");
 }

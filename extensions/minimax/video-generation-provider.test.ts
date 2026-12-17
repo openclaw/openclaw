@@ -308,6 +308,7 @@ describe("minimax video generation provider", () => {
           enabled: true,
           maxVideos: 1,
           maxInputImages: 1,
+          supportedImageRoles: ["first_frame"],
           maxDurationSeconds: 10,
           supportedDurationSeconds: [6, 10],
           resolutions: ["768P", "1080P"],

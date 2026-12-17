@@ -2088,46 +2088,55 @@ class WearChatEventFlowTest {
     }
 
   @Test
-  fun retryOfCancelledInputSendsTheSameTextOnceWithAFreshKey() =
-    withFlow { flow ->
-      flow.sendFails = true
-      flow.send()
-      val cancelled = flow.runId
-      flow.sendErrorCode = "chat-input-cancelled"
-      val rejection = CompletableDeferred<Unit>()
-      flow.sendGate = rejection
-      flow.send()
-      flow.sendFails = false
-      rejection.complete(Unit)
-      flow.idle()
-      assertTrue(flow.runId != cancelled)
-      assertEquals(listOf(cancelled, cancelled, flow.runId), flow.sentRunIds)
-      assertEquals(listOf("Hello", "Hello", "Hello"), flow.sentMessages)
-      assertEquals(flow.runId, flow.state.pendingReply?.runId)
-      assertNull(flow.state.failure)
+  @Config(qualifiers = "w400dp-h800dp-mdpi")
+  fun retryOfTerminalInputSendsTheSameTextOnceWithAFreshKey() {
+    for (code in listOf("chat-input-cancelled", "chat-input-failed")) {
+      withFlow { flow ->
+        flow.observeApp()
+        flow.sendFails = true
+        flow.submitFromApp("Hello")
+        val original = flow.runId
+        flow.clickAppAction("Send again", inDialog = true)
+        flow.idle()
+        assertEquals("An ambiguous failure must preserve the original request", listOf(original, original), flow.sentRunIds)
+
+        flow.sendFails = false
+        flow.failedSendRunId = original
+        flow.sendErrorCode = code
+        flow.clickAppAction("Send again", inDialog = true)
+        flow.idle()
+        assertTrue("Send again must start new work after $code", flow.runId != original)
+        assertEquals(listOf(original, original, original, flow.runId), flow.sentRunIds)
+        assertEquals(listOf("Hello", "Hello", "Hello", "Hello"), flow.sentMessages)
+        assertEquals(flow.runId, flow.state.pendingReply?.runId)
+        assertNull(flow.state.failure)
+      }
     }
+  }
 
   @Test
-  fun stopDuringCancelledReplayNeverStartsAReplacement() {
-    for (stopAnswersFirst in listOf(false, true)) {
-      withFlow { flow ->
-        flow.sendFails = true
-        flow.send()
-        val cancelled = flow.runId
-        flow.sendErrorCode = "chat-input-cancelled"
-        flow.sendGate = CompletableDeferred()
-        flow.send()
-        flow.abortAccepted = !stopAnswersFirst
-        if (!stopAnswersFirst) flow.abortGate = CompletableDeferred()
-        flow.vm.abort()
-        flow.idle()
-        flow.sendGate?.complete(Unit)
-        flow.idle()
-        flow.abortGate?.complete(Unit)
-        flow.idle()
-        assertEquals(listOf(cancelled, cancelled), flow.sentRunIds)
-        assertNull(flow.vm.drafts.value[flow.state.draftTarget])
-        assertEquals(WearReplyOutcome.Canceled, flow.state.replyCompletion?.outcome)
+  fun stopDuringTerminalReplayNeverStartsAReplacement() {
+    for (code in listOf("chat-input-cancelled", "chat-input-failed")) {
+      for (stopAnswersFirst in listOf(false, true)) {
+        withFlow { flow ->
+          flow.sendFails = true
+          flow.send()
+          val original = flow.runId
+          flow.sendErrorCode = code
+          flow.sendGate = CompletableDeferred()
+          flow.send()
+          flow.abortAccepted = !stopAnswersFirst
+          if (!stopAnswersFirst) flow.abortGate = CompletableDeferred()
+          flow.vm.abort()
+          flow.idle()
+          flow.sendGate?.complete(Unit)
+          flow.idle()
+          flow.abortGate?.complete(Unit)
+          flow.idle()
+          assertEquals(listOf(original, original), flow.sentRunIds)
+          assertNull(flow.vm.drafts.value[flow.state.draftTarget])
+          assertEquals(WearReplyOutcome.Canceled, flow.state.replyCompletion?.outcome)
+        }
       }
     }
   }

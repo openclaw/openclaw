@@ -1,7 +1,7 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import {
   PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH,
   PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH,
@@ -26,9 +26,7 @@ export async function restoreBundledFiles(root: string): Promise<number> {
     await Promise.all(
       inventory.map(async (file) => {
         const bytes = await fs.readFile(path.join(root, file.path)).catch(() => undefined);
-        return bytes && createHash("sha256").update(bytes).digest("hex") === file.sha256
-          ? null
-          : file;
+        return bytes && sha256Hex(bytes) === file.sha256 ? null : file;
       }),
     )
   ).filter((file) => file !== null);
@@ -50,7 +48,7 @@ export async function restoreBundledFiles(root: string): Promise<number> {
       !Number.isInteger(entry.mode) ||
       entry.mode < 0 ||
       entry.mode > 0o777 ||
-      createHash("sha256").update(bytes).digest("hex") !== file.sha256
+      sha256Hex(bytes) !== file.sha256
     ) {
       throw new Error("the bundled repair payload does not match " + file.path);
     }
