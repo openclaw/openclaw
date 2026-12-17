@@ -356,7 +356,9 @@ export async function readInstalledSkill(
   }
   if (readers !== undefined) {
     if (!isRecord(readers) || !Array.isArray(readers.skills) || !readers.skills.includes(name)) {
-      throw new ToolInputError("This skill was not approved for the Scribe. Choose an approved skill.");
+      throw new ToolInputError(
+        "This skill was not approved for the Scribe. Choose an approved skill.",
+      );
     }
     const source = await skill.resolveReaderSource?.();
     const approved = isRecord(readers.clawhub)
