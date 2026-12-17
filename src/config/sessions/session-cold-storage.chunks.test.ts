@@ -19,7 +19,7 @@ import { loadTranscriptEventsSync } from "./session-accessor.sqlite-read.js";
 import { resetSessionStore } from "./session-accessor.sqlite-reset.js";
 import * as sessionWrites from "./session-accessor.sqlite-scope.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
-import { embedSessionColdArchivesInSnapshot } from "./session-cold-storage-backup.js";
+import { prepareSessionArchiveSnapshot } from "./session-cold-storage-backup.js";
 import {
   hashSessionColdChunks,
   iterateSessionColdRecords,
@@ -561,9 +561,8 @@ it("rolls back pending chunk writes when the snapshot parent cannot be embedded"
   database.exec(
     "CREATE TRIGGER refuse_parent BEFORE UPDATE OF storage ON session_transcript_cold_archives BEGIN SELECT RAISE(ABORT, 'refused parent'); END",
   );
-  await expect(
-    embedSessionColdArchivesInSnapshot({ database, sourceStorePath: fixture.scope.storePath }),
-  ).rejects.toThrow("refused parent");
+  const embed = await prepareSessionArchiveSnapshot(fixture.scope.storePath);
+  await expect(embed(database)).rejects.toThrow("refused parent");
   expect(
     database
       .prepare(
@@ -581,10 +580,8 @@ it("embeds every chunk for a self-contained backup and re-externalizes it", asyn
   clearNodeSqliteKyselyCacheForDatabase(database);
   const hostPrepare = vi.spyOn(database, "prepare");
   try {
-    await embedSessionColdArchivesInSnapshot({
-      database,
-      sourceStorePath: fixture.scope.storePath,
-    });
+    const embed = await prepareSessionArchiveSnapshot(fixture.scope.storePath);
+    await embed(database);
     expect(
       hostPrepare.mock.calls.filter(([statement]) =>
         statement.includes("session_transcript_cold_archive"),

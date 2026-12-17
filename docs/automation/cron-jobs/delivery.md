@@ -121,7 +121,7 @@ Channel announcements retry transient failures only when no payload may have rea
 
 ### Message tool sends
 
-For isolated jobs, if a chat route is available the agent can use the `message` tool even with `--no-deliver`. If it sends to the configured or current target, the fallback announce is skipped. Otherwise `announce`, `webhook`, and `none` only control what happens to the final reply.
+For isolated jobs, if a chat route is available the agent can use the `message` tool even with `--no-deliver`. If it sends to the configured or current target, the fallback announce is skipped, unless every such send was a progress update (`final: false`). Otherwise `announce`, `webhook`, and `none` only control what happens to the final reply.
 
 - A send does not end the turn unless it sets `final: true`, so later steps still run.
 - A job can use its agent’s own Telegram bots, shared bots, and bots without an account-wide agent binding. On another agent’s bot it can post only to chats or topics bound to its agent; a wildcard peer binding (for example `peer: { kind: "group", id: "*" }`) covers chats of that kind, and a more-specific binding to another agent wins. This applies to every session target and each broadcast destination.

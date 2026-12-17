@@ -15,7 +15,7 @@ Run `openclaw automations --help` for the full command surface. See [Automations
 </Tip>
 
 <Note>
-All automation mutations (`add`/`create`, `edit`, `remove`, `run`) require `operator.admin`. Command-payload runs execute directly in the Gateway process, not as an agent `tools.exec` tool call. `tools.exec.*` and exec approvals still govern model-visible exec tools.
+With `operator.write`, owners can run, edit, pause, resume or remove their jobs. Creation and managing other jobs require `operator.admin`. CLI scratch commands still request `operator.admin`; direct owner scratch writes require `operator.write`. Command jobs run in the Gateway, not through agent `tools.exec` or its approvals.
 </Note>
 
 Every automation subcommand accepts the shared Gateway connection options. Use
@@ -215,7 +215,7 @@ Isolated `automations add` jobs default to `--announce` delivery. Use `--no-deli
 Isolated automation chat delivery is shared between the agent and the runner:
 
 - The agent can send directly using the `message` tool when a chat route is available.
-- `announce` sends the final result unless a verified matching send already did so, then adds confirmed delivery to the destination chat's transcript.
+- `announce` sends the final result unless a verified matching send already did so (progress sends with `final: false` don't count), then adds confirmed delivery to the destination chat's transcript.
 - `webhook` posts the finished payload to a URL.
 - `none` disables automatic conversation results and external notifications.
 

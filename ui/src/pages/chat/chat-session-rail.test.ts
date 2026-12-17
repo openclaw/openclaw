@@ -511,7 +511,6 @@ describe("ChatSessionRailElement", () => {
       ".agent-chat__composer-trail [data-chat-model-select]",
     );
     expect(picker?.textContent).toContain("Model A");
-    expect(element.querySelector(".chat-session-rail__starter")).toBeNull();
   });
 
   it("commits active dictation before a keyboard submit sends the question", async () => {

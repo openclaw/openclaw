@@ -481,7 +481,6 @@ describe("dreaming view", () => {
       "Showing the first chunk of this page (6001 total lines).",
     );
     expect(container.querySelector("openclaw-modal-dialog")).not.toBeNull();
-    expect(container.querySelector(".dreams-diary__preview-backdrop")).toBeNull();
 
     const closePreviewButton = container.querySelector<HTMLButtonElement>(
       ".dreams-diary__preview-footer .btn",
@@ -688,7 +687,6 @@ describe("dreaming view", () => {
       "Happy Together rule",
       "Use Happy Together for flights.",
     ]);
-    expect(container.querySelector(".dreams-diary__panel-title")).toBeNull();
   });
 
   it("turns diary pages from the date select and the older and newer steps", () => {

@@ -36,7 +36,7 @@ How the Gateway scheduler runs a job, what it keeps between runs, and how a repe
 <AccordionGroup>
   <Accordion title="Isolated run hardening">
     - Isolated runs close tracked browser tabs and processes for their `cron:<jobId>` session and dispose bundled MCP runtimes on completion. Cleanup failures do not change the result.
-    - An isolated run waits for its spawned subagents, and receives a background command's result only through `sessions_yield`. Commands still running at the end are listed in run diagnostics (read them with `process log`); `deleteAfterRun` stops them. After the run ends, new turns on its session are refused with `cron run has ended; inspect the result in its run record`.
+    - An isolated run waits for its spawned subagents, receives authorized `github_publish` results in the same turn, and receives a background command's result only through `sessions_yield`. Commands still running at the end are listed in run diagnostics (read them with `process log`); `deleteAfterRun` stops them. After the run ends, new turns on its session are refused with `cron run has ended; inspect the result in its run record`.
     - Isolated runs with the self-cleanup grant can read scheduler status, their own job and its run history, and remove only their own job.
     - If the first result is only an interim status (`on it`, `pulling everything together`) and no subagent owns the final answer, OpenClaw re-prompts once for the real result. Run totals include both prompts.
     - Execution denials (including node-host `UNAVAILABLE` wrappers around `SYSTEM_RUN_DENIED` or `INVALID_REQUEST`) are reported as failures, not green runs. Agent failures with no reply payload count as job errors.

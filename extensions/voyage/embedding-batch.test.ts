@@ -139,6 +139,55 @@ it("preserves real default requests, grouping, and configured query parameters",
   ]);
 });
 
+it("keeps query, indexing, batch and cache dimensions in sync", async () => {
+  const model = "voyage-4-large";
+  const vector = Array.from({ length: 256 }, () => 1);
+  const body = { data: [{ index: 0, embedding: vector }] };
+  const { baseUrl, received } = await serve({
+    ...batchResponses,
+    embeddings: body,
+    "files/output-0/content": { custom_id: "0", response: { status_code: 200, body } },
+  });
+  const create = (dimensions?: number) =>
+    voyageMemoryEmbeddingProviderAdapter.create({
+      config: {},
+      provider: "voyage",
+      model,
+      fallback: "none",
+      dimensions,
+      remote: { baseUrl, apiKey: "voyage-loopback-key" },
+    });
+  const { provider, runtime } = await create(256);
+  assert(provider && runtime?.batchEmbed);
+  await expect(provider.embed("question", { inputType: "query" })).resolves.toEqual(vector);
+  await expect(provider.embedBatch(["page"])).resolves.toEqual([vector]);
+  await expect(
+    runtime.batchEmbed({
+      agentId: "main",
+      chunks: [{ text: "page" }],
+      wait: true,
+      pollIntervalMs: 1,
+      timeoutMs: 60_000,
+      concurrency: 1,
+      debug: () => {},
+    }),
+  ).resolves.toEqual([vector]);
+  const document = { model, input_type: "document", output_dimension: 256 };
+  expect(received.slice(0, 2)).toEqual([
+    ["embeddings", { model, input: ["question"], input_type: "query", output_dimension: 256 }],
+    ["embeddings", { ...document, input: ["page"] }],
+  ]);
+  expect(received[3]).toMatchObject(["batches", { request_params: document }]);
+  expect(provider.dimensions).toBe(256);
+  const defaults = (await create()).runtime?.cacheKeyData;
+  expect(defaults).not.toHaveProperty("outputDimensionality");
+  expect(runtime.cacheKeyData).toEqual({ ...defaults, outputDimensionality: 256 });
+  expect((await create(512)).runtime?.cacheKeyData).toEqual({
+    ...defaults,
+    outputDimensionality: 512,
+  });
+});
+
 it.each(["output", "error"] as const)("preserves real batch %s requests", async (kind) => {
   const { baseUrl, received } = await serve({
     ...batchResponses,
