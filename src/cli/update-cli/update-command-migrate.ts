@@ -38,6 +38,7 @@ import {
 import { createUpdateRun, recordUpdateRunDiagnostic } from "../../infra/update-run-ledger.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
+import { isAgentDatabaseCorruptionRefusal } from "../../state/agent-database-admission.js";
 import { withArtifactPreservingStateReads } from "../../state/artifact-preserving-state-reads.js";
 import { VERSION } from "../../version.js";
 import { measureGatewayBootstrapStep } from "../startup-trace.js";
@@ -299,7 +300,7 @@ export async function updateMigrateCommand(backupRoot: string): Promise<void> {
     if (
       hasSchemaRefusal(migrated) ||
       migrated.pendingMigrations?.length ||
-      migrated.agentRefusals?.length
+      migrated.agentRefusals?.some((refusal) => !isAgentDatabaseCorruptionRefusal(refusal))
     ) {
       throw new Error(
         "Doctor did not complete the candidate database migrations; the recovery backup was retained.",

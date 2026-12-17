@@ -21,6 +21,7 @@ import {
   createAgentDatabaseInspectionRefusal,
   inspectAgentDatabaseAdmission,
   isAgentDatabaseCorruptionRefusal,
+  readAgentDatabaseCorruption,
   recordAgentDatabaseAdmissions,
 } from "./agent-database-admission.js";
 import { getAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
@@ -480,6 +481,10 @@ export async function preflightOpenClawDatabaseSchemas(
     async (row, inspection, claimAgentTarget, inspectSchema) => {
       const agentPath = row.path;
       if (refusalOwner?.reuseRefusal(row, inspection, priorRefusals)) {
+        return undefined;
+      }
+      const known = readAgentDatabaseCorruption(agentPath);
+      if (known && recordInspectionFailure(row, inspection, known)) {
         return undefined;
       }
       const { presence } = row;

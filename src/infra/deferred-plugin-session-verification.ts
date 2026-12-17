@@ -85,15 +85,11 @@ export async function verifyDeferredSessionDatabase(params: {
   verifiedSourcePaths?: ReadonlySet<string>;
   onEmptySource?: (sourcePath: string, reason: string) => void;
   assertCurrent: () => void;
-  integrityCheck?: "quick" | "full";
-  integrityOk?: boolean;
+  integrityOk: boolean;
 }): Promise<void> {
   const target = { ...params.target, sqlitePath: params.sqlitePath };
   const snapshot = readOnlySqliteValidationSnapshot(target);
-  const integrityOk =
-    params.integrityOk ??
-    (!params.integrityCheck || deferredSessionDatabaseIntegrityOk(target, params.integrityCheck));
-  if (!snapshot.ok || !integrityOk) {
+  if (!snapshot.ok || !params.integrityOk) {
     throw new Error(
       `Cannot verify retained session history against ${params.sqlitePath}; inspect SQLite integrity with ${formatCliCommand("openclaw doctor --session-sqlite validate", params.env)}. Sources remain protected.`,
     );
