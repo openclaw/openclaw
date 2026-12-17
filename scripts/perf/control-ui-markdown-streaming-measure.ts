@@ -32,6 +32,7 @@ type ScenarioResult = {
   deltas: number;
   measuredDeltas: number;
   prePreserved: boolean;
+  finalHtmlLen: number;
   finalHtmlSha256: string;
   streamingFinalParity: boolean;
   renderMs: Stats;
@@ -162,17 +163,20 @@ async function startSseStub(
         ? (raw as ScenarioName)
         : "fence4";
       const chunks = buildChunks(scenario, paragraphs, appendPairs);
+      const prefixChunkCount = buildChunks(scenario, paragraphs, 0).length;
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
       void (async () => {
-        for (const chunk of chunks) {
+        for (let i = 0; i < chunks.length; i++) {
+          const chunk = chunks[i]!;
           if (res.writableEnded || res.destroyed) {
             return;
           }
           res.write(
             `data: ${JSON.stringify({ id: "cmpl-perf", object: "chat.completion.chunk", created: 1700000000, model: "m1", choices: [{ index: 0, delta: { content: chunk }, finish_reason: null }] })}\n\n`,
           );
+          const delayMs = i === prefixChunkCount - 1 ? Math.max(chunkMs, 1000) : chunkMs;
           await new Promise<void>((resolve) => {
-            setTimeout(resolve, chunkMs);
+            setTimeout(resolve, delayMs);
           });
         }
         if (!res.writableEnded && !res.destroyed) {
@@ -442,6 +446,7 @@ async function runSinglePass(options: {
         deltas: raw.deltas,
         measuredDeltas: raw.measuredDeltas,
         prePreserved: raw.prePreserved,
+        finalHtmlLen: raw.finalHtml.length,
         finalHtmlSha256: sha256(raw.finalHtml),
         streamingFinalParity: raw.streamingHtml === raw.finalHtml,
         renderMs: computeStats(raw.renderSamples),
@@ -678,6 +683,10 @@ for (const s of scenarios) {
     throw new Error(`Unknown scenario: ${s}`);
   }
 }
+const traceCase = values["trace-case"] as ScenarioName;
+if (!ALL_SCENARIOS.includes(traceCase)) {
+  throw new Error(`Unknown --trace-case: ${values["trace-case"]}`);
+}
 
 const servers: http.Server[] = [];
 if (values["stub-port"]) {
@@ -717,7 +726,6 @@ try {
 
   let report: unknown;
   if (values.trace) {
-    const traceCase = values["trace-case"] as ScenarioName;
     const traces = [];
     for (const target of targets) {
       traces.push(
@@ -779,10 +787,17 @@ try {
     );
     const parity = Object.fromEntries(
       scenarios.map((scenario) => {
-        const hashes = Array.from(
-          new Set(allRuns.map((r) => r.scenarios[scenario].finalHtmlSha256)),
-        );
-        return [scenario, { matching: hashes.length === 1, hashes }];
+        const entries = allRuns.map((r) => r.scenarios[scenario]);
+        const hashes = Array.from(new Set(entries.map((e) => e.finalHtmlSha256)));
+        const ok =
+          hashes.length === 1 &&
+          entries.every(
+            (e) => e.finalHtmlLen > 0 && e.measuredDeltas > 0 && e.streamingFinalParity,
+          );
+        if (!ok) {
+          process.exitCode = 1;
+        }
+        return [scenario, { matching: ok, hashes }];
       }),
     );
     report = {
