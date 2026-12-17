@@ -13,7 +13,10 @@ import {
   sessionThreadTitleRoute,
   type DirectThreadTitleOwner,
 } from "../config/sessions/thread-title.js";
-import type { InternalSessionEntry, SessionEntry as PublicSessionEntry } from "../config/sessions/types.js";
+import type {
+  InternalSessionEntry,
+  SessionEntry as PublicSessionEntry,
+} from "../config/sessions/types.js";
 
 export interface SessionEntry extends PublicSessionEntry {
   /** SDK read metadata. A spread edit can be distinguished from an unchanged title replay. */
@@ -160,7 +163,9 @@ export function copyMutableSessionEntry(entry: InternalSessionEntry | null): Ses
 }
 
 export function projectPluginSessionEntryPatch(input: SessionEntry): PublicSessionEntry;
-export function projectPluginSessionEntryPatch(input: Partial<SessionEntry>): Partial<PublicSessionEntry>;
+export function projectPluginSessionEntryPatch(
+  input: Partial<SessionEntry>,
+): Partial<PublicSessionEntry>;
 export function projectPluginSessionEntryPatch(
   input: Partial<SessionEntry>,
 ): Partial<PublicSessionEntry> {

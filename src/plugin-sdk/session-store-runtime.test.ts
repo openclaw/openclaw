@@ -589,7 +589,11 @@ describe("session-store-runtime", () => {
       await upsertSessionEntry({ ...scope, entry: { ...view, topicNameSource: next } });
       expect(await read()).toMatchObject({ topicName: "New Thread", topicNameSource: next });
       await upsertSessionEntry({ ...scope, entry: { ...view, label: "Planning" } });
-      expect(await read()).toMatchObject({ topicName: "New Thread", topicNameSource: next, label: "Planning" });
+      expect(await read()).toMatchObject({
+        topicName: "New Thread",
+        topicNameSource: next,
+        label: "Planning",
+      });
     },
   );
 
