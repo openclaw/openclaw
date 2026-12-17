@@ -23,7 +23,7 @@ afterEach(() => {
 
 const device = () => ({
   operationId: "private-operation",
-  code: "aBcD2345",
+  code: "ABCD-2345",
   expiresAtMs: Date.now() + 60_000,
   role: "owner",
 });
@@ -55,13 +55,13 @@ it("refreshes until proof arrives and approves only the exact request the owner 
   click("Refresh");
   await shows(first.code);
   await shows("Owner access");
-  await shows("including uppercase and lowercase letters");
+  await shows("Both devices show the same code.");
   expect(document.body.textContent).not.toContain(first.operationId);
   expect(button("Approve device")?.disabled).toBe(true);
   checkbox()?.click();
   flush();
   expect(button("Approve device")?.disabled).toBe(false);
-  const next = { ...first, operationId: "next", code: "AbCd2345" };
+  const next = { ...first, operationId: "next", code: "WXYZ-6789" };
   request.mockResolvedValueOnce({ pending: next });
   click("Refresh");
   await shows(next.code);

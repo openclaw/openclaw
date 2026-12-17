@@ -66,7 +66,8 @@ export function createDeviceEnrollment(inputs: {
         !holder ||
         !inputs.relay ||
         candidate.operationId !== operationId ||
-        candidate.code !== code
+        !/^[a-zA-Z2-9]{4}-[a-zA-Z2-9]{4}$/.test(code) ||
+        candidate.code !== code.toUpperCase()
       ) {
         return false;
       }

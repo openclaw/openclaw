@@ -25,7 +25,7 @@ suite.define(() => {
           const device = {
             operationId: "synthetic-operation",
             role: "owner",
-            code: "aBcD2345",
+            code: "ABCD-2345",
             expiresAtMs: Date.now() + 120_000,
           };
           let ready = false;
@@ -96,7 +96,7 @@ suite.define(() => {
               animations: "disabled",
             });
           }
-          await dialog.getByRole("checkbox", { name: /exact code/ }).check();
+          await dialog.getByRole("checkbox", { name: /same code/ }).check();
           await approve.click();
           await dialog.getByText("Device approved", { exact: false }).waitFor();
           expect(approvals).toEqual([{ operationId: device.operationId, code: device.code }]);

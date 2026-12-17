@@ -7,8 +7,7 @@ const enOpenClawIdDialogs = {
       "No device is waiting for approval. Once the new device shows a code, refresh to check again.",
     enrollmentScope: "Owner access",
     enrollmentCompare: "Only approve a device you’re setting up. Never share this code.",
-    enrollmentConfirm:
-      "The new device shows this exact code, including uppercase and lowercase letters.",
+    enrollmentConfirm: "Both devices show the same code.",
     enrollmentApprove: "Approve device",
     enrollmentApproved: "Device approved. Continue on the new device.",
     enrollmentReadError: "Couldn’t check for a device. Refresh to try again.",

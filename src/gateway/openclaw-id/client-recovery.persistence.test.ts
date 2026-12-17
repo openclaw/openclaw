@@ -1963,7 +1963,9 @@ it("requires live owner approval for the signed peer and reports success only af
     expect(await api.commitDevice(f.connection, operationId, deviceProof)).toBe(false);
     await api.enrollment.serve(signal);
     expect(api.enrollment.pending()).toMatchObject({ operationId, code, role: "owner" });
-    expect(await api.enrollment.approve(operationId, "different", () => {})).toBe(false);
+    const different = `${code.startsWith("A") ? "B" : "A"}${code.slice(1)}`;
+    expect(await api.enrollment.approve(operationId, different, () => {})).toBe(false);
+    expect(await api.enrollment.approve(operationId, code.replace("-", "_"), () => {})).toBe(false);
     expect(await api.enrollment.approve("other", code, () => {})).toBe(false);
     await expect(
       api.enrollment.approve(operationId, code, () => {
@@ -1973,7 +1975,7 @@ it("requires live owner approval for the signed peer and reports success only af
     const incumbent = api.browserMembership()!;
     expect(incumbent.admitted).toEqual([peer(19)]);
     const context = createContext([], () => ({ gateway: { openclawId: { enabled: true } } }));
-    const params = { operationId, code };
+    const params = { operationId, code: code.toLowerCase() };
     const method = "openclawId.enrollment.approve";
     const approve = async (local: boolean) => {
       const respond = vi.fn();
