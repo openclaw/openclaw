@@ -9,6 +9,7 @@ import { parseThreadSessionSuffix, resolveAgentRoute } from "openclaw/plugin-sdk
 import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { resolveMatrixAccountConfig } from "./matrix/account-config.js";
 import { resolveDefaultMatrixAccountId } from "./matrix/accounts.js";
+import { resolveMatrixThreadRouting } from "./matrix/monitor/threads.js";
 import { resolveMatrixStoredSessionMeta } from "./matrix/session-store-metadata.js";
 import {
   isMatrixQualifiedUserId,
@@ -31,13 +32,21 @@ async function routesRepliesToRoomSession(params: {
   if ((client?.getSyncedJoinedMemberCount(params.roomId) ?? 0) <= 2) {
     return false;
   }
+  const replyThread = resolveMatrixThreadRouting({
+    isDirectMessage: false,
+    threadReplies:
+      resolveMatrixAccountConfig({ cfg: params.cfg, accountId: params.accountId }).threadReplies ??
+      "inbound",
+    messageId: "$reply",
+    threadRootId: params.threadId === undefined ? undefined : String(params.threadId),
+  });
   const { resolveMatrixInboundRouteAsync } = await loadMatrixInboundRoute();
   try {
     const inbound = await resolveMatrixInboundRouteAsync({
       cfg: params.cfg,
       accountId: params.accountId,
       roomId: params.roomId,
-      threadId: params.threadId === undefined ? undefined : String(params.threadId),
+      threadId: replyThread.threadId,
       senderId: "",
       isDirectMessage: false,
       resolveAgentRoute,
