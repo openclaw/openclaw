@@ -103,6 +103,7 @@ type SystemdDiscoveryOptions = Pick<
   "requireLoaded" | "loadForInspection" | "timeoutMs" | "checkDeadline"
 > & {
   onAccountMismatch?: (mismatch: SystemdServiceAccountMismatch) => void;
+  userUnitDirectories?: (string | undefined)[];
 };
 
 export async function isSystemdServiceAbsent(
@@ -714,6 +715,16 @@ export async function resolveSystemdInstallUnit(
   options?: SystemdDiscoveryOptions,
 ): Promise<SystemdServiceReadTarget | undefined> {
   const selected = await inspectSystemdInstallUnit(env, options);
+  if (
+    !selected &&
+    !isNodeSystemdEnvironment(env) &&
+    `${resolveSystemdServiceName(env)}.service` ===
+      resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE)
+  ) {
+    throw new Error(
+      "The selected service is missing. Try again without specifying a service name.",
+    );
+  }
   if (selected && !selected.managed) {
     throw new Error(
       "The selected service is not a managed user configuration file. Manage it through its owner.",
@@ -739,10 +750,19 @@ async function inspectSystemdInstallUnit(
     }
     return left;
   };
-  const target = await findSystemdGatewayScope(env, "user", {
-    ...options,
-    checkDeadline: remaining,
-  }).catch((error: unknown) => {
+  let directories: string[] | undefined;
+  let target: SystemdServiceReadTarget | null;
+  try {
+    directories = await readSystemdUserUnitDirectories(env, {
+      ...options,
+      checkDeadline: remaining,
+    });
+    target = await findSystemdGatewayScope(env, "user", {
+      ...options,
+      checkDeadline: remaining,
+      userUnitDirectories: directories ?? [undefined],
+    });
+  } catch (error) {
     assertServiceInspectionFallbackAllowed(error);
     if (
       error instanceof ServiceInspectionError ||
@@ -753,11 +773,7 @@ async function inspectSystemdInstallUnit(
     }
     throw new Error(
       "SERVICE_DEFINITION_UNKNOWN: The installed service could not be inspected. Check service permissions and try again.",
-    );
-  });
-  if (!target && legacy && selected === legacy) {
-    throw new Error(
-      "The selected service is missing. Try again without specifying a service name.",
+      { cause: error },
     );
   }
   if (!target || (target.unitName !== selected && target.unitName !== legacy)) {
@@ -765,18 +781,26 @@ async function inspectSystemdInstallUnit(
   }
   const selectedEnv = { ...env, OPENCLAW_SYSTEMD_UNIT: target.unitName };
   if (path.resolve(target.unitPath) !== path.resolve(resolveSystemdUnitPath(selectedEnv))) {
-    const directories = await readSystemdUserUnitDirectories(env, {
-      ...options,
-      checkDeadline: remaining,
+    const configurations = directories?.filter((control, index) => {
+      const runtimeControl = directories?.[index + 1];
+      if (
+        !control.endsWith("/systemd/user.control") ||
+        !runtimeControl?.endsWith("/systemd/user.control")
+      ) {
+        return false;
+      }
+      const runtime = path.posix.dirname(runtimeControl);
+      return (
+        directories?.[index + 2] === path.posix.join(runtime, "transient") &&
+        directories?.[index + 3] === path.posix.join(runtime, "generator.early") &&
+        directories?.[index + 4] === control.slice(0, -8)
+      );
     });
-    const control = directories?.[0];
-    const config = control?.endsWith("/systemd/user.control") ? control.slice(0, -8) : undefined;
+    const config = configurations?.length === 1 ? configurations[0]?.slice(0, -8) : undefined;
     return {
       target,
       managed: Boolean(
-        config &&
-        directories?.includes(config) &&
-        path.resolve(target.unitPath) === path.resolve(config, target.unitName),
+        config && path.resolve(target.unitPath) === path.resolve(config, target.unitName),
       ),
     };
   }
@@ -1128,7 +1152,8 @@ export async function findSystemdGatewayScope(
   const directories: (string | undefined)[] =
     scope === "system"
       ? [...DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS]
-      : ((await readSystemdUserUnitDirectories(env, options)) ?? [undefined]);
+      : (options?.userUnitDirectories ??
+        (await readSystemdUserUnitDirectories(env, options)) ?? [undefined]);
   for (const name of names) {
     const unitName = `${name}.service`;
     for (const dir of directories) {
@@ -1180,13 +1205,17 @@ export async function findSystemdGatewayInstallation(
           : undefined;
       const discoveryOptions = {
         ...options,
-        checkDeadline: () => {
-          const remaining = deadline === undefined ? undefined : deadline - inspectionBudget.now();
-          if (remaining !== undefined && remaining <= 0) {
-            throw new SystemdInspectionTimeout("Gateway installation discovery");
-          }
-          return Math.min(remaining ?? Infinity, options?.checkDeadline?.() ?? Infinity);
-        },
+        checkDeadline:
+          deadline === undefined && !options?.checkDeadline
+            ? undefined
+            : () => {
+                const remaining =
+                  deadline === undefined ? undefined : deadline - inspectionBudget.now();
+                if (remaining !== undefined && remaining <= 0) {
+                  throw new SystemdInspectionTimeout("Gateway installation discovery");
+                }
+                return Math.min(remaining ?? Infinity, options?.checkDeadline?.() ?? Infinity);
+              },
       };
       const user = await findSystemdGatewayScope(env, "user", discoveryOptions);
       const system = await findSystemdGatewayScope(env, "system", discoveryOptions, !user);

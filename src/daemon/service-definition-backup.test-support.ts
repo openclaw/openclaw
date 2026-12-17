@@ -75,7 +75,14 @@ async function fixture(
     });
   }
   const sourcePath = resolveSourcePath(env);
-  native.paths = [path.dirname(sourcePath) + ".control", path.dirname(sourcePath)];
+  const runtime = path.join(env.HOME!, "runtime/systemd");
+  native.paths = [
+    path.dirname(sourcePath) + ".control",
+    path.join(runtime, "user.control"),
+    path.join(runtime, "transient"),
+    path.join(runtime, "generator.early"),
+    path.dirname(sourcePath),
+  ];
   const command: GatewayServiceCommandConfig = {
     programArguments: ["/usr/bin/node", "/old/index.js", "gateway"],
     sourcePath,

@@ -293,6 +293,22 @@ it.each([
   expect(close).toHaveBeenCalledOnce();
 });
 
+it("bounds legacy discovery when status supplies no timeout", async () => {
+  files = [userPath("openclaw-work")];
+  let limit: number | undefined;
+  vi.mocked(serviceFiles.readSystemdServiceCommandLocation).mockImplementation(
+    async (_env, _target, timeoutMs) => {
+      limit = timeoutMs;
+      throw new SystemdInspectionTimeout("legacy unit");
+    },
+  );
+  await expect(
+    findSystemdGatewayInstallation({ HOME, OPENCLAW_PROFILE: "work" }),
+  ).rejects.toBeInstanceOf(SystemdInspectionTimeout);
+  expect(limit).toBeGreaterThan(0);
+  expect(limit).toBeLessThanOrEqual(5000);
+});
+
 it("discovers a system unit without binding the user path query to its manager", async () => {
   files = [systemPath("openclaw-gateway-work")];
   vi.mocked(manager.createSystemdCommandQuery).mockImplementation(async (_env, _unit, options) => {

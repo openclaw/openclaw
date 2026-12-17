@@ -72,7 +72,14 @@ async function createInstallFixture() {
     OPENCLAW_SYSTEMD_UNIT: "openclaw-rollback",
   };
   const unit = path.join(root, ".config/systemd/user/openclaw-rollback.service");
-  native.paths = [path.dirname(unit) + ".control", path.dirname(unit)];
+  const runtime = path.join(root, "runtime/systemd");
+  native.paths = [
+    path.dirname(unit) + ".control",
+    path.join(runtime, "user.control"),
+    path.join(runtime, "transient"),
+    path.join(runtime, "generator.early"),
+    path.dirname(unit),
+  ];
   const environment = path.join(env.OPENCLAW_STATE_DIR, "gateway.systemd.env");
   const originals = new Map([
     [unit, "[Service]\nExecStart=/usr/bin/node /prefix-a/openclaw/dist/index.js gateway\n"],
@@ -148,6 +155,9 @@ it.skipIf(process.platform !== "linux").each(["legacy", "canonical"])(
   async (kind) => {
     const fixture = await legacyProfile();
     const { installArgs, profile, programArguments, environment } = fixture;
+    if (kind === "canonical") {
+      native.paths.unshift(path.join(profile.HOME, "unit-overrides"));
+    }
     const name = kind === "canonical" ? "openclaw-gateway-work.service" : fixture.name;
     const legacy = path.join(path.dirname(fixture.legacy), name);
     if (legacy !== fixture.legacy) {
@@ -238,14 +248,18 @@ it.skipIf(process.platform !== "linux").each(["legacy", "canonical"])(
   },
 );
 
-it.skipIf(process.platform !== "linux")(
-  "preserves a package unit outside the manager configuration directory",
-  async () => {
+it.skipIf(process.platform !== "linux").each(["package", "custom-pair"])(
+  "preserves a %s unit outside the manager configuration directory",
+  async (layout) => {
     const { profile, name, legacy, installArgs, programArguments } = await legacyProfile();
     const target = path.join(profile.HOME, ".local/share/systemd/user", name);
     await fs.mkdir(path.dirname(target), { recursive: true });
     await fs.rename(legacy, target);
-    native.paths.push(path.dirname(target));
+    if (layout === "custom-pair") {
+      native.paths = [path.dirname(target) + ".control", path.dirname(target)];
+    } else {
+      native.paths.push(path.dirname(target));
+    }
     native.read.mockResolvedValue({
       programArguments,
       environment: profile,

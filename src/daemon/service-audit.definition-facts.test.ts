@@ -822,19 +822,29 @@ it.each([
   }
 });
 
-it.skipIf(process.platform === "win32")(
-  "keeps unmanaged audits read-only and preserves inspection refusals",
-  async () => {
+it.skipIf(process.platform === "win32").each(["canonical", "explicit-legacy"])(
+  "keeps %s unmanaged audits read-only and preserves inspection refusals",
+  async (selection) => {
     const fixture = await systemdFixture();
     const config = path.dirname(fixture.sourcePath);
-    const unit = path.join(fixture.env.HOME, ".local/share/systemd/user/openclaw-gateway.service");
+    const legacy = selection === "explicit-legacy";
+    const unit = path.join(
+      fixture.env.HOME,
+      legacy
+        ? "system/openclaw-work.service"
+        : ".local/share/systemd/user/openclaw-gateway.service",
+    );
     await fs.mkdir(path.dirname(unit), { recursive: true });
     await fs.rename(fixture.sourcePath, unit);
     fixture.command.sourcePath = unit;
     fixture.command.definitionPaths = [unit];
-    const env = { ...fixture.env, DBUS_SESSION_BUS_ADDRESS: "unix:path=/fixture/bus" };
+    const env = {
+      ...fixture.env,
+      DBUS_SESSION_BUS_ADDRESS: "unix:path=/fixture/bus",
+      ...(legacy ? { OPENCLAW_PROFILE: "work", OPENCLAW_SYSTEMD_UNIT: "openclaw-work" } : {}),
+    };
     const lookup = vi.spyOn(systemdQuery, "createSystemdCommandQuery").mockResolvedValue({
-      query: async () => [[config + ".control", config, path.dirname(unit)]],
+      query: async () => [[config + ".control", config, ...(!legacy ? [path.dirname(unit)] : [])]],
       close: async () => {},
       destination: "org.freedesktop.systemd1",
       binding: undefined,
@@ -842,6 +852,10 @@ it.skipIf(process.platform === "win32")(
     const audit = () => auditGatewayServiceConfig({ ...fixture, env });
     try {
       expect((await audit()).definitionUnmanaged).toBe(true);
+      const { resolveSystemdInstallUnit } = await import("./systemd-scope.js");
+      if (legacy) {
+        await expect(resolveSystemdInstallUnit(env)).rejects.toThrow("selected service is missing");
+      }
       lookup.mockRejectedValue(new ServiceInspectionError("systemd-user-bus-unavailable"));
       expect((await audit()).definitionUnmanaged).toBe(true);
       lookup.mockRejectedValue(new Error("operator-secret"));
@@ -851,7 +865,6 @@ it.skipIf(process.platform === "win32")(
       );
       expect(incomplete.definitionUnmanaged).toBeUndefined();
       expect(JSON.stringify(incomplete)).not.toContain("operator-secret");
-      const { resolveSystemdInstallUnit } = await import("./systemd-scope.js");
       await expect(resolveSystemdInstallUnit(env)).rejects.toThrow("SERVICE_DEFINITION_UNKNOWN");
       for (const error of [
         new CommandProcessCleanupError(),
