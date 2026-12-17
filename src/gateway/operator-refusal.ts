@@ -163,8 +163,7 @@ const refusalCauses = {
   },
   "owner-private-memory": {
     why: "Stored memories belong to the agent's owner, and this session is not one of the owner's private sessions with this agent.",
-    nextStep:
-      "Ask the owner to do it in a direct chat with the agent, or ask a Gateway admin to share stored memories with every session in the memory plugin's settings.",
+    nextStep: "Ask the owner to do it in a direct chat with the agent.",
   },
   "creator-read-shared-audience": {
     why: "Other people can read this conversation, and your other sessions may be private to you.",
