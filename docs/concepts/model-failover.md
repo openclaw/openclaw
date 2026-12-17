@@ -140,7 +140,7 @@ policy. OpenClaw does not retry them with thinking disabled.
     Resolve the active session model and auth-profile preference.
   </Step>
   <Step title="Build candidate chain">
-    Build the model candidate chain from the current model selection and the fallback policy for that selection source. Configured defaults, cron job primaries, and auto-selected fallback models can use configured fallbacks. A user selection that matches the configured primary keeps that chain; a different user-selected model is strict.
+    Build the candidate chain from the selected model and its fallback policy. API models you select in chat use the same configured fallback list as the agent's primary model.
   </Step>
   <Step title="Try the current provider">
     Try the current provider with auth-profile rotation/cooldown rules. Runs apply bounded recovery to eligible transient failures before rotating profiles or advancing model fallback.
@@ -156,7 +156,7 @@ policy. OpenClaw does not retry them with thinking disabled.
   </Step>
 </Steps>
 
-Fallback execution does not change the session's selected model. Most fallbacks apply only to the current turn; eligible rate-limit fallbacks can stay first for later turns through in-memory [session stickiness](#rate-limit-fallback-stickiness). The reply runner persists only fallback notice state so `/status` and transition notices can distinguish the selected model from the model that answered. It does not persist the fallback as the next turn's model selection.
+Fallback execution does not change the session's selected model. Most fallbacks apply only to the current turn; eligible rate-limit and safety-refusal fallbacks can stay first for later turns through in-memory [session stickiness](#session-fallback-stickiness). The reply runner persists only fallback notice state so `/status` and transition notices can distinguish the selected model from the model that answered. It does not persist the fallback as the next turn's model selection.
 
 A fallback that only relays a completed task result cannot start new delegated work.
 A verified requester continuation after its child tasks settle is different: on
@@ -211,30 +211,16 @@ user turn and the prompt prefix already sent to the primary model.
 
 ## Automatic cyber-policy escalation
 
-A structured OpenAI cyber-policy refusal can trigger one **Access configuration retry**:
-OpenClaw keeps the same model, provider, runtime, account, effort, and speed, and retries
-with `access_programs: { cyber: "daybreak_blue" }`. This is not model failover and does
-not require a different model or a nonempty model fallback list. An exact model pin
-therefore remains in force.
+When no configured fallback answers a structured OpenAI cyber-policy refusal ([safety refusal failover](#safety-refusal-failover)), OpenClaw can make one **Access configuration retry** on the same model, provider, runtime, account, effort, and speed with `access_programs: { cyber: "daybreak_blue" }`. This is not model failover, so an exact model pin stays in force.
 
-The default `cyberFailover.mode: "auto"` applies only to a replay-safe refusal from the
-current attempt. Generic refusal text, other policy categories, cancellation, and
-attempts with committed side effects do not qualify. The selected account must advertise
-Blue for this model and runtime on its current route; an unknown or missing grant does
-not authorize a request. A turn already using Blue or Red is never retried or downgraded.
-Model names and retiring aliases are not evidence of entitlement.
+The default `cyberFailover.mode: "auto"` applies only to a replay-safe cyber refusal from the current attempt without committed side effects. The selected account must advertise Blue for this model, runtime, and route; an unknown grant, a model name, or an alias does not authorize a request. A turn already using Blue or Red is never retried, downgraded, or sent to a fallback.
 
 The embedded Responses transport recognizes structured cyber refusals from HTTP error
 bodies, streamed `error` events, and `response.failed` events. Native Codex uses its
 [plugin-owned retry](/plugins/codex-harness/runtime-behavior#automatic-daybreak-escalation)
 and validates the same account's native capabilities before `turn/start`.
 
-The retry is turn-local and does not save a new session model or Access setting. If it
-fails without committing work, the original refusal is preserved. If the retry commits
-work or is cancelled, its own result and receipts are retained. Recorded terminal stops
-and unclassified errors are not swallowed. An authorization denial temporarily suppresses
-further Blue attempts for that session/model/account without cooling down ordinary
-Standard requests.
+The retry is turn-local and saves no session model or Access setting. If it fails without committing work, the original refusal is preserved; if it commits work or is cancelled, its own result and receipts are kept. Terminal stops and unclassified errors still surface. An authorization denial briefly suppresses Blue for that session, model, and account without cooling down Standard requests.
 
 To disable automatic Access escalation:
 
@@ -255,9 +241,8 @@ To disable automatic Access escalation:
 
 The retired `cyberFailover.model` setting is removed by `openclaw doctor --fix`,
 which preserves `mode` and `cooloffMs`. Ordinary configured cross-model fallback remains
-separate and unchanged. The Blue/Red model aliases retire on October 28, 2026; choose an
-actual available model and let Access select the program rather than inventing an alias
-successor.
+separate and unchanged. For [deprecated Blue and Red aliases](/providers/openai/models#daybreak-alias-retirement),
+choose a specific model and Access program available to your account.
 
 ## Selection source policy
 
@@ -268,7 +253,7 @@ The selection source controls whether the fallback chain is allowed:
 - **ACP agent primary**: for `runtime.type: "acp"`, the agent primary selects its external harness model. Native OpenClaw calls inherit the primary and fallbacks from `agents.defaults.model`; an explicit agent `model.fallbacks` replaces the native fallback list, including `[]` to disable it. Explicit native session and subagent selections retain their normal precedence and strictness. This does not add fallback to commands such as `/btw` that run only their selected model.
 - **Runtime fallback**: the next turn normally starts from the selected primary again. Eligible rate-limit fallbacks temporarily stay first through session stickiness without changing that selection. OpenClaw still recognizes `modelOverrideSource: "auto"` entries stored by v2026.4.26 through v2026.6.0. It checks their configured origin every 5 minutes, and clears them once the origin recovers. Automatic clearing shipped in v2026.6.1. `/new`, `/reset`, and `sessions.reset` also clear those entries.
 - **Configured or inherited child selection**: a child can store an automatic selection whose provider/model match its own recorded origin. Ordinary replies preserve that selection; it is not legacy fallback residue.
-- **User session override**: deliberately selecting a different model with `/model`, the model picker, `session_status(model=...)`, or `sessions.patch` creates a strict selection. If it fails before producing a reply, OpenClaw reports the failure instead of answering from an unrelated fallback. Selecting the agent's configured primary keeps its configured fallback chain. Explicit empty fallback lists and model-selection locks still disable fallback.
+- **User session override**: In chat, an API model you choose with `/model`, the model picker, `session_status(model=...)`, or `sessions.patch` can use the agent's configured fallbacks. A fallback can send the conversation to another provider with different costs. Without fallbacks, the reply fails on the selected model. If you explicitly choose a CLI such as Claude CLI or Gemini CLI, a failure stays on that CLI even when a paid API backup is available. Model selection locks still disable fallback.
 - **Explicit configured default**: choosing **Default** through the same surfaces writes `modelOverrideSource: "default"` without storing a provider/model override. This prevents a child session from inheriting a parent model pin while preserving the configured default's normal fallback policy.
 - **Legacy session override**: session entries written before v2026.4.26 may have `modelOverride` without `modelOverrideSource`. OpenClaw treats those as user overrides so an explicit old selection is not silently converted into fallback behavior.
 - **Cron payload model**: a cron job `payload.model` / `--model` is a job primary, not a user session override. It uses configured fallbacks unless the job provides `payload.fallbacks`. `payload.fallbacks: []` makes the cron run strict.
@@ -365,7 +350,7 @@ across compaction; auth failures and unavailable profiles still use the normal f
 Manual selection via `/model …@<profileId> -s` sets a **user override**. A valid user pin survives `/new`, `/reset`, session rollover, compaction, and cooldown windows. It remains the first preference when eligible. While that exact profile is in cooldown or disabled, OpenClaw tries the next eligible same-provider profile without replacing the stored pin. Explicitly removing a saved credential clears its affected agent model and conversation account selections while retaining the selected models. Other accounts, including independent credentials owned by another agent, keep their selections. A temporarily missing or expired credential does not clear a user pin; refresh can restore access. If an older configuration still names a deleted account, choose an available account in Models. OpenClaw also clears an incompatible pin when the selected provider changes, or replaces it when the user selects another account. `/model default -s` clears the model override while retaining a compatible auth pin and clearing an incompatible one.
 
 <Note>
-Auto-pinned and user-pinned auth profiles are both retry preferences. OpenClaw tries the selected profile first while it is eligible. It may then rotate to another same-provider profile on auth failures, rate limits, billing limits, or timeouts. A user pin stays persisted during that temporary rotation. New runs prefer it again after its cooldown expires, without changing the selected model or runtime. This auth rotation does not loosen model selection: a different explicit user provider/model selection remains strict and reports failure after its same-provider auth profiles are exhausted.
+Auto-pinned and user-pinned auth profiles are both retry preferences. OpenClaw tries the selected profile first while it is eligible. It may then rotate to another same-provider profile on auth failures, rate limits, billing limits, or timeouts. A user pin stays persisted during that temporary rotation. New runs prefer it again after its cooldown expires, without changing the selected model or runtime. After same-provider options run out, an API model can use a configured fallback.
 </Note>
 
 ### OpenAI Codex subscription plus API-key backup
@@ -462,11 +447,13 @@ State is stored in the per-agent SQLite auth state under `usageStats`:
 }
 ```
 
-### Rate-limit fallback stickiness
+<a id="rate-limit-fallback-stickiness" />
 
-Switching models mid-session discards the provider prompt cache, so bouncing between the selected model and its fallback on every turn re-sends the whole prompt uncached each time. After a normal agent turn falls back because the selected model hit a rate limit, that session's next turns try the successful fallback first. Each successful use extends a 10-minute idle window, up to a 30-minute cap from the first fallback; after that, turns start from the selected model again. The selected model stays next in the chain, so a failing fallback still reaches it within the same turn.
+### Session fallback stickiness
 
-This preference is per session and in memory. Restarting, a fallback failure, changing the selected model, or removing the fallback from the allowed chain clears it. It never applies to strict selections with no fallbacks, turns whose model a `before_model_resolve` hook rerouted, or other sessions, and it adds no auth-profile cooldown. Compaction and other internal model calls keep turn-local fallback. Sticky turns are still fallback turns: `/status` shows the active fallback, and completion reports on them follow the fallback delegation rule above.
+Switching models mid-session discards the provider prompt cache. After a normal agent turn falls back because the selected model hit a rate limit, that session's next turns try the successful fallback first; each use extends a 10-minute idle window, capped at 30 minutes from the first fallback. After a [safety refusal failover](#safety-refusal-failover), the answering model stays first with no window or cap until `/new` or `/reset`. The selected model stays next in the chain, so a failing fallback still reaches it within the same turn.
+
+This preference is per session and in memory. Restarting, a fallback failure, changing the selected model, or removing the fallback from the allowed chain clears it. It never applies to strict selections with no fallbacks, turns whose model a `before_model_resolve` hook rerouted, or other sessions, and it adds no auth-profile cooldown. Internal model calls keep turn-local fallback. Sticky turns remain fallback turns for `/status` and the fallback delegation rule above.
 
 ## Auth failure skip cache
 
@@ -538,13 +525,13 @@ The existing session setting `retry.provider.maxRetries` overrides OpenClaw's co
 
 While waiting, the Control UI shows one transient **Retrying… n/16** indicator for rate limits. Retried failures do not become persisted assistant messages. Terminal failure retains one error. History hides recovered empty or reasoning-only errors without rewriting stored transcripts.
 
-Visible failure messages preserve the provider's HTTP status independently of retry classification. A provider HTTP 500 remains a server error in the final reply, and recovery classifies it as `server_error` rather than grouping it with timeout-shaped failures. Direct chats, the Control UI and cron add the provider's own error message as an `Error details:` line, with credentials redacted. Group and channel replies keep the generic copy unless `messages.groupChat.providerErrorDetails` is `true`; then they add only the first sentence of the provider message (up to 200 characters, with emails, IDs, URLs, hosts, IP addresses and file paths removed). Raw response bodies, timeouts and transport errors stay out of the reply.
+Visible failure messages preserve the provider's HTTP status independently of retry classification. A provider HTTP 500 remains a server error in the final reply, and recovery classifies it as `server_error` rather than grouping it with timeout-shaped failures. The `messages.providerErrorDetails` settings control the provider's own `Error details:` line by audience: `direct` (direct replies and live Control UI, default `true`), `group` (groups and channels, default `false`), `history` (newly saved failure notices, default `true`), and `cronWebhooks` (completion and failure webhooks, default `true`). Credentials and recognizable emails, IDs, URLs, hosts, IP addresses and file paths are stripped for every audience. Group details use only the first sentence, up to 200 characters. These are pattern-based safeguards, not a guarantee that free-form provider text is private. Turn off details for audiences that should not receive that text. The older `messages.groupChat.providerErrorDetails` remains an alias for `group`; the new setting wins when both are set. With `history: false`, new saved notices keep the generic copy even if details were shown live; existing saved notices are not rewritten. Disabling `cronWebhooks` leaves local cron run history unchanged. Raw response bodies, timeouts and transport errors stay out of the reply.
 
 Gateway transcript-validation failures are local format errors. They do not rotate or cool down healthy credentials, and both assistant errors and thrown run failures identify the rejected session transcript entry with recovery guidance. Genuine provider-session expiry keeps its existing credential-health behavior.
 
 Provider overloads and HTTP 5xx failures use transient recovery guidance. A message saying only that a model is "not available" does not establish that it was retired or that your configuration needs to change. Configuration guidance requires a missing-model response or an explicit account/model restriction. Codex turn errors retain their overload and HTTP-status information even after Codex stops retrying the turn.
 
-When a run starts from the configured default primary, a cron job primary, an agent primary with explicit fallbacks, or an auto-selected fallback override, OpenClaw can walk the matching configured fallback chain. Agent primaries without explicit fallbacks are strict. Explicit user selections of a different model are also strict: `/model ollama/qwen3.5:27b`, the model picker, `sessions.patch`, and one-off CLI provider/model overrides. Selecting the configured primary retains its configured chain. If that provider or model is unreachable, or fails before producing a reply, OpenClaw reports the failure instead of answering from an unrelated fallback.
+A chat reply can use the agent's configured fallbacks even when you pick a different API model, such as `/model ollama/qwen3.5:27b`. OpenClaw only tries the agent's primary model as a backup if you include it in the fallback list. One-off CLI model overrides remain strict.
 
 ### Candidate chain rules
 
@@ -575,8 +562,9 @@ OpenClaw builds the candidate list from the currently requested `provider/model`
     - billing disables
     - `model_not_found`, including eligible HTTP 404 responses
     - model context overflow after active-model compaction and oversized-tool-result recovery cannot make the request fit, including a single message that compaction cannot shrink. The turn must still be safe to replay. Existing model locks, explicit empty fallback overrides, and operator restrictions continue to apply
-    - `LiveSessionModelSwitchError` for a stale current or earlier candidate. Later configured targets redirect directly, while targets outside the chain return to the bounded session-model retry owner
+    - `LiveSessionModelSwitchError` for a stale current or earlier candidate. A switch to a CLI starts a new attempt on that CLI without inheriting the previous model's backups. Other later candidates can take over directly
     - a provider request-size ceiling reaching the fallback boundary, which happens when a transport-owning plugin harness bypasses embedded recovery. The ceiling belongs to the refusing provider's quota rather than to any model's context window, so a differently provisioned candidate may still admit the request
+    - a replay-safe [safety refusal](#safety-refusal-failover)
     - other unrecognized errors when there are still remaining candidates
 
   </Tab>
@@ -586,14 +574,18 @@ OpenClaw builds the candidate list from the currently requested `provider/model`
     - context overflow after committed tool effects or delivered replies that cannot safely be replayed
     - a provider request-size ceiling inside an embedded run (for example Groq's `413 ... on tokens per minute (TPM): Limit 8000, Requested 8098`), which remains terminal rather than compacting. Chat shows how many tokens the request needs and how many the provider allows. In an established chat, `/new` or `/reset` clears the accumulated conversation from the next request. If the first turn already exceeds the limit, choose a model or provider with a higher limit instead
     - a final unknown error when there are no candidates left
-    - final provider refusals. Eligible Anthropic direct API-key requests handle refusal fallback within the provider request instead (see [Anthropic](/providers/anthropic#safety-refusal-fallback-claude-opus-5-and-fable-5))
+    - provider refusals excluded from [safety refusal failover](#safety-refusal-failover)
 
   </Tab>
 </Tabs>
 
 Successful context-overflow fallback records the answering model and the overflow reason in fallback diagnostics and emits a visible warning. If no candidate succeeds, the original overflow guidance is preserved.
 
-A final provider refusal ends the current turn. OpenClaw surfaces it without automatic recovery turns, compaction retries, or switching to an unrelated model. Except for a misalignment precaution, a queued or later user message still starts its own turn.
+### Safety refusal failover
+
+By the project owner's decision, a structured provider safety-classifier refusal, such as Anthropic `bio` or `cyber` or an OpenAI cyber-policy refusal, moves to the next configured fallback in the same turn ([Anthropic's guidance](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback)). The turn must be replay-safe on the OpenClaw runtime: no non-replayable tool call and nothing delivered. The fallback gets the bounded [context handoff](#history-after-a-switch) plus the declined request, and the session then starts on the model that answered ([stickiness](#session-fallback-stickiness)). If none answers, the refusal ends the turn.
+
+These stay terminal: `reasoning_extraction`, misalignment precautions, a refusal the model wrote itself, and every refusal when `agents.defaults.embeddedAgent.cyberFailover.mode` is `"off"`. An unanswered OpenAI cyber refusal can still use [Access escalation](#automatic-cyber-policy-escalation). Anthropic direct API-key requests first try Anthropic's [in-request fallback](/providers/anthropic#safety-refusal-fallback-claude-opus-5-and-fable-5).
 
 ### Misalignment precautions
 
@@ -655,7 +647,6 @@ Live model switching follows these rules:
 
 - Only explicit user-driven model changes mark a pending live switch. That includes `/model`, `session_status(model=...)`, and `sessions.patch`.
 - System-driven model changes such as fallback rotation, heartbeat overrides, or compaction never mark a pending live switch on their own.
-- User-driven model overrides are treated as exact selections for fallback policy. An unreachable selected provider therefore surfaces as a failure, instead of being masked by `agents.defaults.model.fallbacks`.
 - Runtime fallback candidates do not change the selected model. The next turn starts from the current selection unless rate-limit session stickiness temporarily tries a fallback first. A manual selection that arrived during the previous run takes precedence.
 - Previously stored auto fallback overrides remain supported: OpenClaw periodically checks their configured origin and clears the override when it recovers. `/new`, `/reset`, and `sessions.reset` clear auto-sourced overrides immediately.
 - Outside group and channel conversations, user replies announce fallback transitions and fallback-cleared recovery once per state change. Repeated turns with the same selected/active pair do not repeat the notice. Group and channel conversations retain the same fallback state and lifecycle events without posting it.
@@ -680,7 +671,7 @@ When a direct API model (the embedded runner) takes over a conversation, by an e
 - On the new model's later turns the view stays byte-identical, and new turns are appended after it, so its prompt cache keeps working. The replies to the request that was served the view record it, and later turns keep the view only when that record is there. A model whose first turns after the change read the whole history, including turns answered before an update to a build with switch views, keeps reading the whole history until the next compaction, and so does its warm return after another model's turns. Keep-warm pings rebuild the same view, with the same lookup guidance, so they warm that prefix. A copied chat (an operator fork) that another model answered is not pinged, because a ping cannot rebuild its working context. When a later turn reaches the compaction threshold, the summary is made from the full transcript in a separate request, not from the cached view, because the view omits messages the compaction replaces.
 - A tool result longer than 4,000 characters stays in the view as a short stub. When `sessions_history` is available, the stub names its message id for lookup, and the pointer gives the call that reads it (`includeTools: true`), even when every message fits; otherwise it says to re-run the tool only if the run still has it and it is read-only, or else to ask the user.
 - The first line is a pointer: the previous model, the session key, how many messages are included, the ids of up to 8 of the newest left-out messages, and how to look them up with `sessions_history`. When `sessions_history` is not available, the pointer suggests `sessions_search` if the run has it, and otherwise says that older turns cannot be read and to ask the user.
-- The view adds no message to the transcript. The Control UI reads the record on the request's replies and labels that turn's model change or fallback divider **Context handoff** (previous model → new model); hovering it shows **Context handoff done** with the prompt size before and after (for example `182.4k → 24.1k tokens`) when both replies report usage. The full history stays saved. A switch that sent the whole history keeps the plain model-change or fallback wording. When the run has `sessions_history` or `sessions_search`, the model reads left-out messages itself; otherwise it may ask you for a detail it cannot retrieve.
+- The view adds no message to the transcript. The Control UI reads the record on the request's replies and labels that turn's model change or fallback divider **Context handoff** (previous model → new model). When both replies report usage, the divider also shows the prompt size before the change and on the new model's first reply (for example `182.4k → 24.1k tokens`; both are whole prompts, so the second also counts the current request). Without both sizes, hovering it shows **Context handoff done**. The full history stays saved. A switch that sent the whole history keeps the plain model-change or fallback wording. When the run has `sessions_history` or `sessions_search`, the model reads left-out messages itself; otherwise it may ask you for a detail it cannot retrieve.
 - A switch or fallback into Claude CLI, the Codex app-server or an ACP agent uses the same selection, without a model call, for the history a new native session is seeded with (Codex fits it to its remaining history allowance). A resumed Codex thread gets a view of only the messages it missed, sent whole when they fit; a resumed ACP session or Claude CLI session keeps its usual handling of missed messages. A native seed has no warm return of its own, because the native session keeps its own context. The reply to the seeded request records the view like a direct API reply, so a later new native session in the same run (a lost Claude CLI session or a replaced Codex thread) gets the same view, and a run that was served the whole history keeps its usual seed. ACP agents receive history as conversation text, so their view and any attachment text restored for it are sized by that text. Codex skips its fresh-thread compaction attempt for this seed.
 - Other CLI backends and custom context engines keep their own history handling. The Codex app-server and the direct API record the same route for the same provider and model, so changing only the runtime between them is not a switch.
 

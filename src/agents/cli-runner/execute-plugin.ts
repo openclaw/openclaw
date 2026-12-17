@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import type { CliBackendTurnStatus } from "../../plugins/cli-backend-turn-status.types.js";
 import type {
   CliBackendExecuteV2,
@@ -455,6 +456,10 @@ export async function executePluginOwnedProcess(params: {
       context: params.context,
       signal,
     });
+    const prepare = scheduledNoticePrompt(run.runId);
+    if (prepare) {
+      await prepare("transport");
+    }
     const execution = params.execute({
       command,
       argv0: params.executionArgv0,

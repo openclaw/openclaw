@@ -236,6 +236,20 @@ describe("telegram ingress supersede policy", () => {
     }
   });
 
+  it("does not let a forwarded stop or reset cancel pending input", async () => {
+    for (const text of ["/stop", "/reset"]) {
+      const forwarded = messageUpdate({ updateId: 2, text });
+      const update = {
+        ...forwarded,
+        message: {
+          ...forwarded.message,
+          forward_origin: { type: "hidden_user", date: 1, sender_user_name: "Someone" },
+        },
+      };
+      expect(await shouldSupersede(record("2", update), pending())).toBe(false);
+    }
+  });
+
   it("keeps identityless targeted aborts pessimistic", async () => {
     const update = candidate("/stop@OtherBot!", OWNER_ID, {
       entities: [{ type: "bot_command", offset: 0, length: "/stop@OtherBot".length }],

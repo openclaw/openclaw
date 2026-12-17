@@ -479,7 +479,7 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 
 - **Stop** keeps your draft. Like `/stop`, it stops the turn and its sub-agents but keeps accepted follow-ups. Older Gateways may clear the queue.
 - You can stop work you started from any browser or device while you can control the conversation. Owning or joining a conversation does not grant Stop over another person's work.
-- Stopping pauses the composer queue: a **Queue paused** row offers **Resume** and **Clear**. Messages sent after stopping go out normally.
+- Stopping pauses the composer queue: a **Queue paused** row offers **Resume** and **Clear paused**. Messages sent after stopping go out normally; when both kinds wait, each row shows **Paused** or **Queued**. **Clear paused** keeps failed messages and their **Retry** and **Discard** actions.
 - If Stop reports incomplete descendant cancellation, check `/subagents list` and ask the agent to retry. See [Sub-agent stopping](/tools/subagents#stopping).
 - Plain text such as `stop` is a normal message.
 

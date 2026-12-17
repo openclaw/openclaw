@@ -41,6 +41,7 @@ import {
   clearOpenClawAgentDatabaseOpenFailure,
 } from "../state/openclaw-agent-db.js";
 import { AGENT_FTS_SCHEMAS } from "../state/openclaw-agent-fts-schema.js";
+import { repairSessionWindowOrphans } from "../state/openclaw-agent-session-window-repair.js";
 import { readOpenClawDatabaseQuarantineFailure } from "../state/openclaw-quarantine-store.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../state/openclaw-state-db.js";
@@ -94,7 +95,6 @@ import {
   type PreparedAgentDatabaseMigrationDiscovery,
 } from "./state-migrations.media-persistence-targets.js";
 import { transformMediaArchiveContent } from "./state-migrations.media-persistence-transform.js";
-import { repairDoctorSessionWindowOrphans } from "./state-migrations.session-window-repair.js";
 import {
   MEDIA_ARCHIVE_VERIFICATION_KEY,
   migrateCanonicalTranscriptArchives,
@@ -247,7 +247,7 @@ async function migrateAgentDatabase(params: {
         assertCurrent,
       });
       if (integrityChanges.length === 0) {
-        integrityChanges = await repairDoctorSessionWindowOrphans(
+        integrityChanges = repairSessionWindowOrphans(
           database,
           params.pathname,
           assertCurrent,

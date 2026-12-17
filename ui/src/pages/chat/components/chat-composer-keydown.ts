@@ -205,7 +205,7 @@ export function createComposerKeyDownHandler({
           props.canSend &&
           !props.submitDisabledReason &&
           props.onQueueSteer
-            ? steerableQueuedMessage(props.displayQueue ?? props.queue)
+            ? steerableQueuedMessage(props.displayQueue ?? props.queue, props.pausedQueueIds)
             : undefined;
         if (queued) {
           event.preventDefault();

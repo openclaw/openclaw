@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { firstCronActiveTimeInRange } from "../active-hours.js";
+import { firstCronActiveTimeInRange, OUTSIDE_CRON_ACTIVE_HOURS } from "../active-hours.js";
 import { isCronJobActive } from "../active-jobs.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
@@ -17,6 +17,7 @@ import {
   resolveJobLastRunStatus,
 } from "./jobs-scheduling.js";
 import {
+  computeOneShotNextRunAtMs,
   pendingOneShotFollowUpAtMs,
   resolveForcePreservedOneShotAtMs,
 } from "./one-shot-schedule.js";
@@ -110,6 +111,9 @@ export function finalizeUpdatedJob(params: {
         name: job.name,
         displayName: job.displayName,
         description: job.description,
+        ...(resolveForcePreservedOneShotAtMs(job) !== undefined
+          ? { activeHours: job.activeHours, idleOnly: job.idleOnly }
+          : {}),
       })
   ) {
     delete nextJob.state.restartRetryConsumed;
@@ -123,23 +127,36 @@ export function finalizeUpdatedJob(params: {
   }
 
   const deferred = nextJob.state.admissionDeferred;
-  const activeHoursEligibilityChanged =
-    !isDeepStrictEqual(job.activeHours, nextJob.activeHours) || job.enabled !== nextJob.enabled;
+  const activeHoursChanged = !isDeepStrictEqual(job.activeHours, nextJob.activeHours);
+  const activeHoursEligibilityChanged = activeHoursChanged || job.enabled !== nextJob.enabled;
   if (
-    deferred &&
+    (deferred || activeHoursChanged) &&
     nextJob.schedule.kind === "at" &&
     (activeHoursEligibilityChanged || (job.idleOnly && !nextJob.idleOnly))
   ) {
     if (activeHoursEligibilityChanged) {
-      deferred.activeHoursEligibleAtMs =
-        firstCronActiveTimeInRange(
-          job.activeHours,
-          deferred.activeHoursEligibleAtMs ?? job.state.nextRunAtMs ?? now,
-          now,
-          params.userTimezone,
-        ) ?? now;
+      const sinceMs =
+        deferred?.activeHoursEligibleAtMs ??
+        job.state.nextRunAtMs ??
+        computeOneShotNextRunAtMs(job, resolveJobLastRunStatus(job)) ??
+        now;
+      const activeHoursEligibleAtMs =
+        firstCronActiveTimeInRange(job.activeHours, sinceMs, now, params.userTimezone) ?? now;
+      if (deferred) {
+        deferred.activeHoursEligibleAtMs = activeHoursEligibleAtMs;
+      } else if (activeHoursEligibleAtMs > sinceMs) {
+        nextJob.state.admissionDeferred = {
+          reason: OUTSIDE_CRON_ACTIVE_HOURS,
+          sinceMs: now,
+          attempts: 0,
+          retryAtMs: now,
+          activeHoursEligibleAtMs,
+        };
+      }
     }
-    deferred.retryAtMs = now;
+    if (nextJob.state.admissionDeferred) {
+      nextJob.state.admissionDeferred.retryAtMs = now;
+    }
   }
 
   if (params.scheduleChanged && nextJob.schedule.kind === "cron" && !isJobEnabled(nextJob)) {
@@ -169,7 +186,6 @@ export function finalizeUpdatedJob(params: {
       delete nextJob.state.admissionDeferred;
     }
     nextJob.state.scheduleActivatedAtMs = now;
-    delete nextJob.state.restartRetryConsumed;
     nextJob.state.startupCatchupAtMs = undefined;
     nextJob.state.pacedNextRunAtMs = undefined;
     nextJob.state.forcePreservedNextRunAtMs = enablementOnly
@@ -199,6 +215,9 @@ export function finalizeUpdatedJob(params: {
         Object.assign(nextJob.state, { runningAtMs: undefined, runningReceiptId: undefined });
         delete nextJob.state.runningScheduleChangeId;
       }
+    }
+    if (nextJob.state.forcePreservedNextRunAtMs === undefined) {
+      delete nextJob.state.restartRetryConsumed;
     }
     if (
       !isDeepStrictEqual(job.schedule, nextJob.schedule) ||

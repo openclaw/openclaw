@@ -94,7 +94,7 @@ for (const pluginId of ["clickclack", "slack", "whatsapp"]) {
 }
 
 const declaredDependencies = {
-  clickclack: ["ws"],
+  clickclack: ["zod"],
   slack: ["@slack/bolt", "@slack/web-api"],
   msteams: ["@microsoft/teams.apps"],
   whatsapp: ["audio-decode", "baileys"],

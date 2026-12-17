@@ -1356,10 +1356,7 @@ const enSettings = {
     },
     profiles: {
       title: "Accounts",
-      kindApiKey: "API key",
-      kindToken: "Access token",
-      kindOauth: "Signed-in account",
-      kindNumbered: "{kind} {number}",
+      ...registerModelProviderAuthEnglish.catalog.modelProviders.profiles,
       accounts: "{count} accounts",
       reorderHint: "Drag to reorder",
       reorder: "Reorder {account}, position {position}",
@@ -1938,6 +1935,7 @@ const enSettings = {
         "Node.js is for trusted code; its VM is not a security sandbox. QuickJS runs code in an isolated WebAssembly runtime. Calls through OpenClaw tools use the same permissions. Applies to future replies; agent overrides take precedence.",
       executorNode: "Node.js (default)",
       executorQuickjs: "QuickJS (isolated)",
+      executorQuickjsGuests: "QuickJS is isolated and lets invited guests use Code Mode.",
       toolSearch: "Tool Search",
       toolSearchDescription:
         "Defer tool schemas and discover tools on demand. Enabled by default with structured tool calls. Code Mode takes precedence when engaged; native harness tool surfaces remain independent. Applies to future replies.",

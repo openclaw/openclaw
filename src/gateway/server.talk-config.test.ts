@@ -55,7 +55,7 @@ async function writeTalkConfig(config: { apiKey?: string | typeof secretRef; voi
   await writeConfigFile({ talk: { provider: PROVIDER, providers: { [PROVIDER]: config } } });
 }
 
-async function fetchOkConfig(ws: GatewaySocket, params: Record<string, unknown> = {}) {
+async function fetchOkConfig(ws: GatewaySocket, params: Record<string, unknown>) {
   const res = await rpcReq<TalkConfigResult>(ws, "talk.config", params, 60_000);
   expect(res.ok, JSON.stringify(res.error)).toBe(true);
   return res.payload;

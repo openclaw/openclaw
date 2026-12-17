@@ -47,7 +47,11 @@ import {
 } from "../model-extra-params.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import type { ProviderModelProfilePolicy, PreparedModelProfile } from "../model-profile.types.js";
-import { createOpenAICompletionsPayloadPolicyWrapper } from "../openai-completions-payload-policy.js";
+import {
+  CHAT_TEMPLATE_KWARGS_KEYS,
+  EXTRA_BODY_KEYS,
+  createOpenAICompletionsPayloadPolicyWrapper,
+} from "../openai-completions-payload-policy.js";
 import type { ModelCallUrgency } from "../run-trigger.js";
 import type { AgentRuntimeCachePreference, AgentRuntimeTransport } from "../runtime-plan/types.js";
 import type { AgentOptions, StreamFn } from "../runtime/index.js";
@@ -89,6 +93,7 @@ export function resolveExtraParams(params: {
   canonicalizeExtraParamAlias(merged, sources, ["serviceTier", "service_tier"]);
   canonicalizeExtraParamAlias(merged, sources, ["fastMode", "fast_mode"]);
   canonicalizeExtraParamAlias(merged, sources, ["parallel_tool_calls", "parallelToolCalls"]);
+  resolveRequestBodyConflicts(merged, sources);
   canonicalizeExtraParamAlias(
     merged,
     [modelParams, agentModelParams, agentParams],
@@ -184,24 +189,22 @@ export function resolvePreparedExtraParams(params: {
     ...sanitizeExtraParamsRecord(resolvedExtraParams),
     ...override,
   };
-  canonicalizeExtraParamAlias(
-    merged,
-    [resolvedExtraParams, override],
-    ["serviceTier", "service_tier"],
-  );
-  canonicalizeExtraParamAlias(merged, [resolvedExtraParams, override], ["fastMode", "fast_mode"]);
+  const sources = [resolvedExtraParams, override];
+  canonicalizeExtraParamAlias(merged, sources, ["serviceTier", "service_tier"]);
+  canonicalizeExtraParamAlias(merged, sources, ["fastMode", "fast_mode"]);
+  resolveRequestBodyConflicts(merged, sources);
   canonicalizeMaxTokensParam({
     merged,
-    sources: [resolvedExtraParams, override],
+    sources,
   });
   canonicalizeExtraParamAlias(
     merged,
-    [resolvedExtraParams, override],
+    sources,
     ["cached_content", "cachedContent"],
     "cachedContent",
   );
   if (params.provider === "openrouter") {
-    canonicalizeOpenRouterResponseCacheParams(merged, [resolvedExtraParams, override]);
+    canonicalizeOpenRouterResponseCacheParams(merged, sources);
   }
   const context = {
     config: params.transportConfig ?? params.cfg,
@@ -405,6 +408,19 @@ function createStreamFnWithExtraParams(
       ...(promptCacheTtl ? { promptCacheTtl } : {}),
     });
   };
+}
+
+function resolveRequestBodyConflicts(
+  merged: Record<string, unknown>,
+  sources: Array<Record<string, unknown> | undefined>,
+): void {
+  // Keep a single spelling intact for provider hooks. If both survived the spread, resolve
+  // by source before the payload wrapper loses the distinction between layers.
+  for (const keys of [CHAT_TEMPLATE_KWARGS_KEYS, EXTRA_BODY_KEYS]) {
+    if (Object.hasOwn(merged, keys[0]) && Object.hasOwn(merged, keys[1])) {
+      canonicalizeExtraParamAlias(merged, sources, keys);
+    }
+  }
 }
 
 function canonicalizeExtraParamAlias(
@@ -653,7 +669,6 @@ export function applyExtraParamsToAgent(
   agent.streamFn = createOpenRouterSystemCacheWrapper(agent.streamFn, cacheStreamParams);
   agent.streamFn = createOpenAIStringContentWrapper(agent.streamFn);
   agent.streamFn = createOpenAICompletionsStrictMessageKeysWrapper(agent.streamFn);
-  agent.streamFn = createOpenAICompletionsToolsCompatWrapper(agent.streamFn);
 
   if (!providerWrapperHandled) {
     agent.streamFn = createDeepSeekV4OpenAICompatibleThinkingWrapper({
@@ -702,5 +717,8 @@ export function applyExtraParamsToAgent(
     log.warn(`ignoring invalid parallel_tool_calls param: ${summary}`);
   }
 
+  // Payload patches run inside out. Apply the model's opt-out after extra_body
+  // and parallel calls so the next observer sees only admitted controls.
+  agent.streamFn = createOpenAICompletionsToolsCompatWrapper(agent.streamFn);
   return { effectiveExtraParams, nativeWebSearchAllowedByToolPolicy };
 }
