@@ -71,10 +71,9 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   if (!kind) {
     throw inputError("Select a Telegram forum or a private chat with topics.");
   }
-  const inbox = kind === "direct-messages";
   const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, ownerAgentId });
   const progress = openTelegramTopicProgress(assertCurrent);
-  const snapshot = inbox ? undefined : await readTelegramTopicSnapshot(chatId, scope);
+  const snapshot = await readTelegramTopicSnapshot(chatId, scope, kind);
   const allowed = (id: number) =>
     resolveTelegramScopedGroupConfig(config, chatId, id).topicConfig?.enabled !== false;
   const address = (id: number) =>
@@ -117,7 +116,7 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
     includeBoundTopic(binding.conversationId);
   }
   const legacy: number[] = [];
-  for (const [id, topic] of snapshot ?? []) {
+  for (const [id, topic] of snapshot) {
     if (topic.observedAt && allowed(id)) {
       sources.set(id, "observed");
     } else if (direct && !topic.observedAt) {
@@ -148,14 +147,14 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
     entries: [...sources.keys()].map((id) => ({
       kind: direct ? "user" : "group",
       id: address(id),
-      name: snapshot?.get(id)?.name,
+      name: snapshot.get(id)?.name,
     })),
     resolve({ target, threadId, peerId }) {
       const id = match(target, threadId, peerId);
       if (!id) {
         return undefined;
       }
-      const topic = snapshot?.get(id);
+      const topic = snapshot.get(id);
       return {
         target: address(id),
         threadId: String(id),

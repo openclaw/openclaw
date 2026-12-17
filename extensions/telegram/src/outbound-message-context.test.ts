@@ -104,6 +104,17 @@ describe("recordOutboundMessageForPromptContext", () => {
     },
   );
 
+  it.each(["matched", "different chat", "different topic"])("records a confirmed inbox send only for a matching address (%s)",async (scenario)=>{
+    await recordAndRead({
+      chat:{type:"supergroup",id:scenario==="different chat"? -1002 : -1001},
+      direct_messages_topic:{topic_id:scenario==="different topic"?78:77},message_thread_id:999,
+    },{chatId:-1001,successfulSendThread:{scope:"direct-messages",id:77}});
+    const scope=resolveTelegramTopicNameCacheScope({cfg,accountId});
+    const snapshot=await readTelegramTopicSnapshot("-1001",scope,"direct-messages");
+    expect([...snapshot.keys()]).toEqual(scenario==="matched"?[77]:[]);
+    expect((await readTelegramTopicSnapshot("-1001",scope)).size).toBe(0);
+  });
+
   it.each(["invoices", "main"])(
     "records confirmed topics in the selected store for %s",
     async (owner) => {

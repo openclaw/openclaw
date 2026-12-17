@@ -359,16 +359,13 @@ async function resolveTelegramCommandAuth(params: {
   }
   // Native menus can finish before ordinary message dispatch. Only an admitted
   // command in a confirmed topic can establish a directory entry.
-  if (
-    commandAuthorized &&
-    threadSpec.id != null &&
-    (threadSpec.scope === "forum" || (threadSpec.scope === "dm" && isDmTopic))
-  ) {
+  if (commandAuthorized) {
     await observeTelegramTopic({
       cfg,
       accountId,
       chatId,
-      threadId: threadSpec.id,
+      thread: threadSpec,
+      isDmTopic,
       defaultAgentId: route.agentId,
     });
   }

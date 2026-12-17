@@ -125,6 +125,35 @@ it("still runs a directive the sender types", async () => {
   expect(ctx).toMatchObject({ CommandAuthorized: true, CommandBody: text });
 });
 
+it.each(["menu", "message"])("discovers an inbox topic from a registered %s without using the reply ID", async (kind) => {
+  const telegram: TelegramConfig = { ...openUnstreamed, groupPolicy:"open", groups: { [String(groupChat.id)]: {requireMention:false} } };
+  const config = { commands: {native:true as const, allowFrom:{telegram:[String(from.id)]}}};
+  const bot = await configuredBot(telegram, config);
+  const scope = resolveTelegramTopicNameCacheScope({cfg:{...config,channels:{telegram}},accountId:"default",defaultAgentId:"main"});
+  harness.replySpy.mockResolvedValue(undefined);
+  const inbox = { id:groupChat.id,type:"supergroup",title:"Inbox",is_direct_messages:true } as const;
+  await handleMessage(bot,nextTelegramTestMessageId(),{
+    ...commandMessage("/think"),
+    ...(kind === "message" ? { text:"Hello",entities:[] } : {}),
+    chat:inbox, message_thread_id:999,
+    direct_messages_topic:{topic_id:77,user:from},
+  });
+  if (kind === "menu") {
+    expect(harness.replySpy).not.toHaveBeenCalled();
+    expect(apiPayloads("sendMessage")).toEqual([expect.objectContaining({
+      direct_messages_topic_id:77,
+      reply_markup:expect.objectContaining({inline_keyboard:expect.any(Array)}),
+    })]);
+    expect(apiPayloads("sendMessage")[0]).not.toHaveProperty("message_thread_id");
+  } else {
+    expect(harness.replySpy).toHaveBeenCalledOnce();
+  }
+  const snapshot = await readTelegramTopicSnapshot(String(inbox.id),scope,"direct-messages");
+  expect([...snapshot.keys()]).toEqual([77]);
+  expect(snapshot.get(77)?.observedAt).toEqual(expect.any(Number));
+  expect((await readTelegramTopicSnapshot(String(inbox.id),scope)).size).toBe(0);
+});
+
 it.each(["forum", "private topic", "private reply", "disabled forum"] as const)(
   "records only an authorized topic when a native menu handles a %s command",
   async (kind) => {

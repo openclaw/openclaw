@@ -27,6 +27,7 @@ import { getTelegramRuntime } from "./runtime.js";
 import {
   clearTelegramRuntimeForTest,
   resetTelegramMessageCacheForTest,
+  observeTelegramTopic,
   resetTelegramTopicNameCacheForTest,
 } from "./runtime.test-support.js";
 import {
@@ -618,6 +619,32 @@ describe("Telegram registered action authority and input contracts", () => {
       expect(page.entries).toEqual([{ kind: "group", id: target, name: undefined }]);
       expect(page.resolve({ target })).toMatchObject({ source: "binding", observedAt: undefined });
     }
+  });
+
+  it("keeps observed inbox topics separate from forum labels after restart", async () => {
+    const args = {cfg, accountId:"default", agentId:"main",parent:"-1001", ...directoryContext};
+    const scope = resolveTelegramTopicNameCacheScope(args);
+    await updateTopicMetadata(args.parent, 77, {name:"Forum only", closed:true}, scope, "edit", "observe");
+    const list = (inbox: boolean) => {
+      fixture.responseFor = (method) => method === "getChat"
+        ? {id:-1001, type:"supergroup", is_forum:!inbox, is_direct_messages:inbox} : undefined;
+      return prepareTelegramThreadListing(args);
+    };
+    expect((await list(true)).entries).toEqual([]);
+    await observeTelegramTopic({cfg,accountId:args.accountId,chatId:args.parent,
+      thread:{scope:"direct-messages",id:77}});
+    resetTelegramTopicNameCacheForTest();
+    const inbox = await list(true);
+    const target="-1001:direct-topic:77";
+    expect(inbox.entries.map(entry=>entry.id)).toEqual([target]);
+    expect(inbox.resolve({target})).toMatchObject({
+      target, threadId:"77",source:"observed",observedAt:expect.any(Number),
+      name:undefined, closed:undefined,
+    });
+    expect(inbox.resolve({target:"-1001:topic:77"})).toBeUndefined();
+    const forum = await list(false);
+    expect(forum.resolve({target})).toBeUndefined();
+    expect(forum.resolve({target:"-1001:topic:77"})).toMatchObject({name:"Forum only",closed:true});
   });
 
   it("keeps a split forum address out of the inbox when the same ID has different owners", async () => {

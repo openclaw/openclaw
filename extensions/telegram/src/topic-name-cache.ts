@@ -10,6 +10,7 @@ import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { resolveDefaultTelegramAccountId } from "./accounts.js";
 import type { TelegramThreadControl } from "./action-names.js";
 import { getTelegramRuntime } from "./runtime.js";
+import type { TelegramThreadSpec } from "./thread-spec.js";
 
 const TELEGRAM_TOPIC_NAME_CACHE_MAX_ENTRIES = 2_048;
 const STORE_NAMESPACE_PREFIX = "telegram.topic-name-cache";
@@ -52,8 +53,10 @@ type TopicNameCacheState = {
   stores: Map<string, TopicNameStoreState>;
 };
 
-function cacheKey(chatId: number | string, threadId: number | string): string {
-  return `${chatId}:${threadId}`;
+function cacheKey(chatId: number | string, threadId: number | string, inbox = false): string {
+  // Inbox topics and forum topics have independent IDs. Preserve the original
+  // forum and DM keys so an upgrade cannot copy their labels into an inbox.
+  return inbox ? `${chatId}:direct-topic:${threadId}` : `${chatId}:${threadId}`;
 }
 
 const ACCOUNT_SCOPE_SEPARATOR = "\u0000telegram-account:";
@@ -206,10 +209,10 @@ export async function updateTopicMetadata(
   patch: Partial<Omit<TopicEntry, "updatedAt">>,
   scope?: string,
   source: "edit" | "creation" | { generatedFrom: Readonly<TopicEntry> | undefined } = "edit",
-  observation?: "observe",
+  observation?: "observe" | "direct-messages",
 ): Promise<Readonly<TopicEntry> | undefined> {
   return writeTopicStore(scope, async (state) => {
-    const key = cacheKey(chatId, threadId);
+    const key = cacheKey(chatId, threadId, observation === "direct-messages");
     const existing = state.store.get(key);
     // A service edit can arrive while a generated rename is in flight.
     // Compare title facts here, before publishing, since reads also advance updatedAt.
@@ -273,17 +276,17 @@ export async function updateTopicMetadata(
   });
 }
 
-export async function readTelegramTopicSnapshot(chatId: string, scope: string) {
+export async function readTelegramTopicSnapshot(chatId: string, scope: string, kind?: TelegramThreadSpec["scope"]) {
   const state = getTopicStoreState(scope);
   await hydrateTopicStoreState(state);
-  const prefix = `${chatId}:`;
+  const prefix = cacheKey(chatId, "", kind === "direct-messages");
   const entries = new Map<number, Readonly<TopicEntry>>();
   for (const [key, entry] of state.store) {
     if (!key.startsWith(prefix)) {
       continue;
     }
     const topicId = Number(key.slice(prefix.length));
-    if (Number.isSafeInteger(topicId) && topicId > 0 && key === cacheKey(chatId, topicId)) {
+    if (Number.isSafeInteger(topicId) && topicId > 0 && key === prefix + topicId) {
       entries.set(topicId, { ...entry });
     }
   }
@@ -295,15 +298,21 @@ export async function observeTelegramTopic(params: {
   defaultAgentId?: string;
   accountId: string;
   chatId: string | number;
-  threadId: number;
+  thread: TelegramThreadSpec;
+  isDmTopic?: boolean;
 }) {
+  const { id, scope: kind } = params.thread;
+  // A private reply chain can also carry a numeric thread ID.
+  if (id == null || kind === "none" || (kind === "dm" && !params.isDmTopic)) {
+    return;
+  }
   try {
     const scope = resolveTelegramTopicNameCacheScope({
       cfg: params.cfg,
       accountId: params.accountId,
       defaultAgentId: params.defaultAgentId,
     });
-    await updateTopicMetadata(params.chatId, params.threadId, {}, scope, "edit", "observe");
+    await updateTopicMetadata(params.chatId, id, {}, scope, "edit", kind === "direct-messages" ? kind : "observe");
   } catch (error) {
     logVerbose(`telegram: could not record the confirmed topic: ${String(error)}`);
   }
