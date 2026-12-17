@@ -223,7 +223,10 @@ export class CodexNativeSubagentDeliveryReceipts {
     return this.match();
   }
 
-  observe(receipts: CodexNativeSubagentNotification["receipts"], contextual = false): string[] {
+  observe(
+    receipts: CodexNativeSubagentNotification["receipts"],
+    canSettleEarly?: (runId: string) => boolean,
+  ): string[] {
     for (const { id, agentPath, result } of receipts) {
       if (this.seen.has(id)) {
         continue;
@@ -236,11 +239,11 @@ export class CodexNativeSubagentDeliveryReceipts {
         agentPath,
         awaitingAlias,
         candidates: awaitingAlias ? positions : undefined,
-        requiresResult: contextual || awaitingAlias,
+        requiresResult: awaitingAlias,
         result: receiptResultKey(result),
       });
     }
-    return this.match();
+    return this.match(canSettleEarly);
   }
 
   record(runId: string, paths: Iterable<string>, result: string): string[] {
@@ -294,7 +297,7 @@ export class CodexNativeSubagentDeliveryReceipts {
     return this.match();
   }
 
-  private match(): string[] {
+  private match(canSettleEarly?: (runId: string) => boolean): string[] {
     const received: string[] = [];
     if (this.pending.length === 0) {
       return received;
@@ -320,15 +323,17 @@ export class CodexNativeSubagentDeliveryReceipts {
           outcome.receiptResults.has(receipt.result),
       );
       const match = eligible[0];
-      // A saved position has no result yet. A message-free status must
-      // not acknowledge an answer that only a later history read reveals.
-      receipt.requiresResult ||= Boolean(match && !match.outcome);
+      const id = match && live.get(match);
+      // A metadata-only restore registers a child before its answer is
+      // known. Only an active turn can settle a wait without result evidence.
+      receipt.requiresResult ||= Boolean(
+        (match && !match.outcome) || (canSettleEarly && (!id || !canSettleEarly(id))),
+      );
       // Codex wait names the worker, not the turn. Once its saved runs
       // retire, a later turn can reuse both the path and the reply text.
       if (match && eligible.every(({ outcome }) => outcome?.result === undefined)) {
         receipt.candidates ??= eligible;
       }
-      const id = match && live.get(match);
       if (
         !id &&
         match &&
@@ -370,6 +375,7 @@ export function observeCodexNativeSubagentDeliveryReceipts<Parent extends Receip
   state: Parent;
   notification: CodexNativeSubagentNotification;
   knownChildren: Iterable<KnownReceiptChild<Parent>>;
+  hasActiveTurn: (runId: string) => boolean;
   applyReceipts: (runIds: readonly string[]) => void;
 }): void {
   const { state, notification, knownChildren, applyReceipts } = params;
@@ -380,7 +386,12 @@ export function observeCodexNativeSubagentDeliveryReceipts<Parent extends Receip
     }
   }
   for (const tracker of trackers) {
-    applyReceipts(tracker.observe(notification.receipts, notification.completions.length > 0));
+    applyReceipts(
+      tracker.observe(
+        notification.receipts,
+        (runId) => notification.completions.length === 0 && params.hasActiveTurn(runId),
+      ),
+    );
   }
 }
 

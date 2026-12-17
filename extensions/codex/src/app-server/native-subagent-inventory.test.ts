@@ -30,6 +30,34 @@ function finalHistory(turnId: string, result: string, options?: HistoryOptions) 
   return threadRead({ turnId, result, resultPhase: "final_answer", ...options });
 }
 
+function emptyHistory(parentThreadId = "parent-thread"): History {
+  return { thread: { ...threadRead({ parentThreadId }).thread, turns: [] } };
+}
+
+function initialAndRecorded(f: Inventory) {
+  const first = {
+    runId: "codex-thread:child-thread",
+    childThreadId: "child-thread",
+    nativeParentThreadId: "parent-thread",
+    owner: f.historyOwner(),
+  };
+  const second = {
+    ...first,
+    runId: first.runId + ":turn:second-turn",
+    nativeTurnId: "second-turn",
+  };
+  const recorded = {
+    ...second,
+    recordedCompletion: {
+      childThreadId: first.childThreadId,
+      status: "succeeded" as const,
+      statusLabel: "recorded_task_result" as const,
+      result: "Recorded result",
+    },
+  };
+  return { first, second, recorded };
+}
+
 type Inventory = Awaited<ReturnType<typeof fixture>>;
 type Client = ReturnType<typeof createClient>;
 type Parent = Awaited<ReturnType<Inventory["register"]>>;
@@ -1080,27 +1108,62 @@ describe("native pending assignment inventory through registered monitor admissi
     }
   });
 
-  it.each(["completed", "shutdown"])(
-    "does not consume a saved answer on a message-free %s wait during backoff",
-    async (status) => {
+  it.each([
+    ["unavailable", "completed", null],
+    ["unavailable", "shutdown", null],
+    ["metadata", "completed", null],
+    ["metadata", "shutdown", null],
+    ["metadata", "completed", "Other"],
+    ["metadata", "completed", "Recovered"],
+  ] as const)(
+    "checks a saved answer after %s with a %s wait (%s)",
+    async (read, status, message) => {
       const f = await detachedAssignment();
       const client = createClient();
-      client.setThreadRead("child-thread", new Error("history not ready"));
+      client.setThreadReadFactory("child-thread", ({ includeTurns }) => {
+        if (includeTurns || read === "unavailable") {
+          throw new Error("history not ready");
+        }
+        return emptyHistory();
+      });
       const parent = await f.register(client);
       try {
         await parent.ready;
         parent.bindTurn("parent-turn");
-        await observeWait(client, "early", { status, message: null });
+        await observeWait(client, "early", { status, message });
         client.setThreadRead("child-thread", finalHistory("child-turn", "Recovered"));
         await vi.advanceTimersByTimeAsync(2_000);
         await parent.unregister();
-        expect(f.deliver.mock.calls.map(([input]) => input.result)).toEqual(["Recovered"]);
+        expect(f.deliver.mock.calls.map(([input]) => input.result)).toEqual(
+          message === "Recovered" ? [] : ["Recovered"],
+        );
         expect(await f.assignments()).toEqual([]);
       } finally {
         await closeAssignment(parent, client);
       }
     },
   );
+
+  it("settles a wait for a restored turn verified active before the client closes", async () => {
+    const f = await detachedAssignment();
+    const client = createClient();
+    client.setThreadRead(
+      "child-thread",
+      threadRead({ turnId: "child-turn", status: "inProgress", threadStatus: "active" }),
+    );
+    const parent = await f.register(client);
+    try {
+      await parent.ready;
+      parent.bindTurn("parent-turn");
+      await observeWait(client, "active", { status: "completed", message: "Recovered" });
+      client.close();
+      await parent.unregister();
+      expect(await f.assignments()).toEqual([]);
+      expect(f.deliver).not.toHaveBeenCalled();
+    } finally {
+      await closeAssignment(parent, client);
+    }
+  });
 
   it.each([
     { status: "completed", message: "Native result" },
@@ -1748,33 +1811,94 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
+  it.each(["initial first", "recorded first", "wait after registration"])(
+    "uses turn history for an ambiguous recorded result (%s)",
+    async (order) => {
+      const f = await fixture();
+      const { first, recorded } = initialAndRecorded(f);
+      const rows = order === "initial first" ? [first, recorded] : [recorded, first];
+      for (const row of rows) {
+        await f.record(row);
+      }
+      const { client, parent, history } = await pauseRecovery(f);
+      const message = recorded.recordedCompletion.result;
+      try {
+        parent.bindTurn("parent-turn");
+        const wait = () => observeWait(client, "wait", { status: "completed", message });
+        const late = order === "wait after registration";
+        if (!late) {
+          await wait();
+        }
+        const empty = emptyHistory();
+        client.setThreadRead("child-thread", empty);
+        history.resolve(empty);
+        await parent.ready;
+        if (late) {
+          await wait();
+        }
+        client.setThreadRead(
+          "child-thread",
+          prependHistory(
+            finalHistory(recorded.nativeTurnId, message),
+            finalHistory("first-turn", message),
+          ),
+        );
+        await vi.advanceTimersByTimeAsync(2_000);
+        await parent.unregister();
+        expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey)).toEqual([
+          recorded.runId,
+        ]);
+        expect(await f.assignments()).toEqual([]);
+      } finally {
+        history.resolve(emptyHistory());
+        await closeAssignment(parent, client);
+      }
+    },
+  );
+
+  it.each(["initial first", "recorded first", "foreign parent"])(
+    "delivers only the recorded result with empty history (%s)",
+    async (order) => {
+      const f = await fixture();
+      const { first, recorded } = initialAndRecorded(f);
+      const foreign = order === "foreign parent";
+      const rows = order === "initial first" ? [first, recorded] : [recorded, first];
+      for (const row of rows) {
+        await f.record(row);
+      }
+      expect(await f.assignments()).toEqual(rows);
+      const history = emptyHistory(foreign ? "another-parent" : "parent-thread");
+      const client = createClient();
+      client.setThreadRead("child-thread", history);
+      const parent = await f.register(client);
+      try {
+        await parent.ready;
+        await vi.advanceTimersByTimeAsync(2_000);
+        await parent.unregister();
+        expect(await f.assignments()).toEqual(foreign ? rows : [first]);
+        const restart = createClient();
+        restart.setThreadRead("child-thread", history);
+        await f.settle(restart);
+        restart.close();
+        expect(f.deliver.mock.calls.map(([input]) => input.result)).toEqual(
+          foreign ? [] : [recorded.recordedCompletion.result],
+        );
+        expect(await f.assignments()).toEqual(foreign ? rows : [first]);
+      } finally {
+        await closeAssignment(parent, client);
+      }
+    },
+  );
+
   it.each(["read", "backoff", "recorded"])(
     "keeps a distinct survivor when another owner consumes an unbound assignment during %s",
     async (phase) => {
       const f = await fixture();
-      const first = {
-        runId: "codex-thread:child-thread",
-        childThreadId: "child-thread",
-        nativeParentThreadId: "parent-thread",
-        owner: f.historyOwner(),
-      };
-      const second = {
-        ...first,
-        runId: first.runId + ":turn:second-turn",
-        nativeTurnId: "second-turn",
-      };
+      const { first, second, recorded } = initialAndRecorded(f);
       await f.record(first);
       await f.record(
         phase === "recorded"
-          ? {
-              ...second,
-              recordedCompletion: {
-                childThreadId: first.childThreadId,
-                status: "succeeded",
-                statusLabel: "recorded_task_result",
-                result: "Recorded result",
-              },
-            }
+          ? recorded
           : {
               ...second,
               submission: {

@@ -44,8 +44,11 @@ function inTurnOrder(entries: readonly Pending[], batch: Restoration): Pending[]
     }
     const rows = indices.map((index) => entries[index]!);
     const byTurn = new Map(rows.map((row) => [row.nativeTurnId, row]));
-    const seen = new Set<Pending>();
-    const ordered: Pending[] = [];
+    // An unbound spawn reserves the first reply even when a later task
+    // was imported first. Let history establish its turn before matching a wait.
+    const initial = rows.find((row) => !row.nativeTurnId && !row.recordedCompletion);
+    const ordered: Pending[] = initial ? [initial] : [];
+    const seen = new Set(ordered);
     for (const row of rows) {
       const chain: Pending[] = [];
       let current: Pending | undefined = row;
@@ -539,7 +542,9 @@ export class CodexNativeSubagentAssignmentInventory {
             ?.find((entry) => entry.runId === saved.runId);
           const assignment =
             retry?.nativeTurnId && retry.nativeTurnId !== saved.nativeTurnId ? retry : saved;
-          if (blocked.has(childThreadId)) {
+          // An imported result has its own evidence. Still check its parent,
+          // assignment and conflicting claims before restoring it.
+          if (blocked.has(childThreadId) && !assignment.recordedCompletion) {
             defer(assignment);
             continue;
           }

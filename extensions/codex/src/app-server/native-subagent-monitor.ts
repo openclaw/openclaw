@@ -1178,6 +1178,7 @@ class Monitor {
         state: parent,
         notification: nativeNotification,
         knownChildren: this.knownChildren.values(),
+        hasActiveTurn: (runId) => this.completionDelivery.hasActiveTurn(runId),
         applyReceipts: (runIds) => this.completionDelivery.applyReceipts(parent, runIds),
       });
     }
