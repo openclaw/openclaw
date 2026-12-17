@@ -353,10 +353,11 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
             rawBodyTrimmed.length > 0))));
   const startupAction =
     softResetTriggered || /^\/reset(?:\s|$)/i.test(normalizedCommandBody) ? "reset" : "new";
+  const previewRoot = captureAgentWorkspaceReadiness(sessionKey)?.preview?.directory;
   const sessionWorkspaceOverride = resolveIngressWorkspaceOverrideForSessionRun({
     spawnedBy: sessionEntry?.spawnedBy,
     workspaceDir: sessionEntry?.spawnedWorkspaceDir,
-    cwd: captureAgentWorkspaceReadiness(sessionKey)?.preview?.directory ?? sessionEntry?.spawnedCwd,
+    cwd: previewRoot ?? sessionEntry?.spawnedCwd,
   });
   if (opts?.scheduledAutomation) {
     opts.abortSignal?.throwIfAborted();
@@ -781,6 +782,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     effectiveResetTriggered,
     isBareSessionReset,
     workspaceDir,
+    previewRoot,
     skillsWorkspaceDir: configuredWorkspaceDir,
     hasUserBody,
     shouldInjectGroupIntro,

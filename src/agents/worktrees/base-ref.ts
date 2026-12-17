@@ -331,8 +331,6 @@ export async function withWorktreeBasePreparation<T>(
     try {
       for (;;) {
         options.beforeRun();
-        // A preview may have warmed the cache before the branch moved. At
-        // first write, join an in-flight discovery or start a fresh one.
         let attempt =
           previewId && shared.attempt?.refreshedAt !== undefined ? undefined : shared.attempt;
         let ownsAttempt = false;

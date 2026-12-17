@@ -377,9 +377,9 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
           ) {
             phase?.mark("worktree");
             session.entry = entry = { ...entry };
-            // A queued turn outlives the temporary view. Bind the active turn's
-            // checkout before the follow-up captures its working directory.
-            await admission.expectedActiveReplyOperation?.prepareWorkspace?.();
+            if (admission.expectedActiveReplyOperation?.prepareWorkspace) {
+              await admission.expectedActiveReplyOperation.prepareWorkspace();
+            }
             workspacePreparation = prepareSessionWorkspace({
               requiresCheckout:
                 request.normalizedAttachments.length > 0 ||
@@ -607,9 +607,9 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
               try {
                 return await runDispatch();
               } finally {
-                if (workspacePreparation && !workspacePreparation.preview) {
+                if (workspacePreparation) {
                   using readinessWait = diagnostics.scope("detail.dispatch.workspace_readiness");
-                  await workspacePreparation.waitUntilReady();
+                  await workspacePreparation.waitUntilReady("settle");
                   readinessWait?.finish();
                 }
               }

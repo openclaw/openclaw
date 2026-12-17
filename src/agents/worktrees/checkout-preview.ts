@@ -11,8 +11,6 @@ import { commandError, runGit, runGitBuffered, worktreePathExists } from "./git.
 import type { ResolvedRepository } from "./repository-paths.js";
 import { prepareWorktreeDestination, readWorktreeGitInventory } from "./service-preparation.js";
 
-// Bind tools to their eventual directory without registering a branch or touching
-// the source index. Only prompt inputs and files selected for reading go here.
 export async function prepareCheckoutPreview(params: {
   repository: ResolvedRepository;
   commit?: string;
@@ -59,40 +57,28 @@ export async function prepareCheckoutPreview(params: {
       GIT_NO_LAZY_FETCH: "1",
     },
   };
-  let disposed = false;
-  const dispose = async () => {
-    if (disposed) {
-      return;
-    }
-    disposed = true;
-    await fs.rm(index, { force: true });
-    await fs.rm(directory, { recursive: true, force: true });
-  };
-  let prepared = false;
-  try {
-    prepared = await withWorktreeGitConfig(directory, false, options, (git) =>
-      prepareWorktreePromptFiles({
-        ...repository,
-        destination: directory,
-        commit,
-        git,
-        gitOptions: options,
-        checkoutOptions: options,
-      }),
-    );
-  } finally {
-    if (!prepared) {
-      await dispose();
-    }
-  }
+  await using cleanup = new AsyncDisposableStack();
+  cleanup.defer(() => fs.rm(directory, { recursive: true, force: true }));
+  cleanup.defer(() => fs.rm(index, { force: true }));
+  const prepared = await withWorktreeGitConfig(directory, false, options, (git) =>
+    prepareWorktreePromptFiles({
+      ...repository,
+      destination: directory,
+      commit,
+      git,
+      gitOptions: options,
+      checkoutOptions: options,
+    }),
+  );
   if (!prepared) {
     return;
   }
+  const files = cleanup.move();
   return {
     id,
     directory,
     name,
-    [Symbol.asyncDispose]: dispose,
+    [Symbol.asyncDispose]: () => files.disposeAsync(),
     async prepareRead(file: string) {
       if (!isPathInside(directory, file) || (await worktreePathExists(file))) {
         return true;
@@ -106,7 +92,6 @@ export async function prepareCheckoutPreview(params: {
         ["--literal-pathspecs", "ls-tree", "-z", commit, "--", relative],
         options,
       );
-      // A missing file is a normal read result. Links need their target checkout.
       if (entry.code !== 0 || (entry.stdout && !entry.stdout.startsWith("100"))) {
         return false;
       }

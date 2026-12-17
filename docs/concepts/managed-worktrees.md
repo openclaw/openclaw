@@ -10,12 +10,10 @@ title: "Managed worktrees"
 
 Managed worktrees give an agent task its own git branch and checkout without placing temporary directories inside the source repository. OpenClaw records them in the shared state database and snapshots their tracked and non-ignored untracked contents before ordinary removal. [Capacity eviction](#capacity-and-eviction) also preserves the checkout if its recovery snapshot cannot be completed.
 
-OpenClaw isolates new sessions from shared project clones, including sessions
-opened from a repository URL or a saved folder pointing to the clone root.
-Omitting `worktree` or setting it to `false` keeps that isolation. OpenClaw uses
-the shared clone for refreshes, Git objects, and templates. The picker offers
-**New worktree** for these projects. Registered local folders and agent
-workspaces also support **Current checkout**.
+OpenClaw keeps sessions out of the shared clone when you open a repository URL,
+select a cloned project, or reuse its saved folder. Omitting `worktree` or setting
+it to `false` keeps that isolation. The picker offers **New worktree** for
+clones. Registered local folders and agent workspaces can also use **Current checkout**.
 
 Keep disposable builds and temporary clones in the session's `.openclaw/tmp/`,
 which follows the [scratch cleanup policy](#snapshots-cleanup-and-restore). Save durable
@@ -73,33 +71,35 @@ that folder rather than replacing it with the repository root or the managed
 checkout. Choosing the recent source again starts the next session in the same
 selected folder.
 
-When you start a local project chat with a message and leave the worktree
-unnamed, OpenClaw can answer questions without creating a branch or worktree.
-It loads project instructions and skills from the selected commit. The agent can
-read tracked files and list folders from that commit, even if the source folder
-contains unsaved edits. OpenClaw removes temporary copies after each turn.
+Start a local project chat with a message and leave the worktree unnamed.
+OpenClaw can load project instructions and skills, read tracked files, and list
+folders from the selected commit without creating a worktree. Temporary copies
+last for one turn. Uncommitted source edits stay private.
 
-The first write, shell command, or other operation that needs a checkout waits
-for OpenClaw to create the private worktree and record the starting files for
-the diff. OpenClaw refreshes the default branch at that point, so files can
-change between a read and the first write. Explicit commit selections stay
-pinned. Later turns reuse the checkout.
+The first write or shell command waits for checkout and the initial diff.
+OpenClaw checks the default branch again, even after a recent refresh.
+Files can change between reading and writing. Explicit commits stay pinned.
+Later turns reuse the checkout.
 
-Named worktrees, attachments, and delegated work can start checkout immediately.
-The model can begin while checkout finishes if the prompt files are ready.
-Tools using local files wait for checkout. Tools using inline or remote
-references can run immediately. Once checkout starts, the turn waits for it
-to finish. If preparation fails, retry in the same chat. If you lost access,
-restore access first. Preparation diagnostics retain the failing phase even
-when the workspace lease expires. Accelerated clones can load the prompt
-as soon as the files are ready, while Git finishes preparing the index.
+Named worktrees, attachments, queued turns, and delegation can require checkout
+immediately. The model can start once prompt files are ready. Workspace tools
+and completion wait for checkout. Independent tools can run immediately.
+If workspace ownership expires or is lost, retry the operation. Caller access
+revocation is separate: restore access before retrying. Preparation diagnostics
+retain the failing phase when a lease error wraps the original failure.
+Accelerated clones can start prompt preparation once their files are complete,
+while Git index preparation finishes behind the same workspace-tool gate.
 
-Setup scripts, included files, unsupported Git transformations, project settings
-that require other files, and active bootstrap hooks can require a complete
-checkout before the first turn. Sandboxes, folders writable by sandboxes, required remote workers, CLI agents,
-Codex without native tool hooks, and plugins that read files during startup
-also need a checkout before running. OpenClaw uses a requested worktree name,
-the session title, or a generated name if the title is still pending.
+Repositories with setup scripts, included files, unsupported checkout transforms,
+or project configuration whose required files are not yet available finish preparation before
+the first turn starts. Active bootstrap hooks, including `bootstrap-extra-files`,
+also retain complete preparation so configured instructions remain available.
+Sandboxes, sandbox-writable sources, CLI agents, and required remote workers need a checkout. Codex configurations without native tool-hook
+admission and plugins that read workspace files while constructing tools wait for
+preparation before starting their model turn. An explicitly
+requested worktree name or existing session title can name the checkout.
+Otherwise, allocation chooses a short generated name while display-title
+generation runs in the background.
 
 Worktree registration waits at most 30 seconds for a shared repository Git
 operation, including object repair. After one second it logs the wait; if the
@@ -625,7 +625,7 @@ Each worktree lives at:
 
 The repository fingerprint is the first 16 hexadecimal characters of a SHA-256 hash over the resolved Git common directory and origin URL. A supplied name must match `[a-z0-9][a-z0-9-]{0,63}`. Without a name, OpenClaw generates a readable crustacean-themed name such as `brisk-lobster-3f9a1c`. A generated or title-derived name first gets the first six characters of the new worktree's random ID, which makes its `openclaw/<name>` branch very unlikely to match a branch left on GitHub by earlier work, without a network lookup. A supplied name is used exactly as given. If that candidate is still occupied locally by a registered worktree (including the caller's own removed checkout), local branch, or unmanaged path, it also gets a numeric suffix; only a supplied name reuses or restores the caller's existing record.
 
-OpenClaw creates branch `openclaw/<name>` at the requested base ref. Without a base ref, repositories with an `origin` remote discover and fetch its default branch, reusing a successful preparation for up to 30 seconds across nearby creates. A deferred checkout checks the remote again on first use. When `origin` still advertises the commit already tracked by the remote default ref, OpenClaw uses it without fetching. To use a freshly fetched commit immediately, fetch it and select its explicit base ref. A base ref that names the default branch as `origin/<default>` or `refs/remotes/origin/<default>` follows the same path and starts at the fetched `origin/<default>` tip. A bare `<default>` such as `main` does too, unless the local branch has commits `origin` lacks; then the local branch is used as named. `refs/heads/<default>` always names the local branch. If the fetch fails, it uses the last-fetched remote default and logs a warning with the Git failure reason. When `origin` is configured, OpenClaw never substitutes local `HEAD`; if no remote default is available, repair `origin` or choose an explicit base ref. When no `origin` remote is configured, OpenClaw instead uses the primary checkout's current `HEAD` commit, including a detached `HEAD`, without remote discovery, fetching, or local fast-forwarding. Remote options such as `remote.origin.prune` alone do not prevent this local-HEAD path. Concurrent creates share that local base decision, record `HEAD` as the base ref, and log `local HEAD (no origin remote)` with the chosen SHA and commit age. A local default branch is fast-forwarded when it is a strict ancestor of the selected remote commit and the clean primary checkout is on that branch. Dirty, diverged, sparse, locked, separately checked-out, and detached checkouts are preserved. An active Git rebase, am, or bisect in the primary checkout also defers local advancement. Linked-checkout operations defer advancement only when they reserve the default branch, including a rebase that names it in `--update-refs`; unrelated operations do not block it. Creation logs identify the worktree and session owner, chosen base SHA, commit age, and fetch outcome; commits older than seven days produce a warning. An explicitly requested base must resolve to a commit; OpenClaw never substitutes another base for it. Git first registers the branch without materializing files, preserving its normal upstream-tracking rules. OpenClaw then captures that branch's commit and uses it for the size estimate, source template, and checkout. Later changes to the source ref cannot switch the files being written or reuse a smaller commit's allowance.
+OpenClaw creates branch `openclaw/<name>` at the requested base ref. Without a base ref, repositories with an `origin` remote discover and fetch its default branch, reusing successful preparation for up to 30 seconds across nearby creates except on first write after a preview. When `origin` still advertises the commit already tracked by the remote default ref, OpenClaw uses it without fetching. To use a freshly fetched commit immediately, fetch it and select its explicit base ref. A base ref that names the default branch as `origin/<default>` or `refs/remotes/origin/<default>` follows the same path and starts at the fetched `origin/<default>` tip. A bare `<default>` such as `main` does too, unless the local branch has commits `origin` lacks; then the local branch is used as named. `refs/heads/<default>` always names the local branch. If the fetch fails, it uses the last-fetched remote default and logs a warning with the Git failure reason. When `origin` is configured, OpenClaw never substitutes local `HEAD`; if no remote default is available, repair `origin` or choose an explicit base ref. When no `origin` remote is configured, OpenClaw instead uses the primary checkout's current `HEAD` commit, including a detached `HEAD`, without remote discovery, fetching, or local fast-forwarding. Remote options such as `remote.origin.prune` alone do not prevent this local-HEAD path. Concurrent creates share that local base decision, record `HEAD` as the base ref, and log `local HEAD (no origin remote)` with the chosen SHA and commit age. A local default branch is fast-forwarded when it is a strict ancestor of the selected remote commit and the clean primary checkout is on that branch. Dirty, diverged, sparse, locked, separately checked-out, and detached checkouts are preserved. An active Git rebase, am, or bisect in the primary checkout also defers local advancement. Linked-checkout operations defer advancement only when they reserve the default branch, including a rebase that names it in `--update-refs`; unrelated operations do not block it. Creation logs identify the worktree and session owner, chosen base SHA, commit age, and fetch outcome; commits older than seven days produce a warning. An explicitly requested base must resolve to a commit; OpenClaw never substitutes another base for it. Git first registers the branch without materializing files, preserving its normal upstream-tracking rules. OpenClaw then captures that branch's commit and uses it for the size estimate, source template, and checkout. Later changes to the source ref cannot switch the files being written or reuse a smaller commit's allowance.
 
 When refreshing a changed default branch, OpenClaw negotiates from its previous
 remote-tracking commit to avoid advertising unrelated session histories. A new

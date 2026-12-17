@@ -20,7 +20,6 @@ import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { revokeRequesterCronAuthority } from "../../agents/subagents/requester-cron-authority.js";
 import { copyToolGrant } from "../../agents/tool-policy-shared.js";
-import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { readChannelContextAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
 import { copyChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
 import type { OpenClawConfig } from "../../config/config.js";
@@ -151,6 +150,7 @@ export async function executePreparedReplyRun(
     effectiveResetTriggered,
     isBareSessionReset,
     workspaceDir,
+    previewRoot,
     hasUserBody,
     shouldInjectGroupIntro,
     typingMode,
@@ -181,7 +181,6 @@ export async function executePreparedReplyRun(
     elevatedAllowed,
   } = params;
 
-  const previewRoot = captureAgentWorkspaceReadiness(sessionKey)?.preview?.directory;
   const runModelOverrideSource = preparedSessionState.sessionEntry?.modelOverrideSource;
   const runHasSessionModelOverride =
     runModelOverrideSource !== "default" &&

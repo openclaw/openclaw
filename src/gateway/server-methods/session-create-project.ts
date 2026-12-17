@@ -325,8 +325,8 @@ export function prepareSessionWorkspace(params: {
     get preview() {
       return preview;
     },
-    waitUntilReady: () => {
-      if (preview) {
+    waitUntilReady: (purpose) => {
+      if (preview && purpose !== "settle") {
         const view = preview;
         preview = undefined;
         ready = prepare(view);
@@ -467,7 +467,6 @@ export async function prepareSessionWorkspaceForRun(params: {
         assertRunOwnership();
         emitAgentRunStatusEvent({ runId: clientRunId, sessionKey, agentId, phase });
       };
-      // Legacy URL-only retries have no saved worktree selection to resume.
       const onPreview =
         pending &&
         params.onPromptReady &&
@@ -515,8 +514,6 @@ export async function prepareSessionWorkspaceForRun(params: {
         }
         acceptedBase = { baseCommit: resolved.value };
       }
-      // Only a real checkout accepts a moving default branch. A preview uses
-      // its own snapshot and leaves the original selection available for checkout.
       if (acceptedBase && !onPreview) {
         const next = { ...pending, ...acceptedBase };
         const updated = await patchSessionEntryCore(
