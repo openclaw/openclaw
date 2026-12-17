@@ -541,31 +541,17 @@ export function applyJobResult(
           }
         }
       }
-      const backoff = errorBackoffMs(
-        job.state.consecutiveErrors ?? 1,
-        DEFAULT_ERROR_BACKOFF_SCHEDULE_MS,
-      );
       normalNext = computeNormalNext();
-      if (normalNext === undefined && job.schedule.kind === "every") {
-        scheduleNextRun(undefined);
+      const backoff = applyCronErrorBackoffSchedule(
+        state,
+        job,
+        normalNext,
+        result.endedAt,
+        opts.deferredNotifications,
+      );
+      if (backoff === undefined) {
         return finish();
       }
-      const backoffNext = scheduleNextRun(result.endedAt + backoff);
-      if (backoffNext === undefined) {
-        return finish();
-      }
-      job.state.nextRunAtMs =
-        job.schedule.kind === "cron"
-          ? resolveCronNextRunWithLowerBound({
-              state,
-              job,
-              naturalNext: normalNext,
-              lowerBoundMs: backoffNext,
-              deferredNotifications: opts.deferredNotifications,
-            })
-          : normalNext !== undefined
-            ? Math.max(normalNext, backoffNext)
-            : backoffNext;
       pendingTransientRetry = holdsForRetry && job.state.nextRunAtMs !== undefined;
       state.deps.log.info(
         {
@@ -706,6 +692,105 @@ export function applyTriggerNoFireResult(
       deferredNotifications: opts.deferredNotifications,
     });
   }
+}
+
+function applyCronErrorBackoffSchedule(
+  state: CronJobPolicyContext,
+  job: CronJob,
+  naturalNext: number | undefined,
+  endedAt: number,
+  deferredNotifications: DeferredCronNotifications,
+): number | undefined {
+  if (naturalNext === undefined && job.schedule.kind === "every") {
+    assignNextRunAtMs({ state, job, candidate: undefined, deferredNotifications });
+    return undefined;
+  }
+  const backoff = errorBackoffMs(
+    job.state.consecutiveErrors ?? 1,
+    DEFAULT_ERROR_BACKOFF_SCHEDULE_MS,
+  );
+  const backoffNext = assignNextRunAtMs({
+    state,
+    job,
+    candidate: endedAt + backoff,
+    deferredNotifications,
+  });
+  if (backoffNext === undefined) {
+    return undefined;
+  }
+  job.state.nextRunAtMs =
+    job.schedule.kind === "cron"
+      ? resolveCronNextRunWithLowerBound({
+          state,
+          job,
+          naturalNext,
+          lowerBoundMs: backoffNext,
+          deferredNotifications,
+        })
+      : naturalNext !== undefined
+        ? Math.max(naturalNext, backoffNext)
+        : backoffNext;
+  return backoff;
+}
+
+export function applyLateCronRunSideEffects(
+  state: CronJobPolicyContext,
+  job: CronJob,
+  result: CronRunFinalizationOutcome,
+  deferredNotifications: DeferredCronNotifications,
+): boolean {
+  if (
+    !result.hadPotentialSideEffects ||
+    result.status !== "error" ||
+    result.interruptedByRestart ||
+    result.errorClassification?.kind === "aborted" ||
+    result.request?.preserveCadence ||
+    !isJobEnabled(job) ||
+    job.state.lastRunAtMs !== result.startedAt ||
+    resolveCronRunScheduleOwnership({
+      admittedJob: result.job,
+      currentJob: job,
+      activeJobMarker: result.activeJobMarker,
+    }) !== "current"
+  ) {
+    return false;
+  }
+  const alertConfig = resolveFailureAlert(state, job);
+  if (job.schedule.kind === "at") {
+    job.enabled = false;
+    job.state.oneShotEnded = true;
+    job.state.nextRunAtMs = undefined;
+  } else if (isRecurringTimeSchedule(job.schedule)) {
+    try {
+      const retryFloor = result.rateLimitResetAt ?? 0;
+      const paced = result.job.state.pacedNextRunAtMs;
+      const naturalNext =
+        paced !== undefined && paced >= retryFloor
+          ? paced
+          : computeJobNextRunAtMs(job, Math.max(result.endedAt, retryFloor - 1), {
+              preserveEveryAnchor: true,
+            });
+      applyCronErrorBackoffSchedule(state, job, naturalNext, result.endedAt, deferredNotifications);
+    } catch (error) {
+      recordScheduleComputeError({ state, job, err: error, deferredNotifications });
+    }
+  } else {
+    return false;
+  }
+  job.state.pacedNextRunAtMs =
+    result.job.state.pacedNextRunAtMs === undefined ? undefined : job.state.nextRunAtMs;
+  job.state.forcePreservedNextRunAtMs = undefined;
+  delete job.state.restartRetryConsumed;
+  finalizeCronFailureNotifications(state, {
+    job,
+    alertConfig,
+    result,
+    completionStatus: result.completionStatus,
+    terminalOneShot: job.schedule.kind === "at",
+    previousAlertNotDelivered: job.state.lastFailureNotificationDeliveryStatus === "not-delivered",
+    deferredNotifications,
+  });
+  return true;
 }
 
 export function applyOutcomeToAuthoritativeJob(

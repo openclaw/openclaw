@@ -16,7 +16,10 @@ import {
 import { findCronRunRecoveryInDatabase } from "../service/run-history-recovery.js";
 import type { CronJobPolicyContext } from "../service/state.js";
 import { resolveCronJobTimeoutMs } from "../service/timeout-policy.js";
-import { applyOutcomeToAuthoritativeJob } from "../service/timer-outcomes.js";
+import {
+  applyLateCronRunSideEffects,
+  applyOutcomeToAuthoritativeJob,
+} from "../service/timer-outcomes.js";
 import { isDetachedCronSessionTarget } from "../session-target.js";
 import { recordCronRunInDatabase } from "./run-history.kernel.js";
 import {
@@ -173,6 +176,14 @@ export function finalizeCronRunsInWorker(
               continue;
             }
             if (policy.receiptOnly) {
+              if (
+                policy.reconcileSideEffects &&
+                receipt &&
+                storedJob &&
+                applyLateCronRunSideEffects(state, storedJob, completed, outcome.notifications)
+              ) {
+                outcome.upsertedJobs.push(storedJob);
+              }
               continue;
             }
             const currentJob = completed.activeJobMarker?.jobRemoved ? undefined : storedJob;

@@ -19,6 +19,7 @@ import type { CronJob } from "../types.js";
 import { getSuspensionVisibleCronTaskRunCount } from "./active-run-cancellation.js";
 import { resetActiveCronTaskRunsForTests } from "./active-run-cancellation.test-support.js";
 import { stop } from "./ops-lifecycle.js";
+import { update } from "./ops-mutations.js";
 import type { CronServiceDeps, CronServiceState } from "./state.js";
 import { executeJobCoreWithTimeout } from "./timer-job-runner.js";
 import { onTimer, runMissedJobs } from "./timer.test-support.js";
@@ -433,6 +434,101 @@ it.each([false, true])(
       expect(jobState().lastErrorReason).toBe("timeout");
       expect(requireJob(state, job.id).enabled).toBe(!effects);
       expect(jobState().nextRunAtMs).toBe(effects ? undefined : SCHEDULED_AT + 30_000);
+    } finally {
+      stop(state);
+      runner.result.resolve(done);
+      await drain(first, runner.result.promise);
+    }
+  },
+);
+
+it.each([
+  { recurring: false, effects: false, edit: false, alert: false },
+  { recurring: false, effects: true, edit: false, alert: false },
+  { recurring: true, effects: false, edit: false, alert: false },
+  { recurring: true, effects: true, edit: false, alert: false },
+  { recurring: true, effects: true, edit: true, alert: false },
+  { recurring: false, effects: true, edit: false, alert: true },
+])(
+  "uses late effects before releasing a timeout retry (recurring: $recurring, effects: $effects, edited: $edit, alert: $alert)",
+  async ({ recurring, effects, edit, alert }) => {
+    const job = agentJob(`late-effect-timeout-${recurring}-${effects}-${edit}-${alert}`, 1);
+    job.delivery = { mode: "none" };
+    job.failureAlert = alert ? { after: 1, channel: "telegram", to: "synthetic-owner" } : false;
+    const sendAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(async () => {});
+    if (recurring) {
+      job.schedule = { kind: "every", everyMs: 60_000, anchorMs: SCHEDULED_AT };
+    }
+    const runner = pendingRunner();
+    runner.run
+      .mockImplementationOnce(async (args) => {
+        args.onExecutionStarted?.(attribution(job.id));
+        runner.started.resolve(args.abortSignal);
+        const result = await runner.result.promise;
+        if (effects) {
+          args.onPotentialSideEffects?.();
+        }
+        return { ...result, hadPotentialSideEffects: effects };
+      })
+      .mockResolvedValue(done);
+    const { state, advance, jobState } = await fixture(job, {
+      nowMs: Date.now,
+      runIsolatedAgentJob: runner.run,
+      sendCronFailureAlert: sendAlert,
+      cleanupTimedOutAgentRun: async () => {
+        throw new Error("cleanup unavailable");
+      },
+    });
+    const first = onTimer(state);
+    try {
+      await runner.started.promise;
+      await advance(recurring ? 21_010 : 1_010);
+      await first;
+      const retryAt = jobState().nextRunAtMs!;
+      expect(retryAt).toBeGreaterThan(SCHEDULED_AT);
+      vi.setSystemTime(retryAt + 1);
+      await onTimer(state);
+      expect(runner.run).toHaveBeenCalledTimes(1);
+      if (edit) {
+        await update(state, job.id, {
+          schedule: { kind: "every", everyMs: 120_000, anchorMs: SCHEDULED_AT },
+        });
+      }
+      const editedNext = jobState().nextRunAtMs;
+      runner.result.resolve(done);
+      await vi.waitFor(() =>
+        expect(
+          inspectActiveCronRunReceipt({ storePath: state.deps.storePath, jobId: job.id }),
+        ).toBeUndefined(),
+      );
+      if (effects) {
+        await vi.waitFor(() =>
+          expect(jobState().nextRunAtMs).toBe(
+            edit ? editedNext : recurring ? SCHEDULED_AT + 60_000 : undefined,
+          ),
+        );
+      }
+      await onTimer(state);
+      expect(runner.run).toHaveBeenCalledTimes(effects ? 1 : 2);
+      expect(jobState().consecutiveErrors).toBe(effects ? 1 : 0);
+      expect(readCronRunRecordsForTests(job.id)).toHaveLength(effects ? 1 : 2);
+      if (effects) {
+        expect(jobState().lastErrorReason).toBe("timeout");
+        expect(jobState().nextRunAtMs).toBe(
+          edit ? editedNext : recurring ? SCHEDULED_AT + 60_000 : undefined,
+        );
+      }
+      if (alert) {
+        await vi.waitFor(() =>
+          expect(sendAlert).toHaveBeenCalledWith(
+            expect.objectContaining({
+              payload: expect.objectContaining({
+                text: expect.stringContaining("This run may have made changes"),
+              }),
+            }),
+          ),
+        );
+      }
     } finally {
       stop(state);
       runner.result.resolve(done);

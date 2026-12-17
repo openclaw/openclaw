@@ -486,6 +486,12 @@ async function executeJobCoreWithTimeoutUnfinalized(
         );
       }
     });
+    const executionSettlement = runPromise.then(
+      (result) => ({
+        hadPotentialSideEffects: hadPotentialSideEffects || result.hadPotentialSideEffects,
+      }),
+      () => ({ hadPotentialSideEffects }),
+    );
     try {
       const first = await Promise.race([runPromise, timeout.promise, operatorCancellation.promise]);
       if (first === operatorCancellationMarker) {
@@ -495,7 +501,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
             watchdog?.activeExecution() ?? untimedExecution,
           )),
           remainingTimeoutMs: watchdog?.remainingTimeoutMs(),
-          executionSettlement: runPromise,
+          executionSettlement,
         };
       }
       const result =
@@ -503,7 +509,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
           ? first
           : {
               ...(await createInterruptionOutcome(first, watchdog?.activeExecution(), watchdog)),
-              executionSettlement: runPromise,
+              executionSettlement,
             };
       const outcome =
         result.status === "error" && hadPotentialSideEffects

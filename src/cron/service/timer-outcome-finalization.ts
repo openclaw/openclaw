@@ -59,6 +59,7 @@ export async function finalizeCompletedCronRunOutcomes(
     outcomes.find((outcome) => outcome.runReceiptContext)?.runReceiptContext ??
     captureOpenClawStateWorkerContext();
   const storeKey = state.deps.storeKey;
+  const lifecycleGeneration = state.lifecycleGeneration;
   const canPublish = (outcome: TimedCronRunOutcome) =>
     !(state.stopped && !state.handedOver && opts?.discardWhenStopped) &&
     isCronActiveJobMarkerCurrent(outcome.activeJobMarker);
@@ -132,24 +133,57 @@ export async function finalizeCompletedCronRunOutcomes(
           continue;
         }
         const settlement = trackAsyncWork(async () => {
-          await Promise.allSettled([outcome.executionSettlement]);
-          const receiptInput = {
-            ...input,
-            snapshot: {
-              ...input.snapshot,
-              receiptOnly: true,
-              outcomes: [{ ...input.snapshot.outcomes[index]!, executionPending: false }],
-            },
-          };
-          await retryContendedFinalization(
-            () =>
-              executeOpenClawStateWorker(context, {
-                type: "cron.finalizeRuns",
-                input: receiptInput,
-              }),
-            canRetry,
-          );
+          const [settled] = await Promise.allSettled([outcome.executionSettlement]);
+          const notifications = await locked(state, async () => {
+            const settlementRevision = getCronJobsStoreRevision(storeKey);
+            const receiptInput = {
+              ...input,
+              snapshot: {
+                ...input.snapshot,
+                receiptOnly: true,
+                reconcileSideEffects:
+                  outcome.hadPotentialSideEffects !== true &&
+                  settled.status === "fulfilled" &&
+                  settled.value?.hadPotentialSideEffects === true,
+                outcomes: [
+                  {
+                    ...input.snapshot.outcomes[index]!,
+                    executionPending: false,
+                    hadPotentialSideEffects:
+                      outcome.hadPotentialSideEffects ||
+                      (settled.status === "fulfilled" && settled.value?.hadPotentialSideEffects),
+                  },
+                ],
+              },
+            };
+            const { outcome: settledResult } = await retryContendedFinalization(
+              () =>
+                executeOpenClawStateWorker(context, {
+                  type: "cron.finalizeRuns",
+                  input: receiptInput,
+                }),
+              canRetry,
+            );
+            if (
+              !state.stopped &&
+              state.lifecycleGeneration === lifecycleGeneration &&
+              settledResult.changed
+            ) {
+              applyCronRuntimeRowsToState(state, settledResult.upsertedJobs, [], {
+                publish: false,
+              });
+              noteLoadedCronStoreCommit(state, settlementRevision);
+              publishDurableNextRunChanges({ state, storeJobs: state.store?.jobs ?? [] });
+            }
+            return settledResult.notifications;
+          });
           wakeCronRunQueues(state);
+          void runPostPersistCronNotifications(state, notifications).catch((error: unknown) => {
+            state.deps.log.warn(
+              { jobId: outcome.jobId, err: String(error) },
+              "cron: post-run notification failed",
+            );
+          });
         }).catch((error: unknown) => {
           state.deps.log.warn(
             { jobId: outcome.jobId, err: String(error) },
