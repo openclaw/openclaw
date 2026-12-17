@@ -10,6 +10,7 @@ import {
   prepareExternalMessageActionTargetForResolution,
   shouldDeferExternalMessageActionTargetResolution,
 } from "../../channels/plugins/message-action-dispatch.js";
+import { isBoundThreadControl } from "../../channels/plugins/message-action-names.js";
 import {
   isCliThreadAction,
   resolveActionThreadTarget,
@@ -212,28 +213,35 @@ export async function prepareMessageRoute(params: {
       });
     }
   }
-  if (!accountId && agentId) {
-    accountId = resolveMessageAgentBinding(
-      cfg,
-      agentId,
-      channel,
-      channelPlugin,
-      resolveActionContextTarget(action, actionParams, channelPlugin.threading),
-    );
+  if (input.threadImport && !normalizeOptionalString(actionParams.to)) {
+    throw new Error("Select a parent chat before importing threads.");
   }
   const delegatesActionToGateway =
     Boolean(input.gateway) &&
     channelPlugin.actions?.resolveExecutionMode?.({ action, args: actionParams }) === "gateway";
+  const dryRun = Boolean(input.dryRun ?? readBooleanParam(actionParams, "dryRun"));
+  const directOperator = isDirectMessageOperator(input);
   if (
     input.threadImport &&
     (!delegatesActionToGateway ||
       action !== "thread-list" ||
       !channelPlugin.directory?.prepareThreadListing ||
       !channelPlugin.actions?.handleAction ||
-      !isDirectMessageOperator(input))
+      !directOperator)
   ) {
     throw new Error(
       "Import requires a Gateway, a supported thread directory and a direct operator request.",
+    );
+  }
+  const gatewaySelectsAccount =
+    delegatesActionToGateway && !dryRun && directOperator && isBoundThreadControl(action);
+  if (!accountId && agentId && !gatewaySelectsAccount) {
+    accountId = resolveMessageAgentBinding(
+      cfg,
+      agentId,
+      channel,
+      channelPlugin,
+      resolveActionContextTarget(action, actionParams, channelPlugin.threading),
     );
   }
   if (
@@ -259,7 +267,6 @@ export async function prepareMessageRoute(params: {
   if (accountId) {
     actionParams.accountId = accountId;
   }
-  const dryRun = Boolean(input.dryRun ?? readBooleanParam(actionParams, "dryRun"));
   if (
     dryRun &&
     (isCliThreadAction(action) ||
