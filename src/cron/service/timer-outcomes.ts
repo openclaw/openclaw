@@ -324,7 +324,7 @@ export function applyJobResult(
       if (job.enabled && job.state.nextRunAtMs !== undefined) {
         delete job.state.oneShotEnded;
       } else if (
-        previousScheduleState.enabled &&
+        (previousScheduleState.enabled || result.hadPotentialSideEffects === true) &&
         !preserveOneShotSchedule &&
         !job.enabled &&
         !job.state.autoDisabled &&
