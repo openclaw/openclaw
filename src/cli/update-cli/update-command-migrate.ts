@@ -208,7 +208,7 @@ export async function updateMigrateCommand(backupRoot: string): Promise<void> {
         agentId && pathname && classifyAgentDatabaseFailure(agentId, pathname, cause),
     )
     .find(
-      (refused) =>
+      (refused): refused is AgentDatabaseAdmissionError =>
         refused instanceof AgentDatabaseAdmissionError &&
         isAgentDatabaseCorruptionRefusal(refused.refusal),
     );

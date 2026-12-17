@@ -154,7 +154,7 @@ it("fails the update canary on a malformed agent store by naming the agent, not 
     (error: unknown) => error,
   );
   expect(failure).toBeInstanceOf(Error);
-  const message = String((failure as Error).message);
+  const message = (failure as Error).message;
   expect(message).toContain("--session-sqlite-agent beta");
   expect(message).not.toContain(`${stateDir}/state/openclaw.sqlite`);
   expect(message).not.toContain("backup restore");
