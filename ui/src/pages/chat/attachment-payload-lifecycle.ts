@@ -1,4 +1,16 @@
-import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
+import type { ChatAttachment, ChatGoalDraftMode } from "../../lib/chat/chat-types.ts";
+
+export function composerRetainedAttachments(
+  visible: readonly ChatAttachment[],
+  goal?: ChatGoalDraftMode | null,
+): ChatAttachment[] {
+  const originals = goal?.action === "edit" ? (goal.previousDraft.chatAttachments ?? []) : [];
+  return [
+    ...new Map(
+      [...visible, ...originals].map((attachment) => [attachment.id, attachment]),
+    ).values(),
+  ];
+}
 
 export type AttachmentPayload = {
   blob?: Blob;

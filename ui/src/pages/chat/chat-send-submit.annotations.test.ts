@@ -71,6 +71,34 @@ describe("handleSendChat browser annotation context", () => {
     },
   );
 
+  it.each(["composer", "override"] as const)(
+    "folds a pasted card before abort routing (%s)",
+    async (source) => {
+      const attachment: ChatAttachment = {
+        id: "pasted-stop-context",
+        origin: "paste",
+        mimeType: "text/plain",
+        dataUrl: "data:text/plain;base64,a2VlcCB0aGlzIHRleHQ=",
+      };
+      const host = makeChatHost({
+        requestHandlers: { "chat.send": { runId: "pasted-context", status: "started" } },
+        chatMessage: "/stop",
+        chatAttachments: source === "composer" ? [attachment] : [],
+      });
+      if (source === "composer") {
+        await handleSendChat(host);
+      } else {
+        await handleSendChat(host, "/stop", { attachmentsOverride: [attachment] });
+      }
+      expect(
+        host.request.mock.calls.some(
+          ([method]) => method === "sessions.abort" || method === "chat.abort",
+        ),
+      ).toBe(false);
+      expect(findChatSendPayload(host).message).toBe("/stop\n\nkeep this text");
+    },
+  );
+
   it.each([["/side", ""]])(
     "opens companion intent %s %s without sending annotation context",
     async (command, question) => {

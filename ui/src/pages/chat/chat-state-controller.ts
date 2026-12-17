@@ -5,6 +5,7 @@ import { createComposerDraftSource } from "../../lib/chat/composer-draft-changes
 import { parseStoredChatOutboxScope } from "../../lib/chat/outbox-store.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
+import { composerRetainedAttachments } from "./attachment-payload-lifecycle.ts";
 import {
   releaseDisplacedChatAttachmentPayloads,
   restoreChatAttachmentCheckpoint,
@@ -173,11 +174,13 @@ export function createChatState<TState extends ChatPageHost>(
             );
           }
           const reads = goalEditAttachmentReads.get(current);
-          reads?.pending.forEach((restore) => restore());
-          attachmentReadsValue.project(state.chatAttachments);
-          attachmentReadsValue.restoreOrder(
-            reads?.order ?? state.chatAttachments.map(({ id }) => id),
-          );
+          if (reads) {
+            reads.pending.forEach((restore) => restore());
+            attachmentReadsValue.project(state.chatAttachments);
+            attachmentReadsValue.restoreOrder(reads.order);
+          } else {
+            attachmentReadsValue.reconcileRestoredOrder(state.chatAttachments);
+          }
         }
       }
       composerPersistence.schedule();
@@ -507,7 +510,18 @@ export function createChatState<TState extends ChatPageHost>(
     const chatMentions = fallback ? fallback[1].mentions : state.chatMentions;
     const chatGoalDraftMode = fallback ? fallback[1].goalMode : state.chatGoalDraftMode;
     const chatReplyTarget = fallback ? fallback[1].replyTarget : state.chatReplyTarget;
-    const attachments = [...(fallback?.[1].attachments ?? state.chatAttachments)];
+    const visible = [...(fallback?.[1].attachments ?? state.chatAttachments)];
+    const attachments = composerRetainedAttachments(visible, chatGoalDraftMode);
+    const attachmentsCurrent = () => {
+      const current = composerRetainedAttachments(
+        fallback?.[1].attachments ?? state.chatAttachments,
+        chatGoalDraftMode,
+      );
+      return (
+        current.length === attachments.length &&
+        current.every((attachment, index) => attachment === attachments[index])
+      );
+    };
     const reads = attachmentReadsValue;
     const pendingReads = fallback ? 0 : reads.pendingReads;
     const retryReload = state.captureComposerRecoveryReload?.();
@@ -519,6 +533,7 @@ export function createChatState<TState extends ChatPageHost>(
         isChatComposerOwnerCurrent(state, owner) &&
         state.sessionKey === sessionKey &&
         state.connectionEpoch === connectionEpoch &&
+        attachmentsCurrent() &&
         (fallback
           ? state.chatComposerFallbackByScope[fallback[0]] === fallback[1]
           : state.chatMessage === chatMessage &&
@@ -527,8 +542,8 @@ export function createChatState<TState extends ChatPageHost>(
             state.chatReplyTarget === chatReplyTarget &&
             attachmentReadsValue === reads &&
             reads.pendingReads === pendingReads &&
-            state.chatAttachments.length === attachments.length &&
-            attachments.every((attachment, index) => state.chatAttachments[index] === attachment)),
+            state.chatAttachments.length === visible.length &&
+            visible.every((attachment, index) => state.chatAttachments[index] === attachment)),
     };
     privateDraftReview = review;
     try {
@@ -562,8 +577,10 @@ export function createChatState<TState extends ChatPageHost>(
       releaseDisplacedChatAttachmentPayloads(
         attachments.filter((attachment) => !retained?.has(attachment.id)),
         [
-          state.chatAttachments,
-          ...Object.values(state.chatComposerFallbackByScope).map((item) => item.attachments),
+          composerRetainedAttachments(state.chatAttachments, state.chatGoalDraftMode),
+          ...Object.values(state.chatComposerFallbackByScope).map((item) =>
+            composerRetainedAttachments(item.attachments, item.goalMode),
+          ),
         ],
       );
       publishStateEffects();

@@ -148,6 +148,7 @@ it("discards only the reviewed private fallback and preserves other retained inp
   fixture.publish({ ...gateway.snapshot, phase: "connected", client: owner });
   const handoff = handoffFor(gateway);
   const shared = storedAttachment("shared-private-fallback", "text/plain", false);
+  const hidden = storedAttachment("hidden-private-original", "text/plain", false);
   const scopeKey = storedChatOutboxScopeKey({ sessionKey: "agent:main:ordinary" });
   const privateScope = storedChatOutboxScopeKey({ sessionKey: "agent:main:private" });
   const pending = createDeferred<boolean>();
@@ -164,6 +165,14 @@ it("discards only the reviewed private fallback and preserves other retained inp
       [privateScope]: {
         message: "private fallback",
         attachments: [shared],
+        goalMode: {
+          action: "edit",
+          goalId: "goal",
+          previousDraft: {
+            chatMessage: "Private draft",
+            chatAttachments: [shared, hidden],
+          },
+        },
         sequence: 1,
         storageFailed: false,
         incognito: true,
@@ -178,7 +187,9 @@ it("discards only the reviewed private fallback and preserves other retained inp
   });
   expect(canReloadControlUiDocument(true)).toBe(false);
   reviewUi.toast.mock.lastCall?.[0].onAction?.();
-  expect(reviewUi.review).toHaveBeenCalledOnce();
+  expect(reviewUi.review).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ attachments: [shared, hidden] }),
+  );
   pending.resolve(true);
   await pending.promise;
   const retained = consume(handoff, owner, "p1", scopeKey);
@@ -186,6 +197,7 @@ it("discards only the reviewed private fallback and preserves other retained inp
   expect(retained?.fallbacks[privateScope]).toBeUndefined();
   expect(retained?.fallbacks.another?.message).toBe("unreviewed sibling");
   expect(getChatAttachmentDataUrl(shared)).not.toBeNull();
+  expect(getChatAttachmentDataUrl(hidden)).toBeNull();
   expect(canReloadControlUiDocument()).toBe(false);
   releaseOther();
   handoff.dispose();

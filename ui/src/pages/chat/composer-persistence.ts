@@ -1,4 +1,5 @@
 import type { ChatAttachment, ComposerAttachmentManifest } from "../../lib/chat/chat-types.ts";
+import { parseSlashCommand } from "../../lib/chat/commands.ts";
 import type { DurableComposerDraftScope } from "../../lib/chat/composer-draft-store.runtime.ts";
 import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { nextDraftRevision } from "../../lib/chat/outbox-store-draft-state.ts";
@@ -172,7 +173,7 @@ export class ChatComposerPersistence {
     return this.#lastPersisted?.owner;
   }
 
-  get restoring(): Promise<void> {
+  get restoring() {
     return this.#durablePersistence.restoring;
   }
 
@@ -193,8 +194,9 @@ export class ChatComposerPersistence {
     const revision = this.#latestDraftRevision;
     this.#synchronizeDurablePersistence();
     const restoring = this.restoring;
-    return restoring.then(() => {
+    return restoring.then((outcome) => {
       const active = this.durableScope;
+      const unresolved = this.#unresolvedFor(active);
       return (
         this.#ready &&
         this.#getState() === state &&
@@ -203,7 +205,15 @@ export class ChatComposerPersistence {
         durableComposerScopeIdentity(active) === durableComposerScopeIdentity(scope) &&
         this.restoring === restoring &&
         this.#latestDraftRevision === revision &&
-        !this.#unresolvedFor(active)
+        (!unresolved ||
+          (outcome === "unavailable" &&
+            unresolved.manifest === undefined &&
+            unresolved.version === undefined &&
+            !state.chatGoalDraftMode &&
+            !state.chatReplyTarget &&
+            !state.chatAttachments?.length &&
+            Boolean(state.chatMessage.trim()) &&
+            !parseSlashCommand(state.chatMessage)))
       );
     });
   }
@@ -794,7 +804,9 @@ export class ChatComposerPersistence {
             (this.#attachmentsAreLive(scope) ? NO_UNHYDRATED_ATTACHMENTS : undefined),
           unresolvedAttachments: unresolved !== undefined,
           signature: this.#currentContentSignature(state),
-          onAttachmentsFound: () => this.#retainUnresolved(scope),
+          onAttachmentsFound: (version) => {
+            this.#retainUnresolved(scope).version ??= version;
+          },
           onCurrentWins: (storedRevision, storedWriteId) => {
             const pending = this.#unresolvedFor(scope);
             this.#forceDurableOwnerRestore = false;

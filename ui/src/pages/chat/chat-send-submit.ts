@@ -114,8 +114,14 @@ export async function handleSendChat(
   }
   const previousDraft = host.chatMessage;
   const rawMessage = messageOverride ?? previousDraft;
+  const fromComposer = messageOverride == null;
+  const submittedAttachments = () =>
+    fromComposer ? host.chatAttachments : (opts.attachmentsOverride ?? []);
+  const isStop =
+    isChatStopCommand(rawMessage) &&
+    isChatStopCommand(foldPastedTextAttachments(rawMessage, submittedAttachments()).text);
   const review = chatProviderReviewRow(host);
-  if (review?.providerReview && !isChatStopCommand(rawMessage)) {
+  if (review?.providerReview && !isStop) {
     setChatError(host, t("chat.providerReview.pausedBody"));
     return undefined;
   }
@@ -130,7 +136,6 @@ export async function handleSendChat(
   if (intent && review?.sendDisabledReason) {
     return undefined;
   }
-  const fromComposer = messageOverride == null;
   const stop = async (command: string) => {
     if (host.connected && !requireChatSessionAction(host, "abort")) {
       return;
@@ -141,7 +146,7 @@ export async function handleSendChat(
     }
     await handleAbortChat(host, { scope: "session", preserveDraft: !fromComposer });
   };
-  if (!intent && !widgetPrompt && !requestedEditId && isChatStopCommand(rawMessage)) {
+  if (!intent && !widgetPrompt && !requestedEditId && isStop) {
     await stop(rawMessage);
     return undefined;
   }
@@ -161,9 +166,7 @@ export async function handleSendChat(
   const previousReplyTarget = host.chatReplyTarget ? { ...host.chatReplyTarget } : null;
   const previousGoalDraftMode = host.chatGoalDraftMode;
   const draftMentions = fromComposer ? previousMentions : opts.mentionsOverride;
-  const attachmentsToSend = snapshotChatAttachments(
-    fromComposer ? host.chatAttachments : (opts.attachmentsOverride ?? []),
-  );
+  const attachmentsToSend = snapshotChatAttachments(submittedAttachments());
   const draft = foldPastedTextAttachments(rawMessage, attachmentsToSend);
   const submitted = trimHumanMentions(draft.text, draftMentions);
   let userMessage = intent ? draft.text : submitted.text;

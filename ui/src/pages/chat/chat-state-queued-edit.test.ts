@@ -7,6 +7,11 @@ import {
 } from "../../app/document-reload-guard.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
+import {
+  getChatAttachmentDataUrl,
+  registerChatAttachmentPayload,
+  releaseChatAttachmentPayload,
+} from "./attachment-payload-store.ts";
 import { createInitializationContext } from "./chat-application-context.test-support.ts";
 import { storeChatComposerMemoryFallback } from "./chat-composer-memory-fallback.ts";
 import { enqueueChatMessage } from "./chat-queue.ts";
@@ -78,10 +83,26 @@ it.each(["edit", "guard", "discard", "fallback"] as const)(
     const sessionKey = "agent:main:dashboard:incognito-private-review";
     state.sessionKey = sessionKey;
     state.chatMessage = "captured private text";
+    const hidden = registerChatAttachmentPayload({
+      attachment: { id: "private-goal-original", mimeType: "text/plain" },
+      dataUrl: "data:text/plain;base64,a2VlcA==",
+      file: new File(["keep"], "keep.txt", { type: "text/plain" }),
+    });
+    onTestFinished(() => releaseChatAttachmentPayload(hidden.id));
+    const goalMode = {
+      action: "edit" as const,
+      goalId: "goal",
+      previousDraft: {
+        chatMessage: "Unsent private caption",
+        chatAttachments: [hidden],
+      },
+    };
     if (scenario === "fallback") {
-      const fallback = { message: "fallback", attachments: [] };
+      const fallback = { message: "fallback", attachments: [], goalMode };
       storeChatComposerMemoryFallback(state, { sessionKey }, fallback);
       state.chatMessage = "";
+    } else {
+      state.chatGoalDraftMode = goalMode;
     }
     const pending = createDeferred<boolean>();
     recovery.review.mockReturnValue(pending.promise);
@@ -91,13 +112,16 @@ it.each(["edit", "guard", "discard", "fallback"] as const)(
     onTestFinished(releaseOther);
     expect(canReloadControlUiDocument(true)).toBe(false);
     recovery.toast.mock.lastCall?.[0].onAction?.();
-    expect(recovery.review).toHaveBeenCalledOnce();
+    expect(recovery.review).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ attachments: [hidden] }),
+    );
     if (scenario === "edit") {
       state.handleChatDraftChange("newer private edit", []);
     }
     pending.resolve(true);
     await pending.promise;
     expect(state.chatMessage).toBe(scenario === "edit" ? "newer private edit" : "");
+    expect(getChatAttachmentDataUrl(hidden) !== null).toBe(scenario === "edit");
     if (scenario === "fallback") {
       expect(state.chatComposerFallbackByScope).toEqual({});
     }

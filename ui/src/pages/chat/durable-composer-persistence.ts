@@ -163,7 +163,7 @@ export async function writeDurableComposerSnapshot(snapshot: DurableChatComposer
 
 export class DurableChatComposerPersistence {
   private restoreScope?: { identity: string; pending: boolean };
-  restoring: Promise<void> = Promise.resolve();
+  restoring: Promise<"unavailable" | void> = Promise.resolve();
 
   constructor(
     private readonly onStorageError: (operation: "save" | "restore") => void,
@@ -215,7 +215,7 @@ export class DurableChatComposerPersistence {
     scope: DurableComposerDraftScope,
     prepare: () => Omit<RestoreBaseline, "scope"> & {
       onCurrentWins: (storedRevision: number, storedWriteId?: string) => void;
-      onAttachmentsFound: () => void;
+      onAttachmentsFound: (version: string) => void;
     },
     current: () => {
       scope: DurableComposerDraftScope | null;
@@ -258,13 +258,13 @@ export class DurableChatComposerPersistence {
         const recovery = await prepareDurableComposerRecovery(baseline.scope);
         if (recovery.status === "storage-failed") {
           restoreFailed();
-          return;
+          return "unavailable" as const;
         }
       }
       const result = await readDurableComposerDraft(baseline.scope);
       if (result.status === "storage-failed") {
         restoreFailed();
-        return;
+        return "unavailable" as const;
       }
       const revision = result.status === "found" ? result.draft.revision : result.revision;
       const draft = result.status === "found" ? result.draft : undefined;
@@ -272,11 +272,11 @@ export class DurableChatComposerPersistence {
         return;
       }
       const hasAttachments = Boolean(draft?.attachments.length || draft?.goalAttachments?.length);
-      if (hasAttachments) {
-        onAttachmentsFound();
+      const attachmentVersion = draft?.attachmentVersion ?? draft?.writeId;
+      if (hasAttachments && attachmentVersion !== undefined) {
+        onAttachmentsFound(attachmentVersion);
       }
       const active = current();
-      const attachmentVersion = draft?.attachmentVersion ?? draft?.writeId;
       const writeId = result.status === "found" ? result.draft.writeId : result.writeId;
       const sameAttachments =
         draft &&

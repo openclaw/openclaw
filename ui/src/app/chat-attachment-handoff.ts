@@ -1,6 +1,9 @@
 import { t } from "../i18n/index.ts";
 import { showToast } from "../lib/toast.ts";
-import { releaseChatAttachmentPayloads } from "../pages/chat/attachment-payload-lifecycle.ts";
+import {
+  composerRetainedAttachments,
+  releaseChatAttachmentPayloads,
+} from "../pages/chat/attachment-payload-lifecycle.ts";
 import type { ApplicationChatAttachmentHandoff } from "./context.ts";
 import { registerControlUiReloadGuard } from "./document-reload-guard.ts";
 import { createGatewayControlUiReloadOptions } from "./gateway-control-ui-reload.ts";
@@ -49,12 +52,20 @@ export function createChatAttachmentHandoff(
   const handoffAttachments = (
     handoff: Pick<
       Parameters<ApplicationChatAttachmentHandoff["prepare"]>[0],
-      "attachments" | "fallbacks"
+      "attachments" | "fallbacks" | "goalMode"
     >,
   ) => {
-    const byId = new Map(handoff.attachments.map((attachment) => [attachment.id, attachment]));
+    const byId = new Map(
+      composerRetainedAttachments(handoff.attachments, handoff.goalMode).map((attachment) => [
+        attachment.id,
+        attachment,
+      ]),
+    );
     for (const fallback of Object.values(handoff.fallbacks)) {
-      for (const attachment of fallback.attachments) {
+      for (const attachment of composerRetainedAttachments(
+        fallback.attachments,
+        fallback.goalMode,
+      )) {
         byId.set(attachment.id, attachment);
       }
     }
@@ -124,13 +135,24 @@ export function createChatAttachmentHandoff(
     activeReview = { key, controller };
     const connection = gateway.connection;
     const client = gateway.snapshot.client;
+    const goalMode = draft.goalMode;
+    const attachments = composerRetainedAttachments(draft.attachments, goalMode);
+    const attachmentsCurrent = () => {
+      const available = composerRetainedAttachments(draft.attachments, draft.goalMode);
+      return (
+        available.length === attachments.length &&
+        available.every((attachment, index) => attachment === attachments[index])
+      );
+    };
     const current = () =>
       !disposed &&
       !controller.signal.aborted &&
       pending.get(key) === entry &&
       entry.isConnectionCurrent() &&
       gateway.snapshot.client === client &&
-      gateway.connection === connection;
+      gateway.connection === connection &&
+      draft.goalMode === goalMode &&
+      attachmentsCurrent();
     const reloadOptions = createGatewayControlUiReloadOptions(gateway);
     try {
       if (!current()) {
@@ -138,7 +160,7 @@ export function createChatAttachmentHandoff(
       }
       const discard = await entry.reviewPrivateDraft({
         text: draft.message,
-        attachments: draft.attachments,
+        attachments,
         hasGoal: Boolean(draft.goalMode),
         pendingReads: 0,
         isCurrent: current,
@@ -147,7 +169,6 @@ export function createChatAttachmentHandoff(
       if (!discard || !current()) {
         return;
       }
-      const attachments = [...draft.attachments];
       if (fallbackKey !== undefined) {
         delete entry.fallbacks[fallbackKey];
       } else {
@@ -222,7 +243,7 @@ export function createChatAttachmentHandoff(
         releaseHandoff(previous);
         return;
       }
-      const handoff = { attachments, fallbacks };
+      const handoff = { attachments, fallbacks, goalMode };
       const retainedIds = new Set(handoffAttachments(handoff).map((attachment) => attachment.id));
       releaseHandoff(previous, retainedIds);
       if (!owner || disposed) {

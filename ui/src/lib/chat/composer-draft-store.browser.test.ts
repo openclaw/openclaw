@@ -130,6 +130,8 @@ const pendingRecoveryCases = [
   "staged remount",
   "preview order",
   "known-empty send",
+  "unavailable first lookup",
+  "restored goal exit order",
 ] as const;
 
 it.each(pendingRecoveryCases)(
@@ -238,14 +240,19 @@ it.each(pendingRecoveryCases)(
       expect(reloaded.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([original]);
       return;
     }
-    if (flow === "send") {
+    if (flow === "send" || flow === "restored goal exit order") {
       enterGoal(first);
       await expect
         .poll(() => draftApi.readDurableComposerDraft(scope))
         .toMatchObject({ status: "found", draft: { goalMode: { action: "edit" } } });
     }
     first.persistence.stop();
-    if (flow === "send without tab" || flow === "first lookup" || flow === "staged remount") {
+    if (
+      flow === "send without tab" ||
+      flow === "first lookup" ||
+      flow === "staged remount" ||
+      flow === "unavailable first lookup"
+    ) {
       sessionStorage.removeItem(storageTargetForComposer(first.state).key);
     }
     if (flow === "first lookup") {
@@ -261,6 +268,31 @@ it.each(pendingRecoveryCases)(
       return;
     }
 
+    if (flow === "unavailable first lookup") {
+      const blocked = vi.spyOn(IDBIndex.prototype, "getAll").mockImplementation(() => {
+        throw new DOMException("Recovery unavailable", "UnknownError");
+      });
+      onTestFinished(() => blocked.mockRestore());
+      const fresh = open();
+      fresh.state.handleChatDraftChange("New plain text");
+      await handleSendChat(fresh.state);
+      expect(request).toHaveBeenCalledWith(
+        "chat.send",
+        expect.objectContaining({
+          message: "New plain text",
+          attachments: undefined,
+        }),
+        expect.anything(),
+      );
+      blocked.mockRestore();
+      fresh.persistence.persistChangedState();
+      await fresh.persistence.restoring;
+      await waitForAttachments(["original bytes"]);
+      expect(fresh.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([original]);
+      expect(fresh.state.chatMessage).toBe("");
+      expect(request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
+      return;
+    }
     if (flow === "known-empty send") {
       first.persistence.start();
       await first.persistence.restoring;
@@ -295,6 +327,52 @@ it.each(pendingRecoveryCases)(
     let view = open();
     const release = await held.promise;
     expect(view.state.chatAttachments).toEqual([]);
+    if (flow === "restored goal exit order") {
+      release();
+      await view.persistence.restoring;
+      expect(view.state.chatGoalDraftMode?.action).toBe("edit");
+      const slow = createDeferred<() => void>();
+      intercept.mockImplementationOnce(function (this: FileReader, blob: Blob) {
+        slow.resolve(() => read.call(this, blob));
+      });
+      appendChatAttachmentFiles(
+        [
+          new File(["slow bytes"], "slow.txt", { type: "text/plain" }),
+          new File(["fast bytes"], "fast.txt", { type: "text/plain" }),
+        ],
+        view.owner.attachmentInputProps(view.state),
+      );
+      const finish = await slow.promise;
+      try {
+        await expect
+          .poll(() => view.state.chatAttachments.map(({ fileName }) => fileName))
+          .toContain("fast.txt");
+        view.owner.setGoalDraftMode(null);
+      } finally {
+        finish();
+      }
+      await expect.poll(() => view.owner.attachmentReads.pendingReads).toBe(0);
+      expect(
+        view.owner.attachmentReads
+          .project(view.state.chatAttachments)
+          .slice(1)
+          .map(({ attachment }) => readPastedText(attachment)),
+      ).toEqual(["slow bytes", "fast bytes"]);
+      await handleSendChat(view.state);
+      expect(request).toHaveBeenCalledWith(
+        "chat.send",
+        expect.objectContaining({
+          message: "Original caption",
+          attachments: [
+            expect.objectContaining({ content: btoa("original bytes") }),
+            expect.objectContaining({ content: btoa("slow bytes") }),
+            expect.objectContaining({ content: btoa("fast bytes") }),
+          ],
+        }),
+        expect.anything(),
+      );
+      return;
+    }
     if (flow === "preview order") {
       view.owner.attachmentInputProps(view.state).onAttachmentsChange([
         {
