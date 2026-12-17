@@ -121,6 +121,7 @@ export async function assertOpenClawDatabasesReady(
       ...(options.operation === "gateway-startup"
         ? { requireStartupMigrationReadiness: true }
         : {}),
+      ...(options.operation === "doctor" ? {} : { skipCorruptAgentStores: true }),
       ...(options.operation === "doctor"
         ? {
             configuredAgentDatabaseTargets: options.configuredAgentDatabaseTargets,
@@ -459,7 +460,7 @@ export async function preflightOpenClawDatabaseSchemas(
     }
     return false;
   });
-  const skipCorrupt = purpose === "runtime" || options.skipCorruptAgentStores;
+  const skipCorrupt = options.skipCorruptAgentStores === true;
   const recordInspectionFailure = (
     row: { agentId?: string; path: string },
     inspection: OpenClawDatabaseSchemaPreflight,

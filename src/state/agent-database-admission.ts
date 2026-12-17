@@ -794,6 +794,7 @@ export async function evaluateAgentDatabaseAdmissions(
         env,
       }),
       agentAdmissionConfig: config,
+      skipCorruptAgentStores: true,
     },
     "runtime",
   );
