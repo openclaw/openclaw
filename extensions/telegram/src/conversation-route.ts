@@ -174,7 +174,8 @@ function resolveTelegramAgentRoute(
 function prepareTelegramConversationRoute(params: ResolveTelegramConversationRouteParams) {
   // A reply-chain ID can address delivery, but must not match a native topic
   // binding. Explicit direct-chat routing policy still applies to the parent.
-  const replyChain = params.threadSpec.scope === "dm" && params.threadSpec.id != null && !params.botHasTopicsEnabled;
+  const replyChain =
+    params.threadSpec.scope === "dm" && params.threadSpec.id != null && !params.botHasTopicsEnabled;
   const { route, peerId, conversationId } = resolveTelegramAgentRoute(
     replyChain ? { ...params, threadSpec: { scope: "dm" } } : params,
   );

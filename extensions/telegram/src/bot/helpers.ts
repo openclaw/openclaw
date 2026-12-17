@@ -113,11 +113,15 @@ export function resolveTelegramBotHasTopicsEnabled(me: unknown): boolean {
 // A reply chain can carry the same numeric ID as a topic. Native topic evidence
 // also works when the cached bot capability hasn't caught up with Telegram yet.
 export function resolveTelegramDmTopicMode(me: unknown, message?: Message) {
-  const isTopicMessage = message?.chat.type === "private" &&
+  const isTopicMessage =
+    message?.chat.type === "private" &&
     (message.is_topic_message === true ||
       isTelegramForumServiceMessage(message) ||
       getTelegramAdoptedDmThreadId(message) !== undefined);
-  return { isTopicMessage, botHasTopicsEnabled: isTopicMessage || resolveTelegramBotHasTopicsEnabled(me) };
+  return {
+    isTopicMessage,
+    botHasTopicsEnabled: isTopicMessage || resolveTelegramBotHasTopicsEnabled(me),
+  };
 }
 
 export function extractTelegramForumFlag(value: unknown): boolean | undefined {

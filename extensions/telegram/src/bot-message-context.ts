@@ -167,7 +167,10 @@ export const buildTelegramMessageContext = async ({
     groupConfig,
     dmPolicy,
   });
-  const { isTopicMessage: isDmTopic, botHasTopicsEnabled } = resolveTelegramDmTopicMode(primaryCtx.me, msg);
+  const { isTopicMessage: isDmTopic, botHasTopicsEnabled } = resolveTelegramDmTopicMode(
+    primaryCtx.me,
+    msg,
+  );
   const conversationRoute = await resolveTelegramConversationRoute({
     botHasTopicsEnabled,
     cfg,

@@ -384,7 +384,13 @@ describe("inspectTelegramConversationRouteOwner", () => {
           ],
         },
       );
-      const chat = { cfg, accountId: "staff", chatId: 456, isGroup: false, botHasTopicsEnabled: true };
+      const chat = {
+        cfg,
+        accountId: "staff",
+        chatId: 456,
+        isGroup: false,
+        botHasTopicsEnabled: true,
+      };
       const topic = { ...chat, threadSpec: { scope: "dm" as const, id: 77 } };
       const inspect = (target: string) =>
         inspectTelegramConversationRouteOwner({

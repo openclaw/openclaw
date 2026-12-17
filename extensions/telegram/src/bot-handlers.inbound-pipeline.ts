@@ -183,7 +183,8 @@ export function createTelegramInboundPipeline({
         chatId,
         isGroup,
         threadSpec,
-        botHasTopicsEnabled: resolveTelegramDmTopicMode(syntheticContext.me, normalizedMsg).botHasTopicsEnabled,
+        botHasTopicsEnabled: resolveTelegramDmTopicMode(syntheticContext.me, normalizedMsg)
+          .botHasTopicsEnabled,
         senderId,
         runtimeCfg: gate.context.cfg,
       });
