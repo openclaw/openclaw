@@ -21,7 +21,7 @@ extension OnboardingOpenClawIDService {
 enum OnboardingOpenClawIDIntent { case makeReachable, connect, joinNode }
 
 enum OnboardingOpenClawIDAction {
-    case importV2Approval, recoverV2, cancelV2, resumeV2, importPendingRoute, discardV2
+    case resumeV2, discardV2
     case signIn, switchAccount, selectClaw(String), saveRecoveryKit, confirmRecoveryKit, requestNode, checkApproval,
          requestChat
     case pasteNodeInvitation(discoveryOrigin: String)
@@ -29,7 +29,6 @@ enum OnboardingOpenClawIDAction {
     /// Member join: open the invite step, read the copied invite link, send the request, or stop
     /// waiting and forget this Mac's request keys.
     case joinWithInvite, pasteInvite, requestJoin, cancelJoin
-    /// The person's own comparison of the six digits on this Mac.
     case confirmCode(matches: Bool)
     /// The typed recovery code. It is passed straight to the enrollment and not kept in view state.
     case submitRecoveryKit(String)
@@ -39,7 +38,7 @@ struct OnboardingClaw: Identifiable, Equatable {
     let id: String
     let name: String
     let relationship: String
-    let online: Bool
+    let online: Bool?
 }
 
 enum OnboardingOpenClawIDStep: Equatable {
@@ -56,7 +55,9 @@ enum OnboardingOpenClawIDStep: Equatable {
     case reachable(hostname: String)
     /// The OpenClaw ID sign-in window is open.
     case signingIn
-    case confirmV2(claw: String, peer: String)
+    case requestV2(claw: String)
+    case compareV2(claw: String, code: String)
+    case kitV2(claw: String)
     case pendingV2(claw: String)
     case connectedV2(claw: String)
     /// The owner picks how this Mac becomes their device.

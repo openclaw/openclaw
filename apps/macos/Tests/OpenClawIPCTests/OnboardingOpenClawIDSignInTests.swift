@@ -23,24 +23,14 @@ struct OnboardingOpenClawIDSignInTests {
         #expect(service.accountUnavailableReason != nil)
     }
 
-    @Test func `a v1 approval cannot start reset recovery or trigger legacy sign in`() async throws {
-        var environment = Self.environment(http: Discovery())
-        environment.readV2File = { _ in Data(#"{"v":1,"root":"fp:old"}"#.utf8) }
-        environment.signIn = { _ in
-            Issue.record("A legacy approval must not reach sign-in")
-            throw MacOpenClawIDSignInError.refused
-        }
+    @Test func `account lookup refuses an approval file in place of the Discovery array`() async throws {
+        let http = Discovery(invalidLookup: true)
         let service = OnboardingOpenClawIDSignInService(
-            configuration: Self.configuration,
-            databaseURL: Self.database(),
-            nodeInvitations: Self.nodeInvitations(),
-            environment: environment)
-        await #expect(throws: OpenClawIDNodeEnrollmentError.malformed) {
-            try await service.perform(.importV2Approval)
-        }
-        await #expect(throws: OpenClawIDNodeEnrollmentError.notAdmitted) {
-            try await service.perform(.recoverV2)
-        }
+            configuration: Self.configuration, databaseURL: Self.database(), nodeInvitations: Self.nodeInvitations(),
+            environment: Self.environment(http: http))
+        await #expect(throws: OpenClawIDNodeEnrollmentError.malformed) { try await service.perform(.signIn) }
+        #expect(await http.bearers == ["fixture-id-token", "ds_fixture"])
+        #expect(await http.mailboxPosts == 0)
     }
 
     @Test func `reopening interrupted v2 enrollment offers admission check instead of duplicate submission`() async throws {
@@ -491,7 +481,10 @@ struct OnboardingOpenClawIDSignInTests {
         private(set) var mailboxPosts = 0
         private var admitted = false
 
-        init(empty: Bool = false) {
+        private let invalidLookup: Bool
+
+        init(empty: Bool = false, invalidLookup: Bool = false) {
+            self.invalidLookup = invalidLookup
             let claws: [[String: Any]] = empty ? [] : [
                 ["claw_id": Self.studio, "hostname": "studio-k7x2q.crabd.me", "relationship": "owner", "online": true],
                 ["claw_id": Self.lab, "hostname": "lab-k7x2q.crabd.me", "relationship": "owner", "online": false],
@@ -521,6 +514,9 @@ struct OnboardingOpenClawIDSignInTests {
             case ("GET", "/v2/claws/\(Self.studio)/route"):
                 #expect(bearer == nil)
                 return json(["route": "signed-successor"])
+            case ("GET", "/v2/account/claws"):
+                #expect(bearer == "ds_fixture")
+                return self.invalidLookup ? json(["v": 1]) : json([])
             case ("GET", "/v1/claws"): return .init(status: 200, body: self.claws)
             case ("POST", "/v1/devices"): return json([:])
             case let ("GET", path) where path.hasSuffix("/descriptor"):

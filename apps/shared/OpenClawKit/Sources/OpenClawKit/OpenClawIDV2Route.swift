@@ -102,6 +102,16 @@ struct OpenClawIDV2Route: Sendable {
         self.text = text
     }
 
+    static func predecessor(text: String, bindingDigest: String) throws -> OpenClawIDCanonicalJSON {
+        guard text.utf8.count <= 8192, case let .object(route) = try JSON.parse(Data(text.utf8)),
+              let revision = try route["revision"]?.number(), let prior = route["predecessorDigest"]
+        else { throw OpenClawIDNodeEnrollmentError.malformed }
+        guard revision > 0 else { return .null }
+        return .object([
+            "bindingDigest": .string(bindingDigest), "routeDigest": prior, "revision": .integer(revision - 1),
+        ])
+    }
+
     static func verifyBinding(
         _ binding: OpenClawIDCanonicalJSON,
         bindingDigest: String,

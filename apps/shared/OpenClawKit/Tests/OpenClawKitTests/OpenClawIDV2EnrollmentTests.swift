@@ -39,16 +39,18 @@ struct OpenClawIDV2EnrollmentTests {
             return Self.digest(Data("openclaw/grant-snapshot/v2\0".utf8) + snapshot.encoded)
         }
         let kit = Self.kit(target.context)
-        var grant = target.context.subject
-        grant["role"] = .string("owner")
-        grant["rootPin"] = .string(target.context.rootPin)
-        grant["bindingDigest"] = .string(target.bindingDigest)
-        grant["recoveryKey"] = try .string(OpenClawIDV2Device.recoveryKey(kit: kit, context: target.context))
-        let approval = try JSON.object([
-            "binding": .object(target.binding), "grant": .object(grant), "previousRoute": .null,
-            "routeText": .string(target.sign()), "relayUrl": .string("https://relay.example.test"),
+        let text = try target.sign()
+        let route = try target.verify(text)
+        let item = JSON.object([
+            "current": .object([
+                "binding": .object(target.binding), "bindingDigest": .string(target.bindingDigest),
+                "route": route.checkpoint, "checkpoint": .object(["bindingDigest": .string(target.bindingDigest)]),
+            ]),
+            "routeText": .string(text), "serverKey": .string(target.server),
         ])
-        return try (OpenClawIDV2Enrollment(approval: approval.encoded), kit)
+        let claw = try OpenClawIDV2Claw(item, accountID: "owner")
+        let relay = try #require(URL(string: "https://relay.example.test"))
+        return try (OpenClawIDV2Enrollment(claw: claw, relayURL: relay), kit)
     }
 
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
@@ -79,7 +81,7 @@ struct OpenClawIDV2EnrollmentTests {
 
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
     private actor Relay: OpenClawIDNodeEnrollmentHTTP {
-        enum Mode { case accept, differentGrant, changedRequest, badRoute, wrongStatus, lostResult, successor }
+        enum Mode { case accept, wrongPeer, wrongMethod, unsigned, badSignature, changedRequest, badRoute, wrongStatus, lostResult, successor, approval }
         let mode: Mode
         let enrollment: OpenClawIDV2Enrollment
         var staged: JSON?
@@ -87,13 +89,28 @@ struct OpenClawIDV2EnrollmentTests {
         var replacement: UUID?
         var calls = 0
         var challenge: JSON?
+        var confirmed = false
 
         init(_ enrollment: OpenClawIDV2Enrollment, mode: Mode) {
             self.enrollment = enrollment
             self.mode = mode
         }
 
+        func confirm(_ code: String, matches: Bool) throws -> Bool {
+            #expect(self.calls == 2)
+            #expect(self.staged == nil)
+            guard case var .object(body) = self.challenge else { throw Failure.malformed }
+            body["kind"] = .string("client-recovery-request")
+            body["profile"] = .string("Ed25519+ML-DSA-87")
+            body["v"] = .integer(2)
+            let bytes = Data("openclaw/client-recovery/request/v2\0".utf8) + JSON.object(body).encoded
+            #expect(code == String(OpenClawIDV2EnrollmentTests.digest(bytes).prefix(8)))
+            self.confirmed = matches
+            return matches
+        }
+
         func stage(_ record: JSON, id: UUID, replacing previous: UUID?) throws {
+            #expect(self.confirmed == (self.mode == .approval))
             #expect(previous == self.stagedID)
             if let previous {
                 #expect(previous != id)
@@ -109,11 +126,15 @@ struct OpenClawIDV2EnrollmentTests {
             let path = "/v2/claws/test/enroll-requests"
             let bearer = request.value(forHTTPHeaderField: "authorization")
             #expect(bearer == (self.calls == 1 ? "Bearer fresh" : "Bearer ds_session"))
+            let peer = self.enrollment.keys.peer.peerKey
+            let method = self.mode == .approval ? "approval" : "kit"
             switch self.calls {
             case 1:
                 #expect(request.url?.path == path)
                 #expect(request.httpMethod == "POST")
-                #expect(request.httpBody == JSON.object(["keys": self.enrollment.device.keys]).encoded)
+                #expect(request.httpBody == JSON.object([
+                    "keys": self.enrollment.keys.device.keys, "peerKey": .string(peer), "method": .string(method),
+                ]).encoded)
                 return .init(status: self.mode == .wrongStatus ? 200 : 201, body: Data(#"{"requestId":"req"}"#.utf8))
             case 2:
                 #expect(request.url?.path == path + "/req")
@@ -123,24 +144,34 @@ struct OpenClawIDV2EnrollmentTests {
                 fields["rootPin"] = .string(target.context.rootPin)
                 fields["role"] = .string("owner")
                 fields["bindingDigest"] = .string(target.route.bindingDigest)
-                fields["recoveryKey"] = .string(target.recoveryKey)
-                fields["grantId"] = .string(self.mode == .differentGrant ? "stale" : "new")
+                let kit = OpenClawIDV2EnrollmentTests.kit(target.context)
+                fields["recoveryKey"] = try .string(OpenClawIDV2Device.recoveryKey(kit: kit, context: target.context))
+                fields["method"] = .string(self.mode == .wrongMethod ? "approval" : method)
+                fields["peerKey"] = .string(self.mode == .wrongPeer ? target.route.serverKey : peer)
+                fields["grantId"] = .string("new")
                 fields["scopeDigest"] = .string(OpenClawIDV2EnrollmentTests.scope)
-                fields["keys"] = self.enrollment.device.keys
+                fields["keys"] = self.enrollment.keys.device.keys
                 fields["predecessorRevision"] = .integer(1)
                 fields["predecessorDigest"] = .string(OpenClawIDV2EnrollmentTests.digest(Data([1])))
                 fields["operationId"] = .string("operation")
                 fields["challenge"] = .string(OpenClawIDV2EnrollmentTests.digest(Data([2])))
                 fields["expiresAtMs"] = .integer(111_000)
                 self.challenge = .object(fields)
-                return .init(status: 200, body: JSON.object(["request": .object(fields)]).encoded)
+                var state: [String: JSON] = ["request": .object(fields)]
+                if self.mode != .unsigned {
+                    let signing = try OpenClawIDV2RouteTests.Target()
+                    let key = self.mode == .badSignature ? signing.owner : signing.gateway
+                    let bytes = Data("openclaw/enrollment-challenge/v2\0".utf8) + JSON.object(fields).encoded
+                    state["gatewaySignature"] = try .string(OpenClawIDNodeIdentity.base64URL(key.signature(for: bytes)))
+                }
+                return .init(status: 200, body: JSON.object(state).encoded)
             case 3:
                 let staged = self.staged
                 #expect(staged != nil)
                 #expect(request.url?.path == path + "/req/proof")
                 #expect(request.httpMethod == "POST")
                 let body = try JSON.parse(#require(request.httpBody)).fields(["proof"])
-                let proof = try body["proof"]!.fields(["device", "recovery"])
+                let proof = try body["proof"]!.fields(self.mode == .approval ? ["device"] : ["device", "recovery"])
                 _ = try proof["device"]!.fields(["ed25519", "mlDsa87"])
                 return .init(status: 204, body: Data())
             case 4:
@@ -167,7 +198,7 @@ struct OpenClawIDV2EnrollmentTests {
     }
 
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
-    private func enroll(_ relay: Relay, kit: String, account: String = "owner") async throws -> JSON {
+    private func enroll(_ relay: Relay, kit: String?, account: String = "owner", matches: Bool = true) async throws -> JSON {
         let origin = try #require(URL(string: "https://discovery.example.test"))
         let id = try await relay.enrollment.enroll(
             kit: kit,
@@ -176,6 +207,7 @@ struct OpenClawIDV2EnrollmentTests {
             discovery: .init(origin: origin, http: relay),
             now: { 1000 },
             wait: { throw Failure.timeout },
+            confirm: { try await relay.confirm($0, matches: matches) },
             stage: { try await relay.stage($0, id: $1, replacing: $2) })
         #expect(await relay.stagedID == id)
         let record = await relay.staged
@@ -191,18 +223,18 @@ struct OpenClawIDV2EnrollmentTests {
         #expect(await relay.staged == result)
         let restored = try OpenClawIDV2Credential.restore(
             evidence: result.encoded,
-            secret: enrollment.secret,
-            hostname: enrollment.hostname,
-            clawID: enrollment.clawID)
-        #expect(restored.identity.peerKey == enrollment.peerKey)
-        #expect(restored.channel.device.keys == enrollment.device.keys)
+            secret: enrollment.keys.secret,
+            hostname: enrollment.target.hostname,
+            clawID: enrollment.target.clawID)
+        #expect(restored.identity.peerKey == enrollment.keys.peer.peerKey)
+        #expect(restored.channel.device.keys == enrollment.keys.device.keys)
         #expect(restored.serverKey == enrollment.target.route.serverKey)
         #expect(throws: Failure.invalidIdentity) {
             try OpenClawIDV2Credential.restore(
                 evidence: result.encoded,
                 secret: SymmetricKey(size: .init(bitCount: 768)),
-                hostname: enrollment.hostname,
-                clawID: enrollment.clawID)
+                hostname: enrollment.target.hostname,
+                clawID: enrollment.target.clawID)
         }
     }
 
@@ -217,11 +249,11 @@ struct OpenClawIDV2EnrollmentTests {
         #expect(fields["operationId"] == .string("operation"))
         let restored = try OpenClawIDV2Credential.restore(
             evidence: record.encoded,
-            secret: enrollment.secret,
-            hostname: enrollment.hostname,
-            clawID: enrollment.clawID)
-        #expect(restored.channel.device.keys == enrollment.device.keys)
-        #expect(restored.identity.peerKey == enrollment.peerKey)
+            secret: enrollment.keys.secret,
+            hostname: enrollment.target.hostname,
+            clawID: enrollment.target.clawID)
+        #expect(restored.channel.device.keys == enrollment.keys.device.keys)
+        #expect(restored.identity.peerKey == enrollment.keys.peer.peerKey)
         #expect(await relay.calls == 4)
     }
 
@@ -235,10 +267,10 @@ struct OpenClawIDV2EnrollmentTests {
         #expect(await relay.replacement != nil)
         let restored = try OpenClawIDV2Credential.restore(
             evidence: original.encoded,
-            secret: enrollment.secret,
-            hostname: enrollment.hostname,
-            clawID: enrollment.clawID)
-        #expect(restored.identity.peerKey == enrollment.peerKey)
+            secret: enrollment.keys.secret,
+            hostname: enrollment.target.hostname,
+            clawID: enrollment.target.clawID)
+        #expect(restored.identity.peerKey == enrollment.keys.peer.peerKey)
         #expect(restored.channel.route.revision == 0)
     }
 
@@ -251,9 +283,9 @@ struct OpenClawIDV2EnrollmentTests {
         func restore(_ data: Data) throws -> OpenClawIDV2Credential {
             try OpenClawIDV2Credential.restore(
                 evidence: data,
-                secret: enrollment.secret,
-                hostname: enrollment.hostname,
-                clawID: enrollment.clawID)
+                secret: enrollment.keys.secret,
+                hostname: enrollment.target.hostname,
+                clawID: enrollment.target.clawID)
         }
         var credential = try restore(evidence)
         for revision in 1...3 {
@@ -265,12 +297,12 @@ struct OpenClawIDV2EnrollmentTests {
             let origin = try #require(URL(string: "https://discovery.example.test"))
             let http = RouteRead(status: 200, body: JSON.object(["route": .string(next)]).encoded)
             let discovery = OpenClawIDDiscoveryAccount(origin: origin, http: http)
-            let fetched = try await discovery.signedRoute(clawID: enrollment.clawID)
+            let fetched = try await discovery.signedRoute(clawID: enrollment.target.clawID)
             evidence = try credential.updatingRoute(fetched, evidence: evidence)
             credential = try restore(evidence)
             #expect(credential.channel.route.revision == Int64(revision))
-            #expect(credential.channel.device.keys == enrollment.device.keys)
-            #expect(credential.identity.peerKey == enrollment.peerKey)
+            #expect(credential.channel.device.keys == enrollment.keys.device.keys)
+            #expect(credential.identity.peerKey == enrollment.keys.peer.peerKey)
             #expect(throws: Failure.rollback) {
                 try credential.updatingRoute(enrollment.target.route.text, evidence: evidence)
             }
@@ -279,21 +311,41 @@ struct OpenClawIDV2EnrollmentTests {
 
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
     @Test func `v1 pin and kit or another account never start a v2 ceremony`() async throws {
-        #expect(throws: Failure.self) { try OpenClawIDV2Enrollment(approval: Data(#"{"v":1,"root":"fp:old"}"#.utf8)) }
+        #expect(throws: Failure.self) { try OpenClawIDV2Claw(.object(["v": .integer(1)]), accountID: "owner") }
         let (enrollment, kit) = try Self.target()
         let relay = Relay(enrollment, mode: .accept)
-        await #expect(throws: Failure.self) { try await self.enroll(relay, kit: "OCK1-old") }
+        await #expect(throws: OpenClawIDOwnerEnrollmentError.kitInvalid) {
+            try await self.enroll(relay, kit: "OCK1-old")
+        }
         await #expect(throws: Failure.notAdmitted) { try await self.enroll(relay, kit: kit, account: "other") }
         #expect(await relay.calls == 0)
     }
 
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
-    @Test func `reject mismatched grant, changed challenge, bad route and wrong status`() async throws {
+    @Test func `reject missing signature, changed peer or method, changed challenge, bad route and wrong status`() async throws {
         let (enrollment, kit) = try Self.target()
-        for mode in [Relay.Mode.differentGrant, .changedRequest, .badRoute, .wrongStatus] {
+        for mode in [Relay.Mode.wrongPeer, .wrongMethod, .unsigned, .badSignature, .changedRequest, .badRoute, .wrongStatus] {
             let relay = Relay(enrollment, mode: mode)
             await #expect(throws: Failure.self) { try await self.enroll(relay, kit: kit) }
-            if mode == .differentGrant { #expect(await relay.calls == 2) }
+            if [.wrongPeer, .wrongMethod, .unsigned, .badSignature].contains(mode) {
+                #expect(await relay.calls == 2)
+                #expect(await relay.staged == nil)
+            }
         }
+    }
+
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+    @Test func `approval posts only device proof after explicit code agreement`() async throws {
+        let (enrollment, _) = try Self.target()
+        let declined = Relay(enrollment, mode: .approval)
+        await #expect(throws: OpenClawIDOwnerEnrollmentError.denied) {
+            try await self.enroll(declined, kit: nil, matches: false)
+        }
+        #expect(await declined.calls == 2)
+        #expect(await declined.staged == nil)
+        let accepted = Relay(enrollment, mode: .approval)
+        _ = try await self.enroll(accepted, kit: nil)
+        #expect(await accepted.calls == 4)
+        #expect(await accepted.confirmed)
     }
 }

@@ -8,6 +8,7 @@ struct OpenClawIDV2DeviceTests {
     private typealias Context = OpenClawIDClientRecoveryContext
     private typealias Identity = OpenClawIDNodeIdentity
 
+    private static let peer = "iroh:" + String(repeating: "ab", count: 32)
     private let edSeed = Data(repeating: 2, count: 32)
     private let mlSeed = Data(repeating: 3, count: 32)
 
@@ -40,7 +41,7 @@ struct OpenClawIDV2DeviceTests {
                 "grantId": .string("grant-a"), "scopeDigest": .string(OpenClawIDV2DeviceTests.digest(7)),
                 "predecessorRevision": .integer(0), "predecessorDigest": .string(OpenClawIDV2DeviceTests.digest(8)),
                 "operationId": .string("op-a"), "keys": keys, "challenge": .string(OpenClawIDV2DeviceTests.digest(4)),
-                "expiresAtMs": .integer(120_001),
+                "expiresAtMs": .integer(120_001), "method": .string("kit"), "peerKey": .string(OpenClawIDV2DeviceTests.peer),
             ]
         }
     }
@@ -52,6 +53,21 @@ struct OpenClawIDV2DeviceTests {
             "purpose": .string(purpose), "role": .string("member"), "v": .integer(2),
         ])
         return Data("openclaw/browser-device/v2\0".utf8) + body.encoded
+    }
+
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+    private func proof(
+        _ device: OpenClawIDV2Device,
+        kit: String,
+        context: Context,
+        request: JSON,
+        nowMs: Int64) throws -> JSON
+    {
+        let enrollment = try device.enrollment(
+            context: context, request: request,
+            recoveryKey: OpenClawIDV2Device.recoveryKey(kit: kit, context: context),
+            peerKey: Self.peer, method: "kit", nowMs: nowMs)
+        return try device.proof(kit: kit, context: context, enrollment: enrollment)
     }
 
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
@@ -122,7 +138,7 @@ struct OpenClawIDV2DeviceTests {
         #expect(ml.isValidSignature(Data(signature.dropFirst(64)), for: message))
         let request = enrollment.request(keys: device.keys, recoveryKey: key)
         #expect(throws: OpenClawIDNodeEnrollmentError.malformed) {
-            try device.proof(kit: enrollment.kit, context: enrollment.context, request: .object(request), nowMs: 1)
+            try self.proof(device, kit: enrollment.kit, context: enrollment.context, request: .object(request), nowMs: 1)
         }
     }
 
@@ -132,7 +148,8 @@ struct OpenClawIDV2DeviceTests {
         let device = try OpenClawIDV2Device(edSeed: self.edSeed, mlSeed: self.mlSeed)
         let key = try OpenClawIDV2Device.recoveryKey(kit: enrollment.kit, context: enrollment.context)
         let request = enrollment.request(keys: device.keys, recoveryKey: key)
-        let proof = try device.proof(
+        let proof = try self.proof(
+            device,
             kit: enrollment.kit,
             context: enrollment.context,
             request: .object(request),
@@ -140,7 +157,7 @@ struct OpenClawIDV2DeviceTests {
         let payload = JSON.object([
             "accountId": .string("acct-a"), "challenge": .string(Self.digest(4)),
             "kind": .string("client-recovery-enrollment"), "profile": .string("ML-DSA-87"),
-            "recoveryKey": .string(key), "requestDigest": .string("RtZ1to3vxDvhJKTj17i3R9xTylWUmqe_Pr6xaCPUFSs"),
+            "recoveryKey": .string(key), "requestDigest": .string("eUnPgNNYl5bsT36jBugh_OJd2hiokhz_8-2jVaCJLSk"),
             "rootPin": .string(Self.digest(5)),
         ]).encoded
         let message = self.message(keys: device.keys, purpose: "enroll", payload: payload)
@@ -200,19 +217,21 @@ struct OpenClawIDV2DeviceTests {
             ("grantId", .string(" \u{FEFF}")), ("operationId", .string(String(repeating: "x", count: 257))),
             ("predecessorRevision", .integer(-1)), ("predecessorRevision", .integer(9_007_199_254_740_992)),
             ("expiresAtMs", .integer(1)), ("expiresAtMs", .integer(120_002)), ("expiresAtMs", .bool(true)),
-            ("challenge", nil), ("extra", .null),
+            ("challenge", nil), ("extra", .null), ("method", .string("approval")), ("method", nil),
+            ("peerKey", .string("iroh:" + String(repeating: "01", count: 32))), ("peerKey", nil),
         ]
         for (name, value) in changes {
             var changed = request
             changed[name] = value
             #expect(throws: OpenClawIDNodeEnrollmentError.malformed, "Changed \(name)") {
-                try device.proof(kit: enrollment.kit, context: context, request: .object(changed), nowMs: 1)
+                try self.proof(device, kit: enrollment.kit, context: context, request: .object(changed), nowMs: 1)
             }
         }
         var unsafeExpiry = request
         unsafeExpiry["expiresAtMs"] = .integer(9_007_199_254_740_992)
         #expect(throws: OpenClawIDNodeEnrollmentError.malformed) {
-            try device.proof(
+            try self.proof(
+                device,
                 kit: enrollment.kit,
                 context: context,
                 request: .object(unsafeExpiry),
@@ -220,14 +239,14 @@ struct OpenClawIDV2DeviceTests {
         }
         for kit in [enrollment.kit + "\n", Enrollment(synthetic: true).kit] {
             #expect(throws: OpenClawIDNodeEnrollmentError.malformed) {
-                try device.proof(kit: kit, context: context, request: .object(request), nowMs: 1)
+                try self.proof(device, kit: kit, context: context, request: .object(request), nowMs: 1)
             }
         }
         let seed = try context.withRecoverySeed(from: enrollment.kit) { Data($0) }
         let reused = try OpenClawIDV2Device(edSeed: self.edSeed, mlSeed: seed)
         let collision = enrollment.request(keys: reused.keys, recoveryKey: key)
         #expect(throws: OpenClawIDNodeEnrollmentError.malformed) {
-            try reused.proof(kit: enrollment.kit, context: context, request: .object(collision), nowMs: 1)
+            try self.proof(reused, kit: enrollment.kit, context: context, request: .object(collision), nowMs: 1)
         }
     }
 }

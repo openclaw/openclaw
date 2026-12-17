@@ -158,23 +158,11 @@ final class OpenClawIDSettingsModel {
         }
     }
 
-    enum RouteSource { case discovery, file }
-
-    func updateRoute(from source: RouteSource) {
+    func updateRoute() {
         self.run {
             guard let device = self.store.load(), device.approvedWith == .recoveryV2 else { return }
-            let text: String
-            switch source {
-            case .discovery:
-                text = try await OpenClawIDDiscoveryAccount(origin: device.discoveryOrigin)
-                    .signedRoute(clawID: device.clawID)
-            case .file:
-                guard let data = try await OnboardingOpenClawIDSignInService.chooseV2File(.route) else { return }
-                guard let route = String(bytes: data, encoding: .utf8) else {
-                    throw OpenClawIDNodeEnrollmentError.malformed
-                }
-                text = route
-            }
+            let text = try await OpenClawIDDiscoveryAccount(origin: device.discoveryOrigin)
+                .signedRoute(clawID: device.clawID)
             let id = try await OpenClawIDV2Credential.updateRoute(
                 text,
                 enrollmentID: device.deviceEnrollmentID,
@@ -333,11 +321,8 @@ struct OpenClawIDSettingsSection: View {
                     icon: "checkmark.seal.fill")
                 HStack {
                     Button("Open Dashboard") { self.model.retryPrimarySelection() }
-                    Menu("Update signed route…") {
-                        Button("Check Discovery") { self.model.updateRoute(from: .discovery) }
-                        Button("Choose route file…") { self.model.updateRoute(from: .file) }
-                    }
-                    Button("Recover after a reset…") { MacOpenClawIDSignInPresenter.shared.present() }
+                    Button("Check Discovery") { self.model.updateRoute() }
+                    Button("Sign in…") { MacOpenClawIDSignInPresenter.shared.present() }
                 }.disabled(self.model.busy)
             case let .owner(claw, device, runsTools, approvedWith, needsSignIn):
                 self.header(

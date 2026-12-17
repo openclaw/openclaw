@@ -122,25 +122,26 @@ public struct OpenClawIDV2Credential: Sendable {
             "v", "approval", "grantId", "scopeDigest", "keys", "peerKey", "route", "operationId",
         ])
         guard record["v"] == .integer(2) else { throw OpenClawIDNodeEnrollmentError.unsupportedVersion }
-        let enrollment = try OpenClawIDV2Enrollment(approval: record["approval"]!, secret: secret)
-        guard enrollment.hostname == hostname, enrollment.clawID.utf8.elementsEqual(clawID.utf8),
-              record["keys"] == enrollment.device.keys, record["peerKey"] == .string(enrollment.peerKey)
+        let target = try OpenClawIDV2Target(record["approval"]!)
+        let keys = try OpenClawIDV2Keys(secret: secret)
+        guard target.hostname == hostname, target.context.clawID.utf8.elementsEqual(clawID.utf8),
+              record["keys"] == keys.device.keys, record["peerKey"] == .string(keys.peer.peerKey)
         else { throw OpenClawIDNodeEnrollmentError.invalidIdentity }
         let id = try record["grantId"]!.text()
         let scope = try record["scopeDigest"]!.text()
-        try enrollment.target.verifyGrant(id: id, scope: scope)
-        let route = try enrollment.target.verifiedRoute(record["route"]!.text())
+        try target.verifyGrant(id: id, scope: scope)
+        let route = try target.verifiedRoute(record["route"]!.text())
         return Self(
-            identity: enrollment.peer,
+            identity: keys.peer,
             channel: OpenClawIDV2Channel(
-                device: enrollment.device,
-                context: enrollment.target.context,
+                device: keys.device,
+                context: target.context,
                 route: route,
                 grantID: id,
                 scopeDigest: scope,
-                clientKey: enrollment.peerKey),
+                clientKey: keys.peer.peerKey),
             serverKey: route.serverKey,
-            relayURL: enrollment.target.relayURL)
+            relayURL: target.relayURL)
     }
 
     #if os(macOS) || os(iOS)
@@ -171,12 +172,13 @@ public struct OpenClawIDV2Credential: Sendable {
 
 @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
 extension OpenClawIDV2Enrollment {
-    public func recover(
-        kit: String,
+    public func enroll(
+        kit: String?,
         session: OpenClawIDDiscoverySession,
         idToken: String,
         discovery: OpenClawIDDiscoveryAccount,
         databaseURL: URL,
+        confirm: @Sendable (String) async throws -> Bool,
         onStaged: @escaping @MainActor @Sendable (_ id: UUID, _ replacing: UUID?) throws -> Void) async throws -> UUID
     {
         try await self.enroll(
@@ -184,13 +186,14 @@ extension OpenClawIDV2Enrollment {
             session: session,
             idToken: idToken,
             discovery: discovery,
+            confirm: confirm,
             stage: { record, id, previous in
                 let evidence = record.encoded
                 let credential = try OpenClawIDV2Credential.restore(
                     evidence: evidence,
-                    secret: self.secret,
-                    hostname: self.hostname,
-                    clawID: self.clawID)
+                    secret: self.keys.secret,
+                    hostname: self.target.hostname,
+                    clawID: self.target.clawID)
                 let store = OpenClawIDNodeNativeTrustStore(
                     databaseURL: databaseURL,
                     enrollmentID: id,
@@ -201,11 +204,11 @@ extension OpenClawIDV2Enrollment {
                         discoveryOrigin: discovery.origin,
                         relayURL: credential.relayURL,
                         serverKey: credential.serverKey,
-                        peerKey: self.peerKey,
+                        peerKey: self.keys.peer.peerKey,
                         evidence: evidence),
-                    hostname: self.hostname)
+                    hostname: self.target.hostname)
                 await store.close()
-                try OpenClawIDV2Credential.retain(secret: self.secret, evidence: evidence, enrollmentID: id)
+                try OpenClawIDV2Credential.retain(secret: self.keys.secret, evidence: evidence, enrollmentID: id)
                 do {
                     try await onStaged(id, previous)
                 } catch {

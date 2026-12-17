@@ -13,21 +13,24 @@ struct MacOpenClawIDConfiguration: Equatable {
     static let stagingClientID = "DulSrXtaYtPaLEnzEyHGuAHpVNWmaNbf"
     static let stagingDiscovery = "https://openclaw-discovery-staging.services-91b.workers.dev"
 
+    static let stagingRelay = "https://relay.staging.crabd.xyz/"
+
     let issuer: URL
     let clientID: String
     let discoveryOrigin: URL
+    var relayURL = URL(string: Self.stagingRelay)!
 
-    /// Build config (`OpenClawIDIssuer`, `OpenClawIDClientID`, `OpenClawIDDiscoveryURL` in Info.plist)
-    /// over the staging defaults. An empty client id means this build has no native sign-in.
     static func current(info: [String: Any] = Bundle.main.infoDictionary ?? [:]) -> Self? {
         let value = { (key: String, fallback: String) in (info[key] as? String) ?? fallback }
         let clientID = value("OpenClawIDClientID", Self.stagingClientID).trimmingCharacters(in: .whitespaces)
         guard !clientID.isEmpty,
               let issuer = URL(string: value("OpenClawIDIssuer", Self.stagingIssuer)), issuer.scheme == "https",
               let discovery = try? OpenClawIDNodeEnrollmentLink.discoveryOrigin(
-                  value("OpenClawIDDiscoveryURL", Self.stagingDiscovery))
+                  value("OpenClawIDDiscoveryURL", Self.stagingDiscovery)),
+              let relay = try? OpenClawIDNodeEnrollmentLink.discoveryOrigin(
+                  value("OpenClawIDRelayURL", Self.stagingRelay))
         else { return nil }
-        return .init(issuer: issuer, clientID: clientID, discoveryOrigin: discovery)
+        return .init(issuer: issuer, clientID: clientID, discoveryOrigin: discovery, relayURL: relay)
     }
 }
 
@@ -35,9 +38,6 @@ enum MacOpenClawIDSignInError: Error, Equatable {
     case cancelled, stateMismatch, issuerMismatch, refused, malformed
 }
 
-/// Native OpenClaw ID sign-in: ASWebAuthenticationSession with PKCE S256 and a state check against
-/// the issuer's authorization endpoint. Returns the ID token, which is only exchanged for a
-/// Discovery account session and never stored.
 @MainActor
 final class MacOpenClawIDSignIn: NSObject, ASWebAuthenticationPresentationContextProviding {
     private let configuration: MacOpenClawIDConfiguration
