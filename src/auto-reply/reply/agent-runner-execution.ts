@@ -24,7 +24,9 @@ import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness
 import { prepareChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import type { SessionEntry } from "../../config/sessions.js";
+import { hasSessionAutoModelFallbackProvenance } from "../../config/sessions/model-override-provenance.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { CronWorkspaceLease } from "../../cron/run-workspace.js";
 import { logVerbose } from "../../globals.js";
 import {
@@ -42,6 +44,7 @@ import {
   internalTurnRunProjection,
 } from "../../sessions/input-provenance.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.js";
+import { getReplyOperationSessionReader } from "../../sessions/session-controller.session-reader.js";
 import {
   ERROR_DETAILS_SEPARATOR,
   isProviderErrorDetailsEnabled,
@@ -142,12 +145,19 @@ async function executeAgentTurnInternalLoop(
   const applyLiveModelSwitchToRun = (
     run: FollowupRun["run"],
     err: LiveSessionModelSwitchError,
+    entry: SessionEntry | undefined,
   ): void => {
     run.provider = err.provider;
     run.model = err.model;
     run.authProfileId = err.authProfileId;
     run.authProfileIdSource = err.authProfileId ? err.authProfileIdSource : undefined;
     run.autoFallbackPrimaryProbe = undefined;
+    if (entry) {
+      run.hasSessionModelOverride = Boolean(entry.modelOverride);
+      run.modelOverrideSource =
+        entry.modelOverrideSource === "default" ? undefined : entry.modelOverrideSource;
+      run.hasAutoFallbackProvenance = hasSessionAutoModelFallbackProvenance(entry) || undefined;
+    }
     liveModelSwitchRuntimeEntry = { agentRuntimeOverride: err.agentRuntimeOverride };
   };
 
@@ -482,8 +492,21 @@ async function executeAgentTurnInternalLoop(
         cycle = action;
       } else {
         if (action.liveModelSwitchError) {
+          const entry =
+            params.sessionKey && params.storePath
+              ? await readSessionEntryReadOnlyInWorker(
+                  {
+                    sessionKey: params.sessionKey,
+                    storePath: params.storePath,
+                    readConsistency: "latest",
+                    projection: "list",
+                  },
+                  () => params.replyOperation?.abortSignal.throwIfAborted(),
+                  getReplyOperationSessionReader(params.replyOperation),
+                )
+              : params.getActiveSessionEntry();
           for (const run of new Set([params.followupRun.run, runnableRun, effectiveRun])) {
-            applyLiveModelSwitchToRun(run, action.liveModelSwitchError);
+            applyLiveModelSwitchToRun(run, action.liveModelSwitchError, entry);
           }
         }
         continue;
