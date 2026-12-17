@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
 import path from "node:path";
+import { coerceErrorMessage } from "./error-format.mts";
 import { GatewayBenchWorkerProfiler } from "./gateway-bench-worker-profile.ts";
 
 export function createStopCpuProfileObserver(directory: string) {
@@ -120,12 +121,32 @@ export function createStopCpuProfileObserver(directory: string) {
           if (value.action === "start" && sequence === 1) {
             assert(!active, "CPU profile already started");
             inspector.connect();
-            await inspector.post("Profiler.enable");
-            await inspector.post("Profiler.setSamplingInterval", { interval: 1000 });
-            await inspector.post("Profiler.start");
-            begin = now();
-            active = true;
-            await workers.start("cpu", profilePath);
+            try {
+              await inspector.post("Profiler.enable");
+              await inspector.post("Profiler.setSamplingInterval", { interval: 1000 });
+              await inspector.post("Profiler.start");
+              begin = now();
+              active = true;
+              await workers.start("cpu", profilePath);
+            } catch (error) {
+              const cleanup = await Promise.allSettled([
+                ...(active ? [inspector.post("Profiler.stop")] : []),
+                workers.stop("cpu"),
+              ]);
+              active = false;
+              inspector.disconnect();
+              const failures = cleanup.flatMap((result) =>
+                result.status === "rejected" ? [result.reason] : [],
+              );
+              if (failures.length) {
+                throw new AggregateError(
+                  [error, ...failures],
+                  "CPU profile start and cleanup failed",
+                  { cause: error },
+                );
+              }
+              throw error;
+            }
             reply = { ok: true, inspectorWorkers: true };
           } else {
             assert(value.action === "stop" && sequence === 2, "Invalid profile action");
@@ -134,7 +155,10 @@ export function createStopCpuProfileObserver(directory: string) {
         } catch (error) {
           reply = {
             ok: false,
-            error: error instanceof Error ? error.message : "CPU profile failed",
+            error:
+              error instanceof AggregateError
+                ? error.errors.map(coerceErrorMessage).join("; ")
+                : coerceErrorMessage(error),
           };
         }
         const temporary = replyPath + ".tmp";

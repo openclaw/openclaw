@@ -1,11 +1,14 @@
 import fs from "node:fs";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { readSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
+import { OptionalSessionPeerCapacityError } from "../infra/sqlite-worker-error.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe } from "../infra/sqlite-worker-owner-probe.test-support.js";
+import * as workerStore from "../infra/sqlite-worker-store.js";
 import { AgentDatabaseSchemaAdmissionInvalidError } from "./agent-database-admission-error.js";
 import { invalidateOpenClawAgentDatabaseValidation } from "./openclaw-agent-db-validation-cache.js";
 import {
@@ -155,3 +158,80 @@ it("admits schema and integrity once, then warm turns request only their writes"
   const write = ["prepare", "transaction", "commit"];
   expect(requests).toEqual([...write, ...write]);
 });
+
+it.each(["joined-capacity", "lookalike-capacity", "unrelated-error"] as const)(
+  "settles both writers awaiting the same optional peer refusal: %s",
+  async (mode) => {
+    const { generation: createGeneration } = fixture();
+    await using generation = createGeneration();
+    await generation.run(createSource(), async () => undefined, undefined, true);
+    const entered = createDeferred();
+    const release = createDeferred();
+    const stopped = Promise.resolve();
+    const refusal =
+      mode === "joined-capacity"
+        ? OptionalSessionPeerCapacityError.afterJoinedUnpostedOpen(new Error("capacity"), stopped)
+        : mode === "lookalike-capacity"
+          ? new OptionalSessionPeerCapacityError("capacity")
+          : new Error("unrelated peer failure");
+    const realOpen = workerStore.openAgentDatabaseSqliteWorkerStore;
+    let peerOpens = 0;
+    using capacity = vi.spyOn(workerStore, "canOpenPostgresSessionPeer").mockReturnValue(true);
+    using open = vi
+      .spyOn(workerStore, "openAgentDatabaseSqliteWorkerStore")
+      .mockImplementation(async (options, custody) => {
+        if (!custody.sessionPeerOf) {
+          return realOpen(options, custody);
+        }
+        peerOpens++;
+        custody.onNativeStopped?.(
+          stopped,
+          () => undefined,
+          () => true,
+        );
+        entered.resolve();
+        await release.promise;
+        throw refusal;
+      });
+    const operation = vi.fn(async (scope: Parameters<Parameters<typeof generation.run>[1]>[0]) => {
+      return scope.execute({
+        type: "session.transcript.initialize",
+        input: { sessionKey: "agent:main:shared-refusal", sessionId: "shared-refusal" },
+      });
+    });
+    const writes = ["one", "two"].map((sessionId) =>
+      generation.run(
+        {
+          ...createSource(),
+          sessionWrite: { kind: "append", sessionKey: `agent:main:${sessionId}`, sessionId },
+        },
+        operation,
+        undefined,
+        true,
+      ),
+    );
+    const settled = Promise.allSettled(writes);
+    try {
+      await entered.promise;
+      expect(peerOpens).toBe(1);
+      release.resolve();
+      const outcomes = await settled;
+      if (mode === "joined-capacity") {
+        expect(outcomes.map((value) => value.status)).toEqual(["fulfilled", "fulfilled"]);
+        expect(operation).toHaveBeenCalledTimes(2);
+      } else {
+        expect(outcomes).toEqual([
+          { status: "rejected", reason: refusal },
+          { status: "rejected", reason: refusal },
+        ]);
+        expect(operation).not.toHaveBeenCalled();
+      }
+      expect(capacity).toHaveBeenCalled();
+      expect(open).toHaveBeenCalledTimes(1);
+      await expect(generation.run(createSource(), async () => "healthy")).resolves.toBe("healthy");
+    } finally {
+      release.resolve();
+      await settled;
+    }
+  },
+);

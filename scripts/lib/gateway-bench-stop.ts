@@ -611,20 +611,24 @@ export async function runGatewayStopBenchmark(
                 )
               ).rows;
             sample.appendBefore = await readAppendRows();
-            const injection = observations.start("inject", async () => {
-              sample.timestamps.appendIssued = performance.now();
-              try {
-                const reply = await rpc<{ messageId: string }>("chat.inject", {
-                  sessionKey: other,
-                  message: "Synthetic unrelated held insert.",
-                });
-                sample.timestamps.appendReply = performance.now();
-                return reply;
-              } catch (error) {
-                sample.timestamps.appendRejected = performance.now();
-                throw error;
-              }
-            });
+            const injection = observations.start(
+              "inject",
+              async () => {
+                sample.timestamps.appendIssued = performance.now();
+                try {
+                  const reply = await rpc<{ messageId: string }>("chat.inject", {
+                    sessionKey: other,
+                    message: "Synthetic unrelated held insert.",
+                  });
+                  sample.timestamps.appendReply = performance.now();
+                  return reply;
+                } catch (error) {
+                  sample.timestamps.appendRejected = performance.now();
+                  throw error;
+                }
+              },
+              { cancelPeersOnFailure: false },
+            );
             const append = observeIndependentStopAppend({
               sessionId: otherId,
               before: sample.appendBefore,
@@ -638,9 +642,13 @@ export async function runGatewayStopBenchmark(
               await append.visible;
               sample.timestamps.appendDurable = sample.appendReads.at(-1)!.completedAt;
             });
-            void observations.start("append-correlation", async () => {
-              sample.appendCorrelation = { messageId: await append.correlated, matched: true };
-            });
+            void observations.start(
+              "append-correlation",
+              async () => {
+                sample.appendCorrelation = { messageId: await append.correlated, matched: true };
+              },
+              { cancelPeersOnFailure: false },
+            );
             const readWaiters = async () =>
               (
                 await waiterReader.query<{

@@ -156,12 +156,18 @@ export class StopObservationGroup {
   constructor(signal: AbortSignal) {
     this.signal = AbortSignal.any([signal, this.controller.signal]);
   }
-  start<T>(operation: string, action: () => Promise<T>): Promise<T> {
+  start<T>(
+    operation: string,
+    action: () => Promise<T>,
+    options: { cancelPeersOnFailure?: boolean } = {},
+  ): Promise<T> {
     const pending = Promise.resolve()
       .then(action)
       .catch((error: unknown) => {
         this.failures.push({ operation, error: stopError(error) });
-        this.controller.abort(error);
+        if (options.cancelPeersOnFailure !== false) {
+          this.controller.abort(error);
+        }
         throw error;
       });
     this.pending.push(pending);
@@ -388,6 +394,7 @@ export function assertStopWarmupEvidence(sample: {
   reply?: StopReply;
   postgres?: { coverage: { complete: boolean } };
   host?: { coverage: { complete: boolean } };
+  timestamps: { releaseScheduled?: number; releaseIssued?: number; releaseCompleted?: number };
 }) {
   assert(
     sample.failures.length === 0 && sample.cleanupFailures.length === 0,
@@ -396,4 +403,19 @@ export function assertStopWarmupEvidence(sample: {
   assert(sample.reply?.ok && sample.reply.kind === "positive", "Warmup Stop was not successful");
   assert(sample.postgres?.coverage.complete, "Warmup PostgreSQL attribution incomplete");
   assert(sample.host?.coverage.complete, "Warmup host attribution incomplete");
+  const { releaseScheduled, releaseIssued, releaseCompleted } = sample.timestamps;
+  assert(
+    typeof releaseScheduled === "number" &&
+      Number.isFinite(releaseScheduled) &&
+      typeof releaseIssued === "number" &&
+      Number.isFinite(releaseIssued) &&
+      typeof releaseCompleted === "number" &&
+      Number.isFinite(releaseCompleted),
+    "Warmup release timing incomplete",
+  );
+  assert(Math.abs(releaseIssued - releaseScheduled) <= 250, "Warmup release issue outside bound");
+  assert(
+    releaseCompleted >= releaseIssued && releaseCompleted - releaseIssued <= 250,
+    "Warmup release acknowledgment outside bound",
+  );
 }

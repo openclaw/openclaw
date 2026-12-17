@@ -653,21 +653,21 @@ export function createAgentDatabaseNativeGeneration(
         );
       }
       if (!sessionPeer.isPrepared()) {
+        const request = peerRequest;
         const prepare = (preparingPeer ??= sessionPeer
           .run(source, async () => undefined, assertCallerCurrent, false, signal)
           .then(() => {}));
         try {
           await prepare;
         } catch (error) {
-          if (
-            !(error instanceof OptionalSessionPeerCapacityError) ||
-            error !== peerRequest?.declined
-          ) {
+          if (!(error instanceof OptionalSessionPeerCapacityError) || error !== request?.declined) {
             throw error;
           }
           assertOperationCurrent();
-          sessionPeer = undefined;
-          peerRequest = undefined;
+          if (peerRequest === request) {
+            sessionPeer = undefined;
+            peerRequest = undefined;
+          }
         } finally {
           if (preparingPeer === prepare) {
             preparingPeer = undefined;
