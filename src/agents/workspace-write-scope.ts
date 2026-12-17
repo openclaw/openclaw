@@ -7,9 +7,8 @@ import {
   resolvePathPrefix,
   resolvePathPrefixSync,
 } from "@openclaw/fs-safe/advanced";
-import { isNotFoundPathError } from "@openclaw/fs-safe/path";
 import { readGitMetadataFile } from "../infra/git-root.js";
-import { isPathInside } from "../infra/path-guards.js";
+import { isNotFoundPathError, isPathInside, isPathStrictlyInside } from "../infra/path-guards.js";
 
 type WorkspaceReads<T> = Generator<() => Promise<void>, T>;
 
@@ -222,6 +221,21 @@ function* isRegisteredWorktree(
   }
 }
 
+function isGitMetadata(repository: Repository, target: string): boolean {
+  const { directory, gitFile, gitDir, commonDir, kind } = repository;
+  if (target === gitFile) {
+    return true;
+  }
+  if (gitDir !== commonDir) {
+    return isPathInside(gitDir, target) || isPathInside(commonDir, target);
+  }
+  if (!isPathInside(gitDir, target)) {
+    return false;
+  }
+  const nestedCheckout = kind === "metadata" && isPathStrictlyInside(gitDir, directory);
+  return !nestedCheckout || !isPathInside(directory, target);
+}
+
 function* selectHostWorkspaceRoot(
   root: string,
   absolutePath: string,
@@ -238,10 +252,7 @@ function* selectHostWorkspaceRoot(
     [target, canonicalTarget].some((entry) =>
       entry.split(path.sep).some((segment) => segment.toLowerCase() === ".git"),
     ) ||
-    (repository &&
-      (repository.gitFile === canonicalTarget ||
-        isPathInside(repository.commonDir, canonicalTarget) ||
-        isPathInside(repository.gitDir, canonicalTarget)))
+    (repository && isGitMetadata(repository, canonicalTarget))
   ) {
     throw new Error(`Git metadata is outside the writable workspace: ${absolutePath}`);
   }

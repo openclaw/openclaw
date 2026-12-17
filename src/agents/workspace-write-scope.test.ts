@@ -32,6 +32,20 @@ it("protects the physical Git directory from a nested workspace through parent a
   await expectProtected(cwd, path.join(storage, "config"));
 });
 
+it("keeps the checkout beneath separate Git storage writable without exposing its parent", async () => {
+  const storage = tempDirs.make("openclaw-workspace-enclosing-storage-");
+  const checkout = path.join(storage, "checkout");
+  const root = path.join(checkout, "project");
+  await fs.mkdir(root, { recursive: true });
+  await fs.writeFile(path.join(storage, "HEAD"), "ref: refs/heads/main\n");
+  await fs.writeFile(path.join(checkout, ".git"), "gitdir: ..\n");
+  await expectRoot(root, path.join(root, "config"), root, true);
+  await expectProtected(checkout, path.join(checkout, ".git"));
+  await expectProtected(checkout, path.join(storage, "config"));
+  await fs.symlink(storage, path.join(root, "alias"), "dir");
+  await expectProtected(root, path.join(root, "alias", "HEAD"));
+});
+
 it("keeps separate and symlinked markers out of sibling worktree admission", async () => {
   const root = tempDirs.make("openclaw-workspace-registration-");
   const common = path.join(root, "storage");
