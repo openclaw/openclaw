@@ -1984,6 +1984,14 @@ describe("ManagedWorktreeService garbage collection", () => {
       );
       await fs.mkdir(retired, { recursive: true });
       await fs.writeFile(path.join(retired, ".git"), marker);
+      const unrelated = path.join(
+        path.dirname(record.path),
+        `.openclaw-removing-${record.id}.ffffffff-ffff-4fff-8fff-ffffffffffff`,
+      );
+      if (layout === "custom") {
+        await fs.mkdir(unrelated);
+        await fs.writeFile(path.join(unrelated, "keep"), "unrelated");
+      }
       for (let pass = 0; pass < 3; pass++) {
         await service.collectArtifacts({ admitOrphanRemoval: () => false });
       }
@@ -2000,6 +2008,9 @@ describe("ManagedWorktreeService garbage collection", () => {
         retiredCheckoutPaths: [],
       });
       expect(getRegistryWorktree(env, record.id)).toBeUndefined();
+      if (layout === "custom") {
+        expect(await fs.readFile(path.join(unrelated, "keep"), "utf8")).toBe("unrelated");
+      }
     },
   );
 

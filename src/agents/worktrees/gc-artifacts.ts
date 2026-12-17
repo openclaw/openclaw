@@ -14,6 +14,7 @@ import {
   withWorktreeMutationLease,
   type WorktreeAllocationGuard,
 } from "./allocation.js";
+import { hasMissingManagedWorktreeGitdir } from "./checkout-inspection.js";
 import { isSandboxWritableWorktreeSource } from "./checkout-policy.js";
 import type { WorktreeGcProgress } from "./gc-progress.js";
 import { worktreePathExists } from "./git.js";
@@ -277,7 +278,7 @@ export async function collectRetiredWorktreeArtifacts({
           }
         }
         const reportedPaths = new Set(progress.result.retiredCheckoutPaths);
-        const remaining = new Map<string, Map<string, string>>();
+        const remaining = new Map<string, Map<string, string[]>>();
         const delayFailures = automatic && admitOrphanRemoval && !retryDeferred;
         const nextSnapshotId = admitOrphanRemoval && orphanCleanup.nextSnapshotId;
         const start = nextSnapshotId
@@ -314,12 +315,10 @@ export async function collectRetiredWorktreeArtifacts({
           try {
             const parent = worktreePathKey(path.dirname(record.path));
             if (!record.snapshotRef?.startsWith("refs/openclaw/snapshots/exact-")) {
+              const custom = path.dirname(parent) !== defaultRoot;
               let siblings = remaining.get(parent);
               if (!siblings) {
-                if (
-                  path.dirname(parent) !== defaultRoot &&
-                  (await lstatIfExists(parent))?.isSymbolicLink()
-                ) {
+                if (custom && (await lstatIfExists(parent))?.isSymbolicLink()) {
                   throw new Error("Retired checkout parent is a symbolic link; recovery preserved");
                 }
                 siblings = new Map();
@@ -334,12 +333,25 @@ export async function collectRetiredWorktreeArtifacts({
                 for (const entry of children) {
                   const id = retiredCheckoutRecordId(entry.name);
                   if (id && entry.isDirectory()) {
-                    siblings.set(id, path.join(parent, entry.name));
+                    const paths = siblings.get(id) ?? [];
+                    paths.push(path.join(parent, entry.name));
+                    siblings.set(id, paths);
                   }
                 }
                 remaining.set(parent, siblings);
               }
-              const leftover = siblings.get(record.id);
+              let leftover: string | undefined;
+              for (const candidate of siblings.get(record.id) ?? []) {
+                if (
+                  !custom ||
+                  reportedPaths.has(candidate) ||
+                  isRetiredCheckoutDeletionPending(candidate) ||
+                  (await hasMissingManagedWorktreeGitdir(record, candidate))
+                ) {
+                  leftover = candidate;
+                  break;
+                }
+              }
               if (leftover) {
                 const alreadyReported = reportedPaths.has(leftover);
                 if (!alreadyReported) {
