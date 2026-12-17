@@ -125,6 +125,47 @@ it("still runs a directive the sender types", async () => {
   expect(ctx).toMatchObject({ CommandAuthorized: true, CommandBody: text });
 });
 
+it.each(["forum", "private topic", "private reply", "disabled forum"] as const)(
+  "records only an authorized topic when a native menu handles a %s command",
+  async (kind) => {
+    const direct = kind.startsWith("private");
+    const denied = kind === "disabled forum";
+    const telegram: TelegramConfig = {
+      ...openUnstreamed,
+      autoTopicLabel: false,
+      groups: { [String(groupChat.id)]: { enabled: !denied, requireMention: false } },
+    };
+    const config = { commands: { native: true as const, allowFrom: { telegram: [String(from.id)] } } };
+    const bot = await configuredBot(telegram, config, direct);
+    const scope = resolveTelegramTopicNameCacheScope({
+      cfg: { ...config, channels: {telegram} }, accountId: "default", defaultAgentId: "main",
+    });
+    const parent = String(direct ? chat.id : groupChat.id);
+    expect((await readTelegramTopicSnapshot(parent, scope)).has(77)).toBe(false);
+    await handleMessage(bot, nextTelegramTestMessageId(), direct ? {
+      ...commandMessage("/think"), message_thread_id: 77,
+      ...(kind === "private topic" ? { is_topic_message: true as const } : { reply_to_message: privateReplyTarget() }),
+    } : groupCommand("/think", 77));
+    expect(harness.replySpy).not.toHaveBeenCalled();
+    if (denied) {
+      expect(apiPayloads("sendMessage")).toEqual([]);
+    } else {
+      expect(apiPayloads("sendMessage")).toEqual([
+        expect.objectContaining({
+          message_thread_id: 77,
+          reply_markup: expect.objectContaining({ inline_keyboard: expect.any(Array) }),
+        }),
+      ]);
+    }
+    const topic = (await readTelegramTopicSnapshot(parent, scope)).get(77);
+    if (kind === "forum" || kind === "private topic") {
+      expect(topic?.observedAt).toEqual(expect.any(Number));
+    } else {
+      expect(topic).toBeUndefined();
+    }
+  },
+);
+
 it.each(["forum", "DM"] as const)("routes native commands to the %s topic", async (kind) => {
   const dm = kind === "DM";
   harness.replySpy.mockResolvedValue({ text: "response" });

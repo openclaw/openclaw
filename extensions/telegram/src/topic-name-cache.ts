@@ -297,12 +297,16 @@ export async function observeTelegramTopic(params: {
   chatId: string | number;
   threadId: number;
 }) {
-  const scope = resolveTelegramTopicNameCacheScope({
-    cfg: params.cfg,
-    accountId: params.accountId,
-    defaultAgentId: params.defaultAgentId,
-  });
-  await updateTopicMetadata(params.chatId, params.threadId, {}, scope, "edit", "observe");
+  try {
+    const scope = resolveTelegramTopicNameCacheScope({
+      cfg: params.cfg,
+      accountId: params.accountId,
+      defaultAgentId: params.defaultAgentId,
+    });
+    await updateTopicMetadata(params.chatId, params.threadId, {}, scope, "edit", "observe");
+  } catch (error) {
+    logVerbose(`telegram: could not record the confirmed topic: ${String(error)}`);
+  }
 }
 
 export async function getTopicMetadata(

@@ -39,6 +39,7 @@ import {
 } from "./ingress.js";
 import { resolveTelegramRichMessages, resolveTelegramTableMode } from "./rich-messages-config.js";
 import { getTelegramRuntime } from "./runtime.js";
+import { observeTelegramTopic } from "./topic-name-cache.js";
 
 const loadTelegramNativeCommandDeliveryRuntime = createLazyRuntimeModule(
   () => import("./bot/delivery.js"),
@@ -355,6 +356,21 @@ async function resolveTelegramCommandAuth(params: {
     });
   if (requireAuth && !commandAuthorized) {
     return await rejectNotAuthorized();
+  }
+  // Native menus can finish before ordinary message dispatch. Only an admitted
+  // command in a confirmed topic can establish a directory entry.
+  if (
+    commandAuthorized &&
+    threadSpec.id != null &&
+    (threadSpec.scope === "forum" || (threadSpec.scope === "dm" && isDmTopic))
+  ) {
+    await observeTelegramTopic({
+      cfg,
+      accountId,
+      chatId,
+      threadId: threadSpec.id,
+      defaultAgentId: route.agentId,
+    });
   }
   return {
     chatId,

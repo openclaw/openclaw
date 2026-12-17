@@ -82,9 +82,7 @@ export async function recordOutboundMessageForPromptContext(params: {
         chatId: params.chatId,
         threadId: providerObservedThread.id,
         defaultAgentId: params.ownerAgentId,
-      }).catch((error: unknown) =>
-        logVerbose(`telegram: could not record the confirmed topic: ${String(error)}`),
-      );
+      });
     }
     const text = params.message.text ?? params.message.caption ?? params.text;
     const rawSender = params.message.from;
