@@ -7,7 +7,10 @@ import * as emptySourceRecovery from "../infra/deferred-plugin-session-empty.js"
 import type { DeferredPluginSessionImport } from "../infra/deferred-plugin-session-sources.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { readSessionSqliteMigrationManifest } from "../infra/session-sqlite-migration-manifest.js";
+import * as migrationReaders from "../infra/session-sqlite-migration-readers.js";
+import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
+import { upgradeStateDirectory } from "../state/state-upgrade.js";
 import * as transcriptArchives from "./doctor-session-sqlite-archive.js";
 import { withRetainedSource, expectIssue } from "./doctor-session-sqlite.fixtures.test-support.js";
 import { runDoctorSessionSqlite, type DoctorSessionSqliteReport } from "./doctor-session-sqlite.js";
@@ -180,6 +183,79 @@ it("recovers an empty unindexed original from its retained backups", () =>
     expect(issues.map((issue) => issue.message).join("\n")).toContain(backupPaths[1]);
     const again = await run("recover");
     expectNoIssue(again, "retained_plugin_source_conflict");
+  }));
+it("defers empty-original recovery without a check scope, then recovers explicitly", () =>
+  withReceipt(async ({ state, cfg, storePath, run, file, readEvents }) => {
+    const source = file("legacy-kept.jsonl");
+    const index = JSON.parse(fs.readFileSync(storePath, "utf8"));
+    delete index["agent:main:kept"];
+    fs.writeFileSync(storePath, JSON.stringify(index));
+    await run("import");
+    const bytes = fs.readFileSync(source, "utf8");
+    const originalEvents = readEvents("legacy-kept");
+    fs.writeFileSync(`${source}.bak-15767-200`, bytes);
+    fs.writeFileSync(source, "");
+    const before = receipt(state.env);
+    const quickCheck = vi.spyOn(migrationReaders, "readOnlySqliteDbStats");
+    const recovery = vi.spyOn(emptySourceRecovery, "recoverEmptyRetainedTranscript");
+    try {
+      const startup = await runDoctorSessionSqlite({
+        cfg,
+        env: state.env,
+        allAgents: true,
+        mode: "import",
+        invocationPurpose: "startup",
+      });
+      const issues = startup.targets.flatMap((target) => target.issues);
+      containsObjects(issues, {
+        code: "legacy_import_deferred",
+        message: expect.stringContaining(
+          "openclaw doctor --session-sqlite recover --session-sqlite-agent main",
+        ),
+      });
+      expect(quickCheck).not.toHaveBeenCalled();
+      expect(recovery).not.toHaveBeenCalled();
+    } finally {
+      quickCheck.mockRestore();
+      recovery.mockRestore();
+    }
+    expectFiles("", source);
+    expect(receipt(state.env)).toEqual(before);
+    const recovered = await run("recover");
+    containsObjects(
+      recovered.targets.flatMap((target) => target.issues),
+      { code: "retained_empty_transcript_superseded" },
+    );
+    expectMissing(source);
+    expect(readEvents("legacy-kept")).toEqual(originalEvents);
+    expect(receipt(state.env)).not.toEqual(before);
+  }));
+it("logs the deferred recovery hint at Gateway start and keeps the source and receipt", () =>
+  withReceipt(async ({ state, storePath, run, file }) => {
+    const source = file("legacy-kept.jsonl");
+    const index = JSON.parse(fs.readFileSync(storePath, "utf8"));
+    delete index["agent:main:kept"];
+    fs.writeFileSync(storePath, JSON.stringify(index));
+    await run("import");
+    fs.writeFileSync(`${source}.bak-15767-200`, fs.readFileSync(source));
+    fs.writeFileSync(source, "");
+    closeOpenClawAgentDatabasesForTest();
+    const before = receipt(state.env);
+    const warnings: string[] = [];
+    await withAgentDatabaseStartupAdmission(
+      () =>
+        upgradeStateDirectory({
+          env: state.env,
+          log: { info: () => undefined, warn: (message) => warnings.push(message) },
+          skipCorruptAgentStores: true,
+        }),
+      { deferInspections: false },
+    );
+    expect(warnings.join("\n")).toContain(
+      "openclaw doctor --session-sqlite recover --session-sqlite-agent main",
+    );
+    expectFiles("", source);
+    expect(receipt(state.env)).toEqual(before);
   }));
 it("reports missing history while superseding a foreign empty-source receipt", () =>
   withReceipt(async ({ state, storePath, scope, run, file, readEvents }) => {
