@@ -146,6 +146,36 @@ describe("exec approvals CLI", () => {
     },
   );
 
+  it.each(["busybox", "/usr/bin/toybox"])(
+    "warns about broad %s grants in human output only",
+    async (pattern) => {
+      localSnapshot.file = { version: 1, agents: { "*": { allowlist: [{ pattern }] } } };
+      await runApprovalsCommand(["approvals", "get"]);
+      expect(loggedOutput()).toContain("shell applets");
+      expect(loggedOutput()).toContain("argPattern");
+      await runApprovalsCommand(["approvals", "get", "--json"]);
+      expect(writtenJson().file).toMatchObject(localSnapshot.file);
+      expect(runtimeErrors).toHaveLength(0);
+    },
+  );
+
+  it("does not warn for scoped, inactive or unrelated grants", async () => {
+    localSnapshot.file = {
+      version: 1,
+      agents: {
+        "*": {
+          allowlist: [
+            { pattern: "busybox", argPattern: "^date$" },
+            { pattern: "toybox", source: "allow-always" },
+            { pattern: "mybusybox" },
+          ],
+        },
+      },
+    };
+    await runApprovalsCommand(["approvals", "get"]);
+    expect(loggedOutput()).not.toContain("shell applets");
+  });
+
   it("sanitizes stored allowlist patterns in human output without changing JSON", async () => {
     const pattern = "/tmp/safe\u001b[31mred\u001b[0m\u001b]0;pwned\u0007\nnext\trow\rback\bspace🦞";
     setLocalSocket("/tmp/local-exec-approvals.sock", "fixture-token");

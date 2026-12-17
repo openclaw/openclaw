@@ -30,6 +30,7 @@ import {
 import { commitReplySessionInitialization } from "../../config/sessions/session-accessor.js";
 import { buildNewSessionCreationFields } from "../../config/sessions/session-diff-baseline-capture.js";
 import { sessionEntryForkedFromParent } from "../../config/sessions/session-entry-lineage.js";
+import { SESSION_RUN_USAGE_CLEAR_PATCH } from "../../config/sessions/session-entry-projection.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { selectSessionModelOverride } from "../../config/sessions/session-entry-selection.js";
 import { normalizeStoreSessionKey } from "../../config/sessions/store-entry.js";
@@ -691,11 +692,7 @@ async function initSessionStateAttemptLocked(
     sessionEntry.totalTokens = 0;
     sessionEntry.totalTokensFresh = true;
     sessionEntry.totalTokensVersion = SESSION_TOTAL_TOKENS_VERSION;
-    sessionEntry.inputTokens = undefined;
-    sessionEntry.outputTokens = undefined;
-    sessionEntry.estimatedCostUsd = undefined;
-    sessionEntry.cacheRead = undefined;
-    sessionEntry.cacheWrite = undefined;
+    Object.assign(sessionEntry, SESSION_RUN_USAGE_CLEAR_PATCH);
     sessionEntry.contextTokens = undefined;
     sessionEntry.contextTokensSource = undefined;
     sessionEntry.contextBudgetStatus = undefined;
