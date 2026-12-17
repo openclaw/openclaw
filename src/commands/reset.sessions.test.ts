@@ -510,11 +510,11 @@ describe("reset canonical sessions", () => {
       }),
   );
 
-  it.each(["external database", "orphan WAL"] as const)(
-    "keeps the %s even when its owner cannot be read",
+  it.each(["missing state", "newer state", "orphan WAL"] as const)(
+    "keeps database files when ownership is unknown (%s)",
     (kind) =>
       withOpenClawTestState({ layout: "split", scenario: "minimal" }, async (state) => {
-        const external = kind === "external database";
+        const external = kind !== "orphan WAL";
         const file = external
           ? state.statePath("external", "retired", "sessions.sqlite")
           : await state.writeText("agents/retired/agent/openclaw-agent.sqlite-wal", "keep WAL");
@@ -522,13 +522,19 @@ describe("reset canonical sessions", () => {
           await fs.mkdir(path.dirname(file), { recursive: true });
           using store = new DatabaseSync(file);
           store.exec("CREATE TABLE retained (id INTEGER PRIMARY KEY)");
-          await fs.mkdir(state.statePath("state"), { recursive: true });
-          using db = new DatabaseSync(state.statePath("state", "openclaw.sqlite"));
+        }
+        const shared = state.statePath("state", "openclaw.sqlite");
+        if (kind === "newer state") {
+          await fs.mkdir(path.dirname(shared), { recursive: true });
+          using db = new DatabaseSync(shared);
           db.exec("PRAGMA user_version = 9999");
         }
         const before = await fs.readFile(file);
         const credentials = external ? state.statePath("external") : path.dirname(file);
-        await expectCredentialsConflict(credentials, external);
+        if (kind === "missing state") {
+          await expectMissing(shared);
+        }
+        await expectCredentialsConflict(credentials, kind === "newer state");
         await fs.access(state.configPath);
         expect(await fs.readFile(file)).toEqual(before);
       }),
