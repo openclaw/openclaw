@@ -689,13 +689,24 @@ it("skips membership scans when Running has nothing to add or remove", async () 
 it("marks running rows merged from outside the history window", async () => {
   const filters = { personId: null, time: "7d" as const, query: "" };
   const older = { ...active, key: "agent:work:older-run", sessionId: "older-run", updatedAt: 1 };
-  routeRunningReads(client, request, [older]);
-  request.mockResolvedValueOnce(
-    sessionActivityListing([{ ...active, hasActiveRun: false }], { hasMore: true, totalCount: 2 }),
-  );
-  await controller.load(client, filters);
-  expect(controller.result?.sessions).toHaveLength(2);
-  expect([...controller.runningExtras]).toEqual([JSON.stringify(["work", older.key])]);
+  const newer = { ...active, key: "agent:work:newer-run", sessionId: "newer-run", updatedAt: 200 };
+  const running = createDeferred<SessionsListResult>();
+  routeRunningReads(client, request, () => running.promise);
+  const recent = { ...active, hasActiveRun: false };
+  request.mockResolvedValueOnce(sessionActivityListing([recent], { hasMore: true, totalCount: 2 }));
+  const entry = controller.load(client, filters);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(controller.result?.sessions).toEqual([recent]);
+
+  const identity = vi.spyOn(sessionActivity, "activityRowIdentity");
+  running.resolve(sessionActivityListing([older, { ...active }, newer]));
+  await entry;
+  expect(controller.result?.sessions).toEqual([newer, recent, older]);
+  expect([...controller.runningExtras]).toEqual([
+    JSON.stringify(["work", newer.key]),
+    JSON.stringify(["work", older.key]),
+  ]);
+  expect(identity.mock.calls.map(([row]) => row.key)).toEqual([newer.key, older.key]);
 });
 
 it("reads older running work again after a reconnect", async () => {
