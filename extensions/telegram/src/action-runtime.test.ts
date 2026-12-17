@@ -982,7 +982,9 @@ describe("Telegram registered action authority and input contracts", () => {
     await enabled.onRegistered?.();
     const restored = await prepareTelegramThreadListing(input);
     expect(restored.entries).toEqual([]);
-    expect(restored.resolve({ target: "telegram:456", peerId: "456:topic:77", threadId: "77" })?.name).toBe("Paused");
+    expect(
+      restored.resolve({ target: "telegram:456", peerId: "456:topic:77", threadId: "77" })?.name,
+    ).toBe("Paused");
   });
 
   it.each([false, true])(

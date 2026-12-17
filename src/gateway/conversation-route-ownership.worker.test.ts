@@ -128,7 +128,10 @@ it("keeps a saved private reply with its owner when a Telegram topic shares the 
     channels: { telegram: { botToken: "123456:topic-fixture" } },
     bindings: [
       { agentId: "main", match: { channel: "telegram", peer: { kind: "direct", id: "456" } } },
-      { agentId: "invoices", match: { channel: "telegram", peer: { kind: "direct", id: "456:topic:77" } } },
+      {
+        agentId: "invoices",
+        match: { channel: "telegram", peer: { kind: "direct", id: "456:topic:77" } },
+      },
     ],
   };
   await installTelegramManager(cfg);
@@ -154,14 +157,16 @@ it("keeps a saved private reply with its owner when a Telegram topic shares the 
     return identity;
   });
   await registerConversationAddresses(scope, rows);
-  const conversations = await Promise.all(rows.map(async ({ conversationRef, peerId }) => {
-    const row = await readConversation(scope, conversationRef);
-    if (!row) {
-      throw new Error("Missing Telegram conversation");
-    }
-    expect(row).toMatchObject({ peerId, target: "telegram:456", threadId: "77" });
-    return row;
-  }));
+  const conversations = await Promise.all(
+    rows.map(async ({ conversationRef, peerId }) => {
+      const row = await readConversation(scope, conversationRef);
+      if (!row) {
+        throw new Error("Missing Telegram conversation");
+      }
+      expect(row).toMatchObject({ peerId, target: "telegram:456", threadId: "77" });
+      return row;
+    }),
+  );
   const owners = (agentId: string) =>
     resolveConversationRouteEligibilitiesForAgent({ config: cfg, agentId, conversations });
   expect(await owners("main")).toEqual(["eligible", "denied"]);

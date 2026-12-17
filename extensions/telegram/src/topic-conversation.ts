@@ -142,9 +142,7 @@ export function resolveTelegramStoredConversation(
   const peer = direct && peerId ? parseTelegramTarget(peerId) : undefined;
   if (
     peer?.messageThreadId !== undefined &&
-    (peer.chatId !== chatId ||
-      peer.messageThreadId !== threadSpec.id ||
-      threadSpec.scope !== "dm")
+    (peer.chatId !== chatId || peer.messageThreadId !== threadSpec.id || threadSpec.scope !== "dm")
   ) {
     return null;
   }

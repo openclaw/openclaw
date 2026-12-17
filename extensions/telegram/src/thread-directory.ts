@@ -15,7 +15,10 @@ import {
   configuredBindingPeersForAccount,
   listBindingsForAccount,
 } from "./thread-bindings-state.js";
-import { buildTelegramConversationId, resolveTelegramStoredConversation } from "./topic-conversation.js";
+import {
+  buildTelegramConversationId,
+  resolveTelegramStoredConversation,
+} from "./topic-conversation.js";
 import { openTelegramTopicProgress } from "./topic-discovery-state.js";
 import {
   readTelegramTopicSnapshot,
@@ -75,8 +78,16 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
     buildTelegramConversationId({ chatId, thread: { id, scope: kind } });
   const sources = new Map<number, "binding" | "observed" | "configured">();
   function match(target: string, threadId?: string, peerId?: string) {
-    const stored = resolveTelegramStoredConversation({ target, threadId, peerId }, accountId, direct);
-    if (stored?.chatId !== chatId || stored.threadSpec.scope !== kind || (direct && !stored.isDmTopic)) {
+    const stored = resolveTelegramStoredConversation(
+      { target, threadId, peerId },
+      accountId,
+      direct,
+    );
+    if (
+      stored?.chatId !== chatId ||
+      stored.threadSpec.scope !== kind ||
+      (direct && !stored.isDmTopic)
+    ) {
       return undefined;
     }
     const id = stored.threadSpec.id;
