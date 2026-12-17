@@ -276,7 +276,11 @@ export async function updateTopicMetadata(
   });
 }
 
-export async function readTelegramTopicSnapshot(chatId: string, scope: string, kind?: TelegramThreadSpec["scope"]) {
+export async function readTelegramTopicSnapshot(
+  chatId: string,
+  scope: string,
+  kind?: TelegramThreadSpec["scope"],
+) {
   const state = getTopicStoreState(scope);
   await hydrateTopicStoreState(state);
   const prefix = cacheKey(chatId, "", kind === "direct-messages");
@@ -312,7 +316,14 @@ export async function observeTelegramTopic(params: {
       accountId: params.accountId,
       defaultAgentId: params.defaultAgentId,
     });
-    await updateTopicMetadata(params.chatId, id, {}, scope, "edit", kind === "direct-messages" ? kind : "observe");
+    await updateTopicMetadata(
+      params.chatId,
+      id,
+      {},
+      scope,
+      "edit",
+      kind === "direct-messages" ? kind : "observe",
+    );
   } catch (error) {
     logVerbose(`telegram: could not record the confirmed topic: ${String(error)}`);
   }

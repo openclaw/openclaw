@@ -832,7 +832,12 @@ describe("Telegram physical send acceptance over HTTP", () => {
         });
       };
       await check();
-      await observeTelegramTopic({ ...input, chatId: input.parent, thread: {scope:"dm",id:77},isDmTopic:true });
+      await observeTelegramTopic({
+        ...input,
+        chatId: input.parent,
+        thread: { scope: "dm", id: 77 },
+        isDmTopic: true,
+      });
       resetTelegramTopicNameCacheForTest();
       await check();
     });
