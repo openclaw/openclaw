@@ -53,7 +53,6 @@ export async function maybeInstallDaemon(params: { port: number }): Promise<Daem
       },
     );
   } else {
-    // Keep the old service until preparation succeeds; install owns replacement.
     let installError: string | null = null;
     const existingCommand = await service.readCommand(process.env);
     const selection = await resolveGatewaySetupRuntime({

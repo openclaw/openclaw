@@ -117,12 +117,7 @@ describe("AppSidebar session attention details", () => {
       ]);
       const dom = domProbe(sidebar);
       sidebar.sidebarAgentsMode = mode;
-      if (mode === "roster") {
-        await waitForFast(() => expect(dom.query('[data-agent-group="main"]')).not.toBeNull());
-        expect(dom.query(`[data-session-key="${key}"]`)).toBeNull();
-      } else {
-        await waitForFast(() => expect(dom.query(`[data-session-key="${key}"]`)).not.toBeNull());
-      }
+      await waitForFast(() => expect(dom.query(`[data-session-key="${key}"]`)).not.toBeNull());
       const publish = (
         id: string,
         questions: string[],
@@ -199,7 +194,7 @@ describe("AppSidebar session attention details", () => {
     const dom = domProbe(sidebar);
     sidebar.sidebarAgentsMode = "roster";
     await waitForFast(() => expect(dom.query('[data-agent-group="main"]')).not.toBeNull());
-    expect(dom.query(`[data-session-key="${parentKey}"]`)).toBeNull();
+    expect(dom.query(`[data-session-key="${parentKey}"]`) !== null).toBe(!isHome);
     for (const [id, key, createdAtMs, question] of [
       ["parent-question", parentKey, now, "Which deployment region?"],
       ["child-question", childKey, now - 1, "Which environment?"],

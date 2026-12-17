@@ -56,7 +56,6 @@ async function withSlackProbeTransport(
         vi.useFakeTimers({
           toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
         });
-        // Native deadlines ignore Vitest's clock; fake their scheduler, leaving SDK I/O real.
         const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((delay) => {
           const deadline = new AbortController();
           deadlines.push(deadline);
@@ -99,7 +98,6 @@ async function withSlackProbeTransport(
           },
           waitForRequest: () => waitFor(requestArrived.promise, "request admission"),
           waitForBody: () => waitFor(bodyStarted.promise, "response-body admission"),
-          // Retain the native I/O observation window after advancing Slack's retry clock.
           waitForRetry: () =>
             Promise.race([
               retryArrived.promise.then(() => true),
@@ -159,7 +157,6 @@ describe("probeSlack real network deadlines", () => {
           await vi.advanceTimersByTimeAsync(1);
           expect(transport.deadline.aborted).toBe(true);
           if (trickling) {
-            // SDK abort and shared timeout cleanup can race; either must end the real body.
             await expect(transport.state.body).rejects.toThrow();
             expect(responseCompleted).toBe(false);
           }
@@ -183,7 +180,6 @@ describe("probeSlack real network deadlines", () => {
       },
       async (transport) => {
         await transport.waitForRequest();
-        // A rate limit must finish without advancing either Retry-After or the probe deadline.
         if (!rateLimited) {
           await vi.advanceTimersByTimeAsync(100);
         }
@@ -194,7 +190,6 @@ describe("probeSlack real network deadlines", () => {
         if (rateLimited) {
           expect(transport.deadline.aborted).toBe(false);
         } else {
-          // Slack's default read retry is randomized between 500 and 1,000 ms.
           await vi.advanceTimersByTimeAsync(1_200);
           await expect(transport.waitForRetry()).resolves.toBe(false);
         }

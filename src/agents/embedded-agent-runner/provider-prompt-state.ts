@@ -6,7 +6,6 @@ import {
 } from "@openclaw/ai/internal/model-request-body";
 import {
   PersistentResponsesTurn,
-  restoreCompactedResponsesDeadline,
   responsesPromptObserver,
   type ResponsesPromptObservation,
 } from "@openclaw/ai/internal/openai";
@@ -30,6 +29,10 @@ import {
   OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
   SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
 } from "../internal-runtime-context.js";
+import {
+  prepareTextPressure,
+  readPreparedTextPressure,
+} from "../sessions/context-token-pressure.js";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
 import { log } from "./logger.js";
 import {
@@ -72,17 +75,14 @@ const providerPromptStates = resolveGlobalSingleton(
   () => new Map<string, ProviderPromptState>(),
 );
 
-/** Returns run-local retry state; restarts and new run ids intentionally have no baseline. */
 export function getProviderPromptState(runId: string): ProviderPromptState {
   const state = providerPromptStates.get(runId) ?? {};
   providerPromptStates.set(runId, state);
   return state;
 }
 
-// Request content never joins the serialized identity state; it lives and dies with it.
 const preparedRequests = new WeakMap<ProviderPromptState, PreparedProviderRequest>();
 
-/** What a live attempt lends a fork of its session: its route, cache key and last request. */
 export function readSessionForkContext(attempt: {
   model: Model;
   promptCacheKey?: string;
@@ -96,11 +96,6 @@ export function readSessionForkContext(attempt: {
   };
 }
 
-/**
- * The settled turn's last request, which its NO_REPLY recovery (one more request of the same run)
- * replays. Only where `tool_choice` is outside the cache key, on the same route, and never when
- * the provider rejected that request's context.
- */
 export function readSettledTurnRequest(attempt: {
   model: Model;
   runId: string;
@@ -227,9 +222,19 @@ export function clearProviderPromptState(runId: string): void {
   providerPromptStates.delete(runId);
 }
 
-export type PromptPreparationTask = ProviderPromptTask | { history: readonly Message[] };
+type HistoryTextSource =
+  | string
+  | { messageIndex: number }
+  | { messageIndex: number; blockIndex: number; field: "text" | "thinking" };
+export type PromptPreparationTask =
+  | ProviderPromptTask
+  | { history: readonly Message[]; textSources?: HistoryTextSource[] };
 export type PromptPreparationResult =
-  | { kind: "history"; fingerprints: PromptHistoryFingerprint[] }
+  | {
+      kind: "history";
+      fingerprints: PromptHistoryFingerprint[];
+      textTokens?: Array<number | undefined>;
+    }
   | { kind: "provider"; prompt: ReturnType<typeof prepareProviderPrompt> };
 
 const promptHashPool = resolveGlobalSingleton(
@@ -242,8 +247,6 @@ const promptHashPool = resolveGlobalSingleton(
     }),
 );
 
-// onPayload accepts arbitrary hook values. Only ordinary data retains exactly the
-// same stable identity across a structured clone; getters and custom objects stay local.
 function providerPromptWorkerBytes(
   value: unknown,
   seen = new WeakSet<object>(),
@@ -285,13 +288,11 @@ function providerPromptWorkerBytes(
     if (childBytes === undefined) {
       return undefined;
     }
-    // Count UTF-16 strings and container overhead without scanning prompt text.
     bytes += key.length * 2 + 16 + childBytes;
   }
   return bytes;
 }
 
-/** Captures the final provider request identity without retaining payload content. */
 async function recordProviderPrompt(params: {
   state: ProviderPromptState;
   model: Model;
@@ -307,8 +308,6 @@ async function recordProviderPrompt(params: {
     baseUrl: params.model.baseUrl,
     effectiveContextTokenBudget: params.effectiveContextTokenBudget,
   });
-  // Retry admission needs exact content equality, including hook replacements and
-  // edits to earlier messages. The shared compute pool owns the full traversal.
   const inputBytes = providerPromptWorkerBytes(params.payload);
   const task = { payload: params.payload, encode: params.encode === true };
   const payload =
@@ -325,7 +324,6 @@ async function recordProviderPrompt(params: {
             if (params.signal?.aborted) {
               throw error;
             }
-            // Bookkeeping worker failure must not make an otherwise valid model call unavailable.
             return prepareProviderPrompt(task);
           })
       : prepareProviderPrompt(task);
@@ -357,7 +355,6 @@ export function markLastProviderPromptContextRejected(
   return attempted;
 }
 
-/** Hashes the post-onPayload body for context-retry admission. */
 export function wrapStreamFnWithProviderPromptState(params: {
   streamFn: StreamFn;
   persistent?: boolean;
@@ -371,23 +368,22 @@ export function wrapStreamFnWithProviderPromptState(params: {
     context: Parameters<StreamFn>[1],
     options: Parameters<StreamFn>[2],
   ) => Promise<unknown>;
-  /** Last edit before the body is recorded and sent; a session fork replays its parent here. */
   finalizePayload?: (payload: Record<string, unknown>) => void;
 }): StreamFn {
   return async (model, context, options) => {
     const summary = params.persistent && checkpointSummaryRequest.getStore();
     const state: ProviderPromptState = summary ? {} : params.state;
-    state.lastAttempt = undefined; // Custom transports must not leave a stale candidate.
+    state.lastAttempt = undefined;
     let attempts = 0;
     let promptObservation: ResponsesPromptObservation | undefined;
+    const readBranch = params.readBranch;
+    const persistentReasoning =
+      params.persistent && !summary
+        ? (state.persistentReasoning ??= new PersistentResponsesTurn())
+        : undefined;
     const originalOnPayload = options?.onPayload;
     const observedOptions: NonNullable<Parameters<StreamFn>[2]> = {
       ...options,
-      ...(params.persistent && !summary
-        ? {
-            persistentReasoning: (state.persistentReasoning ??= new PersistentResponsesTurn()),
-          }
-        : {}),
       onPayload: async (payload, payloadModel) => {
         const replacement = await originalOnPayload?.(payload, payloadModel);
         const preparedPayload = replacement === undefined ? payload : replacement;
@@ -398,11 +394,8 @@ export function wrapStreamFnWithProviderPromptState(params: {
         ) {
           // SAFETY: the guard admits a non-array request object. Replay before final policy.
           params.finalizePayload?.(preparedPayload as Record<string, unknown>);
-          // Shallow: transports reassign top-level fields after the hook; items stay shared.
           preparedRequests.set(state, { model: payloadModel, body: { ...preparedPayload } });
         }
-        // Encoding transports may still alter the payload after onPayload.
-        // Their final gate runs at encode; other transports gate here.
         if (modelRequestBodyState(observedOptions).enabled) {
           return preparedPayload;
         }
@@ -423,7 +416,6 @@ export function wrapStreamFnWithProviderPromptState(params: {
         const wire = state.lastAttempt?.wire;
         if (wire) {
           const headers: Record<string, string | number> = {};
-          // Fixed names only; neither arbitrary header names nor raw values enter logs.
           for (const name of [
             "x-request-id",
             "openai-model",
@@ -486,19 +478,27 @@ export function wrapStreamFnWithProviderPromptState(params: {
       promptObservation = observation;
       params.recordEvent?.("provider.prompt.observed", { ...observation });
     });
-    const readBranch = params.readBranch;
-    const requestContext =
-      params.persistent && !summary && readBranch && observedOptions.sessionId
-        ? restoreCompactedResponsesDeadline(context, model, observedOptions.sessionId, (id) =>
-            readCompactedToolHistory(readBranch(), id),
+    const replay =
+      persistentReasoning && readBranch && options?.sessionId
+        ? persistentReasoning.restoreCompactedContext(
+            model,
+            context,
+            options.sessionId,
+            (id) => readCompactedToolHistory(readBranch(), id),
+            observedOptions,
           )
-        : context;
-    return params.streamFn(model, requestContext, observedOptions);
+        : undefined;
+    if (persistentReasoning) {
+      Object.assign(observedOptions, {
+        persistentReasoning,
+        missingCompactedDeadline: replay?.missingDeadline,
+        takeCompactedInput: replay?.takeCompactedInput,
+      });
+    }
+    return params.streamFn(model, replay?.context ?? context, observedOptions);
   };
 }
 
-// Transcript publication already admits plain JSON; count containers and UTF-16
-// lengths for queue admission without revalidating or serializing their contents.
 function promptHistoryInputBytes(value: unknown): number {
   if (typeof value === "string") {
     return value.length * 2;
@@ -513,38 +513,98 @@ function promptHistoryInputBytes(value: unknown): number {
   return bytes;
 }
 
-/** Only new sealed transcript publications need worker preparation. */
+type HistoryText = { owner: object; text: string; source: HistoryTextSource };
+
+function collectHistoryText(message: Message, texts: HistoryText[], messageIndex?: number): void {
+  if (isProxy(message)) {
+    return;
+  }
+  const content: unknown = Object.getOwnPropertyDescriptor(message, "content")?.value;
+  if (typeof content === "string") {
+    if (readPreparedTextPressure(message, content) === undefined) {
+      texts.push({
+        owner: message,
+        text: content,
+        source: messageIndex === undefined ? content : { messageIndex },
+      });
+    }
+    return;
+  }
+  if (!Array.isArray(content) || isProxy(content)) {
+    return;
+  }
+  for (const [blockIndex, block] of content.entries()) {
+    if (!block || typeof block !== "object" || isProxy(block)) {
+      continue;
+    }
+    const type: unknown = Object.getOwnPropertyDescriptor(block, "type")?.value;
+    const field = type === "text" || type === "thinking" ? type : undefined;
+    const text: unknown = field && Object.getOwnPropertyDescriptor(block, field)?.value;
+    if (field && typeof text === "string" && readPreparedTextPressure(block, text) === undefined) {
+      texts.push({
+        owner: block,
+        text,
+        source: messageIndex === undefined ? text : { messageIndex, blockIndex, field },
+      });
+    }
+  }
+}
+
 export async function preparePromptCacheHistory(
   messages: readonly Message[],
   signal?: AbortSignal,
+  preparePressure = false,
 ): Promise<void> {
   signal?.throwIfAborted();
-  const missing = messages.filter(
-    (message) =>
+  const missing: Message[] = [];
+  const standaloneTexts: HistoryText[] = [];
+  for (const message of messages) {
+    if (
       !messageFingerprints.has(message) &&
-      (isOwnedTranscriptPayload(message) || isDeeplyFrozenPlainData(message)),
-  );
-  if (missing.length === 0) {
-    return;
+      (isOwnedTranscriptPayload(message) || isDeeplyFrozenPlainData(message))
+    ) {
+      missing.push(message);
+    } else if (preparePressure) {
+      collectHistoryText(message, standaloneTexts);
+    }
   }
-  // Bound structured-clone and reply installation work on the Gateway thread.
-  for (let start = 0; start < missing.length; start += 128) {
+  const batchCount = Math.max(missing.length, standaloneTexts.length);
+  for (let start = 0; start < batchCount; start += 128) {
     const batch = missing.slice(start, start + 128);
+    const texts = standaloneTexts.slice(start, start + 128);
+    if (preparePressure) {
+      for (const [messageIndex, message] of batch.entries()) {
+        collectHistoryText(message, texts, messageIndex);
+      }
+    }
     let fingerprints: PromptHistoryFingerprint[];
     try {
+      const textSources = texts.map(({ source }) => source);
       const result = await promptHashPool.run(
-        { history: batch },
-        { signal, inputBytes: promptHistoryInputBytes(batch) },
+        { history: batch, ...(textSources.length > 0 ? { textSources } : {}) },
+        {
+          signal,
+          inputBytes:
+            promptHistoryInputBytes(batch) +
+            (textSources.length > 0 ? promptHistoryInputBytes(textSources) : 0),
+        },
       );
       if (result.kind !== "history") {
         throw new Error("Unexpected history preparation result");
       }
       fingerprints = result.fingerprints;
+      if (result.textTokens) {
+        for (const [index, { owner, text }] of texts.entries()) {
+          const tokens = result.textTokens[index];
+          if (tokens !== undefined) {
+            prepareTextPressure(owner, text, tokens);
+          }
+        }
+      }
     } catch (error) {
       if (signal?.aborted) {
         throw error;
       }
-      // Diagnostic preparation must not prevent an otherwise valid model request.
       log.warn("[prompt-cache] history preparation worker unavailable; preparing locally");
       fingerprints = batch.map((message) => fingerprintMessage(message));
     }

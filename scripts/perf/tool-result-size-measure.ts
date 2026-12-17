@@ -1,22 +1,3 @@
-/**
- * Tool-result sizing owner benchmark (no Gateway latency claim).
- * 40 messages / 20 CJK, emoji and JSON tool results. The initial-context mode
- * reproduces the former writable model history; frozen models current hydration.
- * Each request applies the context guard's
- * weight-2 estimate, history limits and compaction sizing. Revise one result every
- * 20 requests, including its persistence cap. Compare five alternating
- * base/candidate runs, separately for timing and sampled allocation (includes GC).
- * Accept unchanged bytes/decisions and lower CPU or allocation without a material
- * adverse timing/GC change. Small tail samples are descriptive only.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/tool-result-size-measure.ts \
- *   --owner /path/to/tool-result-truncation.ts --mode timing --iterations 3000
- * Repeat with --mode allocation, and use --history frozen for the immutable control.
- * Use --budget-owner for the matching text-budget snapshot when --owner is a renamed
- * baseline file beside its siblings; otherwise the sibling text-budget module is used.
- * Require identical outputDigest values across revisions; the digest covers bounded
- * replacement bytes and decisions outside the timed/allocation measurement.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { Session } from "node:inspector/promises";
@@ -28,7 +9,7 @@ import { parseArgs } from "node:util";
 import type { AgentMessage } from "../../src/agents/runtime/index.js";
 import { cloneTranscriptView } from "../../src/config/sessions/transcript-snapshot.js";
 import { freezeTrustedJsonSnapshot } from "../../src/shared/immutable-data.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -106,7 +87,6 @@ function createHistory(): AgentMessage[] {
 const history = createHistory();
 const contextWindowTokens = 1_000_000;
 
-// Check bounded output and a writable text revision before profiling warm requests.
 const proofHistory = createHistory();
 const originalBytes = JSON.stringify(proofHistory);
 const bounded = truncateOversizedToolResultsInMessages(
@@ -204,8 +184,7 @@ await nextTurn();
 observer.disconnect();
 let sampledBytes: number | null = null;
 if (values.mode === "allocation") {
-  const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  sampledBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+  sampledBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
   inspector.disconnect();
 }
 console.log(

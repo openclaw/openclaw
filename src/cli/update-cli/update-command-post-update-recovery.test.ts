@@ -11,13 +11,13 @@ import type { PackageUpdateTransaction } from "../../infra/package-update-swap-c
 import { swapStagedPackageInstall } from "../../infra/package-update-swap.js";
 import { createPackageSwapFixture } from "../../infra/package-update-swap.test-support.js";
 import { readUpdateStateSchemaVersions } from "../../infra/update-candidate-state.js";
+import { renderUpdateRunNotice } from "../../infra/update-run-conversation-notice.js";
 import {
   createUpdateRun,
   getUpdateRun,
   recordUpdateRunStep,
   recordUpdateRunVerification,
 } from "../../infra/update-run-ledger.js";
-import { renderUpdateRunNotice } from "../../infra/update-run-notice.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import { defaultRuntime } from "../../runtime.js";
 import { useStateDatabaseTempDirs } from "../../test-utils/state-database-temp-dirs.js";
@@ -776,7 +776,6 @@ describe("failed package update recovery safety", () => {
       });
       expect(rollback).toHaveBeenCalledOnce();
       expect(complete).toHaveBeenCalledOnce();
-      // Cleanup is pre-terminal; rollback is recorded only after completion settles.
       expect(cleanupStatus).toBe("running");
       expect(recorded.status).toBe("rolled-back");
       expect(await fs.readFile(configPath, "utf8")).toBe(original);

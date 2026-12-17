@@ -92,7 +92,6 @@ export function registerWorkspacePreparationTests({
           follower = runWorkspacePreparation(followerDir, async () => {
             order.push("follower");
           });
-          // Let an incorrectly unsequenced follower enqueue before releasing discovery.
           await Promise.resolve();
           releaseDiscovery.resolve();
           if (kind === "failed-discovery") {

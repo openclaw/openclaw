@@ -62,7 +62,6 @@ function resolveGroupParticipationCandidate(params: Params) {
   return { recorder: run.userTurnTranscriptRecorder, sessionKey, storePath };
 }
 
-/** Decide once before generation; declined input uses the normal transcript owner. */
 export async function prepareGroupParticipation(params: Params & { operation: ReplyOperation }) {
   const candidate = resolveGroupParticipationCandidate(params);
   if (!candidate) {
@@ -121,77 +120,75 @@ export async function prepareGroupParticipation(params: Params & { operation: Re
         signal: operation.abortSignal,
         assertCurrent,
       },
-      async (limits, signal) => {
-        // Bound aggregate input by serialized UTF-8 bytes as well as estimated tokens:
-        // opaque replay data can exceed the provider's token cap under a prose estimate.
-        const inputBytes = Math.min(
-          decisionJsonLimits.maxBytes,
-          limits?.maxStateAndQuestionTokens ?? Infinity,
-          limits?.maxRequestTokens ?? Infinity,
-        );
-        const historyBytes = inputBytes - Buffer.byteLength(fixedInput);
-        const historyTokens =
-          Math.min(
-            decisionJsonLimits.maxBytes / 4,
+      {
+        onProfileRejection: "unavailable",
+        prepareState: async (limits, signal) => {
+          const inputBytes = Math.min(
+            decisionJsonLimits.maxBytes,
             limits?.maxStateAndQuestionTokens ?? Infinity,
             limits?.maxRequestTokens ?? Infinity,
-            limits?.maxInputTokens ?? Infinity,
-          ) - estimateStringTokenPressure(fixedInput);
-        if (historyBytes < 0 || historyTokens < 0) {
-          return undefined;
-        }
-        // Keep native call/result pairs, measuring the serialized evidence the Decision receives.
-        const conversation = await readSessionManagerContextAsync(
-          {
-            agentId: run.run.agentId,
-            sessionId: operation.sessionId,
-            sessionKey: candidate.sessionKey,
-            storePath: candidate.storePath,
-          },
-          (messages, _header, seed) => {
-            // Reuse primary user-prompt projection; tool calls/results keep their receipt evidence.
-            const recent = projectPersistedSenderContext(
-              Array.from(messages, (message) =>
-                message.role === "user"
-                  ? projectRecordedModelPrompt(projectModelContextMessages([message])[0]!)
-                  : message,
-              ),
-            );
-            const cut = selectBoundedContextStart(
-              recent,
-              historyBytes + 2,
-              historyTokens,
-              (index) => {
-                const encoded = JSON.stringify(JSON.stringify(recent[index]) + ",");
-                return {
-                  bytes: Buffer.byteLength(encoded),
-                  tokens: estimateStringTokenPressure(encoded),
-                };
-              },
-              { enforceTokenBudget: true },
-            );
-            return cut === recent.length && (recent.length > 0 || seed?.omittedCount)
-              ? undefined
-              : JSON.stringify(recent.slice(cut));
-          },
-          {
-            signal,
-            seed: {
-              // Bound hydration separately; model caps apply to the projected evidence above.
-              maxBytes: decisionJsonLimits.maxBytes,
-              tokenBudget: decisionJsonLimits.maxBytes / 4,
-              beforeAdmittedUser: true,
-              admittedKey: candidate.recorder.message?.idempotencyKey,
+          );
+          const historyBytes = inputBytes - Buffer.byteLength(fixedInput);
+          const historyTokens =
+            Math.min(
+              decisionJsonLimits.maxBytes / 4,
+              limits?.maxStateAndQuestionTokens ?? Infinity,
+              limits?.maxRequestTokens ?? Infinity,
+              limits?.maxInputTokens ?? Infinity,
+            ) - estimateStringTokenPressure(fixedInput);
+          if (historyBytes < 0 || historyTokens < 0) {
+            return undefined;
+          }
+          const conversation = await readSessionManagerContextAsync(
+            {
+              agentId: run.run.agentId,
+              sessionId: operation.sessionId,
+              sessionKey: candidate.sessionKey,
+              storePath: candidate.storePath,
             },
-          },
-        );
-        if (conversation === undefined) {
-          return undefined;
-        }
-        const state = { ...batch.state, conversation };
-        return Buffer.byteLength(JSON.stringify({ ...batch, state })) <= inputBytes
-          ? state
-          : undefined;
+            (messages, _header, seed) => {
+              const recent = projectPersistedSenderContext(
+                Array.from(messages, (message) =>
+                  message.role === "user"
+                    ? projectRecordedModelPrompt(projectModelContextMessages([message])[0]!)
+                    : message,
+                ),
+              );
+              const cut = selectBoundedContextStart(
+                recent,
+                historyBytes + 2,
+                historyTokens,
+                (index) => {
+                  const encoded = JSON.stringify(JSON.stringify(recent[index]) + ",");
+                  return {
+                    bytes: Buffer.byteLength(encoded),
+                    tokens: estimateStringTokenPressure(encoded),
+                  };
+                },
+                { enforceTokenBudget: true },
+              );
+              return cut === recent.length && (recent.length > 0 || seed?.omittedCount)
+                ? undefined
+                : JSON.stringify(recent.slice(cut));
+            },
+            {
+              signal,
+              seed: {
+                maxBytes: decisionJsonLimits.maxBytes,
+                tokenBudget: decisionJsonLimits.maxBytes / 4,
+                beforeAdmittedUser: true,
+                admittedKey: candidate.recorder.message?.idempotencyKey,
+              },
+            },
+          );
+          if (conversation === undefined) {
+            return undefined;
+          }
+          const state = { ...batch.state, conversation };
+          return Buffer.byteLength(JSON.stringify({ ...batch, state })) <= inputBytes
+            ? state
+            : undefined;
+        },
       },
     ),
   );

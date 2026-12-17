@@ -26,8 +26,6 @@ const suite = createControlUiE2eSuite({ name: "OpenClaw ID Move to new keys" });
 const hostname = "studio-e61zr.crabd.xyz";
 const evidence = process.env.OCID_MENU_EVIDENCE;
 
-// The fixture answers every openclawId.authority action with one object: the account's link
-// code, the re-bind preparation (whose root is the kit's) and the commit result.
 async function authorityFixture() {
   const secret = generateKitSecret();
   const root = await deriveRootSigner(secret);
@@ -282,7 +280,6 @@ suite.define(() => {
               request.method === "openclawId.authority" &&
               (request.params as { action: string }).action === "rebind_commit",
           );
-          // The browser signed the binding with the kit's root; the code came from the account.
           expect(commit?.params).toMatchObject({
             code: "SYNTHETIC-LINK-CODE",
             binding: {

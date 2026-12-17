@@ -1,6 +1,5 @@
 import type { HeapProfiler, Session } from "node:inspector/promises";
 
-// Keep the caller's await and lifetime; return the original Inspector promise.
 export function startCollectedHeapSampling(session: Session, samplingInterval: number) {
   session.connect();
   return session.post("HeapProfiler.startSampling", {
@@ -12,4 +11,8 @@ export function startCollectedHeapSampling(session: Session, samplingInterval: n
 
 export function sumSampledHeapBytes(node: HeapProfiler.SamplingHeapProfileNode): number {
   return node.selfSize + node.children.reduce((sum, child) => sum + sumSampledHeapBytes(child), 0);
+}
+
+export function sumHeapSamples({ profile }: { profile: { samples: { size: number }[] } }): number {
+  return profile.samples.reduce((total, sample) => total + sample.size, 0);
 }

@@ -1,14 +1,12 @@
-// 5,000 calls with 64 tool names; CPU and allocation are measured in separate passes.
-// Run: node --expose-gc --import ./scripts/tsx.mjs scripts/perf/embedded-runner-array-copies.ts
-// Compare a saved revision of tool-name-allowlist.ts with --owner <path>; alternate launch order.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
-import { registerHooks, stripTypeScriptTypes } from "node:module";
+import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import { parseArgs } from "node:util";
+import { createPerfSourceLoader } from "../lib/perf-source-loader.ts";
 
 const { values } = parseArgs({ options: { owner: { type: "string" } } });
 const ownerUrl = new URL(
@@ -16,20 +14,14 @@ const ownerUrl = new URL(
   import.meta.url,
 );
 const source = readFileSync(values.owner ?? ownerUrl, "utf8");
-let loaded = false;
+const sourceLoader = createPerfSourceLoader(ownerUrl, source);
 const hooks = registerHooks({
-  load(url, context, nextLoad) {
-    if (url !== ownerUrl.href) {
-      return nextLoad(url, context);
-    }
-    loaded = true;
-    return { format: "module", source: stripTypeScriptTypes(source), shortCircuit: true };
-  },
+  load: sourceLoader.load,
 });
 const { toSessionToolAllowlist } =
   await import("../../src/agents/embedded-agent-runner/tool-name-allowlist.js");
 hooks.deregister();
-assert(loaded, "The selected owner must be loaded");
+assert(sourceLoader.loaded, "The selected owner must be loaded");
 const inputs = Array.from(
   { length: 64 },
   (_, offset) =>

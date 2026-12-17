@@ -243,9 +243,9 @@ it("shares identical stored skills across entries without sharing mutable reads"
   expect(Object.isFrozen(decoded)).toBe(true);
 });
 
-function hydrate({ replica, load }: Fixture, epoch = "first", sequence = 0) {
+function hydrate({ replica, load }: Fixture, epoch = "first") {
   const selected = replica.beginRead();
-  const snapshot = load(epoch, sequence);
+  const snapshot = load(epoch, 0);
   expect(selected(snapshot)).toBe(true);
   return snapshot;
 }
@@ -315,7 +315,6 @@ it("keeps transcript replacement charges within the shared byte and entry budget
       const beforeGrowth = sampleSessionActorReplicaRetention();
       expect(beforeGrowth.entries).toBe(3);
       expect(beforeGrowth.estimatedBytes).toBeGreaterThan(6 * 1024 * 1024);
-      // A copy-on-write append charges shared payloads again and evicts the next oldest.
       const grown: SessionActorTranscriptReplica = {
         ...firstTranscript,
         tail: {
@@ -350,7 +349,6 @@ it("keeps transcript replacement charges within the shared byte and entry budget
         cell.replica.invalidate();
       }
       expect(sampleSessionActorReplicaRetention()).toEqual({ entries: 0, estimatedBytes: 0 });
-      // Retired shared values must release their pool charge before the next cohort.
       for (let index = 0; index < 40; index++) {
         create(false, false, String(index).padStart(2, "0").repeat(60000)).replica.invalidate();
       }
@@ -664,7 +662,6 @@ it("retains unrelated session postimages but invalidates a shared physical sessi
   );
   expect(fixture.replica.read()).toEqual(snapshot);
 
-  // A second logical key can point at the actor's existing physical window.
   replaceSessionEntrySync(other, entry("shared", 3));
   expect(fixture.replica.read()).toBeUndefined();
   expect(
@@ -679,7 +676,6 @@ it("retains unrelated session postimages but invalidates a shared physical sessi
     assignedBy: { type: "agent", id: "main" },
     assignedAt: 4,
   });
-  // Ownership belongs to the other logical row, not its shared window.
   expect(fixture.replica.read()).toEqual(shared);
 });
 
@@ -711,7 +707,6 @@ it("invalidates partial native publications before disclosure and count-only par
   hydrate(fixture);
   expect(replica.read()?.participants[0]?.contributionCount).toBe(1);
   recordSessionParticipant(scope, { ...participant, promptedAt: 4 });
-  // This writer intentionally omits a display delta for contribution-only changes.
   expect(reloadInvalidated(fixture).participants[0]).toMatchObject({
     contributionCount: 2,
     lastPromptedAt: 4,
@@ -771,7 +766,6 @@ it("invalidates unaccounted native writes and retains accepted postimages across
 });
 
 it("reuses list facts and invalidates summary watermarks after transcript writes", async () => {
-  // Worker retirement revokes resident facts, so settle earlier fixtures before asserting reuse.
   await drainGlobalSingletonLifecycleState("restart");
   await withReplica(async (fixture) => {
     const { scope, replica } = fixture;

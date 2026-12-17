@@ -207,7 +207,6 @@ it("retains nested publication facts across real transcript writes without hidin
       clients.map((client) => [client, new ConnectionSessionRows()]),
     );
     const cfg = rolePolicyConfig();
-    // Permission fingerprints do not depend on automatic utility-model discovery.
     cfg.agents = { defaults: { utilityModel: "" } };
     const query = { agentId: "main", key: "agent:main:fingerprint-publication" };
     const target = { agentId: query.agentId, sessionKey: query.key, sessionId: "fingerprints" };
@@ -279,7 +278,6 @@ it("retains nested publication facts across real transcript writes without hidin
           fields: deltaFields.prepareSessionRowDeltaFields(row, common),
         };
       });
-      // Common nested facts are prepared once, never traversed again per audience.
       if (unchanged) {
         expect(keys.mock.calls.filter(([value]) => value === common.toolOverrides)).toHaveLength(0);
       }
@@ -353,7 +351,6 @@ it("retains nested publication facts across real transcript writes without hidin
       createSessionRowDeltaDiffer()(changed[2]!.fields, admitted[2]!.fields, admitted[2]!.row).patch
         .set.activitySummary,
     ).toEqual({ state: "unavailable", canEnsure: true });
-    // The row fact owner may publish equal JSON values in a different property order.
     const record = projection.describe(query)!;
     for (const mcpToolsDeny of [
       { a: ["a"], b: ["b"] },
@@ -534,7 +531,6 @@ it.each(["keyed", "alias"])(
           projected.mockClear();
           read(index);
           const keys = projected.mock.calls.map(([link]) => link.key);
-          // Moving a run can also invalidate its previous parent, but never an untouched sibling.
           expect(keys.every((child) => child.endsWith("-0"))).toBe(true);
           expect(keys.length).toBeLessThanOrEqual(2);
           projected.mockClear();

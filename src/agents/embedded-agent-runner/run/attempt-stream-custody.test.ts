@@ -202,7 +202,6 @@ describe("installed replay repair ownership", () => {
       draining = work.drain();
       const drained = observeSettlement(draining);
       await nextTurn();
-      // Closing the consumer does not certify that the actual provider pump ended.
       expect(drained()).toBe(false);
       source.end(
         createAssistant(fixture.attempt.model, [{ type: "text", text: "Synthetic completion" }]),
@@ -371,8 +370,6 @@ describe("installed replay repair ownership", () => {
     const parent = new CliPluginInvocationResources();
     const releaseRuntime = vi.fn(async () => {});
     parent.adopt({ release: releaseRuntime });
-    // Use the actual SDK event writer, abort tracker, and cleanup owner. Only
-    // their existing deadlines advance; the test adds no parent work registration.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let prompt: Promise<void> | undefined;
     let abort: Promise<void> | undefined;
@@ -407,7 +404,6 @@ describe("installed replay repair ownership", () => {
       await vi.advanceTimersByTimeAsync(29_999);
       expect(logicalSettled()).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
-      // Abort settlement retains its own unchanged short reporting budget.
       await vi.advanceTimersByTimeAsync(2_000);
       await logical;
       release = parent.release();
@@ -433,8 +429,6 @@ it.for(["caller cancellation", "reclamation"] as const)(
   "retains watchdog recovery custody until %s",
   async (ending, { signal }) => {
     await captureRuntimeConfigAsyncReader()();
-    // Fake scheduling controls only existing timers. setSystemTime advances the
-    // evidence clock without firing the provider's own idle callback first.
     vi.useFakeTimers({
       toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
     });
@@ -458,8 +452,6 @@ it.for(["caller cancellation", "reclamation"] as const)(
       };
       const onAbort = () => {
         providerAborted.resolve();
-        // A cancelled provider may still own its pump. Its actual promise/stream
-        // settlement is controlled here; no owner/phase/terminal fact is injected.
         void releaseProvider.promise.then(() => {
           options?.signal?.removeEventListener("abort", onAbort);
           releaseRawProvider?.();
@@ -515,7 +507,6 @@ it.for(["caller cancellation", "reclamation"] as const)(
       provider: fixture.attempt.provider,
       model: fixture.attempt.modelId,
       workspaceDir: path.dirname(fixture.manager.getSessionTarget()!.storePath!),
-      // Existing lane fixtures use this logical transcript locator; no file is written.
       sessionFile: path.join(
         path.dirname(fixture.manager.getSessionTarget()!.storePath!),
         `${fixture.attempt.sessionId}.jsonl`,
@@ -639,7 +630,6 @@ it.for(["caller cancellation", "reclamation"] as const)(
                 void prompt.catch(() => {});
                 await abortable(fixture.controller.signal, prompt).catch(() => {});
                 await tracker.buildAbortSettlePromise();
-                // Logical prompt abort may finish before its captured raw iterator cleanup.
                 await work.drain();
               } finally {
                 controls.close();
@@ -665,7 +655,6 @@ it.for(["caller cancellation", "reclamation"] as const)(
         throw new Error("Stream-custody attempt did not publish its native controls");
       }
       await waitForDiagnosticEventsDrained();
-      // Qualification comes from the production stream diagnostic wrapper.
       expect(getDiagnosticSessionActivitySnapshot(fixture.attempt)).toMatchObject({
         activeWorkKind: "model_call",
       });
@@ -704,8 +693,6 @@ it.for(["caller cancellation", "reclamation"] as const)(
         );
       }
       await nextTurn();
-      // Named baseline defect: current recovery expires parent/run_stalled
-      // and external abort calls onAttemptAbort, cancelling the parent lane.
       expect.soft(operation.result).toBeNull();
       expect.soft(operation.abortSignal.aborted).toBe(false);
       expect.soft(lane.abortSignal.aborted).toBe(false);
@@ -739,8 +726,6 @@ it.for(["caller cancellation", "reclamation"] as const)(
         expect(lane.abortSignal.aborted).toBe(false);
         expect(queuedStarted).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
-        // Native terminal cleanup can detach the backend while its writer is being fenced.
-        // Keep the watchdog timer running so it can retry the safely refused fence.
         await vi.waitFor(() => expect(queuedStarted).toHaveBeenCalledOnce(), {
           interval: 1_000,
           timeout: 120_000,
@@ -749,8 +734,6 @@ it.for(["caller cancellation", "reclamation"] as const)(
         expect(lane.abortSignal.aborted).toBe(true);
         expect(attemptControls.isCurrent()).toBe(false);
         expect(prepared.queueHandle.recoverStalledModelCall?.()).toBe(false);
-        // The exact writer is fenced before successor admission; raw provider
-        // and global capacity remain owned until physical settlement.
         expect(activeSettled()).toBe(false);
         expect(ownerSettled()).toBe(false);
         expect(getCommandLaneSnapshot("test:watchdog-custody-global").activeCount).toBe(1);
@@ -766,8 +749,6 @@ it.for(["caller cancellation", "reclamation"] as const)(
       await active.catch(() => {});
       expect(providerSettled()).toBe(true);
       expect(getCommandLaneSnapshot("test:watchdog-custody-global").activeCount).toBe(0);
-      // Do not fake a fallback receipt here. Real outer run-loop integration
-      // must separately show its normal recovery/fallback after settlement.
       await recovery;
       await repeatedRecovery;
       await queued;

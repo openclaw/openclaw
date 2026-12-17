@@ -56,7 +56,6 @@ it.skipIf(process.platform === "win32")(
     });
     vi.spyOn(process, "kill").mockImplementation((pid) => {
       throw Object.assign(new Error("synthetic group probe"), {
-        // The denial canary's impossible group gets the kernel's ESRCH, so EPERM stays a kernel EPERM.
         code: pid !== -(4_194_304 + 1) && Date.now() < disappearsAt ? "EPERM" : "ESRCH",
       });
     });

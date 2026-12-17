@@ -1,13 +1,3 @@
-// Synthetic owner-boundary benchmark, not Gateway transport or real GitHub latency.
-// node --trace-gc-nvp --import ./scripts/tsx.mjs scripts/perf/github-reader-measure.ts [samples=1000] [concurrency=2]
-// Parse GC/promotion records only between BENCH_START and BENCH_END.
-// --managed uses 40 real read identities sharing one synthetic managed profile.
-// --warm reuses 20 primed targets; otherwise each operation refreshes a distinct PR.
-// --owner=extensions/github/src/detail.<base>.ts compares a frozen owner with current source.
-// --delay-ms=0 isolates local work; --delay-ms=200 adds realistic stubbed upstream latency.
-// --allocations is a separate sampled-allocation pass; do not gate latency on that pass.
-// Example: ... github-reader-measure.ts 3000 65 --managed --warm --delay-ms=0
-// No network or native gh reads: all HTTP uses a synthetic transport. Fixture cleanup is automatic.
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
@@ -65,7 +55,6 @@ async function timed<T>(kind: "authMs" | "upstreamMs", work: () => Promise<T>): 
     }
   }
 }
-// Union awaited intervals: concurrent metadata requests must not be counted twice.
 function blockedMs(waits: Timing["waits"]): number {
   let total = 0;
   let end = 0;

@@ -5,17 +5,17 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import { assertAppContainerSpawnSupported } from "../infra/windows-appcontainer-spawn.js";
 import { getAgentExecCgroup, type ProcessExecutionIntent } from "./linux-exec-cgroup.js";
+import type { OomSpawnOptions } from "./linux-oom-score-spawn.js";
 import { prepareOomScoreAdjustedSpawn } from "./linux-oom-score.js";
 import { getSpawnBroker } from "./spawn-broker/context.js";
 import { brokerSpawnOptions } from "./spawn-broker/pipe.js";
 import { recordChildProcessSpawn } from "./spawn-diagnostics.js";
 import type { SpawnInitiation } from "./spawn-initiation.js";
 
-/** Select the process-scoped native spawn transport without changing launch options. */
 export function spawnProcess(
   command: string,
   args: string[],
-  options: SpawnOptions,
+  options: OomSpawnOptions,
   initiateSpawn?: SpawnInitiation,
   executionIntent: ProcessExecutionIntent = "gateway-internal",
   executionScopeKey?: string,
@@ -23,7 +23,6 @@ export function spawnProcess(
   assertAppContainerSpawnSupported(options.stdio);
   const broker = getSpawnBroker();
   const brokerable = broker && brokerSpawnOptions(options);
-  // Anonymous secret pipes and inherited numeric descriptors belong to this process.
   const child =
     broker && brokerable
       ? broker.spawn(
@@ -51,17 +50,6 @@ export function spawnProcess(
   return child;
 }
 
-/**
- * Spawn a shell that places itself in the agent exec cgroup before it runs the
- * command. The broker does this from outside, but it exists only where its command
- * transport is supported, and the Gateway also ships on runtimes that start none.
- *
- * The launcher reports its own startup, so this transport is opt-in at the caller
- * that can live with it — a shell that cannot start makes the capture or validation
- * fall back, which is what already happens when a snapshot cannot be produced.
- * `spawnProcess` keeps the native launch path, and with it ENOENT, EACCES and
- * missing-interpreter errors for every caller of the shared startup contract.
- */
 export function spawnPlacedAgentShell(
   command: string,
   args: string[],
@@ -75,8 +63,6 @@ export function spawnPlacedAgentShell(
   }
   const cgroupProcs = `${agentExecCgroup}/cgroup.procs`.replace(/'/g, `'\\''`);
   const launcher = [
-    // Placement is best effort: an unwritable cgroup must not fail the capture.
-    // The append keeps the write from asking the cgroup file to be truncated.
     `printf '%s\\n' "$$" >> '${cgroupProcs}' 2>/dev/null || true`,
     'exec "$@"',
   ].join("; ");
@@ -89,17 +75,15 @@ export function spawnPlacedAgentShell(
   );
 }
 
-/** Launch once and surface native spawn failures without changing the process topology. */
 export async function spawnAndWait(params: {
   assertCurrent?: () => void;
   initiateSpawn?: SpawnInitiation;
   executionIntent?: ProcessExecutionIntent;
   executionScopeKey?: string;
   argv: string[];
-  options: SpawnOptions;
+  options: OomSpawnOptions;
   spawnImpl?: typeof spawnProcess;
 }): Promise<ChildProcess> {
-  // Custom Windows transports can add launcher IPC even when the target inherits stdio.
   assertAppContainerSpawnSupported(params.spawnImpl ? undefined : params.options.stdio);
   const spawnImpl = params.spawnImpl ?? spawnProcess;
   params.assertCurrent?.();

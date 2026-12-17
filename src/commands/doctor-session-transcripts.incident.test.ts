@@ -1,4 +1,3 @@
-// Doctor repairs incident-scale Codex plugin state only after durable session convergence.
 import { createHash } from "node:crypto";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -64,7 +63,6 @@ const stableKey = (sessionKey: string, agentId = "main") =>
   `session-key:${agentId}:${createHash("sha256").update(sessionKey).digest("base64url")}`;
 
 afterEach(() => {
-  // The suite helper closes shared state after its agent drain.
   resetPluginStateStoreForTests({ closeDatabase: false });
   vi.unstubAllEnvs();
   note.mockClear();
@@ -110,14 +108,12 @@ describe("doctor incident-scale Codex binding repair", () => {
         sessionId: loadExactSessionEntryReadOnly({ agentId: "main", env, sessionKey })?.entry
           .sessionId,
       }));
-    // Old timestamps are pruned during seeding; these owners must still exist when Doctor runs.
     const updatedAt = Date.now();
     for (const { sessionKey, sessionId } of currentOwners) {
       await replaceSessionEntry({ agentId: "main", env, sessionKey }, { sessionId, updatedAt });
       retain(stableKey(sessionKey), sessionId);
     }
     expect(readCurrentOwners()).toEqual(currentOwners);
-    // ID-only evidence cannot distinguish an orphan hash from either valid shared-ID owner.
     retain(stableKey("agent:main:ambiguous-old-key"), "shared-live");
     retain("session:main:live-a", "live-a");
     retain(stableKey("agent:missing:unknown", "missing"), "missing-owner");
@@ -237,7 +233,6 @@ describe("doctor incident-scale Codex binding repair", () => {
       ADVISORY_MANAGED_THREAD_COUNT,
     );
 
-    // Repaired ownership remains writable through the public store.
     const bindings = createPluginStateKeyedStore<{ recovered: boolean }>("codex", {
       namespace: BINDING_NAMESPACE,
       maxEntries: INCIDENT_ROW_COUNT,

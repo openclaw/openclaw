@@ -49,7 +49,6 @@ type CodexSandboxProbe = (params: {
   | { status: "inconclusive"; command?: string; reason: string }
 >;
 
-// Bridges bundled plugin doctor checks into the core health registry.
 type BundledHealthApi = {
   probeCodexWorkspaceWriteSandbox?: CodexSandboxProbe;
   probeLocalCodexWorkspaceWriteSandbox?: CodexSandboxProbe;
@@ -137,8 +136,6 @@ export function resolveBundledHealthCheckPluginStateMode(
   selection: BundledHealthCheckSelection,
 ): BundledHealthCheckPluginStateMode {
   if (selection.updateReadiness !== undefined) {
-    // Update gates may inspect plugin-owned persistent state. Keep every phase on a private
-    // snapshot so a future tagged check cannot accidentally mutate the live pre-restart owner.
     return "isolated";
   }
   if (
@@ -163,11 +160,9 @@ export function resolveBundledHealthCheckPluginStateMode(
   return "isolated";
 }
 
-/** Registers bundled health checks that are explicitly enabled by config and owner policy. */
 export function registerBundledHealthChecks(
   params: BundledHealthCheckParams & { updateReadiness?: "post-plugin" },
 ): HealthFinding[] {
-  // Plugin-owned checks never gate an update; their findings surface after restart.
   if (params.updateReadiness !== undefined) {
     return [];
   }
@@ -240,7 +235,6 @@ export function resolveCodexHealthApi(
   });
   const owner = registry.plugins.find((plugin) => plugin.id === "codex");
   if (!owner) {
-    // Implicit preferences may use OpenClaw while plugin provisioning is deferred.
     const requiredRuntimes = collectConfiguredAgentHarnessRuntimes(params.cfg, {
       includeImplicitRuntimePreferences: false,
     });
@@ -251,15 +245,11 @@ export function resolveCodexHealthApi(
       "The configured Codex plugin was not found. Install it with openclaw plugins install @openclaw/codex.",
     );
   }
-  // Doctor must inspect the selected runtime's artifact, including official external installs.
-  // A bundled-first lookup can inspect a different version or bypass the selected owner's trust.
   if (owner.origin !== "bundled" && owner.trustedOfficialInstall !== true) {
     return unavailable(
       "The selected Codex plugin is not a bundled or verified official installation. Run openclaw plugins inspect codex --runtime --json to inspect its source; install the official plugin with openclaw plugins install @openclaw/codex.",
     );
   }
-  // Retained stable plugins can predate health APIs while an upgrade awaits capability consent.
-  // Only load an advertised surface; a broken declaration must still fail visibly.
   if (owner.doctorHealthChecks !== true) {
     return unavailable("The selected Codex plugin does not advertise Doctor health checks.", false);
   }
@@ -324,7 +314,6 @@ function registerOpenAIHealthChecks(
   _params: BundledHealthCheckParams,
   registerCheck: typeof registerHealthCheck,
 ): void {
-  // Inspect retained model references even when no OpenAI runtime is active.
   loadBundledPluginPublicArtifactModuleSync<BundledHealthApi>({
     dirName: "openai",
     artifactBasename: "doctor-health-api.js",
@@ -335,8 +324,6 @@ function registerSkillWorkshopHealthChecks(
   _params: BundledHealthCheckParams,
   registerCheck: typeof registerHealthCheck,
 ): void {
-  // Registered even while the plugin is disabled: the check reports that plugin switch. A
-  // package without the plugin has no Workshop tool to diagnose, so a missing artifact is skipped.
   loadBundledPluginPublicArtifactModuleFromCandidatesSync<BundledHealthApi>({
     dirName: "skill-workshop",
     artifactCandidates: ["doctor-health-api.js"],
@@ -447,7 +434,6 @@ function shouldRegisterPolicyHealth(cfg: OpenClawConfig): boolean {
   if (entry === undefined || entry.enabled === false || config.enabled === false) {
     return false;
   }
-  // Policy doctor checks are bundled, but still respect the same manifest owner gate as runtime.
   if (
     !passesManifestOwnerBasePolicy({
       plugin: { id: "policy" },

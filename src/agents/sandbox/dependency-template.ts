@@ -44,12 +44,12 @@ type StartedBuilder = {
 };
 
 function dependencyDockerConfig(cfg: SandboxConfig, image: string): SandboxDockerConfig {
-  const storeDir = cfg.docker.env?.PNPM_CONFIG_STORE_DIR ?? cfg.docker.env?.npm_config_store_dir;
+  const { agentBindSource: _agentBindSource, ...docker } = cfg.docker;
+  const storeDir = docker.env?.PNPM_CONFIG_STORE_DIR ?? docker.env?.npm_config_store_dir;
   return resolveSandboxDependencyStore({
-    ...cfg.docker,
+    ...docker,
     image,
     containerPrefix: CONTAINER_PREFIX,
-    // Builder state must be writable even with a missing image HOME, and never staged.
     env: {
       CI: "1",
       HOME: "/tmp/openclaw-deps",
@@ -71,7 +71,6 @@ export type SandboxDependencyTemplateIdentity = {
   podmanTarget?: SandboxContainerEngineTarget;
 };
 
-/** The image pins the guest Node ABI and package manager, independently of the host. */
 export async function resolveSandboxDependencyTemplateIdentity(
   cfg: SandboxConfig,
   options: { signal?: AbortSignal; assertCurrent: () => void },
@@ -108,7 +107,6 @@ export async function resolveSandboxDependencyTemplateIdentity(
   };
 }
 
-/** Stop every writer before publishing or deleting its template; removal is housekeeping. */
 export async function retireSandboxDependencyTemplate(
   directory: string,
   rollbackGuard: () => void,
@@ -135,7 +133,6 @@ export async function retireSandboxDependencyTemplate(
   }
 }
 
-/** The registry retains failed disposal across shutdown and crash recovery. */
 export async function retireSandboxDependencyBuilder(
   candidate: SandboxRegistryEntry,
   assertOwner: () => void,
@@ -216,8 +213,6 @@ export async function retireSandboxDependencyBuilder(
           signal,
         });
       } else if (id !== null) {
-        // A finished installer may leave descendants. Fence restart first, then prove
-        // the entire container stopped before the host validates or clones its bytes.
         phases.mark(`${DEPENDENCY_PHASE}.retire.kill`);
         const killed = await execContainer(engine, ["kill", id], {
           allowFailure: true,
@@ -246,7 +241,6 @@ export async function retireSandboxDependencyBuilder(
   );
 }
 
-/** A disposable, credential-free sandbox is the only writer of shared dependency bytes. */
 export async function prepareSandboxDependencyTemplate(params: {
   directory: string;
   cfg: SandboxConfig;
@@ -315,7 +309,6 @@ export async function prepareSandboxDependencyTemplate(params: {
       const installTimeout = AbortSignal.timeout(15 * 60_000);
       timeout = installTimeout;
       phases.mark(`${DEPENDENCY_PHASE}.install`);
-      // Retained dependencies must still run lifecycle scripts for the new source commit.
       const installed = await timeWorktreePreparationPhase("setup", () =>
         execContainer(
           identity.engine,
@@ -340,7 +333,6 @@ export async function prepareSandboxDependencyTemplate(params: {
       if (installed.code === 0) {
         return { installed: true };
       }
-      // Detect before truncation: pnpm may emit progress after its storage error.
       if (
         /ENOSPC|no\s+space\s+left\s+on\s+device/iu.test(`${installed.stdout}\n${installed.stderr}`)
       ) {
@@ -348,7 +340,6 @@ export async function prepareSandboxDependencyTemplate(params: {
           "Sandbox dependency installation ran out of space. Check free bytes and inodes in /tmp/openclaw-deps and the workspace. For a full temporary pnpm store, set sandbox.docker.env.PNPM_CONFIG_STORE_DIR to a disk-backed workspace path, then retry.",
         );
       }
-      // pnpm reports some failures on stdout. Redact before truncating secret context.
       const tail = redactSensitiveText(`${installed.stdout}\n${installed.stderr}`, {
         mode: "tools",
       })
@@ -359,7 +350,6 @@ export async function prepareSandboxDependencyTemplate(params: {
         reason: `pnpm install failed (exit ${installed.code})${tail ? `: ${tail}` : ""}`,
       };
     } catch (error) {
-      // Exceptions may include engine invocation details; retain only the failure category.
       assertCurrent();
       if (error instanceof SandboxDependencyPreparationError) {
         throw error;
@@ -372,8 +362,6 @@ export async function prepareSandboxDependencyTemplate(params: {
       };
     } finally {
       phases.mark(`${DEPENDENCY_PHASE}.retire`);
-      // Cleanup outlives cancellation. A failed retirement must preserve the template
-      // reservation rather than publish or delete bytes a live builder can still write.
       try {
         await timeWorktreePreparationPhase("templateRetire", () =>
           retireSandboxDependencyTemplate(directory, params.rollbackGuard, started),

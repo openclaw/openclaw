@@ -14,13 +14,26 @@ import {
   startSessionColdStorageMaintenance,
 } from "./session-cold-storage-maintenance.js";
 
-const { sweep, inventory } = vi.hoisted(() => ({ sweep: vi.fn(), inventory: vi.fn() }));
+const { sweep, inventory, warnings, pressure } = vi.hoisted(() => ({
+  sweep: vi.fn(),
+  inventory: vi.fn(),
+  warnings: vi.fn(),
+  pressure: vi.fn(),
+}));
+vi.mock(import("../infra/host-io-pressure.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  createHostIoPressureProbe: () => pressure,
+}));
 vi.mock("../config/sessions/session-cold-storage.js", () => ({
   runSessionColdStorageMaintenance: sweep,
 }));
 
 vi.mock("../config/sessions/session-cold-storage-status.js", () => ({
   getSessionColdStorageStatus: inventory,
+}));
+vi.mock(import("../config/sessions/session-maintenance-warnings.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  readSessionMaintenanceWarnings: warnings,
 }));
 vi.mock("../config/sessions.js", () => ({
   runSessionsCleanup: vi.fn(),
@@ -40,8 +53,10 @@ beforeEach(() => {
   clock = createGatewaySchedulerClock();
   scheduler = createTestGatewayScheduler(clock.clock);
   resetGatewayWorkAdmission();
+  pressure.mockReset().mockResolvedValue(false);
   sweep.mockReset().mockResolvedValue({ archivedTranscripts: 2, externalizedTranscripts: 0 });
   inventory.mockReset().mockResolvedValue([]);
+  warnings.mockReset().mockResolvedValue([]);
   maintenance = startSessionColdStorageMaintenance({ scheduler, getRuntimeConfig, onError });
 });
 afterEach(async () => {
@@ -83,6 +98,27 @@ function expectProgress(respond: ReturnType<typeof vi.fn>, progress: Record<stri
     undefined,
   );
 }
+
+it("defers only scheduled idle reclamation while the host reports I/O pressure", async () => {
+  pressure.mockResolvedValueOnce(true);
+  await clock.wake();
+  expect(sweep).toHaveBeenLastCalledWith(
+    expect.objectContaining({ deferIdlePageReclamation: true }),
+  );
+
+  await maintenance.run();
+  expect(pressure).toHaveBeenCalledOnce();
+  expect(sweep).toHaveBeenLastCalledWith(
+    expect.objectContaining({ deferIdlePageReclamation: false }),
+  );
+
+  await clock.advanceBy(60_000);
+  expect(pressure).toHaveBeenCalledTimes(2);
+  expect(sweep).toHaveBeenCalledTimes(3);
+  expect(sweep).toHaveBeenLastCalledWith(
+    expect.objectContaining({ deferIdlePageReclamation: false }),
+  );
+});
 
 it("picks up enabled and changed age settings without recreating the scheduler", async () => {
   config = {};
@@ -171,9 +207,12 @@ it.each([
   expect(sweep).toHaveBeenCalledTimes(1);
 });
 
-it("acknowledges Run now before worker completion and exposes committed progress after failure", async () => {
+it("acknowledges Run now before worker completion and exposes a nonfatal detach error", async () => {
+  config = { session: { maintenance: { mode: "warn", coldStorage: { enabled: true } } } };
   const progress = { archivedTranscripts: 1, externalizedTranscripts: 2 };
-  const completion = createDeferred<typeof progress>();
+  const agents = [{ agentId: "main", coldTranscripts: 7 }];
+  inventory.mockResolvedValueOnce(agents);
+  const completion = createDeferred<typeof progress & { detachError?: string }>();
   const started = createDeferred();
   sweep.mockImplementation(
     async ({ onProgress }: { onProgress: (value: typeof progress) => void }) => {
@@ -188,14 +227,20 @@ it("acknowledges Run now before worker completion and exposes committed progress
     await started.promise;
     expectProgress(respond, { running: true });
     expect(sweep).toHaveBeenCalledOnce();
-    const running = maintenance.run().catch(() => {});
-    completion.reject(new Error("second batch failed"));
+    const whileRunning = await invoke("sessions.storage.status");
+    expectProgress(whileRunning, { running: true, ...progress });
+    expect(whileRunning).toHaveBeenCalledWith(true, expect.objectContaining({ agents }), undefined);
+    expect(inventory).toHaveBeenCalledOnce();
+    expect(warnings).not.toHaveBeenCalled();
+    const running = maintenance.run();
+    completion.resolve({ ...progress, detachError: "detach failed" });
     await running;
     expectProgress(await invoke("sessions.storage.status"), {
       running: false,
       ...progress,
-      lastError: "second batch failed",
+      lastError: "detach failed",
     });
+    expect(warnings).toHaveBeenCalledOnce();
   } finally {
     completion.resolve(progress);
   }

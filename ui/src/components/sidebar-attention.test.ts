@@ -17,6 +17,11 @@ import { createApplicationContextProvider } from "../test-helpers/application-co
 import { createStorageMock as createTestStorageMock } from "../test-helpers/storage.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
 import { CUSTODIAN_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
+import {
+  dismissSidebarAttention,
+  isSidebarAttentionDismissed,
+  reconcileSidebarAttentionDismissals,
+} from "./sidebar-attention-dismissals.ts";
 import { buildSidebarAttentionEntries } from "./sidebar-attention-items.ts";
 import { cronPage } from "./sidebar-attention-store.test-support.ts";
 import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
@@ -159,13 +164,20 @@ describe("model auth attention", () => {
     expect(item?.detail).toContain(status);
   });
   it.each([
-    ["setup_inactive", "refresh_failed", "Sign in", "openai:z-login"],
-    [undefined, "refresh_failed", "Review account", "main"],
-    ["missing_credential", "expired", "Review account", "main"],
-    ["setup_inactive", "expired", undefined, undefined],
+    ["setup_inactive", "refresh_failed", [["Sign in", "Signed-in account"]]],
+    [
+      undefined,
+      "refresh_failed",
+      [
+        ["Sign in", "Signed-in account"],
+        ["Update API key", "API key"],
+      ],
+    ],
+    ["missing_credential", "expired", [["Review account", "main"]]],
+    ["setup_inactive", "expired", []],
   ] as const)(
     "handles mixed account inventory with reason %s and OAuth %s",
-    (reasonCode, oauthReason, action, context) => {
+    (reasonCode, oauthReason, expected) => {
       const snapshot = authStatus(1);
       snapshot.providers = [
         {
@@ -183,14 +195,74 @@ describe("model auth attention", () => {
           ],
         },
       ];
-      const item = authItems("main", snapshot)[0];
-      expect(item?.inlineAction?.label).toBe(action);
-      expect(item?.meta?.context).toBe(context);
+      const items = authItems("main", snapshot);
+      expect(items.map((item) => [item.inlineAction?.label, item.meta?.context])).toEqual(expected);
     },
   );
-  it("keeps identical provider warnings distinct across agents", () => {
-    expect(authItems("main")[0]?.signature).toBe("agent:main\nopenai");
-    expect(authItems("writer")[0]?.signature).toBe("agent:writer\nopenai");
+  it.each([
+    { type: "api_key", status: "static", reconnectRequired: true },
+    { type: "token", status: "expired", logoutSupported: true },
+  ] as const)("opens provider settings for a $type without a direct repair", (profile) => {
+    const snapshot = authStatus(1, "ok");
+    snapshot.providers[0]!.profiles.push({ profileId: "openai:managed", ...profile });
+    expect(authItems("main", snapshot)[0]?.action).toEqual({
+      kind: "navigate",
+      routeId: "model-providers",
+      search: "?provider=openai",
+    });
+  });
+  it("shares a dismissal only when both agents use the same shared account", () => {
+    const snapshot = authStatus(1, "ok");
+    const profile = {
+      profileId: "openai:team",
+      type: "api_key",
+      status: "static",
+      reconnectRequired: true,
+      shared: true,
+    } as const;
+    snapshot.providers[0]!.profiles = [profile];
+    const first = authItems("main", snapshot)[0]!;
+    const second = authItems("writer", snapshot)[0]!;
+    const shared = { modelAuthExpired: [first.dismissal!.signature] };
+    expect(isSidebarAttentionDismissed(shared, second.dismissal!)).toBe(true);
+    expect(second.inlineAction?.agentId).toBe("writer");
+    snapshot.providers[0]!.profiles = [{ ...profile, shared: undefined }];
+    const local = authItems("writer", snapshot)[0]!.dismissal!;
+    expect(isSidebarAttentionDismissed(shared, local)).toBe(false);
+    expect(
+      isSidebarAttentionDismissed({ modelAuthExpired: [local.signature] }, second.dismissal!),
+    ).toBe(false);
+  });
+  it("does not apply a missing provider dismissal to another agent or a new account failure", ({
+    onTestFinished,
+  }) => {
+    vi.stubGlobal("localStorage", createTestStorageMock());
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const missing = authItems("main")[0]!.dismissal!;
+    const dismissed = dismissSidebarAttention(ATTENTION_KEY, missing);
+    expect(isSidebarAttentionDismissed(dismissed, authItems("writer")[0]!.dismissal!)).toBe(false);
+    const snapshot = authStatus(2);
+    const provider = snapshot.providers[0]!;
+    provider.status = "expired";
+    provider.profiles = ["Work", "Studio"].map((displayName) => ({
+      displayName,
+      profileId: `openai:${displayName}`,
+      email: "team@example.test",
+      type: "oauth",
+      status: "expired",
+      reasonCode: "refresh_failed",
+    }));
+    provider.profileOrder = ["openai:Studio"];
+    const items = authItems("main", snapshot);
+    const stored = reconcileSidebarAttentionDismissals({
+      key: ATTENTION_KEY,
+      active: items.map((item) => item.dismissal!),
+      scope: { modelAuthAgentId: "main", modelAuthStatus: snapshot },
+    });
+    expect(isSidebarAttentionDismissed(stored, items[1]!.dismissal!)).toBe(false);
+    expect(items.map((item) => item.meta?.context)).toEqual(["Work", "Studio"]);
   });
 
   it("keeps a missing canonical route visible beside CLI OAuth", () => {
@@ -421,7 +493,6 @@ describe("sidebar attention refresh ownership", () => {
     wrap(issues(element, "panel__list")!);
     expect(document.activeElement).toBe(first);
 
-    // Escape closes the open header menu alone and leaves focus on its trigger.
     first.click();
     await waitForFast(() => expect(first.getAttribute("aria-expanded")).toBe("true"));
     first.dispatchEvent(
@@ -441,7 +512,6 @@ describe("sidebar attention refresh ownership", () => {
         : null;
       await openPanel(element, trigger);
 
-      // jsdom can focus the frame but does not emit the browsing-context blur.
       frame?.focus();
       window.dispatchEvent(new Event("blur"));
       flush();

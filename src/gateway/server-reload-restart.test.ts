@@ -5,6 +5,7 @@ import {
 } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayActiveWorkSnapshot } from "../infra/gateway-active-work.js";
+import { beginLifecycleWriteCustody } from "../infra/lifecycle-write-custody.js";
 import * as restartModule from "../infra/restart.js";
 import {
   resetGatewayWorkAdmission,
@@ -177,8 +178,6 @@ describe("gateway restart readiness preflight", () => {
   );
 
   it("prepares outside the restart-signal fence so lease holders can finish", async () => {
-    // A config reload holds the plugin lifecycle lease and needs root admission
-    // before it can release it; restart preparation waits for that lease.
     const holderGate = Promise.withResolvers<void>();
     const lease = Promise.withResolvers<void>();
     void holderGate.promise.then(() =>
@@ -233,6 +232,39 @@ describe("gateway restart readiness preflight", () => {
 
     expect(cancel).toHaveBeenCalled();
   });
+  it("reports a coalesced restart after preparation without claiming a new restart", async () => {
+    const { request, logReload } = createCoordinator({
+      requestRecoveryRestart: () => ({ status: "coalesced" }),
+    });
+    expect(request(async () => ({})).status).toBe("accepted");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(logReload.info).toHaveBeenCalledExactlyOnceWith(
+      "gateway restart already scheduled; skipping duplicate signal",
+    );
+  });
+
+  it("names every source of reload deferral without listing work holders", () => {
+    const tracker = createGatewayActiveWorkTracker({
+      params: { logReload: { info: vi.fn(), warn: vi.fn() } },
+      reloadSignal: beginGatewayReloadLifecycle(),
+    });
+    for (const key of Object.keys(zeroActiveCounts)) {
+      if (key !== "totalActive") {
+        const counts = { ...zeroActiveCounts, [key]: 1, totalActive: 1 };
+        expect(tracker.formatActiveDetails(counts), key).toEqual([expect.stringMatching(/^1 .+/)]);
+      }
+    }
+    const release = beginLifecycleWriteCustody("backup");
+    try {
+      expect(tracker.formatDeferredWorkStatus("still active")).toBe(
+        "1 backup or migration write(s) still active",
+      );
+    } finally {
+      release();
+    }
+    expect(tracker.formatDeferredWorkStatus("active")).toBe("no active work");
+  });
+
   it("forces the restart at the deadline when production timeout diagnostics cannot inspect work", async () => {
     const queueSize = getTotalQueueSize.mockReturnValue(1);
     const requestRecoveryRestart = vi.fn(() => ({ status: "emitted" as const }));
@@ -257,6 +289,9 @@ describe("gateway restart readiness preflight", () => {
       waitMs: 300_000,
       reason: "config reload forced restart",
     });
+    expect(logReload.info).not.toHaveBeenCalledWith(
+      "all operations and replies completed; restarting gateway now",
+    );
     expect(logReload.warn).toHaveBeenCalledWith(
       expect.stringContaining(
         "pending work unknown (Error: pending-work store unavailable); forcing restart",

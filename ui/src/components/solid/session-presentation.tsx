@@ -43,8 +43,7 @@ function SessionAttentionIcon(props: { attention: SidebarSessionAttention; size:
   const icon = () => sessionAttentionIconName(props.attention);
   return (
     <Show when={props.attention.kind !== "none"}>
-      {/* Sidebar rows sit against the app rail; open inline to the right so the
-          tooltip never clamps over the rail or the row's own title. */}
+      {}
       <openclaw-tooltip
         prop:content={parts().preview ? "" : parts().status}
         prop:placement="right"
@@ -531,7 +530,6 @@ export function renderSessionLeadingState(props: {
     </Switch>
   );
   const unreadBadge = createMemo(() => session().unread && !running() && !props.trailingState);
-  // Keep the glyph mounted while session facts change so its CSS animation keeps its timeline.
   const leadingIndicator = (
     <Show
       when={showGlyph()}

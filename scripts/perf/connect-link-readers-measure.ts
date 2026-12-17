@@ -1,9 +1,3 @@
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/connect-link-readers-measure.ts
-// --source <saved control-ui-plugin-tabs.ts> loads the baseline at its original module URL.
-// --compare-source <saved baseline> runs five alternating AB/BA pairs against current source.
-// Repeat with --allocation for separate sampled-byte arms; both variants share one fixture.
-// Measures hello link-reader projection: 40 plugins, 400 plugin methods, real core method names,
-// and four readers with detail/preview/image methods. Fixture creation is outside measurement.
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";

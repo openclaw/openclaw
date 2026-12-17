@@ -79,7 +79,6 @@ export type SessionIngestionSource = {
 
 export type SessionIngestionCandidate = SessionIngestionMessage & {
   contentIndex: number;
-  /** Released hashes for this physical source and its canonical counterpart, physical first. */
   released: { hashes: readonly [string, string?]; timestampMs: number; sqliteScope?: string };
   alreadySeen?: true;
   hash: string;
@@ -233,7 +232,6 @@ export async function sessionExclusionReasons(
   if (!policy) {
     return reasons;
   }
-  // Resolve each store as one batch before applying its exclusion policy.
   for (const scope of scopes.values()) {
     const metadata = new Map(
       (
@@ -364,8 +362,6 @@ export async function scanSessionIngestionSource(params: {
   ) {
     return emptyScan("unchanged", params.previous);
   }
-  // Appends usually keep the checkpoint's prefix: scan from its end while streaming, and only
-  // rescan from the start when the completed export shows the prefix changed.
   const previous =
     params.previous && params.previous.contentHash.length > 0 ? params.previous : undefined;
   const first = await scanSessionEntryLines(
@@ -379,8 +375,6 @@ export async function scanSessionIngestionSource(params: {
     previous,
   );
   if (!first) {
-    // Tolerant readers collapse transient failures to null. The stat boundary
-    // above owns absence, so retain any prior checkpoint here.
     return emptyScan("unavailable", params.previous);
   }
   const { summary } = first;
@@ -408,7 +402,6 @@ export async function scanSessionIngestionSource(params: {
   ) {
     return emptyScan("unchanged", params.previous);
   }
-  // Reuse the full hash for unchanged capped scans; only appends need a prefix hash.
   const previousSnapshotMatches =
     previous !== undefined &&
     (!previous.entryIdsHash || previous.entryIdsHash === first.previousEntryIdsHash) &&
@@ -423,7 +416,6 @@ export async function scanSessionIngestionSource(params: {
     summary.lineCount > 0
   ) {
     const rescan = await scanSessionEntryLines(params, 0);
-    // A transcript that changed between both reads retries from its checkpoint next sweep.
     if (
       !rescan ||
       rescan.summary.hash !== summary.hash ||
@@ -445,7 +437,6 @@ export async function scanSessionIngestionSource(params: {
   };
 }
 
-/** Streams one export, collecting candidates from `startIndex`, with no transcript text retained. */
 async function scanSessionEntryLines(
   params: Parameters<typeof scanSessionIngestionSource>[0],
   startIndex: number,
@@ -487,7 +478,6 @@ async function scanSessionEntryLines(
     if (params.maxCandidates !== undefined && state.candidates.length >= params.maxCandidates) {
       return;
     }
-    // Lines arrive in order; candidates stop at the first line after the cap.
     state.scannedEndIndex = index + 1;
     const receiptSnippet = normalizeSessionCorpusSnippet(page.lines[offset] ?? "");
     const projected = page.corpusLines?.[offset];
@@ -498,14 +488,12 @@ async function scanSessionEntryLines(
     }
     const timestampMs = page.messageTimestampsMs[offset] ?? 0;
     const parsedProvenance = page.lineProvenance[offset]!;
-    // Foreign JSONL is caller-controlled; only canonical stores authenticate provenance.
     const provenance = params.source.foreign
       ? { ...parsedProvenance, originClass: "untrusted" as const }
       : parsedProvenance;
     if (params.acceptProvenance && !params.acceptProvenance(provenance)) {
       return;
     }
-    // Rendered provenance already falls back to the export's activity time.
     const day = formatMemoryDreamingDay(timestampMs || provenance.observedAt, params.timezone);
     const disposition = params.classifyDay(day);
     if (disposition !== "include") {
@@ -541,8 +529,6 @@ async function scanSessionEntryLines(
       return;
     }
     if (!alreadySeen && (recent.has(physicalHash) || (legacyHash && legacySeen?.has(legacyHash)))) {
-      // A released receipt identifies matching content. Recording the current ID as
-      // a successful write would also suppress its copies after a restore.
       state.progressBlockIndex ??= index;
       state.legacyMatch ??= { firstLine: lineNumber, count: 0 };
       state.legacyMatch.count++;
@@ -596,7 +582,6 @@ async function scanSessionEntryLines(
   if (!summary) {
     return null;
   }
-  // A checkpoint beyond the export's end scanned nothing and clamps to its line count.
   state.scannedEndIndex = Math.min(state.scannedEndIndex, summary.lineCount);
   return { summary, entryIdsHash: ids.digest("hex"), previousEntryIdsHash, ...state };
 }
@@ -658,7 +643,6 @@ export async function appendSessionCorpusLines(params: {
   });
 }
 
-/** Native file append; session admission and checkpoints stay with the caller. */
 export async function appendSessionCorpusText(filePath: string, content: string): Promise<number> {
   const assertCurrent = captureMemoryMutationAuthority();
   assertCurrent?.();

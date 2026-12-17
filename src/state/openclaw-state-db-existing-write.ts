@@ -5,10 +5,7 @@ import { withEngineStoreAdmission } from "../infra/database-engine/admission-sco
 import { clearNodeSqliteKyselyCacheForDatabase } from "../infra/kysely-sync-cache-state.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
-import {
-  assertSqliteIntegrity,
-  SqliteRepairableForeignKeyError,
-} from "../infra/sqlite-integrity.js";
+import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import { assertNoActiveSqliteReaders } from "../infra/sqlite-reader-lifecycle.js";
 import {
   assertSqliteSchemaContains,
@@ -41,7 +38,6 @@ import {
 } from "./openclaw-state-db-engine.js";
 import { assertExistingOpenClawStateRuntimeSchema } from "./openclaw-state-db-existing-schema.js";
 import { openTrackedStateDatabase, closeTrackedStateDatabase } from "./openclaw-state-db-handle.js";
-import { assertStateDatabaseIntegrityOnce } from "./openclaw-state-db-integrity-admission.js";
 import { assertOpenClawStateDatabaseOwner } from "./openclaw-state-db-maintenance.js";
 import {
   assertOpenClawStateSchemaRepairAllowed,
@@ -67,7 +63,6 @@ type ExistingWriteContract = Pick<SqliteTransactionOptions, "beginLockFailureRep
   integrityCheck?: "quick" | "full";
 };
 type OneShotWriteContract = ExistingWriteContract & {
-  /** Attribute updater bookkeeping without admitting a later writer to this source. */
   attributeUpdateWrite?: true;
   initializeAdditiveSchema?: boolean;
   recoverTaskDeliveryOrphans?: true;
@@ -89,35 +84,32 @@ function assertExistingOpenClawStateSchemaMetadata(
   if (version >= 1 && metadata?.schema_version === version) {
     return version;
   }
-  // Facts admitted before BEGIN can predate a peer's publication this transaction now sees.
   if (version >= 1 && adoptPeerPublishedStateSchemaVersion(db, metadata)) {
     return OPENCLAW_STATE_SCHEMA_VERSION;
   }
   throw new Error("Existing-state schema metadata is inconsistent.");
 }
 
-/** Validate only the stable storage subset used by an existing-schema owner.
- * This read neither repairs nor grants write authority; callers retain their
- * actual handle, generation, lease and publication checks. */
 function assertExistingOpenClawStateSchema(
   db: DatabaseSync,
   pathname: string,
   schemaSql: string | undefined,
   compatibility?: SqliteSchemaCompatibility,
-  integrityCheck: "quick" | "full" = "full",
+  integrityCheck?: "quick" | "full",
 ): number {
   const version = assertExistingOpenClawStateSchemaMetadata(
     db,
     pathname,
     assertSupportedStateSchemaVersion(db, pathname),
   );
-  if (integrityCheck === "quick") {
+  if (integrityCheck) {
     assertSqliteIntegrity(db, pathname, {
-      check: "quick",
-      tables: schemaSql === undefined ? undefined : getCanonicalSqliteTableNames(schemaSql),
+      check: integrityCheck,
+      tables:
+        integrityCheck === "full" || schemaSql === undefined
+          ? undefined
+          : getCanonicalSqliteTableNames(schemaSql),
     });
-  } else {
-    assertStateDatabaseIntegrityOnce(db, pathname);
   }
   if (schemaSql !== undefined) {
     assertSqliteSchemaContains(db, pathname, schemaSql, compatibility);
@@ -125,12 +117,6 @@ function assertExistingOpenClawStateSchema(
   return version;
 }
 
-/** A synchronous write to an already-compatible, caller-owned schema subset.
- * No database bootstrap, schema repair, journal-mode setup, cached publication or WAL timer.
- * First-use owners may install their declared additive tables; existing objects
- * must already match. This never opens or migrates the full runtime schema.
- * The admitted native connection owns transaction serialization.
- */
 export function runExistingOpenClawStateWriteTransaction<T>(
   operation: ExistingWriteOperation<T>,
   options: OpenClawStateDatabaseOptions,
@@ -150,7 +136,6 @@ export function runExistingOpenClawStateWriteTransaction<T>(
     : write();
 }
 
-/** Retain the admitted subset connection without bootstrapping the runtime schema. */
 export function openExistingOpenClawStateWriter(
   options: OpenClawStateDatabaseOptions,
   contract: ExistingWriteContract,
@@ -198,7 +183,6 @@ function createExistingOpenClawStateWriter(
   }
   const db = openTrackedStateDatabase(pathname, {
     existingOnly: true,
-    // Match Doctor: inbound dependents must fail validation, never cascade away.
     ...(contract.recoverTaskDeliveryOrphans ? { enableForeignKeyConstraints: false } : {}),
   });
   const admission = createStateSchemaAdmission(
@@ -240,11 +224,6 @@ function createExistingOpenClawStateWriter(
         currentOptions.busyTimeoutMs ?? contract.busyTimeoutMs ?? OPENCLAW_SQLITE_BUSY_TIMEOUT_MS;
       setSqliteBusyTimeout(db, busyTimeoutMs);
       admitStateSchemaFacts(db, pathname);
-      // Cold bookkeeping must not reserve the live writer during a whole-file scan.
-      // Explicit maintenance/recovery keeps its transaction-local validation below.
-      if (!contract.recoverTaskDeliveryOrphans && contract.integrityCheck === undefined) {
-        assertStateDatabaseIntegrityOnce(db, pathname);
-      }
       const write = () =>
         runManagedStateTransaction(
           db,
@@ -273,22 +252,13 @@ function createExistingOpenClawStateWriter(
             let version: number;
             let recoveryChanges: string[] = [];
             if (contract.recoverTaskDeliveryOrphans) {
-              // Requested recovery is work, not a cached schema-admission fact.
-              try {
-                validate();
-              } catch (error) {
-                if (!(error instanceof SqliteRepairableForeignKeyError)) {
-                  throw error;
-                }
-              }
-              recoveryChanges = recoverOrphanTaskDeliveryRows(db, pathname);
+              // Update admission is a live path: targeted checks only.
+              recoveryChanges = recoverOrphanTaskDeliveryRows(db, pathname, false);
               version = validate();
             } else {
               version = priorVersion ?? validate();
             }
             if (needsAdmission && contract.initializeAdditiveSchema) {
-              // Validate present objects before first use: CREATE IF NOT EXISTS
-              // must not hide drift or repair an incomplete existing table.
               assertSqliteSchemaContains(db, pathname, contract.schemaSql, {
                 ...contract.schemaCompatibility,
                 allowedMissingTables: getCanonicalSqliteTableNames(contract.schemaSql),
@@ -306,12 +276,8 @@ function createExistingOpenClawStateWriter(
               admitSqliteSchema(db);
               admission.publish(db, version);
             }
-            // Internal callers own their declared schema and only mutate its rows here.
             const value = operation({ db, path: pathname, recoveryChanges });
             assertSameFile();
-            if (contract.recoverTaskDeliveryOrphans) {
-              assertSqliteIntegrity(db, pathname);
-            }
             return value;
           },
           {
@@ -339,7 +305,6 @@ function createExistingOpenClawStateWriter(
   };
 }
 
-/** Reuse the admitted physical schema without running the candidate's version migrations. */
 function createExistingPostgresStateWriter(
   pathname: string,
   contract: OneShotWriteContract,

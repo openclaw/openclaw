@@ -8,7 +8,7 @@ read_when:
 title: "Rollback and recovery"
 ---
 
-Downgrades, automatic rollback, verified pre-update backups, and triage when an update leaves you stuck. Part of the [Updating](/install/updating) guide.
+Backups, rollback, and recovery. Part of the [Updating](/install/updating) guide.
 
 ## Before you upgrade
 
@@ -70,6 +70,11 @@ with `openclaw update cleanup`. Downgrading the package does not reverse config
 or database migrations. Once state has migrated beyond the older release's
 supported format, the supported recovery is to restore a verified pre-update
 backup with its matching OpenClaw release.
+
+If a manual or automatic rollback reuses the queue while WhatsApp replies are
+still waiting, the older version may not recover the saved group context. If it
+permanently fails a queued message, some saved group text can stay in the failed
+queue entry until normal pruning removes it.
 
 When an older Gateway service refuses newer-written config, run the newer
 OpenClaw binary or reinstall the service from that newer installation. Service
@@ -283,7 +288,8 @@ verified backup. An interrupted or refused restore is not a successful rollback.
 ### Automatic schema-neutral rollback
 
 This section describes legacy in-place updaters, not the protected release trial
-above. Their capture/restore and generation checks remain separate.
+above. Their capture/restore and generation checks remain separate. See the
+[WhatsApp queue caveat](#downgrade) when this rollback reuses the existing queue.
 
 If a newly activated package fails verification, `openclaw update` compares the
 shared and affected per-agent SQLite `user_version` values with their
@@ -501,6 +507,14 @@ The failed update retains its nonzero exit code even if the agent repairs it.
 - For `openclaw update --channel dev` on source checkouts, the updater auto-bootstraps `pnpm` when needed. If you see a pnpm/corepack bootstrap error, install `pnpm` manually (or re-enable `corepack`) and rerun the update.
 - Check: [Troubleshooting](/gateway/troubleshooting)
 - For official OpenClaw support, visit [community.openclaw.ai](https://community.openclaw.ai/).
+
+### Recover an older Linux user service
+
+See [recovery steps](/install/updating/legacy-linux-profiles#recover-an-older-linux-user-service).
+
+#### Restore the service after a failed reinstall
+
+See [restore steps](/install/updating/legacy-linux-profiles#restore-the-service-after-a-failed-reinstall).
 
 ### Unattended repair on your own inference
 

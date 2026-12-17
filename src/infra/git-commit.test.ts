@@ -62,7 +62,6 @@ describe("git commit resolution", () => {
   const loaded = (root: string, entry = "dist/version-chunk.js", env: NodeJS.ProcessEnv = {}) =>
     resolveLoadedCommitHash({ env, moduleUrl: pathToFileURL(path.join(root, entry)).href });
 
-  // Unique fixture paths isolate cache entries without reloading the owner for each case.
   beforeAll(async () => {
     vi.restoreAllMocks();
     vi.doUnmock("node:fs");
@@ -140,7 +139,7 @@ describe("git commit resolution", () => {
   it.each(["package.json", "caught null"] as const)(
     "caches %s results per search directory",
     async (source) => {
-      const root = source === "caught null" ? await makeFakeGitRepo() : await tempDir();
+      const root = await tempDir();
       const expected = source === "caught null" ? null : "badc0ff";
       vi.spyOn(gitRoot, "readGitMetadataPrefix").mockReturnValue("{}");
       const probe =

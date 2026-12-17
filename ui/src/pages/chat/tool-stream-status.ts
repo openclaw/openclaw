@@ -4,7 +4,10 @@ import {
   normalizeLowercaseStringOrEmpty,
 } from "@openclaw/normalization-core/string-coerce";
 import type { SessionOperationEvent } from "../../../../packages/gateway-protocol/src/schema/sessions.js";
-import { readRequestedFastMode } from "../../../../src/shared/model-fallback-notice.js";
+import {
+  isCompletedModelFallback,
+  readRequestedFastMode,
+} from "../../../../src/shared/model-fallback-notice.js";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { uiSessionEventMatches } from "../../lib/sessions/session-key.ts";
 import { reconcileChatRunStartup } from "./chat-run-startup.ts";
@@ -92,7 +95,6 @@ function setCompactionStatus(
 ) {
   const completed = phase === "complete";
   const previous = host.compactionStatus;
-  // A new itemless start must not inherit a completed row's item identity.
   const startsUnkeyedOperation =
     phase === "active" && !itemId && (previous?.phase !== "active" || Boolean(previous.itemId));
   const sameOperation =
@@ -178,7 +180,6 @@ function handleCompactionEvent(host: ToolStreamHost, payload: AgentEventPayload)
   }
   if (phase === "end") {
     if (completed) {
-      // Successful compaction can precede a retry; only lifecycle end completes it.
       setCompactionStatus(host, payload.runId, data.willRetry === true ? "retrying" : "complete", {
         itemId,
       });
@@ -195,8 +196,6 @@ function handleLifecycleCompactionEvent(host: ToolStreamHost, payload: AgentEven
     return;
   }
 
-  // We scope lifecycle cleanup to the visible chat session first, then
-  // use runId only to match the specific compaction retry we started tracking.
   if (!acceptsToolStreamSession(host, payload)) {
     return;
   }
@@ -238,7 +237,6 @@ function handleLifecycleFallbackEvent(host: ToolStreamHost, payload: AgentEventP
   const active =
     resolveModelLabel(data.activeProvider, data.activeModel) ??
     resolveModelLabel(data.toProvider, data.toModel);
-  const previous = resolveModelLabel(data.previousActiveProvider, data.previousActiveModel);
   if (!selected || !active) {
     return;
   }
@@ -246,23 +244,46 @@ function handleLifecycleFallbackEvent(host: ToolStreamHost, payload: AgentEventP
     return;
   }
 
+  const completed = isCompletedModelFallback(data);
+  if (!completed && host.fallbackClearTimer != null) {
+    window.clearTimeout(host.fallbackClearTimer);
+    host.fallbackClearTimer = null;
+  }
+  if (phase === "fallback" && !completed) {
+    if (host.fallbackStatus) {
+      host.fallbackStatus = null;
+    }
+    reconcileChatRunStartup(host, {
+      state: "status",
+      phase: "fallback",
+      fallbackModel: active,
+      runId: payload.runId,
+      seq: payload.seq,
+    });
+    return;
+  }
+  if (
+    host.chatRunStartup?.state === "status" &&
+    (host.chatRunStartup.phase === "fallback" || host.chatRunStartup.fallbackModel)
+  ) {
+    reconcileChatRunStartup(host, { state: "activity", runId: payload.runId, seq: payload.seq });
+  }
+
+  if (completed) {
+    return;
+  }
+
+  const previous = resolveModelLabel(data.previousActiveProvider, data.previousActiveModel);
   const rawReason = toTrimmedString(data.reasonSummary) ?? toTrimmedString(data.reason);
   const reason = rawReason ? formatUiError(rawReason) : null;
   const attempts = parseFallbackAttemptSummaries(data.attemptSummaries, data.attempts);
 
-  if (host.fallbackClearTimer != null) {
-    window.clearTimeout(host.fallbackClearTimer);
-    host.fallbackClearTimer = null;
-  }
   host.fallbackStatus = {
     requestedFastMode: readRequestedFastMode(data.requestedFastMode),
-    phase: phase === "fallback_cleared" ? "cleared" : "active",
+    phase: "cleared",
     selected,
-    active: phase === "fallback_cleared" ? selected : active,
-    previous:
-      phase === "fallback_cleared"
-        ? (previous ?? (active !== selected ? active : undefined))
-        : undefined,
+    active: selected,
+    previous: previous ?? (active !== selected ? active : undefined),
     reason: reason ?? undefined,
     attempts,
     occurredAt: Date.now(),
@@ -369,7 +390,6 @@ export function handleStreamStatus(host: ToolStreamHost, payload: AgentEventPayl
         seq: payload.seq,
       });
     } else {
-      // Reconnect snapshots retain the assistant sequence without copying its text.
       reconcileChatRunStartup(host, { state: "activity", runId: payload.runId, seq: payload.seq });
     }
     return true;

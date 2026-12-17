@@ -1,4 +1,9 @@
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { sanitizeHostExecEnv } from "../infra/host-env-security.js";
 import { createMainThreadStallMonitor, getMainThreadTaskName } from "../infra/main-thread-stall.js";
 import { prepareHostExecSpawn } from "./bash-tools.exec-host-spawn.js";
 
@@ -11,7 +16,53 @@ vi.mock("./shell-snapshot.js", async (original) => ({
   maybeWrapCommandWithShellSnapshot: vi.fn(),
 }));
 
-afterEach(() => vi.restoreAllMocks());
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+
+it.skipIf(process.platform === "win32")(
+  "keeps naturally present priority paths available during startup capture",
+  async () => {
+    const { maybeWrapCommandWithShellSnapshot } = await import("./shell-snapshot.js");
+    const actual =
+      await vi.importActual<typeof import("./shell-snapshot.js")>("./shell-snapshot.js");
+    vi.mocked(maybeWrapCommandWithShellSnapshot).mockImplementation(
+      actual.maybeWrapCommandWithShellSnapshot,
+    );
+    const home = tempDirs.make("openclaw-snapshot-priority-");
+    const bin = path.join(home, "bin");
+    fs.mkdirSync(bin);
+    fs.writeFileSync(
+      path.join(bin, "snapshot-hook"),
+      "#!/bin/sh\nprintf '%s\\n' 'snapshot_hook_ready() { printf ready; }'\n",
+      { mode: 0o700 },
+    );
+    fs.writeFileSync(path.join(home, ".bashrc"), 'eval "$(snapshot-hook)"\n');
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(home, "state"));
+    vi.stubEnv("OPENCLAW_EXEC_SHELL_SNAPSHOT", "1");
+    vi.stubEnv("PATH", bin + path.delimiter + process.env.PATH);
+    const prepared = await prepareHostExecSpawn({
+      command: "snapshot_hook_ready",
+      workdir: home,
+      env: sanitizeHostExecEnv({ baseEnv: process.env }),
+      shellPathBaseline: process.env.PATH,
+      pathPrepend: [bin],
+      usePty: false,
+    });
+    const result = spawnSync(prepared.argv[0]!, prepared.argv.slice(1), {
+      cwd: prepared.cwd,
+      env: prepared.env,
+      encoding: "utf8",
+    });
+    expect({ status: result.status, output: result.stdout }).toEqual({
+      status: 0,
+      output: "ready",
+    });
+  },
+);
 
 it.skipIf(Boolean(process.versions.bun))(
   "attributes a blocked snapshot preparation continuation and restores the caller's context",
