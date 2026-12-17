@@ -8,7 +8,7 @@ import { vitestWorkerDeclarationEntries } from "./vitest-worker-declarations.mts
 
 export type VitestWorkerManifest = {
   identity: string;
-  inputs: Record<string, string>;
+  inputs: Record<string, string | null>;
   outputs: Record<string, string>;
   durationMs: number;
   cacheSignature?: string;
@@ -76,7 +76,7 @@ export async function verifyVitestWorkerOutputs(
 }
 
 async function verifyArtifactFiles(
-  files: Record<string, string>,
+  files: Record<string, string | null>,
   baseDir: string | undefined,
   changed: string,
   onVerified?: () => void,
@@ -99,7 +99,21 @@ async function verifyArtifactFiles(
           }
           const [name, expected] = entry;
           const filename = baseDir ? path.join(baseDir, name) : name;
-          if (hashVitestWorkerArtifact(await readArtifact(filename)) !== expected) {
+          let matches = false;
+          if (expected === null && baseDir === undefined) {
+            try {
+              await fs.promises.lstat(filename);
+            } catch (error) {
+              if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+                matches = true;
+              } else {
+                throw error;
+              }
+            }
+          } else if (expected !== null) {
+            matches = hashVitestWorkerArtifact(await readArtifact(filename)) === expected;
+          }
+          if (!matches) {
             throw new Error(`${changed}: ${name}`);
           }
           onVerified?.();

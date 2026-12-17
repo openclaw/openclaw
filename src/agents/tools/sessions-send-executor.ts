@@ -599,6 +599,7 @@ export async function executeSessionsSend(
           idempotencyKey: runId,
           nativeChild: targetIsSubagent && !targetAcpMeta,
           inputProvenance,
+          replyDestination: opts.replyDestination,
         });
         if (requesterSessionEntry?.completionOwnerSessionKey === targetSession.canonicalKey) {
           return await recordSessionsSendForRequester({

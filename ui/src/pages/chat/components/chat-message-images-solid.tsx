@@ -41,7 +41,7 @@ import {
 } from "./chat-message-media.ts";
 import type { ImageBlock, ImageRenderOptions } from "./chat-message-media.ts";
 import { ChatRowDisplayContext } from "./chat-row-display-context.ts";
-import { TranscriptMediaDisconnect } from "./chat-transcript-media-lifecycle.ts";
+import { TranscriptMedia } from "./chat-transcript-media-lifecycle.ts";
 
 registerEnglishCatalog(registerChatComposerEnglish);
 
@@ -434,6 +434,9 @@ export function createMessageImagePresentation(props: MessageImageProps) {
       knownImageSize(image),
       retainedImage?.status === "retaining",
     );
+    if (thumbnail?.url === url) {
+      media?.prepareThumbnail?.(element);
+    }
     return element;
   }
 
@@ -504,10 +507,10 @@ export function createMessageImagePresentation(props: MessageImageProps) {
       ...placeholder,
     };
   });
-  const disconnect = useContext(TranscriptMediaDisconnect);
-  disconnect?.add(retireHandoff);
+  const media = useContext(TranscriptMedia);
+  media?.disconnect.add(retireHandoff);
   onCleanup(() => {
-    disconnect?.delete(retireHandoff);
+    media?.disconnect.delete(retireHandoff);
     active = false;
     if (thumbnail) {
       URL.revokeObjectURL(thumbnail.url);
