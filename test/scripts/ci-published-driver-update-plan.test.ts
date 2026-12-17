@@ -77,6 +77,7 @@ it.each<
   ["pull_request", "src/infra/update-managed-service-handoff.ts", false],
   ["pull_request", "scripts/install.sh", true],
   ["pull_request", "scripts/install-policy.sh", true],
+  ["pull_request", "scripts/e2e/install-npm-resident-systemd.sh", true],
   ["pull_request", ".github/workflows/ci.yml", true],
   ["pull_request", "src/daemon/systemd.ts", true],
   ["push", "src/agents/context-window-guard.ts", true],

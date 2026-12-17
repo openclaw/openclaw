@@ -687,7 +687,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     !opts.runtimePath &&
     !opts.expectedRuntimePin &&
     !opts.restoreServiceCli &&
-    !opts.wrapper &&
+    !wrapperPath &&
     !isUpdateOwnedGatewayServiceCommand() &&
     !isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS)
   ) {
