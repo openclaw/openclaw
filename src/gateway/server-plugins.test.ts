@@ -29,6 +29,11 @@ import { setActiveDegradedPlugins } from "../plugins/runtime-degraded-state.js";
 import type { PluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.test-fixtures.js";
 import { getPluginRuntimeLoadContext } from "../plugins/runtime/load-context.js";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
+import {
+  getActiveGatewayRootWorkCount,
+  getActiveGatewayRootWorkHolders,
+  runWithGatewayIndependentRootWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
@@ -486,6 +491,77 @@ describe("loadGatewayPlugins", () => {
       ...params,
       sessionWorkerPlacementContext: context,
     });
+  });
+
+  test("admits plugin reply dispatch and retains enclosing root admission across scope turnover", async () => {
+    loadOpenClawPlugins.mockReturnValue(createRegistry([]));
+    await loadGatewayPluginsForTest();
+    const runtimeOptions = getLastPluginLoadOption("runtimeOptions") as
+      | Parameters<PluginRuntimeModule["createPluginRuntime"]>[0]
+      | undefined;
+    const boundDispatch = runtimeOptions?.dispatchReplyFromConfig;
+    if (!boundDispatch) {
+      throw new Error("Expected gateway plugin load to bind channel reply dispatch");
+    }
+    const params = {} as Parameters<typeof boundDispatch>[0];
+
+    let observedHolders: string[] = [];
+    dispatchReplyFromConfig.mockImplementationOnce(async () => {
+      observedHolders = getActiveGatewayRootWorkHolders();
+      return { counts: {}, queuedFinal: false };
+    });
+    await boundDispatch(params);
+    expect(observedHolders).toContain("channel:plugin-reply");
+    expect(getActiveGatewayRootWorkCount()).toBe(0);
+
+    let releaseReply!: () => void;
+    const replyStarted = new Promise<void>((resolve) => {
+      dispatchReplyFromConfig.mockImplementationOnce(async () => {
+        resolve();
+        await new Promise<void>((done) => {
+          releaseReply = done;
+        });
+        return { counts: {}, queuedFinal: false };
+      });
+    });
+
+    let pendingReply!: Promise<unknown>;
+    await runWithGatewayIndependentRootWorkAdmission(async () => {
+      pendingReply = boundDispatch(params);
+      await replyStarted;
+    }, "outer:test-root");
+
+    expect(getActiveGatewayRootWorkCount()).toBe(1);
+    expect(getActiveGatewayRootWorkHolders()).toContain("outer:test-root");
+    releaseReply();
+    await pendingReply;
+    expect(getActiveGatewayRootWorkCount()).toBe(0);
+  });
+
+  test("rejects plugin reply dispatch after runtime bindings are retired", async () => {
+    loadOpenClawPlugins.mockReturnValue(createRegistry([]));
+    const loaded = await serverPluginsModule.loadGatewayPlugins({
+      loadIntent: "startup",
+      cfg: {},
+      autoEnabledReasons: {},
+      workspaceDir: "/tmp",
+      coreGatewayHandlers: {},
+      baseMethods: [],
+      resolveGatewayContext: () => resolveTestGatewayContext(),
+    });
+    const runtimeOptions = getLastPluginLoadOption("runtimeOptions") as
+      | Parameters<PluginRuntimeModule["createPluginRuntime"]>[0]
+      | undefined;
+    const boundDispatch = runtimeOptions?.dispatchReplyFromConfig;
+    if (!boundDispatch) {
+      throw new Error("Expected gateway plugin load to bind channel reply dispatch");
+    }
+    loaded.retireGatewayRuntimeBindings();
+
+    await expect(boundDispatch({} as Parameters<typeof boundDispatch>[0])).rejects.toThrow(
+      "Plugin Gateway runtime retired",
+    );
+    expect(dispatchReplyFromConfig).not.toHaveBeenCalled();
   });
 
   test("captures retired plugin reply owners through their canonical Gateway binding", async () => {
