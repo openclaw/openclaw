@@ -378,13 +378,16 @@ it("centers a compact preview on the selected passage when the full preview star
   expect(compact.snippet).toBe(body.slice(50, 250));
 });
 
-it.each([40, 41, 80, 100])("keeps a complete 160-unit opening match at %i", async (at) => {
+it.each([
+  [40, 190],
+  [41, 191],
+  [80, 220],
+  [80, 230],
+  [100, 250],
+])("keeps both opening matches at offsets %i and %i", async (at, second) => {
   const f = await fixture();
-  const body =
-    (".".repeat(at) + "orchid").padEnd(at + 150, ".") +
-    "deployment" +
-    ".".repeat(700) +
-    "orchid deployment";
+  const opening = (".".repeat(at) + "orchid").padEnd(second, ".") + "deployment";
+  const body = opening.padEnd(900, ".") + "orchid deployment";
   await f.put("orchid_notes", "Archive", body);
   const [compact] = (await f.agent.grep({ query: "orchid deployment" }, f.owner)).hits;
   expect(compact.snippet).toBe(body.slice(at - 40, at + 160));
