@@ -40,7 +40,7 @@ export function runManagedStateTransaction<T>(
             withCommit: options.withCommit,
           });
         }
-        return options.singleStatement
+        return options.singleStatement && !options.withCommit
           ? runSqliteSingleStatementSync(database, operation)
           : runSqliteImmediateTransactionSync(database, operation, options);
       } finally {

@@ -73,6 +73,8 @@ it.each([true, "concurrent"] as const)(
 it.each([
   { singleStatement: undefined, refuses: false },
   { singleStatement: undefined, refuses: true },
+  { singleStatement: true, refuses: false },
+  { singleStatement: true, refuses: true },
   { singleStatement: "concurrent", refuses: false },
   { singleStatement: "concurrent", refuses: true },
 ] as const)(
