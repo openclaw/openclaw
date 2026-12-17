@@ -2,9 +2,11 @@ import type { AcpRuntimeTurnUsage } from "@openclaw/acp-core/runtime/types";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import {
+  patchSessionEntryCore,
   persistSessionTranscriptTurn,
   type TranscriptMessageAppendResult,
 } from "../../config/sessions/session-accessor.js";
+import { projectSessionUsageSnapshot } from "../../config/sessions/session-entry-usage.js";
 import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -304,7 +306,7 @@ export async function persistAcpTurnTranscript(
   const outcome = classifyAgentRunTerminalOutcome(params.terminalOutcome);
   const { turnUsage, ...transcript } = params;
   const usage = resolveAcpTranscriptUsage(turnUsage);
-  return await persistTextTurnTranscript({
+  const result = await persistTextTurnTranscript({
     ...transcript,
     ...(params.userInput ? { userMessage: buildPersistedUserTurnMessage(params.userInput) } : {}),
     assistant: {
@@ -315,6 +317,51 @@ export async function persistAcpTurnTranscript(
       ...(usage ? { usage } : {}),
     },
   });
+  if (usage && result.kind === "persisted" && result.assistantTranscript?.appended) {
+    await publishAcpSessionUsageSnapshot({ ...params, usage });
+  }
+  return result;
+}
+
+/**
+ * Session lists read the token counters on the session entry, not the transcript, so the same
+ * turn usage goes through the existing snapshot reducer. Only the usage fields change: the
+ * model, context size and run state of the child stay as the ACP turn left them. A turn that was
+ * already recorded (a retry) does not write again, so an older retry cannot overwrite a newer turn.
+ */
+async function publishAcpSessionUsageSnapshot(
+  params: TextTurnTranscriptContext & { usage: CliTranscriptUsage },
+): Promise<void> {
+  if (!params.storePath) {
+    return;
+  }
+  const snapshot = projectSessionUsageSnapshot(
+    {
+      input: params.usage.input,
+      output: params.usage.output,
+      cacheRead: params.usage.cacheRead,
+      cacheWrite: params.usage.cacheWrite,
+      total: params.usage.total,
+    },
+    undefined,
+  );
+  if (Object.keys(snapshot).length === 0) {
+    return;
+  }
+  await patchSessionEntryCore(
+    { agentId: params.sessionAgentId, storePath: params.storePath, sessionKey: params.sessionKey },
+    (currentEntry, context) =>
+      context.existingEntry && currentEntry.sessionId === params.sessionId ? snapshot : null,
+    {
+      workerGuard: {},
+      preserveActivity: true,
+      onCommitted: (committed) => {
+        if (params.sessionStore) {
+          params.sessionStore[params.sessionKey] = committed;
+        }
+      },
+    },
+  );
 }
 
 export async function persistCliTurnTranscript(
