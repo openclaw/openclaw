@@ -20,7 +20,9 @@ import {
   registerChatAttachmentPayload,
   releaseChatAttachmentPayloads,
 } from "../chat/attachment-payload-store.ts";
-import { findChatSendPayload, makeChatHost, requestCalls } from "../chat/chat-host.test-support.ts";
+import { findChatSendPayload, makeChatHost } from "../chat/chat-host.test-support.ts";
+import { idleChatHistory } from "../chat/chat-outbox-recovery.test-support.ts";
+import { resumeStoredChatOutboxes } from "../chat/chat-send-actions.ts";
 import { admitCreatedComposerQueue } from "../chat/creation-composer-handoff.ts";
 import { installOutboxBrowserStorage } from "../chat/outbox-browser.test-support.ts";
 import { retainCreatedComposer, takeCreatedComposer } from "./creation-composer-registry.ts";
@@ -184,10 +186,13 @@ describe("creation-owned follow-up input", () => {
     const transfer = expectDefined(composer.take(), "queued creation follow-up");
     const host = makeChatHost({
       sessionKey,
-      requestHandlers: { "chat.send": { status: "started" } },
+      requestHandlers: {
+        "chat.history": idleChatHistory(sessionKey),
+        "chat.send": { status: "started" },
+      },
     });
     expect(await admitCreatedComposerQueue(host, transfer)).toBe(true);
-    await expect.poll(() => requestCalls(host.request, "chat.send").length).toBe(1);
+    await resumeStoredChatOutboxes(host);
 
     const message = `@Alex please review\n\n${pasted.trimEnd()}`;
     expect(findChatSendPayload(host)).toMatchObject({
