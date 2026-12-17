@@ -810,6 +810,9 @@ struct GatewayProcessManagerTests {
                 if arguments.first == "uninstall" { try? FileManager.default.removeItem(at: plist) }
             })
 
+            if definition == "outside-entrypoint" {
+                #expect(manager.installation == .external)
+            }
             manager.stop()
             await manager.waitForStartupAttempt()
 
@@ -823,6 +826,10 @@ struct GatewayProcessManagerTests {
             #expect((try? Data(contentsOf: plist)) == original)
             #expect(!GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().contains { $0.first == "uninstall" })
             #expect(AppDefaults.standard.object(forKey: GatewayLaunchAgentManager.resumeCommandKey) == nil)
+            if definition == "outside-entrypoint" {
+                #expect(manager.status == .stopped)
+                return
+            }
             guard case .failed = manager.status else { Issue.record("Pause must explain why the service was preserved")
                 return
             }
