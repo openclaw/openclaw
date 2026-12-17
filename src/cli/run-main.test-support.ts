@@ -30,6 +30,7 @@ export type ConfigSnapshotStub = {
   raw?: string | null;
   valid: boolean;
   sourceConfig: Record<string, unknown>;
+  config?: Record<string, unknown>;
 };
 
 const tryRouteCliMock = vi.hoisted(() => vi.fn());
@@ -471,7 +472,7 @@ function validConfig(
   sourceConfig: ConfigSnapshotStub["sourceConfig"],
   overrides: Partial<Omit<ConfigSnapshotStub, "sourceConfig">> = {},
 ): ConfigSnapshotStub {
-  return { exists: true, valid: true, sourceConfig, ...overrides };
+  return { exists: true, valid: true, sourceConfig, config: sourceConfig, ...overrides };
 }
 
 export {
