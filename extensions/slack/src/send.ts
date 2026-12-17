@@ -1023,25 +1023,34 @@ export async function sendMessageSlack(
           sourceMarkdown: messages.length === 1 ? trimmedMessage : undefined,
           metadata,
         });
-        if (pendingBlockFallback && partDelivery.meta?.slackQuestionActionIds.length) {
+        if (pendingBlockFallback && partDelivery.meta?.slackQuestionActionIds?.length) {
           questionDelivery = partDelivery;
         }
       }
 
       const deliveredThreadTs =
         canonicalDeliveredThreadTs ?? normalizeSlackThreadTsCandidate(opts.threadTs);
+      const slackPreparedRoute = Object.freeze({
+        requestedTo: to,
+        recipientKind: delivery.recipient.kind,
+        recipientId: delivery.recipient.id,
+        channelId: deliveredChannelId,
+        ...(delivery.teamId ? { teamId: delivery.teamId } : {}),
+        ...(deliveredThreadTs ? { threadTs: deliveredThreadTs } : {}),
+      });
       return {
         messageId: lastMessageId,
         channelId: deliveredChannelId,
         threadTs: deliveredThreadTs,
-        ...(questionDelivery?.meta
-          ? {
-              meta: {
+        meta: {
+          ...(questionDelivery?.meta
+            ? {
                 ...questionDelivery.meta,
                 slackQuestionMessageId: questionDelivery.messageId,
-              },
-            }
-          : {}),
+              }
+            : {}),
+          slackPreparedRoute,
+        },
         receipt: createSlackSendReceiptFromResults(deliveredResults, deliveredThreadTs),
       };
     } catch (err) {
