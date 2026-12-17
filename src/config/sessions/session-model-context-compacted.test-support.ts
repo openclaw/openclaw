@@ -12,6 +12,7 @@ import type { TranscriptEntryAnchor, TranscriptTurnAdmission } from "./transcrip
 
 export type CompactedContextWorkerInput = {
   scope: SessionTranscriptReadScope;
+  standalone?: boolean;
   requests: Array<{
     scope?: SessionTranscriptReadScope;
     mode?: "model-context" | "messages" | "seed";
@@ -107,49 +108,55 @@ const { runWithSessionTranscriptReadFence } = await import("./session-transcript
 const { closeOpenClawAgentDatabasesAsync } = await import("../../state/openclaw-agent-db.js");
 const { closeOpenClawStateDatabaseAsync } = await import("../../state/openclaw-state-db.js");
 const { drainGlobalSingletonLifecycleState } = await import("../../shared/global-singleton.js");
-try {
-  await withSqliteDatabaseAdmissionExchange(
-    (records, location, create, observed) =>
-      exchangeSqliteDatabaseAdmissions(input.admissionPort, records, location, create, observed),
-    async () => {
-      for (const request of input.requests) {
-        navigationRows = 0;
-        dependencyChecks = 0;
-        temporaryActiveGroupSorts = 0;
-        admittedKeyQueries = 0;
-        unboundedAdmittedKeyQueries = 0;
-        rows = 0;
-        const scope = request.scope ?? input.scope;
-        const context = runWithSessionTranscriptReadFence(request.admission, () => {
-          if (request.mode === "messages") {
-            return readSessionTranscriptContextMessages(scope, (messages, header, version) => ({
-              messages: [...messages],
-              header,
-              version,
-            }));
-          }
-          if (request.mode === "seed") {
-            return readSessionTranscriptContextSeed(scope, request.seed!);
-          }
-          return readSessionTranscriptModelContext(scope, request.through, request.limits);
-        });
-        const continued = once(parentPort!, "message");
-        parentPort!.postMessage(
-          {
-            json: JSON.stringify(context),
-            navigationRows,
-            dependencyChecks,
-            temporaryActiveGroupSorts,
-            admittedKeyQueries,
-            unboundedAdmittedKeyQueries,
-            rows,
-          },
-          [],
-        );
-        await continued;
+async function readRequests() {
+  for (const request of input.requests) {
+    navigationRows = 0;
+    dependencyChecks = 0;
+    temporaryActiveGroupSorts = 0;
+    admittedKeyQueries = 0;
+    unboundedAdmittedKeyQueries = 0;
+    rows = 0;
+    const scope = request.scope ?? input.scope;
+    const context = runWithSessionTranscriptReadFence(request.admission, () => {
+      if (request.mode === "messages") {
+        return readSessionTranscriptContextMessages(scope, (messages, header, version) => ({
+          messages: [...messages],
+          header,
+          version,
+        }));
       }
-    },
-  );
+      if (request.mode === "seed") {
+        return readSessionTranscriptContextSeed(scope, request.seed!);
+      }
+      return readSessionTranscriptModelContext(scope, request.through, request.limits);
+    });
+    const continued = once(parentPort!, "message");
+    parentPort!.postMessage(
+      {
+        json: JSON.stringify(context),
+        navigationRows,
+        dependencyChecks,
+        temporaryActiveGroupSorts,
+        admittedKeyQueries,
+        unboundedAdmittedKeyQueries,
+        rows,
+      },
+      [],
+    );
+    await continued;
+  }
+}
+
+try {
+  if (input.standalone) {
+    await readRequests();
+  } else {
+    await withSqliteDatabaseAdmissionExchange(
+      (records, location, create, observed) =>
+        exchangeSqliteDatabaseAdmissions(input.admissionPort, records, location, create, observed),
+      readRequests,
+    );
+  }
 } finally {
   await closeOpenClawAgentDatabasesAsync();
   await closeOpenClawStateDatabaseAsync();

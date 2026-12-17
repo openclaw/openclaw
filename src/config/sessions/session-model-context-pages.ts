@@ -6,8 +6,13 @@ import {
 import { registerNodeSqliteDisposeCallback } from "../../infra/kysely-sync-cache-state.js";
 import { createSqliteQueryCache } from "../../infra/kysely-sync.js";
 import { LruCache } from "../../infra/lru-cache.js";
-import { sqlPublicationAnchor, type EngineConnection } from "../../infra/sql-connection.js";
 import {
+  isPostgresSqlConnection,
+  sqlPublicationAnchor,
+  type EngineConnection,
+} from "../../infra/sql-connection.js";
+import {
+  canShareSqliteDatabaseAdmissions,
   readSqliteDatabaseScopedWriteToken,
   readSqliteDatabaseWriteRevision,
   sqliteSessionIdWriteScope,
@@ -201,9 +206,26 @@ function appendRows(snapshot: NavigationSnapshot, rows: ModelContextNavigationRo
   return true;
 }
 
+export function readModelContextNavigationRevision(
+  database: EngineConnection,
+): number | "version-only" | undefined {
+  const revision = readSqliteDatabaseWriteRevision(database, { requireSettled: true });
+  // A standalone worker can predate this database. An inherited revision still
+  // counts, even without a relay, and an unsettled writer must block reuse.
+  if (
+    revision === undefined &&
+    !isPostgresSqlConnection(database) &&
+    !canShareSqliteDatabaseAdmissions() &&
+    readSqliteDatabaseWriteRevision(database) === undefined
+  ) {
+    return "version-only";
+  }
+  return revision;
+}
+
 export function readModelContextNavigationPages(params: {
   database: EngineConnection;
-  navigationWriteRevision: number | undefined;
+  navigationWriteRevision: ReturnType<typeof readModelContextNavigationRevision>;
   sessionId: string;
   version: SessionTranscriptContextVersion;
   through: number;
@@ -234,7 +256,7 @@ export function readModelContextNavigationPages(params: {
   // if no write spanned the read snapshot and receipt collection.
   const receiptsMatchSnapshot = () =>
     navigationWriteRevision !== undefined &&
-    navigationWriteRevision === readSqliteDatabaseWriteRevision(database, { requireSettled: true });
+    navigationWriteRevision === readModelContextNavigationRevision(database);
   const cacheable =
     version.generation !== null &&
     maxEvents !== undefined &&
@@ -242,11 +264,17 @@ export function readModelContextNavigationPages(params: {
     receiptsMatchSnapshot() &&
     (anchorId === undefined || existing === undefined || existing.anchorId !== undefined);
   let snapshot = cacheable ? existing : undefined;
+  const unchanged =
+    snapshot !== undefined &&
+    version.rawSeq !== null &&
+    version.updatedAt !== null &&
+    sameSessionTranscriptContextVersion(snapshot.version, version);
   if (
     snapshot?.sessionId !== sessionId ||
     snapshot.version.generation !== version.generation ||
     (maxEvents !== undefined && snapshot.maxEvents < maxEvents) ||
     snapshot.anchorId !== anchorId ||
+    (navigationWriteRevision === "version-only" && (snapshot.through !== through || !unchanged)) ||
     through < snapshot.through ||
     (anchorId !== undefined && anchorId !== snapshot.leafId)
   ) {
@@ -274,10 +302,6 @@ export function readModelContextNavigationPages(params: {
   if (snapshot) {
     // Refresh mutates the pages in place. Republish only after validating the receipts.
     cache.delete(sessionId);
-    const unchanged =
-      version.rawSeq !== null &&
-      version.updatedAt !== null &&
-      sameSessionTranscriptContextVersion(snapshot.version, version);
     let dirtyPages = 0;
     for (const [pageIndex, page] of snapshot.pages) {
       const token = readPageToken(pageIndex);

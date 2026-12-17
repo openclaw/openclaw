@@ -23,7 +23,6 @@ import {
   sqliteNumberSet,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
-import { readSqliteDatabaseWriteRevision } from "../../infra/sqlite-database-admission.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
@@ -54,6 +53,7 @@ import type {
 } from "./session-history-read.types.js";
 import {
   readModelContextNavigationPages,
+  readModelContextNavigationRevision,
   type ModelContextNavigationRow,
 } from "./session-model-context-pages.js";
 import {
@@ -323,13 +323,10 @@ export function readSessionTranscriptContextSeed(
 function withTranscriptNavigationSnapshot<T>(
   db: OpenClawAgentDatabase["db"],
   bounded: boolean,
-  read: (navigationWriteRevision: number | undefined) => T,
+  read: (navigationWriteRevision: ReturnType<typeof readModelContextNavigationRevision>) => T,
 ): T {
   // A nested read may already be pinned to rows older than the live cache receipts.
-  const revision =
-    bounded && !db.isTransaction
-      ? readSqliteDatabaseWriteRevision(db, { requireSettled: true })
-      : undefined;
+  const revision = bounded && !db.isTransaction ? readModelContextNavigationRevision(db) : undefined;
   return runSqliteReadSnapshotSync(db, () => read(revision), {
     operationLabel: "session context snapshot read",
   });

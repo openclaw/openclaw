@@ -19,6 +19,7 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   appendTranscriptEvent,
   appendTranscriptMessage,
+  upsertSessionEntryCore,
   waitForSessionTranscriptProjection,
 } from "./session-accessor.js";
 import { importSqliteSessionRowsBatch } from "./session-accessor.sqlite-import.js";
@@ -620,6 +621,39 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     }
   }),
 );
+
+it("reuses unchanged navigation for a database opened after a standalone worker starts", () =>
+  withOpenClawTestState({ label: "context-standalone" }, async (state) => {
+    const target = (agentId: string) => ({
+      agentId,
+      sessionId: agentId,
+      sessionKey: `agent:${agentId}:standalone`,
+      storePath: state.statePath(agentId, "transcript.sqlite"),
+    });
+    const scope = target("main");
+    const late = target("late");
+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const limits = { maxEvents: 10, maxBytes: 4096 };
+    const request = { scope: late, limits };
+    const [, first, repeated, changed] = await readWorker(
+      { scope, standalone: true, requests: [{ limits }, request, request, request] },
+      async (index) => {
+        if (index === 0) {
+          await upsertSessionEntryCore(late, { sessionId: late.sessionId, updatedAt: 1 });
+        }
+        if (index === 0 || index === 2) {
+          await appendTranscriptMessage(late, {
+            message: { role: "user", content: `message-${index}`, timestamp: index + 1 },
+          });
+        }
+      },
+    );
+    expect(first!.json).toContain("message-0");
+    expect(repeated!.json).toBe(first!.json);
+    expect(repeated!.navigationRows).toBe(0);
+    expect(changed!.navigationRows).toBeGreaterThan(0);
+    expect(changed!.json).toContain("message-2");
+  }));
 
 it("keeps discarded-prefix projected costs when there is no semantic boundary", () =>
   withOpenClawTestState({ label: "compacted-cost-counterexample" }, async (state) => {
