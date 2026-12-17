@@ -648,7 +648,7 @@ describe("createSlackMessageHandler", () => {
   });
 
   it.each([true, false])(
-    "routes replies after a buffered root starts (active: %s)",
+    "routes queued replies without native bookkeeping (active: %s)",
     async (active) => {
       await withOpenClawTestState({ label: "slack-buffered-root-routing" }, async () => {
         const cfg: OpenClawConfig = {
@@ -664,17 +664,15 @@ describe("createSlackMessageHandler", () => {
           message: rootMessage,
           chatType: "channel",
         });
-        const predecessor = createDeferred<boolean>();
         await testHandler({ ctx })(
           makeMessage("77.002", "reply", { channel_type: "channel", thread_ts: "77.001" }),
-          { turnAdoptionLifecycle: { ...lifecycle(), debouncePredecessor: predecessor.promise } },
+          { turnAdoptionLifecycle: lifecycle() },
         );
         const finishRoot = sessionRuns.registerSlackSessionRun(
           ctx,
           { channelId: rootMessage.channel, requestRootTs: rootMessage.ts },
           root.route,
         );
-        predecessor.resolve(true);
         if (!active) {
           finishRoot();
         }

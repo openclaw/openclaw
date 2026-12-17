@@ -275,9 +275,7 @@ export function createSlackMessageHandler(params: {
                     : surviving.flatMap(({ message }) => message.attachments ?? []),
                 [draftReplySession]:
                   last.replyRootSessionKey ??
-                  (last.buffered || last.opts.turnAdoptionLifecycle?.debouncePredecessor
-                    ? resolveReplyRootSessionKey(runtimeContext, last.message, last.opts.eventScope)
-                    : undefined),
+                  resolveReplyRootSessionKey(runtimeContext, last.message, last.opts.eventScope),
               };
               const sourceMessageIds = surviving.flatMap((entry) =>
                 entry.message.ts ? [entry.message.ts] : [],
