@@ -50,6 +50,8 @@ class QuickChatFixture(GatewayFixture):
         self.requests = []
         self.sends = []
         self.hold_next_ack = False
+        self.service_running = True
+        self.service_actions = []
         self.quickchat_window = None
         self.checks = []
         self.canvas_surface = f"http://127.0.0.1:{self.server_port}/__openclaw__/cap/quickchat-fixture"
@@ -60,7 +62,7 @@ class QuickChatFixture(GatewayFixture):
     def start(self):
         self.chrome.start()
         self.vault = start_private_vault(self.chrome)
-        super().start()
+        super().start(local_service=True)
 
     def request(self, client, frame):
         method = frame.get("method")
@@ -413,11 +415,36 @@ class QuickChatFixture(GatewayFixture):
             wait("Send message", ("button", "push button"), predicate=lambda node:
                  node.get_state_set().contains(Atspi.StateType.SENSITIVE))
         self.record("side answers and errors survive a textless final before acknowledgement")
+
+        draft = "Retry this draft after restarting the Gateway."
+        fill(draft)
+        self.hold_next_ack = True
+        click("Send message")
+        lost_ack = self.wait_for_send(8)
+        self.open_native_menu(app, "Stop Gateway")
+        wait("OpenClaw is standing by")
+        wait("Quick Chat message", ("entry", "text", "text entry"), predicate=lambda node:
+             node.get_state_set().contains(Atspi.StateType.EDITABLE))
+        if value() != draft:
+            raise RuntimeError("Stopping the Gateway discarded the unacknowledged draft")
+        self.open_native_menu(app, "Start Gateway")
+        wait("Send message", ("button", "push button"), predicate=lambda node:
+             node.get_state_set().contains(Atspi.StateType.SENSITIVE))
+        if value() != draft or self.service_actions != ["stop", "start"]:
+            raise RuntimeError("Tray Stop/Start did not preserve the unchanged draft")
+        click("Send message")
+        retried = self.wait_for_send(9)
+        for key in ("message", "sessionKey", "agentId", "idempotencyKey"):
+            if retried.get(key) != lost_ack.get(key):
+                raise RuntimeError(f"Tray Stop/Start changed the lost-ack retry's {key}")
+        self.reply(retried, "The original draft was retried.", "final")
+        wait("The original draft was retried.")
+        self.record("tray Stop/Start retains the lost-ack draft's send identity and target")
         if self.failure:
             raise RuntimeError(self.failure)
         self.passed = True
 
-    def close(self):
+    def disconnect_clients(self):
         with self.lock:
             clients = list(self.clients)
         for client in clients:
@@ -425,6 +452,9 @@ class QuickChatFixture(GatewayFixture):
                 client.connection.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
+
+    def close(self):
+        self.disconnect_clients()
         self.shutdown()
         self.server_close()
         self.server_thread.join(timeout=5)
@@ -437,6 +467,7 @@ class QuickChatFixture(GatewayFixture):
                           for send in self.sends], "failure": self.failure,
                 "widgetLoads": self.widget_loads, "widgetState": self.widget_state,
                 "widgetHitWindows": self.widget_hit_windows,
+                "serviceActions": self.service_actions,
             }, indent=2) + "\n")
 
 
@@ -460,14 +491,17 @@ class QuickChatHandler(FixtureHandler):
         accept = base64.b64encode(hashlib.sha1(
             (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode(),
         ).digest()).decode()
-        self.send_response(101)
-        self.send_header("Upgrade", "websocket")
-        self.send_header("Connection", "Upgrade")
-        self.send_header("Sec-WebSocket-Accept", accept)
-        self.end_headers()
-        self.connection.settimeout(90)
-        self.write_lock = threading.Lock()
         with self.server.lock:
+            if not self.server.service_running:
+                self.reply(503)
+                return
+            self.send_response(101)
+            self.send_header("Upgrade", "websocket")
+            self.send_header("Connection", "Upgrade")
+            self.send_header("Sec-WebSocket-Accept", accept)
+            self.end_headers()
+            self.connection.settimeout(90)
+            self.write_lock = threading.Lock()
             self.server.clients.add(self)
         try:
             self.send_json({"type": "event", "event": "connect.challenge", "payload": {
@@ -493,15 +527,36 @@ class QuickChatHandler(FixtureHandler):
             self.close_connection = True
 
     def do_POST(self):
-        if self.path != "/fixture/widget-state":
+        if self.path not in ("/fixture/widget-state", "/fixture/service"):
             self.reply(404)
             return
         length = int(self.headers.get("Content-Length", "0"))
         if length <= 0 or length > 1024:
             self.reply(400)
             return
+        body = self.rfile.read(length)
+        if self.path == "/fixture/service":
+            command = body.decode()
+            with self.server.lock:
+                if command in ("gateway stop --json --force", "gateway start --json"):
+                    action = command.split()[1]
+                    self.server.service_actions.append(action)
+                    self.server.service_running = action == "start"
+                    if not self.server.service_running:
+                        self.server.disconnect_clients()
+                    response = {"ok": True}
+                elif command == "gateway status --json":
+                    running = self.server.service_running
+                    response = {"service": {"loaded": True, "runtime": {
+                        "status": "running" if running else "stopped",
+                    }}, "rpc": {"ok": running}}
+                else:
+                    self.reply(400)
+                    return
+            self.reply(200, json.dumps(response).encode(), "application/json")
+            return
         with self.server.lock:
-            self.server.widget_state = json.loads(self.rfile.read(length))
+            self.server.widget_state = json.loads(body)
         self.reply(204)
 
     def read_exact(self, count):

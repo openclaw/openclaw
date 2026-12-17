@@ -236,26 +236,30 @@ class GatewayFixture(ThreadingHTTPServer):
         )}
         self.server_thread = threading.Thread(target=self.serve_forever, daemon=True)
 
-    def start(self):
+    def start(self, *, local_service=False):
         config = Path.home() / ".openclaw/openclaw.json"
         config.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         if config.exists():
             raise RuntimeError("Inline fixture requires the driver's empty private HOME")
-        config.write_text(json.dumps({"gateway": {"mode": "remote", "remote": {
+        gateway = {"mode": "local", "port": self.server_port} if local_service else {"mode": "remote", "remote": {
             "transport": "direct", "url": f"ws://127.0.0.1:{self.server_port}/fixture/",
-        }}}))
+        }}
+        config.write_text(json.dumps({"gateway": gateway}))
         config.chmod(0o600)
-        # The read-only fixture CLI describes the same isolated Gateway.
-        # Unexpected service or installation commands remain failures.
+        # Service commands require an opted-in fixture handler; remote fixtures stay read-only.
         cli = config.parent / "bin/openclaw"
         cli.parent.mkdir(mode=0o700)
         dashboard_url = f"http://127.0.0.1:{self.server_port}/fixture/"
         cli.write_text(
             "#!/usr/bin/python3\n"
-            "import json, sys\n"
+            "import json, sys, urllib.request\n"
             "command = ' '.join(sys.argv[1:])\n"
             "if command == '--version':\n"
             "    print('OpenClaw inline fixture')\n"
+            f"elif {local_service!r} and command in ('gateway status --json', 'gateway stop --json --force', 'gateway start --json'):\n"
+            f"    request = urllib.request.Request({'http://127.0.0.1:' + str(self.server_port) + '/fixture/service'!r}, data=command.encode())\n"
+            "    with urllib.request.urlopen(request, timeout=5) as response:\n"
+            "        print(response.read().decode())\n"
             "elif command == 'gateway status --json':\n"
             "    print(json.dumps({'service': {'loaded': True, 'runtime': {'status': 'running'}}, 'rpc': {'ok': True}}))\n"
             "elif command == 'dashboard --json --no-open':\n"
