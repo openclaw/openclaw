@@ -2016,10 +2016,18 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
     const starts = tunnel.start.mock.calls.length;
     f.release();
     await service.reconcileRuntimePolicy();
-    expect(service.status()).toEqual({ state: "standby", reason: "held_elsewhere" });
+    expect(service.status()).toEqual({
+      state: "standby",
+      reason: "held_elsewhere",
+      hostname: "example.test",
+    });
     f.stale(true);
     await service.reconcileRuntimePolicy();
-    expect(service.status()).toEqual({ state: "standby", reason: "stale" });
+    expect(service.status()).toEqual({
+      state: "standby",
+      reason: "stale",
+      hostname: "example.test",
+    });
     expect(tunnel.start.mock.calls.length).toBe(starts);
     f.stale(false);
     f.rotate();

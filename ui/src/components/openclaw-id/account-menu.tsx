@@ -194,7 +194,9 @@ function standbyRow(status: OpenClawIdStatusResult): MenuEntry | null {
     "standby",
     t(`openclawId.${label ?? "standbyChecking"}`),
     quiet ? "radio" : "alertTriangle",
-    t(`openclawId.${label ?? "standbyChecking"}Detail`, { hostname: status.link.hostname ?? "" }),
+    t(`openclawId.${label ?? "standbyChecking"}Detail`, {
+      hostname: status.status.hostname ?? status.link.hostname ?? t("openclawId.thisClaw"),
+    }),
     undefined,
     !quiet,
   );
@@ -268,7 +270,10 @@ export function openClawIdMenuEntries(
     ];
   }
   const card: MenuEntry[] = [];
-  if (status.channel === "tunnel") {
+  const standby = status.channel === "local_operator" ? standbyRow(status) : null;
+  if (standby) {
+    card.push(standby);
+  } else if (status.channel === "tunnel") {
     const connection = status.connection;
     const detail =
       connection?.kind === "owner"
@@ -286,10 +291,7 @@ export function openClawIdMenuEntries(
     card.push(statusRow("encrypted", t("openclawId.encryptedConnection"), "lock", detail));
   } else if (status.link.linked && status.link.hostname && openClawIdAccount()) {
     const local = status.channel === "local_operator";
-    const standby = standbyRow(status);
-    if (standby) {
-      card.push(standby);
-    } else if (local && status.status.state !== "keys_refused") {
+    if (local && status.status.state !== "keys_refused") {
       card.push({
         id: COPY_LINK,
         label: t("openclawId.copyRemoteLink"),

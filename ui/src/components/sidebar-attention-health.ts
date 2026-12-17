@@ -76,7 +76,9 @@ function buildOpenClawIdStandbyAttention(
     dismissal: null,
     signature: JSON.stringify([status.link.clawId, reason]),
     label: t(`openclawId.${label}`),
-    detail: t(`openclawId.${label}Detail`, { hostname: status.link.hostname ?? "" }),
+    detail: t(`openclawId.${label}Detail`, {
+      hostname: status.status.hostname ?? status.link.hostname ?? t("openclawId.thisClaw"),
+    }),
     action: { kind: "openClawIdStandby" },
   };
 }

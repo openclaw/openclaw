@@ -318,7 +318,12 @@ export function createOpenClawIdService(params: {
       status = { state: "unconfigured", missing: settings.missing };
       return;
     }
-    const standby = live && registrationStandby(live.registration.status());
+    const standby =
+      live &&
+      registrationStandby(
+        live.registration.status(),
+        owner.current()?.client_trust?.publicBinding?.hostname,
+      );
     if (standby) {
       await stopRuntime();
       status = standby;
@@ -354,7 +359,12 @@ export function createOpenClawIdService(params: {
       const runtimeSignal = lifecycle.signal;
       const browser = live;
       const lostDuringStartup = () =>
-        browser ? registrationStandby(browser.registration.status()) : null;
+        browser
+          ? registrationStandby(
+              browser.registration.status(),
+              owner.current()?.client_trust?.publicBinding?.hostname,
+            )
+          : null;
       const lost = lostDuringStartup();
       if (lost) {
         status = lost;
@@ -934,15 +944,19 @@ export function createOpenClawIdService(params: {
 
 export type OpenClawIdService = ReturnType<typeof createOpenClawIdService>;
 
-function registrationStandby(lease: RegistrationLeaseState): OpenClawIdStatus | null {
+function registrationStandby(
+  lease: RegistrationLeaseState,
+  hostname: string | undefined,
+): OpenClawIdStatus | null {
+  const where = hostname ? { hostname } : {};
   switch (lease.state) {
     case "held":
       return null;
     case "stale":
     case "held_elsewhere":
     case "unreachable":
-      return { state: "standby", reason: lease.state };
+      return { state: "standby", reason: lease.state, ...where };
     default:
-      return { state: "standby", reason: "checking" };
+      return { state: "standby", reason: "checking", ...where };
   }
 }

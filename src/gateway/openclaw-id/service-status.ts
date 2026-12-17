@@ -13,7 +13,11 @@ export type OpenClawIdStatus =
    * `stale`: this copy is older than Discovery's state. `unreachable`: Discovery did not answer.
    * `checking`: the first answer is pending.
    */
-  | { state: "standby"; reason: "held_elsewhere" | "stale" | "unreachable" | "checking" };
+  | {
+      state: "standby";
+      reason: "held_elsewhere" | "stale" | "unreachable" | "checking";
+      hostname?: string;
+    };
 
 export function openClawIdTunnelStatus(tunnel: TunnelSupervisorStatus): OpenClawIdStatus {
   return tunnel.state === "key_refused"

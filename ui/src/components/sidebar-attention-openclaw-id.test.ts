@@ -161,7 +161,11 @@ it.each([
   ],
   ["stale", "This copy of the claw is out of date", "Stop this Gateway"],
 ] as const)("explains a %s standby copy ahead of key warnings", async (reason, label, fix) => {
-  setup(async () => ({ ...status, status: { state: "standby", reason } }));
+  setup(async () => ({
+    ...status,
+    link: { linked: false },
+    status: { state: "standby", reason, hostname: "test.claw.example" },
+  }));
   await waitForFast(() =>
     expect(store?.entries).toMatchObject([
       {
