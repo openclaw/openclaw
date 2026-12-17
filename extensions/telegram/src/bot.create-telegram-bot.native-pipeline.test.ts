@@ -443,32 +443,42 @@ it("re-answers a durable callback after a new bot loses the prior admission stat
   }
 });
 
+function privateTopicRoutes(): OpenClawConfig {
+  const binding = (agentId: string, id: string) => ({
+    agentId,
+    match: { channel: "telegram", peer: { kind: "direct" as const, id } },
+  });
+  return {
+    commands: { native: true },
+    agents: { ownership: "explicit", entries: { owner: {}, main: {}, ops: {}, support: {} } },
+    bindings: [
+      { agentId: "owner", match: { channel: "telegram", accountId: "default" } },
+      binding("main", String(chat.id)),
+      binding("ops", `${chat.id}:topic:77`),
+    ],
+  };
+}
+
 it.each([
-  ["hello", false],
-  ["/status", false],
-  ["hello", true],
-  ["/status", true],
+  ["hello", false, false],
+  ["/status", false, false],
+  ["hello", true, false],
+  ["/status", true, false],
+  ["hello", false, true],
+  ["/status", false, true],
+  ["hello", true, true],
+  ["/status", true, true],
+  ["/reset", false, true],
 ] as const)(
-  "distinguishes a private reply from a topic with the same ID for %s with agent override %s",
-  async (text, override) => {
-    const binding = (agentId: string, id: string) => ({
-      agentId,
-      match: { channel: "telegram", peer: { kind: "direct" as const, id } },
-    });
+  "distinguishes a private reply from a topic with the same ID for %s, override %s, capable %s",
+  async (text, override, enabled) => {
     const bot = await configuredBot(
       {
         ...openUnstreamed,
         ...(override && { direct: { [chat.id]: { topics: { "77": { agentId: "support" } } } } }),
       },
-      {
-        commands: { native: true },
-        agents: { ownership: "explicit", entries: { owner: {}, main: {}, ops: {}, support: {} } },
-        bindings: [
-          { agentId: "owner", match: { channel: "telegram", accountId: "default" } },
-          binding("main", String(chat.id)),
-          binding("ops", `${chat.id}:topic:77`),
-        ],
-      },
+      privateTopicRoutes(),
+      enabled,
     );
     for (const topic of [false, true]) {
       const message = commandMessage(text);
@@ -487,12 +497,31 @@ it.each([
       [`telegram:${chat.id}`, "77"],
       [`telegram:${chat.id}:topic:77`, "77"],
     ]);
+    if (text === "/reset") {
+      expect(harness.replySpy.mock.calls.map(([ctx]) => ctx.CommandSource)).toEqual(["native", "native"]);
+    }
+    const suffix = `:thread:${chat.id}:77`;
     expect(harness.replySpy.mock.calls.map(([ctx]) => ctx.SessionKey)).toEqual([
-      override ? "agent:support:main" : "agent:main:main",
-      `agent:${override ? "support" : "ops"}:main:thread:${chat.id}:77`,
+      `agent:${override ? "support" : "main"}:main${enabled ? suffix : ""}`,
+      `agent:${override ? "support" : "ops"}:main${suffix}`,
     ]);
   },
 );
+
+it("uses the native private topic flag for model callbacks on a capable bot", async () => {
+  const bot = await configuredBot(openUnstreamed, privateTopicRoutes(), true);
+  for (const native of [false, true]) {
+    const query = callback(`model-${native}`, "mdl_prov", "dm", nextTelegramTestMessageId());
+    await bot.handleUpdate({
+      update_id: nextTelegramTestMessageId(),
+      callback_query: {
+        ...query,
+        message: { ...query.message, message_thread_id: 77, ...(native && { is_topic_message: true as const }) },
+      },
+    });
+  }
+  expect(harness.buildModelsProviderData.mock.calls.map(([,agentId])=>agentId)).toEqual(["main","ops"]);
+});
 
 it.each([
   { enabled: false, reply: true },

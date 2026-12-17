@@ -172,7 +172,7 @@ export const buildTelegramMessageContext = async ({
     msg,
   );
   const conversationRoute = await resolveTelegramConversationRoute({
-    botHasTopicsEnabled,
+    isDmTopic,
     cfg,
     accountId: account.accountId,
     chatId,

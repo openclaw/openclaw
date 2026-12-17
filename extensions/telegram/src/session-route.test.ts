@@ -156,7 +156,7 @@ describe("telegram session route", () => {
         chatId: 12345,
         isGroup: false,
         threadSpec: { id: 21, scope: "dm" },
-        botHasTopicsEnabled: true,
+        isDmTopic: true,
         senderId: 12345,
       });
       const inboundSessionKey = resolveTelegramTargetSession({
@@ -389,7 +389,7 @@ describe("inspectTelegramConversationRouteOwner", () => {
         accountId: "staff",
         chatId: 456,
         isGroup: false,
-        botHasTopicsEnabled: true,
+        isDmTopic: true,
       };
       const topic = { ...chat, threadSpec: { scope: "dm" as const, id: 77 } };
       const inspect = (target: string) =>
@@ -401,7 +401,7 @@ describe("inspectTelegramConversationRouteOwner", () => {
       const reply = await resolveTelegramConversationRoute({
         ...topic,
         senderId: 456,
-        botHasTopicsEnabled: false,
+        isDmTopic: false,
       });
       expect(reply.route).toMatchObject({ agentId: "main", matchedBy: "binding.peer" });
       const inbound = await resolveTelegramConversationRoute({ ...topic, senderId: 456 });
@@ -806,11 +806,14 @@ describe("Telegram conversation bindings", () => {
           ? inspectTelegramConversationRouteAsync
           : resolveTelegramConversationRoute;
         if (topic === 42) {
-          const reply = await resolve({ ...params, threadSpec, botHasTopicsEnabled: false });
+          const reply = await resolve({ ...params, threadSpec, isDmTopic: false });
           expect(reply.bindingMode.kind).toBe("none");
           expect(reply.route.sessionKey).toBe("agent:main:main");
+          expect(resolveTelegramTargetSession({
+            ...params, ...reply, dmThreadId: topic, botHasTopicsEnabled: true,
+          })).toBe("agent:main:main:thread:1234:42");
         }
-        const resolved = await resolve({ ...params, threadSpec, botHasTopicsEnabled: true });
+        const resolved = await resolve({ ...params, threadSpec, isDmTopic: true });
         expect(
           resolveTelegramTargetSession({
             ...params,

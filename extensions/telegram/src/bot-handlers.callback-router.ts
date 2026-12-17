@@ -363,8 +363,7 @@ export function createTelegramCallbackRouter({
           chatId,
           isGroup,
           threadSpec,
-          botHasTopicsEnabled: resolveTelegramDmTopicMode(ctx.me, callbackMessage)
-            .botHasTopicsEnabled,
+          ...resolveTelegramDmTopicMode(ctx.me, callbackMessage),
           senderId,
           runtimeCfg,
         });

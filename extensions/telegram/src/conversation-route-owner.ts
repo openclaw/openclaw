@@ -81,7 +81,7 @@ export async function prepareTelegramConversationRouteOwnersAsync(
         accountId,
         chatId,
         isGroup: conversation.kind !== "direct",
-        botHasTopicsEnabled: threadSpec.scope === "dm",
+        isDmTopic: threadSpec.scope === "dm",
         threadSpec,
         senderId: peer?.chatId,
         topicAgentId: topicConfig?.agentId,

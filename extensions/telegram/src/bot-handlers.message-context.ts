@@ -59,6 +59,7 @@ export type ResolveTelegramSessionStateParams = {
   isGroup: boolean;
   threadSpec: TelegramThreadSpec;
   botHasTopicsEnabled?: boolean;
+  isTopicMessage?: boolean;
   senderId?: string | number;
   runtimeCfg: OpenClawConfig;
 };
@@ -159,6 +160,7 @@ export function createTelegramMessageSessionRuntime({
     );
     const { route, bindingMode } = await resolveTelegramConversationRoute({
       ...params,
+      isDmTopic: params.isTopicMessage,
       cfg: params.runtimeCfg,
       accountId,
       topicAgentId: topicConfig?.agentId,

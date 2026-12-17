@@ -295,7 +295,7 @@ export function createTelegramEventBindings({
         const botHasTopicsEnabled =
           cached?.isTopicMessage === true || resolveTelegramBotHasTopicsEnabled(ctx.me);
         const conversationRoute = await resolveTelegramConversationRoute({
-          botHasTopicsEnabled,
+          isDmTopic: cached?.isTopicMessage,
           cfg: eventAuthContext.cfg,
           accountId,
           chatId,

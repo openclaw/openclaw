@@ -432,6 +432,26 @@ describe("registerTelegramReactionHandler forum topic recovery", () => {
     },
   );
 
+  it.each([[false, "main"], [true, "ops"]] as const)(
+    "selects private reaction bindings using the cached topic flag %s on a capable bot",
+    async (native, agent) => {
+      cacheThread("dm", native);
+      enqueueRoutedSystemEvent.mockImplementation(enqueueActualSystemEvent);
+      const cfg: OpenClawConfig = {
+        ...buildTelegramConfig(),
+        agents: { entries: { main: {}, ops: {} } },
+        bindings: [
+          {agentId:"main",match:{channel:"telegram",peer:{kind:"direct",id:"5678"}}},
+          {agentId:"ops",match:{channel:"telegram",peer:{kind:"direct",id:"5678:topic:77"}}},
+        ],
+        session: { dmScope: "per-channel-peer" },
+      };
+      await registerHandler(cfg)({...privateTopicReaction(),me:{has_topics_enabled:true}});
+      expect(enqueueRoutedSystemEvent).toHaveBeenCalledOnce();
+      expect(peekSystemEventEntries(`agent:${agent}:telegram:direct:5678:thread:5678:77`)).toEqual([privateTopicEvent()]);
+    },
+  );
+
   it("rechecks DM access after the private-topic message was cached", async () => {
     cacheThread("dm", true);
     enqueueRoutedSystemEvent.mockImplementation(enqueueActualSystemEvent);
