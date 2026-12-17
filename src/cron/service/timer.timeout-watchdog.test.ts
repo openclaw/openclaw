@@ -18,7 +18,7 @@ import { inspectActiveCronRunReceipt } from "../store/run-receipt-store.test-sup
 import type { CronJob } from "../types.js";
 import { getSuspensionVisibleCronTaskRunCount } from "./active-run-cancellation.js";
 import { resetActiveCronTaskRunsForTests } from "./active-run-cancellation.test-support.js";
-import { stop } from "./ops-lifecycle.js";
+import { handOver, stop } from "./ops-lifecycle.js";
 import { update } from "./ops-mutations.js";
 import type { CronServiceDeps, CronServiceState } from "./state.js";
 import { executeJobCoreWithTimeout } from "./timer-job-runner.js";
@@ -448,6 +448,7 @@ it.each([
   { recurring: true, effects: false, edit: false, alert: false, pause: false },
   { recurring: true, effects: true, edit: false, alert: false, pause: false },
   { recurring: true, effects: true, edit: true, alert: false, pause: false },
+  { recurring: true, effects: true, edit: false, alert: false, pause: true },
   { recurring: false, effects: true, edit: false, alert: true, pause: false },
   { recurring: false, effects: true, edit: false, alert: false, pause: true },
   { recurring: false, effects: true, edit: true, alert: false, pause: true },
@@ -496,6 +497,10 @@ it.each([
       expect(runner.run).toHaveBeenCalledTimes(1);
       if (pause) {
         await update(state, job.id, { enabled: false });
+        if (recurring) {
+          vi.setSystemTime(SCHEDULED_AT + 90_000);
+          await update(state, job.id, { enabled: true });
+        }
       }
       if (edit) {
         await update(state, job.id, {
@@ -513,7 +518,7 @@ it.each([
           inspectActiveCronRunReceipt({ storePath: state.deps.storePath, jobId: job.id }),
         ).toBeUndefined(),
       );
-      if (pause) {
+      if (pause && !recurring) {
         if (!edit) {
           await vi.waitFor(() => expect(jobState().oneShotEnded).toBe(true));
         }
@@ -523,13 +528,15 @@ it.each([
         await update(state, job.id, { enabled: true });
       }
       const expectedNext =
-        pause && edit
-          ? SCHEDULED_AT + 120_000
-          : edit
-            ? editedNext
-            : recurring
-              ? SCHEDULED_AT + 60_000
-              : undefined;
+        pause && recurring
+          ? editedNext
+          : pause && edit
+            ? SCHEDULED_AT + 120_000
+            : edit
+              ? editedNext
+              : recurring
+                ? SCHEDULED_AT + 60_000
+                : undefined;
       if (effects) {
         await vi.waitFor(() => expect(jobState().nextRunAtMs).toBe(expectedNext));
       }
@@ -568,21 +575,31 @@ it.each([
 );
 
 it.each([
-  { effects: false, edit: false, recurring: false },
-  { effects: true, edit: false, recurring: false },
-  { effects: true, edit: true, recurring: false },
-  { effects: true, edit: false, recurring: true },
+  { effects: false, edit: false, recurring: false, direct: false, handover: false },
+  { effects: true, edit: false, recurring: false, direct: false, handover: false },
+  { effects: true, edit: true, recurring: false, direct: false, handover: false },
+  { effects: true, edit: false, recurring: true, direct: false, handover: false },
+  { effects: true, edit: false, recurring: true, direct: true, handover: false },
+  { effects: false, edit: false, recurring: false, direct: false, handover: true },
+  { effects: true, edit: false, recurring: false, direct: false, handover: true },
 ])(
-  "waits for terminal execution settlement before owner repair (effects: $effects, edited: $edit, recurring: $recurring)",
-  async ({ effects, edit, recurring }) => {
-    const job = agentJob(`terminal-repair-settlement-${effects}-${edit}-${recurring}`, 1);
+  "waits for terminal execution settlement before owner repair (effects: $effects, edited: $edit, recurring: $recurring, direct: $direct, handover: $handover)",
+  async ({ effects, edit, recurring, direct, handover }) => {
+    const job = agentJob(
+      `terminal-repair-settlement-${effects}-${edit}-${recurring}-${direct}-${handover}`,
+      1,
+    );
     if (recurring) {
       job.schedule = { kind: "every", everyMs: 60_000, anchorMs: SCHEDULED_AT };
     }
     job.state.consecutiveErrors = 3;
     job.owner = { agentId: "main", sessionKey: "agent:main:owner" };
     job.delivery = { mode: "announce", channel: "telegram", to: "synthetic-owner" };
-    job.failureAlert = { after: 1, cooldownMs: 24 * 60 * 60_000 };
+    job.failureAlert = {
+      after: 1,
+      cooldownMs: 24 * 60 * 60_000,
+      ...(direct ? { channel: "telegram", to: "synthetic-direct" } : {}),
+    };
     const repair = vi.fn<NonNullable<CronServiceDeps["runCronFailureRepair"]>>(async () => {});
     const alert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(async () => {});
     const runner = pendingRunner();
@@ -612,6 +629,12 @@ it.each([
       expect(jobState().consecutiveErrors).toBe(4);
       expect(requireJob(state, job.id).enabled).toBe(recurring);
       expect(repair).not.toHaveBeenCalled();
+      if (direct) {
+        await vi.waitFor(() => expect(alert).toHaveBeenCalledOnce());
+      }
+      if (handover) {
+        handOver(state);
+      }
       const replacementAt = Date.now() + 120_000;
       if (edit) {
         await update(state, job.id, {
@@ -642,9 +665,11 @@ it.each([
         expect(repair).not.toHaveBeenCalled();
       } else {
         await vi.waitFor(() => expect(repair).toHaveBeenCalledOnce());
-        await vi.waitFor(() =>
-          expect(jobState().lastFailureNotificationDeliveryStatus).toBe("delivered"),
-        );
+        if (!handover) {
+          await vi.waitFor(() =>
+            expect(jobState().lastFailureNotificationDeliveryStatus).toBe("delivered"),
+          );
+        }
         expect(alert).not.toHaveBeenCalled();
       }
       expect(jobState().consecutiveErrors).toBe(expectedErrors);

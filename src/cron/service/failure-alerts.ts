@@ -626,6 +626,7 @@ function maybeEmitFailureAlert(
     delivery?: CronDeliveryTrace;
     terminalOneShot?: boolean;
     hadPotentialSideEffects?: boolean;
+    sideEffectCorrection?: boolean;
     previousAlertNotDelivered?: boolean;
     deferredNotifications: DeferredCronNotifications;
   },
@@ -732,7 +733,7 @@ function maybeEmitFailureAlert(
   const incident = repair
     ? { signature: REPAIR_SIGNATURE, scope: failureRecoveryScope(params.failureNotificationDetail) }
     : failureIncident({ ...params, route: alertConfig });
-  if (terminal || (repairPending && !repair)) {
+  if (terminal || params.sideEffectCorrection || (repairPending && !repair)) {
     startFailureAlertCycle(params.job, incident, state.deps.nowMs());
   } else {
     const notification = requestFailureNotification(
@@ -826,6 +827,7 @@ export function finalizeCronFailureNotifications(
     };
     completionStatus: CronCompletionStatus;
     terminalOneShot?: boolean;
+    sideEffectCorrection?: boolean;
     pendingTransientRetry?: boolean;
     previousAlertNotDelivered?: boolean;
     replay?: boolean;
@@ -862,6 +864,7 @@ export function finalizeCronFailureNotifications(
       errorReason: params.job.state.lastErrorReason,
       terminalAuthRecovery: params.result.terminalAuthRecovery,
       hadPotentialSideEffects: params.result.hadPotentialSideEffects,
+      sideEffectCorrection: params.sideEffectCorrection,
       failureNotificationDetail: params.result.failureNotificationDetail,
       runAtMs: params.result.startedAt,
       delivery: params.result.delivery,
