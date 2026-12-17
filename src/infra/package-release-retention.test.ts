@@ -31,6 +31,11 @@ afterEach(() => {
 });
 
 const noOpenRuns = async () => [];
+const LEASED_MANIFEST = JSON.stringify({
+  name: "openclaw",
+  version: "1.0.0",
+  openclaw: { releaseLeaseProtocol: 1 },
+});
 const releasesOf = (prefix: string) =>
   fs
     .readdirSync(path.join(prefix, "releases"))
@@ -83,10 +88,7 @@ function createGitRepository() {
       },
     );
   git("init", "--quiet");
-  fs.writeFileSync(
-    path.join(repo, "package.json"),
-    JSON.stringify({ name: "openclaw", version: "1.0.0" }),
-  );
+  fs.writeFileSync(path.join(repo, "package.json"), LEASED_MANIFEST);
   fs.writeFileSync(path.join(repo, ".gitignore"), "node_modules/\ndist/\n");
   git("add", ".");
   git("commit", "--quiet", "-m", "fixture");
@@ -113,12 +115,16 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
       "repair",
       "private",
       "linked",
+      "unleased",
       ".staging-new",
     ];
     for (const id of [...surplus, ...kept]) {
       fixture.addRelease(id, "2026.12.1");
     }
     const root = fixture.releaseRoot;
+    for (const id of surplus) {
+      fs.writeFileSync(path.join(root(id), "package.json"), LEASED_MANIFEST);
+    }
     const archive = path.join(dir, "archive.tgz");
     const link = path.join(prefix, "releases", "source", "link.tgz");
     fs.writeFileSync(archive, "archive");

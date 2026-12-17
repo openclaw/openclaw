@@ -216,7 +216,10 @@ it("shortens grace only for preparation with a v2 trial and protects both trial 
   const root = (id: string) => path.join(dir, "releases", id, "openclaw");
   for (const id of ["selected", "target", "previous", "running", "surplus"]) {
     await fs.mkdir(root(id), { recursive: true });
-    await fs.writeFile(path.join(root(id), "package.json"), '{"name":"openclaw"}');
+    await fs.writeFile(
+      path.join(root(id), "package.json"),
+      '{"name":"openclaw","openclaw":{"releaseLeaseProtocol":1}}',
+    );
   }
   await switchLink(root("selected"), dir);
   const prepare = () =>

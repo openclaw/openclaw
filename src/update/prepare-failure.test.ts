@@ -461,7 +461,10 @@ it.each(["normal", "failure", "systemd", "archive", "override"])(
     const serving = path.join(prefix, "releases", "serving", "openclaw");
     const surplus = path.join(prefix, "releases", "surplus", "openclaw");
     await fs.mkdir(surplus, { recursive: true });
-    await fs.writeFile(path.join(surplus, "package.json"), '{"name":"openclaw"}');
+    await fs.writeFile(
+      path.join(surplus, "package.json"),
+      '{"name":"openclaw","openclaw":{"releaseLeaseProtocol":1}}',
+    );
     await exec("git", ["-C", checkout, "worktree", "add", "--detach", serving, "HEAD"]);
     await fs.mkdir(path.join(serving, "dist"));
     await fs.writeFile(
@@ -546,7 +549,10 @@ it("settles the serving trial before retiring foreign unfinished runs", async ()
   const checkout = path.join(prefix, "releases", "serving", "openclaw");
   const surplus = path.join(prefix, "releases", "surplus", "openclaw");
   await fs.mkdir(surplus, { recursive: true });
-  await fs.writeFile(path.join(surplus, "package.json"), '{"name":"openclaw"}');
+  await fs.writeFile(
+    path.join(surplus, "package.json"),
+    '{"name":"openclaw","openclaw":{"releaseLeaseProtocol":1}}',
+  );
   const allocate = updateStore.allocateStaging;
   vi.spyOn(updateStore, "allocateStaging").mockImplementationOnce(async (...args) => {
     await expect(fs.stat(surplus)).rejects.toMatchObject({ code: "ENOENT" });

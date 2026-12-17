@@ -316,7 +316,7 @@ function namedBy(run: UpdateRunRecord): string[] {
   ].filter((root) => root !== undefined);
 }
 
-async function isPublishedRelease(prefix: string, roots: string[]): Promise<boolean> {
+async function declaresReleaseLeases(prefix: string, roots: string[]): Promise<boolean> {
   const physicalPrefix = await fs.realpath(prefix);
   for (const root of roots) {
     const physicalRoot = await fs.realpath(root).catch(ignoreMissingPath);
@@ -326,7 +326,9 @@ async function isPublishedRelease(prefix: string, roots: string[]): Promise<bool
     const manifest = path.join(physicalRoot, "package.json");
     if (
       (await fs.lstat(manifest).catch(ignoreMissingPath))?.isFile() &&
-      (await tryReadJson<{ name?: unknown }>(manifest))?.name === "openclaw"
+      (await tryReadJson<{ name?: unknown; openclaw?: { releaseLeaseProtocol?: unknown } }>(
+        manifest,
+      ).then((pkg) => pkg?.name === "openclaw" && pkg.openclaw?.releaseLeaseProtocol === 1))
     ) {
       return true;
     }
@@ -458,7 +460,7 @@ export async function collectPackageReleases(params: {
     try {
       if (
         young &&
-        !(await isPublishedRelease(releasePrefix, packageRootsIn(releasePrefix, selected)))
+        !(await declaresReleaseLeases(releasePrefix, packageRootsIn(releasePrefix, selected)))
       ) {
         continue;
       }
