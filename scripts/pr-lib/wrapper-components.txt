@@ -259,6 +259,7 @@ scripts/lib/package-lifecycle-marker.mjs
 scripts/lib/pinned-bun.mts
 scripts/lib/plain-gh.mjs
 scripts/lib/plain-gh.sh
+scripts/lib/pnpm-lockfile-documents.mjs
 scripts/lib/record-shared.mjs
 scripts/lib/release-changelog.mjs
 scripts/lib/release-version.mjs
