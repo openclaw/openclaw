@@ -849,6 +849,7 @@ describe("Telegram registered action authority and input contracts", () => {
 
   it("discovers an enabled topic from an account-specific Telegram peer binding alone", async () => {
     cfg.channels!.telegram!.accounts = {
+      ops: { botToken: "789013:topic-list-fixture" },
       alerts: { botToken: "654321:topic-list-fixture" },
       other: { botToken: "789012:topic-list-fixture" },
     };
@@ -860,6 +861,7 @@ describe("Telegram registered action authority and input contracts", () => {
         ["alerts", "-1001:topic:34"],
         ["alerts", "-1002:topic:35"],
         ["alerts", "-1001:direct-topic:36"],
+        ["alerts", "-1001:Direct-Topic:40"],
         ["alerts", "*"],
         ["*", "-1001:topic:38"],
         ["other", "telegram:group:-1001:37"],
@@ -868,9 +870,19 @@ describe("Telegram registered action authority and input contracts", () => {
       agentId: "main",
       match: { channel: "telegram", accountId, peer: { kind: "group" as const, id } },
     }));
+    cfg.bindings.push({
+      type: "acp",
+      agentId: "main",
+      match: {
+        channel: "telegram",
+        accountId: "ops",
+        peer: { kind: "group", id: "-1001:Topic:77" },
+      },
+    });
     fixture.responseFor = (method) =>
       method === "getChat" ? { id: -1001, type: "supergroup", is_forum: true } : undefined;
     for (const [accountId, target] of [
+      ["ops", "-1001:topic:77"],
       ["alerts", "-1001:topic:33"],
       ["other", "-1001:topic:37"],
     ] as const) {

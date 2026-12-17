@@ -92,6 +92,8 @@ export function projectPluginSessionEntry(entry: InternalSessionEntry): SessionE
   return projectPublicSessionEntry(entry);
 }
 
+export function copyMutableSessionEntry(entry: InternalSessionEntry): SessionEntry;
+export function copyMutableSessionEntry(entry: InternalSessionEntry | null): SessionEntry | null;
 export function copyMutableSessionEntry(entry: InternalSessionEntry | null): SessionEntry | null {
   if (!entry) {
     return entry;
