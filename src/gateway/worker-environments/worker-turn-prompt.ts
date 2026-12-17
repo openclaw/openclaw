@@ -44,6 +44,7 @@ import { logWarn } from "../../logger.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { resolveProviderRuntimePluginHandle } from "../../plugins/provider-hook-runtime.js";
 import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.js";
+import { projectToolGrant } from "../../shared/tool-grant.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
 import type { WorkerGatewayToolRuntime } from "./worker-gateway-tool-contract.js";
 import { resolveWorkerTurnTranscriptTarget } from "./worker-turn-transcript-target.js";
@@ -98,6 +99,7 @@ export async function prepareWorkerTurnPrompt(params: {
   });
   const attempt = {
     ...turn,
+    ...projectToolGrant(turn.toolsAllow),
     ...additions,
     bootstrapWorkspaceDir,
     isCanonicalWorkspace: bootstrapWorkspaceDir === turn.workspaceDir,
