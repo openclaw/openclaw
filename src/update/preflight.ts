@@ -28,7 +28,6 @@ export type PreflightResult = { ok: true } | { ok: false; reason: string; messag
 
 async function existingAncestor(file: string): Promise<string> {
   for (let current = file; ; current = path.dirname(current)) {
-    // The filesystem root is returned unchecked; a missing root fails at the caller's realpath.
     if (
       path.dirname(current) === current ||
       (await fs.access(current).then(() => true, ignoreMissingPath))
@@ -188,9 +187,8 @@ export async function preflight(params: {
     }
     if (params.target.schemaVersions) {
       reason = "database-schema-preflight";
-      const context = await captureTargetDatabaseSchemaContext(env);
       const schemas = await checkTargetDatabaseSchemasForContexts(params.target.schemaVersions, [
-        context,
+        await captureTargetDatabaseSchemaContext(env),
       ]);
       if (hasSchemaRefusal(schemas)) {
         return refuse(reason, formatSchemaRefusalLines(schemas).join("\n"));
@@ -206,9 +204,7 @@ export async function preflight(params: {
     }
     return { ok: true };
   } catch (error) {
-    if (error instanceof UpdatePreMutationError) {
-      return refuse(error.reason, error.message);
-    }
+    reason = error instanceof UpdatePreMutationError ? error.reason : reason;
     if (
       (reason === "prefix-not-writable" || reason === "disk-space-unavailable") &&
       ["EACCES", "EPERM", "EROFS"].some((code) => hasErrnoCode(error, code))

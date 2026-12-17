@@ -4897,6 +4897,7 @@ jobs:
         env:
           OPENCLAW_VITEST_RUNTIME: ${{ inputs.test_runtime }}
           OPENCLAW_LIVE_COMMAND: ${{ matrix.command }}
+          OPENCLAW_LIVE_SUITE_ID: ${{ matrix.suite_id }}
         shell: bash
         run: |
           mkdir -p .artifacts/live-shards .artifacts/qa-e2e
