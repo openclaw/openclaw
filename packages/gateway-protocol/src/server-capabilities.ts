@@ -30,6 +30,7 @@ export const GATEWAY_SERVER_CAPS = {
   CHAT_CURSOR_SUBSCRIBE_PIPELINE: "chat-cursor-subscribe-pipeline-v1",
   MODEL_CATALOG_SNAPSHOT: "model-catalog-snapshot",
   NODE_PERMISSION_ERRORS: "node-permission-errors",
+  NODE_CLI_INPUT_SUBMITTED: "node-cli-input-submitted",
   NODE_HOST_STATS_DETAILS: "node-host-stats-details-v1",
   NODE_WORKER_BUNDLE_PREFETCH: "node-worker-bundle-prefetch-v1",
   NODE_WORKER_BUNDLE_RETENTION: "node-worker-bundle-retention-v1",

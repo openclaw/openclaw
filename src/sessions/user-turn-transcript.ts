@@ -749,7 +749,6 @@ export function createUserTurnTranscriptRecorder(
     observeExecutionPhase: (runId, phase) => {
       if (
         phase === "turn_accepted" ||
-        phase === "process_spawned" ||
         phase === "model_call_started" ||
         phase === "tool_execution_started" ||
         phase === "assistant_output_started"

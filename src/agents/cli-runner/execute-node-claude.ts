@@ -124,6 +124,7 @@ export function createCliAbortError(signal: AbortSignal | undefined): Error {
 export async function executeNodeClaudeRun(params: {
   context: PreparedCliRunContext;
   onDispatch?: () => void;
+  onInputSubmitted?: () => void;
   nodePlacement: NodeClaudePlacement;
   executionArgs: string[];
   stdinPayload: string;
@@ -183,7 +184,7 @@ export async function executeNodeClaudeRun(params: {
         return hardTimeoutResult();
       }
       return await invokeNodeClaudeCliRun({
-        assertCurrent: contextParams.beforePrompt ? contextParams.assertCurrent : undefined,
+        assertCurrent: params.onDispatch ? contextParams.assertCurrent : undefined,
         beforeDispatch: !approval && beforePrompt ? () => beforePrompt("transport") : undefined,
         onDispatchReady: approval ? undefined : params.onDispatch,
         nodeId: params.nodePlacement.nodeId,
@@ -207,6 +208,7 @@ export async function executeNodeClaudeRun(params: {
           Math.min(params.noOutputTimeoutMs, NODE_CLI_MAX_IDLE_TIMEOUT_MS),
         ),
         onProgress: params.consumeStdout,
+        onInputSubmitted: params.onInputSubmitted,
         signal,
         ...(skillRuntime ? { skillRuntime } : {}),
       });

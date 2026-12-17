@@ -194,6 +194,7 @@ async function fixture(
       seq,
     });
   const nodeClient = {
+    serverCapabilities: new Set(["node-cli-input-submitted"]),
     async request<T>(_method: string, params?: unknown): Promise<T> {
       const value = params as { chunk: string; seq: number };
       progress(value.chunk, value.seq);
@@ -315,12 +316,14 @@ async function fixture(
     new Error("unexpected approval"),
   );
   let output = "";
+  const inputSubmitted = vi.fn();
   const execute = (stdin = "hello") =>
     withPluginRuntimeGatewayContextResolver(
       () => gateway,
       () =>
         executeNodeClaudeRun({
           context,
+          onInputSubmitted: inputSubmitted,
           nodePlacement: { nodeId: "node-1", cwd: workspace },
           executionArgs: ["-p"],
           stdinPayload: stdin,
@@ -344,6 +347,7 @@ async function fixture(
     registry,
     execute,
     output: () => output,
+    inputSubmitted,
     maxWireBytes: () => wireBytes,
     completeInvocation() {
       finish(currentFrame!.id, {
@@ -405,6 +409,7 @@ let input = ''; process.stdin.on('data', b => input += b); process.stdin.on('end
         `Read ${selected.filePath}; run ${selected.baseDir}/scripts/check.sh`,
       );
       expect(result.result.exitCode).toBe(0);
+      expect(f.inputSubmitted).toHaveBeenCalledOnce();
       const actual = JSON.parse(f.output()) as Record<
         "skillPath" | "prompt" | "input" | "instruction" | "readRoot" | "hash" | "executed",
         string

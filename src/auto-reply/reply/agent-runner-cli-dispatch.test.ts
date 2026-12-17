@@ -3,6 +3,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { withTestAdmittedRunContext } from "../../agents/admitted-run-context.test-support.js";
+import { buildCliRunResult } from "../../agents/cli-runner/cli-run-settlement.js";
+import {
+  closePluginTestAdmissions,
+  createExecution,
+  SUCCESS_RESULT,
+} from "../../agents/cli-runner/execute-plugin.test-support.js";
+import { executePreparedCliRun } from "../../agents/cli-runner/execute.js";
+import { prepareCliRunTerminalReply } from "../../agents/cli-runner/terminal-reply.js";
 import { clearCliSessionInStore } from "../../agents/cli-session-store.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
@@ -13,6 +21,7 @@ import {
   onAgentEvent,
   resetAgentEventsForTest,
 } from "../../infra/agent-events.js";
+import { withScheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import {
   createCliToolSummaryTracker,
   keepCliSessionBindingOnlyWhenReused,
@@ -81,6 +90,81 @@ afterEach(() => {
 });
 
 describe("runCliAgentWithLifecycle", () => {
+  it("starts deferred scheduled lifecycle for a legacy plugin without a submission callback", async () => {
+    const { context } = await createExecution({ runId: "legacy-scheduled", timeoutMs: 60_000 });
+    const order: string[] = [];
+    context.workspaceDir = tempDirs.make("legacy-scheduled-");
+    context.params.workspaceDir = context.workspaceDir;
+    context.backendResolved.bundleMcp = false;
+    context.executionTarget = {
+      kind: "plugin",
+      async *execute() {
+        order.push("execute");
+        yield {
+          type: "stream_event",
+          event: {
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "text_delta", text: "completed" },
+          },
+        };
+        yield SUCCESS_RESULT;
+      },
+    };
+    const phases: string[] = [];
+    context.params.onExecutionPhase = ({ phase }) => phases.push(phase);
+    cliDispatchState.runCliAgentMock.mockImplementationOnce(
+      async (runParams: typeof context.params) => {
+        const attempt = { ...context, params: runParams };
+        const output = await executePreparedCliRun(attempt);
+        return buildCliRunResult({
+          context: attempt,
+          output,
+          preparedReply: prepareCliRunTerminalReply(attempt, output),
+          usedHistoryPrompt: false,
+          userTurnHandled: false,
+          sessionBindingDisabled: true,
+          preparedContextAgentMeta: {},
+        });
+      },
+    );
+    const unsubscribe = onAgentEvent((event) => {
+      if (
+        event.runId === context.params.runId &&
+        event.stream === "lifecycle" &&
+        event.data.phase === "start"
+      ) {
+        order.push("start");
+      }
+    });
+    try {
+      const result = await withScheduledNoticePrompt(
+        context.params.runId,
+        async () => {
+          order.push("transport");
+        },
+        () =>
+          runCliAgentWithLifecycleProduction({
+            runId: context.params.runId,
+            runParams: context.params,
+            deferLifecycleStartUntilExecution: true,
+            onCliLaunch: () => {
+              order.push("launch");
+            },
+          }),
+      );
+      expect(result.payloads).toEqual(
+        expect.arrayContaining([expect.objectContaining({ text: "completed" })]),
+      );
+      expect(order).toEqual(["transport", "launch", "start", "execute"]);
+      expect(phases).toContain("process_spawned");
+      expect(phases).toContain("assistant_output_started");
+    } finally {
+      unsubscribe();
+      closePluginTestAdmissions();
+    }
+  });
+
   it("settles workspace attribution before launching a CLI backend", async () => {
     const entered = createDeferred();
     const baseline = createDeferred();

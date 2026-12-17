@@ -300,8 +300,8 @@ use the native non-user marker to avoid attributing it to the operator.
 Call optional `ctx.onInputSubmitted?.()` exactly once, immediately after the first
 prompt is successfully submitted to the native transport. Initialization, process
 creation and capability registration do not count. Older plugins remain runnable
-without this callback, but cannot confirm pre-output submission for Stop replay or
-scheduled handoff.
+without this callback and retain scheduled lifecycle handoff at plugin entry.
+The callback confirms pre-output submission for Stop replay; entry alone does not.
 
 Native tool actions must use the provided, run-bound
 `requestToolPermission` callback rather than creating independent approval

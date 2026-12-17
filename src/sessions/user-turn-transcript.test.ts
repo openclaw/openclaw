@@ -217,13 +217,17 @@ describe("user turn transcript persistence", () => {
           disableTools: false,
           bootstrapPromptWarningSignaturesSeen: [],
         }).onExecutionPhase({
-          phase: kind === "direct-cli" ? "process_spawned" : "model_call_started",
+          phase: "model_call_started",
         });
       } else {
         owner.observeExecutionPhase("executing-run", "model_call_started");
       }
       const later = record(userInput("not started", "later-message"), target);
       await later.persistApproved();
+      getUserTurnTranscriptAdmissionOwner(later)?.observeExecutionPhase(
+        "not-submitted",
+        "process_spawned",
+      );
       const laterMessage = (await readTranscriptMessages(target))[1];
       const queued = record(userInput("still queued", "queued-message"), target);
       await queued.stageApproved!({ runId: "queued-run", assertCurrent: () => {} });

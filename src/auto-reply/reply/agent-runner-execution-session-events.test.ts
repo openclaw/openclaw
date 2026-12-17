@@ -117,11 +117,12 @@ describe("ordinary session event execution", () => {
       const execute = vi.fn(async (params: RunEmbeddedAgentInternalParams | RunCliAgentParams) => {
         await params.onExecutionStarted?.();
         await recorder.persistApproved();
+        assert(params.onExecutionPhase);
+        if (runtime === "cli") {
+          params.onExecutionPhase({ phase: "process_spawned" });
+        }
         if (started) {
-          assert(params.onExecutionPhase);
-          params.onExecutionPhase({
-            phase: runtime === "cli" ? "process_spawned" : "model_call_started",
-          });
+          params.onExecutionPhase({ phase: "model_call_started" });
         }
         const operation = owned.operation;
         assert(operation);

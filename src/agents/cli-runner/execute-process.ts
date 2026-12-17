@@ -370,7 +370,11 @@ export async function executeCliProcess(params: {
       model: context.modelId,
       backend: context.backendResolved.id,
     });
-  const assertLaunchCurrent = runParams.beforePrompt ? runParams.assertCurrent : undefined;
+  const onLaunch = runParams.beforePrompt ? signalSpawn : undefined;
+  const assertLaunchCurrent = onLaunch ? runParams.assertCurrent : undefined;
+  if (!onLaunch) {
+    signalSpawn();
+  }
   const interruptedOutput = () => {
     streamingParser?.finish();
     const output = streamingParser?.getOutput();
@@ -403,7 +407,8 @@ export async function executeCliProcess(params: {
       await context.preparedBackend.prepareCredentialUse?.();
       const nodeRun = await executeNodeClaudeRun({
         context,
-        onDispatch: signalSpawn,
+        onDispatch: onLaunch,
+        onInputSubmitted: params.events.signalModelCallStarted,
         nodePlacement: params.nodePlacement,
         executionArgs: params.resolveExecutionArgs(),
         stdinPayload: params.stdin ?? "",
@@ -432,7 +437,8 @@ export async function executeCliProcess(params: {
         execute: (request) => {
           request.abortSignal?.throwIfAborted();
           assertLaunchCurrent?.();
-          return execute({ ...request, onInputSubmitted: signalSpawn });
+          onLaunch?.();
+          return execute({ ...request, onInputSubmitted: params.events.signalModelCallStarted });
         },
         executionCommand: params.executionCommand,
         executionArgv0: params.executionArgv0,
@@ -542,7 +548,7 @@ export async function executeCliProcess(params: {
             prepareTargetSpawn: prepareCredentialUse,
             prepareInput,
             onInputSubmitted: () => {
-              signalSpawn();
+              onLaunch?.();
               params.events.signalModelCallStarted();
             },
             assertCurrent: assertLaunchCurrent,

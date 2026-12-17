@@ -636,25 +636,28 @@ A failed turn or failed binding settlement may repeat the handoff on retry. Exis
 bindings without a checkpoint start from their last ordinary backend reply. A missing
 anchor after reset or bounded history truncation withholds the handoff.
 
-This handoff applies only to an actual resume of the same native session, including
-opaque native logins. It never accompanies a fresh recovery attempt. A Claude CLI
-conversation fork stays pinned to the parent's recorded checkpoint. If that checkpoint
-is present in the copied chat history and the history account boundary permits replay,
-the fork receives stopped inputs, their saved images and accepted corrections, and any
-partial replies. This includes inputs stopped before a reply. Each exchange stays
-together within the replay budget.
-If the opening checkpoint is rejected or missing, a fresh retry can still receive
-the spawning request's saved images.
-If a Claude child forks again during its opening turn, the next child receives the
-spawning task and eligible input its parent received beyond that same checkpoint,
-within the usual replay budget. Unrelated queued messages stay out.
-After a manual compaction, OpenClaw uses the chat position saved with Claude's
-summary checkpoint. An older summary checkpoint without a saved position does not replay stopped turns.
-It does not receive the parent's later messages or the ordinary same-session handoff.
-The resumed session already holds this conversation; supplying its newly committed
-rows does not grant permission to seed another native session with older history.
-Fresh-session seeding, saved notes, and interrupted-input recovery retain the
-[history account boundary](#history-account-boundaries). Tool restrictions are unchanged.
+This handoff applies only when resuming the same native session, including opaque
+native logins, never a fresh recovery attempt. A Claude fork stays pinned to its
+parent's checkpoint. If that checkpoint exists in copied history and the history
+account boundary permits replay, it receives submitted stopped inputs, saved images,
+accepted corrections and partial replies. Exchanges stay together within the replay
+budget; unrelated queued inputs stay out.
+
+Pre-output Stop replay requires confirmed input submission, not process launch or
+pending approval. For paired-node Claude, update both Gateway and node host to report
+submission; older nodes still run and preserve output-backed stopped turns.
+
+If the opening checkpoint is rejected or missing, a fresh retry can still receive the
+spawning request's saved images. A child forked during its opening turn receives the
+spawning task and eligible input beyond that checkpoint, within the replay budget.
+After manual compaction, replay uses the chat position saved with Claude's summary
+checkpoint; older checkpoints without a saved position cannot replay stopped turns.
+Forks do not receive later parent messages or the ordinary same-session handoff.
+
+The resumed session already holds this conversation; committed rows do not authorize
+seeding another native session. Fresh-session seeding, saved notes and interrupted-input
+recovery retain the [history account boundary](#history-account-boundaries).
+Tool restrictions are unchanged.
 
 ### History account boundaries
 
