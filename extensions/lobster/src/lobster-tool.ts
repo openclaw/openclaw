@@ -1,5 +1,6 @@
 import { optionalPositiveIntegerSchema } from "openclaw/plugin-sdk/channel-actions";
 import { readPositiveIntegerParam } from "openclaw/plugin-sdk/param-readers";
+import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { jsonResult } from "openclaw/plugin-sdk/tool-results";
 import { Type } from "typebox";
 import {
@@ -7,6 +8,12 @@ import {
   resolveLobsterCwd,
   type LobsterRunnerParams,
 } from "./lobster-runner.js";
+
+const DEFAULT_TIMEOUT_MS = 20_000;
+
+function resolveTimeoutMs(params: Record<string, unknown>): number {
+  return Math.max(200, readPositiveIntegerParam(params, "timeoutMs") ?? DEFAULT_TIMEOUT_MS);
+}
 
 const LobsterParameters = Type.Object({
   action: Type.Enum(["run", "resume"], { type: "string" }),
@@ -39,6 +46,13 @@ export function createLobsterTool() {
     description:
       "Run Lobster workflows with resumable approvals and structured input. For needs_input, ask the user the returned prompt, then resume with their answer as responseJson matching responseSchema. For approvals, resume with approve. Use cancel: true to cancel a checkpoint.",
     parameters: LobsterParameters,
+    getExecutionTimeoutMs(args: unknown) {
+      try {
+        return resolveTimeoutMs(asNonArrayRecord(args));
+      } catch {
+        return undefined;
+      }
+    },
     async execute(_id: string, params: Record<string, unknown>) {
       const action = typeof params.action === "string" ? params.action.trim() : "";
       if (!action) {
@@ -49,7 +63,7 @@ export function createLobsterTool() {
       }
 
       const cwd = resolveLobsterCwd(params.cwd);
-      const timeoutMs = readPositiveIntegerParam(params, "timeoutMs") ?? 20_000;
+      const timeoutMs = resolveTimeoutMs(params);
       const maxStdoutBytes = readPositiveIntegerParam(params, "maxStdoutBytes") ?? 512_000;
 
       const runnerParams: LobsterRunnerParams = {
