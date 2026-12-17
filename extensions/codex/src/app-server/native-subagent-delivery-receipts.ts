@@ -50,7 +50,8 @@ type Receipt = {
   result?: string;
   requiresResult: boolean;
   candidates?: readonly ReceiptPosition[];
-  awaitingAlias: boolean;
+  // After detach a missing path can still resolve, but only for the original candidates.
+  awaitingAlias?: "open" | "reserved";
 };
 type Outcome = {
   result?: string;
@@ -171,13 +172,17 @@ export class CodexNativeSubagentDeliveryReceipts {
       if (
         candidates.some((position) => unresolved.has(position) || next.awaitingInitial(position))
       ) {
-        next.pending.push({ ...receipt, candidates, awaitingAlias: false });
+        next.pending.push({
+          ...receipt,
+          candidates,
+          awaitingAlias: receipt.awaitingAlias && "reserved",
+        });
       } else if (!candidates.length && unresolved.size && receipt.agentPath.startsWith("/")) {
         next.pending.push({
           ...receipt,
           candidates: [...unresolved],
           requiresResult: true,
-          awaitingAlias: false,
+          awaitingAlias: "reserved",
         });
       }
     }
@@ -276,7 +281,7 @@ export class CodexNativeSubagentDeliveryReceipts {
         positions !== undefined && !positions.some((entry) => entry.paths.has(agentPath));
       this.pending.push({
         agentPath,
-        awaitingAlias,
+        awaitingAlias: awaitingAlias ? "open" : undefined,
         candidates: awaitingAlias ? positions : undefined,
         requiresResult: awaitingAlias,
         result: receiptResultKey(result),
@@ -319,9 +324,9 @@ export class CodexNativeSubagentDeliveryReceipts {
       if (receipt.agentPath === agentPath) {
         if (receipt.awaitingAlias) {
           if (!receipt.candidates?.some((position) => position.paths.has(threadId))) {
-            receipt.candidates = undefined;
+            receipt.candidates = receipt.awaitingAlias === "open" ? undefined : [];
           }
-          receipt.awaitingAlias = false;
+          receipt.awaitingAlias = undefined;
         }
         for (const candidate of receipt.candidates ?? []) {
           positions.add(candidate);
@@ -350,7 +355,7 @@ export class CodexNativeSubagentDeliveryReceipts {
       const matches = (receipt.candidates ?? [...live.keys()]).filter((position) =>
         position.paths.has(receipt.agentPath),
       );
-      if (receipt.awaitingAlias && !matches.length) {
+      if (receipt.awaitingAlias === "open" && !matches.length) {
         index += 1;
         continue;
       }

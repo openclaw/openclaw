@@ -297,6 +297,11 @@ describe("native subagent delivery receipts", () => {
     expect(receipts.observe([{ id: "final", agentPath: path, result: "same" }])).toEqual([]);
     const retired = receipts.retainUnresolved();
     retired.reserve([other]);
+    const transferred = receipts.retainUnresolved();
+    transferred.reserve([first, other]);
+    expect(transferred.addAlias(other.childThreadId, path)).toEqual([]);
+    expect(transferred.record("other", [path], "same")).toEqual([]);
+    expect(transferred.pendingPeers(first.runId).size).toBe(0);
     expect(retired.record("other", [path], "same")).toEqual([]);
     const resumed = receipts.retainUnresolved().retainUnresolved();
     resumed.reserve([first, other]);

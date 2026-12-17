@@ -244,7 +244,7 @@ export class CodexNativeSubagentAssignmentInventory {
         assignment: CodexNativeSubagentPendingAssignment,
         recovery: ThreadRecovery,
         custody: AgentHarnessCompletionCustody,
-        pending: readonly Pending[],
+        worker: readonly Pending[],
         existing?: ChildState,
       ) => Promise<void>;
       onSettled: (state: ParentState) => void;
@@ -685,7 +685,7 @@ export class CodexNativeSubagentAssignmentInventory {
               surviving,
               recovery,
               custody,
-              pending,
+              worker,
               registered.get(surviving.runId),
             );
             await this.drain(state);
