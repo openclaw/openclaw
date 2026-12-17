@@ -11,6 +11,7 @@ import { loadExactSessionEntry } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { decideChannelOwnerPrincipal } from "./operator-admission.js";
 import { captureChannelOperatorRunAuthority } from "./operator-run-authority.js";
@@ -124,23 +125,40 @@ it(
           };
         });
       const recover = (abortSignal: AbortSignal) => {
+        const owner = createAgentDatabaseStartupObservation(new Map(), abortSignal);
         const context = createContext([], () => cfg);
+        context.agentDatabaseStartup = owner;
         context.resolveGatewayContext = () => context;
-        return resumeMarkedSessions({ context, signal: abortSignal, log: { warn: vi.fn() } });
+        const warn = vi.fn();
+        const work = resumeMarkedSessions({ context, signal: abortSignal, log: { warn } });
+        return { owner, work, warn };
       };
-      const firstBoot = recover(AbortSignal.any([signal, stopped.signal]));
+      const { owner, work: firstBoot, warn } = recover(AbortSignal.any([signal, stopped.signal]));
       try {
         await withinTest(firstWaveEnqueued.promise, signal);
         await yieldToEventLoop();
         expect(authorityObserver).toHaveBeenCalledTimes(4);
         drainFirstWave.resolve({ ok: true });
-        await vi.waitFor(() => {
-          expect(enqueued).toHaveBeenCalledTimes(targets.length - 1);
-          expect(accepted).toHaveLength(targets.length - 2);
-          for (const target of targets.slice(1)) {
-            expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
-          }
-        });
+        const independent = targets.slice(1);
+        await withinTest(
+          Promise.all(
+            independent.map(({ agentId, sessionKey }) =>
+              expectDefined(
+                owner.waitForAgentPreparation(agentId, { sessionKey, forInput: true }),
+                sessionKey,
+              ),
+            ),
+          ),
+          signal,
+        );
+        expect(enqueued).toHaveBeenCalledTimes(targets.length - 1);
+        expect(accepted).toHaveLength(targets.length - 2);
+        for (const target of independent) {
+          expect(
+            loadExactSessionEntry(target)?.entry.resumeAfterRestart,
+            JSON.stringify(warn.mock.calls),
+          ).toBeUndefined();
+        }
         expect(loadExactSessionEntry(firstTarget)?.entry.resumeAfterRestart).toBeDefined();
         expect(maximum).toBe(4);
         const error = new Error("Second Gateway restart during admission");
@@ -149,7 +167,7 @@ it(
         await expect(firstBoot).rejects.toBe(error);
         expect(loadExactSessionEntry(firstTarget)?.entry.resumeAfterRestart).toBeDefined();
         boot = 2;
-        await recover(signal);
+        await recover(signal).work;
         expect(accepted.toSorted()).toEqual(
           targets.filter((target) => target !== revoked).map((target) => target.sessionKey),
         );
