@@ -11,29 +11,6 @@ import {
 } from "./redact.js";
 
 describe("default pattern table", () => {
-  it.each(["malformed", { invalid: true }])(
-    "retains default masks for malformed configured patterns %j",
-    (redactPatterns) => {
-      const config = vi.spyOn(loggingConfig, "readLoggingConfig").mockReturnValue({
-        // @ts-expect-error Simulate persisted settings before schema validation.
-        redactPatterns,
-      });
-      try {
-        for (const mediaType of ["application/json", "application/x-ndjson"]) {
-          const content = JSON.stringify({ message: "token = opaque-config-secret" });
-          const exported = redactDiagnosticSupportBundleFile({
-            path: "fixture.json",
-            mediaType,
-            content,
-          });
-          expect(JSON.parse(exported.content).message).not.toContain("opaque-config-secret");
-        }
-      } finally {
-        config.mockRestore();
-      }
-    },
-  );
-
   it.each(["\n", "\r\n"])("bounds line scans across repeated assignments with %j", (newline) => {
     for (const line of [
       "token = opaque-credential-1234567890",
@@ -381,6 +358,26 @@ describe("configured source language preservation", () => {
       throw new Error("diagnostic sink unavailable");
     });
     try {
+      const config = vi.spyOn(loggingConfig, "readLoggingConfig");
+      try {
+        for (const redactPatterns of ["malformed", { invalid: true }]) {
+          config.mockReturnValue({
+            // @ts-expect-error Simulate persisted settings before schema validation.
+            redactPatterns,
+          });
+          for (const mediaType of ["application/json", "application/x-ndjson"]) {
+            const content = JSON.stringify({ message: "token = opaque-config-secret" });
+            const exported = redactDiagnosticSupportBundleFile({
+              path: "fixture.json",
+              mediaType,
+              content,
+            });
+            expect(JSON.parse(exported.content).message).not.toContain("opaque-config-secret");
+          }
+        }
+      } finally {
+        config.mockRestore();
+      }
       for (const patterns of [
         "[1]",
         "[null]",
