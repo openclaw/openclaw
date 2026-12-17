@@ -38,6 +38,7 @@ export function registerSkillWorkshopTool(api: OpenClawPluginApi): void {
     { contextVersion: 2, create: (ctx) => createConfiguredSkillWorkshopTool(ctx) },
     {
       name: SKILL_WORKSHOP_TOOL_NAME,
+      workspaceAccess: "execute",
       promptGuidance: buildSkillWorkshopPromptSection().join("\n").trim(),
     },
   );

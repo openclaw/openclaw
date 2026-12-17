@@ -27,9 +27,10 @@ import {
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
 import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
-import { createOpenClawTools } from "./openclaw-tools.js";
+import { createOpenClawTools, createOpenClawToolsAsync } from "./openclaw-tools.js";
 import { createParticipationTestAuthority } from "./participation-ceiling.test-support.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
+import { runWithAgentWorkspaceReadiness } from "./workspace-readiness.js";
 
 let state: OpenClawTestState;
 let config: OpenClawConfig;
@@ -157,6 +158,24 @@ async function changes() {
 }
 
 describe("Workshop through the OpenClaw tool set", () => {
+  it("offers Skill Workshop without starting a project checkout", async () => {
+    const sessionKey = "agent:main:contract";
+    const waitUntilReady = vi.fn(async () => {});
+    const available = await runWithAgentWorkspaceReadiness(
+      { sessionKey, assertCurrent: () => {}, waitUntilReady },
+      () =>
+        createOpenClawToolsAsync({
+          config,
+          agentDir: state.agentDir(),
+          workspaceDir: state.workspaceDir,
+          agentSessionKey: sessionKey,
+          pluginToolAllowlist: ["skill_workshop"],
+        }),
+    );
+    expect(available.some((tool) => tool.name === "skill_workshop")).toBe(true);
+    expect(waitUntilReady).not.toHaveBeenCalled();
+  });
+
   it("keeps read-only Workshop reads and refuses foreground and inherited-review mutations", async () => {
     const allowed = workshop({
       sessionPermissionPolicy: { mode: "full", root: state.workspaceDir },
