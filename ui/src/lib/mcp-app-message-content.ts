@@ -47,6 +47,8 @@ export function mcpAttachment(block: ContentBlock) {
         };
       }
       break;
+    case "audio":
+      return null;
     case "image":
       return {
         kind: "image" as const,

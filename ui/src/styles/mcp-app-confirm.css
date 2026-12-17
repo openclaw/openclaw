@@ -72,7 +72,6 @@
 .mcp-app-confirm__review {
   background: none;
   color: var(--text);
-  cursor: pointer;
   border: 0;
   padding: 4px 0;
   text-align: start;
