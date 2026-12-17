@@ -166,7 +166,8 @@ struct OpenClawIDV2EnrollmentTests {
             body["profile"] = .string("Ed25519+ML-DSA-87")
             body["v"] = .integer(2)
             let bytes = Data("openclaw/client-recovery/request/v2\0".utf8) + JSON.object(body).encoded
-            #expect(code == String(OpenClawIDV2EnrollmentTests.digest(bytes).prefix(8)))
+            let digest = Data(SHA256.hash(data: bytes))
+            #expect(try code == OpenClawIDV2Enrollment.comparisonCode(digest))
             self.confirmed = matches
             return matches
         }
@@ -401,6 +402,22 @@ struct OpenClawIDV2EnrollmentTests {
                 #expect(await relay.calls == 2)
                 #expect(await relay.staged == nil)
             }
+        }
+    }
+
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+    @Test func `comparison codes match the shared approval vectors`() throws {
+        let skipped = Data([0xFF, 0xC0, 0x1A, 0x2B, 0x3C, 0x4D, 0x5E, 0x6F]) + Data(count: 24)
+        #expect(try OpenClawIDV2Enrollment.comparisonCode(Data(0..<32)) == "222J-62T6")
+        #expect(try OpenClawIDV2Enrollment.comparisonCode(skipped) == "23PC-UXBQ")
+        #expect(try OpenClawIDV2Enrollment.comparisonCode(Data(repeating: 0xFA, count: 32)) == "DYHQ-ZSVD")
+    }
+
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+    @Test func `comparison codes reject wrong lengths and never pad an incomplete group`() {
+        let sevenGroups = Data(repeating: 0xFF, count: 27) + Data([0xF0, 0, 0, 0, 0])
+        for digest in [Data(count: 31), Data(count: 33), sevenGroups] {
+            #expect(throws: Failure.malformed) { try OpenClawIDV2Enrollment.comparisonCode(digest) }
         }
     }
 

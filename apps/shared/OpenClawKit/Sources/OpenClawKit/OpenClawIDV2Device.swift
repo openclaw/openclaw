@@ -30,7 +30,7 @@ struct OpenClawIDV2Device: Sendable {
     }
 
     struct Enrollment: Sendable {
-        let digest: String
+        let digest: Data
         let message: Data
     }
 
@@ -122,12 +122,12 @@ struct OpenClawIDV2Device: Sendable {
         fields["profile"] = .string(Self.profile)
         let body = OpenClawIDCanonicalJSON.object(fields).encoded
         let statement = Data("openclaw/client-recovery/request/v2\0".utf8) + body
-        let digest = OpenClawIDNodeIdentity.base64URL(Data(SHA256.hash(data: statement)))
+        let digest = Data(SHA256.hash(data: statement))
         let payload = OpenClawIDCanonicalJSON.object([
             "kind": .string("client-recovery-enrollment"), "profile": .string("ML-DSA-87"),
             "accountId": .string(context.accountID), "rootPin": .string(context.rootPin),
             "recoveryKey": .string(recoveryKey), "challenge": fields["challenge"]!,
-            "requestDigest": .string(digest),
+            "requestDigest": .string(OpenClawIDNodeIdentity.base64URL(digest)),
         ]).encoded
         let message = try self.message(context: context, purpose: "enroll", payload: payload)
         return Enrollment(digest: digest, message: message)

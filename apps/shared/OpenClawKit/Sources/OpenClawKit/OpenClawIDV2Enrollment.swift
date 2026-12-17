@@ -84,6 +84,28 @@ public struct OpenClawIDV2Enrollment: Sendable {
         self.relayURL = try OpenClawIDNodeEnrollmentLink.routingURL(relayURL.absoluteString, originOnly: true)
     }
 
+    static func comparisonCode(_ digest: Data) throws -> String {
+        guard digest.count == 32 else { throw OpenClawIDNodeEnrollmentError.malformed }
+        let alphabet = Array("23456789ABCDEFGHJKMNPQRSTUVWXYZ")
+        var buffer: UInt16 = 0
+        var bits = 0
+        var code = ""
+        for byte in digest {
+            buffer = (buffer << 8) | UInt16(byte)
+            bits += 8
+            while bits >= 5 {
+                bits -= 5
+                let index = Int((buffer >> bits) & 31)
+                guard index < alphabet.count else { continue }
+                code.append(alphabet[index])
+                if code.count == 8 {
+                    return "\(code.prefix(4))-\(code.suffix(4))"
+                }
+            }
+        }
+        throw OpenClawIDNodeEnrollmentError.malformed
+    }
+
     func enroll(
         kit: String?,
         session: OpenClawIDDiscoverySession,
@@ -130,7 +152,7 @@ public struct OpenClawIDV2Enrollment: Sendable {
             nowMs: now())
         let end = min(deadline, expiry)
         if kit == nil {
-            guard try await confirm(String(enrollment.digest.prefix(8))) else {
+            guard try await confirm(Self.comparisonCode(enrollment.digest)) else {
                 throw OpenClawIDOwnerEnrollmentError.denied
             }
         }
