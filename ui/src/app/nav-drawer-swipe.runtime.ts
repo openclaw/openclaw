@@ -1,114 +1,104 @@
-import { isMobileNavLayout } from "./mobile-nav-layout.ts";
-import { navDrawerFocusableElements } from "./navigation-surface.ts";
+import { isAndroidBrowserPlatform } from "../lib/browser-platform.ts";
+import { listen } from "../lib/reactive/listener.ts";
+import { isMobileNavLayout, usesBrowserDrawer } from "./mobile-nav-layout.ts";
 
-const MIN_OPEN_DISTANCE_PX = 44;
-const OPEN_RATIO = 0.15;
+const EDGE_SWIPE_START_PX = 32;
+const ANDROID_CHAT_EDGE_PX = 80;
+const OPEN_DISTANCE_PX = 36;
+const FLICK_DISTANCE_PX = 28;
+const FLICK_SPEED_PX_PER_MS = 0.32;
 const LOCK_DISTANCE_PX = 7;
 const DIRECTION_RATIO = 1.25;
+const HORIZONTAL_DRAG_CONTROLS =
+  "input, textarea, select, [role='slider'], [contenteditable]:not([contenteditable='false'])";
+
+function ownsHorizontalDrag(target: Element, extendedEdge: boolean): boolean {
+  if (target.matches(HORIZONTAL_DRAG_CONTROLS)) {
+    return true;
+  }
+  if (
+    extendedEdge &&
+    target.matches("a[href], canvas, video, audio, pre, table, openclaw-canvas-widget-view")
+  ) {
+    return true;
+  }
+  const overflows = target instanceof HTMLElement && target.scrollWidth > target.clientWidth + 1;
+  if (!extendedEdge && !overflows) {
+    return false;
+  }
+  const style = getComputedStyle(target);
+  if (extendedEdge && style.touchAction === "none") {
+    return true;
+  }
+  if (!overflows || (style.overflowX !== "auto" && style.overflowX !== "scroll")) {
+    return false;
+  }
+  const leftEdge = style.direction === "rtl" ? target.clientWidth - target.scrollWidth : 0;
+  return extendedEdge || target.scrollLeft > leftEdge + 1;
+}
 
 type Swipe = {
   identifier: number;
   startX: number;
   startY: number;
+  startTime: number;
   lockedHorizontal: boolean;
-  drawerWidth: number;
-  drawer: HTMLElement | null;
-  backdrop: HTMLElement | null;
 };
 
-type NavDrawerHost = HTMLElement & {
+export type NavDrawerHost = Pick<HTMLElement, "isConnected"> & {
+  readonly element: HTMLElement;
   readonly onboardingMode: boolean;
-  readonly updateComplete: Promise<boolean>;
+  readonly initialConnectionPending?: boolean;
   readonly navDrawerOpen: boolean;
 };
 
 export class NavDrawerSwipeOwner {
   private swipe: Swipe | null = null;
+  private stops: (() => void)[] = [];
 
   constructor(
     private readonly host: NavDrawerHost,
     private readonly requestOpen: () => void,
   ) {}
 
-  private canOpen(): boolean {
-    return isMobileNavLayout() && !this.host.navDrawerOpen && !this.host.onboardingMode;
+  private canOpen(mobileLayout = isMobileNavLayout()): boolean {
+    return (
+      mobileLayout &&
+      !this.host.navDrawerOpen &&
+      !this.host.onboardingMode &&
+      !this.host.initialConnectionPending &&
+      !document.openClawModalLayers?.size
+    );
   }
 
   connect(): void {
-    this.host.addEventListener("touchstart", this.handleStart, { passive: true });
-    this.host.addEventListener("touchmove", this.handleMove, { passive: false });
-    this.host.addEventListener("touchend", this.handleEnd, { passive: true });
-    this.host.addEventListener("touchcancel", this.handleCancel, { passive: true });
-    if (this.host.navDrawerOpen) {
-      this.opened();
-    }
+    this.stops = [
+      listen(this.host.element, "touchstart", this.handleStart, { passive: true }),
+      listen(this.host.element, "touchmove", this.handleMove, { passive: false }),
+      listen(this.host.element, "touchend", this.handleEnd, { passive: true }),
+      listen(this.host.element, "touchcancel", this.cancel, { passive: true }),
+    ];
   }
 
   disconnect(): void {
-    this.host.removeEventListener("touchstart", this.handleStart);
-    this.host.removeEventListener("touchmove", this.handleMove);
-    this.host.removeEventListener("touchend", this.handleEnd);
-    this.host.removeEventListener("touchcancel", this.handleCancel);
-    this.closed();
+    this.stops.forEach((stop) => stop());
+    this.reset();
   }
 
   reset(): void {
     this.swipe = null;
-    const drawer = this.host.querySelector<HTMLElement>(".shell-nav");
-    const backdrop = this.host.querySelector<HTMLElement>(".shell-nav-backdrop");
-    drawer?.removeAttribute("data-nav-drawer-dragging");
-    drawer?.style.removeProperty("transform");
-    drawer?.style.removeProperty("opacity");
-    backdrop?.removeAttribute("data-nav-drawer-dragging");
-    backdrop?.style.removeProperty("visibility");
-    backdrop?.style.removeProperty("opacity");
   }
 
-  opened(): void {
-    void this.host.updateComplete.then(() => {
-      if (!this.host.isConnected || !this.host.navDrawerOpen) {
-        return;
-      }
-      this.reset();
-      const drawer = this.host.querySelector<HTMLElement>(".shell-nav");
-      if (drawer) {
-        (navDrawerFocusableElements(drawer)[0] ?? drawer).focus({ preventScroll: true });
-      }
-    });
-  }
-
-  closed(): void {
-    this.reset();
-  }
-
-  private paint(swipe: Swipe, deltaX: number): void {
-    const drawer = swipe.drawer ?? this.host.querySelector<HTMLElement>(".shell-nav");
-    const backdrop = swipe.backdrop ?? this.host.querySelector<HTMLElement>(".shell-nav-backdrop");
-    if (!drawer || !backdrop) {
-      return;
-    }
-    swipe.drawer = drawer;
-    swipe.backdrop = backdrop;
-    if (swipe.drawerWidth === 0) {
-      swipe.drawerWidth = drawer.getBoundingClientRect().width;
-      drawer.setAttribute("data-nav-drawer-dragging", "");
-      backdrop.setAttribute("data-nav-drawer-dragging", "");
-    }
-    const reveal = Math.min(swipe.drawerWidth, Math.max(0, deltaX));
-    drawer.style.transform = `translateX(${reveal - swipe.drawerWidth}px)`;
-    drawer.style.opacity = "1";
-    backdrop.style.visibility = "visible";
-    backdrop.style.opacity = String(swipe.drawerWidth > 0 ? reveal / swipe.drawerWidth : 0);
-  }
-
-  private cancel(): void {
-    this.swipe = null;
-    requestAnimationFrame(() => this.reset());
-  }
+  private readonly cancel = (): void => this.reset();
 
   private readonly handleStart = (event: TouchEvent): void => {
     this.reset();
-    if (!this.canOpen() || event.touches.length !== 1) {
+    const mobileLayout = isMobileNavLayout();
+    if (!this.canOpen(mobileLayout) || event.touches.length !== 1) {
+      return;
+    }
+    const touch = event.touches[0];
+    if (!touch) {
       return;
     }
     const path = event.composedPath();
@@ -119,31 +109,34 @@ export class NavDrawerSwipeOwner {
     if (!content) {
       return;
     }
-    const blocked = path.slice(0, path.indexOf(content)).some((target) => {
-      if (!(target instanceof Element)) {
-        return false;
+    const offset = touch.clientX - content.getBoundingClientRect().left;
+    const extendedEdge = offset > EDGE_SWIPE_START_PX;
+    if (usesBrowserDrawer(mobileLayout)) {
+      if (touch.clientX > window.innerWidth / 2) {
+        return;
       }
-      if (
-        target.matches(
-          "a, button, input, textarea, select, pre, [role='slider'], [contenteditable]:not([contenteditable='false'])",
-        )
-      ) {
-        return true;
-      }
-      return target instanceof HTMLElement && target.scrollWidth > target.clientWidth + 1;
-    });
-    const touch = event.touches[0];
-    if (blocked || !touch) {
+    } else if (
+      extendedEdge &&
+      (offset > ANDROID_CHAT_EDGE_PX ||
+        !isAndroidBrowserPlatform() ||
+        !path.some(
+          (target) => target instanceof Element && target.classList.contains("chat-thread"),
+        ))
+    ) {
+      return;
+    }
+    const blocked = path
+      .slice(0, path.indexOf(content))
+      .some((target) => target instanceof Element && ownsHorizontalDrag(target, extendedEdge));
+    if (blocked) {
       return;
     }
     this.swipe = {
       identifier: touch.identifier,
       startX: touch.clientX,
       startY: touch.clientY,
+      startTime: event.timeStamp,
       lockedHorizontal: false,
-      drawerWidth: 0,
-      drawer: null,
-      backdrop: null,
     };
   };
 
@@ -152,26 +145,24 @@ export class NavDrawerSwipeOwner {
     const touch = swipe
       ? Array.from(event.touches).find((candidate) => candidate.identifier === swipe.identifier)
       : undefined;
-    if (!swipe || event.touches.length !== 1 || !touch) {
+    if (!this.canOpen() || !swipe || event.touches.length !== 1 || !touch) {
       this.cancel();
       return;
     }
     const deltaX = touch.clientX - swipe.startX;
     const deltaY = touch.clientY - swipe.startY;
-    if (swipe.lockedHorizontal) {
-      event.preventDefault();
-      this.paint(swipe, deltaX);
-      return;
-    }
     const distanceX = Math.abs(deltaX);
     const distanceY = Math.abs(deltaY);
     if (Math.max(distanceX, distanceY) < LOCK_DISTANCE_PX) {
       return;
     }
-    if (deltaX > 0 && distanceX >= distanceY * DIRECTION_RATIO) {
+    if (deltaX >= distanceY * DIRECTION_RATIO) {
       swipe.lockedHorizontal = true;
       event.preventDefault();
-      this.paint(swipe, deltaX);
+      if (deltaX >= OPEN_DISTANCE_PX) {
+        this.reset();
+        this.requestOpen();
+      }
     } else if (deltaX <= -LOCK_DISTANCE_PX || distanceY >= distanceX * DIRECTION_RATIO) {
       this.reset();
     }
@@ -184,20 +175,17 @@ export class NavDrawerSwipeOwner {
           (candidate) => candidate.identifier === swipe.identifier,
         )
       : undefined;
+    this.reset();
     if (!swipe || !touch || !swipe.lockedHorizontal || !this.canOpen()) {
-      this.reset();
       return;
     }
     const deltaX = touch.clientX - swipe.startX;
-    this.paint(swipe, deltaX);
-    const shouldOpen = deltaX >= Math.max(MIN_OPEN_DISTANCE_PX, swipe.drawerWidth * OPEN_RATIO);
-    this.swipe = null;
-    if (shouldOpen) {
+    const deltaY = Math.abs(touch.clientY - swipe.startY);
+    const elapsed = event.timeStamp - swipe.startTime;
+    const flick =
+      deltaX >= FLICK_DISTANCE_PX && elapsed > 0 && deltaX / elapsed >= FLICK_SPEED_PX_PER_MS;
+    if (deltaX >= deltaY * DIRECTION_RATIO && (deltaX >= OPEN_DISTANCE_PX || flick)) {
       this.requestOpen();
-    } else {
-      requestAnimationFrame(() => this.reset());
     }
   };
-
-  private readonly handleCancel = (): void => this.cancel();
 }

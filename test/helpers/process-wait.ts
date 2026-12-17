@@ -1,77 +1,97 @@
-import type { spawn } from "node:child_process";
 import fs, { existsSync, readFileSync } from "node:fs";
 import { isPidAlive } from "../../src/shared/pid-alive.js";
 
 export { isPidAlive as isProcessAlive };
 
-async function sleep(ms: number): Promise<void> {
-  await new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
+type AbortEventPolicy = "recheck" | "reject";
 
-export async function waitForFile(filePath: string, timeoutMs: number): Promise<void> {
-  const deadlineAt = Date.now() + timeoutMs;
-  // Observe readiness before the deadline: a delayed wake can outlive both.
-  while (!existsSync(filePath)) {
-    if (Date.now() >= deadlineAt) {
-      throw new Error(`timeout waiting for ${filePath}`);
-    }
-    await sleep(5);
-  }
-}
-
-// writeFileSync can expose an open-truncate window, so wait for valid contents, not existence.
-// Inject a real delay when the caller controls execution deadlines with fake timers.
-export async function waitForPidFile(
-  filePath: string,
-  timeoutMs: number,
-  delay: (ms: number) => Promise<unknown> = sleep,
-  now: () => number = () => Date.now(),
-): Promise<number> {
-  const deadlineAt = now() + timeoutMs;
-  while (true) {
-    if (existsSync(filePath)) {
-      const pid = Number.parseInt(readFileSync(filePath, "utf8"), 10);
-      if (Number.isInteger(pid) && pid > 0) {
-        return pid;
+function waitForObservation<T>(
+  observe: () => T | undefined,
+  signal: AbortSignal,
+  diagnostic: string,
+  delay?: (ms: number) => Promise<unknown>,
+  abortEventPolicy: AbortEventPolicy = "recheck",
+): Promise<T> {
+  return new Promise((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let settled = false;
+    const cleanup = () => {
+      settled = true;
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+    };
+    const fail = (error: unknown) => {
+      cleanup();
+      reject(error instanceof Error ? error : new Error(diagnostic, { cause: error }));
+    };
+    const abort = () => fail(new Error(diagnostic, { cause: signal.reason }));
+    function check() {
+      if (settled) {
+        return;
+      }
+      try {
+        const value = observe();
+        if (value !== undefined) {
+          cleanup();
+          resolve(value);
+        } else if (signal.aborted) {
+          abort();
+        } else if (delay) {
+          void delay(5).then(check, fail);
+        } else {
+          timer = setTimeout(check, 5);
+        }
+      } catch (error) {
+        fail(error);
       }
     }
-    if (now() >= deadlineAt) {
-      throw new Error(`timeout waiting for pid in ${filePath}`);
-    }
-    await delay(5);
-  }
-}
-
-export async function waitForDead(pid: number, timeoutMs: number): Promise<void> {
-  const deadlineAt = Date.now() + timeoutMs;
-  while (Date.now() < deadlineAt) {
-    if (!isPidAlive(pid)) {
-      return;
-    }
-    await sleep(5);
-  }
-  // A delayed worker wake can outlive both the deadline and the process.
-  if (isPidAlive(pid)) {
-    throw new Error(`process still alive: ${pid}`);
-  }
-}
-
-export function waitForChildClose(
-  child: ReturnType<typeof spawn>,
-  timeoutMs = 5_000,
-): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
-  return new Promise((resolve, reject) => {
-    const timeout = setTimeout(
-      () => reject(new Error("child did not close before timeout")),
-      timeoutMs,
-    );
-    child.once("close", (code, signal) => {
-      clearTimeout(timeout);
-      resolve({ code, signal });
-    });
+    const onAbort = abortEventPolicy === "reject" ? abort : check;
+    signal.addEventListener("abort", onAbort, { once: true });
+    check();
   });
+}
+
+export async function waitForFile(filePath: string, signal: AbortSignal): Promise<void> {
+  await waitForObservation(
+    () => (existsSync(filePath) ? true : undefined),
+    signal,
+    `aborted waiting for ${filePath}`,
+  );
+}
+
+export function waitForPidFile(
+  filePath: string,
+  signal: AbortSignal,
+  delay?: (ms: number) => Promise<unknown>,
+): Promise<number> {
+  return waitForObservation(
+    () => {
+      if (existsSync(filePath)) {
+        const pid = Number.parseInt(readFileSync(filePath, "utf8"), 10);
+        if (Number.isInteger(pid) && pid > 0) {
+          return pid;
+        }
+      }
+      return undefined;
+    },
+    signal,
+    `aborted waiting for pid in ${filePath}`,
+    delay,
+  );
+}
+
+export async function waitForDead(
+  pid: number,
+  signal: AbortSignal,
+  abortEventPolicy: AbortEventPolicy = "recheck",
+): Promise<void> {
+  await waitForObservation(
+    () => (!isPidAlive(pid) ? true : undefined),
+    signal,
+    `process still alive: ${pid}`,
+    undefined,
+    abortEventPolicy,
+  );
 }
 
 export function waitForFixtureFile(
@@ -90,8 +110,6 @@ export function waitForFixtureFile(
         resolve();
       }
     };
-    // watchFile can adopt a newly created receipt in its first stat without an event.
-    // Poll the persistent state itself so readiness never depends on that race.
     const poll = setInterval(check, 50);
     void completion.then(
       () => {

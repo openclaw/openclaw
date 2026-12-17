@@ -1,40 +1,86 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import {
-  sanitizeForPromptLiteral,
-  wrapUntrustedPromptDataBlock,
-} from "../agents/sanitize-for-prompt.js";
+import { sanitizeForPromptLiteral, wrapPromptDataBlock } from "../agents/sanitize-for-prompt.js";
 import { isInternalSessionEffectsKey } from "../config/sessions/internal-session-key.js";
 import { resolveCanonicalMainSessionKey } from "../config/sessions/main-session-key.js";
+import { resolveSessionCreatorActor } from "../config/sessions/session-entry-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { withSystemEventOwner } from "../infra/system-event-ownership.js";
-import { enqueueSystemEvent } from "../infra/system-events.js";
+import {
+  prepareSystemEventStorePath,
+  withSystemEventOwner,
+} from "../infra/system-event-ownership.js";
+import { enqueueSystemEvent, peekSystemEventEntries } from "../infra/system-events.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
+import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
+import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { SESSION_CREATED_NOTICE_CONTEXT_PREFIX } from "./session-state-event-kinds.js";
-import { recordSessionStateEvent } from "./session-state-events.js";
+import {
+  createSubagentSpawnedEvent,
+  recordSessionStateEventsAsync,
+} from "./session-state-events.js";
+import type { SessionStateEventInput } from "./session-state-events.kernel.js";
 
-/** Notify Home of a new logical session and record its trusted creation attribution. */
-export function recordSessionCreated(
+const log = createSubsystemLogger("sessions/state-events");
+const CREATION_SUMMARY_MAX_CHARS = 8192;
+const CREATION_SUMMARY_HEADER =
+  "Recent session creations (bounded summary; older entries may be omitted):";
+
+function reportCreationSignalFailure(error: unknown): void {
+  log.warn(`failed to record session creation: ${String(error)}`);
+}
+
+export async function recordSessionCreated(
   cfg: OpenClawConfig,
-  params: { sessionKey: string; entry: SessionEntry; agentId?: string },
-): void {
+  params: {
+    sessionKey: string;
+    entry: SessionEntry;
+    agentId?: string;
+    spawned?: { runId: string; requesterSessionKey: string };
+  },
+): Promise<void> {
   const agentId = params.agentId ?? resolveAgentIdFromSessionKey(params.sessionKey);
-  enqueueSessionCreatedNotice({ ...params, cfg, agentId });
-  const actor = params.entry.createdActor;
-  if (!actor) {
-    return;
+  const actor = resolveSessionCreatorActor(params.entry.createdActor);
+  const event = actor
+    ? {
+        sessionKey: params.sessionKey,
+        sessionId: params.entry.sessionId,
+        agentId,
+        kind: "created" as const,
+        actorType: actor.type,
+        ...(actor.id ? { actorId: actor.id } : {}),
+        dedupeKey: `created:${agentId}:${params.sessionKey}:${params.entry.sessionId}`,
+        summary: "session created",
+      }
+    : undefined;
+  const events: SessionStateEventInput[] = event ? [event] : [];
+  if (params.spawned) {
+    events.push(
+      createSubagentSpawnedEvent({
+        childSessionKey: params.sessionKey,
+        childRunId: params.spawned.runId,
+        requesterSessionKey: params.spawned.requesterSessionKey,
+        agentId,
+      }),
+    );
   }
-  recordSessionStateEvent({
-    sessionKey: params.sessionKey,
-    sessionId: params.entry.sessionId,
-    agentId,
-    kind: "created",
-    actorType: actor.type,
-    ...(actor.id ? { actorId: actor.id } : {}),
-    dedupeKey: `created:${agentId}:${params.sessionKey}:${params.entry.sessionId}`,
-    summary: "session created",
-  });
+  let context: OpenClawStateWorkerContext | undefined;
+  if (events.length > 0) {
+    try {
+      context = captureOpenClawStateWorkerContext();
+    } catch (error) {
+      reportCreationSignalFailure(error);
+    }
+  }
+  try {
+    await enqueueSessionCreatedNotice({ ...params, cfg, agentId });
+  } catch (error) {
+    reportCreationSignalFailure(error);
+  }
+  if (context) {
+    await recordSessionStateEventsAsync(events, { context });
+  }
 }
 
 function noticeLabel(value: string | undefined): string | undefined {
@@ -42,13 +88,12 @@ function noticeLabel(value: string | undefined): string | undefined {
   return text ? truncateUtf16Safe(text, 200) : undefined;
 }
 
-/** Creation awareness is one ambient notice, not a subscription to future session activity. */
-function enqueueSessionCreatedNotice(params: {
+async function enqueueSessionCreatedNotice(params: {
   cfg: OpenClawConfig;
   sessionKey: string;
   agentId: string;
   entry: SessionEntry;
-}): void {
+}): Promise<void> {
   const { cfg, sessionKey, agentId, entry } = params;
   if (
     cfg.session?.notifyOnCreate === false ||
@@ -69,7 +114,7 @@ function enqueueSessionCreatedNotice(params: {
   if (sessionKey === mainSessionKey) {
     return;
   }
-  const actor = entry.createdActor;
+  const actor = resolveSessionCreatorActor(entry.createdActor);
   const details = {
     sessionKey,
     title: noticeLabel(entry.label ?? entry.displayName ?? entry.subject),
@@ -83,14 +128,34 @@ function enqueueSessionCreatedNotice(params: {
         }
       : undefined,
   };
-  enqueueSystemEvent(
-    wrapUntrustedPromptDataBlock({ label: "New session created", text: JSON.stringify(details) }),
-    withSystemEventOwner(
-      {
-        sessionKey: mainSessionKey,
-        contextKey: `${SESSION_CREATED_NOTICE_CONTEXT_PREFIX}${sessionKey}:${entry.sessionId}`,
-      },
-      agentId,
-    ),
+  const sessionStorePath = await prepareSystemEventStorePath(mainSessionKey, agentId);
+  const options = withSystemEventOwner(
+    {
+      sessionKey: mainSessionKey,
+      sessionStorePath,
+      contextKey: SESSION_CREATED_NOTICE_CONTEXT_PREFIX,
+      replace: true,
+    },
+    agentId,
   );
+  const pending = peekSystemEventEntries(options.sessionKey).find(
+    (event) => event.contextKey === options.contextKey,
+  );
+  const notices = pending?.text.split("\n\n").slice(1) ?? [];
+  const notice = wrapPromptDataBlock({
+    label: "New session created",
+    text: JSON.stringify(details),
+    maxEscapedChars: 2048,
+    truncationMarker: "…",
+  });
+  if (notices.includes(notice)) {
+    return;
+  }
+  notices.push(notice);
+  let text = [CREATION_SUMMARY_HEADER, ...notices].join("\n\n");
+  while (text.length > CREATION_SUMMARY_MAX_CHARS) {
+    notices.shift();
+    text = [CREATION_SUMMARY_HEADER, ...notices].join("\n\n");
+  }
+  enqueueSystemEvent(text, options);
 }

@@ -1,15 +1,12 @@
-/**
- * Remote shell-backed sandbox filesystem bridge.
- *
- * Resolves sandbox paths against uploaded remote mounts and performs guarded operations through backend shell commands.
- */
 import path from "node:path";
 import {
   GUEST_FILESYSTEM_CREATE_EXISTS_EXIT_CODE,
   GUEST_FILESYSTEM_READ_NOT_FOUND_EXIT_CODE,
 } from "@openclaw/fs-safe/guest";
 import { parseDirectoryEntries, type DirectoryEntry } from "../../infra/directory-entries.js";
+import { FsSafeError } from "../../infra/fs-safe.js";
 import type {
+  SandboxBackendCommandParams,
   SandboxBackendCommandResult,
   SandboxFsBridgeContext,
 } from "./backend-handle.types.js";
@@ -18,6 +15,8 @@ import {
   buildPinnedMutationArgs,
   PINNED_MUTATION_ACTION_LABELS,
   SANDBOX_PINNED_MUTATION_PYTHON_SHELL_LITERAL,
+  SANDBOX_PINNED_READ_PYTHON_SHELL_LITERAL,
+  SANDBOX_PINNED_READ_TOO_LARGE_EXIT_CODE,
 } from "./fs-bridge-mutation-helper.js";
 import { createWritableRenameTargetResolver } from "./fs-bridge-rename-targets.js";
 import {
@@ -41,16 +40,26 @@ import {
 } from "./remote-fs-bridge-paths.js";
 import {
   authorizedRemotePinnedPath,
-  resolveRemotePinnedTarget,
+  resolveRemotePinnedCanonicalFrame,
   type RemotePinnedTarget,
-  type RemotePinnedTargetParams,
 } from "./remote-fs-bridge-pinned-frame.js";
-import type { ResolvedRemotePath, RemoteShellSandboxHandle } from "./remote-fs-bridge.types.js";
 import { resolveReadOnlyWorkspaceSkillMounts } from "./workspace-mounts.js";
 
-export type { RemoteShellSandboxHandle } from "./remote-fs-bridge.types.js";
+type ResolvedRemotePath = SandboxResolvedPath & {
+  writable: boolean;
+  mountRootPath: string;
+};
 
-/** Create the filesystem bridge for remote shell-backed sandbox runtimes. */
+export type RemoteShellSandboxHandle = {
+  remoteWorkspaceDir: string;
+  remoteAgentWorkspaceDir: string;
+  resolveMemoryResource?: (
+    remotePath: string,
+    signal?: AbortSignal,
+  ) => ReturnType<NonNullable<SandboxFsBridge["resolveMemoryResource"]>>;
+  runRemoteShellScript(params: SandboxBackendCommandParams): Promise<SandboxBackendCommandResult>;
+};
+
 export function createRemoteShellSandboxFsBridge(params: {
   sandbox: SandboxFsBridgeContext;
   runtime: RemoteShellSandboxHandle;
@@ -79,7 +88,6 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
 
   get pathMappings(): NonNullable<SandboxFsBridge["pathMappings"]> {
     const mounts = this.getMounts();
-    // Use the resolver's exact-target owner, including agent/protected ties.
     return [...new Set(mounts.map((mount) => mount.containerRoot))].map((containerRoot) => ({
       hostRoot: resolveRemoteMountByContainerPath(mounts, containerRoot)!.localRoot,
       containerRoot,
@@ -99,6 +107,18 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       signal: params.signal,
     });
     return canonicalPath;
+  }
+
+  async resolveMemoryResource(
+    params: Parameters<NonNullable<SandboxFsBridge["resolveMemoryResource"]>>[0],
+  ) {
+    if (!this.runtime.resolveMemoryResource) {
+      return undefined;
+    }
+    return await this.runtime.resolveMemoryResource(
+      await this[SANDBOX_FILE_IDENTITY](params),
+      params.signal,
+    );
   }
 
   async readFile(params: Parameters<SandboxFsBridge["readFile"]>[0]): Promise<Buffer> {
@@ -123,12 +143,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     ) {
       throw new Error(`Invalid sandbox entry target: ${target.containerPath}`);
     }
-    const pinned = await this.resolvePinnedTarget({
-      containerPath: target.containerPath,
-      mountRootPath: target.mountRootPath,
-      action: "read files",
-      signal: params.signal,
-    });
+    const pinned = await this.resolvePinnedTarget(target, "read files", params.signal);
     const result = await this.runMutation({
       args: buildPinnedMutationArgs({
         kind: "read",
@@ -143,6 +158,9 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
         code: "ENOENT",
       });
     }
+    if (result.code === SANDBOX_PINNED_READ_TOO_LARGE_EXIT_CODE) {
+      throw new FsSafeError("too-large", "Sandbox file exceeds the bounded read limit.");
+    }
     if (result.code !== 0) {
       throw new Error(
         `Sandbox read failed (${result.code}): ${result.stderr.toString("utf8").trim()}`,
@@ -153,7 +171,6 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       pinned.relativeParentPath,
       pinned.basename,
     );
-    // Parent aliases can enter a more specific agent or protected mount.
     const source = resolveRemoteMountByContainerPath(this.getMounts(), logicalPath);
     return {
       data: result.stdout,
@@ -172,12 +189,8 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     params: Parameters<NonNullable<SandboxFsBridge["readDirectory"]>>[0],
   ): Promise<DirectoryEntry[]> {
     const target = this.resolveTarget(params);
-    const pinned = await this.resolvePinnedTarget({
-      containerPath: target.containerPath,
-      mountRootPath: target.mountRootPath,
-      action: "list directories",
+    const pinned = await this.resolvePinnedTarget(target, "list directories", params.signal, {
       directory: true,
-      signal: params.signal,
     });
     const result = await this.runMutation({
       args: buildPinnedMutationArgs({
@@ -198,27 +211,18 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     await this.ensureRemoteWritable(destination, "copy files", params.signal);
     await this.assertNoHardlinkedFile({
       containerPath: destination.containerPath,
-      action: "copy files",
       signal: params.signal,
     });
-    const sourcePinned = await this.resolvePinnedTarget({
-      containerPath: source.containerPath,
-      mountRootPath: source.mountRootPath,
-      action: "copy files",
-      signal: params.signal,
-    });
-    const destinationPinned = await this.resolvePinnedTarget({
-      containerPath: destination.containerPath,
-      mountRootPath: destination.mountRootPath,
-      action: "copy files",
-      requireWritable: true,
-      pinnedCanonicalPath: authorizedRemotePinnedPath(
-        params.pinnedPath,
-        destination.containerPath,
-        "copy files",
-      ),
-      signal: params.signal,
-    });
+    const sourcePinned = await this.resolvePinnedTarget(source, "copy files", params.signal);
+    const destinationPinned = await this.resolvePinnedTarget(
+      destination,
+      "copy files",
+      params.signal,
+      {
+        pinnedPath: params.pinnedPath,
+        requireWritable: true,
+      },
+    );
     await this.runMutation({
       args: buildPinnedMutationArgs({
         kind: "copy",
@@ -256,22 +260,13 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     const action = PINNED_MUTATION_ACTION_LABELS[kind];
     const target = this.resolveTarget(params);
     await this.ensureRemoteWritable(target, action, params.signal);
-    const pinned = await this.resolvePinnedTarget({
-      containerPath: target.containerPath,
-      mountRootPath: target.mountRootPath,
-      action,
+    const pinned = await this.resolvePinnedTarget(target, action, params.signal, {
+      pinnedPath: params.pinnedPath,
       requireWritable: true,
-      pinnedCanonicalPath: authorizedRemotePinnedPath(
-        params.pinnedPath,
-        target.containerPath,
-        action,
-      ),
-      signal: params.signal,
     });
     if (kind === "write") {
       await this.assertNoHardlinkedFile({
         containerPath: target.containerPath,
-        action,
         signal: params.signal,
       });
     }
@@ -291,12 +286,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     return { result, containerPath: target.containerPath };
   }
 
-  async mkdirp(params: {
-    filePath: string;
-    cwd?: string;
-    pinnedPath?: string;
-    signal?: AbortSignal;
-  }): Promise<void> {
+  async mkdirp(params: Parameters<SandboxFsBridge["mkdirp"]>[0]): Promise<void> {
     const target = this.resolveTarget(params);
     await this.ensureRemoteWritable(target, "create directories", params.signal);
     const relativePath = path.posix.relative(target.mountRootPath, target.containerPath);
@@ -308,19 +298,10 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     if (relativePath === "" || relativePath === ".") {
       return;
     }
-    const pinned = await this.resolvePinnedTarget({
-      containerPath: target.containerPath,
-      mountRootPath: target.mountRootPath,
-      action: "create directories",
+    const pinned = await this.resolvePinnedTarget(target, "create directories", params.signal, {
+      pinnedPath: params.pinnedPath,
       requireWritable: true,
       directory: true,
-      pinnedCanonicalPath: authorizedRemotePinnedPath(
-        params.pinnedPath,
-        target.containerPath,
-        "create directories",
-        { directory: true },
-      ),
-      signal: params.signal,
     });
     await this.runMutation({
       args: buildPinnedMutationArgs({
@@ -341,19 +322,10 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       }
       return;
     }
-    const pinned = await this.resolvePinnedTarget({
-      containerPath: target.containerPath,
-      mountRootPath: target.mountRootPath,
-      action: "remove files",
+    const pinned = await this.resolvePinnedTarget(target, "remove files", params.signal, {
+      pinnedPath: params.pinnedPath,
       requireWritable: true,
       includeDescendants: params.recursive,
-      allowFinalSymlinkForUnlink: true,
-      pinnedCanonicalPath: authorizedRemotePinnedPath(
-        params.pinnedPath,
-        target.containerPath,
-        "remove files",
-      ),
-      signal: params.signal,
     });
     await this.runMutation({
       args: buildPinnedMutationArgs({
@@ -371,22 +343,13 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     const { from, to } = this.resolveRenameTargets(params);
     await this.ensureRemoteWritable(from, "rename files", params.signal, true);
     await this.ensureRemoteWritable(to, "rename files", params.signal, true);
-    const fromPinned = await this.resolvePinnedTarget({
-      containerPath: from.containerPath,
-      mountRootPath: from.mountRootPath,
-      action: "rename files",
+    const fromPinned = await this.resolvePinnedTarget(from, "rename files", params.signal, {
       requireWritable: true,
       includeDescendants: true,
-      allowFinalSymlinkForUnlink: true,
-      signal: params.signal,
     });
-    const toPinned = await this.resolvePinnedTarget({
-      containerPath: to.containerPath,
-      mountRootPath: to.mountRootPath,
-      action: "rename files",
+    const toPinned = await this.resolvePinnedTarget(to, "rename files", params.signal, {
       requireWritable: true,
       includeDescendants: true,
-      signal: params.signal,
     });
     await this.runMutation({
       args: buildPinnedMutationArgs({
@@ -412,7 +375,6 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     });
     await this.assertNoHardlinkedFile({
       containerPath: canonicalPath,
-      action: "stat files",
       signal: params.signal,
     });
     const result = await this.runtime.runRemoteShellScript({
@@ -550,7 +512,6 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       containerPath: params.containerPath,
       writable: params.mount.writable,
       mountRootPath: params.mount.containerRoot,
-      source: params.mount.source,
     };
   }
 
@@ -620,22 +581,18 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     containerPath: string;
     mountRootPath: string;
     action: string;
-    allowFinalSymlinkForUnlink?: boolean;
     signal?: AbortSignal;
   }): Promise<RemoteCanonicalPath> {
     return await resolveRemoteCanonicalPath({
       ...params,
-      runRemoteShellScript: async (command) => await this.runtime.runRemoteShellScript(command),
+      runRemoteShellScript: (command) => this.runtime.runRemoteShellScript(command),
     });
   }
 
   private async assertNoHardlinkedFile(params: {
     containerPath: string;
-    action: string;
     signal?: AbortSignal;
   }): Promise<void> {
-    // Remote mutation helpers pin by parent path. Rejecting hardlinked regular
-    // files avoids editing another mount-visible name through the same inode.
     const result = await this.runtime.runRemoteShellScript({
       script: [
         'if [ ! -e "$1" ] && [ ! -L "$1" ]; then exit 0; fi',
@@ -664,7 +621,6 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     const target = this.resolveTarget(params);
     const action = PINNED_MUTATION_ACTION_LABELS[params.action];
     const { canonicalPath, logicalPath } = await this.resolveCanonicalPath({
-      // mkdirp pins the directory itself; file operations pin their parent.
       containerPath: normalizeContainerPath(
         params.action === "mkdir" ? target.containerPath : path.posix.dirname(target.containerPath),
       ),
@@ -678,12 +634,8 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       );
     }
     if (params.action === "mkdir") {
-      // Directory pins authorize the directory itself; an existing alias may
-      // rename it, so both views carry the canonical directory.
       return { policyPath: logicalPath, pinnedPath: canonicalPath };
     }
-    // File-backed actions authorize and pin the canonical parent plus the
-    // requested basename; the basename never changes.
     const basename = path.posix.basename(target.containerPath);
     return {
       policyPath: normalizeContainerPath(path.posix.join(logicalPath, basename)),
@@ -691,14 +643,85 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     };
   }
 
-  private resolvePinnedTarget(params: RemotePinnedTargetParams): Promise<RemotePinnedTarget> {
-    return resolveRemotePinnedTarget(params, {
-      mounts: this.getMounts(),
-      resolveCanonicalPath: (canonicalParams) => this.resolveCanonicalPath(canonicalParams),
-      assertRemoteProtectedPathWritable: (protectedParams) =>
-        this.assertRemoteProtectedPathWritable(protectedParams),
-      runRemoteShellScript: (command) => this.runtime.runRemoteShellScript(command),
-    });
+  private async resolvePinnedTarget(
+    target: ResolvedRemotePath,
+    action: string,
+    signal: AbortSignal | undefined,
+    options: {
+      requireWritable?: boolean;
+      directory?: boolean;
+      includeDescendants?: boolean;
+      pinnedPath?: string;
+    } = {},
+  ): Promise<RemotePinnedTarget> {
+    const { pinnedPath, ...pinOptions } = options;
+    const params = {
+      containerPath: target.containerPath,
+      mountRootPath: target.mountRootPath,
+      action,
+      signal,
+      ...pinOptions,
+      pinnedCanonicalPath: authorizedRemotePinnedPath(
+        pinnedPath,
+        target.containerPath,
+        action,
+        options,
+      ),
+    };
+    const mounts = this.getMounts();
+    const basename = params.directory ? "" : path.posix.basename(params.containerPath);
+    if (!params.directory && (!basename || basename === "." || basename === "/")) {
+      throw new Error(`Invalid sandbox entry target: ${params.containerPath}`);
+    }
+    const { canonicalPath, canonicalMountRoot, logicalPath } =
+      params.pinnedCanonicalPath !== undefined
+        ? await resolveRemotePinnedCanonicalFrame({
+            pinnedPath: params.pinnedCanonicalPath,
+            directory: params.directory === true,
+            mountRootPath: params.mountRootPath,
+            action: params.action,
+            signal: params.signal,
+            runRemoteShellScript: (command) => this.runtime.runRemoteShellScript(command),
+          })
+        : await this.resolveCanonicalPath({
+            containerPath: normalizeContainerPath(
+              params.directory ? params.containerPath : path.posix.dirname(params.containerPath),
+            ),
+            mountRootPath: params.mountRootPath,
+            action: params.action,
+            signal: params.signal,
+          });
+    const mount = resolveRemoteMountByContainerPath(mounts, logicalPath);
+    if (!mount) {
+      throw new Error(
+        `Sandbox path escapes allowed mounts; cannot ${params.action}: ${params.containerPath}`,
+      );
+    }
+    if (params.requireWritable && !mount.writable) {
+      throw new Error(
+        `Sandbox path is read-only; cannot ${params.action}: ${params.containerPath}`,
+      );
+    }
+    if (params.requireWritable) {
+      await this.assertRemoteProtectedPathWritable({
+        containerPath: path.posix.join(logicalPath, basename),
+        action: params.action,
+        displayPath: params.containerPath,
+        signal: params.signal,
+        includeDescendants: params.includeDescendants,
+      });
+    }
+    const relativeParentPath = path.posix.relative(canonicalMountRoot, canonicalPath);
+    if (relativePathEscapesContainerRoot(relativeParentPath)) {
+      throw new Error(
+        `Sandbox path escapes allowed mounts; cannot ${params.action}: ${params.containerPath}`,
+      );
+    }
+    return {
+      mountRootPath: canonicalMountRoot,
+      relativeParentPath: relativeParentPath === "." ? "" : relativeParentPath,
+      basename,
+    };
   }
 
   private async runMutation(params: {
@@ -707,16 +730,15 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     signal?: AbortSignal;
     allowFailure?: boolean;
   }): Promise<SandboxBackendCommandResult> {
+    const pythonScript =
+      params.args[0] === "read"
+        ? SANDBOX_PINNED_READ_PYTHON_SHELL_LITERAL
+        : SANDBOX_PINNED_MUTATION_PYTHON_SHELL_LITERAL;
     return await this.runtime.runRemoteShellScript({
-      script: [
-        "set -eu",
-        `python_script=${SANDBOX_PINNED_MUTATION_PYTHON_SHELL_LITERAL}`,
-        'python3 -c "$python_script" "$@"',
-      ].join("\n"),
-      args: params.args,
-      stdin: params.stdin,
-      signal: params.signal,
-      allowFailure: params.allowFailure,
+      script: ["set -eu", `python_script=${pythonScript}`, 'python3 -c "$python_script" "$@"'].join(
+        "\n",
+      ),
+      ...params,
     });
   }
 }

@@ -13,7 +13,6 @@ test("waiting process poll keeps a one-shot runtime alive through background com
   const workspace = tempDirs.make("openclaw-process-poll-liveness-");
   const root = fileURLToPath(new URL("../../", import.meta.url));
   const resultPath = path.join(workspace, "result.txt");
-  // No IPC, server, or keepalive in this child: Vitest must not mask Node liveness.
   const child = spawnSync(
     process.execPath,
     [
@@ -36,7 +35,6 @@ test("waiting process poll keeps a one-shot runtime alive through background com
     },
   );
   expect(child.error, child.stderr).toBeUndefined();
-  expect(child.status === 0 || child.status === 13, child.stderr).toBe(true);
   expect(readFileSync(resultPath, "utf8"), child.stderr).toBe("background-complete");
   expect(child.signal, child.stderr).toBeNull();
   expect(child.status, child.stderr).toBe(0);

@@ -4,7 +4,6 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { stateMigrations } from "./doctor-contract-api.js";
 
-// Feedback discovery reads files; the session runtime is reserved for actual session operations.
 vi.mock("openclaw/plugin-sdk/session-store-runtime", () => {
   throw new Error("legacy file detection must not load the session runtime");
 });
@@ -16,7 +15,7 @@ it("detects Teams feedback files without loading session storage", async () => {
     throw new Error("detection must not open plugin state");
   });
   const params = {
-    config: { agents: { list: [{ id: "work" }] } },
+    config: { agents: { entries: { work: {} } } },
     env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
     stateDir,
     oauthDir: path.join(stateDir, "oauth"),

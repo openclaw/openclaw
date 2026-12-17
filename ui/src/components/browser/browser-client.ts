@@ -1,18 +1,16 @@
 import type { GatewayClientRequestOptions } from "@openclaw/gateway-client";
-// Typed Control UI wrapper over the `browser.request` gateway method.
-//
-// The gateway method speaks an HTTP-shaped envelope ({method, path, body})
-// that is dispatched against the browser plugin's control routes, either
-// locally or via a browser-capable node. This module narrows the handful of
-// routes the browser panel needs and keeps route-path knowledge in one place.
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
-import { GatewayRequestError, type GatewayBrowserClient } from "../../api/gateway.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { buildAssistantMediaUrl } from "../../app/assistant-media.ts";
+import { fetchControlUiResource } from "../../app/browser-http.ts";
 import { t } from "../../i18n/index.ts";
 import { registerBrowserEnglish } from "../../i18n/locales/en-browser.ts";
+import { readBlobAsDataUrl } from "../../lib/blob-data-url.ts";
 import { browserInspectScript } from "./browser-inspect-script.ts";
+import { browserRouteParams, browserSessionTabScope } from "./browser-session-tab-list.ts";
 import {
   readBrowserTabTarget,
   type BrowserRoute,
@@ -23,6 +21,11 @@ registerBrowserEnglish();
 
 export type BrowserRequestClient = Pick<GatewayBrowserClient, "request">;
 
+type BrowserSessionTabScope = {
+  sessionKey: string;
+  referencedTabs: readonly BrowserTabTarget[];
+};
+
 export type BrowserDashboardTarget = {
   sessionKey: string;
   agentId?: string;
@@ -31,22 +34,13 @@ export type BrowserDashboardTarget = {
   sessionScoped?: boolean;
 };
 
-export type BrowserDashboard = {
-  sessionKey: string;
-  name: string;
-  instanceId: string;
-  revision: number;
-  paused: boolean;
-  stopping: boolean;
-  url: string;
-  browserTab?: BrowserTabTarget;
-};
+export type BrowserDashboard = Awaited<ReturnType<typeof requestBrowserDashboard>>;
 
 export async function requestBrowserDashboard(
   client: BrowserRequestClient,
   params: BrowserDashboardTarget,
   action: "open" | "resume" | "stop" | "inspect" = "open",
-): Promise<BrowserDashboard> {
+) {
   const result = asRecord(
     await client.request(
       params.sessionScoped ? "browser.dashboard.request" : "browser.request",
@@ -106,58 +100,26 @@ const BROWSER_SCREENSHOT_FETCH_TIMEOUT_MS = 30_000;
 
 export type BrowserPanelTab = {
   kind: "remote" | "native";
-  /**
-   * Stable panel handle: the plugin's per-profile tab alias (`t1`, a label)
-   * when present, else the raw CDP target id. Raw target ids are volatile
-   * across form submits/target replacement; aliases migrate server-side, so
-   * the panel must address tabs by this id.
-   */
   id: string;
   targetId: string;
   title: string;
   url: string;
-  /** Page-declared icon supplied by the native Mac tab. */
   favicon?: string;
   urlUnavailableReason?: "navigation_blocked" | "navigation_check_failed";
 };
 
-type BrowserTabsSnapshot = {
-  running: boolean;
-  tabs: BrowserPanelTab[];
-};
+export type BrowserPageMetrics = NonNullable<Awaited<ReturnType<typeof readBrowserPageMetrics>>>;
 
-type BrowserScreenshotCapture = {
-  path: string;
-  targetId: string;
-  url: string;
-};
-
-/** CSS-pixel geometry of the remote page, used to map panel coords to page coords. */
-export type BrowserPageMetrics = {
-  cssWidth: number;
-  cssHeight: number;
-  title: string;
-  url: string;
-};
-
-export type BrowserInspectedNode = {
-  tag: string;
-  id: string;
-  classes: string[];
-  role: string;
-  name: string;
-  /** Bounding rect in remote CSS viewport pixels. */
-  rect: { x: number; y: number; width: number; height: number };
-  focusable: boolean;
-};
+export type BrowserInspectedNode = NonNullable<ReturnType<typeof readBrowserInspectedNode>>;
 
 type BrowserRequestEnvelope = {
   method: "GET" | "POST" | "DELETE";
   path: string;
   query?: Record<string, unknown>;
   body?: unknown;
-  timeoutMs?: number;
 };
+
+const OPERATOR_INPUT = { operatorInput: true };
 
 function withoutBrowserTarget(value: unknown): Record<string, unknown> {
   const result = { ...asRecord(value) };
@@ -167,12 +129,12 @@ function withoutBrowserTarget(value: unknown): Record<string, unknown> {
   return result;
 }
 
-/** Bind every browser operation to one route and one live panel scope. */
 export function bindBrowserRequestClient(
   client: BrowserRequestClient,
   route?: BrowserRoute,
   current: () => boolean = () => true,
   dashboard?: BrowserDashboardTarget,
+  tabScope?: () => BrowserSessionTabScope,
 ): BrowserRequestClient {
   return {
     async request<T>(
@@ -184,40 +146,40 @@ export function bindBrowserRequestClient(
         throw new DOMException("Browser request scope ended", "AbortError");
       }
       const envelope = asRecord(params);
-      if (dashboard?.sessionScoped) {
-        // Scoped routes bind their browser target on the server. Never forward a
-        // panel's cached profile or tab selection into that authority boundary.
-        const scopedParams = {
-          method: envelope?.method,
-          path: envelope?.path,
-          ...(envelope?.timeoutMs !== undefined ? { timeoutMs: envelope.timeoutMs } : {}),
-          ...(envelope?.query ? { query: withoutBrowserTarget(envelope.query) } : {}),
-          ...(envelope?.body ? { body: withoutBrowserTarget(envelope.body) } : {}),
-          sessionKey: dashboard.sessionKey,
-          ...(dashboard.agentId ? { agentId: dashboard.agentId } : {}),
-          dashboard: { name: dashboard.name, instanceId: dashboard.instanceId },
-        };
-        return options
-          ? await client.request<T>("browser.dashboard.request", scopedParams, options)
-          : await client.request<T>("browser.dashboard.request", scopedParams);
-      }
-      const routedParams =
-        route || dashboard
+      const scopedDashboard = dashboard?.sessionScoped ? dashboard : undefined;
+      const session = !dashboard && method === BROWSER_REQUEST_METHOD ? tabScope?.() : undefined;
+      const requestMethod = scopedDashboard ? "browser.dashboard.request" : method;
+      const routedParams = scopedDashboard
+        ? {
+            method: envelope?.method,
+            path: envelope?.path,
+            ...(envelope?.timeoutMs !== undefined ? { timeoutMs: envelope.timeoutMs } : {}),
+            ...(envelope?.query ? { query: withoutBrowserTarget(envelope.query) } : {}),
+            ...(envelope?.body ? { body: withoutBrowserTarget(envelope.body) } : {}),
+            sessionKey: scopedDashboard.sessionKey,
+            ...(scopedDashboard.agentId ? { agentId: scopedDashboard.agentId } : {}),
+            dashboard: { name: scopedDashboard.name, instanceId: scopedDashboard.instanceId },
+          }
+        : route || dashboard || session
           ? {
               ...envelope,
-              ...(route
+              ...browserRouteParams(route, asRecord(envelope?.query)),
+              ...(dashboard ? { dashboard } : {}),
+              ...(session
                 ? {
-                    target: route.target,
-                    ...(route.target === "node" ? { node: route.node } : {}),
-                    query: { ...asRecord(envelope?.query), profile: route.profile },
+                    tabScope: browserSessionTabScope(
+                      session.sessionKey,
+                      envelope?.method === "GET" && envelope.path === "/tabs"
+                        ? session.referencedTabs
+                        : undefined,
+                    ),
                   }
                 : {}),
-              ...(dashboard ? { dashboard } : {}),
             }
           : params;
       return options
-        ? await client.request<T>(method, routedParams, options)
-        : await client.request<T>(method, routedParams);
+        ? await client.request<T>(requestMethod, routedParams, options)
+        : await client.request<T>(requestMethod, routedParams);
     },
   };
 }
@@ -230,6 +192,19 @@ function browserRequest<T>(
   return options
     ? client.request<T>(BROWSER_REQUEST_METHOD, envelope, options)
     : client.request<T>(BROWSER_REQUEST_METHOD, envelope);
+}
+
+function browserAction(
+  client: BrowserRequestClient,
+  body: Record<string, unknown>,
+  operatorInput?: boolean,
+) {
+  return browserRequest(client, {
+    method: "POST",
+    path: "/act",
+    ...(operatorInput === undefined ? {} : { query: { operatorInput } }),
+    body,
+  });
 }
 
 function stringOrEmpty(value: unknown): string {
@@ -256,16 +231,42 @@ function normalizeTab(value: unknown): BrowserPanelTab | null {
   };
 }
 
-export async function listBrowserTabs(client: BrowserRequestClient): Promise<BrowserTabsSnapshot> {
-  const result = asRecord(await browserRequest(client, { method: "GET", path: "/tabs" }));
+export async function listBrowserTabs(client: BrowserRequestClient, prepared?: Promise<unknown>) {
+  const request = () => browserRequest(client, { method: "GET", path: "/tabs" });
+  const result = asRecord(await (prepared ? prepared.catch(request) : request()));
   const tabs = Array.isArray(result?.tabs)
     ? result.tabs.flatMap((tab) => normalizeTab(tab) ?? [])
     : [];
-  return { running: result?.running === true, tabs };
+  return {
+    running: result?.running === true,
+    tabs,
+    canAutoResizeViewport: result?.canAutoResizeViewport === true,
+  };
 }
 
-export async function startBrowser(client: BrowserRequestClient): Promise<void> {
-  await browserRequest(client, { method: "POST", path: "/start", body: {} });
+type BrowserOperatorControl = { available: boolean; controlled: boolean; byYou: boolean };
+
+export async function requestBrowserOperatorControl(
+  client: BrowserRequestClient,
+  action: "read" | "take" | "release",
+): Promise<BrowserOperatorControl> {
+  const method = action === "read" ? "GET" : action === "take" ? "POST" : "DELETE";
+  const result = asRecord(await browserRequest(client, { method, path: "/control" }));
+  if (
+    typeof result?.available !== "boolean" ||
+    typeof result.controlled !== "boolean" ||
+    typeof result.byYou !== "boolean"
+  ) {
+    throw new Error(t("browser.controlInvalidReply"));
+  }
+  return { available: result.available, controlled: result.controlled, byYou: result.byYou };
+}
+
+export async function startBrowser(
+  client: BrowserRequestClient,
+  path: "/start" | "/prewarm" = "/start",
+): Promise<void> {
+  await browserRequest(client, { method: "POST", path, body: {} });
 }
 
 export async function openBrowserTab(
@@ -273,7 +274,12 @@ export async function openBrowserTab(
   url: string,
 ): Promise<BrowserPanelTab | null> {
   return normalizeTab(
-    await browserRequest(client, { method: "POST", path: "/tabs/open", body: { url } }),
+    await browserRequest(client, {
+      method: "POST",
+      path: "/tabs/open",
+      query: OPERATOR_INPUT,
+      body: { url },
+    }),
   );
 }
 
@@ -288,7 +294,6 @@ export async function closeBrowserTab(client: BrowserRequestClient, targetId: st
   });
 }
 
-/** The owning Browser saves its current document; only managed bytes reach the dashboard. */
 export async function downloadBrowserDocument(
   client: BrowserRequestClient,
   targetId: string,
@@ -319,21 +324,20 @@ export async function downloadBrowserDocument(
 export async function navigateBrowser(
   client: BrowserRequestClient,
   params: { url: string; targetId?: string },
-): Promise<{ targetId: string; url: string }> {
-  const result = asRecord(
-    await browserRequest(client, { method: "POST", path: "/navigate", body: params }),
-  );
-  return {
-    targetId: stringOrEmpty(result?.targetId) || params.targetId || "",
-    url: stringOrEmpty(result?.url) || params.url,
-  };
+): Promise<void> {
+  await browserRequest(client, {
+    method: "POST",
+    path: "/navigate",
+    query: OPERATOR_INPUT,
+    body: params,
+  });
 }
 
 export async function requestBrowserScreencast(
   client: BrowserRequestClient,
   params: { targetId: string; maxWidth: number; maxHeight: number },
   options?: GatewayClientRequestOptions,
-): Promise<{ token: string; wsPath: string; targetId: string; url: string }> {
+): Promise<string> {
   const result = asRecord(
     await browserRequest(client, { method: "POST", path: "/screencast", body: params }, options),
   );
@@ -342,34 +346,41 @@ export async function requestBrowserScreencast(
   if (!token || !wsPath) {
     throw new Error("browser screencast response is malformed");
   }
-  return {
-    token,
-    wsPath,
-    targetId: stringOrEmpty(result?.targetId),
-    url: stringOrEmpty(result?.url),
-  };
+  return wsPath;
+}
+
+function hasBrowserErrorCode(error: unknown, code: string): boolean {
+  const record = asRecord(error);
+  const details = asRecord(record?.details);
+  return (
+    details?.code === code ||
+    asRecord(details?.body)?.code === code ||
+    asRecord(record?.body)?.code === code
+  );
+}
+
+export function isBrowserCapabilityUnsupportedError(error: unknown): boolean {
+  return hasBrowserErrorCode(error, "BROWSER_CAPABILITY_UNSUPPORTED");
 }
 
 export function isBrowserScreencastUnsupportedError(error: unknown): boolean {
-  const record = asRecord(error);
-  const details =
-    error instanceof GatewayRequestError ? asRecord(error.details) : asRecord(record?.details);
   return (
-    details?.code === "SCREENCAST_UNSUPPORTED" ||
-    asRecord(details?.body)?.code === "SCREENCAST_UNSUPPORTED" ||
-    asRecord(record?.body)?.code === "SCREENCAST_UNSUPPORTED"
+    hasBrowserErrorCode(error, "SCREENCAST_UNSUPPORTED") ||
+    isBrowserCapabilityUnsupportedError(error)
   );
 }
 
 export async function captureBrowserScreenshot(
   client: BrowserRequestClient,
   targetId: string,
-): Promise<BrowserScreenshotCapture> {
+  selectMenuId?: string,
+) {
   const result = asRecord(
     await browserRequest(client, {
       method: "POST",
       path: "/screenshot",
-      body: { targetId, type: "png" },
+      query: { operatorInput: false },
+      body: { targetId, type: "png", ...(selectMenuId && { selectMenuId }) },
     }),
   );
   const path = stringOrEmpty(result?.path);
@@ -378,37 +389,44 @@ export async function captureBrowserScreenshot(
   }
   return {
     path,
-    targetId: stringOrEmpty(result?.targetId) || targetId,
+    ...(typeof result?.closedSelectMenuId === "string" && {
+      closedSelectMenuId: result.closedSelectMenuId,
+    }),
     url: stringOrEmpty(result?.url),
   };
 }
 
 export async function clickBrowserCoords(
   client: BrowserRequestClient,
-  params: { targetId: string; x: number; y: number; doubleClick?: boolean },
+  params: { targetId: string; x: number; y: number },
 ) {
-  await browserRequest(client, {
-    method: "POST",
-    path: "/act",
-    body: {
+  await browserAction(
+    client,
+    {
       kind: "clickCoords",
       targetId: params.targetId,
       x: Math.max(0, Math.round(params.x)),
       y: Math.max(0, Math.round(params.y)),
-      ...(params.doubleClick ? { doubleClick: true } : {}),
     },
-  });
+    true,
+  );
 }
 
 export async function pressBrowserKey(
   client: BrowserRequestClient,
   params: { targetId: string; key: string },
 ) {
-  await browserRequest(client, {
-    method: "POST",
-    path: "/act",
-    body: { kind: "press", targetId: params.targetId, key: params.key },
-  });
+  await browserAction(client, { kind: "press", targetId: params.targetId, key: params.key }, true);
+}
+
+export class BrowserTextInsertionError extends Error {
+  constructor(outcome: "unconfirmed" | "unsupported" = "unconfirmed") {
+    super(
+      outcome === "unsupported"
+        ? t("browser.errors.textInsertionUnsupported")
+        : t("browser.errors.textInsertionUnconfirmed"),
+    );
+  }
 }
 
 export async function insertBrowserText(
@@ -416,43 +434,124 @@ export async function insertBrowserText(
   params: { targetId: string; text: string },
 ) {
   try {
+    await browserAction(client, { kind: "insertText", ...params }, true);
+  } catch (error) {
+    const unsupported =
+      error instanceof GatewayRequestError &&
+      asRecord(error.details)?.code === "ACT_EXISTING_SESSION_UNSUPPORTED";
+    throw new BrowserTextInsertionError(unsupported ? "unsupported" : "unconfirmed");
+  }
+}
+
+function readSelectMenu(value: unknown) {
+  const menu = asRecord(value);
+  if (typeof menu?.id !== "string" || !Array.isArray(menu.options)) {
+    return undefined;
+  }
+  const options = menu.options.flatMap((raw: unknown) => {
+    const option = asRecord(raw);
+    return typeof option?.index === "number" && typeof option.label === "string"
+      ? [
+          {
+            index: option.index,
+            label: option.label,
+            group: typeof option.group === "string" ? option.group : "",
+            disabled: option.disabled === true,
+            selected: option.selected === true,
+          },
+        ]
+      : [];
+  });
+  return { id: menu.id, options };
+}
+export type BrowserSelectMenu = NonNullable<ReturnType<typeof readSelectMenu>>;
+
+export type BrowserOperatorInput =
+  | { kind: "selectOption"; menuId: string; index: number | null }
+  | { kind: "press"; key: string }
+  | { kind: "insertText"; text: string }
+  | { kind: "clickCoords"; x: number; y: number };
+
+export function isBrowserOperatorInputUnsupportedError(error: unknown): boolean {
+  return (
+    error instanceof GatewayRequestError &&
+    asRecord(error.details)?.code === "OPERATOR_INPUT_UNSUPPORTED"
+  );
+}
+
+function redactOperatorInputError(
+  error: unknown,
+  inputs: (BrowserOperatorInput | { kind: "dismissPasskey" })[],
+): unknown {
+  return isBrowserOperatorInputUnsupportedError(error) ||
+    !inputs.some((input) => input.kind === "insertText")
+    ? error
+    : new BrowserTextInsertionError();
+}
+
+export async function sendBrowserOperatorInput(
+  client: BrowserRequestClient,
+  params: { targetId: string; inputs: (BrowserOperatorInput | { kind: "dismissPasskey" })[] },
+): Promise<{
+  sent: number;
+  openedTargetId?: string;
+  navigated: boolean;
+  blockedByDialog: boolean;
+  selectMenu?: BrowserSelectMenu;
+}> {
+  const result = asRecord(
     await browserRequest(client, {
       method: "POST",
-      path: "/act",
-      body: { kind: "insertText", ...params },
-    });
-  } catch {
-    // Transport errors can echo request bodies containing pasted passwords.
-    throw new Error(t("browser.errors.pasteFailed"));
-  }
+      path: "/operator/input",
+      query: OPERATOR_INPUT,
+      body: {
+        targetId: params.targetId,
+        inputs: params.inputs.map((input) =>
+          input.kind === "clickCoords"
+            ? { ...input, x: Math.max(0, Math.round(input.x)), y: Math.max(0, Math.round(input.y)) }
+            : input,
+        ),
+      },
+    }).catch((error: unknown) => {
+      throw redactOperatorInputError(error, params.inputs);
+    }),
+  );
+  return {
+    openedTargetId: stringOrEmpty(asRecord(result?.openedTab)?.targetId).trim() || undefined,
+    sent: typeof result?.sent === "number" ? result.sent : 0,
+    navigated: result?.navigated === true,
+    blockedByDialog: result?.blockedByDialog === true,
+    ...(result?.selectMenu ? { selectMenu: readSelectMenu(result.selectMenu) } : {}),
+  };
 }
 
 export async function resizeBrowserViewport(
   client: BrowserRequestClient,
   params: { targetId: string; width: number; height: number },
 ) {
-  await browserRequest(client, {
-    method: "POST",
-    path: "/act",
-    body: {
+  await browserAction(
+    client,
+    {
       kind: "resize",
       targetId: params.targetId,
       width: Math.round(params.width),
       height: Math.round(params.height),
     },
-  });
+    false,
+  );
 }
 
 async function evaluateInBrowser<T>(
   client: BrowserRequestClient,
   params: { targetId: string; fn: string },
+  operatorInput?: boolean,
 ): Promise<T | null> {
   const result = asRecord(
-    await browserRequest(client, {
-      method: "POST",
-      path: "/act",
-      body: { kind: "evaluate", targetId: params.targetId, fn: params.fn },
-    }),
+    await browserAction(
+      client,
+      { kind: "evaluate", targetId: params.targetId, fn: params.fn },
+      operatorInput,
+    ),
   );
   return (result?.result as T | undefined) ?? null;
 }
@@ -463,7 +562,6 @@ export function isBrowserNavigationBlockedError(error: unknown): boolean {
   );
 }
 
-/** True when the failure is the config-gated `browser.evaluateEnabled=false` rejection. */
 export function isBrowserEvaluateDisabledError(err: unknown): boolean {
   if (!(err instanceof Error)) {
     return false;
@@ -478,35 +576,72 @@ export function isBrowserEvaluateDisabledError(err: unknown): boolean {
 
 export async function scrollBrowserBy(
   client: BrowserRequestClient,
-  params: { targetId: string; deltaX: number; deltaY: number },
+  params: { targetId: string; deltaX: number; deltaY: number; point?: { x: number; y: number } },
 ) {
   const dx = Math.round(params.deltaX);
   const dy = Math.round(params.deltaY);
-  await evaluateInBrowser(client, {
-    targetId: params.targetId,
-    fn: `() => { window.scrollBy(${dx}, ${dy}); return true; }`,
-  });
+  const point = params.point
+    ? `[${Math.max(0, Math.round(params.point.x))}, ${Math.max(0, Math.round(params.point.y))}]`
+    : "null";
+  const fn = `() => {
+  const dx = ${dx}, dy = ${dy}, point = ${point};
+  const scrolls = (value) => value === "auto" || value === "scroll" || value === "overlay";
+  const canScroll = (el) => {
+    const style = getComputedStyle(el);
+    const flexDirection = style.display.endsWith("flex") ? style.flexDirection : "";
+    const maxY = el.scrollHeight - el.clientHeight;
+    const reversedY = flexDirection === "column-reverse";
+    const y = dy !== 0 && scrolls(style.overflowY) &&
+      (dy > 0 ? el.scrollTop < (reversedY ? 0 : maxY) : el.scrollTop > (reversedY ? -maxY : 0));
+    const maxX = el.scrollWidth - el.clientWidth;
+    const reversedX = (style.direction === "rtl") !== (flexDirection === "row-reverse");
+    const minLeft = reversedX ? -maxX : 0;
+    const maxLeft = reversedX ? 0 : maxX;
+    const x = dx !== 0 && scrolls(style.overflowX) &&
+      (dx > 0 ? el.scrollLeft < maxLeft : el.scrollLeft > minLeft);
+    return x || y;
+  };
+  let el = point ? document.elementFromPoint(point[0], point[1]) : null;
+  while (el && el.shadowRoot) {
+    const inner = el.shadowRoot.elementFromPoint(point[0], point[1]);
+    if (!inner || inner === el) break;
+    el = inner;
+  }
+  while (el && el !== document.scrollingElement) {
+    if (canScroll(el)) {
+      el.scrollBy(dx, dy);
+      return true;
+    }
+    const root = el.getRootNode();
+    el = el.parentElement || (root instanceof ShadowRoot ? root.host : null);
+  }
+  window.scrollBy(${dx}, ${dy});
+  return true;
+}`;
+  await evaluateInBrowser(client, { targetId: params.targetId, fn }, true);
 }
 
 export async function goBrowserHistory(
   client: BrowserRequestClient,
   params: { targetId: string; delta: -1 | 1 },
 ) {
-  await evaluateInBrowser(client, {
-    targetId: params.targetId,
-    fn: `() => { history.go(${params.delta}); return true; }`,
-  });
+  await evaluateInBrowser(
+    client,
+    { targetId: params.targetId, fn: `() => { history.go(${params.delta}); return true; }` },
+    true,
+  );
 }
 
-export async function readBrowserPageMetrics(
-  client: BrowserRequestClient,
-  targetId: string,
-): Promise<BrowserPageMetrics | null> {
+export async function readBrowserPageMetrics(client: BrowserRequestClient, targetId: string) {
   const result = asRecord(
-    await evaluateInBrowser(client, {
-      targetId,
-      fn: "() => ({ cssWidth: window.innerWidth, cssHeight: window.innerHeight, title: document.title, url: location.href })",
-    }),
+    await evaluateInBrowser(
+      client,
+      {
+        targetId,
+        fn: "() => ({ cssWidth: window.innerWidth, cssHeight: window.innerHeight, title: document.title, url: location.href })",
+      },
+      false,
+    ),
   );
   const cssWidth = asFiniteNumber(result?.cssWidth);
   const cssHeight = asFiniteNumber(result?.cssHeight);
@@ -527,16 +662,15 @@ export async function inspectBrowserElementAt(
 ): Promise<BrowserInspectedNode | null> {
   const x = Math.max(0, Math.round(params.x));
   const y = Math.max(0, Math.round(params.y));
-  const result = asRecord(
+  return readBrowserInspectedNode(
     await evaluateInBrowser(client, {
       targetId: params.targetId,
       fn: `() => { ${browserInspectScript}\nreturn openclawInspectBrowserElement(${x}, ${y}); }`,
     }),
   );
-  return readBrowserInspectedNode(result);
 }
 
-export function readBrowserInspectedNode(value: unknown): BrowserInspectedNode | null {
+export function readBrowserInspectedNode(value: unknown) {
   const result = asRecord(value);
   if (!result) {
     return null;
@@ -560,11 +694,6 @@ export function readBrowserInspectedNode(value: unknown): BrowserInspectedNode |
   };
 }
 
-/**
- * Browser screenshots are written to the gateway's media store; the Control UI
- * fetches the bytes over the authenticated assistant-media HTTP route (the
- * same one chat history uses for local media previews).
- */
 export async function fetchBrowserScreenshotDataUrl(params: {
   resourceBasePath: string;
   authToken: string | null;
@@ -584,15 +713,16 @@ export async function fetchBrowserScreenshotDataUrl(params: {
   );
   let blob: Blob;
   try {
-    const res = await fetch(buildAssistantMediaUrl(params.path, params.resourceBasePath), {
-      method: "GET",
-      headers,
-      credentials: "same-origin",
-      signal: controller.signal,
-    });
+    const res = await fetchControlUiResource(
+      buildAssistantMediaUrl(params.path, params.resourceBasePath),
+      {
+        method: "GET",
+        headers,
+        credentials: "same-origin",
+        signal: controller.signal,
+      },
+    );
     if (!res.ok) {
-      // A response stream can take indefinitely to cancel; release it without
-      // delaying the stable HTTP error or defeating the request deadline.
       void res.body?.cancel().catch(() => undefined);
       throw new Error(t("browser.errors.screenshotFetchFailed", { status: String(res.status) }));
     }
@@ -600,18 +730,5 @@ export async function fetchBrowserScreenshotDataUrl(params: {
   } finally {
     clearTimeout(timeout);
   }
-  return await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.addEventListener("load", () => {
-      if (typeof reader.result === "string") {
-        resolve(reader.result);
-      } else {
-        reject(new Error(t("browser.errors.screenshotReadFailed")));
-      }
-    });
-    reader.addEventListener("error", () =>
-      reject(reader.error ?? new Error(t("browser.errors.screenshotReadFailed"))),
-    );
-    reader.readAsDataURL(blob);
-  });
+  return readBlobAsDataUrl(blob, () => t("browser.errors.screenshotReadFailed"));
 }

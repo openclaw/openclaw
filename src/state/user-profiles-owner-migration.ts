@@ -1,7 +1,6 @@
-// Doctor owns repair of merged shared owners; connection-time resolution fails closed.
-import type { DatabaseSync } from "node:sqlite";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
+import type { EngineConnection } from "../infra/sql-connection.js";
 import { deferSqlitePostCommitPublication } from "../infra/sqlite-post-commit.js";
 import { withExistingOpenClawStateDatabaseReadOnly } from "./openclaw-state-db-readonly.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
@@ -18,7 +17,7 @@ import { publishUserProfilesChange } from "./user-profile-list.js";
 import { selectResolvedUserProfileMetadataById, userProfilesDb } from "./user-profiles-internal.js";
 import { readGatewayOwnerProfileRows } from "./user-profiles-owner.js";
 
-function ownerRepairRequired(db: DatabaseSync): boolean {
+function ownerRepairRequired(db: EngineConnection): boolean {
   if (!tableExists(db, "user_profiles") || !tableExists(db, "user_profile_identities")) {
     return false;
   }
@@ -45,7 +44,6 @@ export function repairMergedGatewayOwnerProfile(
   }
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
-      // Recheck under the writer lock; an earlier preview is not authority to mutate.
       if (!ownerRepairRequired(db)) {
         return unchanged;
       }
@@ -74,7 +72,6 @@ export function repairMergedGatewayOwnerProfile(
           deferSqlitePostCommitPublication(db, publishUserProfileAliasChange);
         }
       } else {
-        // A merged legacy UUID is a person's tombstone, never a reusable owner head.
         executeSqliteQuerySync(
           db,
           kysely.insertInto("user_profiles").values({

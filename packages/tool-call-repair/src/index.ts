@@ -1,6 +1,11 @@
-/** Public repair utilities for model-emitted plain-text tool calls. */
+export {
+  classifyPlainTextToolCall,
+  detectToolCallShapedText,
+  findPlainTextToolCallName,
+} from "./attempt.js";
 export {
   parseStandalonePlainTextToolCallBlocks,
+  projectPlainTextToolCallBlocks,
   stripPlainTextToolCallBlocks,
   type PlainTextToolCallBlock,
 } from "./payload.js";

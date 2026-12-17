@@ -1,4 +1,3 @@
-// Zalouser plugin module implements zca constants behavior.
 export const ThreadType = {
   User: 0,
   Group: 1,
@@ -22,8 +21,6 @@ export const Reactions = {
   NONE: "",
 } as const;
 
-// Mirror zca-js sendMessage style constants locally because the package root
-// typing surface does not consistently expose TextStyle/Style to tsgo.
 export const TextStyle = {
   Bold: "b",
   Italic: "i",

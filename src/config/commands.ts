@@ -1,4 +1,3 @@
-// Normalizes command-related config for slash and shell command handling.
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { getLoadedChannelPlugin, normalizeChannelId } from "../channels/plugins/index.js";
 import { resolveReadOnlyChannelCommandDefaults } from "../channels/plugins/read-only-command-defaults.js";
@@ -17,12 +16,10 @@ type NativeCommandSettingParams = {
   autoDefault?: boolean;
 };
 
-/** Resolves native skill exposure for a provider, with provider config overriding global config. */
 export function resolveNativeSkillsEnabled(params: NativeCommandSettingParams): boolean {
   return resolveNativeCommandSetting(params, "nativeSkills");
 }
 
-/** Resolves native command exposure for a provider, with provider config overriding global config. */
 export function resolveNativeCommandsEnabled(params: NativeCommandSettingParams): boolean {
   return resolveNativeCommandSetting(params, "native");
 }
@@ -33,11 +30,8 @@ function resolveNativeCommandSetting(
 ): boolean {
   const { providerId, providerSetting, globalSetting, ...options } = params;
   const setting = providerSetting === undefined ? globalSetting : providerSetting;
-  if (setting === true) {
-    return true;
-  }
-  if (setting === false) {
-    return false;
+  if (typeof setting === "boolean") {
+    return setting;
   }
   const id = normalizeChannelId(providerId) ?? normalizeOptionalLowercaseString(providerId);
   if (!id) {
@@ -46,7 +40,6 @@ function resolveNativeCommandSetting(
   if (typeof options.autoDefault === "boolean") {
     return options.autoDefault;
   }
-  // Prefer live plugin metadata; fall back to read-only manifest defaults during cold config paths.
   const commandDefaults =
     getLoadedChannelPlugin(id)?.commands ??
     (options.config
@@ -60,17 +53,10 @@ function resolveNativeCommandSetting(
     : commandDefaults?.nativeSkillsAutoEnabled === true;
 }
 
-/** Returns true only when native commands are explicitly disabled by provider or inherited global config. */
 export function isNativeCommandsExplicitlyDisabled(params: {
   providerSetting?: NativeCommandsSetting;
   globalSetting?: NativeCommandsSetting;
 }): boolean {
   const { providerSetting, globalSetting } = params;
-  if (providerSetting === false) {
-    return true;
-  }
-  if (providerSetting === undefined) {
-    return globalSetting === false;
-  }
-  return false;
+  return providerSetting === false || (providerSetting === undefined && globalSetting === false);
 }

@@ -8,7 +8,6 @@ export async function runReleaseAgentTurn(
   run: (args: string[], timeoutMs: number) => Promise<CommandResult>,
 ): Promise<CommandResult> {
   const sessionId = buildCrossOsReleaseAgentSessionId(params.label);
-  // Only output from this invocation can satisfy the live probe.
   const logOffset = readLogFileSize(params.logPath);
   const result = await run(
     buildReleaseAgentTurnArgs(sessionId),
@@ -21,7 +20,7 @@ export async function runReleaseAgentTurn(
   return result;
 }
 
-export function buildCrossOsReleaseAgentSessionId(label: string) {
+function buildCrossOsReleaseAgentSessionId(label: string) {
   return `cross-os-release-check-${label}-${randomUUID()}`;
 }
 

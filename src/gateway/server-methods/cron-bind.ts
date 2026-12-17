@@ -1,0 +1,211 @@
+import { validateCronBindParams } from "../../../packages/gateway-protocol/src/index.js";
+import { tryResolveCronJobEffectiveAgentId } from "../../cron/agent-id.js";
+import { resolveCronBindParent } from "../../cron/bind-parent.js";
+import {
+  CronJobConfigRevisionConflictError,
+  resolveCronJobConfigRevision,
+} from "../../cron/config-revision.js";
+import { cronJobReadView } from "../../cron/job-read-view.js";
+import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
+import type { CronStoredJob } from "../../cron/types.js";
+import { formatErrorMessage } from "../../infra/errors.js";
+import { getCronManagementAuthority } from "../cron-creator-authority-grant.js";
+import {
+  cronJobMatchesCallerScope,
+  readCronCallerScope,
+  resolveCronMutationCommitGuard,
+  type CronCallerScope,
+} from "./cron-caller-scope.js";
+import { prepareCronCreatorSession } from "./cron-creator-session.js";
+import { isCronInvalidRequestError } from "./cron-error-classification.js";
+import { captureCronCreatorSession } from "./cron-input-validation.js";
+import {
+  resolveCronJobId,
+  respondCronJobNotFound,
+  respondInvalidCronParams,
+  respondMissingCronJobId,
+} from "./cron-job-access.js";
+import { respondCronJobConfigRevisionConflict } from "./cron-revision-error.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
+import type { GatewayRequestHandler, GatewayRequestHandlerOptions } from "./types.js";
+import { defineValidatedGatewayHandler } from "./validation.js";
+
+const BIND_OWNER_TURN_REQUIRED =
+  "cron bind requires an authenticated owner turn in the automation's parent conversation (a Control UI administrator or the configured channel owner).";
+const BIND_WRONG_CONVERSATION =
+  "cron bind must run from this automation's parent conversation; this conversation is not its parent.";
+const BIND_OTHER_AGENT =
+  "cron bind: this automation runs as a different agent than this conversation, so it cannot use it as its parent.";
+
+function resolveBindCaller(
+  options: Pick<GatewayRequestHandlerOptions, "client">,
+): { callerScope: CronCallerScope } | { refusal: string } {
+  const identity = options.client?.internal?.agentRuntimeIdentity;
+  const callerScope = readCronCallerScope(options.client);
+  if (!identity || !callerScope?.sessionKey) {
+    return {
+      refusal:
+        "cron bind must run from the automation's parent conversation; ask the agent in that conversation to bind it.",
+    };
+  }
+  if (!getCronManagementAuthority(identity)) {
+    return { refusal: BIND_OWNER_TURN_REQUIRED };
+  }
+  return { callerScope: { ...callerScope, manageAll: undefined } };
+}
+
+function resolveBindTarget(
+  job: CronStoredJob,
+  callerScope: CronCallerScope,
+  defaultAgentId: string | undefined,
+): string | { refusal: string } {
+  const parent = resolveCronBindParent(job);
+  if ("refusal" in parent) {
+    return parent;
+  }
+  if (!cronJobMatchesCallerScope({ job, callerScope, defaultAgentId })) {
+    return { refusal: BIND_WRONG_CONVERSATION };
+  }
+  if (tryResolveCronJobEffectiveAgentId(job, defaultAgentId) !== callerScope.agentId) {
+    return { refusal: BIND_OTHER_AGENT };
+  }
+  return parent.parentSessionKey;
+}
+
+export const cronBindHandler: GatewayRequestHandler = defineValidatedGatewayHandler(
+  "cron.bind",
+  validateCronBindParams,
+  async (options) => {
+    const { params, respond, context, client, signal } = options;
+    const { hasCurrentClientAuthority } = options;
+    const { assertCurrent: sessionMutationCommitGuard } =
+      readGatewayRequestMutationAuthority(options);
+    sessionMutationCommitGuard();
+    const jobId = resolveCronJobId(params);
+    if (!jobId) {
+      respondMissingCronJobId(respond, "cron.bind");
+      return;
+    }
+    const caller = resolveBindCaller(options);
+    if ("refusal" in caller) {
+      respondInvalidCronParams(respond, "cron.bind", caller.refusal);
+      return;
+    }
+    const { callerScope } = caller;
+    const defaultAgentId = context.cron.getDefaultAgentId();
+    const job = await context.cron.readJob(jobId);
+    if (!job) {
+      respondCronJobNotFound(respond, jobId);
+      return;
+    }
+    const target = resolveBindTarget(job, callerScope, defaultAgentId);
+    if (typeof target !== "string") {
+      respondInvalidCronParams(respond, "cron.bind", target.refusal);
+      return;
+    }
+    const cfg = context.getRuntimeConfig();
+    let creator: Awaited<ReturnType<typeof prepareCronCreatorSession>>;
+    let capture: Awaited<ReturnType<typeof captureCronCreatorSession>>;
+    try {
+      creator = await prepareCronCreatorSession({
+        context,
+        client,
+        callerScope,
+        sessionMutationCommitGuard,
+      });
+      capture = await captureCronCreatorSession(
+        job,
+        callerScope,
+        { client, context, signal, hasCurrentClientAuthority },
+        cfg,
+      );
+    } catch (err) {
+      respondInvalidCronParams(respond, "cron.bind", formatErrorMessage(err));
+      return;
+    }
+    const sourceConversation = capture.sourceConversation;
+    const session = creator.session;
+    if (
+      !sourceConversation ||
+      !session ||
+      sourceConversation.sessionKey !== target ||
+      session.sessionKey !== target
+    ) {
+      respondInvalidCronParams(respond, "cron.bind", BIND_WRONG_CONVERSATION);
+      return;
+    }
+    if (
+      session.entry.sessionId !== sourceConversation.sessionId ||
+      session.entry.lifecycleRevision !== sourceConversation.lifecycleRevision
+    ) {
+      respondInvalidCronParams(
+        respond,
+        "cron.bind",
+        "Parent conversation changed while binding; retry from the current turn.",
+      );
+      return;
+    }
+    if (typeof session.entry.archivedAt === "number") {
+      respondInvalidCronParams(
+        respond,
+        "cron.bind",
+        "cron bind cannot bind an archived conversation; restore it first.",
+      );
+      return;
+    }
+    const expectedConfigRevision = resolveCronJobConfigRevision(job);
+    const commitGuard = resolveCronMutationCommitGuard(options, undefined, {
+      assertCurrent: creator.assertCurrent,
+    });
+    let bound: Awaited<ReturnType<typeof context.cron.updateWithPrecondition>>;
+    try {
+      bound = await context.cron.updateWithPrecondition(
+        jobId,
+        {},
+        (lockedJob) => {
+          if (resolveCronJobConfigRevision(lockedJob) !== expectedConfigRevision) {
+            throw new CronJobConfigRevisionConflictError(
+              expectedConfigRevision,
+              resolveCronJobConfigRevision(lockedJob),
+            );
+          }
+        },
+        {
+          bindSourceConversation: sourceConversation,
+          ...(capture.operatorSource
+            ? {
+                operatorSource: capture.operatorSource,
+                operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
+                  ...job,
+                  sourceConversation,
+                }),
+              }
+            : {}),
+          sessionEntryCurrent: creator.sessionEntryCurrent,
+          commitGuard,
+        },
+      );
+    } catch (err) {
+      if (err instanceof CronJobConfigRevisionConflictError) {
+        respondCronJobConfigRevisionConflict(respond, err);
+        return;
+      }
+      if (!(err instanceof TypeError) && !isCronInvalidRequestError(err)) {
+        throw err;
+      }
+      respondInvalidCronParams(respond, "cron.bind", formatErrorMessage(err));
+      return;
+    } finally {
+      capture.disposeOperatorSource?.();
+    }
+    context.logGateway.info("cron: job bound to parent conversation", { jobId });
+    respond(
+      true,
+      {
+        ...cronJobReadView(bound),
+        bound: { operatorSource: context.cron.getJob(jobId)?.operatorSource !== undefined },
+      },
+      undefined,
+    );
+  },
+);

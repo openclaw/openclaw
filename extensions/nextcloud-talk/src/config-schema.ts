@@ -4,6 +4,7 @@ import {
   MarkdownConfigSchema,
   ReplyRuntimeConfigSchemaShape,
   ReplyToModeSchema,
+  buildChannelConfigSchema,
   buildGroupEntrySchema,
   buildMultiAccountChannelSchema,
   requireOpenAllowFrom,
@@ -18,7 +19,6 @@ export const NextcloudTalkRoomSchema = buildGroupEntrySchema({
 
 const NextcloudTalkNetworkSchema = z
   .object({
-    /** Dangerous opt-in for self-hosted Nextcloud Talk on trusted private/internal hosts. */
     dangerouslyAllowPrivateNetwork: z.boolean().optional(),
   })
   .strict()
@@ -38,15 +38,24 @@ export const NextcloudTalkAccountSchemaBase = z
     apiPassword: buildSecretInputSchema().optional(),
     apiPasswordFile: z.string().optional(),
     dmPolicy: DmPolicySchema.optional().default("pairing"),
-    webhookPort: z.number().int().positive().optional(),
-    webhookHost: z.string().optional(),
+    legacyWebhook: z
+      .union([
+        z.literal(false),
+        z
+          .object({
+            port: z.number().int().min(1).max(65535),
+            host: z.string().optional(),
+          })
+          .strict(),
+      ])
+      .optional(),
     webhookPath: z.string().optional(),
     webhookPublicUrl: z.string().optional(),
     allowFrom: z.array(z.string()).optional(),
+    mediaAllowFrom: z.array(z.string()).optional(),
     groupAllowFrom: z.array(z.string()).optional(),
     groupPolicy: GroupPolicySchema.optional().default("allowlist"),
     rooms: z.record(z.string(), NextcloudTalkRoomSchema.optional()).optional(),
-    /** Network policy overrides for self-hosted Nextcloud Talk on trusted private/internal hosts. */
     network: NextcloudTalkNetworkSchema,
     ...ReplyRuntimeConfigSchemaShape,
   })
@@ -64,6 +73,22 @@ export const NextcloudTalkConfigSchema = buildMultiAccountChannelSchema(
         ctx,
         requireOpenAllowFrom,
       });
+    },
+  },
+);
+
+export const NextcloudTalkChannelConfigSchema = buildChannelConfigSchema(
+  NextcloudTalkConfigSchema,
+  {
+    uiHints: {
+      mediaAllowFrom: {
+        label: "Nextcloud Talk Inbound Media Allowlist",
+        help: 'User IDs whose attachments may be processed after ordinary access and mention checks. Omitted or empty denies all media; use ["*"] for every otherwise-authorized sender.',
+      },
+      "accounts.*.mediaAllowFrom": {
+        label: "Nextcloud Talk Account Inbound Media Allowlist",
+        help: 'Per-account attachment allowlist. Omitted inherits the root allowlist; an empty list denies all media; use ["*"] for every otherwise-authorized sender.',
+      },
     },
   },
 );

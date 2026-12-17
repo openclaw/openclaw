@@ -6,8 +6,6 @@ describe("buildChannelJoinIntroPrompt", () => {
     const prompt = buildChannelJoinIntroPrompt({
       context: {
         title: "#releases",
-        // A full fetch of the 100-message limit at realistic length overruns the character
-        // budget, so this exercises the drop-oldest path rather than fitting inside it.
         recentMessages: Array.from({ length: 100 }, (_, index) => ({
           sender: `sender-${String(index).padStart(2, "0")}`,
           text: `message-${String(index).padStart(2, "0")} ${"details ".repeat(35)}`,
@@ -21,6 +19,21 @@ describe("buildChannelJoinIntroPrompt", () => {
     expect(snapshot).toContain("message-99");
     expect(snapshot).not.toContain("message-00");
     expect(snapshot?.indexOf("message-98")).toBeLessThan(snapshot?.indexOf("message-99") ?? -1);
+  });
+
+  it.each([
+    { name: "room metadata", context: { title: `#a${"🙂".repeat(6_000)}` } },
+    {
+      name: "the newest message",
+      context: { title: "#a", recentMessages: [{ text: "🙂".repeat(6_000) }] },
+    },
+  ])("preserves Unicode when truncating $name", ({ context }) => {
+    const prompt = buildChannelJoinIntroPrompt({ context });
+    const snapshot = prompt.split("\n\nRoom context:\n")[1];
+
+    expect(snapshot?.length).toBeLessThanOrEqual(12_000);
+    expect(snapshot).toContain("🙂");
+    expect(/[\uD800-\uDFFF]/u.test(prompt)).toBe(false);
   });
 
   it("grounds unreadable room history in visible room facts and asks what the room needs", () => {

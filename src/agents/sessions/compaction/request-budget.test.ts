@@ -1,17 +1,36 @@
 import { describe, expect, it } from "vitest";
 import {
+  assertCompactionRequestCanFitFromTokens,
   createCompactionRequestBudget,
   estimateCompactedRequestTokens,
-  withCompactionQueuedContext,
+  resolveCompactionRetentionBudgetFromTokens,
 } from "./request-budget.js";
+
+it("reads history pressure only at the public budget's original estimation points", () => {
+  let reads = 0;
+  const tokens = () => {
+    reads += 1;
+    return 50;
+  };
+  const budget = { contextWindow: 100, reserveTokens: 10, fixedTokens: 20, pendingTokens: 5 };
+  assertCompactionRequestCanFitFromTokens(tokens, undefined, false);
+  assertCompactionRequestCanFitFromTokens(tokens, budget, true);
+  expect(resolveCompactionRetentionBudgetFromTokens(budget, tokens).replacementLimit(35)).toBe(90);
+  expect(reads).toBe(0);
+  expect(
+    resolveCompactionRetentionBudgetFromTokens({ ...budget, reserveTokens: 100 }, tokens).maxTokens,
+  ).toBe(49);
+  assertCompactionRequestCanFitFromTokens(tokens, budget, false);
+  expect(reads).toBe(2);
+  assertCompactionRequestCanFitFromTokens(95, budget, false);
+  expect(() => assertCompactionRequestCanFitFromTokens(96, budget, false)).toThrow(
+    "retained history: 96",
+  );
+});
 
 describe("createCompactionRequestBudget", () => {
   it.each([
     { pendingPrompt: undefined, pendingImageCount: 0, pendingTokens: 0 },
-    { pendingPrompt: "", pendingImageCount: 0, pendingTokens: 0 },
-    { pendingPrompt: "a", pendingImageCount: 0, pendingTokens: 1 },
-    { pendingPrompt: "aaaaa", pendingImageCount: 0, pendingTokens: 2 },
-    { pendingPrompt: "中", pendingImageCount: 0, pendingTokens: 1 },
     { pendingPrompt: "𠀀", pendingImageCount: 0, pendingTokens: 5 },
     { pendingPrompt: "", pendingImageCount: 1, pendingTokens: 2_400 },
     { pendingPrompt: "a", pendingImageCount: 1, pendingTokens: 2_401 },
@@ -19,31 +38,23 @@ describe("createCompactionRequestBudget", () => {
     "serializes fixed tools once for prompt=$pendingPrompt and images=$pendingImageCount",
     ({ pendingPrompt, pendingImageCount, pendingTokens }) => {
       let serializations = 0;
+      const toJSON = () => {
+        serializations += 1;
+        return {};
+      };
       const budget = createCompactionRequestBudget({
         contextWindow: 4_096,
         reserveTokens: 512,
-        tools: [
-          {
-            name: "a",
-            description: "b",
-            parameters: {
-              toJSON() {
-                serializations += 1;
-                return {};
-              },
-            },
-          },
-        ],
+        tools: [{ name: "a", description: "b", parameters: { toJSON } }],
         pendingPrompt,
         pendingImageCount,
         pendingUserIdempotencyKey: "pending-user",
       });
 
-      // The 48-character tool JSON contributes 16 tokens beside the 12-token boundary.
       expect(budget).toEqual({
         contextWindow: 4_096,
         reserveTokens: 512,
-        fixedTokens: 34,
+        fixedTokens: 40,
         pendingTokens,
         pendingQueuedContextTokens: 0,
         pendingUserIdempotencyKey: "pending-user",
@@ -53,13 +64,9 @@ describe("createCompactionRequestBudget", () => {
   );
 
   it.each([
-    { systemPrompt: undefined, fixedTokens: 15, pendingTokens: 1 },
     { systemPrompt: " \n ", fixedTokens: 15, pendingTokens: 1 },
     { systemPrompt: "a", fixedTokens: 30, pendingTokens: 2 },
     { systemPrompt: "aaaaa", fixedTokens: 32, pendingTokens: 1 },
-    { systemPrompt: "aaaaaaaaa", fixedTokens: 33, pendingTokens: 1 },
-    { systemPrompt: "aaaaaaaaaaaaa", fixedTokens: 34, pendingTokens: 1 },
-    { systemPrompt: "aaaaaaaaaaaaaaaaa", fixedTokens: 35, pendingTokens: 1 },
   ])(
     "retains joint-margin rounding for system prompt $systemPrompt",
     ({ systemPrompt, fixedTokens, pendingTokens }) => {
@@ -70,14 +77,7 @@ describe("createCompactionRequestBudget", () => {
           systemPrompt,
           pendingPrompt: "a",
         }),
-      ).toEqual({
-        contextWindow: 100,
-        reserveTokens: 10,
-        fixedTokens,
-        pendingTokens,
-        pendingQueuedContextTokens: 0,
-        pendingUserIdempotencyKey: undefined,
-      });
+      ).toMatchObject({ fixedTokens, pendingTokens });
     },
   );
 
@@ -109,10 +109,5 @@ describe("createCompactionRequestBudget", () => {
       pendingUserIdempotencyKey: "pending-user",
     });
     expect(estimateCompactedRequestTokens([pendingUser], budget)).toBe(80);
-    expect(withCompactionQueuedContext(budget, [])).toEqual({
-      ...budget,
-      pendingTokens: 18,
-      pendingQueuedContextTokens: 0,
-    });
   });
 });

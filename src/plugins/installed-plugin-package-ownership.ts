@@ -77,8 +77,6 @@ function ownershipError(pluginId: string, detail: string): InstalledPluginPackag
   };
 }
 
-// Reuse only while the index and package paths are unchanged in one synchronous
-// phase. After yielding or replacing paths, create a fresh resolver.
 export function createInstalledPluginOwnershipResolver(
   index: InstalledPluginIndex,
   env: NodeJS.ProcessEnv = process.env,
@@ -103,7 +101,6 @@ export function createInstalledPluginOwnershipResolver(
     if (Object.hasOwn(index.installRecords, target.pluginId)) {
       return target.pluginId;
     }
-    // Discovery names multi-entry children <manifest-id>/<entry>; installs retain the manifest id.
     const childSeparator = target.pluginId.lastIndexOf("/");
     if (childSeparator <= 0) {
       return undefined;
@@ -131,6 +128,7 @@ export function createInstalledPluginOwnershipResolver(
   const duplicates = () =>
     (duplicateOwners ??= collectDuplicateInstallRecordOwners(index, env, realpathCache));
   const unsafeOwners = new Map<string, boolean>();
+  const matchesPluginRoot = createInstallRecordPathMatcher(env, realpathCache);
 
   function resolvePackage(pluginId: string): InstalledPluginPackageOwnershipResult {
     const target = targets.get(pluginId);
@@ -165,13 +163,12 @@ export function createInstalledPluginOwnershipResolver(
         `package owner "${installOwner}" has no authoritative runtime child list`,
       );
     }
-    // Each result owns its child list; callers cannot mutate the prepared order.
     const pluginIds: [string, ...string[]] = [firstPluginId, ...remainingPluginIds];
     const hasUnsafePackageEntry =
       unsafeOwners.get(installOwner) ??
       index.plugins.some(
         (entry) =>
-          installRecordPathMatchesPluginRoot(installRecord, entry.rootDir, env, realpathCache) &&
+          matchesPluginRoot(installRecord, entry.rootDir) &&
           resolveInstalledPluginIndexInstallOwner(entry) !== installOwner,
       );
     unsafeOwners.set(installOwner, hasUnsafePackageEntry);
@@ -198,15 +195,11 @@ export function createInstalledPluginOwnershipResolver(
       return ownership;
     }
     const hasConflictingEntry = index.plugins.some(
-      (entry) =>
-        entry.pluginId === pluginId ||
-        installRecordPathMatchesPluginRoot(installRecord, entry.rootDir, env, realpathCache),
+      (entry) => entry.pluginId === pluginId || matchesPluginRoot(installRecord, entry.rootDir),
     );
     if (hasConflictingEntry) {
       return ownership;
     }
-    // Cleanup and pre-update planning may act on an exact durable tombstone.
-    // Replacement reconciliation keeps using the strict package resolver.
     return {
       ok: true,
       value: { kind: "orphan", installOwner: pluginId, installRecord, pluginIds: [] },
@@ -251,27 +244,44 @@ export function createInstalledPluginOwnershipResolver(
     pluginId: string,
   ): Result<
     | InstalledPluginLifecycleOwnership
-    | { kind: "discovered"; pluginIds: [string]; installOwner?: never },
+    | { kind: "discovered"; pluginIds: string[]; installOwner?: never },
     string
   > {
     const target = targets.get(pluginId);
-    // Reload can replace a discovered runtime without mutating its source files.
-    // Any recorded ID, path, or ownership claim still requires strict package validation.
     if (
       target &&
-      !isInstalledPluginIndexInstallOwnerAmbiguous(target) &&
       !resolveInstalledPluginIndexInstallOwner(target) &&
-      !Object.hasOwn(index.installRecords, pluginId) &&
       !Object.values(index.installRecords).some((record) =>
-        installRecordPathMatchesPluginRoot(record, target.rootDir, env, realpathCache),
+        matchesPluginRoot(record, target.rootDir),
       )
     ) {
-      return { ok: true, value: { kind: "discovered", pluginIds: [pluginId] } };
+      const packageJson = target.packageJson;
+      const entries = packageJson
+        ? [...targets.values()].filter(
+            (entry) =>
+              entry.rootDir === target.rootDir && entry.packageJson?.path === packageJson.path,
+          )
+        : [target];
+      if (
+        entries.every(
+          (entry) =>
+            !isInstalledPluginIndexInstallOwnerAmbiguous(entry) &&
+            !resolveInstalledPluginIndexInstallOwner(entry) &&
+            (entry.origin === "bundled" || !Object.hasOwn(index.installRecords, entry.pluginId)),
+        )
+      ) {
+        return {
+          ok: true,
+          value: {
+            kind: "discovered",
+            pluginIds: entries.map((entry) => entry.pluginId).toSorted(),
+          },
+        };
+      }
     }
     return resolveLifecycle(pluginId);
   }
   function isSourceInUse(sourcePath: string, loadPaths: readonly string[]): boolean {
-    const target = safeRealpathSync(sourcePath, realpathCache) ?? path.resolve(sourcePath);
     const paths = [
       ...loadPaths,
       ...Object.values(index.installRecords).flatMap((record) => [
@@ -280,34 +290,61 @@ export function createInstalledPluginOwnershipResolver(
       ]),
       ...index.plugins.flatMap((entry) => [entry.rootDir, entry.source, entry.manifestPath]),
     ];
-    return paths.some((candidate) => {
-      if (!candidate?.trim()) {
-        return false;
-      }
-      const resolved = path.resolve(resolveUserPath(candidate, env));
-      const current = safeRealpathSync(resolved, realpathCache) ?? resolved;
-      return isPathInside(target, current) || isPathInside(current, target);
-    });
+    return isPluginSourcePathInUse(sourcePath, paths, env);
   }
   return { resolvePackage, resolveLifecycle, resolveUpdate, resolveReload, isSourceInUse };
 }
 
-function installRecordPathMatchesPluginRoot(
-  record: InstalledPluginInstallRecordInfo,
-  rootDir: string,
-  env: NodeJS.ProcessEnv,
-  realpathCache: Map<string, string>,
+export function isPluginSourcePathInUse(
+  sourcePath: string,
+  paths: readonly (string | undefined)[],
+  env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  const resolvedRoot =
-    safeRealpathSync(path.resolve(rootDir), realpathCache) ?? path.resolve(rootDir);
-  return [record.installPath, record.sourcePath].some((candidate) => {
+  const realpathCache = new Map<string, string>();
+  const target = safeRealpathSync(sourcePath, realpathCache) ?? path.resolve(sourcePath);
+  return paths.some((candidate) => {
     if (!candidate?.trim()) {
       return false;
     }
-    const candidatePath = path.resolve(resolveUserPath(candidate, env));
-    const resolvedCandidate = safeRealpathSync(candidatePath, realpathCache) ?? candidatePath;
-    return isPathInside(resolvedCandidate, resolvedRoot);
+    const resolved = path.resolve(resolveUserPath(candidate, env));
+    const current = safeRealpathSync(resolved, realpathCache) ?? resolved;
+    return isPathInside(target, current) || isPathInside(current, target);
   });
+}
+
+function createInstallRecordPathMatcher(
+  env: NodeJS.ProcessEnv,
+  realpathCache: Map<string, string>,
+) {
+  const roots = new Map<string, string>();
+  const recordPaths = new Map<InstalledPluginInstallRecordInfo, string[]>();
+  return (record: InstalledPluginInstallRecordInfo, rootDir: string): boolean => {
+    let resolvedRoot = roots.get(rootDir);
+    if (resolvedRoot === undefined) {
+      const absoluteRoot = path.resolve(rootDir);
+      resolvedRoot = safeRealpathSync(absoluteRoot, realpathCache) ?? absoluteRoot;
+      roots.set(rootDir, resolvedRoot);
+    }
+    let candidates = recordPaths.get(record);
+    if (candidates === undefined) {
+      candidates = [record.installPath, record.sourcePath]
+        .filter((candidate): candidate is string => Boolean(candidate?.trim()))
+        .map((candidate) => {
+          const absolutePath = path.resolve(resolveUserPath(candidate, env));
+          return safeRealpathSync(absolutePath, realpathCache) ?? absolutePath;
+        });
+      recordPaths.set(record, candidates);
+    }
+    for (const candidate of candidates) {
+      if (process.platform !== "win32" && !resolvedRoot.startsWith(candidate)) {
+        continue;
+      }
+      if (isPathInside(candidate, resolvedRoot)) {
+        return true;
+      }
+    }
+    return false;
+  };
 }
 
 export function hasMissingInstalledPluginOwnerMetadata(
@@ -319,15 +356,11 @@ export function hasMissingInstalledPluginOwnerMetadata(
     return true;
   }
   const installRecords = Object.entries(index.installRecords);
-  // An orphaned owner record (for example, package code removed out of band) is
-  // already closed by the lifecycle resolver. It must not make every unrelated
-  // config read attempt an impossible registry migration with no discoverable rows.
+  const matchesPluginRoot = createInstallRecordPathMatcher(env, realpathCache);
   return index.plugins.some(
     (plugin) =>
       isInstalledPluginIndexInstallOwnerAmbiguous(plugin) ||
       (!resolveInstalledPluginIndexInstallOwner(plugin) &&
-        installRecords.some(([, record]) =>
-          installRecordPathMatchesPluginRoot(record, plugin.rootDir, env, realpathCache),
-        )),
+        installRecords.some(([, record]) => matchesPluginRoot(record, plugin.rootDir))),
   );
 }

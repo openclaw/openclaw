@@ -1,11 +1,10 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
-import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
+import type { EmbeddedRunAttemptBase } from "../embedded-agent-runner/run/types.js";
 import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
 
-/** Capture policy before plugin invocation; the supplied reader only provides workspace bytes. */
 export function bindHarnessReplyMedia(params: {
-  attempt: Partial<EmbeddedRunAttemptParams>;
+  attempt: Partial<EmbeddedRunAttemptBase>;
   config?: OpenClawConfig;
   assertActive: () => void;
   signal: AbortSignal;
@@ -14,16 +13,14 @@ export function bindHarnessReplyMedia(params: {
   if (!attempt.workspaceDir) {
     return undefined;
   }
-  const context = Object.freeze({
+  const context = {
     cfg: params.config ?? {},
     workspaceDir: attempt.workspaceDir,
     agentId: attempt.agentId,
-    sessionKey: attempt.sessionKey ?? attempt.sessionId,
+    sessionKey: attempt.sandboxSessionKey ?? attempt.sessionKey ?? attempt.sessionId,
     messageProvider: attempt.messageChannel ?? attempt.messageProvider,
     accountId: attempt.agentAccountId,
-    groupId: attempt.groupId ?? undefined,
-    groupChannel: attempt.groupChannel ?? undefined,
-    groupSpace: attempt.groupSpace ?? undefined,
+    requesterOrigin: attempt.requesterOrigin,
     requesterSenderId: attempt.senderId ?? undefined,
     requesterSenderName: attempt.senderName ?? undefined,
     requesterSenderUsername: attempt.senderUsername ?? undefined,
@@ -31,7 +28,7 @@ export function bindHarnessReplyMedia(params: {
     sourceReplyDeliveryMode: attempt.sourceReplyDeliveryMode,
     runId: attempt.runId,
     reasoningLevel: attempt.reasoningLevel,
-  });
+  };
   const attemptSignal = attempt.abortSignal;
   return async (request) => {
     const assertSourceCurrent = request.assertCurrent;

@@ -3,6 +3,19 @@
 live_docker_stage_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$live_docker_stage_dir/frozen-target-compat.sh"
 unset live_docker_stage_dir
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
+export COREPACK_HOME="${COREPACK_HOME:-$XDG_CACHE_HOME/node/corepack}"
+export NPM_CONFIG_CACHE="${NPM_CONFIG_CACHE:-$XDG_CACHE_HOME/npm}"
+export npm_config_cache="$NPM_CONFIG_CACHE"
+
+openclaw_live_stage_workspace() {
+  local dest_dir="${1:?destination directory required}"
+  openclaw_live_stage_source_tree "$dest_dir"
+  openclaw_live_stage_node_modules "$dest_dir"
+  openclaw_live_link_runtime_tree "$dest_dir"
+  openclaw_live_stage_state_dir "$dest_dir/.openclaw-state"
+  openclaw_live_prepare_staged_config
+}
 
 openclaw_live_stage_mounted_auth() {
   if [ "${OPENCLAW_DOCKER_AUTH_PRESTAGED:-0}" = "1" ]; then
@@ -44,8 +57,8 @@ openclaw_live_stage_gemini_auth() {
     export GOOGLE_GENAI_USE_VERTEXAI="${GOOGLE_GENAI_USE_VERTEXAI:-true}"
   fi
 
-  # Staged user settings override Gemini's env-based auth selection. Align only
-  # the disposable container home with the credentials supplied for this run.
+
+
   GEMINI_CLI_AUTH_TYPE="$auth_type" node <<'NODE'
 const fs = require("node:fs");
 const os = require("node:os");
@@ -174,10 +187,6 @@ NODE
   )" || return $?
 
   if [[ "$capability" == "missing-export" ]]; then
-    if [[ "${OPENCLAW_FROZEN_TARGET_LIVE_CLI_BACKEND_PACKAGE_MODE:-current}" == "legacy" ]]; then
-      echo "Staged target does not export resolveCliBackendDockerPackages; preserving historical no-package-setup behavior."
-      return 0
-    fi
     echo "staged target does not export resolveCliBackendDockerPackages" >&2
     return 1
   fi
@@ -235,8 +244,8 @@ openclaw_live_run_staged_script() {
   local stem="${1:?staged script stem required}"
   shift
 
-  # Frozen candidates may retain the Node-native .mjs runner while current
-  # sources ship its .mts successor. Run the candidate's available entrypoint.
+
+
   if [ -f "${stem}.mts" ]; then
     node --import tsx "${stem}.mts" "$@"
     return
@@ -303,6 +312,9 @@ openclaw_live_link_runtime_tree() {
   elif [ -d /app/dist/extensions ]; then
     export OPENCLAW_BUNDLED_PLUGINS_DIR=/app/dist/extensions
   fi
+  if [ -f "$dest_dir/scripts/prepare-protocol-validators.mjs" ]; then
+    node "$dest_dir/scripts/prepare-protocol-validators.mjs"
+  fi
 }
 
 openclaw_live_stage_node_modules() {
@@ -312,8 +324,8 @@ openclaw_live_stage_node_modules() {
   mkdir -p "$target_dir"
   cp -aRs /app/node_modules/. "$target_dir"
   local source_modules staged_modules
-  # Source staging excludes node_modules everywhere. Restore each workspace's
-  # dependency links too, or package-local imports cannot reach the pnpm store.
+
+
   for source_modules in /app/packages/*/node_modules /app/extensions/*/node_modules /app/ui/node_modules; do
     [ -d "$source_modules" ] || continue
     staged_modules="$dest_dir/${source_modules#/app/}"
@@ -321,6 +333,7 @@ openclaw_live_stage_node_modules() {
     mkdir -p "$staged_modules"
     cp -aRs "$source_modules/." "$staged_modules"
   done
+
   rm -rf "$target_dir/.vite-temp"
   mkdir -p "$target_dir/.vite-temp"
 }
@@ -361,10 +374,10 @@ openclaw_live_stage_state_dir() {
 
   mkdir -p "$dest_dir"
   if [ -d "$source_dir" ]; then
-    # Sandbox workspaces can accumulate root-owned artifacts from prior Docker
-    # runs. Persisted plugin registry state contains host-absolute paths that
-    # are not portable into Linux containers. Live-test auth/config staging does
-    # not need the old JSON source or the SQLite plugins.installedIndex machine-state row.
+
+
+
+
     set +e
     tar -C "$source_dir" \
       --warning=no-file-changed \

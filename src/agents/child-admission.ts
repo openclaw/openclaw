@@ -18,7 +18,6 @@ type ChildAdmissionParams = {
   maxActiveChildren: number;
 } & ({ collect: false } | { collect: true; totalChildren: number; maxTotalChildren: number });
 
-/** ACP child keys deduplicate task rows; symbols keep anonymous starts distinct. */
 const pendingChildAdmissions = resolveGlobalMap<string, Set<string | symbol>>(
   Symbol.for("openclaw.pendingChildAdmissions"),
   "close-only",
@@ -39,7 +38,6 @@ type ChildAdmissionReservationParams<TAdmission extends ReservableChildAdmission
   ) => TAdmission;
 };
 
-// Infer the complete decision once so native, ACP, and visible payloads survive narrowing.
 export function reserveChildAdmissionSlot<TAdmission extends ReservableChildAdmission>(
   params: ChildAdmissionReservationParams<TAdmission>,
 ): ChildAdmissionReservation<TAdmission>;
@@ -57,13 +55,19 @@ export function reserveChildAdmissionSlot(
   const reservation = params.childSessionKey ?? Symbol("pending child admission");
   pending.add(reservation);
   pendingChildAdmissions.set(params.controllerSessionKey, pending);
+  let released = false;
   return {
     ...admission,
     release() {
-      if (!pending.delete(reservation)) {
+      if (released) {
         return;
       }
-      if (pending.size === 0) {
+      released = true;
+      pending.delete(reservation);
+      if (
+        pending.size === 0 &&
+        pendingChildAdmissions.get(params.controllerSessionKey) === pending
+      ) {
         pendingChildAdmissions.delete(params.controllerSessionKey);
       }
     },

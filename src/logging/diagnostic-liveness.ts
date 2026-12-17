@@ -1,8 +1,8 @@
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
 import type { DiagnosticLivenessWarningReason } from "../infra/diagnostic-events.js";
+import { roundDiagnosticMetric } from "./diagnostic-metric.js";
 import { diagnosticLogger as diag } from "./diagnostic-runtime.js";
 
-// Standalone consumers sample native counters; the Gateway supplies its existing health snapshot.
 export const DEFAULT_LIVENESS_EVENT_LOOP_DELAY_WARN_MS = 1_000;
 const DEFAULT_LIVENESS_EVENT_LOOP_UTILIZATION_WARN = 0.95;
 const DEFAULT_LIVENESS_CPU_CORE_RATIO_WARN = 0.9;
@@ -31,14 +31,6 @@ let lastDiagnosticLivenessCpuUsage: CpuUsage | null = null;
 let lastDiagnosticLivenessEventLoopUtilization: EventLoopUtilization | null = null;
 let lastDiagnosticLivenessEventAt = 0;
 let lastDiagnosticLivenessWarnAt = 0;
-
-function roundDiagnosticMetric(value: number, digits = 3): number {
-  if (!Number.isFinite(value)) {
-    return 0;
-  }
-  const factor = 10 ** digits;
-  return Math.round(value * factor) / factor;
-}
 
 function nanosecondsToMilliseconds(value: number): number {
   return roundDiagnosticMetric(value / 1_000_000, 1);

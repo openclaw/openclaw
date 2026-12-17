@@ -1,8 +1,3 @@
-/**
- * Channel group-policy warning collectors.
- *
- * Composes warning helpers for default, allowlist, and open-provider group policy states.
- */
 import {
   resolveAllowlistProviderRuntimeGroupPolicy,
   resolveDefaultGroupPolicy,
@@ -208,7 +203,6 @@ export function collectAllowlistProviderRestrictSendersWarnings(
   });
 }
 
-/** Build an account-aware allowlist-provider warning collector for sender-restricted groups. */
 export function createAllowlistProviderRestrictSendersWarningCollector<ResolvedAccount>(
   params: {
     providerConfigPresent: (cfg: OpenClawConfig) => boolean;
@@ -230,7 +224,6 @@ export function createAllowlistProviderRestrictSendersWarningCollector<ResolvedA
   });
 }
 
-/** Build a direct account-aware warning collector when the policy already lives on the account. */
 export function createOpenGroupPolicyRestrictSendersWarningCollector<ResolvedAccount>(
   params: {
     resolveGroupPolicy: (account: ResolvedAccount) => GroupPolicy | null | undefined;
@@ -244,71 +237,50 @@ export function createOpenGroupPolicyRestrictSendersWarningCollector<ResolvedAcc
     });
 }
 
-export function collectAllowlistProviderGroupPolicyWarnings(params: {
-  cfg: OpenClawConfig;
-  providerConfigPresent: boolean;
-  configuredGroupPolicy?: GroupPolicy | null;
-  collect: GroupPolicyWarningCollector;
-}): string[] {
-  const defaultGroupPolicy = resolveDefaultGroupPolicy(params.cfg);
-  const { groupPolicy } = resolveAllowlistProviderRuntimeGroupPolicy({
-    providerConfigPresent: params.providerConfigPresent,
-    groupPolicy: params.configuredGroupPolicy ?? undefined,
-    defaultGroupPolicy,
-  });
-  return params.collect(groupPolicy);
+function createProviderGroupPolicyWarningCollectors(
+  resolvePolicy: typeof resolveOpenProviderRuntimeGroupPolicy,
+) {
+  const collectWarnings = (params: {
+    cfg: OpenClawConfig;
+    providerConfigPresent: boolean;
+    configuredGroupPolicy?: GroupPolicy | null;
+    collect: GroupPolicyWarningCollector;
+  }): string[] =>
+    params.collect(
+      resolvePolicy({
+        providerConfigPresent: params.providerConfigPresent,
+        groupPolicy: params.configuredGroupPolicy ?? undefined,
+        defaultGroupPolicy: resolveDefaultGroupPolicy(params.cfg),
+      }).groupPolicy,
+    );
+
+  const createCollector =
+    <Params extends { cfg: OpenClawConfig }>(params: {
+      providerConfigPresent: (cfg: OpenClawConfig) => boolean;
+      resolveGroupPolicy: (params: Params) => GroupPolicy | null | undefined;
+      collect: (params: Params & { groupPolicy: GroupPolicy }) => string[];
+    }): ConfigGroupPolicyWarningCollector<Params> =>
+    (runtime) =>
+      collectWarnings({
+        cfg: runtime.cfg,
+        providerConfigPresent: params.providerConfigPresent(runtime.cfg),
+        configuredGroupPolicy: params.resolveGroupPolicy(runtime),
+        collect: (groupPolicy) => params.collect({ ...runtime, groupPolicy }),
+      });
+
+  return { collectWarnings, createCollector };
 }
 
-/** Build a config-aware allowlist-provider warning collector from an arbitrary policy resolver. */
-export function createAllowlistProviderGroupPolicyWarningCollector<
-  Params extends { cfg: OpenClawConfig },
->(params: {
-  providerConfigPresent: (cfg: OpenClawConfig) => boolean;
-  resolveGroupPolicy: (params: Params) => GroupPolicy | null | undefined;
-  collect: (params: Params & { groupPolicy: GroupPolicy }) => string[];
-}): ConfigGroupPolicyWarningCollector<Params> {
-  return (runtime) =>
-    collectAllowlistProviderGroupPolicyWarnings({
-      cfg: runtime.cfg,
-      providerConfigPresent: params.providerConfigPresent(runtime.cfg),
-      configuredGroupPolicy: params.resolveGroupPolicy(runtime),
-      collect: (groupPolicy) => params.collect({ ...runtime, groupPolicy }),
-    });
-}
+export const {
+  collectWarnings: collectAllowlistProviderGroupPolicyWarnings,
+  createCollector: createAllowlistProviderGroupPolicyWarningCollector,
+} = createProviderGroupPolicyWarningCollectors(resolveAllowlistProviderRuntimeGroupPolicy);
 
-export function collectOpenProviderGroupPolicyWarnings(params: {
-  cfg: OpenClawConfig;
-  providerConfigPresent: boolean;
-  configuredGroupPolicy?: GroupPolicy | null;
-  collect: GroupPolicyWarningCollector;
-}): string[] {
-  const defaultGroupPolicy = resolveDefaultGroupPolicy(params.cfg);
-  const { groupPolicy } = resolveOpenProviderRuntimeGroupPolicy({
-    providerConfigPresent: params.providerConfigPresent,
-    groupPolicy: params.configuredGroupPolicy ?? undefined,
-    defaultGroupPolicy,
-  });
-  return params.collect(groupPolicy);
-}
+export const {
+  collectWarnings: collectOpenProviderGroupPolicyWarnings,
+  createCollector: createOpenProviderGroupPolicyWarningCollector,
+} = createProviderGroupPolicyWarningCollectors(resolveOpenProviderRuntimeGroupPolicy);
 
-/** Build a config-aware open-provider warning collector from an arbitrary policy resolver. */
-export function createOpenProviderGroupPolicyWarningCollector<
-  Params extends { cfg: OpenClawConfig },
->(params: {
-  providerConfigPresent: (cfg: OpenClawConfig) => boolean;
-  resolveGroupPolicy: (params: Params) => GroupPolicy | null | undefined;
-  collect: (params: Params & { groupPolicy: GroupPolicy }) => string[];
-}): ConfigGroupPolicyWarningCollector<Params> {
-  return (runtime) =>
-    collectOpenProviderGroupPolicyWarnings({
-      cfg: runtime.cfg,
-      providerConfigPresent: params.providerConfigPresent(runtime.cfg),
-      configuredGroupPolicy: params.resolveGroupPolicy(runtime),
-      collect: (groupPolicy) => params.collect({ ...runtime, groupPolicy }),
-    });
-}
-
-/** Build an account-aware allowlist-provider warning collector for simple open-policy warnings. */
 export function createAllowlistProviderOpenWarningCollector<ResolvedAccount>(params: {
   providerConfigPresent: (cfg: OpenClawConfig) => boolean;
   resolveGroupPolicy: (account: ResolvedAccount) => GroupPolicy | null | undefined;
@@ -338,7 +310,6 @@ export function collectOpenGroupPolicyRouteAllowlistWarnings(params: {
   return [buildOpenGroupPolicyNoRouteAllowlistWarning(params.noRouteAllowlist)];
 }
 
-/** Build an account-aware allowlist-provider warning collector for route-allowlisted groups. */
 export function createAllowlistProviderRouteAllowlistWarningCollector<ResolvedAccount>(params: {
   providerConfigPresent: (cfg: OpenClawConfig) => boolean;
   resolveGroupPolicy: (account: ResolvedAccount) => GroupPolicy | null | undefined;
@@ -375,7 +346,6 @@ export function collectOpenGroupPolicyConfiguredRouteWarnings(params: {
   return [buildOpenGroupPolicyWarning(params.missingRouteAllowlist)];
 }
 
-/** Build an account-aware open-provider warning collector for configured-route channels. */
 export function createOpenProviderConfiguredRouteWarningCollector<ResolvedAccount>(params: {
   providerConfigPresent: (cfg: OpenClawConfig) => boolean;
   resolveGroupPolicy: (account: ResolvedAccount) => GroupPolicy | null | undefined;

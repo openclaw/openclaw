@@ -15,7 +15,7 @@ Enable it only for private host tooling, tailnet automation, or a trusted intern
 
 ## Before you enable it
 
-Admin HTTP RPC is a full operator control-plane surface: any caller that passes Gateway HTTP auth can invoke the allowlisted methods below. Enable it only when all of these are true:
+Admin HTTP RPC is a full operator control-plane surface for the shared Gateway secret: any caller that passes Gateway HTTP auth can invoke the allowlisted methods below, within the scopes of its credential. Enable it only when all of these are true:
 
 - The caller is trusted to operate the Gateway.
 - The caller cannot use the WebSocket RPC client.
@@ -91,6 +91,7 @@ The plugin route uses Gateway HTTP auth.
 Common authentication paths:
 
 - shared-secret auth (`gateway.auth.mode="token"` or `"password"`): `Authorization: Bearer <token-or-password>`
+- paired-device token (`gateway.auth.mode="token"` or `"password"`): `Authorization: Bearer <device-token>`. The request gets that device token's scopes, and pairing management stays limited to the device's own entry unless the token has `operator.admin`, the same as over WebSocket.
 - trusted identity-bearing HTTP auth (`gateway.auth.mode="trusted-proxy"`): route through the configured identity-aware proxy and let it inject the required identity headers
 - private-ingress open auth (`gateway.auth.mode="none"`): no auth header required
 
@@ -181,7 +182,6 @@ HTTP status follows the error code:
 - cron: `cron.status`, `cron.list`, `cron.get`, `cron.runs`, `cron.add`, `cron.update`, `cron.remove`, `cron.run`
 - devices: `device.pair.list`, `device.pair.approve`, `device.pair.reject`, `device.pair.remove`
 - nodes: `node.list`, `node.describe`, `node.pair.list`, `node.pair.approve`, `node.pair.reject`, `node.pair.remove`, `node.rename`
-- tasks: `tasks.list`, `tasks.get`, `tasks.cancel`
 - diagnostics: `doctor.memory.status`, `update.status`
 
 Other Gateway methods are blocked until they are intentionally added.

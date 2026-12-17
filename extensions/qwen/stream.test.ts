@@ -1,396 +1,357 @@
-// Qwen tests cover stream plugin behavior.
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
-import type { Context, Model } from "openclaw/plugin-sdk/llm";
+import type { Model } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
+import { QWEN_TOKEN_PLAN_CN_BASE_URL, QWEN_TOKEN_PLAN_GLOBAL_BASE_URL } from "./models.js";
 import { createQwenThinkingWrapper, wrapQwenProviderStream } from "./stream.js";
 
-function capturePayload(params: {
-  thinkingLevel?: "off" | "low" | "medium" | "high" | "xhigh" | "max";
-  thinkingFormat?: string;
-  reasoning?: unknown;
-  initialPayload?: Record<string, unknown>;
-  model?: Partial<Model<"openai-completions">>;
-}): Record<string, unknown> {
-  let captured: Record<string, unknown> = {};
-  const baseStreamFn: StreamFn = (_model, _context, options) => {
-    const payload = { ...params.initialPayload };
-    options?.onPayload?.(payload, _model);
+type ThinkingLevel = Parameters<typeof wrapQwenProviderStream>[0]["thinkingLevel"];
+
+function createModel(id = "qwen3.6-plus", overrides: Partial<Model> = {}): Model {
+  return {
+    api: "openai-completions",
+    provider: "qwen",
+    id,
+    name: id,
+    baseUrl: "https://example.test/v1",
+    reasoning: true,
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    maxTokens: 8192,
+    ...overrides,
+  };
+}
+
+function tokenPlanModel(id: string, overrides: Partial<Model> = {}): Model {
+  return createModel(id, { provider: "qwen-token-plan", ...overrides });
+}
+
+function wrap(
+  model: Model,
+  streamFn?: StreamFn,
+  thinkingLevel?: ThinkingLevel,
+  modelId = model.id,
+) {
+  return wrapQwenProviderStream({
+    provider: model.provider,
+    modelId,
+    model,
+    streamFn,
+    thinkingLevel,
+  });
+}
+
+function overridePayload(patch: Record<string, unknown>): NonNullable<Parameters<StreamFn>[2]> {
+  return {
+    onPayload: (payload) => {
+      if (!payload || typeof payload !== "object") {
+        throw new Error("Expected a Qwen request payload");
+      }
+      Object.assign(payload, patch);
+    },
+  };
+}
+
+function captureProviderPayload(
+  model: Model,
+  thinkingLevel: ThinkingLevel,
+  payload: Record<string, unknown> = {},
+  options: NonNullable<Parameters<StreamFn>[2]> & { reasoningEffort?: ThinkingLevel | "none" } = {},
+  modelId = model.id,
+): Record<string, unknown> {
+  let captured: Record<string, unknown> | undefined;
+  const streamFn: StreamFn = (_model, _context, streamOptions) => {
+    streamOptions?.onPayload?.(payload, _model);
     captured = payload;
     return {} as ReturnType<StreamFn>;
   };
-
-  const wrapped = createQwenThinkingWrapper(
-    baseStreamFn,
-    params.thinkingLevel ?? "high",
-    params.thinkingFormat,
-  );
-  void wrapped(
-    {
-      api: "openai-completions",
-      provider: "qwen",
-      id: "qwen3.6-plus",
-      reasoning: true,
-      ...params.model,
-    } as Model<"openai-completions">,
-    { messages: [] } as Context,
-    params.reasoning === undefined ? {} : ({ reasoning: params.reasoning } as never),
-  );
-
+  const wrapped = wrap(model, streamFn, thinkingLevel, modelId);
+  void wrapped?.(model, { messages: [] }, options);
+  if (!captured) {
+    throw new Error("Qwen wrapper did not invoke the underlying stream");
+  }
   return captured;
 }
 
-describe("createQwenThinkingWrapper", () => {
-  it("maps disabled thinking to Qwen top-level enable_thinking", () => {
-    const payload = capturePayload({
-      reasoning: "none",
-      initialPayload: {
-        reasoning_effort: "high",
-        reasoning: { effort: "high" },
-        reasoningEffort: "high",
-      },
-    });
+function createAsyncPayloadCapture(
+  model: Model,
+  thinkingLevel: ThinkingLevel,
+  createPayload: () => Record<string, unknown>,
+  modelId = model.id,
+) {
+  let captured: Record<string, unknown> = {};
+  const streamFn: StreamFn = async (_model, _context, options) => {
+    const payload = createPayload();
+    const replacement = await options?.onPayload?.(payload, _model);
+    captured =
+      replacement && typeof replacement === "object"
+        ? (replacement as Record<string, unknown>)
+        : payload;
+    return {} as Awaited<ReturnType<StreamFn>>;
+  };
+  const wrapped = wrap(model, streamFn, thinkingLevel, modelId);
+  return async (onPayload: NonNullable<Parameters<StreamFn>[2]>["onPayload"]) => {
+    await wrapped?.(model, { messages: [] }, { onPayload });
+    return captured;
+  };
+}
 
-    expect(payload).toEqual({ enable_thinking: false });
-  });
+function readToolMessage(id = "call_1", reasoningContent?: string) {
+  return {
+    role: "assistant",
+    tool_calls: [{ id, type: "function", function: { name: "read", arguments: "{}" } }],
+    ...(reasoningContent === undefined ? {} : { reasoning_content: reasoningContent }),
+  };
+}
 
-  it("maps enabled thinking to Qwen top-level enable_thinking", () => {
-    expect(capturePayload({ reasoning: "medium" })).toEqual({ enable_thinking: true });
-  });
-
-  it("falls back to the session thinking level", () => {
-    expect(capturePayload({ thinkingLevel: "off" })).toEqual({ enable_thinking: false });
-    expect(capturePayload({ thinkingLevel: "high" })).toEqual({ enable_thinking: true });
-  });
-
-  it("overrides qwen-chat-template thinking with the session level", () => {
-    expect(
-      capturePayload({
-        thinkingFormat: "qwen-chat-template",
-        thinkingLevel: "off",
-        initialPayload: {
-          chat_template_kwargs: { enable_thinking: true, preserve_thinking: true },
-          enable_thinking: true,
-          reasoning_effort: "high",
-        },
-      }),
-    ).toEqual({
-      chat_template_kwargs: { enable_thinking: false, preserve_thinking: true },
-    });
-  });
-
-  it("uses the runtime model qwen-chat-template format when the wrapper context omits it", () => {
-    expect(
-      capturePayload({
-        thinkingLevel: "off",
-        model: { compat: { thinkingFormat: "qwen-chat-template" } },
-        initialPayload: {
-          chat_template_kwargs: { enable_thinking: true },
-          enable_thinking: true,
-        },
-      }),
-    ).toEqual({
-      chat_template_kwargs: { enable_thinking: false, preserve_thinking: true },
-    });
-  });
-
-  it("skips non-reasoning and non-completions models", () => {
-    expect(capturePayload({ model: { reasoning: false } })).toStrictEqual({});
-    expect(capturePayload({ model: { api: "openai-responses" as never } })).toStrictEqual({});
-  });
-});
-
-describe("wrapQwenProviderStream", () => {
-  it.each(
-    ["qwen", "qwen-token-plan"].flatMap((provider) =>
-      ["qwen3.8-max", "qwen3.8-flash"].flatMap((id) =>
-        (
-          [
-            ["off", undefined],
-            ["low", "low"],
-            ["medium", "medium"],
-            ["high", "xhigh"],
-            ["xhigh", "xhigh"],
-            ["max", "xhigh"],
-          ] as const
-        ).map(([level, effort]) => ({ provider, id, level, effort })),
-      ),
-    ),
-  )(
-    "maps $provider/$id $level without changing reasoning replay",
-    ({ provider, id, level, effort }) => {
-      let captured: Record<string, unknown> = {};
-      const messages = [
-        { role: "assistant", content: "done", reasoning_content: "original reasoning" },
-      ];
-      const model = {
-        api: "openai-completions",
-        provider,
-        id,
-        reasoning: true,
-      } as Model<"openai-completions">;
-      const streamFn: StreamFn = (_model, _context, options) => {
-        const payload = { messages, thinking: { type: "enabled" } };
-        options?.onPayload?.(payload, _model);
-        captured = payload;
-        return {} as ReturnType<StreamFn>;
-      };
-      const wrapped = wrapQwenProviderStream({
-        provider,
-        modelId: id,
-        model,
-        streamFn,
-        thinkingLevel: level,
-      } as never);
-      void wrapped?.(model, { messages: [] } as Context, {});
-      expect(captured).toEqual({
-        messages,
+describe("Qwen streams", () => {
+  it("preserves Qwen4-Max effort tiers through both payload passes", () => {
+    const model = tokenPlanModel("qwen4-max");
+    for (const [level, effort] of [
+      ["off", undefined],
+      ["minimal", "low"],
+      ["low", "low"],
+      ["medium", "high"],
+      ["high", "high"],
+      ["xhigh", "xhigh"],
+      ["max", "xhigh"],
+      [undefined, "high"],
+    ] as const) {
+      expect(captureProviderPayload(model, level, { messages: [] })).toStrictEqual({
+        messages: [],
         enable_thinking: level !== "off",
         ...(effort ? { reasoning_effort: effort } : {}),
       });
-      expect(messages[0]?.reasoning_content).toBe("original reasoning");
-    },
-  );
-
-  it.each(["qwen", "qwen-token-plan"])(
-    "honors %s caller budgets and reasoning overrides after async payload replacement",
-    async (provider) => {
-      const model = {
-        api: "openai-completions",
-        provider,
-        id: "qwen3.8-max",
-        reasoning: true,
-      } as Model<"openai-completions">;
-      let captured: Record<string, unknown> = {};
-      const streamFn: StreamFn = async (_model, _context, options) => {
-        const payload = { messages: [] };
-        const replacement = await options?.onPayload?.(payload, _model);
-        captured = (replacement ?? payload) as Record<string, unknown>;
-        return {} as Awaited<ReturnType<StreamFn>>;
-      };
-      const wrapped = wrapQwenProviderStream({
-        provider,
-        modelId: model.id,
-        model,
-        streamFn,
-        thinkingLevel: "high",
-      } as never);
-      for (const [replacement, expected] of [
-        [{ thinking_budget: 512 }, { thinking_budget: 512, enable_thinking: true }],
-        [{ reasoning_effort: "low" }, { reasoning_effort: "low", enable_thinking: true }],
-        [{ reasoning_effort: "none" }, { enable_thinking: false }],
-      ]) {
-        await wrapped?.(model, { messages: [] } as Context, {
-          onPayload: async () => ({ ...replacement }),
-        });
-        expect(captured).toEqual(expected);
-      }
-    },
-  );
-
-  it("only registers for Qwen-family OpenAI-compatible providers", () => {
-    const streamFn = wrapQwenProviderStream({
-      provider: "qwencloud",
-      modelId: "qwen3.6-plus",
-      model: {
-        api: "openai-completions",
-        provider: "qwen",
-        id: "qwen3.6-plus",
-        reasoning: true,
-      } as Model<"openai-completions">,
-      streamFn: undefined,
-    } as never);
-    expect(streamFn).toBeTypeOf("function");
-
-    expect(
-      wrapQwenProviderStream({
-        provider: "openai",
-        modelId: "gpt-5.4",
-        model: {
-          api: "openai-completions",
-          provider: "openai",
-          id: "gpt-5.4",
-        } as Model<"openai-completions">,
-        streamFn: undefined,
-      } as never),
-    ).toBeUndefined();
+    }
   });
 
-  it("passes qwen-chat-template format to the Qwen wrapper", () => {
-    let captured: Record<string, unknown> = {};
-    const baseStreamFn: StreamFn = (_model, _context, options) => {
-      const payload = {
-        chat_template_kwargs: { enable_thinking: true },
-        enable_thinking: true,
-      };
-      options?.onPayload?.(payload, _model);
-      captured = payload;
-      return {} as ReturnType<StreamFn>;
-    };
-
-    const wrapped = wrapQwenProviderStream({
-      provider: "qwen",
-      modelId: "qwen3.6-plus",
-      model: {
-        api: "openai-completions",
-        provider: "qwen",
-        id: "qwen3.6-plus",
-        reasoning: true,
-        compat: { thinkingFormat: "qwen-chat-template" },
-      } as Model<"openai-completions">,
-      streamFn: baseStreamFn,
-      thinkingLevel: "off",
-    } as never);
-
-    void wrapped?.(
-      {
-        api: "openai-completions",
-        provider: "qwen",
-        id: "qwen3.6-plus",
-        reasoning: true,
-      } as Model<"openai-completions">,
-      { messages: [] } as Context,
-      {},
-    );
-
-    expect(captured).toStrictEqual({
-      chat_template_kwargs: { enable_thinking: false, preserve_thinking: true },
+  it.each(
+    ["qwen", "qwen-token-plan"].flatMap((provider) =>
+      ["qwen3.8-flash", "qwen3.8-max", "qwen4-max"].map((modelId) => [provider, modelId] as const),
+    ),
+  )("keeps selected Low for %s/%s with an opaque physical alias", (provider, modelId) => {
+    const model = createModel("proxy/selected-model", { provider });
+    expect(captureProviderPayload(model, "low", { messages: [] }, {}, modelId)).toStrictEqual({
+      messages: [],
+      enable_thinking: true,
+      reasoning_effort: "low",
+    });
+    expect(captureProviderPayload(model, "off", { messages: [] }, {}, modelId)).toStrictEqual({
+      messages: [],
+      enable_thinking: false,
     });
   });
 
-  it.each(
-    ["qwen-token-plan", "bailian-token-plan"].flatMap((providerId) =>
-      ["kimi-k2.7-code", "MiniMax-M2.5"].map((modelId) => [providerId, modelId] as const),
-    ),
-  )("keeps thinking enabled for %s/%s", (providerId, modelId) => {
-    let captured: Record<string, unknown> = {};
-    const baseStreamFn: StreamFn = (_model, _context, options) => {
-      const payload: Record<string, unknown> = {};
-      options?.onPayload?.(payload, _model);
-      captured = payload;
-      return {} as ReturnType<StreamFn>;
-    };
-    const model = {
-      api: "openai-completions",
-      provider: providerId,
-      id: modelId,
-      reasoning: true,
-    } as Model<"openai-completions">;
-    const wrapped = wrapQwenProviderStream({
-      provider: providerId,
-      modelId: model.id,
-      model,
-      streamFn: baseStreamFn,
-      thinkingLevel: "off",
-    } as never);
-
-    void wrapped?.(model, { messages: [] } as Context, { reasoning: "none" } as never);
-
-    expect(captured).toStrictEqual({ enable_thinking: true });
-  });
-
-  it.each(["kimi-k2.7-code", "MiniMax-M2.5"])(
-    "forces thinking for %s when configured catalog metadata disables reasoning",
-    (modelId) => {
-      let captured: Record<string, unknown> = {};
-      const baseStreamFn: StreamFn = (_model, _context, options) => {
-        const payload: Record<string, unknown> = {};
-        options?.onPayload?.(payload, _model);
-        captured = payload;
-        return {} as ReturnType<StreamFn>;
-      };
-      const model = {
-        api: "openai-completions",
-        provider: "qwen-token-plan",
-        id: modelId,
-        reasoning: false,
-      } as Model<"openai-completions">;
-      const wrapped = wrapQwenProviderStream({
-        provider: model.provider,
-        modelId,
-        model,
-        streamFn: baseStreamFn,
-        thinkingLevel: "off",
-      } as never);
-
-      void wrapped?.(model, { messages: [] } as Context, { reasoning: "none" } as never);
-
-      expect(captured).toStrictEqual({ enable_thinking: true });
+  it.each([
+    ["qwen", "qwen3.8-flash", "qwen4-max", "medium", "medium"],
+    ["qwen", "qwen3.8-max", "qwen4-max", "medium", "medium"],
+    ["qwen", "qwen4-max", "qwen3.8-flash", "medium", "high"],
+    ["qwen-token-plan", "glm-5.2", "qwen3.8-max", "max", "max"],
+  ] as const)(
+    "uses the prepared %s/%s contract before and after caller hooks over physical %s",
+    (provider, modelId, wireId, level, effort) => {
+      const expected = { messages: [], enable_thinking: true, reasoning_effort: effort };
+      expect(
+        captureProviderPayload(
+          createModel(wireId, { provider }),
+          level,
+          { messages: [] },
+          {
+            onPayload: (payload) => {
+              expect(payload).toStrictEqual(expected);
+            },
+          },
+          modelId,
+        ),
+      ).toStrictEqual(expected);
     },
   );
 
-  it.each(
-    ["qwen-token-plan", "bailian-token-plan"].flatMap((providerId) =>
-      ["deepseek-v4-pro", "deepseek-v4-flash"].map((modelId) => [providerId, modelId] as const),
-    ),
-  )("uses DashScope DeepSeek V4 thinking and replay fields for %s/%s", (providerId, modelId) => {
-    let captured: Record<string, unknown> = {};
-    const baseStreamFn: StreamFn = (_model, _context, options) => {
-      const payload: Record<string, unknown> = {
-        thinking: { type: "enabled" },
-        messages: [
-          { role: "assistant", content: "earlier answer" },
-          { role: "user", content: "continue" },
-        ],
-      };
-      options?.onPayload?.(payload, _model);
-      captured = payload;
+  it.each([
+    ["qwen3.8-flash", "medium"],
+    ["qwen3.8-max", "medium"],
+    ["qwen4-max", "high"],
+  ] as const)("keeps the standalone helper's physical %s contract", (modelId, effort) => {
+    const model = createModel(modelId);
+    const payload = { messages: [] };
+    const streamFn: StreamFn = (wireModel, _context, options) => {
+      options?.onPayload?.(payload, wireModel);
       return {} as ReturnType<StreamFn>;
     };
-    const model = {
-      api: "openai-completions",
-      provider: providerId,
-      id: modelId,
-      reasoning: true,
-    } as Model<"openai-completions">;
-    const wrapped = wrapQwenProviderStream({
-      provider: providerId,
-      modelId,
-      model,
-      streamFn: baseStreamFn,
-      thinkingLevel: "max",
-    } as never);
-
-    void wrapped?.(model, { messages: [] } as Context, {});
-
-    expect(captured).toStrictEqual({
-      messages: [
-        { role: "assistant", content: "earlier answer", reasoning_content: "" },
-        { role: "user", content: "continue" },
-      ],
+    void createQwenThinkingWrapper(streamFn, "medium")(model, { messages: [] });
+    expect(payload).toStrictEqual({
+      messages: [],
       enable_thinking: true,
-      reasoning_effort: "max",
+      reasoning_effort: effort,
+    });
+  });
+
+  it.each([
+    "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+    "https://coding.dashscope.aliyuncs.com/v1",
+    "https://coding-intl.dashscope.aliyuncs.com/v1",
+  ])("translates thinking for a custom provider on %s", (baseUrl) => {
+    const captured = captureProviderPayload(
+      createModel("qwen3.8-flash", { provider: "custom-dashscope", baseUrl }),
+      "medium",
+      { messages: [], thinking: { type: "enabled" } },
+    );
+    expect(captured).toStrictEqual({
+      messages: [],
+      enable_thinking: true,
+      reasoning_effort: "medium",
+    });
+  });
+
+  it.each([
+    "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+    "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+  ])("applies Token Plan constraints for a custom provider on %s", (baseUrl) => {
+    const captured = captureProviderPayload(
+      createModel("deepseek-v4-pro", { provider: "custom-dashscope", baseUrl }),
+      "medium",
+      { messages: [], thinking: { type: "enabled" } },
+    );
+    expect(captured).toStrictEqual({
+      messages: [],
+      enable_thinking: true,
+      reasoning_effort: "high",
+    });
+  });
+
+  it("does not apply Qwen payload policy to an unrelated custom endpoint", () => {
+    expect(wrap(createModel("qwen3.8-flash", { provider: "custom-provider" }))).toBeUndefined();
+  });
+
+  it("uses the runtime model qwen-chat-template format when the wrapper context omits it", () => {
+    const payload = { chat_template_kwargs: { enable_thinking: true }, enable_thinking: true };
+    const stream: StreamFn = (model, _context, options) => {
+      options?.onPayload?.(payload, model);
+      return {} as ReturnType<StreamFn>;
+    };
+    void createQwenThinkingWrapper(stream, "off")(
+      createModel(undefined, { compat: { thinkingFormat: "qwen-chat-template" } }),
+      { messages: [] },
+    );
+    expect(payload).toEqual({
+      chat_template_kwargs: { enable_thinking: false, preserve_thinking: true },
+    });
+  });
+  it.each([QWEN_TOKEN_PLAN_GLOBAL_BASE_URL, QWEN_TOKEN_PLAN_CN_BASE_URL])(
+    "keeps Token Plan Flash budgets and pinned tool choices authoritative on %s",
+    (baseUrl) => {
+      const model = tokenPlanModel("proxy/selected-flash", { baseUrl });
+      const modelId = "qwen3.8-flash";
+      const capture = (options: NonNullable<Parameters<StreamFn>[2]> = {}) =>
+        captureProviderPayload(model, "xhigh", {}, options, modelId);
+      const ordinary = { enable_thinking: true, reasoning_effort: "xhigh" };
+      expect(capture()).toStrictEqual(ordinary);
+      expect(captureProviderPayload(model, undefined, {}, {}, modelId)).toStrictEqual(ordinary);
+      expect(capture({ reasoning: "low" })).toStrictEqual({
+        enable_thinking: true,
+        reasoning_effort: "low",
+      });
+      expect(capture({ reasoning: "off" })).toStrictEqual({ enable_thinking: false });
+      expect(capture(overridePayload({ thinking_budget: 512 }))).toStrictEqual({
+        enable_thinking: true,
+        thinking_budget: 512,
+      });
+      const tool = { type: "function", function: { name: "read" } };
+      expect(capture(overridePayload({ tool_choice: tool }))).toStrictEqual({
+        enable_thinking: false,
+        tool_choice: tool,
+      });
+    },
+  );
+
+  it("maps qwen-token-plan/qwen3.8-flash medium without changing reasoning replay", () => {
+    const messages = [
+      { role: "assistant", content: "done", reasoning_content: "original reasoning" },
+    ];
+    const captured = captureProviderPayload(tokenPlanModel("qwen3.8-flash"), "medium", {
+      messages,
+      thinking: { type: "enabled" },
+    });
+    expect(captured).toEqual({ messages, enable_thinking: true, reasoning_effort: "medium" });
+    expect(messages[0]?.reasoning_content).toBe("original reasoning");
+  });
+
+  it.each(
+    ["qwen3.8-max", "qwen3.8-flash", "qwen4-max"].flatMap((id) =>
+      (["canonical", "alias"] as const).flatMap((wire) =>
+        (["in-place mutation", "sync replacement", "async replacement"] as const).map(
+          (mode) => [id, wire, mode] as const,
+        ),
+      ),
+    ),
+  )("honors %s caller budgets and reasoning overrides with %s after %s", async (id, wire, mode) => {
+    const capture = createAsyncPayloadCapture(
+      createModel(wire === "canonical" ? id : "proxy/selected-model"),
+      id === "qwen3.8-max" ? "high" : "xhigh",
+      () => ({ messages: [] }),
+      id,
+    );
+    for (const [replacement, expected] of [
+      [{ thinking_budget: 512 }, { thinking_budget: 512, enable_thinking: true }],
+      [{ reasoning_effort: "low" }, { reasoning_effort: "low", enable_thinking: true }],
+      [{ reasoning_effort: "none" }, { enable_thinking: false }],
+    ]) {
+      const captured = await capture((payload) => {
+        expect(payload).toEqual({
+          messages: [],
+          enable_thinking: true,
+          reasoning_effort: "xhigh",
+        });
+        if (mode === "in-place mutation") {
+          if (!payload || typeof payload !== "object") {
+            throw new Error("Expected a Qwen request payload");
+          }
+          Object.assign(payload, replacement);
+          return undefined;
+        }
+        const next = { ...replacement };
+        return mode === "async replacement" ? Promise.resolve(next) : next;
+      });
+      expect(captured).toEqual({
+        ...(mode === "in-place mutation" ? { messages: [] } : {}),
+        ...expected,
+      });
+    }
+  });
+
+  it("only registers for Qwen-family OpenAI-compatible providers", () => {
+    expect(wrap(createModel(undefined, { provider: "qwencloud" }))).toBeTypeOf("function");
+    expect(wrap(createModel("gpt-5.4", { provider: "openai" }))).toBeUndefined();
+  });
+
+  it("preserves Token Plan Max budgets and pinned tools across a different wire model", () => {
+    const model = tokenPlanModel("qwen4-max");
+    const capture = (options: NonNullable<Parameters<StreamFn>[2]> = {}) =>
+      captureProviderPayload(model, "xhigh", {}, options, "qwen3.8-max");
+    expect(capture()).toStrictEqual({ enable_thinking: true, reasoning_effort: "xhigh" });
+    expect(capture({ reasoning: "medium" })).toStrictEqual({
+      enable_thinking: true,
+      reasoning_effort: "medium",
+    });
+    expect(capture(overridePayload({ thinking_budget: 512 }))).toStrictEqual({
+      enable_thinking: true,
+      thinking_budget: 512,
+    });
+    const tool = { type: "function", function: { name: "read" } };
+    expect(capture(overridePayload({ tool_choice: tool }))).toStrictEqual({
+      enable_thinking: false,
+      tool_choice: tool,
     });
   });
 
   it("strips DeepSeek V4 replay reasoning when Token Plan thinking is off", () => {
-    let captured: Record<string, unknown> = {};
-    const baseStreamFn: StreamFn = (_model, _context, options) => {
-      const payload: Record<string, unknown> = {
-        messages: [
-          { role: "assistant", content: "earlier answer", reasoning_content: "earlier reasoning" },
-        ],
-        thinking: { type: "disabled" },
-        reasoning_effort: "max",
-      };
-      options?.onPayload?.(payload, _model);
-      captured = payload;
-      return {} as ReturnType<StreamFn>;
-    };
-    const model = {
-      api: "openai-completions",
-      provider: "qwen-token-plan",
-      id: "deepseek-v4-pro",
-      reasoning: true,
-    } as Model<"openai-completions">;
-    const wrapped = wrapQwenProviderStream({
-      provider: model.provider,
-      modelId: model.id,
-      model,
-      streamFn: baseStreamFn,
-      thinkingLevel: "off",
-    } as never);
-
-    void wrapped?.(model, { messages: [] } as Context, {});
+    const captured = captureProviderPayload(tokenPlanModel("deepseek-v4-pro"), "off", {
+      messages: [
+        { role: "assistant", content: "earlier answer", reasoning_content: "earlier reasoning" },
+      ],
+      thinking: { type: "disabled" },
+      reasoning_effort: "max",
+    });
 
     expect(captured).toStrictEqual({
       messages: [{ role: "assistant", content: "earlier answer" }],
@@ -398,629 +359,405 @@ describe("wrapQwenProviderStream", () => {
     });
   });
 
-  it.each(["qwen-token-plan", "bailian-token-plan"])(
-    "backfills Kimi thinking tool-call replay for %s",
-    (providerId) => {
-      let captured: Record<string, unknown> = {};
-      const baseStreamFn: StreamFn = (_model, _context, options) => {
-        const payload: Record<string, unknown> = {
-          thinking: { type: "enabled" },
+  it.each(["deepseek-v4-pro", "glm-5", "glm-5.1", "glm-5.2"])(
+    "keeps %s thinking binary when the model disallows scalar effort",
+    async (id) => {
+      for (const compat of [
+        { supportsReasoningEffort: false },
+        { supportedReasoningEfforts: [] },
+      ]) {
+        const model = tokenPlanModel(id, { compat });
+        const capture = createAsyncPayloadCapture(model, "high", () => ({
           reasoning_effort: "high",
-          tool_choice: "required",
-          messages: [
-            { role: "user", content: "continue" },
-            {
-              role: "assistant",
-              tool_calls: [
-                { id: "call_1", type: "function", function: { name: "read", arguments: "{}" } },
-              ],
-            },
-            {
-              role: "assistant",
-              reasoning_content: "native reasoning",
-              tool_calls: [
-                { id: "call_2", type: "function", function: { name: "read", arguments: "{}" } },
-              ],
-            },
-            { role: "assistant", content: "done" },
-          ],
-        };
-        options?.onPayload?.(payload, _model);
-        captured = payload;
-        return {} as ReturnType<StreamFn>;
-      };
-      const model = {
-        api: "openai-completions",
-        provider: providerId,
-        id: "kimi-k2.6",
-        reasoning: true,
-      } as Model<"openai-completions">;
-      const wrapped = wrapQwenProviderStream({
-        provider: providerId,
-        modelId: model.id,
-        model,
-        streamFn: baseStreamFn,
-        thinkingLevel: "high",
-      } as never);
+        }));
+        const enabled = { enable_thinking: true };
+        expect(
+          await capture(async (payload) => {
+            expect(payload).toEqual(enabled);
+            return { reasoning_effort: "max" };
+          }),
+        ).toEqual(enabled);
+        expect(captureProviderPayload(model, "off")).toEqual({ enable_thinking: false });
+      }
+    },
+  );
 
-      void wrapped?.(model, { messages: [] } as Context, {});
+  it.each([
+    ["deepseek-v4-pro", "xhigh", "high"],
+    ["glm-5", "high", "low"],
+    ["glm-5.1", "xhigh", "high"],
+    ["glm-5.2", "high", "max"],
+  ] as const)("maps %s effort once across payload hooks", async (id, requested, expected) => {
+    const map = { [requested]: expected, [expected]: requested };
+    for (const fields of [{ thinkingLevelMap: map }, { compat: { reasoningEffortMap: map } }]) {
+      const model = tokenPlanModel(id, fields);
+      const capture = createAsyncPayloadCapture(model, requested, () => ({}));
+      const mapped = { enable_thinking: true, reasoning_effort: expected };
+      expect(
+        await capture((payload) => {
+          expect(payload).toEqual(mapped);
+          return payload;
+        }),
+      ).toEqual(mapped);
+      expect(await capture(async () => ({}))).toEqual(mapped);
+    }
+  });
 
-      expect(captured).toStrictEqual({
-        messages: [
-          { role: "user", content: "continue" },
-          {
-            role: "assistant",
-            reasoning_content: "",
-            tool_calls: [
-              { id: "call_1", type: "function", function: { name: "read", arguments: "{}" } },
-            ],
-          },
-          {
-            role: "assistant",
-            reasoning_content: "native reasoning",
-            tool_calls: [
-              { id: "call_2", type: "function", function: { name: "read", arguments: "{}" } },
-            ],
-          },
-          { role: "assistant", content: "done" },
-        ],
+  it.each(["deepseek-v4-pro", "glm-5.2"])(
+    "keeps an excluded %s level unavailable even with a conflicting effort map",
+    (id) => {
+      const model = tokenPlanModel(id, {
+        thinkingLevelMap: { xhigh: null, max: "max" },
+        compat: { reasoningEffortMap: { xhigh: "max" } },
+      });
+      expect(captureProviderPayload(model, "xhigh")).toEqual({
         enable_thinking: true,
-        tool_choice: "auto",
+        reasoning_effort: "high",
       });
     },
   );
 
-  it("does not backfill Kimi tool-call replay when thinking is disabled", () => {
-    let captured: Record<string, unknown> = {};
-    const baseStreamFn: StreamFn = (_model, _context, options) => {
-      const payload: Record<string, unknown> = {
-        messages: [
-          {
-            role: "assistant",
-            tool_calls: [
-              { id: "call_1", type: "function", function: { name: "read", arguments: "{}" } },
-            ],
-          },
-        ],
-      };
-      options?.onPayload?.(payload, _model);
-      captured = payload;
-      return {} as ReturnType<StreamFn>;
-    };
-    const model = {
-      api: "openai-completions",
-      provider: "qwen-token-plan",
-      id: "kimi-k2.6",
-      reasoning: true,
-    } as Model<"openai-completions">;
-    const wrapped = wrapQwenProviderStream({
-      provider: model.provider,
-      modelId: model.id,
-      model,
-      streamFn: baseStreamFn,
-      thinkingLevel: "off",
-    } as never);
+  it("honors the declared GLM effort ladder and allowed caller replacements", async () => {
+    const model = tokenPlanModel("glm-5.2", {
+      compat: { supportedReasoningEfforts: ["low", "medium"] },
+    });
+    const capture = createAsyncPayloadCapture(model, "max", () => ({}));
+    expect(
+      await capture(async (payload) => {
+        expect(payload).toEqual({ enable_thinking: true, reasoning_effort: "medium" });
+        return { reasoning_effort: "low" };
+      }),
+    ).toEqual({ enable_thinking: true, reasoning_effort: "low" });
+  });
 
-    void wrapped?.(model, { messages: [] } as Context, {});
+  it.each(["deepseek-v4-pro", "glm-5.2"])(
+    "distinguishes native none from logical off for %s",
+    (id) => {
+      const model = tokenPlanModel(id, {
+        compat: {
+          supportedReasoningEfforts: ["none", "high", "max"],
+          reasoningEffortMap: { off: "high" },
+        },
+      });
+      expect(captureProviderPayload(model, "high", {}, { reasoningEffort: "none" })).toEqual({
+        enable_thinking: false,
+      });
+      expect(captureProviderPayload(model, "high", {}, { reasoning: "off" })).toEqual({
+        enable_thinking: true,
+        reasoning_effort: "high",
+      });
+      const mapped = tokenPlanModel(id, {
+        compat: { reasoningEffortMap: { off: "max", none: "low" } },
+      });
+      expect(captureProviderPayload(mapped, "high", {}, { reasoningEffort: "none" })).toEqual({
+        enable_thinking: true,
+        reasoning_effort: id === "deepseek-v4-pro" ? "high" : "low",
+      });
+    },
+  );
+
+  it.each(["deepseek-v4-pro", "glm-5.1", "glm-5.2"])(
+    "clamps only logical %s levels at a null cap",
+    (id) => {
+      const model = tokenPlanModel("proxy/alias", { thinkingLevelMap: { max: null } });
+      expect(captureProviderPayload(model, "high", {}, { reasoning: "max" }, id)).toEqual({
+        enable_thinking: true,
+        reasoning_effort: "high",
+      });
+      const binary = { enable_thinking: true };
+      expect(
+        captureProviderPayload(
+          model,
+          "high",
+          {},
+          {
+            reasoningEffort: "max",
+            onPayload: (payload) => {
+              expect(payload).toEqual(binary);
+            },
+          },
+          id,
+        ),
+      ).toEqual(binary);
+    },
+  );
+
+  it.each(["deepseek-v4-pro", "glm-5.2"])(
+    "rejects a hook-injected excluded %s effort but keeps authorized wire aliases",
+    async (id) => {
+      const model = tokenPlanModel(id, { thinkingLevelMap: { xhigh: null, max: "max" } });
+      const override = { reasoning_effort: "xhigh" };
+      const capture = createAsyncPayloadCapture(model, "high", () => ({}));
+      expect(await capture(overridePayload(override).onPayload)).toEqual({ enable_thinking: true });
+      expect(await capture(async () => override)).toEqual({ enable_thinking: true });
+      const alias = tokenPlanModel(id, { thinkingLevelMap: { xhigh: "max", max: null } });
+      expect(captureProviderPayload(alias, "xhigh")).toEqual({
+        enable_thinking: true,
+        reasoning_effort: "max",
+      });
+    },
+  );
+
+  it.each(["glm-5", "glm-5.1"])(
+    "checks %s downgrade targets while preserving mapped aliases",
+    async (id) => {
+      const model = tokenPlanModel(id, { thinkingLevelMap: { xhigh: null, max: "max" } });
+      const capture = createAsyncPayloadCapture(model, "high", () => ({}));
+      expect(await capture(async () => ({ reasoning_effort: "max" }))).toEqual({
+        enable_thinking: true,
+      });
+      const mapped = tokenPlanModel(id, { thinkingLevelMap: { high: "xhigh", xhigh: null } });
+      expect(captureProviderPayload(mapped, "high")).toEqual({
+        enable_thinking: true,
+        reasoning_effort: "xhigh",
+      });
+    },
+  );
+
+  it("keeps DeepSeek's top-level encoding out of chat-template effort checks", async () => {
+    const model = tokenPlanModel("deepseek-v4-pro", {
+      thinkingLevelMap: { low: "low", high: null },
+      compat: { thinkingFormat: "qwen-chat-template", supportedReasoningEfforts: ["low", "high"] },
+    });
+    const capture = createAsyncPayloadCapture(model, "low", () => ({
+      chat_template_kwargs: { reasoning_effort: "low" },
+    }));
+    expect(
+      await capture(async (payload) => {
+        expect(payload).toMatchObject({ chat_template_kwargs: { reasoning_effort: "low" } });
+        return { chat_template_kwargs: { reasoning_effort: "high" } };
+      }),
+    ).toEqual({ chat_template_kwargs: { enable_thinking: true, preserve_thinking: true } });
+  });
+
+  it("resolves mapped effort against the logical Token Plan model on a physical alias", () => {
+    const model = tokenPlanModel("gpt-5.1", { thinkingLevelMap: { high: "max" } });
+    expect(captureProviderPayload(model, "high", {}, {}, "glm-5.2")).toEqual({
+      enable_thinking: true,
+      reasoning_effort: "max",
+    });
+  });
+
+  it.each(["deepseek-v4-pro", "glm-5.2"])(
+    "keeps %s explicit Qwen formats free of top-level effort",
+    (id) => {
+      const binary = tokenPlanModel(id, { compat: { thinkingFormat: "qwen" } });
+      expect(
+        captureProviderPayload(binary, "high", {}, overridePayload({ reasoning_effort: "max" })),
+      ).toEqual({ enable_thinking: true });
+      const template = tokenPlanModel(id, {
+        compat: { thinkingFormat: "qwen-chat-template", supportedReasoningEfforts: ["high"] },
+      });
+      expect(
+        captureProviderPayload(template, "high", {
+          chat_template_kwargs: { reasoning_effort: "high" },
+        }),
+      ).toEqual({
+        chat_template_kwargs: {
+          enable_thinking: true,
+          preserve_thinking: true,
+          reasoning_effort: "high",
+        },
+      });
+      const disabled = tokenPlanModel(id, {
+        compat: { thinkingFormat: "qwen-chat-template", supportsReasoningEffort: false },
+      });
+      expect(
+        captureProviderPayload(
+          disabled,
+          "high",
+          {},
+          overridePayload({ chat_template_kwargs: { reasoning_effort: "high" } }),
+        ),
+      ).toEqual({ chat_template_kwargs: { enable_thinking: true, preserve_thinking: true } });
+    },
+  );
+
+  it("backfills Kimi thinking tool-call replay", () => {
+    const user = { role: "user", content: "continue" };
+    const done = { role: "assistant", content: "done" };
+    const native = readToolMessage("call_2", "native reasoning");
+    const captured = captureProviderPayload(tokenPlanModel("kimi-k2.6"), "high", {
+      thinking: { type: "enabled" },
+      reasoning_effort: "high",
+      tool_choice: "required",
+      messages: structuredClone([user, readToolMessage(), native, done]),
+    });
 
     expect(captured).toStrictEqual({
-      messages: [
-        {
-          role: "assistant",
-          tool_calls: [
-            { id: "call_1", type: "function", function: { name: "read", arguments: "{}" } },
-          ],
-        },
-      ],
-      enable_thinking: false,
+      messages: [user, readToolMessage("call_1", ""), native, done],
+      enable_thinking: true,
+      tool_choice: "auto",
     });
   });
 
   it.each([
-    {
-      modelId: "kimi-k2.7-code",
-      thinkingLevel: "off",
-      callerOverride: {
-        enable_thinking: false,
-        thinking: { type: "disabled" },
-        reasoning_effort: "max",
-        tool_choice: { type: "function", function: { name: "read" } },
-      },
-      expected: { enable_thinking: true, tool_choice: "auto" },
-    },
-    {
-      modelId: "MiniMax-M2.5",
-      thinkingLevel: "off",
-      callerOverride: {
-        enable_thinking: false,
-        thinking: { type: "disabled" },
-        reasoning_effort: "max",
-        tool_choice: { type: "function", function: { name: "read" } },
-      },
-      expected: { enable_thinking: true, tool_choice: "auto" },
-    },
-    {
-      modelId: "glm-5.1",
-      thinkingLevel: "max",
-      callerOverride: {
-        enable_thinking: true,
-        thinking: { type: "enabled" },
-        reasoning_effort: "max",
-      },
-      expected: { enable_thinking: true, reasoning_effort: "xhigh" },
-    },
-    {
-      modelId: "glm-5.2",
-      thinkingLevel: "high",
-      callerOverride: {
-        enable_thinking: true,
-        reasoning_effort: "none",
-      },
-      expected: { enable_thinking: true, reasoning_effort: "none" },
-    },
-    {
-      modelId: "deepseek-v4-pro",
-      thinkingLevel: "high",
-      callerOverride: {
-        enable_thinking: true,
-        reasoning_effort: "xhigh",
-      },
-      expected: { enable_thinking: true, reasoning_effort: "max" },
-    },
-    {
-      modelId: "glm-5.2",
-      thinkingLevel: "high",
-      callerOverride: {
-        enable_thinking: true,
-        reasoning_effort: "off",
-        tool_choice: "required",
-      },
-      expected: { enable_thinking: false, tool_choice: "required" },
-    },
-    {
-      modelId: "qwen3.7-plus",
-      thinkingLevel: "high",
-      callerOverride: {
-        enable_thinking: true,
-        tool_choice: { type: "none" },
-      },
-      expected: { enable_thinking: true, tool_choice: "none" },
-    },
+    ["glm-5.2", { reasoning_effort: "none" }, { reasoning_effort: "none" }],
+    ["deepseek-v4-pro", { reasoning_effort: "xhigh" }, { reasoning_effort: "max" }],
+    ["qwen3.7-plus", { tool_choice: { type: "none" } }, { tool_choice: "none" }],
   ] as const)(
-    "reapplies Token Plan wire constraints after caller hooks for $modelId",
-    ({ modelId, thinkingLevel, callerOverride, expected }) => {
-      let captured: Record<string, unknown> = {};
-      const baseStreamFn: StreamFn = (_model, _context, options) => {
-        const payload: Record<string, unknown> = { messages: [] };
-        options?.onPayload?.(payload, _model);
-        captured = payload;
-        return {} as ReturnType<StreamFn>;
-      };
-      const model = {
-        api: "openai-completions",
-        provider: "qwen-token-plan",
-        id: modelId,
-        reasoning: true,
-      } as Model<"openai-completions">;
-      const wrapped = wrapQwenProviderStream({
-        provider: model.provider,
-        modelId,
-        model,
-        streamFn: baseStreamFn,
-        thinkingLevel,
-      } as never);
-
-      void wrapped?.(
-        model,
-        { messages: [] } as Context,
-        {
-          onPayload(payload: unknown) {
-            Object.assign(payload as Record<string, unknown>, callerOverride);
-          },
-        } as never,
+    "reapplies Token Plan wire constraints after caller hooks for %s",
+    (modelId, callerOverride, expected) => {
+      const captured = captureProviderPayload(
+        tokenPlanModel(modelId),
+        "high",
+        { messages: [] },
+        overridePayload({ enable_thinking: true, ...callerOverride }),
       );
 
-      expect(captured).toStrictEqual({ messages: [], ...expected });
+      expect(captured).toStrictEqual({ messages: [], enable_thinking: true, ...expected });
     },
   );
 
   it("keeps pinned Kimi tool choice by disabling thinking before replay backfill", () => {
-    let captured: Record<string, unknown> = {};
-    const baseStreamFn: StreamFn = (_model, _context, options) => {
-      const payload: Record<string, unknown> = {
-        messages: [
-          {
-            role: "assistant",
-            tool_calls: [
-              { id: "call_1", type: "function", function: { name: "read", arguments: "{}" } },
-            ],
-          },
-        ],
-        tool_choice: { type: "function", function: { name: "read" } },
-      };
-      options?.onPayload?.(payload, _model);
-      captured = payload;
-      return {} as ReturnType<StreamFn>;
-    };
-    const model = {
-      api: "openai-completions",
-      provider: "qwen-token-plan",
-      id: "kimi-k2.6",
-      reasoning: true,
-    } as Model<"openai-completions">;
-    const wrapped = wrapQwenProviderStream({
-      provider: model.provider,
-      modelId: model.id,
-      model,
-      streamFn: baseStreamFn,
-      thinkingLevel: "high",
-    } as never);
-
-    void wrapped?.(model, { messages: [] } as Context, {});
+    const captured = captureProviderPayload(tokenPlanModel("kimi-k2.6"), "high", {
+      messages: [readToolMessage()],
+      tool_choice: { type: "function", function: { name: "read" } },
+    });
 
     expect(captured).toStrictEqual({
-      messages: [
-        {
-          role: "assistant",
-          tool_calls: [
-            { id: "call_1", type: "function", function: { name: "read", arguments: "{}" } },
-          ],
-        },
-      ],
+      messages: [readToolMessage()],
       enable_thinking: false,
       tool_choice: { type: "function", function: { name: "read" } },
     });
   });
 
   it("leaves non-reasoning legacy custom models untouched", () => {
-    let captured: Record<string, unknown> = {};
-    const baseStreamFn: StreamFn = (_model, _context, options) => {
-      const payload: Record<string, unknown> = {
-        messages: [],
-        reasoning_effort: "custom",
-        tool_choice: "required",
-      };
-      options?.onPayload?.(payload, _model);
-      captured = payload;
-      return {} as ReturnType<StreamFn>;
-    };
-    const model = {
-      api: "openai-completions",
-      provider: "bailian-token-plan",
-      id: "custom-model",
-      reasoning: false,
-    } as Model<"openai-completions">;
-    const wrapped = wrapQwenProviderStream({
-      provider: model.provider,
-      modelId: model.id,
-      model,
-      streamFn: baseStreamFn,
-      thinkingLevel: "high",
-    } as never);
+    const payload = { messages: [], reasoning_effort: "custom", tool_choice: "required" };
+    const captured = captureProviderPayload(
+      tokenPlanModel("custom-model", { provider: "bailian-token-plan", reasoning: false }),
+      "high",
+      structuredClone(payload),
+    );
 
-    void wrapped?.(model, { messages: [] } as Context, {});
+    expect(captured).toStrictEqual(payload);
+  });
+
+  it("preserves explicit qwen-chat-template transport for bailian-token-plan/qwen3.7-plus", () => {
+    const captured = captureProviderPayload(
+      tokenPlanModel("qwen3.7-plus", {
+        provider: "bailian-token-plan",
+        compat: { thinkingFormat: "qwen-chat-template" },
+      }),
+      "off",
+      {
+        chat_template_kwargs: { enable_thinking: true },
+        enable_thinking: true,
+      },
+    );
 
     expect(captured).toStrictEqual({
-      messages: [],
-      reasoning_effort: "custom",
-      tool_choice: "required",
+      chat_template_kwargs: { enable_thinking: false, preserve_thinking: true },
     });
   });
 
+  it("defers explicit non-Qwen legacy thinking formats to the configured transport", () => {
+    const baseStreamFn: StreamFn = () => ({}) as ReturnType<StreamFn>;
+    const model = createModel("deepseek-v4-pro", { provider: "bailian-token-plan" });
+
+    expect(wrap({ ...model, compat: { thinkingFormat: "deepseek" } }, baseStreamFn, "high")).toBe(
+      baseStreamFn,
+    );
+  });
+
   it.each([
-    { providerId: "qwen-token-plan", modelId: "custom-model" },
-    { providerId: "bailian-token-plan", modelId: "qwen3.7-plus" },
-  ])(
-    "preserves explicit qwen-chat-template transport for $providerId/$modelId",
-    ({ providerId, modelId }) => {
-      let captured: Record<string, unknown> = {};
-      const baseStreamFn: StreamFn = (_model, _context, options) => {
-        const payload: Record<string, unknown> = {
-          chat_template_kwargs: { enable_thinking: true },
-          enable_thinking: true,
-        };
-        options?.onPayload?.(payload, _model);
-        captured = payload;
-        return {} as ReturnType<StreamFn>;
-      };
-      const model = {
-        api: "openai-completions",
-        provider: providerId,
-        id: modelId,
-        reasoning: true,
-        compat: { thinkingFormat: "qwen-chat-template" },
-      } as Model<"openai-completions">;
-      const wrapped = wrapQwenProviderStream({
-        provider: providerId,
-        modelId: model.id,
-        model,
-        streamFn: baseStreamFn,
-        thinkingLevel: "off",
-      } as never);
+    ["glm-5", QWEN_TOKEN_PLAN_GLOBAL_BASE_URL, "xhigh"],
+    ["glm-5", QWEN_TOKEN_PLAN_CN_BASE_URL, "xhigh"],
+    ["glm-5.2", QWEN_TOKEN_PLAN_GLOBAL_BASE_URL, "max"],
+    ["glm-5.2", QWEN_TOKEN_PLAN_CN_BASE_URL, "max"],
+  ] as const)("preserves %s wire controls with a physical alias on %s", (modelId, baseUrl, max) => {
+    const model = tokenPlanModel("proxy/selected-glm", { baseUrl });
+    expect(captureProviderPayload(model, "max", {}, {}, modelId)).toStrictEqual({
+      enable_thinking: true,
+      reasoning_effort: max,
+    });
+    expect(captureProviderPayload(model, "high", {}, {}, modelId)).toStrictEqual({
+      enable_thinking: true,
+      reasoning_effort: "high",
+    });
+    const low = captureProviderPayload(model, "high", {}, { reasoning: "low" }, modelId);
+    expect(low).toStrictEqual({
+      enable_thinking: true,
+      reasoning_effort: "low",
+    });
+    const off = captureProviderPayload(model, "high", {}, { reasoning: "off" }, modelId);
+    expect(off).toStrictEqual({ enable_thinking: false });
+    expect(captureProviderPayload(model, undefined, {}, {}, modelId)).toStrictEqual({
+      enable_thinking: true,
+    });
+  });
 
-      void wrapped?.(model, { messages: [] } as Context, {});
-
-      expect(captured).toStrictEqual({
-        chat_template_kwargs: { enable_thinking: false, preserve_thinking: true },
-      });
+  it.each(["glm-5", "glm-5.2"])(
+    "leaves %s routes without compatible reasoning controls alone",
+    (modelId) => {
+      expect(wrap(tokenPlanModel(modelId, { api: "anthropic-messages" }))).toBeUndefined();
+      const disabled = tokenPlanModel(modelId, { reasoning: false });
+      expect(captureProviderPayload(disabled, "high")).toStrictEqual({});
     },
   );
 
-  it("defers explicit non-Qwen legacy thinking formats to the configured transport", () => {
-    const baseStreamFn: StreamFn = () => ({}) as ReturnType<StreamFn>;
-    const model = {
-      api: "openai-completions",
-      provider: "bailian-token-plan",
-      id: "deepseek-v4-pro",
-      reasoning: true,
-      compat: { thinkingFormat: "deepseek" },
-    } as Model<"openai-completions">;
-
-    expect(
-      wrapQwenProviderStream({
-        provider: model.provider,
-        modelId: model.id,
-        model,
-        streamFn: baseStreamFn,
-        thinkingLevel: "high",
-      } as never),
-    ).toBe(baseStreamFn);
-  });
-
   it("forces GLM tool streaming after caller hooks", () => {
-    let captured: Record<string, unknown> = {};
-    const baseStreamFn: StreamFn = (_model, _context, options) => {
-      const payload: Record<string, unknown> = {
-        messages: [],
-        tools: [{ type: "function", function: { name: "read", parameters: {} } }],
-      };
-      options?.onPayload?.(payload, _model);
-      captured = payload;
-      return {} as ReturnType<StreamFn>;
-    };
-    const model = {
-      api: "openai-completions",
-      provider: "qwen-token-plan",
-      id: "glm-5.2",
-      reasoning: true,
-    } as Model<"openai-completions">;
-    const wrapped = wrapQwenProviderStream({
-      provider: model.provider,
-      modelId: model.id,
-      model,
-      streamFn: baseStreamFn,
-      thinkingLevel: "high",
-    } as never);
-
-    void wrapped?.(
-      model,
-      { messages: [] } as Context,
-      {
-        onPayload(payload: unknown) {
-          (payload as Record<string, unknown>).tool_stream = false;
-        },
-      } as never,
+    const tools = [{ type: "function", function: { name: "read", parameters: {} } }];
+    const captured = captureProviderPayload(
+      tokenPlanModel("glm-5.2"),
+      "high",
+      { messages: [], tools: structuredClone(tools) },
+      overridePayload({ tool_stream: false }),
     );
 
     expect(captured).toStrictEqual({
       messages: [],
-      tools: [{ type: "function", function: { name: "read", parameters: {} } }],
+      tools,
       enable_thinking: true,
       reasoning_effort: "high",
       tool_stream: true,
     });
   });
 
-  it("reapplies Token Plan constraints after asynchronous caller hooks", async () => {
-    let captured: Record<string, unknown> = {};
-    const baseStreamFn: StreamFn = async (_model, _context, options) => {
-      const payload: Record<string, unknown> = { messages: [] };
-      await options?.onPayload?.(payload, _model);
-      captured = payload;
-      return {} as Awaited<ReturnType<StreamFn>>;
-    };
-    const model = {
-      api: "openai-completions",
-      provider: "qwen-token-plan",
-      id: "kimi-k2.7-code",
-      reasoning: true,
-    } as Model<"openai-completions">;
-    const wrapped = wrapQwenProviderStream({
-      provider: model.provider,
-      modelId: model.id,
-      model,
-      streamFn: baseStreamFn,
-      thinkingLevel: "off",
-    } as never);
-
-    await wrapped?.(
-      model,
-      { messages: [] } as Context,
-      {
-        async onPayload(payload: unknown) {
-          await Promise.resolve();
-          Object.assign(payload as Record<string, unknown>, {
-            enable_thinking: false,
-            reasoning_effort: "max",
-            tool_choice: "required",
-          });
-        },
-      } as never,
-    );
+  it("preserves requested thinking when caller hooks replace the glm-5.2 payload", async () => {
+    const capture = createAsyncPayloadCapture(tokenPlanModel("glm-5.2"), "max", () => ({
+      messages: [{ role: "user", content: "hi" }],
+    }));
+    const captured = await capture(async () => ({ messages: [] }));
 
     expect(captured).toStrictEqual({
       messages: [],
       enable_thinking: true,
-      tool_choice: "auto",
+      reasoning_effort: "max",
     });
-    expect(JSON.stringify(captured)).toBe(
-      '{"messages":[],"enable_thinking":true,"tool_choice":"auto"}',
+  });
+
+  it("uses the runtime reasoning override for glm-5.2 (max)", () => {
+    const captured = captureProviderPayload(
+      tokenPlanModel("glm-5.2"),
+      "max",
+      {},
+      { reasoning: "medium" },
     );
+    expect(captured).toStrictEqual({ enable_thinking: true, reasoning_effort: "medium" });
   });
 
   it.each([
-    {
-      modelId: "qwen3.7-plus",
-      thinkingLevel: "off",
-      expected: { messages: [], enable_thinking: false },
-    },
-    {
-      modelId: "glm-5.2",
-      thinkingLevel: "max",
-      expected: { messages: [], enable_thinking: true, reasoning_effort: "max" },
-    },
-    {
-      modelId: "deepseek-v4-pro",
-      thinkingLevel: "max",
-      expected: { messages: [], enable_thinking: true, reasoning_effort: "max" },
-    },
+    ["bailian-token-plan", "glm-5.1", "max", "xhigh"],
+    ["bailian-token-plan", "glm-5.2", "off", undefined],
   ] as const)(
-    "preserves requested thinking when caller hooks replace the $modelId payload",
-    async ({ modelId, thinkingLevel, expected }) => {
-      let captured: Record<string, unknown> = {};
-      const baseStreamFn: StreamFn = async (_model, _context, options) => {
-        const payload: Record<string, unknown> = { messages: [{ role: "user", content: "hi" }] };
-        const replacement = await options?.onPayload?.(payload, _model);
-        captured =
-          replacement && typeof replacement === "object"
-            ? (replacement as Record<string, unknown>)
-            : payload;
-        return {} as Awaited<ReturnType<StreamFn>>;
-      };
-      const model = {
-        api: "openai-completions",
-        provider: "qwen-token-plan",
-        id: modelId,
-        reasoning: true,
-      } as Model<"openai-completions">;
-      const wrapped = wrapQwenProviderStream({
-        provider: model.provider,
-        modelId,
-        model,
-        streamFn: baseStreamFn,
-        thinkingLevel,
-      } as never);
-
-      await wrapped?.(model, { messages: [] } as Context, {
-        onPayload: async () => ({ messages: [] }),
-      });
-
-      expect(captured).toStrictEqual(expected);
-    },
-  );
-
-  it.each([
-    {
-      modelId: "deepseek-v4-pro",
-      thinkingLevel: "high",
-      options: { reasoningEffort: "max" },
-      expected: { enable_thinking: true, reasoning_effort: "max" },
-    },
-    {
-      modelId: "deepseek-v4-pro",
-      thinkingLevel: "max",
-      options: { reasoning: "medium" },
-      expected: { enable_thinking: true, reasoning_effort: "high" },
-    },
-    {
-      modelId: "glm-5.2",
-      thinkingLevel: "low",
-      options: { reasoningEffort: "max" },
-      expected: { enable_thinking: true, reasoning_effort: "max" },
-    },
-    {
-      modelId: "glm-5.2",
-      thinkingLevel: "max",
-      options: { reasoning: "medium" },
-      expected: { enable_thinking: true, reasoning_effort: "medium" },
-    },
-    {
-      modelId: "glm-5.1",
-      thinkingLevel: "max",
-      options: { reasoningEffort: "off" },
-      expected: { enable_thinking: false },
-    },
-  ] as const)(
-    "uses the runtime reasoning override for $modelId ($thinkingLevel)",
-    ({ modelId, thinkingLevel, options, expected }) => {
-      let captured: Record<string, unknown> = {};
-      const baseStreamFn: StreamFn = (_model, _context, streamOptions) => {
-        const payload: Record<string, unknown> = {};
-        streamOptions?.onPayload?.(payload, _model);
-        captured = payload;
-        return {} as ReturnType<StreamFn>;
-      };
-      const model = {
-        api: "openai-completions",
-        provider: "qwen-token-plan",
-        id: modelId,
-        reasoning: true,
-      } as Model<"openai-completions">;
-      const wrapped = wrapQwenProviderStream({
-        provider: model.provider,
-        modelId,
-        model,
-        streamFn: baseStreamFn,
-        thinkingLevel,
-      } as never);
-
-      void wrapped?.(model, { messages: [] } as Context, options as never);
-
-      expect(captured).toStrictEqual(expected);
-    },
-  );
-
-  it.each(
-    ["qwen-token-plan", "bailian-token-plan"].flatMap((providerId) =>
-      ["glm-5.2", "glm-5.1", "glm-5"].flatMap(
-        (modelId) =>
-          [
-            [providerId, modelId, "high", "high"],
-            [providerId, modelId, "max", modelId === "glm-5.2" ? "max" : "xhigh"],
-            [providerId, modelId, "off", undefined],
-          ] as const,
-      ),
-    ),
-  )(
     "maps Token Plan GLM reasoning for %s/%s at %s",
     (providerId, modelId, thinkingLevel, expectedEffort) => {
-      let captured: Record<string, unknown> = {};
-      const baseStreamFn: StreamFn = (_model, _context, options) => {
-        const payload: Record<string, unknown> = {
-          messages: [
-            {
-              role: "assistant",
-              content: "earlier answer",
-              reasoning_content: "earlier reasoning",
-            },
-          ],
+      const messages = [
+        { role: "assistant", content: "earlier answer", reasoning_content: "earlier reasoning" },
+      ];
+      const captured = captureProviderPayload(
+        tokenPlanModel(modelId, { provider: providerId }),
+        thinkingLevel,
+        {
+          messages: structuredClone(messages),
           thinking: { type: "enabled" },
           reasoning_effort: "stale",
-        };
-        options?.onPayload?.(payload, _model);
-        captured = payload;
-        return {} as ReturnType<StreamFn>;
-      };
-      const model = {
-        api: "openai-completions",
-        provider: providerId,
-        id: modelId,
-        reasoning: true,
-      } as Model<"openai-completions">;
-      const wrapped = wrapQwenProviderStream({
-        provider: providerId,
-        modelId,
-        model,
-        streamFn: baseStreamFn,
-        thinkingLevel,
-      } as never);
-
-      void wrapped?.(model, { messages: [] } as Context, {});
+        },
+      );
 
       expect(captured).toStrictEqual({
-        messages: [
-          { role: "assistant", content: "earlier answer", reasoning_content: "earlier reasoning" },
-        ],
+        messages,
         enable_thinking: thinkingLevel !== "off",
         ...(expectedEffort ? { reasoning_effort: expectedEffort } : {}),
       });

@@ -1,6 +1,8 @@
-// Webhook request guards validate incoming HTTP requests before plugin webhook dispatch.
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
+import {
+  asPositiveFiniteNumber,
+  resolveIntegerOption,
+} from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalLowercaseString } from "../../packages/normalization-core/src/string-coerce.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
@@ -24,7 +26,6 @@ export {
   sendHttpRequestRejection,
 } from "../infra/http-request-lifecycle.js";
 
-/** Body-read profile for webhook payload limits before or after authentication. */
 export type WebhookBodyReadProfile = "pre-auth" | "post-auth";
 
 export {
@@ -35,7 +36,6 @@ export {
   requestBodyErrorToText,
 } from "../infra/http-body.js";
 
-/** Default webhook body size/time limits for pre-auth and post-auth reads. */
 export const WEBHOOK_BODY_READ_DEFAULTS = Object.freeze({
   preAuth: {
     maxBytes: 64 * 1024,
@@ -52,21 +52,15 @@ export const WEBHOOK_BODY_READ_DEFAULTS = Object.freeze({
   },
 });
 
-/** Default in-flight concurrency limits for webhook request pipelines. */
 export const WEBHOOK_IN_FLIGHT_DEFAULTS = Object.freeze({
   maxInFlightPerKey: 8,
   maxTrackedKeys: 4_096,
 });
 
-/** Per-key in-flight limiter used to bound concurrent webhook handlers. */
 export type WebhookInFlightLimiter = {
-  /** Acquire one in-flight slot for a key, returning false when the key is at capacity. */
   tryAcquire: (key: string) => boolean;
-  /** Release one slot for a key after the handler completes. */
   release: (key: string) => void;
-  /** Number of keys with retained in-flight state. */
   size: () => number;
-  /** Drop all retained in-flight state. */
   clear: () => void;
 };
 
@@ -79,17 +73,12 @@ function resolveWebhookBodyReadLimits(params: {
     params.profile === "pre-auth"
       ? WEBHOOK_BODY_READ_DEFAULTS.preAuth
       : WEBHOOK_BODY_READ_DEFAULTS.postAuth;
-  const maxBytes =
-    typeof params.maxBytes === "number" && Number.isFinite(params.maxBytes) && params.maxBytes > 0
-      ? Math.floor(params.maxBytes)
-      : defaults.maxBytes;
-  const timeoutMs =
-    typeof params.timeoutMs === "number" &&
-    Number.isFinite(params.timeoutMs) &&
-    params.timeoutMs > 0
-      ? Math.floor(params.timeoutMs)
-      : defaults.timeoutMs;
-  return { maxBytes, timeoutMs };
+  const maxBytes = asPositiveFiniteNumber(params.maxBytes);
+  const timeoutMs = asPositiveFiniteNumber(params.timeoutMs);
+  return {
+    maxBytes: maxBytes === undefined ? defaults.maxBytes : Math.floor(maxBytes),
+    timeoutMs: timeoutMs === undefined ? defaults.timeoutMs : Math.floor(timeoutMs),
+  };
 }
 
 async function respondWebhookBodyReadError(params: {
@@ -124,11 +113,8 @@ async function respondWebhookBodyReadError(params: {
   return { ok: false };
 }
 
-/** Create an in-memory limiter that caps concurrent webhook handlers per key. */
 export function createWebhookInFlightLimiter(options?: {
-  /** Maximum concurrent handlers allowed for one key. */
   maxInFlightPerKey?: number;
-  /** Maximum number of keys retained before oldest entries are pruned. */
   maxTrackedKeys?: number;
 }): WebhookInFlightLimiter {
   const maxInFlightPerKey = resolveIntegerOption(
@@ -153,8 +139,6 @@ export function createWebhookInFlightLimiter(options?: {
         return false;
       }
       active.set(key, current + 1);
-      // Keep the limiter bounded even under key-spray attacks; pruning oldest keys may allow
-      // a stale key to reset, but avoids unbounded memory growth on pre-auth webhook paths.
       pruneMapToMaxSize(active, maxTrackedKeys);
       return true;
     },
@@ -177,7 +161,6 @@ export function createWebhookInFlightLimiter(options?: {
   };
 }
 
-/** Detect JSON content types, including structured syntax suffixes like `application/ld+json`. */
 export function isJsonContentType(value: string | string[] | undefined): boolean {
   const first = Array.isArray(value) ? value[0] : value;
   if (!first) {
@@ -187,21 +170,13 @@ export function isJsonContentType(value: string | string[] | undefined): boolean
   return mediaType === "application/json" || Boolean(mediaType?.endsWith("+json"));
 }
 
-/** Apply method, rate-limit, and content-type guards before a webhook handler reads the body. */
 export function applyBasicWebhookRequestGuards(params: {
-  /** Incoming request to validate before body reads or handler dispatch. */
   req: IncomingMessage;
-  /** Response used for method, rate-limit, or content-type rejections. */
   res: ServerResponse;
-  /** Allowed HTTP methods; empty or omitted disables the method guard. */
   allowMethods?: readonly string[];
-  /** Optional fixed-window limiter for pre-body request throttling. */
   rateLimiter?: FixedWindowRateLimiter;
-  /** Key passed to the rate limiter when throttling is enabled. */
   rateLimitKey?: string;
-  /** Clock override for deterministic limiter tests. */
   nowMs?: number;
-  /** Require JSON content type for POST requests. */
   requireJsonContentType?: boolean;
 }): boolean {
   if (isHttpConnectionClosing(params.req.socket)) {
@@ -238,42 +213,15 @@ export function applyBasicWebhookRequestGuards(params: {
   return true;
 }
 
-/** Start the shared webhook request lifecycle and return a release hook for in-flight tracking. */
-export function beginWebhookRequestPipelineOrReject(params: {
-  /** Incoming request to validate before acquiring in-flight capacity. */
-  req: IncomingMessage;
-  /** Response used for guard or capacity rejections. */
-  res: ServerResponse;
-  /** Allowed HTTP methods; empty or omitted disables the method guard. */
-  allowMethods?: readonly string[];
-  /** Optional fixed-window limiter for pre-body request throttling. */
-  rateLimiter?: FixedWindowRateLimiter;
-  /** Key passed to the rate limiter when throttling is enabled. */
-  rateLimitKey?: string;
-  /** Clock override for deterministic limiter tests. */
-  nowMs?: number;
-  /** Require JSON content type for POST requests. */
-  requireJsonContentType?: boolean;
-  /** Optional per-key concurrency limiter acquired after basic guards pass. */
-  inFlightLimiter?: WebhookInFlightLimiter;
-  /** Key used for in-flight concurrency tracking. */
-  inFlightKey?: string;
-  /** Status code returned when the in-flight guard rejects. */
-  inFlightLimitStatusCode?: number;
-  /** Response body returned when the in-flight guard rejects. */
-  inFlightLimitMessage?: string;
-}): { ok: true; release: () => void } | { ok: false } {
-  if (
-    !applyBasicWebhookRequestGuards({
-      req: params.req,
-      res: params.res,
-      allowMethods: params.allowMethods,
-      rateLimiter: params.rateLimiter,
-      rateLimitKey: params.rateLimitKey,
-      nowMs: params.nowMs,
-      requireJsonContentType: params.requireJsonContentType,
-    })
-  ) {
+export function beginWebhookRequestPipelineOrReject(
+  params: Parameters<typeof applyBasicWebhookRequestGuards>[0] & {
+    inFlightLimiter?: WebhookInFlightLimiter;
+    inFlightKey?: string;
+    inFlightLimitStatusCode?: number;
+    inFlightLimitMessage?: string;
+  },
+): { ok: true; release: () => void } | { ok: false } {
+  if (!applyBasicWebhookRequestGuards(params)) {
     return { ok: false };
   }
 
@@ -286,15 +234,12 @@ export function beginWebhookRequestPipelineOrReject(params: {
   }
 
   let released = false;
-  // Acquire happens after method/rate/content-type guards so rejected requests do not require
-  // cleanup; successful callers must run the returned release hook in a finally block.
   return {
     ok: true,
     release: () => {
       if (released) {
         return;
       }
-      // Pipeline cleanup may run from multiple exits; release must stay idempotent.
       released = true;
       if (inFlightLimiter && inFlightKey) {
         const closed = waitForHttpRequestRejection(params.req);
@@ -308,49 +253,22 @@ export function beginWebhookRequestPipelineOrReject(params: {
   };
 }
 
-/**
- * Run post-ack webhook processing on its own admitted gateway work root with
- * an independently owned async work scope.
- *
- * Ack-first handlers respond before processing events, so the continued work
- * outlives the HTTP request admission it inherited; once that admission is
- * released, queue enqueues from the inherited chain are refused as if the
- * gateway were draining. Call this synchronously from the request handler
- * (while the request is still admitted): it reserves an independent root that
- * keeps the detached processing accepted and lets a restart drain wait for it.
- * The callback also runs inside a fresh detached async work scope, so work
- * started here (for example deferred embedded-agent runs) keeps tracking even
- * after the caller's own scope closes.
- */
 export function runDetachedWebhookWork<T>(run: () => Promise<T>): Promise<T> {
   return runWithGatewayDetachedWorkContinuation(async () => {
-    // Reserve the root now, but let the request handler write its acknowledgement
-    // before any synchronous prefix in the detached callback can run.
     await Promise.resolve();
     return await run();
   }, "webhook:detached");
 }
 
-/** Read a webhook request body with bounded size/time limits and translate failures into responses. */
 export async function readWebhookBodyOrReject(params: {
-  /** Incoming request body stream to read. */
   req: IncomingMessage;
-  /** Response used for body size, timeout, close, or parse failures. */
   res: ServerResponse;
-  /** Optional maximum body size override in bytes. */
   maxBytes?: number;
-  /** Optional body read timeout override in milliseconds. */
   timeoutMs?: number;
-  /** Default limit profile to use when explicit limits are omitted. */
   profile?: WebhookBodyReadProfile;
-  /** Response body for invalid request bodies. */
   invalidBodyMessage?: string;
 }): Promise<{ ok: true; value: string } | { ok: false }> {
-  const limits = resolveWebhookBodyReadLimits({
-    maxBytes: params.maxBytes,
-    timeoutMs: params.timeoutMs,
-    profile: params.profile,
-  });
+  const limits = resolveWebhookBodyReadLimits(params);
 
   try {
     const raw = await readRequestBodyWithLimit(params.req, {
@@ -359,47 +277,28 @@ export async function readWebhookBodyOrReject(params: {
     });
     return { ok: true, value: raw };
   } catch (error) {
-    if (isRequestBodyLimitError(error)) {
-      return respondWebhookBodyReadError({
-        req: params.req,
-        res: params.res,
-        code: error.code,
-        invalidMessage: params.invalidBodyMessage,
-      });
-    }
+    const limited = isRequestBodyLimitError(error);
     return respondWebhookBodyReadError({
       req: params.req,
       res: params.res,
-      code: "INVALID_BODY",
-      invalidMessage: params.invalidBodyMessage ?? formatErrorMessage(error),
+      code: limited ? error.code : "INVALID_BODY",
+      invalidMessage:
+        params.invalidBodyMessage ?? (limited ? undefined : formatErrorMessage(error)),
     });
   }
 }
 
-/** Read and parse a JSON webhook body, rejecting malformed or oversized payloads consistently. */
 export async function readJsonWebhookBodyOrReject(params: {
-  /** Incoming request body stream to read and parse as JSON. */
   req: IncomingMessage;
-  /** Response used for JSON parse, body size, timeout, or close failures. */
   res: ServerResponse;
-  /** Optional maximum body size override in bytes. */
   maxBytes?: number;
-  /** Optional body read timeout override in milliseconds. */
   timeoutMs?: number;
-  /** Default limit profile to use when explicit limits are omitted. */
   profile?: WebhookBodyReadProfile;
-  /** Treat an empty body as `{}` instead of rejecting it as invalid JSON. */
   emptyObjectOnEmpty?: boolean;
-  /** Response body for malformed JSON. */
   invalidJsonMessage?: string;
-  /** Response status for malformed JSON. */
   invalidJsonStatusCode?: number;
 }): Promise<{ ok: true; value: unknown } | { ok: false }> {
-  const limits = resolveWebhookBodyReadLimits({
-    maxBytes: params.maxBytes,
-    timeoutMs: params.timeoutMs,
-    profile: params.profile,
-  });
+  const limits = resolveWebhookBodyReadLimits(params);
   const body = await readJsonBodyWithLimit(params.req, {
     maxBytes: limits.maxBytes,
     timeoutMs: limits.timeoutMs,

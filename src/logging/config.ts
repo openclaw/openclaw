@@ -1,4 +1,3 @@
-// Logging config helpers read and normalize logger configuration.
 import fs from "node:fs";
 import { isRecord as isObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveConfigEnvVars } from "../config/env-substitution.js";
@@ -9,7 +8,6 @@ import { tryProcessCwd } from "../infra/safe-cwd.js";
 import { parseJsonWithJson5Fallback } from "../utils/parse-json-compat.js";
 import { APPLIED_LOGGING_CONFIG_UNOWNED, loggingState } from "./state.js";
 
-// Lightweight logging-config reader used before the full config runtime is safe to load.
 type LoggingConfig = NonNullable<OpenClawConfig["logging"]>;
 
 let cachedLoggingConfig:
@@ -59,9 +57,7 @@ function resolvePartialDiagnosticLoggingConfig(logging: unknown): LoggingConfig 
       ) {
         partial.consoleStyle = resolved.consoleStyle;
       }
-    } catch {
-      // Keep resolving independent diagnostic fields.
-    }
+    } catch {}
   }
   if (Array.isArray(logging.redactPatterns)) {
     try {
@@ -73,14 +69,11 @@ function resolvePartialDiagnosticLoggingConfig(logging: unknown): LoggingConfig 
       ) {
         partial.redactPatterns = resolved.redactPatterns;
       }
-    } catch {
-      // A missing variable in one pattern must not hide a separately resolvable style.
-    }
+    } catch {}
   }
   return Object.keys(partial).length > 0 ? (partial as LoggingConfig) : undefined;
 }
 
-/** Reads the logging block from config, caching by resolved config path. */
 export function readLoggingConfig(): LoggingConfig | undefined {
   try {
     if (loggingState.appliedConfig !== APPLIED_LOGGING_CONFIG_UNOWNED) {
@@ -107,8 +100,6 @@ export function readLoggingConfig(): LoggingConfig | undefined {
         { allowedRoots },
       );
     } catch {
-      // Validation commands still need a directly-authored logging style when an unrelated
-      // root include is malformed. Resolve only that subtree through the same canonical rules.
       const directLogging = isObjectRecord(parsed) ? parsed.logging : undefined;
       if (directLogging === undefined) {
         return undefined;
@@ -118,8 +109,7 @@ export function readLoggingConfig(): LoggingConfig | undefined {
           allowedRoots,
         });
       } catch {
-        const logging = resolvePartialDiagnosticLoggingConfig(directLogging);
-        return logging;
+        return resolvePartialDiagnosticLoggingConfig(directLogging);
       }
     }
     let resolvedConfig: unknown;
@@ -127,8 +117,7 @@ export function readLoggingConfig(): LoggingConfig | undefined {
       resolvedConfig = resolveConfigEnvVars(includedConfig);
     } catch {
       const includedLogging = isObjectRecord(includedConfig) ? includedConfig.logging : undefined;
-      const logging = resolvePartialDiagnosticLoggingConfig(includedLogging);
-      return logging;
+      return resolvePartialDiagnosticLoggingConfig(includedLogging);
     }
     const logging = isObjectRecord(resolvedConfig) ? resolvedConfig.logging : undefined;
     const resolvedLogging = isObjectRecord(logging) ? (logging as LoggingConfig) : undefined;

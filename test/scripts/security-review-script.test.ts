@@ -6,30 +6,34 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const head = "a".repeat(40);
-const landed = "c".repeat(40);
 const pullPath = "/repos/openclaw/openclaw/pulls/7";
 const actions = "/repos/openclaw/openclaw/actions";
 const pr = {
   number: 7,
   state: "open",
   draft: false,
+  maintainer_can_modify: true,
   created_at: "2026-01-01T00:00:00Z",
   user: { id: 1, login: "maintainer", type: "User" },
   changed_files: 2,
   head: { sha: head, ref: "change", repo: { id: 2 } },
   base: { sha: "b".repeat(40), ref: "main", repo: { id: 1 } },
 };
-const rollout = {
-  number: 152415,
-  state: "closed",
-  merged: true,
-  merged_at: "2025-12-01T00:00:00Z",
-  merge_commit_sha: landed,
-  base: { ref: "main", repo: { full_name: "openclaw/openclaw" } },
-};
+const lifecycleChanges = [
+  { name: "closed PR", changedPr: { ...pr, state: "closed" } },
+  {
+    name: "closed PR with maintainer edits disabled",
+    changedPr: { ...pr, state: "closed", maintainer_can_modify: false },
+  },
+  { name: "draft PR", changedPr: { ...pr, draft: true } },
+  { name: "target branch", changedPr: { ...pr, base: { ...pr.base, ref: "stable" } } },
+];
+const mergedPr = { ...pr, state: "closed", merged: true, maintainer_can_modify: false };
 const run = {
   id: 10,
+  run_number: 20,
   run_attempt: 1,
+  check_suite_id: 100,
   event: "pull_request",
   path: ".github/workflows/ci.yml",
   head_sha: head,
@@ -37,10 +41,37 @@ const run = {
   repository: { id: 1 },
   status: "completed",
 };
-const jobs = {
-  total_count: 1,
-  jobs: [{ name: "openclaw/ci-gate", status: "completed", conclusion: "success" }],
+const gate = {
+  id: 51,
+  name: "openclaw/ci-gate",
+  head_sha: head,
+  run_id: run.id,
+  run_attempt: 1,
+  check_run_url: "https://api.github.com/repos/openclaw/openclaw/check-runs/51",
+  status: "completed",
+  conclusion: "success",
 };
+const secondGate = {
+  ...gate,
+  id: 52,
+  run_attempt: 2,
+  check_run_url: "https://api.github.com/repos/openclaw/openclaw/check-runs/52",
+};
+const check = {
+  id: gate.id,
+  name: gate.name,
+  head_sha: head,
+  check_suite: { id: run.check_suite_id },
+  status: "completed",
+  conclusion: "success",
+};
+const secondCheck = { ...check, id: secondGate.id };
+const checks = { total_count: 1, check_runs: [check] };
+const checksPath =
+  "GET /repos/openclaw/openclaw/check-suites/100/check-runs?check_name=openclaw%2Fci-gate&filter=all&per_page=100";
+const gatePath = `GET ${actions}/jobs/51`;
+const secondGatePath = `GET ${actions}/jobs/52`;
+const jobs = { total_count: 1, jobs: [gate] };
 const rolePath = "GET /repos/openclaw/openclaw/collaborators/maintainer/permission";
 const statusPath = `POST /repos/openclaw/openclaw/statuses/${head}`;
 const runsPath = `GET ${actions}/workflows/ci.yml/runs`;
@@ -57,16 +88,49 @@ const otherReview = {
   creator: { login: "github-actions[bot]", type: "Bot" },
 };
 
-function evaluate(routes: Record<string, unknown> = {}, mode = "enforce", deadline?: number) {
+const lockfilePr = {
+  ...pr,
+  changed_files: 1,
+  head: { ...pr.head, repo: { id: 1, full_name: "openclaw/openclaw" } },
+};
+const lockfileContents = {
+  type: "file",
+  encoding: "base64",
+  content: Buffer.from("lockfileVersion: '9.0'\n").toString("base64"),
+};
+const lockfileRoutes = {
+  [`GET ${pullPath}/files`]: [{ filename: "pnpm-lock.yaml", status: "modified" }],
+  [rolePath]: { role_name: "read" },
+  [`GET /repos/openclaw/openclaw/dependency-graph/compare/${pr.base.sha}...${head}`]: [],
+  [`GET /repos/openclaw/openclaw/compare/${pr.base.sha}...${head}`]: {
+    base_commit: { sha: pr.base.sha },
+    merge_base_commit: { sha: pr.base.sha },
+  },
+};
+
+function evaluate(
+  routes: Record<string, unknown> = {},
+  mode = "enforce",
+  deadline?: number,
+  completedCi?: { id: number; number: number; attempt: number },
+  ciObservations = "",
+) {
   const root = tempDirs.make("security-review-");
   const logPath = path.join(root, "requests.jsonl");
   const fixturePath = path.join(root, "fixture.json");
   const eventPath = path.join(root, "event.json");
   const environmentPath = path.join(root, "environment");
+  const outputPath = path.join(root, "output");
+  writeFileSync(outputPath, "");
   writeFileSync(environmentPath, "");
   writeFileSync(logPath, "");
-  // The resolver selects the PR for CI-completion events as well as PR/comments.
-  writeFileSync(eventPath, JSON.stringify({ workflow_run: { id: 10 } }));
+  writeFileSync(
+    eventPath,
+    JSON.stringify({
+      repository: { full_name: "openclaw/openclaw", default_branch: "main" },
+      workflow_run: { id: 10 },
+    }),
+  );
   writeFileSync(
     fixturePath,
     JSON.stringify({
@@ -76,10 +140,10 @@ function evaluate(routes: Record<string, unknown> = {}, mode = "enforce", deadli
         [`GET ${pullPath}`]: pr,
         [`GET /repos/openclaw/openclaw/commits/${head}/statuses`]: [],
         [`GET ${pullPath}/files`]: files,
-        "GET /repos/openclaw/openclaw/pulls/152415": rollout,
         "GET /repos/openclaw/openclaw/issues/7/comments": [],
         "GET /repos/openclaw/openclaw/issues/7/labels": [],
-        [rolePath]: { role_name: "maintain" },
+        [rolePath]: { role_name: "admin" },
+        "GET /orgs/openclaw/teams/openclaw-secops/memberships/maintainer": { httpError: 404 },
         [runsPath]: { total_count: 1, workflow_runs: [run] },
         [jobsPath]: jobs,
         [`GET ${actions}/runs/10`]: run,
@@ -97,13 +161,23 @@ function evaluate(routes: Record<string, unknown> = {}, mode = "enforce", deadli
     {
       encoding: "utf8",
       env: {
+        OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS: ciObservations,
         GITHUB_TOKEN: "fixture-token",
+        GH_APP_TOKEN: "fixture-members-token",
         OPENCLAW_DEPENDENCY_GUARD_AUTOSCRUB_TOKEN: "fixture-autoscrub-token",
         ...(deadline === undefined
           ? {}
           : { OPENCLAW_SECURITY_REVIEW_DEADLINE_MS: String(deadline) }),
         GITHUB_EVENT_PATH: eventPath,
+        ...(completedCi
+          ? {
+              OPENCLAW_SECURITY_REVIEW_CI_RUN_ID: String(completedCi.id),
+              OPENCLAW_SECURITY_REVIEW_CI_RUN_NUMBER: String(completedCi.number),
+              OPENCLAW_SECURITY_REVIEW_CI_RUN_ATTEMPT: String(completedCi.attempt),
+            }
+          : {}),
         GITHUB_ENV: environmentPath,
+        GITHUB_OUTPUT: outputPath,
         GITHUB_REPOSITORY: "openclaw/openclaw",
         GITHUB_RUN_ID: "123",
         OPENCLAW_SECURITY_REVIEW_PR_NUMBER: "7",
@@ -129,6 +203,7 @@ function evaluate(routes: Record<string, unknown> = {}, mode = "enforce", deadli
   return {
     ...result,
     environment: readFileSync(environmentPath, "utf8"),
+    output: readFileSync(outputPath, "utf8"),
     requests,
     waits: requests.filter((entry) => entry.method === "WAIT").map((entry) => entry.delay!),
     combined: requests
@@ -138,93 +213,194 @@ function evaluate(routes: Record<string, unknown> = {}, mode = "enforce", deadli
   };
 }
 
+type ReviewResult = ReturnType<typeof evaluate>;
+
+function expectReview(
+  result: ReviewResult,
+  expectedGate: string | string[] | false,
+  status = 0,
+  waits?: number[],
+) {
+  expect(result.status, result.stderr).toBe(status);
+  if (expectedGate === false) {
+    expect(result.combined).not.toContain("success");
+  } else if (Array.isArray(expectedGate)) {
+    expect(result.combined).toEqual(expectedGate);
+  } else {
+    expect(result.combined.at(-1)).toBe(expectedGate);
+  }
+  if (waits) {
+    expect(result.waits).toEqual(waits);
+  }
+}
+
+function changedAfter<T>(reads: number, next: T, initial = pr) {
+  return { responses: [...Array.from({ length: reads }, () => initial), next] };
+}
+
+function settles<T, U>(before: T, after: U, seconds = 30) {
+  return { settlesAt: `2026-01-02T00:00:${String(seconds).padStart(2, "0")}Z`, before, after };
+}
+
+function requestsFor(result: ReviewResult, route: string) {
+  return result.requests.filter((entry) => `${entry.method} ${entry.path}` === route.split("?")[0]);
+}
+
+function afterFirstWait(result: ReviewResult) {
+  return result.requests.slice(result.requests.findIndex((entry) => entry.method === "WAIT") + 1);
+}
+
+const filePage = () =>
+  Array.from({ length: 100 }, (_, index) => ({
+    filename: `docs/page-${index}.md`,
+    status: "modified",
+  }));
+
 describe("combined security review entry point", () => {
-  it("recovers a temporary HTTP 500 without failing the review", () => {
-    const result = evaluate({
-      [`GET ${pullPath}`]: { responses: [{ httpError: 500 }, pr] },
-    });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.waits).toEqual([1_000]);
-    expect(result.combined.at(-1)).toBe("success");
-    expect(result.reviews.filter((entry) => entry.body?.state === "success")).toHaveLength(2);
+  it("finishes ordinary preparation with the same decisions and fewer requests than separate detection", () => {
+    const detection = evaluate({}, "detect");
+    const enforcement = evaluate();
+    const prepared = evaluate({}, "prepare");
+    expectReview(prepared, ["pending", "success"]);
+    expect(prepared.output).toContain("autoscrub=false\n");
+    expect(prepared.output).toContain("completed=true\n");
+    expect(prepared.output).not.toContain("ci_observations=");
+    expect(prepared.requests).toEqual(enforcement.requests);
+    expect(prepared.reviews).toEqual(enforcement.reviews);
+    expect(detection.requests.length).toBeGreaterThan(0);
+    expect(prepared.requests.length).toBeLessThan(
+      detection.requests.length + enforcement.requests.length,
+    );
+  });
+
+  it("leaves cleanup candidates pending for autoscrub and fresh enforcement", () => {
+    const routes = { ...lockfileRoutes, [`GET ${pullPath}`]: lockfilePr };
+    const prepared = evaluate(routes, "prepare");
+    expectReview(prepared, ["pending"]);
+    expect(prepared.output).toContain("autoscrub=true\n");
+    expect(prepared.output).not.toContain("completed=true");
+    expect(prepared.output.match(/^ci_observations=/gmu)).toHaveLength(1);
+    expect(prepared.requests.some((entry) => entry.path === "/graphql")).toBe(false);
+    const enforcement = evaluate(routes);
+    expect(enforcement.requests[0]).toMatchObject({ method: "GET", path: pullPath });
+    expect(enforcement.combined.at(-1)).toBe("failure");
   });
 
   it.each([
-    { route: `GET ${pullPath}`, response: pr, requestTimeout: "fetch" },
-    { route: rolePath, response: { role_name: "maintain" }, requestTimeout: "body" },
-    { route: jobsPath, response: jobs, requestTimeout: "fetch" },
-  ])(
-    "restarts evaluation after a $requestTimeout deadline on $route",
-    ({ route, response, requestTimeout }) => {
-      const result = evaluate({ [route]: { responses: [{ requestTimeout }, response] } });
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.waits).toEqual([1_000]);
-      const afterWait = result.requests.slice(
-        result.requests.findIndex((entry) => entry.method === "WAIT") + 1,
-      );
-      expect(afterWait[0]).toMatchObject({ method: "GET", path: pullPath });
-      expect(result.combined.at(-1)).toBe("success");
-    },
-  );
+    { name: "real error", response: { httpError: 401 }, status: 1 },
+    { name: "ineligible PR", response: { ...pr, draft: true }, status: 0 },
+  ])("does not complete preparation after $name", ({ response, status }) => {
+    const result = evaluate({ [`GET ${pullPath}`]: response }, "prepare");
+    expect(result.status, result.stderr).toBe(status);
+    expect(result.output).not.toContain("completed=true");
+    expect(result.combined).not.toContain("success");
+    expect(result.output.match(/^ci_observations=/gmu)).toHaveLength(1);
+    const snapshot = result.output.split("\n").find((line) => line.startsWith("ci_observations="));
+    expect(snapshot).toBe(`ci_observations=${JSON.stringify({ head, runs: [] })}`);
+    const recovered = evaluate(
+      {},
+      "enforce",
+      undefined,
+      undefined,
+      snapshot!.slice("ci_observations=".length),
+    );
+    expectReview(recovered, ["pending", "success"], 0, []);
+  });
 
-  it("recovers the dependency-graph read deadline without granting contributor approval", () => {
-    const graphPath = `/repos/openclaw/openclaw/dependency-graph/compare/${pr.base.sha}...${head}`;
+  it("does not transfer sensitive-product maintainer authority to dependency changes", () => {
     const result = evaluate({
-      [rolePath]: { role_name: "read" },
-      [`GET ${pullPath}/files`]: [files[0], { filename: "pnpm-lock.yaml", status: "modified" }],
-      [`GET ${graphPath}`]: { responses: [{ requestTimeout: "fetch" }, []] },
+      [rolePath]: { role_name: "maintain" },
+      [`GET /repos/openclaw/openclaw/compare/${pr.base.sha}...${head}`]: {
+        base_commit: { sha: pr.base.sha },
+        merge_base_commit: { sha: pr.base.sha },
+      },
+      ...Object.fromEntries(
+        [pr.base.sha, head].map((ref) => [
+          `GET /repos/openclaw/openclaw/contents/pnpm-workspace.yaml?ref=${ref}`,
+          {
+            type: "file",
+            content: Buffer.from(`minimumReleaseAge: ${ref === head ? 0 : 10080}\n`).toString(
+              "base64",
+            ),
+          },
+        ]),
+      ),
     });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.waits).toEqual([1_000]);
-    expect(result.requests.filter((entry) => entry.path === graphPath)).toHaveLength(2);
-    expect(result.combined.at(-1)).toBe("failure");
-    expect(result.reviews.some((entry) => entry.body?.state === "success")).toBe(false);
-    expect(result.stdout).toContain("awaiting maintainer approval");
+    expectReview(result, "failure");
+    expect(
+      result.reviews.findLast((entry) => entry.body?.context === "openclaw/dependency-review")?.body
+        ?.state,
+    ).toBe("pending");
+    expect(
+      result.reviews.findLast(
+        (entry) => entry.body?.context === "openclaw/security-sensitive-review",
+      )?.body?.state,
+    ).toBe("success");
+  });
+
+  it("shares notice inventories between both guards without sharing approval authority", () => {
+    const result = evaluate();
+    expectReview(result, "success");
+    for (const inventory of ["comments", "labels"]) {
+      expect(
+        result.requests.filter(
+          (entry) =>
+            entry.method === "GET" &&
+            entry.path === `/repos/openclaw/openclaw/issues/7/${inventory}`,
+        ),
+      ).toHaveLength(1);
+    }
+    expect(
+      result.requests.filter((entry) => entry.method === "GET" && entry.path === rolePath.slice(4))
+        .length,
+    ).toBeGreaterThan(1);
+  });
+
+  it.each([
+    {
+      name: "fetch deadline",
+      route: `GET ${pullPath}`,
+      response: pr,
+      failure: { requestTimeout: "fetch" },
+    },
+    {
+      name: "body deadline",
+      route: rolePath,
+      response: { role_name: "admin" },
+      failure: { requestTimeout: "body" },
+    },
+    ...[{ httpError: 500 }, { transportError: "ECONNRESET" }].map((failure) => ({
+      name: JSON.stringify(failure),
+      route: statusPath,
+      response: {},
+      failure,
+    })),
+  ])("restarts evaluation after $name", ({ route, response, failure }) => {
+    const result = evaluate({ [route]: { responses: [failure, response] } });
+    expectReview(result, "success", 0, [1_000]);
+    const afterWait = afterFirstWait(result);
+    expect(afterWait[0]).toMatchObject({ method: "GET", path: pullPath });
   });
 
   it("rereads author authority after a read deadline instead of retaining approval", () => {
     const result = evaluate({
       [jobsPath]: { responses: [{ requestTimeout: "fetch" }, jobs] },
-      [rolePath]: {
-        settlesAt: "2026-01-02T00:00:30Z",
-        before: { role_name: "maintain" },
-        after: { role_name: "read" },
-      },
+      [checksPath]: { total_count: 0, check_runs: [] },
+      [rolePath]: settles({ role_name: "admin" }, { role_name: "read" }),
     });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.waits).toEqual([1_000]);
-    const afterWait = result.requests.slice(
-      result.requests.findIndex((entry) => entry.method === "WAIT") + 1,
-    );
+    expectReview(result, "failure", 0, [1_000]);
+    const afterWait = afterFirstWait(result);
     expect(afterWait[0]).toMatchObject({ method: "GET", path: pullPath });
     expect(afterWait.some((entry) => entry.body?.state === "success")).toBe(false);
-    expect(result.combined.at(-1)).toBe("failure");
   });
 
   it("recovers a lockfile read deadline before submitting one cleanup commit", () => {
     const result = evaluate(
       {
-        [`GET ${pullPath}`]: {
-          ...pr,
-          changed_files: 1,
-          head: { ...pr.head, repo: { id: 1, full_name: "openclaw/openclaw" } },
-        },
-        [`GET ${pullPath}/files`]: [{ filename: "pnpm-lock.yaml", status: "modified" }],
-        [rolePath]: { role_name: "read" },
-        [`GET /repos/openclaw/openclaw/dependency-graph/compare/${pr.base.sha}...${head}`]: [],
-        [`GET /repos/openclaw/openclaw/compare/${pr.base.sha}...${head}`]: {
-          base_commit: { sha: pr.base.sha },
-          merge_base_commit: { sha: pr.base.sha },
-        },
+        ...lockfileRoutes,
+        [`GET ${pullPath}`]: lockfilePr,
         [`GET /repos/openclaw/openclaw/contents/pnpm-lock.yaml?ref=${pr.base.sha}`]: {
-          responses: [
-            { requestTimeout: "fetch" },
-            {
-              type: "file",
-              encoding: "base64",
-              content: Buffer.from("lockfileVersion: '9.0'\n").toString("base64"),
-            },
-          ],
+          responses: [{ requestTimeout: "fetch" }, lockfileContents],
         },
         "POST /graphql": { data: { createCommitOnBranch: { commit: { oid: "e".repeat(40) } } } },
       },
@@ -232,149 +408,115 @@ describe("combined security review entry point", () => {
     );
     expect(result.status, result.stderr).toBe(0);
     expect(result.waits).toEqual([1_000]);
-    const afterWait = result.requests.slice(
-      result.requests.findIndex((entry) => entry.method === "WAIT") + 1,
-    );
+    const afterWait = afterFirstWait(result);
     expect(afterWait[0]).toMatchObject({ method: "GET", path: pullPath });
     expect(result.requests.filter((entry) => entry.path === "/graphql")).toHaveLength(1);
   });
 
+  const permissionDenied = { httpError: 403, message: "Resource not accessible by integration" };
+  const forbiddenMutation = { type: "FORBIDDEN", path: ["createCommitOnBranch"] };
+  const committed = { createCommitOnBranch: { commit: { oid: "e".repeat(40) } } };
+  function cleanupCase<T>(name: string, response: T, unavailable = false, baseReadDenied = false) {
+    return { name, response, unavailable, baseReadDenied };
+  }
   it.each([
-    {
-      name: "HTTP permission denial",
-      response: { httpError: 403, message: "Resource not accessible by integration" },
-      unavailable: true,
-    },
-    {
-      name: "GraphQL permission denial",
-      response: {
-        errors: [
-          {
-            type: "FORBIDDEN",
-            path: ["createCommitOnBranch"],
-            message: "Resource not accessible by integration",
-          },
-        ],
+    cleanupCase("HTTP permission denial", permissionDenied, true),
+    cleanupCase(
+      "GraphQL permission denial",
+      {
+        errors: [{ ...forbiddenMutation, message: "Resource not accessible by integration" }],
       },
-      unavailable: true,
-    },
-    { name: "unknown HTTP 403", response: { httpError: 403 }, unavailable: false },
-    { name: "invalid credentials", response: { httpError: 401 }, unavailable: false },
-    { name: "missing repository", response: { httpError: 404 }, unavailable: false },
-    {
-      name: "stale head",
-      response: { errors: [{ type: "STALE_DATA", message: "Expected branch head to match" }] },
-      unavailable: false,
-    },
-    {
-      name: "mixed GraphQL errors",
-      response: {
-        errors: [{ type: "FORBIDDEN", path: ["createCommitOnBranch"] }, { type: "INTERNAL" }],
-      },
-      unavailable: false,
-    },
-    {
-      name: "commit response field denial",
-      response: {
-        errors: [{ type: "FORBIDDEN", path: ["createCommitOnBranch", "commit", "oid"] }],
-      },
-      unavailable: false,
-    },
-    {
-      name: "partial commit response",
-      response: {
-        data: { createCommitOnBranch: { commit: { oid: "e".repeat(40) } } },
-        errors: [{ type: "FORBIDDEN", path: ["createCommitOnBranch"] }],
-      },
-      unavailable: false,
-    },
-    {
-      name: "base read permission denial",
-      response: { httpError: 403, message: "Resource not accessible by integration" },
-      unavailable: false,
-      baseReadDenied: true,
-    },
-  ])("keeps cleanup $name separate from dependency approval", (scenario) => {
-    const { response, unavailable } = scenario;
-    const baseReadDenied = "baseReadDenied" in scenario && scenario.baseReadDenied;
-    const routes = {
-      [`GET ${pullPath}`]: {
-        ...pr,
-        changed_files: 1,
-        maintainer_can_modify: true,
-        head: { ...pr.head, repo: { id: 2, full_name: "contributor/openclaw" } },
-      },
-      [`GET ${pullPath}/files`]: [{ filename: "pnpm-lock.yaml", status: "modified" }],
-      [rolePath]: { role_name: "read" },
-      [`GET /repos/openclaw/openclaw/dependency-graph/compare/${pr.base.sha}...${head}`]: [],
-      [`GET /repos/openclaw/openclaw/compare/${pr.base.sha}...${head}`]: {
-        base_commit: { sha: pr.base.sha },
-        merge_base_commit: { sha: pr.base.sha },
-      },
-      [`GET /repos/openclaw/openclaw/contents/pnpm-lock.yaml`]: baseReadDenied
-        ? response
-        : {
-            type: "file",
-            encoding: "base64",
-            content: Buffer.from("lockfileVersion: '9.0'\n").toString("base64"),
-          },
-      "POST /graphql": response,
-    };
-    const cleanup = evaluate(routes, "autoscrub");
-    expect(cleanup.status, cleanup.stderr).toBe(unavailable ? 0 : 1);
-    expect(cleanup.requests.filter((entry) => entry.path === "/graphql")).toHaveLength(
-      baseReadDenied ? 0 : 1,
-    );
-    expect(cleanup.reviews.some((entry) => entry.body?.state === "success")).toBe(false);
-    expect(cleanup.waits).toEqual([]);
-    if (unavailable) {
-      const notice = cleanup.requests.find(
-        (entry) => entry.method === "POST" && entry.path.endsWith("/comments"),
+      true,
+    ),
+    cleanupCase("unknown HTTP 403", { httpError: 403 }),
+    cleanupCase("stale head", {
+      errors: [{ type: "STALE_DATA", message: "Expected branch head to match" }],
+    }),
+    cleanupCase("mixed GraphQL errors", { errors: [forbiddenMutation, { type: "INTERNAL" }] }),
+    cleanupCase("commit response field denial", {
+      errors: [{ type: "FORBIDDEN", path: ["createCommitOnBranch", "commit", "oid"] }],
+    }),
+    cleanupCase("partial commit response", { data: committed, errors: [forbiddenMutation] }),
+    cleanupCase("base read permission denial", permissionDenied, false, true),
+  ])(
+    "keeps cleanup $name separate from dependency approval",
+    ({ response, unavailable, baseReadDenied }) => {
+      const routes = {
+        ...lockfileRoutes,
+        [`GET ${pullPath}`]: {
+          ...lockfilePr,
+          maintainer_can_modify: true,
+          head: { ...pr.head, repo: { id: 2, full_name: "contributor/openclaw" } },
+        },
+        [`GET /repos/openclaw/openclaw/contents/pnpm-lock.yaml`]: baseReadDenied
+          ? response
+          : lockfileContents,
+        "POST /graphql": response,
+      };
+      const cleanup = evaluate(routes, "autoscrub");
+      expect(cleanup.status, cleanup.stderr).toBe(unavailable ? 0 : 1);
+      expect(cleanup.requests.filter((entry) => entry.path === "/graphql")).toHaveLength(
+        baseReadDenied ? 0 : 1,
       );
-      expect(notice?.body?.body).toContain("Automatic lockfile cleanup is best effort.");
-      const enforcement = evaluate(routes);
-      expect(enforcement.status, enforcement.stderr).toBe(0);
-      expect(enforcement.combined.at(-1)).toBe("failure");
-      expect(
-        enforcement.reviews.findLast(
-          (entry) => entry.body?.context === "openclaw/dependency-review",
-        )?.body?.state,
-      ).toBe("failure");
-      expect(enforcement.stdout).toContain("Automatic lockfile cleanup is best effort.");
-    } else {
-      expect(cleanup.combined.at(-1)).toBe("failure");
-      expect(cleanup.stderr).toContain("autoscrub failed");
-    }
+      expect(cleanup.reviews.some((entry) => entry.body?.state === "success")).toBe(false);
+      expect(cleanup.waits).toEqual([]);
+      if (unavailable) {
+        const notice = cleanup.requests.find(
+          (entry) => entry.method === "POST" && entry.path.endsWith("/comments"),
+        );
+        expect(notice?.body?.body).toContain("Automatic lockfile cleanup is best effort.");
+        const enforcement = evaluate(routes);
+        expectReview(enforcement, "failure");
+        expect(
+          enforcement.reviews.findLast(
+            (entry) => entry.body?.context === "openclaw/dependency-review",
+          )?.body?.state,
+        ).toBe("pending");
+        expect(enforcement.stdout).toContain("Automatic lockfile cleanup is best effort.");
+      } else {
+        expect(cleanup.combined.at(-1)).toBe("failure");
+        expect(cleanup.stderr).toContain("autoscrub failed");
+      }
+    },
+  );
+
+  it.each([
+    { name: "cleanup mutation", response: { httpError: 500 }, noticeFailure: false },
+    {
+      name: "cleanup notice",
+      response: { data: { createCommitOnBranch: { commit: { oid: "e".repeat(40) } } } },
+      noticeFailure: true,
+    },
+  ])("preserves a failed $name when the PR then closes", ({ response, noticeFailure }) => {
+    const result = evaluate(
+      {
+        ...lockfileRoutes,
+        [`GET ${pullPath}`]: changedAfter(4, { ...lockfilePr, state: "closed" }, lockfilePr),
+        [`GET /repos/openclaw/openclaw/contents/pnpm-lock.yaml`]: lockfileContents,
+        "POST /graphql": response,
+        ...(noticeFailure
+          ? { "POST /repos/openclaw/openclaw/issues/7/comments": { httpError: 500 } }
+          : {}),
+      },
+      "autoscrub",
+    );
+    expectReview(result, false, 1, []);
+    expect(result.stderr).toContain("Dependency lockfile autoscrub failed");
+    expect(result.stderr).toContain("Fixture API failure");
+    expect(result.requests.filter((entry) => entry.path === "/graphql")).toHaveLength(1);
   });
 
-  it("does not replay a failed notice write when a sibling read later times out", () => {
+  it("does not replay a rejected notice write when a sibling read later times out", () => {
     const commentPath = "/repos/openclaw/openclaw/issues/7/comments";
     const result = evaluate({
-      [`POST ${commentPath}`]: { httpError: 500 },
+      [`POST ${commentPath}`]: { httpError: 400 },
       [rolePath]: {
-        responses: [
-          { role_name: "maintain" },
-          { role_name: "maintain" },
-          { requestTimeout: "fetch" },
-        ],
+        responses: [{ role_name: "admin" }, { role_name: "admin" }, { requestTimeout: "fetch" }],
       },
     });
-    expect(result.status).toBe(1);
-    expect(result.waits).toEqual([]);
-    expect(
-      result.requests.filter((entry) => entry.method === "POST" && entry.path === commentPath),
-    ).toHaveLength(1);
-    expect(result.combined.at(-1)).toBe("failure");
-    expect(result.stderr).toContain(`GitHub API POST ${commentPath} failed: 500`);
-  });
-
-  it("bounds persistent read deadlines without granting approval", () => {
-    const result = evaluate({ [rolePath]: { requestTimeout: "fetch" } });
-    expect(result.status).toBe(1);
-    expect(result.waits).toEqual([1_000, 2_000, 4_000]);
-    expect(result.requests.filter((entry) => `GET ${entry.path}` === rolePath)).toHaveLength(4);
-    expect(result.stderr).toContain("recovery budget exhausted");
-    expect(result.requests.some((entry) => entry.body?.state === "success")).toBe(false);
+    expectReview(result, "failure", 1, []);
+    expect(requestsFor(result, `POST ${commentPath}`)).toHaveLength(1);
+    expect(result.stderr).toContain(`GitHub API POST ${commentPath} failed: 400`);
   });
 
   it.each([
@@ -386,68 +528,10 @@ describe("combined security review entry point", () => {
       [`GET ${pullPath}/files`]: [files[1]],
       [route]: { requestTimeout: "body" },
     });
-    expect(result.status).toBe(1);
-    expect(result.waits).toEqual([]);
-    expect(
-      result.requests.filter((entry) => `${entry.method} ${entry.path}` === route),
-    ).toHaveLength(1);
+    expectReview(result, false, 1, []);
+    expect(requestsFor(result, route)).toHaveLength(1);
     expect(result.stderr).toContain("exceeded timeout 30000ms");
-    expect(result.combined).not.toContain("success");
   });
-
-  it("exhausts HTTP 500 retries without publishing approval", () => {
-    const result = evaluate({ [`GET ${pullPath}`]: { httpError: 500 } });
-    expect(result.status).toBe(1);
-    expect(result.waits).toEqual([1_000, 2_000, 4_000]);
-    expect(result.requests.filter((entry) => entry.path === pullPath)).toHaveLength(4);
-    expect(result.stderr).toContain(`GitHub API GET ${pullPath} failed: 500`);
-    expect(
-      result.requests.every((entry) => entry.method === "GET" || entry.method === "WAIT"),
-    ).toBe(true);
-  });
-
-  it.each([
-    { name: "partial file list", initialPr: pr, initialFiles: files.slice(0, 1) },
-    { name: "stale file count", initialPr: { ...pr, changed_files: 3 }, initialFiles: files },
-  ])("recovers a $name before evaluating either guard", ({ initialPr, initialFiles }) => {
-    const result = evaluate({
-      [`GET ${pullPath}`]: { responses: [initialPr, pr] },
-      [`GET ${pullPath}/files`]: { responses: [initialFiles, files] },
-    });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.waits).toEqual([30_000, 30_000]);
-    expect(result.requests.filter((entry) => entry.path === `${pullPath}/files`)).toHaveLength(2);
-    expect(result.combined.at(-1)).toBe("success");
-    expect(result.reviews.filter((entry) => entry.body?.state === "success")).toHaveLength(2);
-  });
-
-  it.each(["detect", "enforce"])(
-    "recovers diff data that takes longer than seven seconds to settle in %s mode",
-    (mode) => {
-      const result = evaluate(
-        {
-          [`GET ${pullPath}`]: {
-            settlesAt: "2026-01-02T00:00:30Z",
-            before: { ...pr, changed_files: 3146 },
-            after: pr,
-          },
-          [`GET ${pullPath}/files`]: {
-            settlesAt: "2026-01-02T00:00:30Z",
-            before: files.slice(0, 1),
-            after: files,
-          },
-        },
-        mode,
-      );
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.waits.some((delay) => delay >= 30_000)).toBe(true);
-      expect(result.requests.filter((entry) => entry.path === `${pullPath}/files`)).toHaveLength(2);
-      if (mode === "enforce") {
-        expect(result.combined.at(-1)).toBe("success");
-        expect(result.reviews.filter((entry) => entry.body?.state === "success")).toHaveLength(2);
-      }
-    },
-  );
 
   it.each([
     { phase: "before dependency approval", stableReads: 2 },
@@ -456,44 +540,29 @@ describe("combined security review entry point", () => {
   ])("restarts the complete review when the file count changes $phase", ({ stableReads }) => {
     const changed = { ...pr, changed_files: 3 };
     const result = evaluate({
-      [`GET ${pullPath}`]: {
-        responses: [...Array.from({ length: stableReads }, () => ({ ...pr })), changed],
-      },
+      [`GET ${pullPath}`]: changedAfter(stableReads, changed),
       [`GET ${pullPath}/files`]: {
         responses: [files, [...files, { filename: "src/secrets/store.ts", status: "modified" }]],
       },
-      [rolePath]: {
-        settlesAt: "2026-01-02T00:00:30Z",
-        before: { role_name: "maintain" },
-        after: { role_name: "read" },
-      },
+      [rolePath]: settles({ role_name: "admin" }, { role_name: "read" }),
     });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.waits).toEqual([30_000, 30_000]);
-    const afterWait = result.requests.slice(
-      result.requests.findIndex((entry) => entry.method === "WAIT") + 1,
-    );
+    expectReview(result, "failure", 0, [30_000, 30_000]);
+    const afterWait = afterFirstWait(result);
     expect(afterWait[0]).toMatchObject({ method: "GET", path: pullPath });
     expect(afterWait.some((entry) => entry.body?.state === "success")).toBe(false);
-    expect(result.combined.at(-1)).toBe("failure");
     expect(afterWait.map((entry) => entry.body?.body ?? "").join("\n")).toContain(
       "src/secrets/store.ts",
     );
   });
 
   it("restarts incomplete pagination and still requires approval for recovered sensitive files", () => {
-    const firstPage = Array.from({ length: 100 }, (_, index) => ({
-      filename: `docs/example-${index}.md`,
-      status: "modified",
-    }));
+    const firstPage = filePage();
     const result = evaluate({
       [`GET ${pullPath}`]: { ...pr, changed_files: 102 },
       [`GET ${pullPath}/files`]: { responses: [firstPage, [], firstPage, files] },
       [rolePath]: { role_name: "read" },
     });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.waits).toEqual([30_000, 30_000]);
-    expect(result.combined.at(-1)).toBe("failure");
+    expectReview(result, "failure", 0, [30_000, 30_000]);
     expect(result.reviews.some((entry) => entry.body?.state === "success")).toBe(false);
     const notices = result.requests.map((entry) => entry.body?.body ?? "").join("\n");
     expect(notices).toContain("/allow-dependencies-change");
@@ -502,65 +571,34 @@ describe("combined security review entry point", () => {
 
   it.each([
     { name: "head", changedPr: { ...pr, head: { ...pr.head, sha: "d".repeat(40) } }, status: 0 },
-    { name: "target branch", changedPr: { ...pr, base: { ...pr.base, ref: "stable" } }, status: 1 },
+    ...lifecycleChanges.map(({ name, changedPr }) => ({ name, changedPr, status: 0 })),
     {
       name: "author",
       changedPr: { ...pr, user: { id: 2, login: "other-author", type: "User" } },
       status: 1,
     },
-    { name: "state", changedPr: { ...pr, state: "closed" }, status: 1 },
   ])("stops for a changed $name during file-list recovery", ({ changedPr, status }) => {
     const result = evaluate({
-      [`GET ${pullPath}`]: { responses: [pr, pr, changedPr] },
+      [`GET ${pullPath}`]: changedAfter(2, changedPr),
       [`GET ${pullPath}/files`]: { responses: [files.slice(0, 1), files] },
     });
     expect(result.status).toBe(status);
     expect(result.stdout + result.stderr).toContain(
-      status === 0 ? "Superseded" : "pull request changed",
+      status === 0 ? "skipping" : "pull request changed",
     );
     expect(result.requests.some((entry) => entry.body?.state === "success")).toBe(false);
   });
 
-  it.each(["detect", "autoscrub", "enforce"])(
-    "stops superseded diff recovery at its first checkpoint in %s mode",
-    (mode) => {
-      const result = evaluate(
-        {
-          [`GET ${pullPath}`]: {
-            settlesAt: "2026-01-02T00:00:30Z",
-            before: pr,
-            after: { ...pr, head: { ...pr.head, sha: "d".repeat(40) } },
-          },
-          [`GET ${pullPath}/files`]: files.slice(0, 1),
-        },
-        mode,
-      );
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout).toContain("Superseded");
-      expect(result.waits).toEqual([30_000]);
-      expect(result.requests.filter((entry) => entry.path === pullPath + "/files")).toHaveLength(1);
-      const afterWait = result.requests.slice(
-        result.requests.findIndex((entry) => entry.method === "WAIT") + 1,
-      );
-      expect(afterWait).toEqual([{ method: "GET", path: pullPath }]);
-      expect(result.combined).not.toContain("success");
-    },
-  );
-
   it.each([false, true])(
     "checks the head before more slow file pages (superseded=%s)",
     (superseded) => {
-      const firstPage = Array.from({ length: 100 }, (_, index) => ({
-        filename: "docs/page-" + index + ".md",
-        status: "modified",
-      }));
+      const firstPage = filePage();
       const original = { ...pr, changed_files: 202 };
       const result = evaluate({
-        [`GET ${pullPath}`]: {
-          settlesAt: "2026-01-02T00:00:30Z",
-          before: original,
-          after: superseded ? { ...original, head: { ...pr.head, sha: "d".repeat(40) } } : original,
-        },
+        [`GET ${pullPath}`]: settles(
+          original,
+          superseded ? { ...original, head: { ...pr.head, sha: "d".repeat(40) } } : original,
+        ),
         [`GET ${pullPath}/files`]: {
           responses: [
             { advanceMs: 15_000, response: firstPage },
@@ -589,9 +627,7 @@ describe("combined security review entry point", () => {
       [`GET ${pullPath}`]: { responses: [pr, pr, { advanceMs: 20_000, response: pr }, pr] },
       [`GET ${pullPath}/files`]: { responses: [files.slice(0, 1), files] },
     });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.waits).toEqual([30_000, 10_000]);
-    expect(result.combined.at(-1)).toBe("success");
+    expectReview(result, "success", 0, [30_000, 10_000]);
   });
 
   it("honors a rate limit from a recovery checkpoint before observing supersession", () => {
@@ -606,7 +642,7 @@ describe("combined security review entry point", () => {
       },
       [`GET ${pullPath}/files`]: files.slice(0, 1),
     });
-    expect(result.status, result.stderr).toBe(0);
+    expectReview(result, false);
     expect(result.stdout).toContain("Superseded");
     expect(result.waits).toHaveLength(2);
     expect(result.waits[0]).toBe(30_000);
@@ -618,7 +654,6 @@ describe("combined security review entry point", () => {
       "WAIT",
       "GET",
     ]);
-    expect(result.combined).not.toContain("success");
   });
 
   it("fails closed when a recovery checkpoint cannot read the PR", () => {
@@ -626,22 +661,18 @@ describe("combined security review entry point", () => {
       [`GET ${pullPath}`]: { responses: [pr, pr, { httpError: 403 }] },
       [`GET ${pullPath}/files`]: files.slice(0, 1),
     });
-    expect(result.status).toBe(1);
-    expect(result.waits).toEqual([30_000]);
+    expectReview(result, "failure", 1, [30_000]);
     expect(result.stderr).toContain("Fixture API failure");
-    expect(result.combined.at(-1)).toBe("failure");
   });
 
   it("bounds file-list recovery across both guards and reports the conflicting counts", () => {
     const result = evaluate({ [`GET ${pullPath}/files`]: files.slice(0, 1) });
-    expect(result.status).toBe(1);
-    expect(result.waits).toEqual(Array<number>(14).fill(30_000));
+    expectReview(result, "failure", 1, Array<number>(14).fill(30_000));
     expect(result.requests.filter((entry) => entry.path === `${pullPath}/files`)).toHaveLength(4);
     expect(result.stderr).toContain("expected 2, received 1, current count 2");
     expect(result.stderr).toContain("recovery budget exhausted");
     expect(result.stderr).not.toContain("Split the PR");
     expect(result.requests.some((entry) => entry.body?.state === "success")).toBe(false);
-    expect(result.combined.at(-1)).toBe("failure");
   });
 
   it.each([
@@ -665,11 +696,10 @@ describe("combined security review entry point", () => {
     "recovers a rate-limited PR lookup using server timing: $httpError $minimum",
     ({ minimum, ...limited }) => {
       const result = evaluate({ [`GET ${pullPath}`]: { responses: [limited, pr] } });
-      expect(result.status, result.stderr).toBe(0);
+      expectReview(result, "success");
       expect(result.waits).toHaveLength(1);
       expect(result.waits[0]).toBeGreaterThanOrEqual(minimum);
       expect(result.waits[0]).toBeLessThan(minimum + 17_000);
-      expect(result.combined.at(-1)).toBe("success");
       expect(result.environment).toBe(
         `OPENCLAW_SECURITY_REVIEW_DEADLINE_MS=${Date.parse("2026-01-02T01:05:00Z")}\n`,
       );
@@ -677,61 +707,34 @@ describe("combined security review entry point", () => {
   );
 
   it.each([
-    { httpError: 500 },
-    { httpError: 502 },
-    { httpError: 503 },
-    { httpError: 504 },
-    { transportError: "ECONNRESET" },
-  ])("restarts evaluation after a transient status publication failure: %j", (failure) => {
-    const result = evaluate({ [statusPath]: { responses: [failure, {}] } });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.waits).toEqual([1_000]);
-    const afterWait = result.requests.slice(
-      result.requests.findIndex((entry) => entry.method === "WAIT") + 1,
-    );
-    expect(afterWait[0]).toMatchObject({ method: "GET", path: pullPath });
-    expect(result.combined.at(-1)).toBe("success");
-  });
-
-  it.each([
     { httpError: 429 },
     { httpError: 500, recordStatusBeforeError: true },
     { transportError: "ECONNRESET" },
   ])("rereads authority after a failed success write instead of replaying it: %j", (failure) => {
     const result = evaluate({
-      // First POST records pending; the dependency guard then records failure and success.
       [statusPath]: {
         responses: [{}, {}, failure, {}],
       },
       [rolePath]: {
-        responses: [{ role_name: "maintain" }, { role_name: "maintain" }, { role_name: "read" }],
+        responses: [{ role_name: "admin" }, { role_name: "admin" }, { role_name: "read" }],
       },
     });
-    expect(result.status, result.stderr).toBe(0);
+    expectReview(result, "failure");
     expect(result.waits).toHaveLength(1);
-    const afterWait = result.requests.slice(
-      result.requests.findIndex((entry) => entry.method === "WAIT") + 1,
-    );
+    const afterWait = afterFirstWait(result);
     expect(afterWait[0]?.path).toBe(pullPath);
     expect(afterWait.some((entry) => entry.body?.state === "success")).toBe(false);
-    expect(result.combined.at(-1)).toBe("failure");
   });
 
   it("stops after the head changes while recovering a failed success write", () => {
     const result = evaluate({
       [statusPath]: { responses: [{}, {}, { httpError: 500 }, {}] },
-      [`GET ${pullPath}`]: {
-        responses: [pr, pr, pr, { ...pr, head: { ...pr.head, sha: "d".repeat(40) } }],
-      },
+      [`GET ${pullPath}`]: changedAfter(3, { ...pr, head: { ...pr.head, sha: "d".repeat(40) } }),
     });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.waits).toEqual([1_000]);
+    expectReview(result, false, 0, [1_000]);
     expect(result.stdout).toContain("Superseded");
-    const afterWait = result.requests.slice(
-      result.requests.findIndex((entry) => entry.method === "WAIT") + 1,
-    );
+    const afterWait = afterFirstWait(result);
     expect(afterWait.every((entry) => entry.method === "GET")).toBe(true);
-    expect(result.combined).not.toContain("success");
   });
 
   it.each([
@@ -741,14 +744,13 @@ describe("combined security review entry point", () => {
     "preserves publication recovery when reporting an inconsistent diff: $failure.httpError",
     ({ failure, minimumDelay }) => {
       const result = evaluate({
-        [statusPath]: { responses: [{}, {}, failure, {}] },
+        [statusPath]: { responses: [{}, {}, {}, failure, {}] },
         [`GET ${pullPath}/files`]: { responses: [files.slice(0, 1), files] },
       });
-      expect(result.status, result.stderr).toBe(0);
+      expectReview(result, "success");
       expect(result.waits).toHaveLength(1);
       expect(result.waits[0]).toBeGreaterThanOrEqual(minimumDelay);
       expect(result.waits[0]).toBeLessThan(minimumDelay + 17_000);
-      expect(result.combined.at(-1)).toBe("success");
     },
   );
 
@@ -759,19 +761,8 @@ describe("combined security review entry point", () => {
         responses: [jobs, { ...jobs, jobs: [{ ...jobs.jobs[0], conclusion: "failure" }] }],
       },
     });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.waits).toEqual([1_000]);
-    expect(result.combined.at(-1)).toBe("failure");
+    expectReview(result, "failure", 0, [1_000]);
     expect(result.requests.filter((entry) => `GET ${entry.path}` === jobsPath)).toHaveLength(2);
-  });
-
-  it("bounds persistent status publication failures without granting approval", () => {
-    const result = evaluate({ [statusPath]: { httpError: 500 } });
-    expect(result.status).toBe(1);
-    expect(result.waits).toEqual([1_000, 2_000, 4_000]);
-    expect(result.requests.filter((entry) => entry.method === "POST")).toHaveLength(4);
-    expect(result.stderr).toContain("recovery budget exhausted");
-    expect(result.requests.some((entry) => entry.body?.state === "success")).toBe(false);
   });
 
   it("shares three evaluation restarts between status failures and rate limits", () => {
@@ -780,7 +771,7 @@ describe("combined security review entry point", () => {
         responses: [{ httpError: 500 }, { httpError: 429 }, { httpError: 500 }],
       },
     });
-    expect(result.status).toBe(1);
+    expectReview(result, false, 1);
     expect(result.waits).toHaveLength(3);
     expect(result.waits[0]).toBe(1_000);
     expect(result.waits[1]).toBeGreaterThanOrEqual(120_000);
@@ -788,28 +779,75 @@ describe("combined security review entry point", () => {
     expect(result.waits[2]).toBe(4_000);
     expect(result.requests.filter((entry) => entry.method === "POST")).toHaveLength(4);
     expect(result.stderr).toContain("recovery budget exhausted");
-    expect(result.combined).not.toContain("success");
   });
 
   it.each([
     { name: "comment only", statusReplies: [{}] },
     { name: "failure report also fails", statusReplies: [{}, {}, {}, {}, {}, { httpError: 500 }] },
     { name: "sibling status also fails", statusReplies: [{}, {}, {}, { httpError: 500 }, {}] },
-  ])("does not restart evaluation for a failed comment publication: $name", ({ statusReplies }) => {
+  ])(
+    "does not restart evaluation for a rejected comment publication: $name",
+    ({ statusReplies }) => {
+      const commentPath = "/repos/openclaw/openclaw/issues/7/comments";
+      const result = evaluate({
+        [statusPath]: { responses: statusReplies },
+        [`GET ${pullPath}`]: { ...pr, changed_files: 1 },
+        [`GET ${pullPath}/files`]: [files[1]],
+        [`POST ${commentPath}`]: { httpError: 400 },
+      });
+      expectReview(result, "failure", 1, []);
+      expect(requestsFor(result, `POST ${commentPath}`)).toHaveLength(1);
+      expect(result.stderr).toContain(`GitHub API POST ${commentPath} failed: 400`);
+    },
+  );
+
+  it.each([
+    { name: "dependency", file: files[1] },
+    { name: "security-sensitive", file: files[0] },
+  ])("recovers a failed $name notice without creating a duplicate", ({ file }) => {
+    const commentPath = "/repos/openclaw/openclaw/issues/7/comments";
+    for (const accepted of [false, true]) {
+      const result = evaluate({
+        [`GET ${pullPath}`]: { ...pr, changed_files: 1 },
+        [`GET ${pullPath}/files`]: [file],
+        [`POST ${commentPath}`]: {
+          responses: [{ httpError: 500, recordCommentBeforeError: accepted }, {}],
+        },
+      });
+      expectReview(result, "success", 0, [1_000]);
+      const afterWait = afterFirstWait(result);
+      expect(afterWait[0]).toMatchObject({ method: "GET", path: pullPath });
+      const commentRead = afterWait.findIndex(
+        (entry) => entry.method === "GET" && entry.path === commentPath,
+      );
+      const commentWrite = afterWait.findIndex((entry) => entry.body?.body);
+      expect(commentRead).toBeGreaterThanOrEqual(0);
+      expect(commentWrite).toBeGreaterThan(commentRead);
+      expect(afterWait[commentWrite]).toMatchObject({
+        method: accepted ? "PATCH" : "POST",
+        path: accepted ? "/repos/openclaw/openclaw/issues/comments/321" : commentPath,
+      });
+      expect(requestsFor(result, `POST ${commentPath}`)).toHaveLength(accepted ? 1 : 2);
+    }
+  });
+
+  it("rereads author authority while recovering an accepted notice write", () => {
     const commentPath = "/repos/openclaw/openclaw/issues/7/comments";
     const result = evaluate({
-      [statusPath]: { responses: statusReplies },
       [`GET ${pullPath}`]: { ...pr, changed_files: 1 },
-      [`GET ${pullPath}/files`]: [files[1]],
-      [`POST ${commentPath}`]: { httpError: 500 },
+      [`GET ${pullPath}/files`]: [files[0]],
+      [`POST ${commentPath}`]: { httpError: 500, recordCommentBeforeError: true },
+      [rolePath]: settles({ role_name: "admin" }, { role_name: "read" }, 1),
     });
-    expect(result.status).toBe(1);
-    expect(result.waits).toEqual([]);
+    expectReview(result, "failure", 0, [1_000]);
+    const notice = result.requests.findLast((entry) => entry.method === "PATCH");
+    expect(notice?.body?.body).toContain("/allow-security-sensitive-change");
+    expect(notice?.body?.body).not.toContain("informational");
     expect(
-      result.requests.filter((entry) => entry.method === "POST" && entry.path === commentPath),
-    ).toHaveLength(1);
-    expect(result.combined.at(-1)).toBe("failure");
-    expect(result.stderr).toContain(`GitHub API POST ${commentPath} failed: 500`);
+      result.reviews.findLast(
+        (entry) => entry.body?.context === "openclaw/security-sensitive-review",
+      )?.body?.state,
+    ).toBe("pending");
   });
 
   it("recovers rate-limited notice writes instead of treating them as missing permissions", () => {
@@ -818,21 +856,9 @@ describe("combined security review entry point", () => {
         responses: [{ httpError: 403, headers: { "retry-after": "60" } }, {}],
       },
     });
-    expect(result.status, result.stderr).toBe(0);
+    expectReview(result, "success");
     expect(result.waits).toHaveLength(1);
-    expect(result.combined.at(-1)).toBe("success");
     expect(result.stderr).not.toContain("Skipping");
-  });
-
-  it("stops rate-limit recovery after three restarts without publishing success", () => {
-    const result = evaluate({ [rolePath]: { httpError: 429 } });
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("recovery budget exhausted");
-    expect(result.waits).toHaveLength(3);
-    for (const [index, delay] of result.waits.entries()) {
-      expect(delay).toBeGreaterThanOrEqual(60_000 * 2 ** index);
-    }
-    expect(result.requests.some((entry) => entry.body?.state === "success")).toBe(false);
   });
 
   it.each([
@@ -854,26 +880,65 @@ describe("combined security review entry point", () => {
     },
   ])("keeps $route recovery within the shared deadline", ({ route, failure, deadline }) => {
     const result = evaluate({ [route]: failure }, "enforce", Date.parse(deadline));
-    expect(result.status).toBe(1);
+    expectReview(result, false, 1, []);
     expect(result.stderr).toContain("recovery budget exhausted");
-    expect(result.waits).toEqual([]);
-    expect(result.combined).not.toContain("success");
   });
 
-  it.each([rolePath, statusPath])(
+  it("settles pending statuses after read recovery is exhausted", () => {
+    const result = evaluate(
+      { [rolePath]: { requestTimeout: "fetch" } },
+      "enforce",
+      Date.parse("2026-01-02T00:00:30Z"),
+    );
+    expectReview(result, "failure", 1, []);
+    expect(
+      result.reviews.findLast((entry) => entry.body?.context === "openclaw/dependency-review")?.body
+        ?.state,
+    ).toBe("failure");
+    expect(result.stderr).toContain("recovery budget exhausted");
+  });
+
+  it("preserves a second guard read timeout after an earlier guard error", () => {
+    const result = evaluate(
+      {
+        [rolePath]: {
+          responses: [{ httpError: 403 }, { requestTimeout: "fetch" }],
+        },
+      },
+      "enforce",
+      Date.parse("2026-01-02T00:00:30Z"),
+    );
+    expectReview(result, "failure", 1, []);
+    for (const context of ["openclaw/dependency-review", "openclaw/security-sensitive-review"]) {
+      expect(result.reviews.findLast((entry) => entry.body?.context === context)?.body?.state).toBe(
+        "failure",
+      );
+    }
+    expect(result.stderr).toContain("exceeded timeout");
+  });
+
+  it.each([rolePath, statusPath, historyPath])(
     "does not retry an ordinary permission rejection: %s",
     (route) => {
       const result = evaluate({ [route]: { httpError: 403 } });
-      expect(result.status).toBe(1);
-      expect(result.waits).toEqual([]);
-      expect(result.combined).toEqual(route === rolePath ? ["pending", "failure"] : ["pending"]);
+      expectReview(result, route === statusPath ? ["pending"] : ["pending", "failure"], 1, []);
+      expect(result.stderr).not.toBe("");
     },
   );
 
-  it("requires successful CI and both guard decisions on the actual PR head", () => {
-    const result = evaluate();
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.combined).toEqual(["pending", "success"]);
+  it.each([
+    { name: "unchanged PR", responses: [pr] },
+    { name: "merged PR", responses: [pr, pr, pr, pr, pr, mergedPr] },
+    {
+      name: "advanced base and null metadata",
+      responses: [
+        { ...pr, maintainer_can_modify: undefined },
+        { ...pr, base: { ...pr.base, sha: "e".repeat(40) }, maintainer_can_modify: null },
+      ],
+    },
+  ])("requires CI and both guards on the actual head of an $name", ({ responses }) => {
+    const result = evaluate({ [`GET ${pullPath}`]: { responses } });
+    expectReview(result, ["pending", "success"]);
     expect(result.reviews.filter((entry) => entry.body?.state === "success")).toHaveLength(2);
     expect(
       result.requests
@@ -882,34 +947,12 @@ describe("combined security review entry point", () => {
     ).toBe(true);
   });
 
-  it("does not transfer an author's exemption to another PR with the same head", () => {
-    const result = evaluate({
-      [historyPath]: [otherReview],
-      "GET /repos/openclaw/openclaw/pulls/8": {
-        ...pr,
-        number: 8,
-        user: { id: 2, login: "contributor", type: "User" },
-      },
-    });
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("same head");
-    expect(result.combined).not.toContain("success");
-    expect(result.reviews.some((entry) => entry.body?.state === "success")).toBe(false);
-  });
-
   it("rechecks recorded PR identities before the combined success", () => {
     const result = evaluate({
       [historyPath]: { responses: [[], [], [otherReview]] },
       "GET /repos/openclaw/openclaw/pulls/8": { ...pr, number: 8 },
     });
-    expect(result.status).toBe(1);
-    expect(result.combined).not.toContain("success");
-  });
-
-  it("fails closed when recorded PR identity cannot be read", () => {
-    const result = evaluate({ [historyPath]: { httpError: 403 } });
-    expect(result.status).toBe(1);
-    expect(result.combined).not.toContain("success");
+    expectReview(result, false, 1);
   });
 
   it.each([
@@ -930,8 +973,7 @@ describe("combined security review entry point", () => {
       [historyPath]: [otherReview],
       "GET /repos/openclaw/openclaw/pulls/8": other,
     });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.combined).toEqual(["pending", "success"]);
+    expectReview(result, ["pending", "success"]);
   });
 
   it.each(["openclaw/ci-gate", "openclaw/dependency-review", "openclaw/security-sensitive-review"])(
@@ -945,298 +987,1302 @@ describe("combined security review entry point", () => {
           state: "success",
         })),
       });
-      expect(result.status).toBe(1);
+      expectReview(result, false, 1);
       expect(result.stderr).toContain("capacity is nearly exhausted");
-      expect(result.combined).not.toContain("success");
       expect(
-        result.requests.findLast((entry) => entry.body?.context === context)?.body?.state,
-      ).toBe("failure");
+        result.requests.filter(
+          (entry) => entry.body?.context === context && entry.body?.state === "failure",
+        ),
+      ).toHaveLength(1);
     },
   );
 
-  it.each(["detect", "autoscrub", "enforce"])(
-    "skips a superseded scheduled head in %s mode without mutations",
-    (mode) => {
-      const result = evaluate(
-        {
-          [`GET ${pullPath}`]: { ...pr, head: { ...pr.head, sha: "d".repeat(40) } },
-        },
-        mode,
-      );
+  it.each([
+    { name: "superseded head", changedPr: { ...pr, head: { ...pr.head, sha: "d".repeat(40) } } },
+    ...lifecycleChanges,
+  ])("skips an ineligible $name at each workflow step", ({ name, changedPr }) => {
+    for (const mode of ["detect", "autoscrub", "enforce"]) {
+      const result = evaluate({ [`GET ${pullPath}`]: changedPr }, mode);
       expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout).toContain("Superseded");
-      expect(result.requests.some((entry) => entry.method !== "GET")).toBe(false);
+      expect(result.requests.every((entry) => entry.method === "GET")).toBe(true);
+      if (name === "superseded head") {
+        expect(result.stdout).toContain("Superseded");
+      }
+    }
+  });
+
+  it.each(["before enforcement", "during review", "during recovery", "before publication"])(
+    "finishes merged PR evidence %s without waiving missing approval",
+    (phase) => {
+      const result = evaluate({
+        [`GET ${pullPath}`]: {
+          responses:
+            phase === "before enforcement"
+              ? [mergedPr]
+              : phase === "during recovery"
+                ? [pr, pr, mergedPr]
+                : phase === "before publication"
+                  ? [pr, pr, pr, mergedPr]
+                  : [pr, mergedPr],
+        },
+        [`GET ${pullPath}/files`]: {
+          responses: phase === "during recovery" ? [files.slice(0, 1), files] : [files],
+        },
+        [rolePath]: { role_name: "read" },
+      });
+      expectReview(result, "failure");
+      for (const context of ["openclaw/dependency-review", "openclaw/security-sensitive-review"]) {
+        expect(
+          result.reviews.findLast((entry) => entry.body?.context === context)?.body?.state,
+        ).toBe("pending");
+      }
+      const notices = result.requests.map((entry) => entry.body?.body ?? "").join("\n");
+      expect(notices).toContain("/allow-dependencies-change");
+      expect(notices).toContain("/allow-security-sensitive-change");
+      expect(result.stdout).not.toContain("skipping");
     },
   );
 
-  it.each([undefined, "", "main"])(
-    "does not treat an invalid live head %s as superseded",
-    (sha) => {
-      const result = evaluate({ [`GET ${pullPath}`]: { ...pr, head: { ...pr.head, sha } } });
-      expect(result.status).toBe(1);
-      expect(result.stdout).not.toContain("Superseded");
-      expect(result.requests.some((entry) => entry.method !== "GET")).toBe(false);
-    },
-  );
-
-  it("accepts the existing exact-head CI fallback without a manual guard run", () => {
-    const fallback = {
-      ...run,
-      event: "workflow_dispatch",
-      display_title: `CI release gate ${head}`,
-    };
+  it("keeps reading file pages after a merge so late sensitive files are reviewed", () => {
+    const page = filePage();
     const result = evaluate({
-      [runsPath]: { total_count: 1, workflow_runs: [fallback] },
-      [`GET ${actions}/runs/10`]: fallback,
-    });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.combined).toEqual(["pending", "success"]);
-  });
-
-  it("does not accept a manual historical-target run as current PR proof", () => {
-    const result = evaluate({
-      [runsPath]: {
-        total_count: 1,
-        workflow_runs: [{ ...run, event: "workflow_dispatch", display_title: "CI" }],
-      },
-    });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.combined).not.toContain("success");
-  });
-
-  it("finds the CI gate beyond the first page of a large CI run", () => {
-    const result = evaluate({
-      [jobsPath]: {
+      [`GET ${pullPath}`]: settles(
+        { ...pr, changed_files: 202 },
+        { ...mergedPr, changed_files: 202 },
+      ),
+      [`GET ${pullPath}/files`]: {
         responses: [
-          {
-            total_count: 101,
-            jobs: Array.from({ length: 100 }, () => ({
-              name: "test shard",
-              status: "completed",
-              conclusion: "success",
-            })),
-          },
-          { ...jobs, total_count: 101 },
+          { advanceMs: 15_000, response: page },
+          { advanceMs: 15_000, response: page },
+          files,
         ],
       },
+      [rolePath]: { role_name: "read" },
     });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.combined).toEqual(["pending", "success"]);
-    expect(result.requests.filter((entry) => `GET ${entry.path}` === jobsPath)).toHaveLength(2);
+    expectReview(result, "failure");
+    expect(result.requests.filter((entry) => entry.path === `${pullPath}/files`)).toHaveLength(3);
+    expect(result.stdout).toContain("src/gateway/auth.ts");
   });
 
-  const skippedRun = { ...run, id: 12, conclusion: "skipped" };
+  it.each(["diff", "notice"])(
+    "retains the original dependency base when a merge arrives during %s recovery",
+    (kind) => {
+      const result = evaluate({
+        [`GET ${pullPath}`]: {
+          settlesAt: kind === "diff" ? "2026-01-02T00:00:30Z" : "2026-01-02T00:00:01Z",
+          before: pr,
+          after: { ...mergedPr, base: { ...pr.base, sha: "e".repeat(40) } },
+        },
+        [`GET ${pullPath}/files`]: {
+          responses: [
+            ...(kind === "diff" ? [files.slice(0, 1)] : []),
+            [files[0], { filename: "package.json", status: "modified" }],
+          ],
+        },
+        [`GET /repos/openclaw/openclaw/compare/${pr.base.sha}...${head}`]: {
+          base_commit: { sha: pr.base.sha },
+          merge_base_commit: { sha: pr.base.sha },
+        },
+        [`GET /repos/openclaw/openclaw/dependency-graph/compare/${pr.base.sha}...${head}`]: [],
+        [`GET /repos/openclaw/openclaw/contents/package.json?ref=${pr.base.sha}`]: {
+          type: "file",
+          content: Buffer.from('{"dependencies":{"fixture":"1"}}').toString("base64"),
+        },
+        [`GET /repos/openclaw/openclaw/contents/package.json?ref=${head}`]: {
+          type: "file",
+          content: Buffer.from('{"dependencies":{"fixture":"2"}}').toString("base64"),
+        },
+        [rolePath]: { role_name: "read" },
+        ...(kind === "notice"
+          ? {
+              "POST /repos/openclaw/openclaw/issues/7/comments": {
+                responses: [{ httpError: 500, recordCommentBeforeError: true }, {}],
+              },
+            }
+          : {}),
+      });
+      expectReview(result, "failure", 0, kind === "diff" ? [30_000, 30_000] : [1_000]);
+      expect(result.stdout).toContain("package.json");
+      expect(result.stdout).toContain("/allow-dependencies-change");
+    },
+  );
+
+  it.each(["before cleanup", "before commit"])(
+    "preserves merged lockfiles %s and still reports their missing approval",
+    (phase) => {
+      const merged = {
+        ...lockfilePr,
+        state: "closed",
+        merged: true,
+        maintainer_can_modify: false,
+      };
+      const routes = {
+        ...lockfileRoutes,
+        [`GET ${pullPath}`]: {
+          responses:
+            phase === "before cleanup" ? [merged] : [lockfilePr, lockfilePr, lockfilePr, merged],
+        },
+        [`GET /repos/openclaw/openclaw/contents/pnpm-lock.yaml`]: lockfileContents,
+      };
+      const cleanup = evaluate(routes, "autoscrub");
+      expect(cleanup.status, cleanup.stderr).toBe(0);
+      expect(cleanup.requests.some((entry) => entry.path === "/graphql")).toBe(false);
+      const enforcement = evaluate({ ...routes, [`GET ${pullPath}`]: merged });
+      expectReview(enforcement, "failure");
+      expect(enforcement.stdout).toContain("/allow-dependencies-change");
+    },
+  );
+
+  it.each([
+    ...lifecycleChanges,
+    { name: "merged PR", changedPr: mergedPr },
+    { name: "superseded head", changedPr: { ...pr, head: { ...pr.head, sha: "d".repeat(40) } } },
+  ])("preserves an earlier guard error after a $name change", ({ changedPr }) => {
+    const result = evaluate({
+      [rolePath]: { httpError: 403 },
+      [`GET ${pullPath}`]: changedAfter(2, changedPr),
+    });
+    expectReview(result, "failure", 1);
+    expect(result.stderr).toContain("Fixture API failure");
+    expect(result.reviews.some((entry) => entry.body?.state === "success")).toBe(false);
+  });
+
+  it.each([
+    { ...pr, state: "unknown" },
+    { ...pr, draft: "true" },
+    { ...pr, base: { ...pr.base, ref: "" } },
+    { ...pr, maintainer_can_modify: false },
+    { ...pr, state: "closed", maintainer_can_modify: null },
+    { ...mergedPr, user: { ...pr.user, id: 2 } },
+    { ...pr, draft: true, user: { ...pr.user, id: 2 } },
+    { ...pr, base: { ref: "stable", repo: { id: 3 } } },
+  ])("keeps invalid or authority-changing transitions as failures: %j", (changedPr) => {
+    const result = evaluate({ [`GET ${pullPath}`]: changedAfter(1, changedPr) });
+    expectReview(result, false, 1);
+    expect(result.stderr).toContain("pull request changed");
+  });
+
+  it.each([undefined, "main"])("does not treat an invalid live head %s as superseded", (sha) => {
+    const result = evaluate({ [`GET ${pullPath}`]: { ...pr, head: { ...pr.head, sha } } });
+    expect(result.status).toBe(1);
+    expect(result.stdout).not.toContain("Superseded");
+    expect(result.requests.some((entry) => entry.method !== "GET")).toBe(false);
+  });
+
+  const skippedRun = { ...run, id: 12, run_number: 22, conclusion: "skipped" };
   const skippedJobs = {
     ...jobs,
-    jobs: [{ ...jobs.jobs[0], conclusion: "skipped" }],
+    jobs: [{ ...gate, run_id: skippedRun.id, conclusion: "skipped" }],
   };
   const skippedRunRoutes = {
     [`GET ${actions}/runs/12`]: skippedRun,
     [`GET ${actions}/runs/12/attempts/1/jobs`]: skippedJobs,
   };
+  const fallback = { ...run, event: "workflow_dispatch", display_title: `CI release gate ${head}` };
+  const skippedFallback = {
+    ...skippedRun,
+    event: "workflow_dispatch",
+    display_title: `CI release gate ${head}`,
+  };
+  const listedRuns = (workflow_runs: object[]) => ({
+    [runsPath]: { total_count: workflow_runs.length, workflow_runs },
+  });
 
-  it("ignores a delayed skipped PR workflow after successful same-head CI", () => {
+  describe("completion reconciliation", () => {
+    const completedCi = { id: run.id, number: run.run_number, attempt: 1 };
+    const reconcile = (routes: Record<string, unknown>) =>
+      evaluate(routes, "enforce", undefined, completedCi);
+    const pending = { ...run, status: "in_progress" };
+    const listed = (workflow_runs: object[]) => ({
+      total_count: workflow_runs.length,
+      workflow_runs,
+    });
+    const older = { ...run, id: 11, run_number: 19 };
+    it.each([
+      {
+        name: "stale listing with a higher ID",
+        routes: {
+          [runsPath]: { responses: [listed([older]), listed([run])] },
+          [`GET ${actions}/runs/11`]: older,
+          [`GET ${actions}/runs/11/attempts/1/jobs`]: {
+            total_count: 1,
+            jobs: [{ ...gate, run_id: older.id }],
+          },
+        },
+      },
+      {
+        name: "stale live attempt",
+        routes: {
+          [`GET ${actions}/runs/10`]: { responses: [pending, run] },
+        },
+      },
+    ])("retries a $name before reporting success", ({ routes }) => {
+      const result = reconcile(routes);
+      expectReview(result, "success");
+      expect(result.waits.reduce((sum, delay) => sum + delay, 0)).toBe(60_000);
+    });
+
+    it("fails the pass when the completed run remains missing", () => {
+      const result = reconcile(listedRuns([]));
+      expectReview(result, "failure", 1);
+      expect(result.stderr).toContain("completed CI run is missing");
+    });
+
+    it.each([false, true])(
+      "keeps missing rediscovery pending after observing a newer attempt, recovery=%s",
+      (recovers) => {
+        const current = { ...run, run_attempt: 3 };
+        const result = reconcile({
+          [runsPath]: {
+            responses: [
+              listed([{ ...current, status: "queued" }]),
+              listed([]),
+              ...(recovers ? [listed([current])] : []),
+            ],
+          },
+          [`GET ${actions}/runs/10`]: {
+            responses: [{ ...pending, run_attempt: 2 }, current],
+          },
+          [`GET ${actions}/runs/10/attempts/3/jobs`]: {
+            total_count: 1,
+            jobs: [{ ...gate, run_attempt: 3 }],
+          },
+        });
+        expectReview(
+          result,
+          recovers
+            ? ["pending", "pending", "pending", "success"]
+            : ["pending", "pending", "pending", "pending"],
+          recovers ? 0 : 1,
+          recovers ? [1_000, 2_000] : [1_000, 2_000, 4_000],
+        );
+        expect(requestsFor(result, runsPath)).toHaveLength(recovers ? 3 : 4);
+        expect(requestsFor(result, jobsPath)).toHaveLength(0);
+        expect(requestsFor(result, `GET ${actions}/runs/10/attempts/2/jobs`)).toHaveLength(0);
+        expect(requestsFor(result, `GET ${actions}/runs/10/attempts/3/jobs`)).toHaveLength(
+          recovers ? 1 : 0,
+        );
+        if (recovers) {
+          const verified = result.requests.findIndex(
+            (entry) => entry.path === `${actions}/runs/10/attempts/3/jobs`,
+          );
+          const success = result.requests.findIndex(
+            (entry) => entry.body?.context === "openclaw/ci-gate" && entry.body.state === "success",
+          );
+          expect(success).toBeGreaterThan(verified);
+        } else {
+          expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+        }
+      },
+    );
+
+    it.each(["primary", "fallback"])(
+      "keeps a stale %s refresh pending after observing the hinted attempt",
+      (phase) => {
+        const result = evaluate(
+          {
+            ...listedRuns([{ ...run, run_attempt: 2 }]),
+            [`GET ${actions}/runs/10`]: run,
+            [`GET ${actions}/runs/10/attempts/2/jobs`]:
+              phase === "primary" ? { total_count: 1, jobs: [secondGate] } : { httpError: 400 },
+          },
+          "enforce",
+          undefined,
+          { ...completedCi, attempt: 2 },
+        );
+        expectReview(
+          result,
+          ["pending", "pending", "pending", "pending"],
+          1,
+          [1_000, 2_000, 4_000],
+        );
+        expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+        expect(requestsFor(result, jobsPath)).toHaveLength(0);
+        expect(requestsFor(result, `GET ${actions}/runs/10/attempts/2/jobs`)).toHaveLength(4);
+        expect(requestsFor(result, `GET ${actions}/runs/10`)).toHaveLength(4);
+        expect(requestsFor(result, checksPath)).toHaveLength(0);
+      },
+    );
+
+    it.each([
+      { runNumber: 19, state: "success" },
+      { runNumber: 21, state: "failure" },
+    ])("publishes $state when the cancelled run is #$runNumber", ({ runNumber, state }) => {
+      const cancelled = { ...run, id: 11, run_number: runNumber, conclusion: "cancelled" };
+      const result = evaluate(
+        {
+          ...listedRuns([cancelled, run]),
+          [`GET ${actions}/runs/11`]: cancelled,
+          [`GET ${actions}/runs/11/attempts/1/jobs`]: { total_count: 0, jobs: [] },
+        },
+        "enforce",
+        undefined,
+        { id: cancelled.id, number: cancelled.run_number, attempt: 1 },
+      );
+      expectReview(result, ["pending", state]);
+    });
+
+    it("settles a completed run without waiting for the pending listing to refresh", () => {
+      const result = evaluate(
+        listedRuns([{ ...run, status: "in_progress" }]),
+        "enforce",
+        undefined,
+        completedCi,
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.waits).toEqual([]);
+      expect(result.combined).toEqual(["pending", "success"]);
+    });
+
+    it.each([
+      { name: "run", newer: { ...run, id: 9, run_number: 21, status: "in_progress" } },
+      { name: "attempt", newer: { ...run, run_attempt: 2, status: "in_progress" } },
+    ])("keeps a newer active $name pending", ({ newer }) => {
+      expectReview(
+        reconcile({ ...listedRuns([newer]), [`GET ${actions}/runs/${newer.id}`]: newer }),
+        "pending",
+        0,
+        [],
+      );
+    });
+  });
+
+  it("settles completed CI when the run list still reports its previous attempt in progress", () => {
+    const current = { ...run, run_attempt: 2 };
     const result = evaluate({
-      ...skippedRunRoutes,
-      [runsPath]: { total_count: 2, workflow_runs: [skippedRun, run] },
+      ...listedRuns([{ ...run, status: "in_progress" }]),
+      [`GET ${actions}/runs/10`]: current,
+      [`GET ${actions}/runs/10/attempts/2/jobs`]: { total_count: 1, jobs: [secondGate] },
     });
     expect(result.status, result.stderr).toBe(0);
     expect(result.combined).toEqual(["pending", "success"]);
+    expect(result.requests.filter((entry) => entry.path.endsWith("/jobs"))).toEqual([
+      expect.objectContaining({ path: `${actions}/runs/10/attempts/2/jobs` }),
+    ]);
   });
 
   it.each([
-    { status: "in_progress", conclusion: null, expected: "pending" },
-    { status: "completed", conclusion: "failure", expected: "failure" },
-  ])(
-    "rechecks a skipped run before ignoring its $status rerun",
-    ({ status, conclusion, expected }) => {
-      const currentRun = { ...skippedRun, run_attempt: 2, status, conclusion };
-      const result = evaluate({
-        ...skippedRunRoutes,
-        [runsPath]: { total_count: 2, workflow_runs: [skippedRun, run] },
-        [`GET ${actions}/runs/12`]: currentRun,
-        [`GET ${actions}/runs/12/attempts/2/jobs`]: {
-          ...jobs,
-          jobs: [{ ...jobs.jobs[0], status, conclusion }],
-        },
-      });
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.combined).toEqual(["pending", expected]);
-    },
-  );
-
-  it.each([
-    { field: "id", value: 13 },
+    { field: "id", value: 11 },
+    { field: "run_number", value: 21 },
     { field: "head_sha", value: "d".repeat(40) },
-    { field: "run_attempt", value: 0 },
-    { field: "status", value: "unknown" },
-  ])("rejects invalid live skipped-run metadata: $field", ({ field, value }) => {
+    { field: "head_branch", value: "other-branch" },
+    { field: "path", value: ".github/workflows/other.yml" },
+    { field: "repository", value: { id: 2 } },
+    { field: "event", value: "push" },
+  ])("keeps a changed $field pending when refreshing an unfinished run", ({ field, value }) => {
     const result = evaluate({
-      ...skippedRunRoutes,
-      [runsPath]: { total_count: 2, workflow_runs: [skippedRun, run] },
-      [`GET ${actions}/runs/12`]: { ...skippedRun, [field]: value },
+      ...listedRuns([{ ...run, status: "in_progress" }]),
+      [`GET ${actions}/runs/10`]: { ...run, [field]: value },
     });
-    expect(result.status).toBe(1);
-    expect(result.combined).toEqual(["pending", "failure"]);
+    expectReview(result, ["pending", "pending", "pending", "pending"], 1, [1_000, 2_000, 4_000]);
+    expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+    expect(
+      result.requests.some((entry) => entry.method === "GET" && entry.path.endsWith("/jobs")),
+    ).toBe(false);
   });
 
+  const jobPage = (from: number, count: number, total: number) => ({
+    total_count: total,
+    jobs: Array.from({ length: count }, (_, index) => ({
+      name: from + index === total - 1 ? "openclaw/ci-gate" : `job ${from + index}`,
+      status: "completed",
+      conclusion: "success",
+    })),
+  });
+
+  function ciCase(
+    name: string,
+    routes: Record<string, unknown>,
+    outcome = "pending",
+    status = 0,
+    error = "",
+    jobReads = 0,
+  ) {
+    return { name, routes, outcome, status, error, jobReads };
+  }
   it.each([
-    { status: "completed", conclusion: "failure", expected: "failure" },
-    { status: "completed", conclusion: "cancelled", expected: "failure" },
-    { status: "in_progress", conclusion: null, expected: "pending" },
-  ])(
-    "keeps newer substantive CI authoritative before a skipped PR workflow: $status/$conclusion",
-    ({ status, conclusion, expected }) => {
-      const currentRun = { ...run, id: 11, status, conclusion };
-      const result = evaluate({
-        ...skippedRunRoutes,
-        [runsPath]: { total_count: 3, workflow_runs: [run, skippedRun, currentRun] },
-        [`GET ${actions}/runs/11`]: currentRun,
-        [`GET ${actions}/runs/11/attempts/1/jobs`]: {
-          ...jobs,
-          jobs: [{ ...jobs.jobs[0], status, conclusion }],
-        },
-      });
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.combined).toEqual(["pending", expected]);
-    },
-  );
-
-  it("does not approve when every matching CI workflow was skipped", () => {
-    const result = evaluate({
-      ...skippedRunRoutes,
-      [runsPath]: { total_count: 1, workflow_runs: [skippedRun] },
-    });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.combined).toEqual(["pending", "pending"]);
-  });
-
-  it("does not ignore a skipped explicit CI release gate", () => {
-    const fallback = {
-      ...skippedRun,
-      event: "workflow_dispatch",
-      display_title: `CI release gate ${head}`,
-    };
-    const result = evaluate({
-      ...skippedRunRoutes,
-      [runsPath]: { total_count: 2, workflow_runs: [run, fallback] },
-      [`GET ${actions}/runs/12`]: fallback,
-    });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.combined).toEqual(["pending", "failure"]);
-  });
-
-  it.each([
-    { name: "missing CI", response: { total_count: 0, workflow_runs: [] } },
-    {
-      name: "unfinished CI",
-      response: { total_count: 1, workflow_runs: [{ ...run, status: "in_progress" }] },
-    },
-    {
-      name: "another workflow",
-      response: {
-        total_count: 1,
-        workflow_runs: [{ ...run, path: ".github/workflows/forged.yml" }],
+    ciCase(
+      "exact-head fallback",
+      { ...listedRuns([fallback]), [`GET ${actions}/runs/10`]: fallback },
+      "success",
+    ),
+    ciCase(
+      "historical manual run",
+      listedRuns([{ ...run, event: "workflow_dispatch", display_title: "CI" }]),
+    ),
+    ciCase(
+      "paginated gate",
+      {
+        [jobsPath]: { responses: [jobPage(0, 100, 101), jobPage(100, 1, 101)] },
       },
-    },
-    {
-      name: "stale head",
-      response: { total_count: 1, workflow_runs: [{ ...run, head_sha: "d".repeat(40) }] },
-    },
-    {
-      name: "newer unfinished run",
-      response: { total_count: 2, workflow_runs: [run, { ...run, id: 11, status: "queued" }] },
-    },
-  ])("does not turn $name into a passing combined gate", ({ response }) => {
-    const result = evaluate({ [runsPath]: response });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.combined).toEqual(["pending", "pending"]);
-  });
-
-  it.each([
-    { field: "status", value: undefined },
-    { field: "status", value: "unknown" },
-    { field: "run_attempt", value: undefined },
-    { field: "run_attempt", value: 0 },
-    { field: "id", value: undefined },
-    { field: "id", value: 0 },
-  ])("fails malformed CI metadata instead of waiting: $field=$value", ({ field, value }) => {
-    const malformed = { ...run, [field]: value };
-    for (const routes of [
-      { [runsPath]: { total_count: 1, workflow_runs: [malformed] } },
-      { [`GET ${actions}/runs/10`]: malformed },
-    ]) {
-      const result = evaluate(routes);
-      expect(result.status).toBe(1);
-      expect(result.combined).toEqual(["pending", "failure"]);
+      "success",
+      0,
+      "",
+      2,
+    ),
+    ciCase(
+      "delayed skipped workflow",
+      { ...skippedRunRoutes, ...listedRuns([skippedRun, run]) },
+      "success",
+    ),
+    ...[
+      { status: "in_progress", conclusion: null, outcome: "pending" },
+      { status: "completed", conclusion: "failure", outcome: "failure" },
+    ].flatMap(({ status, conclusion, outcome }) => {
+      const rerun = { ...skippedRun, run_attempt: 2, status, conclusion };
+      const newer = { ...run, id: 11, run_number: 21, status, conclusion };
+      return [
+        ciCase(
+          `skipped workflow rerun ${status}`,
+          {
+            ...skippedRunRoutes,
+            ...listedRuns([skippedRun, run]),
+            [`GET ${actions}/runs/12`]: rerun,
+            [`GET ${actions}/runs/12/attempts/2/jobs`]: {
+              total_count: 1,
+              jobs: [{ ...secondGate, run_id: rerun.id, status, conclusion }],
+            },
+          },
+          outcome,
+        ),
+        ciCase(
+          `newer substantive run ${status}`,
+          {
+            ...skippedRunRoutes,
+            ...listedRuns([run, skippedRun, newer]),
+            [`GET ${actions}/runs/11`]: newer,
+            [`GET ${actions}/runs/11/attempts/1/jobs`]: {
+              total_count: 1,
+              jobs: [{ ...gate, run_id: newer.id, status, conclusion }],
+            },
+          },
+          outcome,
+        ),
+      ];
+    }),
+    ciCase("all workflows skipped", { ...skippedRunRoutes, ...listedRuns([skippedRun]) }),
+    ciCase(
+      "skipped release gate",
+      {
+        ...skippedRunRoutes,
+        ...listedRuns([run, skippedFallback]),
+        [`GET ${actions}/runs/12`]: skippedFallback,
+      },
+      "failure",
+    ),
+    ...[
+      { name: "missing CI", runs: [] },
+      {
+        name: "unfinished CI",
+        runs: [{ ...run, status: "in_progress" }],
+        current: { ...run, status: "in_progress" },
+      },
+      { name: "another workflow", runs: [{ ...run, path: ".github/workflows/forged.yml" }] },
+      { name: "stale head", runs: [{ ...run, head_sha: "d".repeat(40) }] },
+      {
+        name: "newer unfinished CI",
+        runs: [run, { ...run, id: 11, run_number: 21, status: "queued" }],
+        current: { ...run, id: 11, run_number: 21, status: "queued" },
+      },
+    ].map(({ name, runs, current }) =>
+      ciCase(name, {
+        ...listedRuns(runs),
+        ...(current ? { [`GET ${actions}/runs/${current.id}`]: current } : {}),
+      }),
+    ),
+    ...["failure", "skipped"].map((conclusion) =>
+      ciCase(
+        `${conclusion} gate`,
+        {
+          [jobsPath]: { ...jobs, jobs: [{ ...jobs.jobs[0], conclusion }] },
+        },
+        "failure",
+      ),
+    ),
+    ciCase("new attempt running", {
+      [`GET ${actions}/runs/10`]: { ...run, run_attempt: 2, status: "in_progress" },
+    }),
+    ...[
+      { name: "CI API failure", routes: { [runsPath]: { httpError: 403 } } },
+      { name: "initial CI listing outage", routes: { [runsPath]: { httpError: 503 } } },
+      { name: "invalid CI list", routes: { [runsPath]: { workflow_runs: null } } },
+      { name: "null CI response", routes: { [runsPath]: { responses: [null] } } },
+      {
+        name: "null CI candidate",
+        routes: { [runsPath]: { total_count: 1, workflow_runs: [null] } },
+      },
+      {
+        name: "initial CI listing overflow",
+        routes: { [runsPath]: { total_count: 101, workflow_runs: [run] } },
+      },
+    ].map(({ name, routes }) => ciCase(name, routes, "failure", 1)),
+  ])("uses current CI evidence for $name", ({ name, routes, status, outcome, error, jobReads }) => {
+    const result = evaluate(routes);
+    expectReview(result, ["pending", outcome], status);
+    if (name === "new attempt running") {
+      expect(requestsFor(result, checksPath)).toHaveLength(0);
+      expect(result.requests.some((entry) => entry.path.startsWith(`${actions}/jobs/`))).toBe(
+        false,
+      );
+    }
+    if (status === 1) {
+      expect(result.stderr).not.toBe("");
+    }
+    if (error) {
+      expect(result.stderr).toContain(error);
+    }
+    if (jobReads) {
+      expect(result.requests.filter((entry) => `GET ${entry.path}` === jobsPath)).toHaveLength(
+        jobReads,
+      );
     }
   });
 
-  it.each([0, -1, undefined, "invalid"])(
-    "rejects malformed eligible run ID %s before selecting older successful CI",
-    (id) => {
-      const result = evaluate({
-        [runsPath]: {
-          total_count: 2,
-          workflow_runs: [run, { ...run, id, status: "queued" }],
-        },
-      });
-      expect(result.status).toBe(1);
-      expect(result.stderr).toContain("invalid run identity");
-      expect(result.combined).toEqual(["pending", "failure"]);
+  it.each([
+    {
+      name: "the first page",
+      pages: {
+        "per_page=100&page=1": { httpError: 502 },
+        "per_page=50&page=1": jobPage(0, 50, 60),
+        "per_page=50&page=2": jobPage(50, 10, 60),
+      },
     },
-  );
-
-  it.each(["failure", "cancelled", "skipped", "neutral"])(
-    "does not hide a %s CI gate",
-    (conclusion) => {
-      const result = evaluate({ [jobsPath]: { ...jobs, jobs: [{ ...jobs.jobs[0], conclusion }] } });
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.combined).not.toContain("success");
+    {
+      name: "a later page at two sizes",
+      pages: {
+        "per_page=100&page=1": jobPage(0, 100, 130),
+        "per_page=100&page=2": { httpError: 502 },
+        "per_page=50&page=3": { httpError: 502 },
+        "per_page=25&page=5": jobPage(100, 25, 130),
+        "per_page=25&page=6": jobPage(125, 5, 130),
+      },
     },
-  );
-
-  it("does not accept a previously successful CI attempt while a new attempt runs", () => {
+  ])("lists the same CI job range at a smaller page size after 5xx on $name", ({ pages }) => {
     const result = evaluate({
-      [`GET ${actions}/runs/10`]: { ...run, run_attempt: 2, status: "in_progress" },
+      [jobsPath]: { httpError: 404 },
+      ...Object.fromEntries(
+        Object.entries(pages).map(([query, response]) => [`${jobsPath}?${query}`, response]),
+      ),
     });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.combined).toEqual(["pending", "pending"]);
+    expectReview(result, ["pending", "success"], 0, []);
+    expect(result.requests.filter((entry) => `GET ${entry.path}` === jobsPath)).toHaveLength(
+      Object.keys(pages).length,
+    );
   });
 
-  it("fails evaluation when a replacement CI attempt has already completed", () => {
+  it("does not read fallback evidence after a healthy primary lookup", () => {
+    const current = { ...run, run_attempt: 2 };
     const result = evaluate({
-      [`GET ${actions}/runs/10`]: { ...run, run_attempt: 2 },
+      ...listedRuns([current]),
+      [`GET ${actions}/runs/10`]: current,
+      [`GET ${actions}/runs/10/attempts/2/jobs`]: { total_count: 1, jobs: [secondGate] },
     });
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("completed CI attempt changed");
-    expect(result.combined).toEqual(["pending", "failure"]);
-  });
-
-  it("settles after CI completes without leaving either evaluation failed", () => {
-    const waiting = evaluate({
-      [runsPath]: { total_count: 1, workflow_runs: [{ ...run, status: "in_progress" }] },
-    });
-    const completed = evaluate();
-    expect(waiting.status, waiting.stderr).toBe(0);
-    expect(waiting.combined.at(-1)).toBe("pending");
-    expect(completed.status, completed.stderr).toBe(0);
-    expect(completed.combined.at(-1)).toBe("success");
+    expectReview(result, ["pending", "success"], 0, []);
+    expect(requestsFor(result, runsPath)).toHaveLength(1);
+    expect(requestsFor(result, `GET ${actions}/runs/10`)).toHaveLength(1);
+    expect(requestsFor(result, `GET ${actions}/runs/10/attempts/2/jobs`)).toHaveLength(1);
+    expect(requestsFor(result, checksPath)).toHaveLength(0);
+    expect(result.requests.some((entry) => entry.path.startsWith(`${actions}/jobs/`))).toBe(false);
   });
 
   it.each([
-    { name: "CI API failure", routes: { [runsPath]: { httpError: 403 } } },
-    { name: "invalid CI metadata", routes: { [runsPath]: { workflow_runs: null } } },
-    { name: "invalid job list", routes: { [jobsPath]: { jobs: null } } },
-    {
-      name: "status publication failure",
-      routes: { [`POST /repos/openclaw/openclaw/statuses/${head}`]: { httpError: 403 } },
+    { name: "failed", gates: [{ ...gate, conclusion: "failure" }] },
+    { name: "missing", gates: [] },
+    { name: "duplicate", gates: [gate, { ...secondGate, run_attempt: 1 }] },
+  ])(
+    "does not overturn a complete primary $name gate with passing Checks evidence",
+    ({ gates }) => {
+      const result = evaluate({
+        [jobsPath]: { total_count: gates.length, jobs: gates },
+        [checksPath]: checks,
+        [gatePath]: gate,
+      });
+      expectReview(result, ["pending", "failure"], 0, []);
+      expect(requestsFor(result, checksPath)).toHaveLength(0);
     },
-  ])("fails the job and keeps the gate closed for $name", ({ routes }) => {
+  );
+
+  it.each([
+    { field: "run_id", value: 99 },
+    { field: "run_attempt", value: 1 },
+    { field: "head_sha", value: "d".repeat(40) },
+  ])(
+    "fails the pass with mismatched primary $field while retaining pending",
+    ({ field, value }) => {
+      const current = { ...run, run_attempt: 2 };
+      const result = evaluate({
+        ...listedRuns([current]),
+        [`GET ${actions}/runs/10`]: current,
+        [`GET ${actions}/runs/10/attempts/2/jobs`]: {
+          total_count: 1,
+          jobs: [{ ...secondGate, [field]: value }],
+        },
+      });
+      expectReview(result, ["pending", "pending", "pending", "pending"], 1, [1_000, 2_000, 4_000]);
+      expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+      expect(result.output).not.toContain("completed=true");
+      expect(requestsFor(result, `GET ${actions}/runs/10/attempts/2/jobs`)).toHaveLength(4);
+      expect(requestsFor(result, checksPath)).toHaveLength(0);
+      expect(
+        result.requests.some(
+          (entry) => entry.method === "GET" && entry.path.startsWith(`${actions}/jobs/`),
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it.each([
+    { field: "run_id", value: 99 },
+    { field: "head_sha", value: "d".repeat(40) },
+  ])(
+    "does not raise the attempt floor from a foreign non-gate job's $field",
+    ({ field, value }) => {
+      const result = evaluate({
+        [jobsPath]: {
+          total_count: 2,
+          jobs: [{ ...secondGate, name: "build", [field]: value }, gate],
+        },
+      });
+      expectReview(result, ["pending", "success"], 0, []);
+      expect(requestsFor(result, jobsPath)).toHaveLength(1);
+    },
+  );
+
+  it.each(["primary", "fallback"])(
+    "verifies a changed completed attempt after the %s read without waiting for the run list",
+    (phase) => {
+      const current = { ...run, run_attempt: 2 };
+      const result = evaluate({
+        [jobsPath]: phase === "primary" ? jobs : { httpError: 400 },
+        [`GET ${actions}/runs/10`]: current,
+        [`GET ${actions}/runs/10/attempts/2/jobs`]: { total_count: 1, jobs: [secondGate] },
+      });
+      expectReview(result, ["pending", "success"], 0, []);
+      expect(requestsFor(result, runsPath)).toHaveLength(1);
+      expect(requestsFor(result, jobsPath)).toHaveLength(1);
+      expect(requestsFor(result, `GET ${actions}/runs/10/attempts/2/jobs`)).toHaveLength(1);
+      expect(requestsFor(result, `GET ${actions}/runs/10`)).toHaveLength(2);
+      expect(requestsFor(result, checksPath)).toHaveLength(0);
+    },
+  );
+
+  it.each([
+    { name: "an older exact attempt", retry: false, latest: { ...run, run_attempt: 2 } },
+    {
+      name: "an older refresh of an unfinished attempt",
+      retry: false,
+      latest: { ...run, run_attempt: 2, status: "in_progress" },
+    },
+    { name: "a stale attempt relist", retry: true, latest: { ...run, run_attempt: 2 } },
+    { name: "a stale run relist", retry: true, latest: { ...run, id: 11, run_number: 21 } },
+  ])(
+    "rejects $name without a completion hint or forgetting newer evidence",
+    ({ retry, latest }) => {
+      const result = evaluate({
+        [runsPath]: {
+          responses: [
+            { total_count: 1, workflow_runs: [latest] },
+            { total_count: 1, workflow_runs: [retry ? run : latest] },
+          ],
+        },
+        [`GET ${actions}/runs/${latest.id}`]: { responses: [retry ? latest : run, run] },
+        [`GET ${actions}/runs/${latest.id}/attempts/${latest.run_attempt}/jobs`]: retry
+          ? { httpError: 400 }
+          : { total_count: 1, jobs: [secondGate] },
+        [checksPath]: { total_count: 0, check_runs: [] },
+      });
+      expectReview(result, ["pending", "pending", "pending", "pending"], 1, [1_000, 2_000, 4_000]);
+      expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+      expect(requestsFor(result, runsPath)).toHaveLength(4);
+      expect(requestsFor(result, jobsPath)).toHaveLength(0);
+      expect(result.output).not.toContain("completed=true");
+    },
+  );
+
+  it.each([
+    {
+      name: "persistent outage",
+      response: { httpError: 503 },
+      recovers: false,
+      repeats: 4,
+      listingReads: 13,
+      waits: [1_000, 1_000, 2_000, 4_000, 2_000, 1_000, 2_000, 4_000, 4_000, 1_000, 2_000, 4_000],
+    },
+    {
+      name: "recovered outage",
+      response: { httpError: 503 },
+      recovers: true,
+      repeats: 4,
+      listingReads: 6,
+      waits: [1_000, 1_000, 2_000, 4_000, 2_000],
+    },
+    {
+      name: "invalid list",
+      response: { workflow_runs: null },
+      recovers: false,
+      repeats: 4,
+      listingReads: 4,
+      waits: [1_000, 2_000, 4_000],
+    },
+    ...[
+      { name: "null response", response: null },
+      { name: "null candidate", response: { total_count: 1, workflow_runs: [null] } },
+      {
+        name: "invalid candidate identity",
+        response: { total_count: 1, workflow_runs: [{ ...run, id: 0 }] },
+      },
+    ].flatMap(({ name, response }) =>
+      [false, true].map((recovers) => ({
+        name: `${name}, recovery=${recovers}`,
+        response,
+        recovers,
+        repeats: 1,
+        listingReads: recovers ? 3 : 4,
+        waits: recovers ? [1_000, 2_000] : [1_000, 2_000, 4_000],
+      })),
+    ),
+    {
+      name: "overflowing list",
+      response: { total_count: 101, workflow_runs: [run] },
+      recovers: false,
+      repeats: 4,
+      listingReads: 4,
+      waits: [1_000, 2_000, 4_000],
+    },
+  ])(
+    "keeps known CI observations pending through a rediscovery $name",
+    ({ response, recovers, repeats, listingReads, waits }) => {
+      const current = { ...run, run_attempt: 2 };
+      const result = evaluate({
+        [runsPath]: {
+          responses: [
+            { total_count: 1, workflow_runs: [{ ...current, status: "queued" }] },
+            ...Array.from({ length: repeats }, () => response),
+            ...(recovers ? [{ total_count: 1, workflow_runs: [current] }] : []),
+          ],
+        },
+        [`GET ${actions}/runs/10`]: {
+          responses: [{ ...run, status: "in_progress" }, current],
+        },
+        [`GET ${actions}/runs/10/attempts/2/jobs`]: { total_count: 1, jobs: [secondGate] },
+      });
+      expectReview(
+        result,
+        recovers
+          ? ["pending", "pending", "pending", "success"]
+          : ["pending", "pending", "pending", "pending"],
+        recovers ? 0 : 1,
+        waits,
+      );
+      expect(requestsFor(result, runsPath)).toHaveLength(listingReads);
+      expect(requestsFor(result, jobsPath)).toHaveLength(0);
+      expect(requestsFor(result, `GET ${actions}/runs/10/attempts/2/jobs`)).toHaveLength(
+        recovers ? 1 : 0,
+      );
+      if (recovers) {
+        const verified = result.requests.findIndex(
+          (entry) => entry.path === `${actions}/runs/10/attempts/2/jobs`,
+        );
+        const success = result.requests.findIndex(
+          (entry) => entry.body?.context === "openclaw/ci-gate" && entry.body.state === "success",
+        );
+        expect(success).toBeGreaterThan(verified);
+      } else {
+        expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+      }
+    },
+  );
+
+  it.each(
+    ["primary", "fallback"].flatMap((phase) =>
+      [
+        { name: "outage", response: { httpError: 503 }, repeats: 4 },
+        { name: "JSON null", response: null, repeats: 1 },
+        { name: "invalid identity", response: { ...run, run_number: undefined }, repeats: 1 },
+        { name: "invalid status", response: { ...run, status: "unknown" }, repeats: 1 },
+        { name: "unrelated run", response: { ...run, id: 11 }, repeats: 1 },
+      ].flatMap(({ name, response, repeats }) =>
+        [true, false].map((recovers) => ({ phase, name, response, repeats, recovers })),
+      ),
+    ),
+  )(
+    "keeps the final $phase run-read $name non-red, recovery=$recovers",
+    ({ phase, response, repeats, recovers }) => {
+      const outage = Array.from({ length: recovers ? 1 : 4 }, () => [
+        ...(phase === "fallback" ? [run] : []),
+        ...Array.from({ length: repeats }, () => response),
+      ]).flat();
+      const result = evaluate({
+        [jobsPath]: phase === "primary" ? jobs : { httpError: 400 },
+        [checksPath]: checks,
+        [gatePath]: gate,
+        [`GET ${actions}/runs/10`]: { responses: [...outage, ...(recovers ? [run] : [])] },
+      });
+      expectReview(
+        result,
+        recovers ? ["pending", "pending", "success"] : ["pending", "pending", "pending", "pending"],
+        recovers ? 0 : 1,
+      );
+      expect(requestsFor(result, runsPath)).toHaveLength(recovers ? 2 : 4);
+      expect(requestsFor(result, checksPath)).toHaveLength(
+        phase === "primary" ? 0 : recovers ? 2 : 4,
+      );
+      expect(result.waits).toHaveLength(repeats === 4 ? (recovers ? 4 : 15) : recovers ? 1 : 3);
+      expect(result.waits.every((delay) => delay > 0 && delay <= 4_000)).toBe(true);
+      if (!recovers) {
+        expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+        expect(result.output).not.toContain("completed=true");
+      }
+    },
+  );
+
+  it.each(
+    [
+      { name: "JSON null", response: null },
+      { name: "invalid identity", response: { ...run, run_attempt: 0 } },
+      { name: "invalid status", response: { ...run, status: "unknown" } },
+      { name: "unrelated run", response: { ...run, id: 11, run_attempt: 2 } },
+    ].flatMap(({ name, response }) =>
+      [false, true].map((recovers) => ({ name, response, recovers })),
+    ),
+  )(
+    "preserves the retained attempt floor through $name, recovery=$recovers",
+    ({ response, recovers }) => {
+      const current = { ...run, run_attempt: 2 };
+      const result = evaluate(
+        {
+          [jobsPath]: { total_count: 2, jobs: [secondGate, gate] },
+          [`GET ${actions}/runs/10`]: { responses: [response, ...(recovers ? [current] : [])] },
+          [`GET ${actions}/runs/10/attempts/2/jobs`]: { total_count: 1, jobs: [secondGate] },
+        },
+        "prepare",
+      );
+      expectReview(
+        result,
+        recovers
+          ? ["pending", "pending", "pending", "success"]
+          : ["pending", "pending", "pending", "pending"],
+        recovers ? 0 : 1,
+        recovers ? [1_000, 2_000] : [1_000, 2_000, 4_000],
+      );
+      expect(requestsFor(result, jobsPath)).toHaveLength(1);
+      expect(requestsFor(result, `GET ${actions}/runs/10/attempts/2/jobs`)).toHaveLength(
+        recovers ? 1 : 0,
+      );
+      if (recovers) {
+        expect(result.output).toContain("completed=true");
+        const verified = result.requests.findIndex(
+          (entry) => entry.path === `${actions}/runs/10/attempts/2/jobs`,
+        );
+        const success = result.requests.findIndex(
+          (entry) => entry.body?.context === "openclaw/ci-gate" && entry.body.state === "success",
+        );
+        expect(success).toBeGreaterThan(verified);
+      } else {
+        expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+        expect(
+          result.output.split("\n").filter((line) => line.startsWith("ci_observations=")),
+        ).toEqual([
+          `ci_observations=${JSON.stringify({ head, runs: [{ id: run.id, run_number: run.run_number, run_attempt: 2, skipped: false }] })}`,
+        ]);
+        expect(result.output).not.toContain("completed=true");
+      }
+    },
+  );
+
+  it.each(
+    ["Checks", "primary", "partial primary"].flatMap((source) =>
+      [false, true].map((ready) => ({ source, ready })),
+    ),
+  )(
+    "remembers newer native job attempts across recovery, source=$source, metadata settles=$ready",
+    ({ source, ready }) => {
+      const current = { ...run, run_attempt: 2 };
+      const result = evaluate({
+        [jobsPath]: {
+          responses:
+            source === "Checks"
+              ? [{ httpError: 400 }, jobs]
+              : source === "primary"
+                ? [{ total_count: 2, jobs: [secondGate, gate] }, jobs]
+                : [
+                    { total_count: 3, jobs: [{ ...secondGate, name: "build" }, gate] },
+                    { httpError: 400 },
+                    jobs,
+                  ],
+        },
+        [checksPath]:
+          source === "Checks" ? { total_count: 2, check_runs: [check, secondCheck] } : checks,
+        [gatePath]: gate,
+        [secondGatePath]: { ...secondGate, status: "in_progress", conclusion: null },
+        [`GET ${actions}/runs/10`]: { responses: [run, run, ready ? current : run] },
+        [`GET ${actions}/runs/10/attempts/2/jobs`]: { total_count: 1, jobs: [secondGate] },
+      });
+      expectReview(result, ready ? "success" : "pending", ready ? 0 : 1);
+      expect(result.combined).not.toContain("failure");
+      expect(requestsFor(result, jobsPath)).toHaveLength(source === "partial primary" ? 2 : 1);
+      if (source !== "Checks") {
+        expect(requestsFor(result, checksPath)).toHaveLength(0);
+      }
+      if (ready) {
+        const verified = result.requests.findIndex(
+          (entry) => entry.path === `${actions}/runs/10/attempts/2/jobs`,
+        );
+        const success = result.requests.findIndex(
+          (entry) => entry.body?.context === "openclaw/ci-gate" && entry.body.state === "success",
+        );
+        expect(verified).toBeGreaterThan(-1);
+        expect(success).toBeGreaterThan(verified);
+      } else {
+        expect(result.combined).not.toContain("success");
+      }
+    },
+  );
+
+  it("hands failed preparation observations to enforcement without authorizing an older attempt", () => {
+    const current = { ...run, run_attempt: 2 };
+    const prepared = evaluate(
+      {
+        ...skippedRunRoutes,
+        ...listedRuns([skippedRun, current]),
+        [`GET ${actions}/runs/10`]: current,
+        [`GET ${actions}/runs/10/attempts/2/jobs`]: { httpError: 400 },
+        [checksPath]: checks,
+        [gatePath]: gate,
+      },
+      "prepare",
+    );
+    expectReview(prepared, ["pending", "pending", "pending", "pending"], 1, [1_000, 2_000, 4_000]);
+    expect(prepared.output).not.toContain("completed=true");
+    const observations = prepared.output
+      .split("\n")
+      .filter((line) => line.startsWith("ci_observations="));
+    expect(observations).toHaveLength(1);
+    expect(prepared.environment).not.toContain("OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS=");
+    const serialized = observations[0]!.slice("ci_observations=".length);
+    expect(JSON.parse(serialized)).toEqual({
+      head,
+      runs: [
+        { id: skippedRun.id, run_number: skippedRun.run_number, run_attempt: 1, skipped: true },
+        { id: run.id, run_number: run.run_number, run_attempt: 2, skipped: false },
+      ],
+    });
+
+    const stale = evaluate({}, "enforce", undefined, undefined, serialized);
+    expectReview(stale, ["pending", "pending", "pending", "pending"], 1, [1_000, 2_000, 4_000]);
+    expect(requestsFor(stale, jobsPath)).toHaveLength(0);
+
+    const recovered = evaluate(
+      {
+        [`GET ${actions}/runs/10`]: current,
+        [`GET ${actions}/runs/10/attempts/2/jobs`]: { total_count: 1, jobs: [secondGate] },
+      },
+      "enforce",
+      undefined,
+      undefined,
+      serialized,
+    );
+    expectReview(recovered, ["pending", "success"], 0, []);
+    expect(requestsFor(recovered, jobsPath)).toHaveLength(0);
+    expect(requestsFor(recovered, `GET ${actions}/runs/10/attempts/2/jobs`)).toHaveLength(1);
+    expect(recovered.environment).not.toContain("OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS=");
+  });
+
+  it.each([
+    { name: "missing final preparation output", serialized: "unavailable" },
+    { name: "invalid JSON", serialized: `{"head":"${head}","runs":[` },
+    ...[
+      {
+        name: "a non-numeric attempt",
+        entry: { id: 11, run_number: 21, run_attempt: "2", skipped: false },
+      },
+      {
+        name: "a non-boolean skipped fact",
+        entry: { id: 11, run_number: 21, run_attempt: 2, skipped: "false" },
+      },
+      {
+        name: "a duplicate run ID",
+        entry: { id: 10, run_number: 21, run_attempt: 2, skipped: false },
+      },
+      {
+        name: "a duplicate run number",
+        entry: { id: 11, run_number: 20, run_attempt: 2, skipped: false },
+      },
+      {
+        name: "an extra workflow status",
+        entry: { id: 11, run_number: 21, run_attempt: 2, skipped: false, status: "completed" },
+      },
+    ].map(({ name, entry }) => ({
+      name,
+      serialized: JSON.stringify({
+        head,
+        runs: [{ id: run.id, run_number: run.run_number, run_attempt: 2, skipped: false }, entry],
+      }),
+    })),
+  ])("rejects the whole CI handoff with $name", ({ serialized }) => {
+    const result = evaluate({}, "enforce", undefined, undefined, serialized);
+    expectReview(result, ["pending", "pending", "pending", "pending"], 1, [1_000, 2_000, 4_000]);
+    expect(result.stderr).toContain("Invalid CI observation handoff.");
+    expect(requestsFor(result, runsPath)).toHaveLength(0);
+  });
+
+  it("ignores valid CI observations for a different review head", () => {
+    const serialized = JSON.stringify({
+      head: "d".repeat(40),
+      runs: [{ id: run.id, run_number: run.run_number, run_attempt: 2, skipped: false }],
+    });
+    const result = evaluate({}, "enforce", undefined, undefined, serialized);
+    expectReview(result, ["pending", "success"], 0, []);
+    expect(requestsFor(result, jobsPath)).toHaveLength(1);
+  });
+
+  it.each([
+    {
+      name: "server errors at all page sizes",
+      failure: { httpError: 502 },
+      waits: [1_000, 2_000, 4_000],
+      reads: 6,
+    },
+    { name: "fetch deadline", failure: { requestTimeout: "fetch" }, waits: [], reads: 1 },
+    { name: "body deadline", failure: { requestTimeout: "body" }, waits: [], reads: 1 },
+  ])("verifies the native gate after job enumeration hits $name", ({ failure, waits, reads }) => {
+    const result = evaluate({
+      [jobsPath]: failure,
+      [checksPath]: checks,
+      [gatePath]: gate,
+    });
+    expectReview(result, ["pending", "success"], 0, waits);
+    expect(requestsFor(result, jobsPath)).toHaveLength(reads);
+    expect(requestsFor(result, checksPath)).toHaveLength(1);
+    expect(requestsFor(result, gatePath)).toHaveLength(1);
+  });
+
+  it("accepts only the current native gate from a suite containing an older failed attempt", () => {
+    const current = { ...run, run_attempt: 2 };
+    const result = evaluate({
+      ...listedRuns([current]),
+      [`GET ${actions}/runs/10`]: current,
+      [`GET ${actions}/runs/10/attempts/2/jobs`]: { httpError: 400 },
+      [checksPath]: { total_count: 2, check_runs: [check, secondCheck] },
+      [gatePath]: { ...gate, conclusion: "failure" },
+      [secondGatePath]: secondGate,
+    });
+    expectReview(result, ["pending", "success"], 0, []);
+    expect(requestsFor(result, gatePath)).toHaveLength(1);
+    expect(requestsFor(result, secondGatePath)).toHaveLength(1);
+  });
+
+  it.each([
+    "repeatedly changing completed attempts",
+    "a missing current gate",
+    "an unreadable historical job",
+    "a Checks API outage",
+  ])("exhausts CI evidence recovery without publishing failure for %s", (name) => {
+    const current = { ...run, run_attempt: 2 };
+    const changes = name === "repeatedly changing completed attempts";
+    const unavailable = name === "a Checks API outage";
+    const result = evaluate({
+      ...listedRuns([changes ? run : current]),
+      [`GET ${actions}/runs/10`]: changes
+        ? {
+            responses: [current, { ...run, run_attempt: 3 }, current],
+          }
+        : current,
+      [jobsPath]: { httpError: 400 },
+      [`GET ${actions}/runs/10/attempts/2/jobs`]: { httpError: 400 },
+      [checksPath]: unavailable
+        ? { httpError: 503 }
+        : name === "a missing current gate"
+          ? checks
+          : { total_count: 2, check_runs: [check, secondCheck] },
+      [gatePath]: name === "an unreadable historical job" ? { httpError: 403 } : gate,
+      [secondGatePath]: secondGate,
+    });
+    expectReview(result, ["pending", "pending", "pending", "pending"], 1);
+    expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+    expect(requestsFor(result, runsPath)).toHaveLength(4);
+    if (changes) {
+      expect(requestsFor(result, jobsPath)).toHaveLength(1);
+      expect(requestsFor(result, checksPath)).toHaveLength(0);
+    }
+    expect(result.waits).toEqual(
+      unavailable
+        ? [
+            1_000, 2_000, 4_000, 1_000, 1_000, 2_000, 4_000, 2_000, 1_000, 2_000, 4_000, 4_000,
+            1_000, 2_000, 4_000,
+          ]
+        : [1_000, 2_000, 4_000],
+    );
+    expect(result.output).not.toContain("completed=true");
+  });
+
+  it("recovers a Checks outage by restarting the complete evaluation before success", () => {
+    const result = evaluate({
+      [jobsPath]: { httpError: 400 },
+      [checksPath]: {
+        responses: [...Array.from({ length: 4 }, () => ({ httpError: 503 })), checks],
+      },
+      [gatePath]: gate,
+    });
+    expectReview(result, ["pending", "pending", "success"], 0, [1_000, 2_000, 4_000, 1_000]);
+    expect(requestsFor(result, runsPath)).toHaveLength(2);
+    const restart = result.requests.findLastIndex((entry) => entry.method === "WAIT");
+    expect(result.requests[restart + 1]).toMatchObject({ method: "GET", path: pullPath });
+  });
+
+  it.each([
+    {
+      name: "invalid primary list",
+      primary: { jobs: null },
+      list: { total_count: 0, check_runs: [] },
+    },
+    { name: "truncated check list", list: { ...checks, total_count: 2 } },
+    { name: "repeated check identity", list: { total_count: 2, check_runs: [check, check] } },
+    {
+      name: "foreign suite",
+      list: { ...checks, check_runs: [{ ...check, check_suite: { id: 500 } }] },
+    },
+    { name: "foreign head", job: { ...gate, head_sha: "b".repeat(40) } },
+    { name: "foreign run", job: { ...gate, run_id: 11 } },
+    { name: "different native job", job: { ...gate, name: "other job" } },
+    { name: "unbound check", job: { ...gate, check_run_url: secondGate.check_run_url } },
+    { name: "missing attempt", job: { ...gate, run_attempt: undefined } },
+  ])(
+    "never publishes success from unverified fallback evidence: $name",
+    ({ primary, list, job }) => {
+      const result = evaluate({
+        [jobsPath]: primary ?? { httpError: 400 },
+        [checksPath]: list ?? checks,
+        [gatePath]: job ?? gate,
+      });
+      expectReview(result, ["pending", "pending", "pending", "pending"], 1, [1_000, 2_000, 4_000]);
+      expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+    },
+  );
+
+  it.each([
+    { name: "failed", gates: [{ ...gate, conclusion: "failure" }], checkRuns: [check] },
+    {
+      name: "duplicate",
+      gates: [gate, { ...secondGate, run_attempt: 1 }],
+      checkRuns: [check, secondCheck],
+    },
+  ])("still rejects a proven $name gate from fallback", ({ gates, checkRuns }) => {
+    const result = evaluate({
+      [jobsPath]: { httpError: 400 },
+      [checksPath]: { total_count: checkRuns.length, check_runs: checkRuns },
+      [gatePath]: gates[0],
+      [secondGatePath]: gates[1],
+    });
+    expectReview(result, ["pending", "failure"], 0, []);
+  });
+
+  it.each(["primary", "fallback"])("preserves quota recovery from the %s read", (phase) => {
+    const limited = { httpError: 429, headers: { "retry-after": "60" } };
+    const result = evaluate({
+      [jobsPath]: phase === "primary" ? { responses: [limited, jobs] } : { httpError: 400 },
+      [checksPath]: phase === "fallback" ? { responses: [limited, checks] } : checks,
+      [gatePath]: gate,
+    });
+    expectReview(result, ["pending", "pending", "success"]);
+    expect(result.waits).toHaveLength(1);
+    expect(result.waits[0]).toBeGreaterThanOrEqual(60_000);
+    expect(result.waits[0]).toBeLessThan(77_000);
+    expect(afterFirstWait(result)[0]).toMatchObject({ method: "GET", path: pullPath });
+    expect(requestsFor(result, checksPath)).toHaveLength(phase === "primary" ? 0 : 2);
+  });
+
+  it("stops CI evidence recovery when the PR becomes obsolete", () => {
+    const result = evaluate({
+      [jobsPath]: { httpError: 400 },
+      [checksPath]: { total_count: 0, check_runs: [] },
+      [`GET ${pullPath}`]: settles(pr, { ...pr, head: { ...pr.head, sha: "d".repeat(40) } }, 1),
+    });
+    expectReview(result, ["pending"], 0, [1_000]);
+    expect(result.stdout).toContain("Superseded");
+    expect(afterFirstWait(result).every((entry) => entry.method === "GET")).toBe(true);
+  });
+
+  it.each([
+    { name: "shared restart count", statusReplies: [{ httpError: 500 }, {}], deadline: undefined },
+    { name: "shared deadline", statusReplies: [{}], deadline: Date.parse("2026-01-02T00:00:30Z") },
+  ])("keeps exhausted CI evidence pending within the $name", ({ statusReplies, deadline }) => {
+    const result = evaluate(
+      {
+        [statusPath]: { responses: statusReplies },
+        [jobsPath]: { httpError: 400 },
+        [checksPath]: { total_count: 0, check_runs: [] },
+      },
+      "enforce",
+      deadline,
+    );
+    expectReview(
+      result,
+      deadline ? ["pending"] : ["pending", "pending", "pending", "pending"],
+      1,
+      deadline ? [] : [1_000, 2_000, 4_000],
+    );
+    expect(requestsFor(result, runsPath)).toHaveLength(deadline ? 1 : 3);
+    expect(result.stderr).toContain("CI evidence recovery budget exhausted");
+  });
+
+  it.each([
+    ...[
+      { field: "status", value: "unknown" },
+      { field: "run_number", value: undefined },
+      { field: "run_attempt", value: undefined },
+      { field: "run_attempt", value: 0 },
+      { field: "id", value: undefined },
+      { field: "id", value: 0 },
+    ].flatMap(({ field, value }) => {
+      const malformed = { ...run, [field]: value };
+      return [
+        {
+          name: `listed ${field}=${value}`,
+          routes: listedRuns([malformed]),
+          pending: false,
+          error: "",
+        },
+        {
+          name: `live ${field}=${value}`,
+          routes: { [`GET ${actions}/runs/10`]: malformed },
+          pending: true,
+          error: "",
+        },
+      ];
+    }),
+    ...[
+      { field: "id", value: 13 },
+      { field: "head_sha", value: "d".repeat(40) },
+      { field: "run_attempt", value: 0 },
+      { field: "status", value: "unknown" },
+    ].map(({ field, value }) => ({
+      name: `skipped ${field}`,
+      pending: true,
+      routes: {
+        ...skippedRunRoutes,
+        ...listedRuns([skippedRun, run]),
+        [`GET ${actions}/runs/12`]: { ...skippedRun, [field]: value },
+      },
+      error: "",
+    })),
+    ...[0, undefined].map((id) => ({
+      name: `newer invalid ID ${id}`,
+      pending: false,
+      routes: listedRuns([run, { ...run, id, status: "queued" }]),
+      error: "invalid run identity",
+    })),
+  ])("rejects malformed CI identity: $name", ({ routes, pending, error }) => {
     const result = evaluate(routes);
-    expect(result.status).toBe(1);
-    expect(result.combined).not.toContain("success");
-    expect(result.stderr).not.toBe("");
+    expectReview(
+      result,
+      pending ? ["pending", "pending", "pending", "pending"] : ["pending", "failure"],
+      1,
+      pending ? [1_000, 2_000, 4_000] : [],
+    );
+    if (error) {
+      expect(result.stderr).toContain(error);
+    }
   });
 
   it.each(["src/gateway/auth.ts", "pnpm-workspace.yaml"])(
@@ -1247,8 +2293,7 @@ describe("combined security review entry point", () => {
         [`GET ${pullPath}`]: { ...pr, changed_files: 1 },
         [`GET ${pullPath}/files`]: [{ filename, status: "modified" }],
       });
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.combined.at(-1)).toBe("failure");
+      expectReview(result, "failure");
       expect(result.reviews.filter((entry) => entry.body?.state === "success")).toHaveLength(1);
     },
   );
@@ -1257,9 +2302,12 @@ describe("combined security review entry point", () => {
     const result = evaluate({
       [rolePath]: { responses: [{ httpError: 403 }, { role_name: "write" }] },
     });
-    expect(result.status).toBe(1);
+    expectReview(result, false, 1);
     expect(result.stderr).toContain("Fixture API failure");
-    expect(result.combined).not.toContain("success");
+    expect(
+      result.reviews.findLast((entry) => entry.body?.context === "openclaw/dependency-review")?.body
+        ?.state,
+    ).toBe("failure");
     expect(
       result.requests.some((entry) =>
         entry.body?.body?.includes("/allow-security-sensitive-change"),
@@ -1267,23 +2315,9 @@ describe("combined security review entry point", () => {
     ).toBe(true);
   });
 
-  it("preserves a guard error when the sibling observes a superseded head", () => {
-    const result = evaluate({
-      [rolePath]: { httpError: 403 },
-      [`GET ${pullPath}`]: {
-        responses: [pr, pr, { ...pr, head: { ...pr.head, sha: "d".repeat(40) } }],
-      },
-    });
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("Fixture API failure");
-    expect(result.combined.at(-1)).toBe("failure");
-    expect(result.reviews.some((entry) => entry.body?.state === "success")).toBe(false);
-  });
-
   it("publishes both review notices and settles automatically after command approval", () => {
     const result = evaluate({ [rolePath]: { role_name: "write" } });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.combined).toEqual(["pending", "failure"]);
+    expectReview(result, ["pending", "failure"]);
     const notices = result.requests.filter(
       (entry) => entry.method === "POST" && entry.path.endsWith("/comments"),
     );
@@ -1294,10 +2328,10 @@ describe("combined security review entry point", () => {
     expect(notices.map((entry) => entry.body?.body).join("\n")).toContain(
       "/allow-security-sensitive-change",
     );
-    expect(result.reviews.every((entry) => entry.body?.state === "failure")).toBe(true);
+    expect(result.reviews.every((entry) => entry.body?.state === "pending")).toBe(true);
     const approved = evaluate({
       [rolePath]: { role_name: "write" },
-      "GET /repos/openclaw/openclaw/collaborators/reviewer/permission": { role_name: "maintain" },
+      "GET /repos/openclaw/openclaw/collaborators/reviewer/permission": { role_name: "admin" },
       "GET /repos/openclaw/openclaw/issues/7/comments": [
         ...notices.map((entry, index) => ({
           id: index + 1,
@@ -1315,8 +2349,7 @@ describe("combined security review entry point", () => {
         },
       ],
     });
-    expect(approved.status, approved.stderr).toBe(0);
-    expect(approved.combined.at(-1)).toBe("success");
+    expectReview(approved, "success");
     expect(approved.reviews.filter((entry) => entry.body?.state === "success")).toHaveLength(2);
   });
 
@@ -1324,30 +2357,23 @@ describe("combined security review entry point", () => {
     const result = evaluate({
       [rolePath]: {
         responses: [
-          { role_name: "maintain" },
-          { role_name: "maintain" },
-          { role_name: "maintain" },
+          { role_name: "admin" },
+          { role_name: "admin" },
+          { role_name: "admin" },
           { role_name: "read" },
         ],
       },
     });
-    expect(result.status, result.stderr).toBe(0);
+    expectReview(result, "failure");
+    expect(
+      ["openclaw/dependency-review", "openclaw/security-sensitive-review"]
+        .map(
+          (context) =>
+            result.reviews.findLast((entry) => entry.body?.context === context)?.body?.state,
+        )
+        .toSorted((left, right) => String(left).localeCompare(String(right))),
+    ).toEqual(["pending", "success"]);
     expect(result.stdout).toContain("approval changed");
-    expect(result.combined).not.toContain("success");
-  });
-
-  it("ignores main advancement and absent-to-null metadata during evaluation", () => {
-    const result = evaluate({
-      [`GET ${pullPath}`]: {
-        responses: [
-          pr,
-          { ...pr, base: { ...pr.base, sha: "e".repeat(40) }, maintainer_can_modify: null },
-        ],
-      },
-    });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.combined).toEqual(["pending", "success"]);
-    expect(result.reviews.filter((entry) => entry.body?.state === "success")).toHaveLength(2);
   });
 
   it.each([
@@ -1356,11 +2382,7 @@ describe("combined security review entry point", () => {
       changedPr: { ...pr, head: { ...pr.head, sha: "d".repeat(40) } },
       changedFields: [],
     },
-    {
-      name: "target branch",
-      changedPr: { ...pr, base: { ...pr.base, ref: "stable" } },
-      changedFields: ["base.ref"],
-    },
+    ...lifecycleChanges.map(({ name, changedPr }) => ({ name, changedPr, changedFields: [] })),
     {
       name: "missing head",
       changedPr: { ...pr, head: { ...pr.head, sha: undefined } },
@@ -1377,15 +2399,13 @@ describe("combined security review entry point", () => {
     },
   ])("does not publish combined success after a changed $name", ({ changedPr, changedFields }) => {
     const result = evaluate({
-      [`GET ${pullPath}`]: {
-        responses: [pr, pr, pr, pr, pr, changedPr],
-      },
+      [`GET ${pullPath}`]: changedAfter(5, changedPr),
     });
-    const superseded = changedFields.length === 0;
-    expect(result.status).toBe(superseded ? 0 : 1);
+    const obsolete = changedFields.length === 0;
+    expect(result.status).toBe(obsolete ? 0 : 1);
     expect(result.combined).not.toContain("success");
-    if (superseded) {
-      expect(result.stdout).toContain("Superseded");
+    if (obsolete) {
+      expect(result.stdout).toContain("skipping");
       expect(result.stderr).toBe("");
       expect(result.requests.at(-1)).toMatchObject({ method: "GET", path: pullPath });
       expect(
@@ -1394,67 +2414,27 @@ describe("combined security review entry point", () => {
           .every((entry) => entry.path.endsWith(head)),
       ).toBe(true);
     } else {
-      // Only fixed field names belong in the diagnostic, never the PR's values.
       expect(result.stderr.trim()).toBe(
         `The pull request changed during security review (changed fields: ${changedFields.join(", ")}); the next automatic event will evaluate it.`,
       );
     }
   });
 
-  const exemptRoutes = {
-    "GET /repos/openclaw/openclaw/pulls/152415": { ...rollout, merged_at: "2026-02-01T00:00:00Z" },
-    [`GET /repos/openclaw/openclaw/compare/${landed}...${head}`]: {
-      base_commit: { sha: landed },
-      merge_base_commit: { sha: "b".repeat(40) },
-      status: "diverged",
-    },
-  };
-
-  it("grandfathers an old branch without issuing reusable standalone successes or notices", () => {
-    const result = evaluate(exemptRoutes);
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.combined).toEqual(["pending", "success"]);
-    expect(result.reviews).toEqual([]);
-    expect(result.requests.some((entry) => entry.path.includes("/issues/"))).toBe(false);
-    expect(result.requests.some((entry) => entry.path.endsWith("/files"))).toBe(false);
-  });
-
-  it("still requires real CI for a grandfathered PR", () => {
-    const result = evaluate({ ...exemptRoutes, [runsPath]: { total_count: 0, workflow_runs: [] } });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.combined).toEqual(["pending", "pending"]);
-    expect(result.reviews).toEqual([]);
-  });
-
-  it("does not autoscrub a grandfathered PR", () => {
-    const result = evaluate(exemptRoutes, "autoscrub");
-    expect(result.status, result.stderr).toBe(0);
-    expect(
-      result.requests
-        .filter((entry) => entry.method !== "GET")
-        .every((entry) => entry.body?.context === "openclaw/ci-gate"),
-    ).toBe(true);
-  });
-
-  it("activates both guards once an old head contains the rollout commit", () => {
+  it("requires both security approvals for an old contributor PR", () => {
     const result = evaluate({
-      ...exemptRoutes,
-      [`GET /repos/openclaw/openclaw/compare/${landed}...${head}`]: {
-        base_commit: { sha: landed },
-        merge_base_commit: { sha: landed },
-        status: "ahead",
-      },
       [rolePath]: { role_name: "read" },
     });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.reviews.filter((entry) => entry.body?.state === "failure")).toHaveLength(4);
-    expect(result.combined).not.toContain("success");
-  });
-
-  it("leaves the combined gate failed when rollout metadata cannot be read", () => {
-    const result = evaluate({ "GET /repos/openclaw/openclaw/pulls/152415": { httpError: 403 } });
-    expect(result.status).toBe(1);
-    expect(result.combined).toEqual(["pending", "failure"]);
-    expect(result.reviews).toEqual([]);
+    expectReview(result, ["pending", "failure"]);
+    for (const context of ["openclaw/dependency-review", "openclaw/security-sensitive-review"]) {
+      expect(result.reviews.findLast((entry) => entry.body?.context === context)?.body?.state).toBe(
+        "pending",
+      );
+    }
+    const notices = result.requests
+      .filter((entry) => entry.path === "/repos/openclaw/openclaw/issues/7/comments")
+      .map((entry) => entry.body?.body)
+      .join("\n");
+    expect(notices).toContain("/allow-dependencies-change");
+    expect(notices).toContain("/allow-security-sensitive-change");
   });
 });

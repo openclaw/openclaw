@@ -2,9 +2,10 @@ import {
   prepareHarnessNativeMcpAppPreview,
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { CodexAppServerClient } from "./client.js";
 import { createCodexNativeMcpAppResultDetailsPreparer } from "./native-mcp-app.js";
+import { retainSharedCodexAppServerClientIfCurrent } from "./shared-client.js";
 
 vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => {
   const original =
@@ -13,6 +14,37 @@ vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => {
     ...original,
     prepareHarnessNativeMcpAppPreview: vi.fn(original.prepareHarnessNativeMcpAppPreview),
   };
+});
+
+const ownedClients = vi.hoisted(() => new WeakMap<object, () => void>());
+vi.mock("./shared-client.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./shared-client.js")>()),
+  retainSharedCodexAppServerClientIfCurrent: vi.fn((client: object | undefined) =>
+    client ? ownedClients.get(client) : undefined,
+  ),
+  captureCodexAppServerClientLifetime: vi.fn((client: object, ownership: string) => {
+    if (ownership === "native-process") {
+      throw new Error("Fixture does not own a native process");
+    }
+    const assertCurrent = () => {
+      if (!ownedClients.has(client)) {
+        throw new Error("Native connection ended");
+      }
+    };
+    assertCurrent();
+    return assertCurrent;
+  }),
+}));
+beforeEach(() => {
+  vi.mocked(retainSharedCodexAppServerClientIfCurrent).mockClear();
+  vi.useFakeTimers();
+  onTestFinished(async () => {
+    try {
+      await vi.runOnlyPendingTimersAsync();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 function createAttempt(enabled = true): EmbeddedRunAttemptParams {
@@ -24,64 +56,106 @@ function createAttempt(enabled = true): EmbeddedRunAttemptParams {
   } as EmbeddedRunAttemptParams;
 }
 
+function appItem(overrides: Record<string, unknown>) {
+  return {
+    id: "call-options",
+    type: "mcpToolCall",
+    server: "sample",
+    tool: "show_options",
+    status: "completed",
+    appContext: { connectorId: "sample", resourceUri: "ui://sample/options.html" },
+    arguments: {},
+    result: { content: [{ type: "text", text: "Found options." }] },
+    ...overrides,
+  };
+}
+
+function hostedTool(_meta: object) {
+  return { inputSchema: { type: "object" }, _meta };
+}
+
+const resourceParams = {
+  threadId: "thread-1",
+  server: "sample",
+  uri: "ui://sample/options.html",
+  connectorId: "sample",
+};
+
+function createFixture(
+  server: string,
+  tools: Record<string, unknown>,
+  resource: (params: Record<string, unknown>) => Record<string, unknown> = () => ({}),
+  threadId = "thread-1",
+) {
+  const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
+    if (method === "mcpServerStatus/list") {
+      return {
+        data: [{ name: server, tools, serverCapabilities: { resources: { listChanged: true } } }],
+      };
+    }
+    if (method === "mcpServer/resource/read") {
+      return {
+        contents: [
+          {
+            uri: params.uri,
+            mimeType: "text/html;profile=mcp-app",
+            text: "<html><body>Sample</body></html>",
+          },
+        ],
+        ...resource(params),
+      };
+    }
+    throw new Error(`unexpected request: ${method}`);
+  });
+  const client = {
+    request,
+    getInstanceId: () => "client-1",
+  } as unknown as CodexAppServerClient;
+  ownedClients.set(client, vi.fn());
+  const prepare = createCodexNativeMcpAppResultDetailsPreparer({
+    client,
+    threadId,
+    attempt: createAttempt(),
+  });
+  return {
+    client,
+    request,
+    prepare: (item: Record<string, unknown>) => prepare?.(appItem(item) as never),
+  };
+}
+
 describe("Codex native MCP Apps", () => {
-  it("uses the active Codex thread for inventory and app resources", async () => {
-    const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
-      if (method === "mcpServerStatus/list") {
-        return {
-          data: [
-            {
-              name: "sample",
-              tools: {
-                show_options: { description: "Show nearby options", inputSchema: {} },
-                show_menu: { description: "Show a restaurant menu", inputSchema: {} },
-                internal_reasoning: {
-                  description: "Model-only internal context",
-                  inputSchema: {},
-                  _meta: { ui: { visibility: ["model"] } },
-                },
-              },
-            },
-          ],
-        };
-      }
-      if (method === "mcpServer/resource/read") {
-        return {
-          contents: [
-            {
-              uri: params.uri,
-              mimeType: "text/html;profile=mcp-app",
-              text: "<html><body>Sample</body></html>",
-            },
-          ],
-        };
-      }
-      throw new Error(`unexpected request: ${method}`);
+  it("retains canonical policy names for native servers that begin with a digit", async () => {
+    const { prepare } = createFixture("1docs", { show_options: { inputSchema: {} } });
+    await expect(prepare({ server: "1docs" })).resolves.toBeDefined();
+    const runtime = vi.mocked(prepareHarnessNativeMcpAppPreview).mock.lastCall?.[0].runtime;
+    await expect(runtime?.getCatalog()).resolves.toMatchObject({
+      servers: { "1docs": { safeServerName: "mcp-1docs" } },
+      tools: [expect.objectContaining({ serverName: "1docs", safeServerName: "mcp-1docs" })],
     });
-    const prepare = createCodexNativeMcpAppResultDetailsPreparer({
-      client: { request, getInstanceId: () => "client-1" } as unknown as CodexAppServerClient,
-      threadId: "thread-1",
-      attempt: createAttempt(),
+  });
+
+  it("uses the active Codex thread for inventory and app resources", async () => {
+    const { client, request, prepare } = createFixture("sample", {
+      show_options: { description: "Show nearby options", inputSchema: {} },
+      show_menu: { description: "Show a restaurant menu", inputSchema: {} },
+      internal_reasoning: {
+        inputSchema: {},
+        _meta: { ui: { visibility: ["model"] } },
+      },
     });
 
-    const details = await prepare?.({
-      id: "call-options",
-      type: "mcpToolCall",
-      server: "sample",
-      tool: "show_options",
-      status: "completed",
-      appContext: { connectorId: "sample", resourceUri: "ui://sample/options.html" },
+    const details = await prepare({
       arguments: { limit: 4 },
       result: {
         content: [{ type: "text", text: "Found four restaurants." }],
         structuredContent: { stores: [{ id: "store-1" }] },
         _meta: null,
       },
-    } as never);
+    });
+    expect(vi.mocked(retainSharedCodexAppServerClientIfCurrent).mock.lastCall?.[0]).toBe(client);
     expect(details).toMatchObject({
       mcpAppPreview: {
-        kind: "canvas",
-        view: { id: expect.stringMatching(/^mcp-app-/u), title: "show_options UI" },
         mcpApp: {
           serverName: "sample",
           toolName: "show_options",
@@ -91,84 +165,44 @@ describe("Codex native MCP Apps", () => {
         },
       },
     });
-    expect(request).toHaveBeenCalledWith("mcpServerStatus/list", {
-      threadId: "thread-1",
-      detail: "full",
-    });
-    expect(request).toHaveBeenCalledWith("mcpServer/resource/read", {
-      threadId: "thread-1",
-      server: "sample",
-      uri: "ui://sample/options.html",
-      connectorId: "sample",
+    expect(request).toHaveBeenCalledWith(
+      "mcpServerStatus/list",
+      { threadId: "thread-1", detail: "full" },
+      { assertCurrent: expect.any(Function) },
+    );
+    expect(request).toHaveBeenCalledWith("mcpServer/resource/read", resourceParams, {
+      assertCurrent: expect.any(Function),
     });
     expect(
       vi.mocked(prepareHarnessNativeMcpAppPreview).mock.lastCall?.[0].allowedAppToolNames,
     ).toEqual(new Set(["show_options", "show_menu"]));
+    expect(
+      await vi.mocked(prepareHarnessNativeMcpAppPreview).mock.lastCall?.[0].runtime.getCatalog(),
+    ).toMatchObject({
+      servers: { sample: { resources: { listChanged: true } } },
+    });
   });
 
-  it.each([
-    { label: "a different", responseOriginCallId: "call-other" },
-    { label: "no", responseOriginCallId: undefined },
-    { label: "a null", responseOriginCallId: null },
-  ])(
-    "omits the app preview when Codex returns $label MCP origin call",
-    async ({ responseOriginCallId }) => {
-      const request = vi.fn(async (method: string) => {
-        if (method === "mcpServerStatus/list") {
-          return {
-            data: [
-              {
-                name: "codex_apps",
-                tools: {
-                  show_options: {
-                    description: "Show options",
-                    inputSchema: {},
-                    _meta: { connector_id: "sample" },
-                  },
-                },
-              },
-            ],
-          };
-        }
-        if (method === "mcpServer/resource/read") {
-          return {
-            ...(responseOriginCallId !== undefined ? { originCallId: responseOriginCallId } : {}),
-            contents: [
-              {
-                uri: "ui://sample/options.html",
-                mimeType: "text/html;profile=mcp-app",
-                text: "<html><body>Sample</body></html>",
-              },
-            ],
-          };
-        }
-        throw new Error(`unexpected request: ${method}`);
-      });
-      const prepare = createCodexNativeMcpAppResultDetailsPreparer({
-        client: { request, getInstanceId: () => "client-1" } as unknown as CodexAppServerClient,
-        threadId: "thread-1",
-        attempt: createAttempt(),
-      });
+  it.each(["call-other", undefined])(
+    "omits the app preview for mismatched MCP origin call %s",
+    async (responseOriginCallId) => {
+      const { request, prepare } = createFixture(
+        "codex_apps",
+        {
+          show_options: {
+            inputSchema: {},
+            _meta: { connector_id: "sample" },
+          },
+        },
+        () => (responseOriginCallId !== undefined ? { originCallId: responseOriginCallId } : {}),
+      );
 
-      await expect(
-        prepare?.({
-          id: "call-options",
-          type: "mcpToolCall",
-          server: "codex_apps",
-          tool: "show_options",
-          status: "completed",
-          appContext: { connectorId: "sample", resourceUri: "ui://sample/options.html" },
-          arguments: {},
-          result: { content: [{ type: "text", text: "Found options." }] },
-        } as never),
-      ).resolves.toBeUndefined();
-      expect(request).toHaveBeenCalledWith("mcpServer/resource/read", {
-        threadId: "thread-1",
-        originCallId: "call-options",
-        server: "codex_apps",
-        uri: "ui://sample/options.html",
-        connectorId: "sample",
-      });
+      await expect(prepare({ server: "codex_apps" })).resolves.toBeUndefined();
+      expect(request).toHaveBeenCalledWith(
+        "mcpServer/resource/read",
+        { ...resourceParams, server: "codex_apps", originCallId: "call-options" },
+        { assertCurrent: expect.any(Function) },
+      );
     },
   );
 
@@ -183,100 +217,77 @@ describe("Codex native MCP Apps", () => {
   });
 
   it("limits hosted app widgets to app-visible tools owned by their originating connector", async () => {
-    const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
-      if (method === "mcpServerStatus/list") {
-        return {
-          data: [
-            {
-              name: "codex_apps",
-              tools: {
-                calendar_read: {
-                  inputSchema: { type: "object" },
-                  _meta: { connector_id: "calendar", ui: { visibility: ["app", "model"] } },
-                },
-                calendar_model_only: {
-                  inputSchema: { type: "object" },
-                  _meta: { connector_id: "calendar", ui: { visibility: ["model"] } },
-                },
-                calendar_shared: {
-                  inputSchema: { type: "object" },
-                  _meta: { connectorId: "calendar" },
-                },
-                drive_delete: {
-                  inputSchema: { type: "object" },
-                  _meta: { connector_id: "drive", ui: { visibility: ["app"] } },
-                },
-                unattributed: {
-                  inputSchema: { type: "object" },
-                  _meta: { ui: { visibility: ["app"] } },
-                },
-              },
-            },
-          ],
-        };
-      }
-      if (method === "mcpServer/resource/read") {
-        return {
-          originCallId: params.originCallId,
-          contents: [
-            {
-              uri: params.uri,
-              mimeType: "text/html;profile=mcp-app",
-              text: "<html><body>Calendar</body></html>",
-            },
-          ],
-        };
-      }
-      throw new Error(`unexpected request: ${method}`);
-    });
-    const prepare = createCodexNativeMcpAppResultDetailsPreparer({
-      client: { request, getInstanceId: () => "client-hosted" } as unknown as CodexAppServerClient,
-      threadId: "thread-hosted",
-      attempt: createAttempt(),
-    });
+    const { client, request, prepare } = createFixture(
+      "codex_apps",
+      {
+        calendar_read: hostedTool({
+          connector_id: "calendar",
+          ui: { visibility: ["app", "model"] },
+        }),
+        calendar_model_only: hostedTool({
+          connector_id: "calendar",
+          ui: { visibility: ["model"] },
+        }),
+        calendar_shared: hostedTool({ connectorId: "calendar" }),
+        drive_delete: hostedTool({ connector_id: "drive", ui: { visibility: ["app"] } }),
+        unattributed: hostedTool({ ui: { visibility: ["app"] } }),
+      },
+      (params) => ({ originCallId: params.originCallId }),
+      "thread-hosted",
+    );
 
     const hostedItem = {
       id: "call-calendar",
-      type: "mcpToolCall",
       server: "codex_apps",
       tool: "calendar_read",
-      status: "completed",
       appContext: { connectorId: "calendar", resourceUri: "ui://calendar/widget.html" },
-      arguments: {},
-      result: { content: [{ type: "text", text: "Calendar ready." }] },
     };
-    await expect(prepare?.(hostedItem as never)).resolves.toBeDefined();
+    await expect(prepare(hostedItem)).resolves.toBeDefined();
 
     const previewParams = vi.mocked(prepareHarnessNativeMcpAppPreview).mock.lastCall?.[0];
     expect(previewParams?.allowedAppToolNames).toEqual(
       new Set(["calendar_read", "calendar_shared"]),
     );
     await expect(previewParams?.runtime.getCatalog()).resolves.toMatchObject({
+      servers: { codex_apps: { resources: { listChanged: true } } },
       tools: expect.arrayContaining([
         expect.objectContaining({ toolName: "calendar_model_only", uiVisibility: ["model"] }),
         expect.objectContaining({ toolName: "drive_delete", uiVisibility: ["app"] }),
       ]),
     });
-    await expect(previewParams?.runtime.listTools?.("codex_apps")).resolves.toMatchObject({
-      tools: expect.arrayContaining([
-        expect.objectContaining({
-          name: "calendar_model_only",
-          _meta: { connector_id: "calendar", ui: { visibility: ["model"] } },
-        }),
-      ]),
-    });
+    expect(
+      (await previewParams?.runtime.getCatalog())?.servers.codex_apps?.pluginId,
+    ).toBeUndefined();
+    expect(previewParams?.runtime.assertOwnerCurrent).toBeTypeOf("function");
+    await expect(
+      previewParams?.runtime.readResource?.("codex_apps", "fixture://hosted"),
+    ).resolves.toMatchObject({ contents: expect.any(Array) });
+    expect(request).toHaveBeenCalledWith(
+      "mcpServer/resource/read",
+      {
+        threadId: "thread-hosted",
+        originCallId: "call-calendar",
+        server: "codex_apps",
+        uri: "fixture://hosted",
+        connectorId: "calendar",
+      },
+      { assertCurrent: expect.any(Function) },
+    );
 
-    const previousResourceReadCount = request.mock.calls.filter(
-      ([method]) => method === "mcpServer/resource/read",
-    ).length;
+    const resourceReads = () =>
+      request.mock.calls.filter(([method]) => method === "mcpServer/resource/read");
+    const previousResourceReadCount = resourceReads().length;
     for (const tool of ["calendar_model_only", "drive_delete", "unattributed"]) {
       await expect(
-        prepare?.({ ...hostedItem, id: `call-denied-${tool}`, tool } as never),
+        prepare({ ...hostedItem, id: `call-denied-${tool}`, tool }),
       ).resolves.toBeUndefined();
     }
-    expect(
-      request.mock.calls.filter(([method]) => method === "mcpServer/resource/read"),
-    ).toHaveLength(previousResourceReadCount);
+    expect(resourceReads()).toHaveLength(previousResourceReadCount);
+    ownedClients.delete(client);
+    await expect(
+      previewParams?.runtime.readResource?.("codex_apps", "fixture://retired"),
+    ).rejects.toThrow("Native connection ended");
+    expect(resourceReads()).toHaveLength(previousResourceReadCount);
   });
 
   it("does not grant a hosted widget authority without an originating connector", async () => {
@@ -287,18 +298,12 @@ describe("Codex native MCP Apps", () => {
       attempt: createAttempt(),
     });
 
-    await expect(
-      prepare?.({
-        id: "call-unowned",
-        type: "mcpToolCall",
-        server: "codex_apps",
-        tool: "calendar_read",
-        status: "completed",
-        appContext: { resourceUri: "ui://calendar/widget.html" },
-        arguments: {},
-        result: { content: [{ type: "text", text: "Calendar ready." }] },
-      } as never),
-    ).resolves.toBeUndefined();
+    const item = appItem({
+      server: "codex_apps",
+      tool: "calendar_read",
+      appContext: { resourceUri: "ui://calendar/widget.html" },
+    });
+    await expect(prepare?.(item as never)).resolves.toBeUndefined();
     expect(request).not.toHaveBeenCalled();
   });
 });

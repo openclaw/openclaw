@@ -192,20 +192,11 @@ function requireMatchPassword() {
   }
 }
 
-function run(command, args, options = {}) {
+function run(command, args, { cwd } = {}) {
   runAndroidSigningCommandSync(command, args, {
-    cwd: options.cwd,
-    env: options.env || process.env,
-    stdio: options.stdio || "pipe",
-  });
-}
-
-function runText(command, args, options = {}) {
-  return runAndroidSigningCommandSync(command, args, {
-    cwd: options.cwd,
-    env: options.env || process.env,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
+    cwd,
+    env: process.env,
+    stdio: "pipe",
   });
 }
 
@@ -213,7 +204,16 @@ function cloneSigningRepo(manifest, workspace, materializedDir) {
   assertWorkspaceInsideMaterialized(workspace, materializedDir);
   fs.rmSync(workspace, { recursive: true, force: true });
   fs.mkdirSync(path.dirname(workspace), { recursive: true });
-  run("git", ["clone", "--branch", manifest.signingBranch, manifest.signingRepo, workspace]);
+  run("git", [
+    "clone",
+    "--depth=1",
+    "--no-local",
+    "--no-tags",
+    "--branch",
+    manifest.signingBranch,
+    manifest.signingRepo,
+    workspace,
+  ]);
 }
 
 function opensslCrypt({ decrypt, inputPath, outputPath }) {
@@ -448,7 +448,12 @@ function syncPush(manifest, options) {
   writeSigningRepoManifest(workspace, manifest);
 
   run("git", ["add", manifest.assetPath], { cwd: workspace });
-  const status = runText("git", ["status", "--porcelain"], { cwd: workspace }).trim();
+  const status = runAndroidSigningCommandSync("git", ["status", "--porcelain"], {
+    cwd: workspace,
+    env: process.env,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
   if (!status) {
     process.stdout.write("Android release signing assets were already up to date.\n");
     return;

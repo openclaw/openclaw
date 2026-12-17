@@ -6,6 +6,7 @@ import {
   LEGACY_IMPLICIT_AGENT_ID,
   normalizeAgentId,
 } from "../../routing/session-key.js";
+import { dedupeByKey } from "../../shared/dedupe-by-key.js";
 import { resolveAgentsDirFromSessionStorePath, resolveSessionStorePathCore } from "./paths.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 import type { SessionStoreTarget } from "./targets-collision.js";
@@ -20,13 +21,7 @@ const NON_FATAL_DISCOVERY_ERROR_CODES = new Set([
 ]);
 
 export function dedupeTargetsByStorePath(targets: SessionStoreTarget[]): SessionStoreTarget[] {
-  const deduped = new Map<string, SessionStoreTarget>();
-  for (const target of targets) {
-    if (!deduped.has(target.storePath)) {
-      deduped.set(target.storePath, target);
-    }
-  }
-  return [...deduped.values()];
+  return dedupeByKey(targets, (target) => target.storePath);
 }
 
 export function shouldSkipDiscoveryError(err: unknown): boolean {
@@ -35,7 +30,6 @@ export function shouldSkipDiscoveryError(err: unknown): boolean {
 }
 
 export function createRealAgentsRootResolver(): (agentsRoot: string) => string | undefined {
-  // Freeze successes and skippable failures for one discovery pass; each caller gets a fresh cache.
   const realAgentsRoots = new Map<string, string | undefined>();
   return (agentsRoot) => {
     if (realAgentsRoots.has(agentsRoot)) {
@@ -106,9 +100,6 @@ export function resolveValidatedDiscoveredStorePathSync(params: {
     }
   }
   const sqlitePath = resolveSqliteTargetFromSessionStorePath(storePath).path;
-  if (!sqlitePath) {
-    return undefined;
-  }
   return resolveValidatedManagedFilePathSync({
     agentsRoot: params.agentsRoot,
     filePath: sqlitePath,
@@ -164,8 +155,6 @@ export function toDiscoveredSessionStoreTarget(
   }
   return {
     agentId,
-    // Keep the actual on-disk store path so retired/manual agent dirs remain discoverable
-    // even if their directory name no longer round-trips through normalizeAgentId().
     storePath,
   };
 }

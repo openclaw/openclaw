@@ -1,0 +1,36 @@
+import { expect, it } from "vitest";
+import { resolveColdLoadLatency } from "../../scripts/lib/control-ui-bench-latency.ts";
+
+it("keeps explicit delivery overrides independent of profile selection", () => {
+  const input = {
+    profile: "live-fast",
+    latencyMs: "7",
+    frameGapMs: "2",
+    connectNotBeforeMs: "100",
+    methodLatencyMs: ["connect=15", "board.get=60", "connect=17"],
+    sidebarQueryLatencyMs: ["ownerFirst=90"],
+  };
+  const resolved = resolveColdLoadLatency(input);
+  expect(resolved).toMatchObject({
+    latencyProfile: "live-fast",
+    latencyMs: 7,
+    frameGapMs: 2,
+    connectNotBeforeMs: 100,
+    methodLatencyMs: { connect: 17, "board.get": 60, "chat.startup": 220 },
+    sidebarQueryLatencyMs: { ownerFirst: 90 },
+  });
+  expect(resolveColdLoadLatency({ ...input, methodLatencyMs: [] }).methodLatencyMs.connect).toBe(
+    41,
+  );
+});
+
+it("caps live-like transfer without changing the delivery floors", () => {
+  const input = { methodLatencyMs: [], sidebarQueryLatencyMs: [] };
+  const fast = resolveColdLoadLatency({ ...input, profile: "live-fast" });
+  expect(resolveColdLoadLatency({ ...input, profile: "live-capped" })).toEqual({
+    ...fast,
+    latencyProfile: "live-capped",
+    downloadKbps: 20_000,
+  });
+  expect(fast.downloadKbps).toBe(0);
+});

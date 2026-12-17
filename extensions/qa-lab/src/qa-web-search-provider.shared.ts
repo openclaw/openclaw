@@ -1,4 +1,3 @@
-// QA Lab web_search metadata shared by runtime and contract-only loading.
 import type { WebSearchProviderPlugin } from "openclaw/plugin-sdk/provider-web-search-contract";
 
 const QA_LAB_WEB_SEARCH_PROVIDER_ID = "qa-lab-search";
@@ -17,9 +16,6 @@ export function createQaLabWebSearchProviderBase(): Omit<WebSearchProviderPlugin
     credentialPath: "",
     inactiveSecretPaths: [],
     getCredentialValue: () => undefined,
-    setCredentialValue: (searchConfigTarget, value) => {
-      void searchConfigTarget;
-      void value;
-    },
+    setCredentialValue: () => {},
   };
 }

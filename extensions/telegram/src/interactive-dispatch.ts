@@ -5,10 +5,9 @@ import {
   type PluginConversationBindingRequestResult,
   type PluginInteractiveRegistration,
 } from "openclaw/plugin-sdk/plugin-runtime";
+import type { TelegramCallbackButton } from "./button-types.js";
 
-type TelegramInteractiveButtons = Array<
-  Array<{ text: string; callback_data: string; style?: "danger" | "success" | "primary" }>
->;
+type TelegramInteractiveButtons = TelegramCallbackButton[][];
 
 export type TelegramInteractiveHandlerContext = {
   channel: "telegram";
@@ -48,10 +47,6 @@ export type TelegramInteractiveHandlerContext = {
 
 export type TelegramInteractiveHandlerResult = {
   handled?: boolean;
-  /**
-   * Submit text through Telegram's normal inbound path after the callback handler
-   * returns, so plugin buttons can act like user-authored replies.
-   */
   submitText?: string;
 } | void;
 
@@ -73,16 +68,11 @@ const dispatchTelegramInteractive = createChannelInteractiveDispatcher<
   dispatchInteractiveKey: "callbackMessage",
 });
 
-export async function dispatchTelegramPluginInteractiveHandler(params: {
-  data: string;
-  callbackId: string;
-  ctx: Parameters<typeof dispatchTelegramInteractive>[0]["ctx"];
-  respond: TelegramInteractiveHandlerContext["respond"];
-  onMatched?: () => Promise<void> | void;
-  afterInvoke?: (result: TelegramInteractiveHandlerResult) => Promise<void> | void;
-}) {
+export async function dispatchTelegramPluginInteractiveHandler(
+  params: Omit<Parameters<typeof dispatchTelegramInteractive>[0], "dedupeId" | "conversation">,
+) {
   return await dispatchTelegramInteractive({
     ...params,
-    dedupeId: params.callbackId,
+    dedupeId: params.ctx.callbackId,
   });
 }

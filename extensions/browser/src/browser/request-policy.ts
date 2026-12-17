@@ -1,6 +1,3 @@
-/**
- * Request policy helpers for profile-aware Browser control server routes.
- */
 import {
   asNullableRecord,
   normalizeOptionalString,
@@ -20,7 +17,6 @@ export function isManagedOnlyBrowserRequest(params: BrowserRequestProfileParams)
   );
 }
 
-/** Normalizes route paths so mutation-policy checks compare stable slash forms. */
 export function normalizeBrowserRequestPath(value: string): string {
   const trimmed = value.trim();
   if (!trimmed) {
@@ -33,7 +29,6 @@ export function normalizeBrowserRequestPath(value: string): string {
   return withLeadingSlash.replace(/\/+$/, "");
 }
 
-/** Returns true when a control request mutates persistent browser profile state. */
 export function isPersistentBrowserProfileMutation(method: string, path: string): boolean {
   const normalizedPath = normalizeBrowserRequestPath(path);
   if (
@@ -47,11 +42,6 @@ export function isPersistentBrowserProfileMutation(method: string, path: string)
   return method === "DELETE" && /^\/profiles\/[^/]+$/.test(normalizedPath);
 }
 
-/**
- * Returns true for routes that only make sense on the host that owns the local
- * Keychain and Chrome-family profiles: system-profile listing and import. These
- * must be dispatched host-local and never proxied to a browser node.
- */
 export function isBrowserHostLocalRoute(method: string, path: string): boolean {
   const normalizedPath = normalizeBrowserRequestPath(path);
   return (
@@ -64,7 +54,6 @@ export function isBrowserHostLocalRoute(method: string, path: string): boolean {
   );
 }
 
-/** Resolves the requested profile from query, body, or route defaults. */
 export function resolveRequestedBrowserProfile(
   params: BrowserRequestProfileParams,
 ): string | undefined {

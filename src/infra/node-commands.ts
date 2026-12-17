@@ -1,4 +1,3 @@
-// Node tool command names shared by routing, auth, and approval surfaces.
 export const NODE_SYSTEM_RUN_COMMANDS = [
   "system.run.prepare",
   "system.run",
@@ -6,6 +5,7 @@ export const NODE_SYSTEM_RUN_COMMANDS = [
 ] as const;
 
 export const NODE_SYSTEM_NOTIFY_COMMAND = "system.notify";
+export const NODE_SYSTEM_RUN_PTY_CAPABILITY = "system.run.pty.v1";
 export const NODE_FS_LIST_DIR_COMMAND = "fs.listDir";
 export const NODE_TERMINAL_UPLOAD_COMMAND = "terminal.upload";
 export const NODE_FILE_COMMANDS = [NODE_FS_LIST_DIR_COMMAND, NODE_TERMINAL_UPLOAD_COMMAND];
@@ -16,6 +16,7 @@ export const NODE_BROWSER_PROXY_COMMANDS = [
   NODE_BROWSER_PROXY_UPLOAD_COMMAND,
 ] as const;
 export const NODE_MCP_TOOLS_CALL_COMMAND = "mcp.tools.call.v1";
+export const NODE_MCP_ELICITATION_CAPABILITY = "node-mcp-elicitation-v1";
 export const NODE_AGENT_CLI_CLAUDE_RUN_COMMAND = "agent.cli.claude.run.v1";
 export const NODE_DEVICE_APPS_COMMAND = "device.apps";
 
@@ -23,6 +24,7 @@ export const NODE_WORKER_BUNDLE_INSTALL_COMMAND = "worker.bundle.install.v1";
 export const NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND = "worker.launch.v1";
 export const NODE_WORKER_SUPERVISOR_STATUS_COMMAND = "worker.status.v1";
 export const NODE_WORKER_SUPERVISOR_CANCEL_COMMAND = "worker.cancel.v1";
+export const NODE_WORKER_PROCESSES_COMMAND = "worker.processes.v1";
 export const NODE_WORKER_ENVIRONMENT_STOP_COMMAND = "worker.environment.stop.v1";
 export const NODE_WORKER_WORKSPACE_EXEC_COMMAND = "worker.workspace.exec.v1";
 export const NODE_WORKER_WORKSPACE_PREPARE_COMMAND = "worker.workspace.prepare.v1";
@@ -38,6 +40,7 @@ export const NODE_WORKER_PRIVATE_COMMANDS = [
   NODE_WORKER_SUPERVISOR_STATUS_COMMAND,
   NODE_WORKER_SUPERVISOR_CANCEL_COMMAND,
   NODE_WORKER_ENVIRONMENT_STOP_COMMAND,
+  NODE_WORKER_PROCESSES_COMMAND,
   NODE_WORKER_WORKSPACE_EXEC_COMMAND,
   NODE_WORKER_WORKSPACE_PREPARE_COMMAND,
   NODE_WORKER_WORKSPACE_RETAIN_COMMAND,
@@ -49,7 +52,6 @@ export const NODE_WORKER_PRIVATE_COMMANDS = [
 
 const PRIVATE_NODE_INVOKE_COMMAND_SET = new Set<string>(NODE_WORKER_PRIVATE_COMMANDS);
 
-/** Private node controls are never part of advertised or operator-invocable command surfaces. */
 export function isPrivateNodeInvokeCommand(command: unknown): boolean {
   return typeof command === "string" && PRIVATE_NODE_INVOKE_COMMAND_SET.has(command.trim());
 }
@@ -58,8 +60,6 @@ export function filterPublicNodeCommands(commands: readonly string[]): string[] 
   return commands.filter((command) => !isPrivateNodeInvokeCommand(command));
 }
 
-// Node duplex heartbeats must arrive before the Gateway relay declares the
-// invoke idle, so both processes share this timeout contract.
 export const NODE_DUPLEX_INVOKE_IDLE_TIMEOUT_MS = 30_000;
 
 export const NODE_EXEC_APPROVALS_COMMANDS = [
@@ -67,7 +67,6 @@ export const NODE_EXEC_APPROVALS_COMMANDS = [
   "system.execApprovals.set",
 ] as const;
 
-// Direct node.invoke and pairing approval share this admin-only subset.
 const NODE_ADMIN_ONLY_INVOKE_COMMANDS = [
   ...NODE_BROWSER_PROXY_COMMANDS,
   NODE_FS_LIST_DIR_COMMAND,
@@ -76,12 +75,10 @@ const NODE_ADMIN_ONLY_INVOKE_COMMANDS = [
 
 const NODE_ADMIN_ONLY_INVOKE_COMMAND_SET = new Set<string>(NODE_ADMIN_ONLY_INVOKE_COMMANDS);
 
-/** Returns true when direct node invocation crosses an admin-only host boundary. */
 export function isAdminOnlyNodeInvokeCommand(command: unknown): boolean {
   return typeof command === "string" && NODE_ADMIN_ONLY_INVOKE_COMMAND_SET.has(command);
 }
 
-/** Returns true for every versioned Browser node proxy command. */
 export function isBrowserProxyNodeInvokeCommand(command: unknown): boolean {
   return (
     typeof command === "string" &&
@@ -93,5 +90,4 @@ export const NODE_MCP_TOOL_CALL_TIMEOUT_MS = 120_000;
 export const NODE_MCP_TOOL_CALL_GATEWAY_TIMEOUT_MS = NODE_MCP_TOOL_CALL_TIMEOUT_MS + 5_000;
 
 export const NODE_PLUGIN_TOOL_CALL_TIMEOUT_MS = 30_000;
-// Leave the Gateway time to return the node's structured timeout and dispatch status.
 export const NODE_PLUGIN_TOOL_CALL_GATEWAY_TIMEOUT_MS = NODE_PLUGIN_TOOL_CALL_TIMEOUT_MS + 5_000;

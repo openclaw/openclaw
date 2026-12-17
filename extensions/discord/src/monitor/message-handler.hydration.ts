@@ -51,8 +51,6 @@ function resolveReferencedMessagePayloadState(message: Message): ReferencedMessa
     return "invalid";
   }
   const reply = message.referencedMessage;
-  // A matching ID can still carry an empty nested payload; recover the selected
-  // message before treating that absence as the user's intended reply context.
   return reply?.author &&
     (resolveDiscordMessageText(reply, { includeForwarded: true }) ||
       reply.attachments.length > 0 ||
@@ -61,11 +59,9 @@ function resolveReferencedMessagePayloadState(message: Message): ReferencedMessa
     : "missing";
 }
 
-async function hydrateDiscordReplyReference(params: {
-  client: Pick<Client, "rest" | "fetchUser">;
-  message: Message;
-  messageChannelId: string;
-}): Promise<Message> {
+async function hydrateDiscordReplyReference(
+  params: Parameters<typeof hydrateDiscordMessageIfNeeded>[0],
+): Promise<Message> {
   const payloadState = resolveReferencedMessagePayloadState(params.message);
   if (payloadState === "complete") {
     return params.message;
@@ -82,8 +78,6 @@ async function hydrateDiscordReplyReference(params: {
       referencedChannelId,
       referencedMessageId,
     );
-    // Discord may omit referenced_message from both Gateway and REST reply payloads.
-    // Attach the canonical referenced fetch so downstream reply context stays bounded.
     return new Message(params.client, {
       ...params.message.rawData,
       referenced_message: referenced,
@@ -93,7 +87,6 @@ async function hydrateDiscordReplyReference(params: {
       `discord: failed to hydrate referenced message ${referencedMessageId}: ${String(err)}`,
     );
     if (payloadState === "invalid") {
-      // A mismatched nested payload must never become reply context for another message.
       return new Message(params.client, {
         ...params.message.rawData,
         referenced_message: null,
@@ -103,7 +96,7 @@ async function hydrateDiscordReplyReference(params: {
   }
 }
 
-type DiscordMessageHydrationOutcome =
+export type DiscordMessageHydrationOutcome =
   | { kind: "authoritative"; message: Message }
   | { kind: "unavailable"; message: Message };
 
@@ -120,7 +113,6 @@ export async function hydrateDiscordMessageIfNeeded(params: {
         params.messageChannelId,
         params.message.id,
       );
-      logVerbose(`discord: hydrated inbound payload via REST for ${params.message.id}`);
       hydrated = new Message(params.client, {
         ...(params.message.partial ? {} : params.message.rawData),
         ...fetched,

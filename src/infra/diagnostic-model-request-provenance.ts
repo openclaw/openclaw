@@ -1,3 +1,5 @@
+import type { SessionControllerWatchdogAttempt } from "../sessions/session-controller.watchdog.js";
+
 export type CoreModelRequestOwnerGeneration = object;
 
 export type DiagnosticEmbeddedRunOwner = Readonly<{
@@ -6,6 +8,7 @@ export type DiagnosticEmbeddedRunOwner = Readonly<{
   sessionId: string;
   sessionKey?: string;
   workKey: string;
+  watchdogAttempt?: SessionControllerWatchdogAttempt;
 }>;
 
 type CoreModelRequestLifecycleEvent = {
@@ -27,7 +30,6 @@ export const CORE_MODEL_REQUEST_LIFECYCLE_METADATA_KEY = "coreModelRequestLifecy
 
 const coreModelRequestLifecycleEvents = new WeakMap<object, CoreModelRequestLifecycleProvenance>();
 
-// Exact event and generation identity are core-only authority; payload fields cannot forge either.
 export function markCoreModelRequestLifecycleDiagnosticEvent<
   T extends CoreModelRequestLifecycleEvent,
 >(event: T, provenance: CoreModelRequestLifecycleProvenance): T {

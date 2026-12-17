@@ -27,4 +27,5 @@ export type ServiceConfigIssue = {
   detail?: string;
   environmentKeys?: string[];
   level?: "recommended" | "aggressive";
+  repair?: "host";
 };

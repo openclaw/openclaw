@@ -9,12 +9,15 @@ export function usesOwnRunQuestionAccess(client: GatewayClient | null): boolean 
   );
 }
 
-/** Select the original person before liveness reads; full session authorization still follows. */
 export function canSelectQuestion(
   manager: QuestionManager,
   id: string,
   client: GatewayClient | null,
 ): boolean {
+  const decisionAccess = manager.observe(id)?.authorizeClient;
+  if (decisionAccess) {
+    return decisionAccess(client);
+  }
   return (
     !usesOwnRunQuestionAccess(client) ||
     manager.observe(id)?.sessionAccess?.canSelect(client) === true

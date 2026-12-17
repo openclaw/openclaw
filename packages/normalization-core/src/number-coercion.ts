@@ -1,23 +1,24 @@
 import { normalizeOptionalString } from "./string-coerce.ts";
 
-/** Returns a number only when the input is already finite. */
 export function asFiniteNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
-/** Returns a finite number only when it is greater than zero. */
 export function asPositiveFiniteNumber(value: unknown): number | undefined {
   const number = asFiniteNumber(value);
   return number && number > 0 ? number : undefined;
 }
 
-/** Returns a finite number only when it is zero or greater. */
+export function floorPositiveFiniteNumber(value: unknown): number | undefined {
+  const number = asPositiveFiniteNumber(value);
+  return number === undefined ? undefined : Math.floor(number);
+}
+
 export function asNonNegativeFiniteNumber(value: unknown): number | undefined {
   const number = asFiniteNumber(value);
   return number && number < 0 ? undefined : number;
 }
 
-/** Returns a finite number only when it satisfies the supplied inclusive/exclusive bounds. */
 export function asFiniteNumberInRange(
   value: unknown,
   range: {
@@ -44,7 +45,6 @@ export function asFiniteNumberInRange(
   return number;
 }
 
-/** Returns a safe integer only when it satisfies the supplied inclusive bounds. */
 export function asSafeIntegerInRange(
   value: unknown,
   range: {
@@ -64,12 +64,10 @@ export function asSafeIntegerInRange(
   return value;
 }
 
-/** Parses finite numbers from number values or strict numeric string tokens. */
 export function parseFiniteNumber(value: unknown): number | undefined {
   return parseStrictFiniteNumber(value);
 }
 
-/** Parses only safe integer numbers or base-10 integer strings. */
 export function parseStrictInteger(value: unknown): number | undefined {
   if (typeof value === "number") {
     return Number.isSafeInteger(value) ? value : undefined;
@@ -82,7 +80,6 @@ export function parseStrictInteger(value: unknown): number | undefined {
   return Number.isSafeInteger(parsed) ? parsed : undefined;
 }
 
-/** Parses only finite decimal/scientific string tokens, rejecting partial numbers. */
 export function parseStrictFiniteNumber(value: unknown): number | undefined {
   if (typeof value === "number") {
     return asFiniteNumber(value);
@@ -94,21 +91,23 @@ export function parseStrictFiniteNumber(value: unknown): number | undefined {
   return asFiniteNumber(Number(normalized));
 }
 
-/** Returns positive safe integers without string coercion. */
 export function asPositiveSafeInteger(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
-/** Conservative upper bound for Node timer delays. */
+export function asPositiveInteger(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : undefined;
+}
+
+export function asNonNegativeInteger(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined;
+}
+
 export const MAX_TIMER_TIMEOUT_MS = 2_147_000_000;
-/** Timer bound expressed in whole seconds for env/config inputs. */
 export const MAX_TIMER_TIMEOUT_SECONDS = Math.floor(MAX_TIMER_TIMEOUT_MS / 1000);
-/** Largest timestamp accepted by JavaScript Date. */
 export const MAX_DATE_TIMESTAMP_MS = 8_640_000_000_000_000;
-/** Fallback ISO value for invalid timestamp inputs. */
 export const UNIX_EPOCH_ISO_STRING = "1970-01-01T00:00:00.000Z";
 
-/** Returns a Date-valid millisecond timestamp. */
 export function asDateTimestampMs(value: unknown): number | undefined {
   return asFiniteNumberInRange(value, {
     min: -MAX_DATE_TIMESTAMP_MS,
@@ -116,17 +115,14 @@ export function asDateTimestampMs(value: unknown): number | undefined {
   });
 }
 
-/** Parses Date-valid timestamp strings using JavaScript date-string semantics. */
 export function parseDateStringTimestampMs(value: unknown): number | undefined {
   return typeof value === "string" ? asDateTimestampMs(Date.parse(value)) : undefined;
 }
 
-/** Reads finite numbers as milliseconds and parses strings using date-string semantics. */
 export function parseDateFirstTimestampMs(value: unknown): number | undefined {
   return typeof value === "number" ? asFiniteNumber(value) : parseDateStringTimestampMs(value);
 }
 
-/** Checks whether a Date-valid timestamp is after the supplied/current time. */
 export function isFutureDateTimestampMs(
   value: unknown,
   opts: { nowMs?: number } = {},
@@ -136,13 +132,11 @@ export function isFutureDateTimestampMs(
   return timestampMs !== undefined && nowMs !== undefined && timestampMs > nowMs;
 }
 
-/** Converts Date-valid millisecond timestamps to ISO strings. */
 export function timestampMsToIsoString(value: unknown): string | undefined {
   const timestampMs = asDateTimestampMs(value);
   return timestampMs === undefined ? undefined : new Date(timestampMs).toISOString();
 }
 
-/** Resolves a Date-valid timestamp with a Date-valid fallback. */
 export function resolveDateTimestampMs(
   value: unknown,
   fallbackValue: unknown = Date.now(),
@@ -150,7 +144,6 @@ export function resolveDateTimestampMs(
   return asDateTimestampMs(value) ?? asDateTimestampMs(fallbackValue) ?? 0;
 }
 
-/** Resolves a Date-valid timestamp to ISO, falling back to Unix epoch if needed. */
 export function resolveTimestampMsToIsoString(
   value: unknown,
   fallbackValue: unknown = Date.now(),
@@ -160,7 +153,6 @@ export function resolveTimestampMsToIsoString(
   );
 }
 
-/** Formats Date-valid timestamps for filenames by replacing colon separators. */
 export function timestampMsToIsoFileStamp(
   value: unknown,
   fallbackValue: unknown = Date.now(),
@@ -168,7 +160,6 @@ export function timestampMsToIsoFileStamp(
   return resolveTimestampMsToIsoString(value, fallbackValue).replaceAll(":", "-");
 }
 
-/** Clamps finite millisecond values into the Node-safe timer range. */
 export function clampTimerTimeoutMs(valueMs: unknown, minMs = 1): number | undefined {
   const value = asFiniteNumber(valueMs);
   if (value === undefined) {
@@ -178,7 +169,6 @@ export function clampTimerTimeoutMs(valueMs: unknown, minMs = 1): number | undef
   return Math.min(Math.max(Math.floor(value), min), MAX_TIMER_TIMEOUT_MS);
 }
 
-/** Clamps positive finite millisecond values into the Node-safe timer range. */
 export function clampPositiveTimerTimeoutMs(valueMs: unknown): number | undefined {
   const value = asFiniteNumber(valueMs);
   if (value === undefined || value <= 0) {
@@ -187,12 +177,10 @@ export function clampPositiveTimerTimeoutMs(valueMs: unknown): number | undefine
   return clampTimerTimeoutMs(value);
 }
 
-/** Resolves a positive timer timeout or falls back through safe timer clamping. */
 export function resolvePositiveTimerTimeoutMs(valueMs: unknown, fallbackMs: number): number {
   return clampPositiveTimerTimeoutMs(valueMs) ?? resolveTimerTimeoutMs(fallbackMs, 1);
 }
 
-/** Resolves arbitrary timeout input with fallback and minimum timer bounds. */
 export function resolveTimerTimeoutMs(valueMs: unknown, fallbackMs: number, minMs = 1): number {
   const value = asFiniteNumber(valueMs) ?? asFiniteNumber(fallbackMs);
   const min = Math.max(0, Math.floor(minMs));
@@ -202,7 +190,6 @@ export function resolveTimerTimeoutMs(valueMs: unknown, fallbackMs: number, minM
   return Math.min(Math.max(Math.floor(value), min), MAX_TIMER_TIMEOUT_MS);
 }
 
-/** Adds grace time to a finite timeout and clamps the result to Node-safe bounds. */
 export function addTimerTimeoutGraceMs(timeoutMs: unknown, graceMs = 5_000): number | undefined {
   const timeout = asFiniteNumber(timeoutMs);
   const grace = asFiniteNumber(graceMs);
@@ -213,7 +200,6 @@ export function addTimerTimeoutGraceMs(timeoutMs: unknown, graceMs = 5_000): num
   return Number.isFinite(withGrace) ? clampTimerTimeoutMs(withGrace) : MAX_TIMER_TIMEOUT_MS;
 }
 
-/** Converts finite positive seconds to Node-safe milliseconds. */
 export function finiteSecondsToTimerSafeMilliseconds(
   value: unknown,
   opts: { floorSeconds?: boolean } = {},
@@ -230,7 +216,6 @@ export function finiteSecondsToTimerSafeMilliseconds(
   return milliseconds > 0 ? milliseconds : undefined;
 }
 
-/** Resolves an integer option from finite numeric input or fallback, then clamps bounds. */
 export function resolveIntegerOption(
   value: unknown,
   fallback: number,
@@ -245,7 +230,6 @@ export function resolveIntegerOption(
   return range.max === undefined ? minBounded : Math.min(range.max, minBounded);
 }
 
-/** Resolves an optional integer option, returning undefined for non-finite input. */
 export function resolveOptionalIntegerOption(
   value: unknown,
   range: {
@@ -259,18 +243,15 @@ export function resolveOptionalIntegerOption(
   return resolveIntegerOption(value, value, range);
 }
 
-/** Resolves an integer option with a non-negative lower bound. */
 export function resolveNonNegativeIntegerOption(value: unknown, fallback: number): number {
   return resolveIntegerOption(value, fallback, { min: 0 });
 }
 
-/** Parses strict positive integer values from numbers or strings. */
 export function parseStrictPositiveInteger(value: unknown): number | undefined {
   const parsed = parseStrictInteger(value);
   return parsed !== undefined && parsed > 0 ? parsed : undefined;
 }
 
-/** Parses strict non-negative integer values from numbers or strings. */
 export function parseStrictNonNegativeInteger(value: unknown): number | undefined {
   const parsed = parseStrictInteger(value);
   return parsed !== undefined && parsed >= 0 ? parsed : undefined;
@@ -281,17 +262,14 @@ function safeMillisecondsFromSeconds(seconds: number | undefined): number | unde
   return Number.isSafeInteger(milliseconds) ? milliseconds : undefined;
 }
 
-/** Converts strict positive seconds to safe millisecond counts. */
 export function positiveSecondsToSafeMilliseconds(value: unknown): number | undefined {
   return safeMillisecondsFromSeconds(parseStrictPositiveInteger(value));
 }
 
-/** Converts strict non-negative seconds to safe millisecond counts. */
 export function nonNegativeSecondsToSafeMilliseconds(value: unknown): number | undefined {
   return safeMillisecondsFromSeconds(parseStrictNonNegativeInteger(value));
 }
 
-/** Resolves an absolute expiration timestamp from a positive duration in milliseconds. */
 export function resolveExpiresAtMsFromDurationMs(
   value: unknown,
   opts: { nowMs?: number; bufferMs?: number; minRemainingMs?: number } = {},
@@ -320,7 +298,6 @@ export function resolveExpiresAtMsFromDurationMs(
   return Math.max(expiresAt, minExpiresAt);
 }
 
-/** Resolves an absolute expiration timestamp from a positive duration in seconds. */
 export function resolveExpiresAtMsFromDurationSeconds(
   value: unknown,
   opts: { nowMs?: number; bufferMs?: number; minRemainingMs?: number } = {},
@@ -329,7 +306,6 @@ export function resolveExpiresAtMsFromDurationSeconds(
   return durationMs === undefined ? undefined : resolveExpiresAtMsFromDurationMs(durationMs, opts);
 }
 
-/** Resolves an absolute expiration timestamp from Unix epoch seconds. */
 export function resolveExpiresAtMsFromEpochSeconds(
   value: unknown,
   opts: { bufferMs?: number; maxMs?: number } = {},
@@ -349,7 +325,6 @@ export function resolveExpiresAtMsFromEpochSeconds(
   return maxMs === undefined || expiresAt <= maxMs ? expiresAt : undefined;
 }
 
-/** Resolves expiration input that may be relative seconds, epoch seconds, or epoch milliseconds. */
 export function resolveExpiresAtMsFromDurationOrEpoch(
   value: unknown,
   opts: {

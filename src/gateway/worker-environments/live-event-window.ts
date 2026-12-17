@@ -5,6 +5,7 @@ import {
   type WorkerLiveTrajectoryRecorder,
 } from "./live-event-projection.js";
 import type { WorkerTurnTranscriptSource } from "./placement-turn-claim-events.js";
+import type { WorkerReplyMediaPreparer } from "./worker-reply-media.types.js";
 import type { WorkerTurnLiveEventOwner } from "./worker-turn-run-owner.js";
 
 export type PendingLiveEvent = {
@@ -12,6 +13,7 @@ export type PendingLiveEvent = {
   sizeBytes: number;
   recordApplied?: (event: WorkerLiveEventParams["event"]) => void;
   runOwner?: WorkerTurnLiveEventOwner;
+  prepareReplyMedia?: WorkerReplyMediaPreparer;
   source: WorkerTurnTranscriptSource;
 };
 
@@ -21,7 +23,10 @@ export type OwnedLiveRun = {
   emissionMode: "exclusive" | "shared";
   lifecycleGeneration: string;
   trajectoryRecorder: WorkerLiveTrajectoryRecorder;
-  toolArgsByCallId: Map<string, unknown>;
+  openToolCalls: Map<
+    string,
+    { args: unknown; displayedByParent: boolean; dispatchedTool?: string }
+  >;
 };
 
 export type WorkerLiveCredentialRotation = Readonly<
@@ -71,8 +76,6 @@ export function hasReachableBufferedTerminal(
   countedRunIds: ReadonlySet<string>,
   windowSize: number,
 ): boolean {
-  // Borrow one source-ended slot only when this ordered drain can reach that
-  // active run's terminal without claiming another new run first.
   for (let seq = window.ackedSeq + 2; seq <= window.ackedSeq + windowSize; seq += 1) {
     const pending = window.pending.get(seq);
     if (!pending) {
@@ -86,14 +89,12 @@ export function hasReachableBufferedTerminal(
       continue;
     }
     if (pendingRunId !== admittedRunId) {
-      // Another new run would consume the borrowed slot before the terminal.
       return false;
     }
   }
   return false;
 }
 
-// Durable credential renewal keeps the same owner epoch and replay cursor.
 export function rotateWorkerLiveEventCredential(
   window: LiveEventWindow | undefined,
   rotation: WorkerLiveCredentialRotation,
@@ -121,9 +122,6 @@ export function rotateWorkerLiveEventCredential(
       ) {
         return false;
       }
-      // A per-turn credential is an unforgeable process boundary. Retire only
-      // the prior process's transient state and rewind previews to the durable
-      // ACK cursor; cron may intentionally reuse its durable run id.
       for (const [runId, owned] of window.activeRuns) {
         releaseAgentRunContext(runId, owned.claimId);
       }

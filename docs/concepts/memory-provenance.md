@@ -75,6 +75,10 @@ Three records serve different purposes:
 | Entry origins         | Tracked entry | Session ingestion, backfill, and consolidation | Finding entries derived from a selected session |
 | Curated-write records | Memory file   | The memory write observer                      | Identifying files to review during a purge      |
 
+Curated-write lookups read only the requested physical workspace. Corrupt JSON
+in another workspace's records does not block that lookup; corrupt JSON in a
+live record in the selected workspace still reports a storage error.
+
 [Chunk provenance](/concepts/memory-architecture#provenance-every-memory-knows-where-it-came-from)
 describes the origin class and session kind. Entry origins instead associate
 an entry key with an agent and source session in SQLite. Promotion markers in
@@ -217,6 +221,10 @@ historical session backfill, and transcript indexing, including
 `memory index --force`, check these records. Automatic ingestion records the
 reason `forgotten`.
 
+Transcript updates check forgotten-session membership only for the selected
+sessions. Startup catch-up, dreaming, and backfill check their candidates in
+bounded batches, preserving exclusions across the complete selection.
+
 The memory plugin coordinates purges with its staging and file mutations.
 A pending dream narrative is skipped if its tracked source entries or prior
 diary context were removed before publication. This does not retroactively
@@ -252,7 +260,8 @@ or hook source. Keep an admission rule for future matching sessions, within
   not delete a file or identify contributing lines. Supported write/edit/patch
   transcript records supplement the latest file-level observer record, but
   can include unsuccessful attempts. Arbitrary shell writes and external edits
-  are not fully tracked.
+  are not fully tracked. See [Freeform edits and quarantine](#freeform-edits-and-quarantine)
+  for how they affect the file's trust record.
 - **Paraphrases and other copies.** Exact corpus quotations can be removed,
   but untracked paraphrases, exports, external backups, other plugins' stores,
   and independently copied files are outside this cleanup. A reported curated
@@ -263,6 +272,106 @@ or hook source. Keep an admission rule for future matching sessions, within
 
 An empty preview means no more artifacts were found by those selectors and
 matching rules. It is not a certificate that no related information remains.
+
+## Freeform edits and quarantine
+
+Root `MEMORY.md`, `USER.md`, and personal `users/<profile-id>/USER.md` keep
+one trust record per file with the file hash, origin class, time, and session
+of the latest tracked write. Tracked writes are the agent `write`, `edit`, and
+`apply_patch` tools, dreaming promotion, and `memory forget` rewrites.
+
+| Source                                                         | When a tracked agent write records `untrusted`                                                                     |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Sender                                                         | From the start of a non-owner turn. In groups, OpenClaw checks who started the turn.                               |
+| `web_search`, `web_fetch`, `browser`, or `decision_evaluate`   | After a tool result, even in an owner turn.                                                                        |
+| [Bundle MCP tools](/plugins/bundles#mcp-for-embedded-openclaw) | After a tool result, except from a local stdio tool that declares `openWorldHint: false`.                          |
+| Tool Search                                                    | After a call to a network-marked tool, or when `tool_search` or `tool_describe` returns an external catalog entry. |
+| [Code Mode](/tools/code-mode)                                  | After OpenClaw receives a cell result marked as network-sourced.                                                   |
+| [Plugin tools](/plugins/tool-plugins#network-sourced-results)  | After a tool returns content marked as network-sourced.                                                            |
+
+Tool Search and Code Mode can discover a local stdio tool that declares
+`openWorldHint: false` without marking the turn. A lookup that also returns
+an external entry or shared server instructions still marks the result. In
+Code Mode this applies when a cell reads or returns metadata, or reads or
+lists a declaration covering those sources. An unused search handle adds no marker.
+
+Network-marked execution errors count too. OpenClaw's own preflight refusals
+and the caller's cancellation reason add no marker. A local file read adds none
+either. Explicit `memory_get` and `memory_search` still return quarantined notes;
+their contents keep subsequent tracked writes `untrusted` for that turn. On
+restart, an unsettled recall, dispatcher, or Code Mode result stays untrusted
+when its saved details cannot establish a clean source. A completed OpenAI
+Responses hosted web search marks later writes in the same turn as `untrusted`.
+Merely making search available does not. Other provider-native searches depend
+on what their integration reports.
+
+A user message that starts a new run clears the previous run's marker.
+Retrying or steering an active run keeps its marker for later writes.
+Existing file trust records still apply.
+
+A settled curated-file record applies only to the exact content it hashed. A Control UI save, a
+shell command, an editor, git, or a sync client changes the file without a
+tracked write, so the record no longer matches and counts as no record: the
+file is owner-controlled again. A tracked write on top of unchanged
+`untrusted` content keeps the file `untrusted`, including dreaming promotion
+and `memory forget` rewrites.
+
+Automatic context excludes one of these files while its content is exactly
+what an `untrusted` write produced. To restore it, review the file and save
+any edit in the Control UI or an editor. Saving identical content does not
+restore it; a one-character change does.
+
+Sandbox writes update these records only when they change the actual file on
+the Gateway host. Shared mounts keep the same provenance behavior. Writing,
+renaming, or deleting a separate remote copy leaves the local file's record
+unchanged, even when the paths match. Supported imports and synchronization
+continue to record local changes through their existing rules.
+
+A configured canonical remote workspace has its own durable provenance records.
+Gateway freezes the workspace's legacy records before a local mutation can
+replace them. Canonical resources inherit that snapshot, preserving
+quarantine during an upgrade or workspace move. Each remote resource has its own
+bounded ledger, so inheritance does not consume the local ledger's remaining
+capacity. Rebinding that workspace to a different resource does not copy later
+host-only records into it. Subsequent remote writes,
+deletions, and restarts do not change the local copy's records. Automatic context
+classifies the bytes served by the current workspace binding.
+Previously selected canonical remote resources remain identifiable after a
+Gateway restart. OpenShell continues to record authorized memory mutations to
+those resources; retaining their identities does not grant access to them.
+When a provider declares that its resource shares a physical Gateway directory,
+host writes update both ledgers, including while the remote reader is disconnected.
+Tracked host-file deletions retain a recovery cutoff for that physical file.
+The provenance owner orders observations independently of caller timestamps, so
+a reconnecting shared resource cannot revive older quarantine after tracked
+deletion and owner recreation. A new untrusted write still creates quarantine.
+Writes that begin during recovery retain their classification; repeat the tracked
+recovery if a concurrent write leaves the file quarantined.
+Separate remote copies retain their own history.
+Canonical sandbox writes use the sandbox transport for provenance reads and
+settlement. Older releases
+without these resource identities retain their earlier remote-memory behavior;
+use a matching pre-upgrade state backup when rolling back to one of those builds.
+An unresolved untrusted write keeps changed bytes quarantined even if an
+interruption left only part of the intended content. An external edit cannot
+prove which bytes that interrupted write published, so the usual edit-and-save
+recovery does not apply until the write is settled. To recover, keep a reviewed
+copy outside the affected workspace, use a tracked file deletion to remove the
+affected file, and recreate it in a new owner-directed run from the reviewed
+copy. The confirmed absent file receives the new writer's provenance.
+
+Daily `memory/*.md` files stay quarantined: once a memory flush records a
+daily file as `untrusted`, its lines stay out of promotion even after an edit.
+
+To detect an excluded file:
+
+- The Gateway log contains `excluding MEMORY.md from automatic memory context:
+  memory provenance is untrusted` (or `USER.md`), once per file and process.
+- `openclaw doctor` reports the check `core/doctor/memory-provenance` with the
+  file (including personal `users/<profile-id>/USER.md` files), the origin
+  class, and the time and session of the last recorded tracked write. The
+  record names only the latest tracked write, not necessarily the write that
+  quarantined the file.
 
 ## Purging a person or a source end to end
 

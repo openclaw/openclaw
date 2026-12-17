@@ -1,6 +1,6 @@
+import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 import { isSlackSetupAccountConfigured } from "./account-configured.js";
 import type { ResolvedSlackAccount } from "./accounts.js";
-import type { ChannelPlugin } from "./channel-api.js";
 import { slackBaseConfigAdapter } from "./config-adapter.js";
 import { SlackChannelConfigSchema } from "./config-schema.js";
 import { slackSetupContract, createSlackSetupWizardProxy } from "./setup-core.js";
@@ -26,6 +26,7 @@ export const slackSetupPlugin: ChannelPlugin<ResolvedSlackAccount> = {
     reactions: true,
     threads: true,
     media: true,
+    mediaMaxMb: { inbound: 1024 },
     nativeCommands: true,
   },
   commands: {
@@ -38,10 +39,11 @@ export const slackSetupPlugin: ChannelPlugin<ResolvedSlackAccount> = {
     blockStreamingCoalesceDefaults: { minChars: 1500, idleMs: 1000 },
   },
   reload: {
-    configPrefixes: ["channels.slack"],
+    configPrefixes: ["channels.slack", "approvals.plugin.slack"],
     noopPrefixes: [
       "messages.inbound",
       "messages.ackReactionScope",
+      "agents.defaults.mediaMaxMb",
       ...["channels.slack", "channels.slack.accounts.*"].flatMap((prefix) =>
         [
           "dm.enabled",
@@ -61,6 +63,7 @@ export const slackSetupPlugin: ChannelPlugin<ResolvedSlackAccount> = {
           "dmHistoryLimit",
           "dms",
           "textChunkLimit",
+          "mediaMaxMb",
           "streaming",
           "typingReaction",
           "ackReaction",

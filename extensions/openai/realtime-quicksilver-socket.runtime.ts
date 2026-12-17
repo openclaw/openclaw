@@ -22,10 +22,11 @@ import {
   type QuicksilverSocketMediaOptions,
   type QuicksilverSocketMessage,
 } from "./realtime-quicksilver-socket.shared.js";
+import { isOpenAIGptLiveApiModel } from "./realtime-quicksilver.js";
 
-/** Worker-only media owner. Admission and agent delegation never enter this module. */
 export class OpenAIQuicksilverSocketRuntime {
   private readonly audio: OpenAIQuicksilverAudioAdapter;
+  private readonly paceInputAudio: boolean;
   private readonly pending = new OpenAIQuicksilverPendingAudio();
   private output: ReturnType<typeof createRealtimeVoiceAudioPortSender> | undefined;
   private readonly clock = new OpenAIQuicksilverAudioClock(() => {
@@ -50,6 +51,14 @@ export class OpenAIQuicksilverSocketRuntime {
     private readonly dispose: () => void,
     private readonly bufferedAmount: () => number,
   ) {
+    this.paceInputAudio =
+      media.paced &&
+      !(
+        isOpenAIGptLiveApiModel(media.model) &&
+        media.audioFormat?.encoding === "g711_ulaw" &&
+        media.audioFormat.sampleRateHz === 8_000 &&
+        media.audioFormat.channels === 1
+      );
     this.audio = new OpenAIQuicksilverAudioAdapter({
       audioFormat: media.audioFormat,
       onAudio: (audio) => this.enqueue({ type: "audio", audio }),
@@ -83,37 +92,29 @@ export class OpenAIQuicksilverSocketRuntime {
       this.output = output;
       return;
     }
-    if (command.type === "close") {
+    if (command.type === "close" || command.type === "stop-audio") {
       this.stopAudio();
-      this.socket.close(command.code, command.reason);
+      if (command.type === "close") {
+        this.socket.close(command.code, command.reason);
+      }
       return;
     }
-    if (command.type === "stop-audio") {
-      this.stopAudio();
-      return;
-    }
-    if (command.type === "audio") {
+    if (command.type === "audio" || command.type === "send") {
       try {
-        if (!this.mediaStopped && !this.closed && !this.failed) {
+        if (command.type === "send") {
+          this.send(command.payload);
+        } else if (!this.mediaStopped && !this.closed && !this.failed) {
           const pcm = this.audio.decodeInput(
             Buffer.from(command.audio.buffer, command.audio.byteOffset, command.audio.byteLength),
           );
-          if (this.media.paced || !this.started) {
+          if (this.paceInputAudio || !this.started) {
             this.pending.append(pcm);
           } else {
             this.sendPcm(pcm);
           }
         }
       } finally {
-        this.post({ type: "input-ack" });
-      }
-      return;
-    }
-    if (command.type === "send") {
-      try {
-        this.send(command.payload);
-      } finally {
-        this.post({ type: "send-ack" });
+        this.post({ type: command.type === "audio" ? "input-ack" : "send-ack" });
       }
       return;
     }
@@ -121,12 +122,10 @@ export class OpenAIQuicksilverSocketRuntime {
       return;
     }
     this.started = true;
-    if (this.media.paced) {
+    if (this.paceInputAudio) {
       this.clock.start();
     } else if (this.pending.length) {
-      const pcm = Buffer.alloc(this.pending.length);
-      this.pending.readInto(pcm);
-      this.sendPcm(pcm);
+      this.sendPcm(this.pending.take());
     }
   }
 
@@ -169,7 +168,6 @@ export class OpenAIQuicksilverSocketRuntime {
         return;
       }
       const pcm = Buffer.from(canonical, "base64");
-      // The direct sink is always PCM16/24kHz, independent of carrier encoding.
       if (this.output) {
         this.output.sendAudio(pcm);
       } else {
@@ -193,8 +191,6 @@ export class OpenAIQuicksilverSocketRuntime {
     if (event?.kind === "session-closed") {
       this.stopAudio();
     }
-    // Keep control-plane frames intact, including final transcripts and session.closed.
-    // No PCM/base64 payload crosses back to the Gateway for parsing.
     const bytes = isBinary
       ? Array.isArray(data)
         ? Buffer.concat(data)
@@ -296,7 +292,6 @@ export class OpenAIQuicksilverSocketRuntime {
     }
     this.failed = true;
     this.stopAudio();
-    // Never clone a ws exception: its message can contain a URL or auth headers.
     try {
       this.enqueue({ type: "error" });
     } finally {

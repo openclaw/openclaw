@@ -1,21 +1,25 @@
-import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import {
   hasAcceptedSessionSpawn,
   hasCompletionMessageSessionSpawn,
 } from "../../accepted-session-spawn.js";
-import { hasMessagingToolDeliveryEvidence } from "../delivery-evidence.js";
+import {
+  findMediaGenerationOperation,
+  isTerminalMediaGenerationStatus,
+} from "../../media-generation-activity.js";
+import type { ReplyDeliveryState } from "../../reply-completion.js";
+import {
+  hasMessagingToolDeliveryEvidence,
+  resolveSourceReplyDelivery,
+} from "../delivery-evidence.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
-/** Reads this attempt's response without reviving an older transcript turn. */
 export function resolveCurrentAttemptAssistant(
   attempt: Pick<
     EmbeddedRunAttemptResult,
     "currentAttemptAssistant" | "currentAttemptCompletedAssistant"
   >,
 ) {
-  // The completed event survives transcript projection and is cleared before a
-  // compaction retry. Historical lastAssistant is not evidence of a new response.
   return attempt.currentAttemptAssistant ?? attempt.currentAttemptCompletedAssistant;
 }
 
@@ -29,7 +33,6 @@ type ReplayMetadataAttempt = Pick<
 > &
   Partial<Pick<EmbeddedRunAttemptResult, "messagingToolSentTargets" | "acceptedSessionSpawns">>;
 
-/** Uses current-attempt evidence when available and otherwise preserves fail-closed legacy state. */
 export function isCurrentAttemptReplaySafe(
   attempt: Pick<EmbeddedRunAttemptResult, "replayMetadata" | "currentAttemptReplayMetadata">,
 ): boolean {
@@ -37,19 +40,11 @@ export function isCurrentAttemptReplaySafe(
   return replayMetadata.replaySafe && !replayMetadata.hadPotentialSideEffects;
 }
 
-/**
- * Marks whether retrying the attempt can safely replay the prompt. Concrete
- * tool-instance policy, async work, committed delivery, spawned sessions, and
- * cron writes all contribute side-effect evidence.
- */
 export function buildAttemptReplayMetadata(
   params: ReplayMetadataAttempt,
 ): EmbeddedRunAttemptResult["replayMetadata"] {
-  const hadUnsafeTools = params.toolMetas.some((entry) => entry.replaySafe !== true);
-  const hadAsyncStartedTool = params.toolMetas.some((t) => t.asyncStarted === true);
   const hadPotentialSideEffects =
-    hadUnsafeTools ||
-    hadAsyncStartedTool ||
+    params.toolMetas.some((entry) => entry.replaySafe !== true || entry.asyncStarted === true) ||
     hasMessagingToolDeliveryEvidence(params) ||
     hasAcceptedSessionSpawn(params.acceptedSessionSpawns) ||
     (params.successfulCronAdds ?? 0) > 0;
@@ -59,13 +54,11 @@ export function buildAttemptReplayMetadata(
   };
 }
 
-type TerminalAttemptState = Pick<
+export type TerminalAttemptState = Pick<
   EmbeddedRunAttemptResult,
   | "clientToolCalls"
   | "yieldDetected"
   | "didSendDeterministicApprovalPrompt"
-  | "heartbeatToolResponse"
-  | "lastToolError"
   | "toolMediaUrls"
   | "toolAudioAsVoice"
   | "toolTrustedLocalMedia"
@@ -89,23 +82,16 @@ type TerminalAttemptState = Pick<
 
 export function hasAttemptTerminalState(attempt: TerminalAttemptState): boolean {
   return Boolean(
-    attempt.lastToolError ||
     attempt.clientToolCalls ||
     attempt.yieldDetected ||
     attempt.didSendDeterministicApprovalPrompt ||
-    attempt.heartbeatToolResponse ||
     attempt.toolMediaUrls?.some((url) => url.trim().length > 0) ||
     attempt.toolAudioAsVoice ||
     attempt.toolTrustedLocalMedia ||
     attempt.hasToolMediaBlockReply ||
     attempt.didDeliverSourceReplyViaMessageTool ||
     attempt.messagingToolSourceReplyPayloads?.length ||
-    hasMessagingToolDeliveryEvidence({
-      didSendViaMessagingTool: attempt.didSendViaMessagingTool,
-      messagingToolSentTexts: attempt.messagingToolSentTexts ?? [],
-      messagingToolSentMediaUrls: attempt.messagingToolSentMediaUrls ?? [],
-      messagingToolSentTargets: attempt.messagingToolSentTargets ?? [],
-    }) ||
+    hasMessagingToolDeliveryEvidence(attempt) ||
     hasAcceptedSessionSpawn(attempt.acceptedSessionSpawns) ||
     hasAsyncActivity(attempt.toolMetas) ||
     (attempt.successfulCronAdds ?? 0) > 0,
@@ -116,45 +102,61 @@ export function hasAsyncActivity(toolMetas?: readonly { asyncStarted?: boolean }
   return (toolMetas ?? []).some((entry) => entry.asyncStarted === true);
 }
 
-type AcceptedSessionSpawnContinuationAttempt = Pick<
-  EmbeddedRunAttemptResult,
-  | "acceptedSessionSpawns"
-  | "assistantTexts"
-  | "clientToolCalls"
-  | "didDeliverSourceReplyViaMessageTool"
-  | "didSendDeterministicApprovalPrompt"
-  | "didSendViaMessagingTool"
-  | "heartbeatToolResponse"
-  | "lastToolError"
-  | "messagingToolSentMediaUrls"
-  | "messagingToolSentTargets"
-  | "messagingToolSentTexts"
-  | "messagingToolSourceReplyPayloads"
-  | "successfulCronAdds"
-  | "terminal"
-  | "toolAudioAsVoice"
-  | "toolMediaUrls"
-  | "toolTrustedLocalMedia"
-  | "yieldDetected"
->;
+type AttemptReplyCustody = "delivered" | "handed_off" | "owed";
 
-type AcceptedSessionSpawnContinuationRun = Pick<
-  RunEmbeddedAgentParams,
-  "currentInboundEventKind" | "inputProvenance" | "replyOperation" | "silentExpected"
->;
+export function resolveAttemptReplyCustody(
+  attempt: TerminalAttemptState & Parameters<typeof resolveSourceReplyDelivery>[0],
+  observedDelivery: ReplyDeliveryState = "missing",
+): AttemptReplyCustody {
+  if (
+    attempt.toolMediaUrls?.some((url) => url.trim().length > 0) ||
+    attempt.toolAudioAsVoice ||
+    attempt.toolTrustedLocalMedia ||
+    attempt.hasToolMediaBlockReply ||
+    attempt.messagingToolSourceReplyPayloads?.some(
+      (payload) => payload.sourceReplyFinal !== false,
+    ) ||
+    resolveSourceReplyDelivery(attempt, observedDelivery) !== "missing"
+  ) {
+    return "delivered";
+  }
+  if (
+    attempt.clientToolCalls ||
+    attempt.yieldDetected ||
+    attempt.didSendDeterministicApprovalPrompt ||
+    hasCompletionMessageSessionSpawn(attempt.acceptedSessionSpawns) ||
+    hasAsyncActivity(attempt.toolMetas)
+  ) {
+    return "handed_off";
+  }
+  return "owed";
+}
 
-/**
- * A visible parent that delegates its entire response must remain alive for
- * completion delivery. Existing output, explicit silence, and non-user turns
- * keep their established terminal ownership instead.
- */
 export function shouldContinueInteractiveAcceptedSessionSpawns(params: {
-  attempt: AcceptedSessionSpawnContinuationAttempt;
-  run: AcceptedSessionSpawnContinuationRun;
+  attempt: Pick<
+    EmbeddedRunAttemptResult,
+    | Exclude<keyof TerminalAttemptState, "hasToolMediaBlockReply">
+    | "assistantTexts"
+    | "terminal"
+    | "sourceReplyDelivered"
+    | "preparedTerminalReply"
+    | "sourceReplyDeliveryState"
+  >;
+  run: Pick<
+    RunEmbeddedAgentParams,
+    "currentInboundEventKind" | "inputProvenance" | "replyOperation" | "silentExpected"
+  >;
 }): boolean {
   const { attempt, run } = params;
+  const delegatedToMediaRun =
+    resolveSourceReplyDelivery(attempt) === "missing" &&
+    attempt.toolMetas.some((entry) => {
+      const runId = entry.asyncStarted === true ? entry.asyncTaskRunId?.trim() : undefined;
+      const operation = runId ? findMediaGenerationOperation(runId) : undefined;
+      return operation !== undefined && !isTerminalMediaGenerationStatus(operation.status);
+    });
   if (
-    !hasCompletionMessageSessionSpawn(attempt.acceptedSessionSpawns) ||
+    !(hasCompletionMessageSessionSpawn(attempt.acceptedSessionSpawns) || delegatedToMediaRun) ||
     attempt.terminal.kind !== "ok" ||
     attempt.yieldDetected === true ||
     run.replyOperation?.turnKind !== "visible" ||
@@ -164,15 +166,22 @@ export function shouldContinueInteractiveAcceptedSessionSpawns(params: {
   ) {
     return false;
   }
-  if (
-    attempt.assistantTexts.some(
-      (text) => text.trim().length > 0 && !isSilentReplyText(text, SILENT_REPLY_TOKEN),
-    )
-  ) {
+  if (attempt.preparedTerminalReply?.terminalReply.disposition === "visible") {
     return false;
   }
   return !hasAttemptTerminalState({
     ...attempt,
     acceptedSessionSpawns: [],
+    ...(delegatedToMediaRun
+      ? {
+          toolMetas: [],
+          didSendViaMessagingTool: false,
+          didDeliverSourceReplyViaMessageTool: false,
+          messagingToolSentTexts: [],
+          messagingToolSentMediaUrls: [],
+          messagingToolSentTargets: [],
+          messagingToolSourceReplyPayloads: [],
+        }
+      : {}),
   });
 }

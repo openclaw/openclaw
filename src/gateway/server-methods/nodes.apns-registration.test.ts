@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { setActiveNodeContext } from "../../infra/active-node-context.js";
+import { setActiveNodeContexts } from "../../infra/active-node-context.js";
 import { ApnsRegistrationPairingChangedError } from "../../infra/push-apns-store.js";
 import { NodeRegistry } from "../node-registry.js";
 import { makeClient, registerNodeSession } from "../node-registry.test-helpers.js";
@@ -23,7 +23,7 @@ afterEach(() => {
     }
   }
   registries.clear();
-  setActiveNodeContext(null);
+  setActiveNodeContexts([]);
   handleEvent.mockReset();
 });
 
@@ -74,7 +74,6 @@ it.each(["current", "replacement", "invalidated"])(
     });
     await entered.promise;
     if (state === "replacement") {
-      // Even a reused correlation string cannot give a replacement session the old lease.
       registerNodeSession(registry, makeClient("conn-a", "node-a"), {
         pairingIdentity: "identity-a",
         pairingGeneration: "generation-a",

@@ -1,7 +1,6 @@
 import { estimateBase64DecodedBytes } from "@openclaw/media-core/base64";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
-/** Drops Claude's echoed binary bytes before they enter retained tool/transcript state. */
 export function normalizeClaudeCliStreamJsonRecord(
   parsed: Record<string, unknown>,
 ): { line: string; omittedRawChars: number } | undefined {
@@ -10,8 +9,6 @@ export function normalizeClaudeCliStreamJsonRecord(
   }
   let normalized = false;
   let omittedRawChars = 0;
-  // Claude echoes each payload twice, under `message` and under `tool_use_result`, so the
-  // whole record is walked. The walk is iterative to stay stack-safe on deep records.
   const pending: unknown[] = [parsed];
   while (pending.length > 0) {
     const node = pending.pop();
@@ -25,14 +22,14 @@ export function normalizeClaudeCliStreamJsonRecord(
       continue;
     }
     const source = node.source;
-    const data = isRecord(source) && source.type === "base64" ? source.data : undefined;
     if (
-      typeof data === "string" &&
       isRecord(source) &&
+      source.type === "base64" &&
+      typeof source.data === "string" &&
       (node.type === "image" ||
         (node.type === "document" && source.media_type === "application/pdf"))
     ) {
-      const { data: _omitted, ...rest } = source;
+      const { data, ...rest } = source;
       node.source = rest;
       node.omitted = true;
       node.bytes = estimateBase64DecodedBytes(data);
@@ -63,7 +60,6 @@ export function normalizeClaudeCliStreamJsonRecord(
     return undefined;
   }
   try {
-    // JSON.stringify recurses; a record too deep to re-serialize falls back to raw accounting.
     return { line: JSON.stringify(parsed), omittedRawChars };
   } catch {
     return undefined;

@@ -1,17 +1,43 @@
 import {
+  resolveClaudeHaiku55ModelIdentity,
   resolveClaudeOpus5ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
   supportsClaudeFastMode,
 } from "openclaw/plugin-sdk/claude-model-runtime";
 import type { ProviderFastModePolicyContext } from "openclaw/plugin-sdk/provider-model-types";
+import { CLAUDE_CLI_BACKEND_ID } from "./cli-constants.js";
 
 export type AnthropicServiceTier = "auto" | "standard_only";
+
+type LearnedFastModeUnsupported = {
+  ready(): Promise<void>;
+  has(modelId: string): boolean;
+  record(modelId: string): void;
+};
+
+let learnedUnsupported: LearnedFastModeUnsupported | undefined;
+
+export function setLearnedFastModeUnsupported(models: LearnedFastModeUnsupported): void {
+  learnedUnsupported = models;
+}
+
+export function whenFastModeAnswersLoaded(): Promise<void> {
+  return learnedUnsupported?.ready() ?? Promise.resolve();
+}
+
+export function recordFastModeUnsupported(modelId: string): void {
+  learnedUnsupported?.record(modelId);
+}
 
 export function supportsAnthropicPriorityTier(model: {
   id: string;
   params?: Record<string, unknown>;
 }): boolean {
-  return !resolveClaudeOpus5ModelIdentity(model) && !resolveClaudeSonnet5ModelIdentity(model);
+  return (
+    !resolveClaudeOpus5ModelIdentity(model) &&
+    !resolveClaudeSonnet5ModelIdentity(model) &&
+    !resolveClaudeHaiku55ModelIdentity(model)
+  );
 }
 
 export function normalizeAnthropicServiceTier(value: unknown): AnthropicServiceTier | undefined {
@@ -19,10 +45,12 @@ export function normalizeAnthropicServiceTier(value: unknown): AnthropicServiceT
   return normalized === "auto" || normalized === "standard_only" ? normalized : undefined;
 }
 
-/** The request wrapper and model controls share this plan; it does not claim vendor entitlement. */
 export function resolveAnthropicFastModePlan(
   context: ProviderFastModePolicyContext,
 ): "native" | "service-tier" | false | undefined {
+  if (context.runtimeId === CLAUDE_CLI_BACKEND_ID) {
+    return context.modelParams?.claudeCodeFastMode === true ? "native" : false;
+  }
   if (
     context.provider.trim().toLowerCase() !== "anthropic" ||
     (context.runtimeId !== undefined &&
@@ -38,7 +66,7 @@ export function resolveAnthropicFastModePlan(
     return false;
   }
   const model = { id: context.modelId, params: context.modelParams };
-  const native = supportsClaudeFastMode(model);
+  const native = supportsClaudeFastMode(model) && !learnedUnsupported?.has(context.modelId);
   if (!native && !supportsAnthropicPriorityTier(model)) {
     return false;
   }

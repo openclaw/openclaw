@@ -1,4 +1,4 @@
-// Resolves model suppression metadata declared by plugin manifests.
+import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
   findConfiguredProviderModel,
@@ -18,10 +18,11 @@ import {
 import type { ManifestModelSuppressionResolver } from "./manifest-model-suppression.types.js";
 import { getPluginMetadataSnapshotCache } from "./plugin-cache.js";
 import {
-  matchesPluginProviderEndpoint,
   normalizePluginProviderBaseUrl,
+  prepareProviderEndpoints,
 } from "./plugin-metadata-provider-facts.js";
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
+import { matchesPluginProviderEndpoint } from "./provider-endpoint-match.js";
 
 type PreparedManifestSuppression = {
   entry: ManifestModelCatalogSuppressionEntry;
@@ -54,6 +55,7 @@ function listManifestModelCatalogSuppressions(params: {
 function prepareNativeCatalogOwners(plugins: PluginMetadataSnapshot["plugins"]) {
   const owners = new Map<string, { pluginId: string; provider: string; native: boolean } | null>();
   for (const plugin of plugins) {
+    const endpoints = prepareProviderEndpoints(plugin.providerEndpoints);
     for (const [provider, catalog] of Object.entries(plugin.modelCatalog?.providers ?? {})) {
       const normalizedBaseUrl = catalog.baseUrl && normalizePluginProviderBaseUrl(catalog.baseUrl);
       if (!normalizedBaseUrl) {
@@ -63,7 +65,7 @@ function prepareNativeCatalogOwners(plugins: PluginMetadataSnapshot["plugins"]) 
       const owner = {
         pluginId: plugin.id,
         provider: normalizeLowercaseStringOrEmpty(provider),
-        native: (plugin.providerEndpoints ?? []).some(
+        native: endpoints.some(
           (endpoint) =>
             endpoint.endpointClass !== "custom" &&
             endpoint.endpointClass !== "local" &&
@@ -97,36 +99,11 @@ function buildManifestSuppressionError(params: {
 }
 
 function normalizeBaseUrlHost(baseUrl: string | null | undefined): string {
-  const trimmed = baseUrl?.trim();
-  if (!trimmed) {
-    return "";
-  }
-  try {
-    return normalizeSuppressionHost(new URL(trimmed).hostname);
-  } catch {
-    return "";
-  }
+  return normalizeSuppressionHost(URL.parse(baseUrl?.trim() ?? "")?.hostname ?? "");
 }
 
 function normalizeSuppressionHost(host: string): string {
   return normalizeLowercaseStringOrEmpty(host).replace(/\.+$/, "");
-}
-
-function resolveConfiguredProviderValue(params: {
-  provider: string;
-  config?: OpenClawConfig;
-}): ModelProviderConfig | undefined {
-  const providers = params.config?.models?.providers;
-  if (!providers) {
-    return undefined;
-  }
-  for (const [providerId, entry] of Object.entries(providers)) {
-    if (normalizeLowercaseStringOrEmpty(providerId) !== params.provider) {
-      continue;
-    }
-    return entry;
-  }
-  return undefined;
 }
 
 function manifestSuppressionMatchesConditions(params: {
@@ -141,15 +118,13 @@ function manifestSuppressionMatchesConditions(params: {
   if (!when) {
     return true;
   }
-  // Retirement repairs durable model choices. A missing route is unknown, even
-  // when the provider's default endpoint is known; never retire a sibling auth route.
   if (entry.retirement && allowedHosts && !params.baseUrl) {
     return false;
   }
-  const configuredProvider = resolveConfiguredProviderValue({
-    provider: params.provider,
-    config: params.config,
-  });
+  const configuredProvider = findNormalizedProviderValue(
+    params.config?.models?.providers,
+    params.provider,
+  );
   if (allowedApis) {
     const effectiveApi =
       params.api !== undefined
@@ -229,7 +204,6 @@ export function buildManifestBuiltInModelSuppressionResolver(params: {
             )
           : undefined,
     };
-    // Preserve planner order when a route condition skips an earlier same-model rule.
     const rules = suppressions.get(entry.model);
     if (rules) {
       rules.push(prepared);
@@ -285,7 +259,6 @@ export function buildManifestBuiltInModelSuppressionResolver(params: {
     const direct = candidates.find(
       (prepared) => prepared.entry.provider === provider && matches(prepared),
     );
-    // Endpoint policy does not transfer the logical provider or its account ownership.
     const physical =
       !direct && !input.unconditionalOnly
         ? physicalRetirement(provider, modelId, input.baseUrl, params.config, input.api)
@@ -320,7 +293,7 @@ export function buildManifestBuiltInModelSuppressionResolver(params: {
       if (declaredProviders.has(provider)) {
         return false;
       }
-      const configured = resolveConfiguredProviderValue({ provider, config: params.config });
+      const configured = findNormalizedProviderValue(params.config?.models?.providers, provider);
       const model = findConfiguredProviderModel(
         configured,
         provider,

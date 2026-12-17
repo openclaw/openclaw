@@ -1,4 +1,4 @@
-/** Canonical configured-MCP mutations with OAuth credential lifecycle cleanup. */
+import { isDeepStrictEqual } from "node:util";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { mcpConfigInternal } from "../config/mcp-config.js";
 import { withMcpLifecycleLease } from "./mcp-lifecycle-lease.js";
@@ -39,53 +39,86 @@ async function clearReplacedMcpOAuth(mutation: {
     await Promise.all([import("./mcp-oauth-identity.js"), import("./mcp-oauth.js")]);
   const identity = operatorMcpOAuthIdentity(mutation.name, previous.url);
   if (sameServerUrl && wasRequester) {
-    // The operator row becomes the shared destination; only requester rows are stale.
     await clearMcpOAuthRequesters(identity);
     return;
   }
   await clearMcpOAuthServer(identity);
 }
 
-async function withMcpOwnershipCoordination<T>(
-  params: { name: string; recordIndependentOwner?: boolean },
-  run: () => Promise<T>,
-): Promise<T> {
-  // Claw lifecycle callers already hold this non-reentrant lease.
-  const name = params.name.trim();
-  if (!name || params.recordIndependentOwner === false) {
-    return run();
+export async function clearRetiredMcpOAuth(
+  previousServers: Record<string, Record<string, unknown>> | undefined,
+  nextServers: Record<string, Record<string, unknown>> | undefined,
+): Promise<void> {
+  for (const [name, previous] of Object.entries(previousServers ?? {})) {
+    const next = nextServers?.[name];
+    if (previous.auth !== "oauth" || isDeepStrictEqual(previous, next)) {
+      continue;
+    }
+    await withMcpLifecycleLease(name, {}, async (lease) => {
+      await lease.assertOwned();
+      await clearReplacedMcpOAuth({ name, previous, next });
+    });
   }
-  return withMcpLifecycleLease(name, {}, run);
+}
+
+async function withMcpLifecycleCoordination<
+  T,
+  Params extends {
+    name: string;
+    skipLifecycleLease?: boolean;
+    assertCurrent?: () => void;
+    assertCurrentAsync?: () => Promise<void>;
+  },
+>(params: Params, run: (current: Params) => Promise<T>): Promise<T> {
+  const name = params.name.trim();
+  if (!name || params.skipLifecycleLease) {
+    return run(params);
+  }
+  return withMcpLifecycleLease(name, {}, (lease) => {
+    const assertCurrent = () => {
+      params.assertCurrent?.();
+      lease.assertCurrent();
+    };
+    return run({
+      ...params,
+      assertCurrent,
+      assertCurrentAsync: async () => {
+        await params.assertCurrentAsync?.();
+        await lease.assertOwned();
+        assertCurrent();
+      },
+    });
+  });
 }
 
 export function setConfiguredMcpServer(
   params: Parameters<typeof mcpConfigInternal.set>[0],
 ): ReturnType<typeof mcpConfigInternal.set> {
-  return withMcpOwnershipCoordination(params, () =>
-    mcpConfigInternal.set(params, clearReplacedMcpOAuth),
+  return withMcpLifecycleCoordination(params, (current) =>
+    mcpConfigInternal.set(current, clearReplacedMcpOAuth),
   );
 }
 
 export function unsetConfiguredMcpServer(
-  params: Parameters<typeof mcpConfigInternal.unset>[0] & { recordIndependentOwner?: boolean },
+  params: Parameters<typeof mcpConfigInternal.unset>[0] & { skipLifecycleLease?: boolean },
 ): ReturnType<typeof mcpConfigInternal.unset> {
-  return withMcpOwnershipCoordination(params, () =>
-    mcpConfigInternal.unset(params, clearReplacedMcpOAuth),
+  return withMcpLifecycleCoordination(params, (current) =>
+    mcpConfigInternal.unset(current, clearReplacedMcpOAuth),
   );
 }
 
 export function updateConfiguredMcpServer(
   params: Parameters<typeof mcpConfigInternal.update>[0],
 ): ReturnType<typeof mcpConfigInternal.update> {
-  return withMcpOwnershipCoordination(params, () =>
-    mcpConfigInternal.update(params, clearReplacedMcpOAuth),
+  return withMcpLifecycleCoordination(params, (current) =>
+    mcpConfigInternal.update(current, clearReplacedMcpOAuth),
   );
 }
 
 export function updateConfiguredMcpServerTools(
   params: Parameters<typeof mcpConfigInternal.updateTools>[0],
 ): ReturnType<typeof mcpConfigInternal.updateTools> {
-  return withMcpOwnershipCoordination(params, () =>
-    mcpConfigInternal.updateTools(params, clearReplacedMcpOAuth),
+  return withMcpLifecycleCoordination(params, (current) =>
+    mcpConfigInternal.updateTools(current, clearReplacedMcpOAuth),
   );
 }

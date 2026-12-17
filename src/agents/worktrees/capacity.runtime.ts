@@ -1,43 +1,13 @@
-import type { Dirent } from "node:fs";
 import fs from "node:fs/promises";
-import path from "node:path";
-import { isMissingPathError } from "../../infra/errors.js";
-import { createGitCommandError, requireGitCommandOutput } from "../../infra/git-exec.js";
+import { createGitCommandError } from "../../infra/git-exec.js";
+import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import type { GitWorktreeOperations } from "./git-worktree-operations.js";
+import { requireGit, requireGitBuffer, runGitBuffered } from "./git.js";
 import {
-  requireGit,
-  requireGitBuffer,
-  runGit,
-  runGitBuffered,
-  WORKTREE_CHECKOUT_TIMEOUT_MS,
-} from "./git.js";
-
-async function missingCommitObjects(repoRoot: string, commit: string): Promise<string[]> {
-  const objects = (
-    await requireGitBuffer(
-      repoRoot,
-      ["rev-list", "--objects", "--missing=print", "--no-object-names", "--max-count=1", commit],
-      { env: { GIT_NO_LAZY_FETCH: "1" } },
-    )
-  ).toString("utf8");
-  return objects
-    .split("\n")
-    .filter((line) => line.startsWith("?"))
-    .map((line) => line.slice(1));
-}
-
-async function readOptionalGitConfig(repoRoot: string, args: string[]): Promise<string> {
-  const result = await runGit(repoRoot, ["config", ...args]);
-  return result.termination === "exit" && result.code === 1
-    ? ""
-    : requireGitCommandOutput(`git config ${args.join(" ")}`, result).trim();
-}
-
-function missingObjectsError(commit: string, count: number): Error {
-  return new Error(
-    `Repository is missing ${count} objects for ${commit}; fetch or repair the clone.`,
-  );
-}
+  hydrateCommitObjects,
+  missingCommitObjects,
+  missingObjectsError,
+} from "./object-hydration.js";
 
 async function resolveCommit(repoRoot: string, ref: string): Promise<string> {
   return await requireGit(repoRoot, [
@@ -46,39 +16,6 @@ async function resolveCommit(repoRoot: string, ref: string): Promise<string> {
     "--end-of-options",
     `${ref === "-" ? "@{-1}" : ref}^{commit}`,
   ]);
-}
-
-async function hydrateCommitObjects(repoRoot: string, commit: string): Promise<void> {
-  const missing = await missingCommitObjects(repoRoot, commit);
-  if (missing.length > 0) {
-    const remote =
-      (await readOptionalGitConfig(repoRoot, ["--get", "extensions.partialclone"])) ||
-      /^remote\.(.+)\.promisor true$/m.exec(
-        await readOptionalGitConfig(repoRoot, [
-          "--bool",
-          "--get-regexp",
-          "^remote\\..*\\.promisor$",
-        ]),
-      )?.[1];
-    if (!remote) {
-      throw missingObjectsError(commit, missing.length);
-    }
-    // Hydrate once under the checkout budget; objectsize must never fetch one blob at a time.
-    // Shared commits do not prove that their promised blobs are present.
-    await requireGit(
-      repoRoot,
-      [
-        "fetch",
-        "--refetch",
-        remote,
-        "--no-tags",
-        "--no-write-fetch-head",
-        "--recurse-submodules=no",
-        "--stdin",
-      ],
-      { input: Buffer.from(`${missing.join("\n")}\n`), timeoutMs: WORKTREE_CHECKOUT_TIMEOUT_MS },
-    );
-  }
 }
 
 function allocatedBlobBytes(size: string): number {
@@ -91,16 +28,24 @@ function allocatedBlobBytes(size: string): number {
   return Math.max(4096, Math.ceil(value / 4096) * 4096);
 }
 
-// This projection belongs to the Git worker and disappears when that worker
-// idles out or the Gateway closes it. Never retain missing-object checks here.
-const checkoutSizeFacts = new Map<string, number>();
+type CheckoutSize = {
+  bytes: number;
+  transition?: { base: string; changedBytes: number; requiresFullCheckout: boolean };
+};
+type CheckoutSizeFact = CheckoutSize & {
+  repositoryKey: string;
+  commit: string;
+  preparationKey?: string;
+};
+const checkoutSizeFacts = new Map<string, CheckoutSizeFact>();
 const MAX_CHECKOUT_SIZE_FACTS = 32;
 
 async function commitObjectBytes(
   repoRoot: string,
   commit: string,
   replacementRefBase: string | undefined,
-): Promise<number> {
+  preparationKey?: string,
+): Promise<CheckoutSize> {
   const replacements =
     replacementRefBase === undefined
       ? undefined
@@ -111,42 +56,74 @@ async function commitObjectBytes(
           replacementRefBase,
         ]);
   let cacheKey: string | undefined;
+  let repositoryKey: string | undefined;
+  let cached: CheckoutSizeFact | undefined;
+  let previous: CheckoutSizeFact | undefined;
   if (replacements === "") {
     const canonicalRoot = await fs.realpath(repoRoot);
     const identity = await fs.stat(canonicalRoot);
+    repositoryKey = JSON.stringify([canonicalRoot, identity.dev, identity.ino]);
     cacheKey = JSON.stringify([canonicalRoot, identity.dev, identity.ino, commit]);
-    const cached = checkoutSizeFacts.get(cacheKey);
-    if (cached !== undefined) {
+    cached = checkoutSizeFacts.get(cacheKey);
+    if (cached && preparationKey && cached.preparationKey === preparationKey) {
       return cached;
+    }
+    if (!cached) {
+      for (const fact of checkoutSizeFacts.values()) {
+        if (fact.repositoryKey === repositoryKey) {
+          previous = fact;
+        }
+      }
     }
   }
 
-  try {
-    const sizes = (
-      await requireGitBuffer(repoRoot, ["ls-tree", "-r", "--format=%(objectsize)", commit, "--"], {
-        env: { GIT_NO_LAZY_FETCH: "1" },
-      })
-    ).toString("utf8");
-    let bytes = 0;
-    for (const size of sizes.split("\n")) {
-      if (!size || size === "-") {
-        continue;
+  let hydrated = Boolean(cached || previous);
+  if (hydrated) {
+    await hydrateCommitObjects(repoRoot, commit);
+  }
+  if (cached && cacheKey) {
+    const refreshed = { ...cached, preparationKey };
+    checkoutSizeFacts.set(cacheKey, refreshed);
+    return refreshed;
+  }
+
+  for (;;) {
+    try {
+      let size = previous ? await advanceCheckoutSize(repoRoot, previous, commit) : undefined;
+      if (!size) {
+        const sizes = (
+          await requireGitBuffer(
+            repoRoot,
+            ["ls-tree", "-r", "--format=%(objectsize)", commit, "--"],
+            {
+              env: { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
+            },
+          )
+        ).toString("utf8");
+        let bytes = 0;
+        for (const value of sizes.split("\n")) {
+          if (value && value !== "-") {
+            bytes += allocatedBlobBytes(value);
+          }
+        }
+        size = { bytes };
       }
-      bytes += allocatedBlobBytes(size);
-    }
-    if (cacheKey) {
-      checkoutSizeFacts.set(cacheKey, bytes);
-      while (checkoutSizeFacts.size > MAX_CHECKOUT_SIZE_FACTS) {
-        checkoutSizeFacts.delete(checkoutSizeFacts.keys().next().value!);
+      if (cacheKey && repositoryKey) {
+        checkoutSizeFacts.set(cacheKey, { ...size, repositoryKey, commit, preparationKey });
+        pruneMapToMaxSize(checkoutSizeFacts, MAX_CHECKOUT_SIZE_FACTS);
       }
+      return size;
+    } catch (error) {
+      const remaining = await missingCommitObjects(repoRoot, commit);
+      if (remaining.length === 0) {
+        throw error;
+      }
+      if (hydrated) {
+        throw missingObjectsError(commit, remaining.length);
+      }
+      hydrated = true;
+      await hydrateCommitObjects(repoRoot, commit, remaining);
     }
-    return bytes;
-  } catch (error) {
-    const remaining = await missingCommitObjects(repoRoot, commit);
-    if (remaining.length > 0) {
-      throw missingObjectsError(commit, remaining.length);
-    }
-    throw error;
   }
 }
 
@@ -154,10 +131,10 @@ export async function estimateCheckoutObjectBytes(
   repoRoot: string,
   ref: string,
   replacementRefBase?: string,
+  preparationKey?: string,
 ): Promise<number> {
   const commit = await resolveCommit(repoRoot, ref);
-  await hydrateCommitObjects(repoRoot, commit);
-  return await commitObjectBytes(repoRoot, commit, replacementRefBase);
+  return (await commitObjectBytes(repoRoot, commit, replacementRefBase, preparationKey)).bytes;
 }
 
 export async function estimateCheckoutTransitionBytes(
@@ -168,17 +145,48 @@ export async function estimateCheckoutTransitionBytes(
 ): Promise<GitWorktreeOperations["worktree.checkout-transition-size"]["output"]> {
   const base = await resolveCommit(repoRoot, baseRef);
   const target = await resolveCommit(repoRoot, targetRef);
-  // Template validation can need blobs that the target deletes. Hydrate both
-  // histories, while sharing identical commits within this admitted operation.
-  await hydrateCommitObjects(repoRoot, base);
   if (target !== base) {
-    await hydrateCommitObjects(repoRoot, target);
+    await hydrateCommitObjects(repoRoot, base);
   }
-  const targetBytes = await commitObjectBytes(repoRoot, target, replacementRefBase);
+  const targetSize = await commitObjectBytes(repoRoot, target, replacementRefBase);
+  const targetBytes = targetSize.bytes;
   if (target === base) {
     return { targetBytes, changedBytes: 0, requiresFullCheckout: false };
   }
-  const diff = await runGitBuffered(
+  const prepared = targetSize.transition;
+  if (prepared?.base === base) {
+    return {
+      targetBytes,
+      changedBytes: prepared.requiresFullCheckout ? targetBytes : prepared.changedBytes,
+      requiresFullCheckout: prepared.requiresFullCheckout,
+    };
+  }
+  const diff = await readCheckoutDiff(repoRoot, base, target);
+  if (diff.termination === "output-limit") {
+    return { targetBytes, changedBytes: targetBytes, requiresFullCheckout: true };
+  }
+  if (diff.termination !== "exit" || diff.code !== 0) {
+    throw createGitCommandError("git diff-tree", diff);
+  }
+  const { after, checkoutAttributesChanged } = parseCheckoutDiff(diff.stdout);
+  if (checkoutAttributesChanged) {
+    return { targetBytes, changedBytes: targetBytes, requiresFullCheckout: true };
+  }
+  const sizes = await readCheckoutBlobSizes(repoRoot, after);
+  if (!sizes) {
+    throw new Error(
+      "Cannot estimate worktree overlay size; inspect the repository diff and retry.",
+    );
+  }
+  return {
+    targetBytes,
+    changedBytes: sizes.reduce((bytes, size) => bytes + size, 0),
+    requiresFullCheckout: false,
+  };
+}
+
+function readCheckoutDiff(repoRoot: string, base: string, target: string) {
+  return runGitBuffered(
     repoRoot,
     [
       "diff-tree",
@@ -194,26 +202,22 @@ export async function estimateCheckoutTransitionBytes(
     ],
     { env: { GIT_NO_LAZY_FETCH: "1" } },
   );
-  if (diff.termination === "output-limit") {
-    // A large diff cannot justify a partial allocation estimate or rule out
-    // attribute changes. Keep the buffer bounded and materialize the full target.
-    return { targetBytes, changedBytes: targetBytes, requiresFullCheckout: true };
-  }
-  if (diff.termination !== "exit" || diff.code !== 0) {
-    throw createGitCommandError("git diff-tree", diff);
-  }
-  const changes = diff.stdout.toString("utf8").split("\0");
+}
+
+function parseCheckoutDiff(output: Buffer) {
+  const changes = output.toString("utf8").split("\0");
   if (changes.at(-1) !== "" || changes.length % 2 !== 1) {
     throw new Error(
       "Cannot estimate worktree overlay size; inspect the repository diff and retry.",
     );
   }
-  const blobs: string[] = [];
+  const before: string[] = [];
+  const after: string[] = [];
   let checkoutAttributesChanged = false;
   for (let offset = 0; offset < changes.length - 1; offset += 2) {
-    // --no-renames gives one metadata record and one raw path per change.
-    // Count every destination path, even when multiple paths share one blob.
-    const metadata = /^:[0-7]{6} ([0-7]{6}) [a-f0-9]+ ([a-f0-9]+) [AMDT]$/u.exec(changes[offset]!);
+    const metadata = /^:([0-7]{6}) ([0-7]{6}) ([a-f0-9]+) ([a-f0-9]+) [AMDT]$/u.exec(
+      changes[offset]!,
+    );
     if (!metadata || changes[offset + 1] === undefined) {
       throw new Error(
         "Cannot estimate worktree overlay size; inspect the repository diff and retry.",
@@ -223,70 +227,79 @@ export async function estimateCheckoutTransitionBytes(
     checkoutAttributesChanged ||=
       changedPath === ".gitattributes" || changedPath.endsWith("/.gitattributes");
     if (metadata[1] !== "000000" && metadata[1] !== "160000") {
-      blobs.push(metadata[2]!);
+      before.push(metadata[3]!);
+    }
+    if (metadata[2] !== "000000" && metadata[2] !== "160000") {
+      after.push(metadata[4]!);
     }
   }
-  // read-tree does not rewrite unchanged paths when attributes change. The
-  // caller must rematerialize the target so its checkout transforms apply.
-  if (checkoutAttributesChanged) {
-    return {
-      targetBytes,
-      changedBytes: targetBytes,
-      requiresFullCheckout: true,
-    };
-  }
-  if (blobs.length === 0) {
-    return { targetBytes, changedBytes: 0, requiresFullCheckout: false };
-  }
-  const sizes = (
-    await requireGitBuffer(repoRoot, ["cat-file", "--batch-check=%(objecttype) %(objectsize)"], {
-      input: Buffer.from(`${blobs.join("\n")}\n`),
-      env: { GIT_NO_LAZY_FETCH: "1" },
-    })
-  )
-    .toString("utf8")
-    .trimEnd()
-    .split("\n");
-  if (sizes.length !== blobs.length || sizes.some((size) => !size.startsWith("blob "))) {
-    throw new Error(
-      "Cannot estimate worktree overlay size; inspect the repository objects and retry.",
-    );
-  }
-  return {
-    targetBytes,
-    changedBytes: sizes.reduce((bytes, size) => bytes + allocatedBlobBytes(size.slice(5)), 0),
-    requiresFullCheckout: false,
-  };
+  return { before, after, checkoutAttributesChanged };
 }
 
-/** Measure without following links; unreadable trees must never be counted as empty. */
-export async function measureDirectoryTreeBytes(root: string, excludeGit = false): Promise<number> {
-  let entries: Dirent[];
-  try {
-    entries = await fs.readdir(root, { withFileTypes: true });
-  } catch (error) {
-    if (isMissingPathError(error)) {
-      return 0;
-    }
-    throw error;
+async function readCheckoutBlobSizes(repoRoot: string, blobs: string[]) {
+  if (blobs.length === 0) {
+    return [];
   }
-  let total = 0;
-  for (const entry of entries) {
-    if (excludeGit && entry.name === ".git") {
-      continue;
-    }
-    const child = path.join(root, entry.name);
-    if (entry.isDirectory() && !entry.isSymbolicLink()) {
-      total += await measureDirectoryTreeBytes(child, excludeGit);
+  const result = await runGitBuffered(
+    repoRoot,
+    ["cat-file", "--batch-check=%(objecttype) %(objectsize)"],
+    {
+      input: Buffer.from(`${blobs.join("\n")}\n`),
+      env: { GIT_NO_LAZY_FETCH: "1" },
+    },
+  );
+  if (unavailableCheckoutSize(result)) {
+    return undefined;
+  }
+  if (result.termination !== "exit" || result.code !== 0) {
+    throw createGitCommandError("git cat-file", result);
+  }
+  const sizes = result.stdout.toString("utf8").trimEnd().split("\n");
+  if (sizes.length !== blobs.length || sizes.some((size) => !size.startsWith("blob "))) {
+    return undefined;
+  }
+  return sizes.map((size) => allocatedBlobBytes(size.slice(5)));
+}
+
+function unavailableCheckoutSize(result: Awaited<ReturnType<typeof runGitBuffered>>) {
+  return (
+    result.termination === "output-limit" || (result.termination === "exit" && result.code === 128)
+  );
+}
+
+async function advanceCheckoutSize(
+  repoRoot: string,
+  previous: CheckoutSizeFact,
+  commit: string,
+): Promise<CheckoutSize | undefined> {
+  const diff = await readCheckoutDiff(repoRoot, previous.commit, commit);
+  if (unavailableCheckoutSize(diff)) {
+    return undefined;
+  }
+  if (diff.termination !== "exit" || diff.code !== 0) {
+    throw createGitCommandError("git diff-tree", diff);
+  }
+  const { before, after, checkoutAttributesChanged } = parseCheckoutDiff(diff.stdout);
+  const sizes = await readCheckoutBlobSizes(repoRoot, [...before, ...after]);
+  if (!sizes) {
+    return undefined;
+  }
+  let bytes = previous.bytes;
+  let changedBytes = 0;
+  for (const [index, size] of sizes.entries()) {
+    if (index < before.length) {
+      bytes -= size;
     } else {
-      try {
-        total += (await fs.lstat(child)).size;
-      } catch (error) {
-        if (!isMissingPathError(error)) {
-          throw error;
-        }
-      }
+      bytes += size;
+      changedBytes += size;
     }
   }
-  return total;
+  return {
+    bytes,
+    transition: {
+      base: previous.commit,
+      changedBytes,
+      requiresFullCheckout: checkoutAttributesChanged,
+    },
+  };
 }

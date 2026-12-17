@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 
-// Guards database-first state ownership by blocking legacy store writes in runtime code.
+import { spawnSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import * as ts from "typescript/unstable/ast";
-import type { Checker } from "typescript/unstable/sync";
+import { parseArgs } from "node:util";
+import * as ts from "typescript/ast";
 import {
   explicitUndefinedLegacyObjectPropertyValue,
   mergeConditionalLegacyObjectPropertyValue,
@@ -15,10 +15,8 @@ import {
   type LegacyObjectPropertyValue as LegacyPropertyValue,
   type LegacyPathBranchAssignment,
 } from "./lib/legacy-store-path-domain.mts";
-import {
-  createNativeTypeScriptParser,
-  createNativeTypeScriptProject,
-} from "./lib/native-typescript.mts";
+import { createLegacyStorePreflightBindingProof } from "./lib/legacy-store-preflight.mts";
+import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import { runAsScript, toLine, unwrapExpression } from "./lib/ts-guard-utils.mts";
 
@@ -91,10 +89,28 @@ type BranchFsSafePropertyAssignment = {
   jsonStoreValue: boolean;
 };
 type BranchWrapperAssignment = { index: number; name: string; value: WrapperValue };
-const isWrapperNode = (node: ts.Node): node is WrapperNode => ts.isFunctionLikeDeclaration(node);
 
 const databaseFirstLegacyStoreSourceRoots = ["src", "extensions", "packages"];
 const databaseFirstNativeSourceRoots = ["apps/macos/Sources/OpenClaw"];
+const legacyStoreAnalysisInputs = new Set([
+  "scripts/check-database-first-legacy-stores.mts",
+  "scripts/lib/direct-run.mjs",
+  "scripts/lib/legacy-store-path-domain.mts",
+  "scripts/lib/legacy-store-preflight.mts",
+  "scripts/lib/local-check-runtime.mts",
+  "scripts/lib/managed-cleanup-handoff.mts",
+  "scripts/lib/native-typescript.mts",
+  "scripts/lib/repo-root.mjs",
+  "scripts/lib/ts-guard-utils.mts",
+  "scripts/lib/tsx-cli-shim.mjs",
+  "scripts/tsx.mjs",
+  ".npmrc",
+  "node-version.mjs",
+  "package.json",
+  "pnpm-lock.yaml",
+  "pnpm-workspace.yaml",
+  "tsconfig.json",
+]);
 const nativeLegacyPortGuardianMigrationPath =
   "apps/macos/Sources/OpenClaw/PortGuardianRecordStore.swift";
 const nativeLegacyPortGuardianFilenamePattern = /\bport-guard\.(?:json|lock)\b/u;
@@ -169,8 +185,6 @@ const fsSafePackageModulePattern =
 
 const bridgeMarkerPattern = /\btranscriptLocator\b|sqlite-transcript:\/\//u;
 
-// The restart handoff must survive its one cutover migration without leaving
-// filesystem fallback imports in the steady-state runtime owner.
 const legacyRestartSentinelMigrationPath = "src/infra/state-migrations.restart-sentinel.ts";
 const legacyRestartSentinelPreflightPath = "src/cli/program/config-guard.ts";
 const legacyRestartSentinelRuntimePath = "src/infra/restart-sentinel.ts";
@@ -191,12 +205,10 @@ const legacyRestartSentinelRuntimeImportSpecifiers = new Set([
 const legacyExecApprovalsMigrationPath = "src/infra/state-migrations.exec-approvals.ts";
 const legacyExecApprovalsConfigPath = "src/infra/exec-approvals-config.ts";
 const legacyExecApprovalsRuntimePath = "src/infra/exec-approvals-store.ts";
-// Stable oc:// URI identity, not a filesystem path; see the owning module.
 const stableExecApprovalsPolicyUriPath = "extensions/policy/src/exec-approvals-uri.ts";
 const legacyExecApprovalsFilenamePattern =
   /(?:^|[/\\])exec-approvals\.json(?:\.doctor-importing)?$/u;
 
-// All alternatives are stateless /u patterns; other flags would change this union.
 const legacyStorePattern = new RegExp(
   [
     /\bsessions\.json\b/u,
@@ -206,8 +218,6 @@ const legacyStorePattern = new RegExp(
     /\bcache\/[^"'`]*\.json\b/u,
     /\bagents\/[^"'`]+\/agent\/(?:auth|models)\.json\b/u,
     /\b(?:credentials\/oauth|github-copilot\.token|openrouter-models|auth-profiles|auth-state|exec-approvals|(?:openclaw-)?workspace-state)\.json\b/u,
-    // Dynamic template spans resolve to `*`, so the start alternative also
-    // catches `${workspaceKey}.attested` and `${workspaceDir}.attested`.
     /(?:^|[/\\])[^/\\"'`]+\.attested\b/u,
     /\btui\/last-session\.json\b/u,
     /\bcommitments\/commitments\.json\b/u,
@@ -222,7 +232,8 @@ const legacyStorePattern = new RegExp(
     /\bcron\/(?:runs\/[^"'`]+\.jsonl|jobs\.json|jobs-state\.json)\b/u,
     /\b(?:process-leases|session-toggles|known-users|msteams-conversations|msteams-polls|msteams-sso-tokens|bot-storage|sync-store|thread-bindings|inbound-dedupe|startup-verification|storage-meta|crypto-idb-snapshot|command-deploy-cache|plugin-binding-approvals|plugins\/installs|config-health|port-guard|restart-sentinel|gateway-restart-intent|gateway-supervisor-restart-handoff)\.json\b/u,
     /\b(?:calls|ref-index|config-audit|audit\/(?:file-transfer|openclaw|system-agent|crestodian))\.jsonl\b/u,
-    /\b(?:reply-cache|sent-echoes|events|claims)\.jsonl\b/u,
+    /\b(?:reply-cache|sent-echoes|claims)\.jsonl\b/u,
+    /(?:^|[/\\])events\.jsonl$/u,
     /\bplugin-state\/state\.sqlite\b/u,
     /\btasks\/(?:runs\.sqlite|flows\/registry\.sqlite)\b/u,
     /\bopenclaw-state\.sqlite\b/u,
@@ -240,8 +251,6 @@ const legacyStorePattern = new RegExp(
 const allowedRuntimeMigrationPaths = [
   "src/commands/doctor/",
   "src/commands/doctor-usage-cost-cache.ts",
-  "src/infra/session-state-migration.ts",
-  "src/infra/state-migrations.acp-replay.ts",
   "src/infra/state-migrations.tui-last-session.ts",
   "src/infra/state-migrations.managed-outgoing-images.ts",
   "src/infra/state-migrations.apns.ts",
@@ -253,8 +262,6 @@ const allowedRuntimeMigrationPaths = [
   "src/infra/state-migrations.node-host.ts",
   "src/infra/state-migrations.device-identity.ts",
   "src/infra/state-migrations.rescue-pending.ts",
-  "src/commands/session-state-migration.ts",
-  "src/commands/doctor-state-migrations.test.ts",
 ];
 
 const allowedFixturePaths = new Set(["extensions/qa-lab/src/providers/shared/auth-store.ts"]);
@@ -302,8 +309,6 @@ function scopeForWrite<Value>(scopes: ScopeStack<Value>, name: string) {
   return scopeForRead(scopes, name) ?? lastScope(scopes);
 }
 
-// A destination can be inside its source. Capture every selected scope before
-// writing, so live Map iteration cannot consume newly created descendant aliases.
 function prepareObjectPropertyCopies<Value>(
   scopes: ScopeStack<Value>,
   sourceName: string,
@@ -325,25 +330,23 @@ function isSourceFile(filePath: string) {
   return sourceFileExtensions.has(path.extname(filePath));
 }
 
-function isGeneratedAssetSourceFile(filePath: string) {
+function isIgnoredSourcePath(filePath: string) {
   const normalized = filePath.replaceAll(path.sep, "/");
   return (
-    /(?:^|\/)extensions\/[^/]+\/(?:assets|dist)\/.+\.[cm]?js$/u.test(normalized) ||
-    /(?:^|\/)extensions\/canvas\/src\/host\/a2ui\/[^/]+\.bundle\.js$/u.test(normalized) ||
-    /(?:^|\/)packages\/[^/]+\/dist\/.+\.[cm]?js$/u.test(normalized)
-  );
-}
-
-function isGeneratedAssetSourcePath(filePath: string) {
-  return (
-    /(?:^|\/)extensions\/[^/]+\/(?:assets|dist)(?:\/|$)/u.test(
-      filePath.replaceAll(path.sep, "/"),
-    ) || /(?:^|\/)packages\/[^/]+\/dist(?:\/|$)/u.test(filePath.replaceAll(path.sep, "/"))
+    normalized.split("/").includes("node_modules") ||
+    /(?:^|\/)extensions\/[^/]+\/(?:assets|dist)(?:\/|$)/u.test(normalized) ||
+    /(?:^|\/)packages\/[^/]+\/dist(?:\/|$)/u.test(normalized)
   );
 }
 
 function isTestLikeSourceFile(filePath: string) {
   return sourceTestSuffixes.some((suffix) => filePath.endsWith(suffix));
+}
+
+function isProductionSourceFile(filePath: string) {
+  return (
+    isSourceFile(filePath) && !isTestLikeSourceFile(filePath) && !isIgnoredSourcePath(filePath)
+  );
 }
 
 async function collectFiles(
@@ -353,7 +356,7 @@ async function collectFiles(
 ): Promise<string[]> {
   let stat;
   try {
-    stat = await fs.stat(targetPath);
+    stat = await fs.lstat(targetPath);
   } catch (error) {
     if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
       return [];
@@ -363,6 +366,9 @@ async function collectFiles(
 
   if (stat.isFile()) {
     return includeFile(targetPath) ? [targetPath] : [];
+  }
+  if (!stat.isDirectory()) {
+    return [];
   }
 
   const entries = await fs.readdir(targetPath, { withFileTypes: true });
@@ -386,11 +392,8 @@ async function collectFiles(
 function collectSourceFiles(targetPath: string) {
   return collectFiles(
     targetPath,
-    (filePath) =>
-      isSourceFile(filePath) &&
-      !isTestLikeSourceFile(filePath) &&
-      !isGeneratedAssetSourceFile(filePath),
-    (entryPath, entry) => entry.name === "node_modules" || isGeneratedAssetSourcePath(entryPath),
+    isProductionSourceFile,
+    (entryPath, entry) => entry.isDirectory() && isIgnoredSourcePath(entryPath),
   );
 }
 
@@ -426,7 +429,7 @@ function importSource(node: ts.ImportDeclaration) {
 function isLegacyRestartSentinelPreflightDetection(
   node: ts.StringLiteralLikeNode,
   relativePath: string,
-  checker: Checker | undefined,
+  isFsImport: ((identifier: ts.Identifier) => boolean) | undefined,
 ) {
   if (
     relativePath !== legacyRestartSentinelPreflightPath ||
@@ -468,49 +471,37 @@ function isLegacyRestartSentinelPreflightDetection(
     ts.isIdentifier(someCall.arguments[0]!.expression) &&
     someCall.arguments[0]!.expression.text === "fs" &&
     someCall.arguments[0]!.name.text === "existsSync" &&
-    checker
-      ?.getSymbolAtPosition(
-        node.getSourceFile().fileName,
-        someCall.arguments[0]!.expression.getStart(),
-      )
-      ?.declarations.some((handle) => {
-        const declaration = handle.resolve();
-        return (
-          declaration !== undefined &&
-          ts.isImportClause(declaration) &&
-          declaration.phaseModifier !== ts.SyntaxKind.TypeKeyword &&
-          ts.isImportDeclaration(declaration.parent) &&
-          ts.isStringLiteral(declaration.parent.moduleSpecifier) &&
-          declaration.parent.moduleSpecifier.text === "node:fs"
-        );
-      }) === true
+    isFsImport?.(someCall.arguments[0]!.expression) === true
   );
 }
 
-function collectLegacyFileBoundaryViolations(sourceFile: ts.SourceFile, relativePath: string) {
-  const preflightConfig = path.join(
-    path.dirname(sourceFile.fileName),
-    ".openclaw-restart-preflight.tsconfig.json",
-  );
-  using preflightProject =
+type ExpressionSyntaxRange = {
+  callStart: number;
+  callEnd: number;
+  segmentStart: number;
+  segmentEnd: number;
+};
+
+function collectLegacyStoreSyntaxFacts(sourceFile: ts.SourceFile, relativePath: string) {
+  const isFsImport =
     relativePath === legacyRestartSentinelPreflightPath
-      ? createNativeTypeScriptProject({
-          cwd: path.dirname(sourceFile.fileName),
-          configFileName: preflightConfig,
-          files: {
-            [sourceFile.fileName]: sourceFile.getFullText(),
-            [preflightConfig]: JSON.stringify({
-              compilerOptions: { noLib: true, noResolve: true, types: [] },
-              files: [sourceFile.fileName],
-            }),
-          },
-        })
+      ? createLegacyStorePreflightBindingProof(sourceFile)
       : undefined;
   const checkRestartSentinel = relativePath !== legacyRestartSentinelMigrationPath;
   const checkExecApprovals =
     relativePath !== legacyExecApprovalsMigrationPath &&
     relativePath !== legacyExecApprovalsConfigPath &&
     relativePath !== stableExecApprovalsPolicyUriPath;
+  const calls: ts.CallExpression[] = [];
+  const segments: Array<{ text: string; identifier: boolean }> = [];
+  const expressionRanges = new WeakMap<ts.Expression, ExpressionSyntaxRange>();
+  const literalCandidates = new WeakMap<ts.Expression, string[]>();
+  const createRequireBindings = new Set<string>();
+  const bridgeNodes = new Set<ts.Node>();
+  let hasFilesystemSource =
+    /\btypeof\s+import\s*\(\s*["'](?:node:fs|node:fs\/promises|fs|fs\/promises)["']\s*\)/u.test(
+      sourceFile.text,
+    );
   const restartViolations: LegacyStoreViolation[] = [];
   const approvalViolations: LegacyStoreViolation[] = [];
   const seenRestartViolations = new Set<string>();
@@ -525,15 +516,50 @@ function collectLegacyFileBoundaryViolations(sourceFile: ts.SourceFile, relative
   }
 
   function visit(node: ts.Node) {
+    const range = {
+      callStart: calls.length,
+      callEnd: 0,
+      segmentStart: segments.length,
+      segmentEnd: 0,
+    };
+    if (ts.isCallExpression(node) && node.arguments.length >= 2) {
+      calls.push(node);
+    }
+    if (ts.isStringLiteralLikeNode(node) || ts.isIdentifier(node)) {
+      segments.push({ text: node.text, identifier: ts.isIdentifier(node) });
+    }
+    if (ts.isStringLiteralLikeNode(node) && fsModuleSpecifiers.has(node.text)) {
+      hasFilesystemSource = true;
+    }
+    if (ts.isImportDeclaration(node)) {
+      const source = importSource(node);
+      hasFilesystemSource ||= isHelperWriteModuleSource(source);
+      const bindings = node.importClause?.namedBindings;
+      if (
+        (source === "node:module" || source === "module") &&
+        bindings &&
+        ts.isNamedImports(bindings)
+      ) {
+        for (const element of bindings.elements) {
+          if ((element.propertyName?.text ?? element.name.text) === "createRequire") {
+            createRequireBindings.add(element.name.text);
+          }
+        }
+      }
+    }
+    if (
+      (ts.isStringLiteralLikeNode(node) ||
+        ts.isIdentifier(node) ||
+        ts.isTemplateExpression(node)) &&
+      bridgeMarkerPattern.test(node.getText(sourceFile))
+    ) {
+      bridgeNodes.add(node);
+    }
     if (
       checkRestartSentinel &&
       ts.isStringLiteralLikeNode(node) &&
       legacyRestartSentinelFilenamePattern.test(node.text) &&
-      !isLegacyRestartSentinelPreflightDetection(
-        node,
-        relativePath,
-        preflightProject?.project.checker,
-      )
+      !isLegacyRestartSentinelPreflightDetection(node, relativePath, isFsImport)
     ) {
       addRestartViolation(node, "legacy restart sentinel reference");
     }
@@ -565,10 +591,23 @@ function collectLegacyFileBoundaryViolations(sourceFile: ts.SourceFile, relative
       });
     }
     node.forEachChild(visit);
+    if (ts.isExpression(node)) {
+      range.callEnd = calls.length;
+      range.segmentEnd = segments.length;
+      expressionRanges.set(node, range);
+    }
   }
   visit(sourceFile);
-  // Preserve rule-family ordering and the restart rule's distinct deduplication policy.
-  return [...restartViolations, ...approvalViolations];
+  return {
+    boundaryViolations: [...restartViolations, ...approvalViolations],
+    bridgeNodes,
+    calls,
+    createRequireBindings,
+    expressionRanges,
+    hasFilesystemSource,
+    literalCandidates,
+    segments,
+  };
 }
 
 function isHelperWriteModuleSource(source: string) {
@@ -578,26 +617,6 @@ function isHelperWriteModuleSource(source: string) {
     fsSafePackageModulePattern.test(source) ||
     helperWriteModulePattern.test(source)
   );
-}
-
-function collectCreateRequireBindings(sourceFile: ts.SourceFile) {
-  const bindings = new Set<string>();
-  function visit(node: ts.Node) {
-    if (ts.isImportDeclaration(node) && ["node:module", "module"].includes(importSource(node))) {
-      const namedBindings = node.importClause?.namedBindings;
-      if (namedBindings && ts.isNamedImports(namedBindings)) {
-        for (const element of namedBindings.elements) {
-          const importedName = element.propertyName?.text ?? element.name.text;
-          if (importedName === "createRequire") {
-            bindings.add(element.name.text);
-          }
-        }
-      }
-    }
-    node.forEachChild(visit);
-  }
-  visit(sourceFile);
-  return bindings;
 }
 
 function isFsRequireExpression(
@@ -702,6 +721,23 @@ function collectFsBindings(sourceFile: ts.SourceFile) {
   return { fsModuleBindings, fsWriteAliases, fsSafeStoreFactoryAliases };
 }
 
+function dynamicFsImportThenCallback(node: ts.CallExpression) {
+  const callee = unwrapExpression(node.expression);
+  if (
+    !ts.isPropertyAccessExpression(callee) ||
+    callee.name.text !== "then" ||
+    !isFsDynamicImportExpression(callee.expression)
+  ) {
+    return null;
+  }
+  const [callback] = node.arguments;
+  return callback && ts.isFunctionLikeDeclaration(callback) ? callback : null;
+}
+
+function isTypeSyntaxNode(node: ts.Node) {
+  return node.kind >= ts.SyntaxKind.FirstTypeNode && node.kind <= ts.SyntaxKind.LastTypeNode;
+}
+
 function templateCandidateText(current: ts.TemplateExpression) {
   let text = current.head.text;
   for (const span of current.templateSpans) {
@@ -710,7 +746,15 @@ function templateCandidateText(current: ts.TemplateExpression) {
   return text || "*";
 }
 
-function legacyCandidateTexts(sourceFile: ts.SourceFile, node: ts.Expression) {
+function legacyCandidateTexts(
+  sourceFile: ts.SourceFile,
+  node: ts.Expression,
+  syntax: ReturnType<typeof collectLegacyStoreSyntaxFacts>,
+) {
+  const cached = syntax.literalCandidates.get(node);
+  if (cached) {
+    return cached;
+  }
   const candidates = node.pos >= 0 && node.end >= 0 ? [node.getText(sourceFile)] : [];
   const stringSegments: string[] = [];
 
@@ -758,41 +802,44 @@ function legacyCandidateTexts(sourceFile: ts.SourceFile, node: ts.Expression) {
     candidates.push(segments.join("/"));
   }
 
-  function visit(current: ts.Node) {
-    maybeAddCallPathCandidate(current);
-    if (ts.isStringLiteralLikeNode(current)) {
-      stringSegments.push(current.text);
-    }
-    current.forEachChild(visit);
+  const range = syntax.expressionRanges.get(node)!;
+  for (let index = range.callStart; index < range.callEnd; index++) {
+    maybeAddCallPathCandidate(syntax.calls[index]!);
   }
-  visit(node);
+  for (let index = range.segmentStart; index < range.segmentEnd; index++) {
+    const segment = syntax.segments[index]!;
+    if (!segment.identifier) {
+      stringSegments.push(segment.text);
+    }
+  }
   if (stringSegments.length > 1) {
     candidates.push(stringSegments.join("/"));
   }
+  syntax.literalCandidates.set(node, candidates);
   return candidates;
 }
 
-/**
- * Finds database-first legacy-store violations in one TypeScript/JavaScript source file.
- */
 export function collectDatabaseFirstLegacyStoreViolations(
   _content: string,
   inputRelativePath: string,
   sourceFile: ts.SourceFile,
 ): LegacyStoreViolation[] {
   const relativePath = inputRelativePath.replaceAll("\\", "/");
-  const boundaryViolations = collectLegacyFileBoundaryViolations(sourceFile, relativePath);
+  const syntax = collectLegacyStoreSyntaxFacts(sourceFile, relativePath);
+  const { boundaryViolations, createRequireBindings } = syntax;
   if (isAllowedLegacyOwnerPath(relativePath)) {
     return boundaryViolations;
   }
 
-  const createRequireBindings = collectCreateRequireBindings(sourceFile);
-  const { fsModuleBindings, fsWriteAliases, fsSafeStoreFactoryAliases } =
-    collectFsBindings(sourceFile);
+  if (!syntax.hasFilesystemSource && syntax.bridgeNodes.size === 0) {
+    return boundaryViolations;
+  }
   const violations: LegacyStoreViolation[] = [...boundaryViolations];
   const seenViolations = new Set(
     boundaryViolations.map((violation) => `${violation.line}:${violation.kind}`),
   );
+  const { fsModuleBindings, fsWriteAliases, fsSafeStoreFactoryAliases } =
+    collectFsBindings(sourceFile);
   const fsModuleBindingScopes = [
     new Map<string, boolean>([...fsModuleBindings].map((name) => [name, true])),
   ];
@@ -876,10 +923,6 @@ export function collectDatabaseFirstLegacyStoreViolations(
     return scopeForRead(requireAliasScopes, name)?.get(name) === true;
   }
 
-  function isNodeRequireName(name: string) {
-    return resolveRequireAlias(name);
-  }
-
   function isCreateRequireShadowed(name: string) {
     return createRequireShadowScopes.some((scope) => scope.has(name));
   }
@@ -935,23 +978,11 @@ export function collectDatabaseFirstLegacyStoreViolations(
   }
 
   function resolveFsSafeStore(name: string) {
-    const value = lookupFsSafeStore(name);
-    return value === true;
-  }
-
-  function lookupFsSafeStore(name: string) {
-    const scope = scopeForRead(fsSafeStoreScopes, name);
-    return scope ? scope.get(name) === true : null;
+    return scopeForRead(fsSafeStoreScopes, name)?.get(name) === true;
   }
 
   function resolveFsSafeJsonStore(name: string) {
-    const value = lookupFsSafeJsonStore(name);
-    return value === true;
-  }
-
-  function lookupFsSafeJsonStore(name: string) {
-    const scope = scopeForRead(fsSafeJsonStoreScopes, name);
-    return scope ? scope.get(name) === true : null;
+    return scopeForRead(fsSafeJsonStoreScopes, name)?.get(name) === true;
   }
 
   function lookupKnownLegacyObjectLiteral(name: string) {
@@ -1045,26 +1076,28 @@ export function collectDatabaseFirstLegacyStoreViolations(
     return scopeForRead(knownUndefinedScopes, name)?.get(name) === true;
   }
 
-  function requireAliasWriteTarget(name: string) {
-    for (let index = requireAliasScopes.length - 1; index >= 0; index--) {
-      const scope = requireAliasScopes[index]!;
-      if (scope.has(name)) {
-        return { index, scope };
-      }
-    }
-    return { index: requireAliasScopes.length - 1, scope: lastScope(requireAliasScopes) };
+  function combineSegmentOptions(left: string[], right: string[]) {
+    const joined = left.flatMap((leftOption) =>
+      right.map((rightOption) => `${leftOption}${rightOption}`),
+    );
+    return joined.length > 32 ? joined.slice(0, 32) : joined;
+  }
+
+  function joinPathOptions(segments: string[][]) {
+    return segments.reduce(
+      (prefixes, options) =>
+        prefixes
+          .flatMap((prefix) =>
+            options.map((option) => (prefix.length === 0 ? option : `${prefix}/${option}`)),
+          )
+          .slice(0, 32),
+      [""],
+    );
   }
 
   function expressionLiteralCandidateTexts(node: ts.Expression) {
-    const candidates = legacyCandidateTexts(sourceFile, node);
+    const candidates = [...legacyCandidateTexts(sourceFile, node, syntax)];
     const segmentOptions: string[][] = [];
-
-    function combineSegmentOptions(left: string[], right: string[]) {
-      const joined = left.flatMap((leftOption) =>
-        right.map((rightOption) => `${leftOption}${rightOption}`),
-      );
-      return joined.length > 32 ? joined.slice(0, 32) : joined;
-    }
 
     function expressionSegmentOptions(current: ts.Expression): string[] {
       const unwrapped = unwrapExpression(current);
@@ -1105,48 +1138,30 @@ export function collectDatabaseFirstLegacyStoreViolations(
       if (!argumentOptions.some((options) => options.some((option) => option !== "*"))) {
         return;
       }
-      let joined = [""];
-      for (const options of argumentOptions) {
-        joined = joined.flatMap((prefix) =>
-          options.map((option) => (prefix.length === 0 ? option : `${prefix}/${option}`)),
-        );
-        if (joined.length > 32) {
-          joined = joined.slice(0, 32);
-        }
-      }
-      candidates.push(...joined);
+      candidates.push(...joinPathOptions(argumentOptions));
     }
 
-    function visitCandidate(current: ts.Node) {
-      maybeAddCallLiteralCandidate(current);
-      if (ts.isStringLiteralLikeNode(current)) {
-        segmentOptions.push([current.text]);
-        return;
-      }
-      if (ts.isIdentifier(current)) {
-        const texts = resolveLiteralTextIdentifier(current.text);
-        if (texts.length > 0) {
-          segmentOptions.push(texts);
-        }
-      }
-      current.forEachChild(visitCandidate);
-    }
     const expressionOptions = expressionSegmentOptions(node);
     if (expressionOptions.some((option) => option !== "*")) {
       candidates.push(...expressionOptions);
     }
-    visitCandidate(node);
-    if (segmentOptions.length > 1) {
-      let joined = [""];
-      for (const options of segmentOptions) {
-        joined = joined.flatMap((prefix) =>
-          options.map((option) => (prefix.length === 0 ? option : `${prefix}/${option}`)),
-        );
-        if (joined.length > 32) {
-          joined = joined.slice(0, 32);
+    const range = syntax.expressionRanges.get(node)!;
+    for (let index = range.callStart; index < range.callEnd; index++) {
+      maybeAddCallLiteralCandidate(syntax.calls[index]!);
+    }
+    for (let index = range.segmentStart; index < range.segmentEnd; index++) {
+      const segment = syntax.segments[index]!;
+      if (!segment.identifier) {
+        segmentOptions.push([segment.text]);
+      } else {
+        const texts = resolveLiteralTextIdentifier(segment.text);
+        if (texts.length > 0) {
+          segmentOptions.push(texts);
         }
       }
-      candidates.push(...joined);
+    }
+    if (segmentOptions.length > 1) {
+      candidates.push(...joinPathOptions(segmentOptions));
     }
     return candidates;
   }
@@ -1178,7 +1193,7 @@ export function collectDatabaseFirstLegacyStoreViolations(
   function legacyObjectPropertyRewriteValues(
     objectName: string,
     initializer: ts.Expression,
-    existingScope: StringMap<LegacyPropertyValue>,
+    existingScope: StringMap<LegacyPropertyValue> = new Map(),
   ) {
     const values = new Map<string, LegacyPropertyValue>();
     markLegacyObjectProperties(objectName, initializer, values, null);
@@ -1293,21 +1308,13 @@ export function collectDatabaseFirstLegacyStoreViolations(
   }
 
   function legacyIdentifierWriteScopes(name: string) {
-    for (let index = legacyPathScopes.length - 1; index >= 0; index--) {
-      if (legacyPathScopes[index]!.has(name)) {
-        return {
-          index,
-          pathScope: legacyPathScopes[index]!,
-          propertyScope: legacyObjectPropertyScopes[index]!,
-          wrapperScope: wrapperFunctionScopes[index]!,
-        };
-      }
-    }
+    const foundIndex = legacyPathScopes.findLastIndex((scope) => scope.has(name));
+    const index = foundIndex === -1 ? legacyPathScopes.length - 1 : foundIndex;
     return {
-      index: legacyPathScopes.length - 1,
-      pathScope: lastScope(legacyPathScopes),
-      propertyScope: lastScope(legacyObjectPropertyScopes),
-      wrapperScope: lastScope(wrapperFunctionScopes),
+      index,
+      pathScope: legacyPathScopes[index]!,
+      propertyScope: legacyObjectPropertyScopes[index]!,
+      wrapperScope: wrapperFunctionScopes[index]!,
     };
   }
 
@@ -1385,11 +1392,7 @@ export function collectDatabaseFirstLegacyStoreViolations(
       if (!element.name) {
         continue;
       }
-      const importedName = element.propertyName
-        ? propertyNameText(element.propertyName)
-        : ts.isIdentifier(element.name)
-          ? element.name.text
-          : null;
+      const importedName = bindingPropertyName(element);
       if (importedName === "promises") {
         if (ts.isIdentifier(element.name)) {
           lastScope(fsModuleBindingScopes).set(element.name.text, true);
@@ -1411,11 +1414,7 @@ export function collectDatabaseFirstLegacyStoreViolations(
       if (!element.name) {
         continue;
       }
-      const importedName = element.propertyName
-        ? propertyNameText(element.propertyName)
-        : ts.isIdentifier(element.name)
-          ? element.name.text
-          : null;
+      const importedName = bindingPropertyName(element);
       if (importedName && legacyWriteCallees.has(importedName) && ts.isIdentifier(element.name)) {
         lastScope(fsWriteAliasScopes).set(element.name.text, importedName);
       }
@@ -1430,11 +1429,8 @@ export function collectDatabaseFirstLegacyStoreViolations(
       const declarationName =
         ts.isArrowFunction(node) || ts.isConstructorDeclaration(node) ? undefined : node.name;
       if (declarationName && ts.isIdentifier(declarationName)) {
-        markFsWriteAliasShadows(declarationName);
+        markFsBindingShadows(declarationName);
         markFsSafeStoreShadows(declarationName);
-        markFsModuleBindingShadows(declarationName);
-        markFsModulePropertyShadows(declarationName);
-        markCreateRequireShadows(declarationName);
         lastScope(wrapperFunctionScopes).set(declarationName.text, wrapperRecordForNode(node));
       }
       node.parameters.forEach((parameter, index) => {
@@ -1446,11 +1442,8 @@ export function collectDatabaseFirstLegacyStoreViolations(
           lastScope(wrapperFunctionScopes).set(name, null);
           lastScope(requireAliasScopes).set(name, false);
         }
-        markFsWriteAliasShadows(parameter.name);
+        markFsBindingShadows(parameter.name);
         markFsSafeStoreShadows(parameter.name);
-        markFsModuleBindingShadows(parameter.name);
-        markFsModulePropertyShadows(parameter.name);
-        markCreateRequireShadows(parameter.name);
         if (ts.isIdentifier(parameter.name)) {
           registerFsModuleTypeProperties(parameter.name.text, parameter.type);
         }
@@ -1467,23 +1460,10 @@ export function collectDatabaseFirstLegacyStoreViolations(
     });
   }
 
-  function dynamicFsImportThenCallback(node: ts.CallExpression) {
-    const callee = unwrapExpression(node.expression);
-    if (
-      !ts.isPropertyAccessExpression(callee) ||
-      callee.name.text !== "then" ||
-      !isFsDynamicImportExpression(callee.expression)
-    ) {
-      return null;
-    }
-    const [callback] = node.arguments;
-    return callback && ts.isFunctionLikeDeclaration(callback) ? callback : null;
-  }
-
   function isFsModuleExpression(expression: ts.Expression) {
     const receiver = unwrapExpression(expression);
     if (
-      isFsRequireExpression(receiver, isNodeRequireName) ||
+      isFsRequireExpression(receiver, resolveRequireAlias) ||
       isFsDynamicImportExpression(receiver)
     ) {
       return true;
@@ -1500,35 +1480,24 @@ export function collectDatabaseFirstLegacyStoreViolations(
     }
     const propertyPath = propertyAccessPath(receiver.expression);
     return Boolean(
-      isFsRequireExpression(receiver.expression, isNodeRequireName) ||
+      isFsRequireExpression(receiver.expression, resolveRequireAlias) ||
       isFsDynamicImportExpression(receiver.expression) ||
       (ts.isIdentifier(receiver.expression) && resolveFsModuleBinding(receiver.expression.text)) ||
       (propertyPath && resolveFsModuleProperty(propertyPath)),
     );
   }
 
-  function legacyFsWriteName(
-    expression: ts.Expression,
-    aliases: StringMap<string | null> | null = null,
-  ) {
+  function legacyFsWriteName(expression: ts.Expression) {
     const callee = unwrapExpression(expression);
-    if (ts.isPropertyAccessExpression(callee)) {
+    if (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)) {
       const aliasedName = callExpressionName(callee);
       const writeAlias = aliasedName ? resolveFsWriteAlias(aliasedName) : null;
       if (writeAlias) {
         return writeAlias;
       }
-      return legacyWriteCallees.has(callee.name.text) && isFsModuleExpression(callee.expression)
+      const writeName = ts.isPropertyAccessExpression(callee)
         ? callee.name.text
-        : null;
-    }
-    if (ts.isElementAccessExpression(callee)) {
-      const aliasedName = callExpressionName(callee);
-      const writeAlias = aliasedName ? resolveFsWriteAlias(aliasedName) : null;
-      if (writeAlias) {
-        return writeAlias;
-      }
-      const writeName = elementAccessName(callee.argumentExpression);
+        : elementAccessName(callee.argumentExpression);
       return writeName &&
         legacyWriteCallees.has(writeName) &&
         isFsModuleExpression(callee.expression)
@@ -1538,25 +1507,16 @@ export function collectDatabaseFirstLegacyStoreViolations(
     if (!ts.isIdentifier(callee)) {
       return null;
     }
-    return aliases && aliases.has(callee.text)
-      ? (aliases.get(callee.text) ?? null)
-      : resolveFsWriteAlias(callee.text);
+    return resolveFsWriteAlias(callee.text);
   }
 
   function fsSafeStoreFactoryAliasName(expression: ts.Expression) {
-    const callee = unwrapExpression(expression);
-    if (ts.isIdentifier(callee)) {
-      return resolveFsSafeStoreFactoryAlias(callee.text);
-    }
-    const name = callExpressionName(callee);
+    const name = callExpressionName(expression);
     return name ? resolveFsSafeStoreFactoryAlias(name) : null;
   }
 
   function isFsSafeStoreFactoryCall(expression: ts.Expression) {
-    const unwrapped = unwrapExpression(expression);
-    const call = ts.isAwaitExpression(unwrapped)
-      ? unwrapExpression(unwrapped.expression)
-      : unwrapped;
+    const call = unwrapAwaitExpression(expression);
     if (!ts.isCallExpression(call)) {
       return false;
     }
@@ -1579,14 +1539,8 @@ export function collectDatabaseFirstLegacyStoreViolations(
     if (isFsSafeStoreFactoryCall(unwrapped)) {
       return true;
     }
-    if (ts.isIdentifier(unwrapped)) {
-      return resolveFsSafeStore(unwrapped.text);
-    }
-    const receiverPath = propertyAccessPath(unwrapped);
-    if (receiverPath) {
-      return resolveFsSafeStore(receiverPath.join("."));
-    }
-    return false;
+    const name = callExpressionName(unwrapped);
+    return name !== null && resolveFsSafeStore(name);
   }
 
   function objectFilePathContainsLegacyStore(expression: ts.Expression) {
@@ -1597,7 +1551,7 @@ export function collectDatabaseFirstLegacyStoreViolations(
     if (!ts.isObjectLiteralExpression(unwrapped)) {
       return expressionContainsLegacyStore(unwrapped);
     }
-    return objectLiteralPropertyContainsLegacyStore(unwrapped, "filePath");
+    return objectLiteralPropertyLegacyValue(unwrapped, "filePath") === true;
   }
 
   function expressionContainsFsSafeJsonStoreLegacyPath(expression: ts.Expression) {
@@ -1629,7 +1583,7 @@ export function collectDatabaseFirstLegacyStoreViolations(
       return false;
     }
     const pathArgument = unwrapped.arguments[0];
-    return pathArgument ? pathArgumentContainsLegacyStore(pathArgument) : false;
+    return pathArgument ? expressionContainsLegacyStore(pathArgument) : false;
   }
 
   function fsSafeJsonStoreWriteContainsLegacyStore(call: ts.CallExpression) {
@@ -1666,12 +1620,19 @@ export function collectDatabaseFirstLegacyStoreViolations(
     return call.arguments[0] ? [call.arguments[0]] : [];
   }
 
-  function markFsWriteAliasShadows(name: ts.BindingName) {
+  function markFsBindingShadows(name: ts.BindingName) {
     for (const bindingName of bindingPatternNames(name)) {
       if (resolveFsWriteAlias(bindingName)) {
         lastScope(fsWriteAliasScopes).set(bindingName, null);
       }
       shadowVisibleFsWriteObjectAliases(bindingName);
+      if (resolveFsModuleBinding(bindingName)) {
+        lastScope(fsModuleBindingScopes).set(bindingName, false);
+      }
+      clearFsModuleObjectProperties(lastScope(fsModulePropertyScopes), bindingName);
+      if (createRequireBindings.has(bindingName)) {
+        lastScope(createRequireShadowScopes).add(bindingName);
+      }
     }
   }
 
@@ -1689,28 +1650,6 @@ export function collectDatabaseFirstLegacyStoreViolations(
       }
       shadowObjectPropertyScopes(fsSafeStoreScopes, bindingName, false);
       shadowObjectPropertyScopes(fsSafeJsonStoreScopes, bindingName, false);
-    }
-  }
-
-  function markFsModuleBindingShadows(name: ts.BindingName) {
-    for (const bindingName of bindingPatternNames(name)) {
-      if (resolveFsModuleBinding(bindingName)) {
-        lastScope(fsModuleBindingScopes).set(bindingName, false);
-      }
-    }
-  }
-
-  function markFsModulePropertyShadows(name: ts.BindingName) {
-    for (const bindingName of bindingPatternNames(name)) {
-      clearFsModuleObjectProperties(lastScope(fsModulePropertyScopes), bindingName);
-    }
-  }
-
-  function markCreateRequireShadows(name: ts.BindingName) {
-    for (const bindingName of bindingPatternNames(name)) {
-      if (createRequireBindings.has(bindingName)) {
-        lastScope(createRequireShadowScopes).add(bindingName);
-      }
     }
   }
 
@@ -1758,14 +1697,6 @@ export function collectDatabaseFirstLegacyStoreViolations(
     }
   }
 
-  function collectFsWriteAliasesFromBinding(node: ts.Node) {
-    collectFsWriteAliasesFromBindingInto(node, lastScope(fsWriteAliasScopes));
-  }
-
-  function clearFsWriteObjectAliases(scope: StringMap<string | null>, objectName: string) {
-    shadowObjectPropertyScopes([scope], objectName, null, scope);
-  }
-
   function shadowVisibleFsWriteObjectAliases(objectName: string) {
     shadowObjectPropertyScopes(fsWriteAliasScopes, objectName, null);
   }
@@ -1799,8 +1730,8 @@ export function collectDatabaseFirstLegacyStoreViolations(
     jsonStoreScope: StringMap<boolean>,
     objectName: string,
   ) {
-    shadowObjectPropertyScopes([storeScope], objectName, false, storeScope);
-    shadowObjectPropertyScopes([jsonStoreScope], objectName, false, jsonStoreScope);
+    shadowObjectPropertyScopes([storeScope], objectName, false);
+    shadowObjectPropertyScopes([jsonStoreScope], objectName, false);
   }
 
   function shadowVisibleFsSafeStoreObjectAliases(objectName: string) {
@@ -1816,16 +1747,8 @@ export function collectDatabaseFirstLegacyStoreViolations(
     isJsonStore: boolean,
     conditionalWrite: boolean,
   ) {
-    if (isStore) {
-      storeScope.set(name, true);
-    } else if (!conditionalWrite) {
-      storeScope.set(name, false);
-    }
-    if (isJsonStore) {
-      jsonStoreScope.set(name, true);
-    } else if (!conditionalWrite) {
-      jsonStoreScope.set(name, false);
-    }
+    setBooleanObjectProperty(storeScope, name, isStore, conditionalWrite);
+    setBooleanObjectProperty(jsonStoreScope, name, isJsonStore, conditionalWrite);
   }
 
   function copyFsSafeStoreObjectAliases(
@@ -1910,22 +1833,20 @@ export function collectDatabaseFirstLegacyStoreViolations(
     );
   }
 
-  function setFsModuleObjectProperty(
+  function setBooleanObjectProperty(
     scope: StringMap<boolean>,
     name: string,
-    isFsModule: boolean,
+    value: boolean,
     conditionalWrite: boolean,
   ) {
-    if (isFsModule) {
-      scope.set(name, true);
-    } else if (!conditionalWrite) {
-      scope.set(name, false);
+    if (value || !conditionalWrite) {
+      scope.set(name, value);
     }
   }
 
   function clearFsModuleObjectProperties(scope: StringMap<boolean>, objectName: string) {
     scope.set(objectName, false);
-    shadowObjectPropertyScopes([scope], objectName, false, scope);
+    shadowObjectPropertyScopes([scope], objectName, false);
   }
 
   function registerFsModuleObjectProperties(
@@ -1935,30 +1856,17 @@ export function collectDatabaseFirstLegacyStoreViolations(
     conditionalWrite = false,
   ) {
     visitObjectLiteralProperties(objectName, initializer, (name, value) => {
-      setFsModuleObjectProperty(scope, name, isFsModuleExpression(value), conditionalWrite);
+      setBooleanObjectProperty(scope, name, isFsModuleExpression(value), conditionalWrite);
     });
   }
 
-  function collectFsModuleBindingsFromBinding(node: ts.Node) {
-    if (
-      !ts.isVariableDeclaration(node) ||
-      !ts.isObjectBindingPattern(node.name) ||
-      !node.initializer ||
-      !isFsBindingExpression(node.initializer)
-    ) {
-      return;
-    }
-    for (const element of node.name.elements) {
-      const propertyName = element.propertyName;
+  function registerFsModuleBindingsFromPattern(pattern: ts.ObjectBindingPattern) {
+    for (const element of pattern.elements) {
       const bindingName = element.name;
       if (!bindingName) {
         continue;
       }
-      const importedName = propertyName
-        ? propertyNameText(propertyName)
-        : ts.isIdentifier(bindingName)
-          ? bindingName.text
-          : null;
+      const importedName = bindingPropertyName(element);
       if (importedName === "promises" && ts.isIdentifier(bindingName)) {
         lastScope(fsModuleBindingScopes).set(bindingName.text, true);
       }
@@ -1968,7 +1876,7 @@ export function collectDatabaseFirstLegacyStoreViolations(
   function isFsBindingExpression(expression: ts.Expression) {
     const initializer = unwrapExpression(expression);
     if (
-      isFsRequireExpression(initializer, isNodeRequireName) ||
+      isFsRequireExpression(initializer, resolveRequireAlias) ||
       isFsDynamicImportExpression(initializer)
     ) {
       return true;
@@ -1979,29 +1887,11 @@ export function collectDatabaseFirstLegacyStoreViolations(
     return (
       ts.isPropertyAccessExpression(initializer) &&
       initializer.name.text === "promises" &&
-      (isFsRequireExpression(initializer.expression, isNodeRequireName) ||
+      (isFsRequireExpression(initializer.expression, resolveRequireAlias) ||
         isFsDynamicImportExpression(initializer.expression) ||
         (ts.isIdentifier(initializer.expression) &&
           resolveFsModuleBinding(initializer.expression.text)))
     );
-  }
-
-  function collectFsWriteAliasesFromBindingInto(
-    node: ts.Node,
-    aliases: StringMap<string | null>,
-    isFsBinding: (expression: ts.Expression) => boolean = isFsBindingExpression,
-  ) {
-    if (
-      !ts.isVariableDeclaration(node) ||
-      !ts.isObjectBindingPattern(node.name) ||
-      !node.initializer
-    ) {
-      return;
-    }
-    if (!isFsBinding(node.initializer)) {
-      return;
-    }
-    collectFsWriteAliasesFromPattern(node.name, aliases);
   }
 
   function collectFsWriteAliasesFromPattern(
@@ -2009,16 +1899,11 @@ export function collectDatabaseFirstLegacyStoreViolations(
     aliases: StringMap<string | null>,
   ) {
     for (const element of pattern.elements) {
-      const propertyName = element.propertyName;
       const bindingName = element.name;
       if (!bindingName) {
         continue;
       }
-      const importedName = propertyName
-        ? propertyNameText(propertyName)
-        : ts.isIdentifier(bindingName)
-          ? bindingName.text
-          : null;
+      const importedName = bindingPropertyName(element);
       if (!importedName) {
         continue;
       }
@@ -2078,49 +1963,6 @@ export function collectDatabaseFirstLegacyStoreViolations(
   }
 
   function pathArgumentsForFsWrite(name: string, args: readonly ts.Expression[]) {
-    if (
-      name === "appendRegularFile" ||
-      name === "appendRegularFileSync" ||
-      name === "replaceFileAtomic" ||
-      name === "replaceFileAtomicSync"
-    ) {
-      const first = args[0];
-      if (!first) {
-        return [];
-      }
-      const objectArg = unwrapExpression(first);
-      if (!ts.isObjectLiteralExpression(objectArg)) {
-        return first ? [first] : [];
-      }
-      return objectArg.properties.flatMap((property) => {
-        if (ts.isPropertyAssignment(property)) {
-          const key = property.name;
-          const propertyName =
-            ts.isIdentifier(key) || ts.isStringLiteral(key) || ts.isNumericLiteral(key)
-              ? key.text
-              : null;
-          return propertyName === "filePath" ? [property.initializer] : [];
-        }
-        if (
-          ts.isShorthandPropertyAssignment(property) &&
-          ts.isIdentifier(property.name) &&
-          property.name.text === "filePath"
-        ) {
-          return [property.name];
-        }
-        return [];
-      });
-    }
-    if (
-      name === "saveJsonFile" ||
-      name === "writeJson" ||
-      name === "writeJsonAtomic" ||
-      name === "writeJsonFileAtomically" ||
-      name === "writeJsonSync" ||
-      name === "writeTextAtomic"
-    ) {
-      return args.slice(0, 1);
-    }
     if (name === "copyFile" || name === "copyFileSync" || name === "cp" || name === "cpSync") {
       return args.slice(1, 2);
     }
@@ -2158,6 +2000,14 @@ export function collectDatabaseFirstLegacyStoreViolations(
     return null;
   }
 
+  function bindingPropertyName(element: ts.BindingElement) {
+    return element.propertyName
+      ? propertyNameText(element.propertyName)
+      : element.name && ts.isIdentifier(element.name)
+        ? element.name.text
+        : null;
+  }
+
   function isVarVariableDeclaration(node: ts.VariableDeclaration) {
     return (
       ts.isVariableDeclarationList(node.parent) &&
@@ -2176,10 +2026,6 @@ export function collectDatabaseFirstLegacyStoreViolations(
       current = current.parent;
     }
     return false;
-  }
-
-  function isTypeSyntaxNode(node: ts.Node) {
-    return node.kind >= ts.SyntaxKind.FirstTypeNode && node.kind <= ts.SyntaxKind.LastTypeNode;
   }
 
   function objectLiteralPropertyLegacyValue(
@@ -2220,13 +2066,6 @@ export function collectDatabaseFirstLegacyStoreViolations(
     return result;
   }
 
-  function objectLiteralPropertyContainsLegacyStore(
-    objectLiteral: ts.ObjectLiteralExpression,
-    propertyName: string,
-  ) {
-    return objectLiteralPropertyLegacyValue(objectLiteral, propertyName) === true;
-  }
-
   function deleteObjectPropertyDescendants<Value>(scope: StringMap<Value>, objectName: string) {
     const prefix = `${objectName}.`;
     for (const key of scope.keys()) {
@@ -2234,14 +2073,6 @@ export function collectDatabaseFirstLegacyStoreViolations(
         scope.delete(key);
       }
     }
-  }
-
-  function legacyObjectPropertiesFromAssignment(
-    objectName: string,
-    initializer: ts.Expression,
-    existingScope: StringMap<LegacyPropertyValue> = new Map(),
-  ) {
-    return legacyObjectPropertyRewriteValues(objectName, initializer, existingScope);
   }
 
   function legacyKnownObjectLiteralsFromAssignment(objectName: string, initializer: ts.Expression) {
@@ -2256,10 +2087,6 @@ export function collectDatabaseFirstLegacyStoreViolations(
 
   function branchPropertyAssignmentKey(index: number, objectName: string, propertyName: string) {
     return `${index}:${objectPropertyKey(objectName, propertyName)}`;
-  }
-
-  function branchWrapperAssignmentKey(index: number, name: string) {
-    return `${index}:${name}`;
   }
 
   function recordBranchIdentifierAssignment(
@@ -2283,7 +2110,7 @@ export function collectDatabaseFirstLegacyStoreViolations(
       literalTexts,
       name,
       value,
-      objectProperties: objectProperties ?? legacyObjectPropertiesFromAssignment(name, initializer),
+      objectProperties: objectProperties ?? legacyObjectPropertyRewriteValues(name, initializer),
     });
     const prefix = `${index}:${name}.`;
     for (const key of effects.propertyAssignments.keys()) {
@@ -2323,15 +2150,14 @@ export function collectDatabaseFirstLegacyStoreViolations(
   }
 
   function recordBranchWrapperAssignment(index: number, name: string, value: WrapperValue) {
-    const effects = lastScope(branchEffectScopes);
-    if (!effects) {
-      return;
-    }
-    effects.wrapperAssignments.set(branchWrapperAssignmentKey(index, name), {
-      index,
-      name,
-      value: cloneWrapperFunctionValue(value),
-    });
+    lastScope(branchEffectScopes)?.wrapperAssignments.set(
+      branchIdentifierAssignmentKey(index, name),
+      {
+        index,
+        name,
+        value: cloneWrapperFunctionValue(value),
+      },
+    );
   }
 
   function recordBranchWrapperObjectRewrite(
@@ -2356,32 +2182,6 @@ export function collectDatabaseFirstLegacyStoreViolations(
     }
   }
 
-  function recordBranchFsIdentifierAssignment(
-    index: number,
-    name: string,
-    moduleValue: boolean,
-    writeAlias: string | null,
-    fsSafeFactoryAlias: string | null,
-    fsSafeStoreValue: boolean,
-    fsSafeJsonStoreValue: boolean,
-    requireAlias: boolean,
-  ) {
-    const effects = lastScope(branchEffectScopes);
-    if (!effects) {
-      return;
-    }
-    effects.fsIdentifierAssignments.set(branchIdentifierAssignmentKey(index, name), {
-      fsSafeFactoryAlias,
-      fsSafeJsonStoreValue,
-      fsSafeStoreValue,
-      index,
-      moduleValue,
-      name,
-      requireAlias,
-      writeAlias,
-    });
-  }
-
   function recordBranchFsSafePropertyAssignment(
     index: number,
     objectName: string,
@@ -2389,11 +2189,7 @@ export function collectDatabaseFirstLegacyStoreViolations(
     storeValue: boolean,
     jsonStoreValue: boolean,
   ) {
-    const effects = lastScope(branchEffectScopes);
-    if (!effects) {
-      return;
-    }
-    effects.fsSafePropertyAssignments.set(
+    lastScope(branchEffectScopes)?.fsSafePropertyAssignments.set(
       branchPropertyAssignmentKey(index, objectName, propertyName),
       {
         index,
@@ -2416,21 +2212,8 @@ export function collectDatabaseFirstLegacyStoreViolations(
     const assignmentRoot = objectPropertyKey(objectName, propertyName);
     const storeAssignments = new Map([[assignmentRoot, storeValue]]);
     const jsonStoreAssignments = new Map([[assignmentRoot, jsonStoreValue]]);
-    const descendantPrefix = `${assignmentRoot}.`;
-    for (const scope of fsSafeStoreScopes) {
-      for (const key of scope.keys()) {
-        if (key.startsWith(descendantPrefix)) {
-          storeAssignments.set(key, false);
-        }
-      }
-    }
-    for (const scope of fsSafeJsonStoreScopes) {
-      for (const key of scope.keys()) {
-        if (key.startsWith(descendantPrefix)) {
-          jsonStoreAssignments.set(key, false);
-        }
-      }
-    }
+    shadowObjectPropertyScopes(fsSafeStoreScopes, assignmentRoot, false, storeAssignments);
+    shadowObjectPropertyScopes(fsSafeJsonStoreScopes, assignmentRoot, false, jsonStoreAssignments);
     registerFsSafeStoreObjectAliases(
       assignmentRoot,
       initializer,
@@ -2467,6 +2250,8 @@ export function collectDatabaseFirstLegacyStoreViolations(
     const mergedIdentifierNames = new Set<string>();
     const parentEffect = lastScope(branchEffectScopes);
     const applyToTargetScopes = !lastScope(conditionalExecutionScopes) && !parentEffect;
+    const targetIndexes = (index: number) =>
+      applyToTargetScopes ? [index, legacyPathScopes.length - 1] : [legacyPathScopes.length - 1];
     for (const [key, thenAssignment] of thenEffects.fsIdentifierAssignments) {
       const elseAssignment = elseEffects.fsIdentifierAssignments.get(key);
       if (!elseAssignment || thenAssignment.index >= legacyPathScopes.length) {
@@ -2482,20 +2267,14 @@ export function collectDatabaseFirstLegacyStoreViolations(
       const mergedFsSafeJsonStoreValue =
         thenAssignment.fsSafeJsonStoreValue || elseAssignment.fsSafeJsonStoreValue;
       const mergedRequireAlias = thenAssignment.requireAlias || elseAssignment.requireAlias;
-      if (applyToTargetScopes) {
-        fsModuleBindingScopes[index]!.set(name, mergedModuleValue);
-        fsWriteAliasScopes[index]!.set(name, mergedWriteAlias);
-        fsSafeStoreFactoryAliasScopes[index]!.set(name, mergedFsSafeFactoryAlias);
-        fsSafeStoreScopes[index]!.set(name, mergedFsSafeStoreValue);
-        fsSafeJsonStoreScopes[index]!.set(name, mergedFsSafeJsonStoreValue);
-        requireAliasScopes[index]!.set(name, mergedRequireAlias);
+      for (const targetIndex of targetIndexes(index)) {
+        fsModuleBindingScopes[targetIndex]!.set(name, mergedModuleValue);
+        fsWriteAliasScopes[targetIndex]!.set(name, mergedWriteAlias);
+        fsSafeStoreFactoryAliasScopes[targetIndex]!.set(name, mergedFsSafeFactoryAlias);
+        fsSafeStoreScopes[targetIndex]!.set(name, mergedFsSafeStoreValue);
+        fsSafeJsonStoreScopes[targetIndex]!.set(name, mergedFsSafeJsonStoreValue);
+        requireAliasScopes[targetIndex]!.set(name, mergedRequireAlias);
       }
-      lastScope(fsModuleBindingScopes).set(name, mergedModuleValue);
-      lastScope(fsWriteAliasScopes).set(name, mergedWriteAlias);
-      lastScope(fsSafeStoreFactoryAliasScopes).set(name, mergedFsSafeFactoryAlias);
-      lastScope(fsSafeStoreScopes).set(name, mergedFsSafeStoreValue);
-      lastScope(fsSafeJsonStoreScopes).set(name, mergedFsSafeJsonStoreValue);
-      lastScope(requireAliasScopes).set(name, mergedRequireAlias);
       if (parentEffect) {
         parentEffect.fsIdentifierAssignments.set(branchIdentifierAssignmentKey(index, name), {
           fsSafeFactoryAlias: mergedFsSafeFactoryAlias,
@@ -2517,12 +2296,12 @@ export function collectDatabaseFirstLegacyStoreViolations(
       const { index, name } = thenAssignment;
       mergedIdentifierNames.add(branchIdentifierAssignmentKey(index, name));
       const merged = mergeLegacyPathBranchAssignments(thenAssignment, elseAssignment);
-      if (applyToTargetScopes) {
-        const pathScope = legacyPathScopes[index]!;
-        const literalScope = literalTextScopes[index]!;
-        const knownUndefinedScope = knownUndefinedScopes[index]!;
-        const propertyScope = legacyObjectPropertyScopes[index]!;
-        const knownObjectLiteralScope = legacyKnownObjectLiteralScopes[index]!;
+      for (const targetIndex of targetIndexes(index)) {
+        const pathScope = legacyPathScopes[targetIndex]!;
+        const literalScope = literalTextScopes[targetIndex]!;
+        const knownUndefinedScope = knownUndefinedScopes[targetIndex]!;
+        const propertyScope = legacyObjectPropertyScopes[targetIndex]!;
+        const knownObjectLiteralScope = legacyKnownObjectLiteralScopes[targetIndex]!;
         deleteObjectPropertyDescendants(knownObjectLiteralScope, name);
         knownObjectLiteralScope.set(name, merged.knownObjectLiteral);
         for (const [knownObjectLiteralKey, value] of merged.knownObjectLiterals) {
@@ -2535,18 +2314,6 @@ export function collectDatabaseFirstLegacyStoreViolations(
         for (const [propertyKey, value] of merged.objectProperties) {
           propertyScope.set(propertyKey, value);
         }
-      }
-      deleteObjectPropertyDescendants(lastScope(legacyKnownObjectLiteralScopes), name);
-      lastScope(legacyKnownObjectLiteralScopes).set(name, merged.knownObjectLiteral);
-      for (const [knownObjectLiteralKey, value] of merged.knownObjectLiterals) {
-        lastScope(legacyKnownObjectLiteralScopes).set(knownObjectLiteralKey, value);
-      }
-      lastScope(legacyPathScopes).set(name, merged.value);
-      lastScope(knownUndefinedScopes).set(name, merged.knownUndefined);
-      lastScope(literalTextScopes).set(name, merged.literalTexts);
-      deleteObjectPropertyDescendants(lastScope(legacyObjectPropertyScopes), name);
-      for (const [propertyKey, value] of merged.objectProperties) {
-        lastScope(legacyObjectPropertyScopes).set(propertyKey, value);
       }
       if (parentEffect) {
         parentEffect.identifierAssignments.set(branchIdentifierAssignmentKey(index, name), {
@@ -2565,12 +2332,10 @@ export function collectDatabaseFirstLegacyStoreViolations(
       const mergedStoreValue = thenAssignment.storeValue || elseAssignment.storeValue;
       const mergedJsonStoreValue = thenAssignment.jsonStoreValue || elseAssignment.jsonStoreValue;
       const propertyKey = objectPropertyKey(thenAssignment.objectName, thenAssignment.propertyName);
-      if (applyToTargetScopes) {
-        fsSafeStoreScopes[thenAssignment.index]!.set(propertyKey, mergedStoreValue);
-        fsSafeJsonStoreScopes[thenAssignment.index]!.set(propertyKey, mergedJsonStoreValue);
+      for (const targetIndex of targetIndexes(thenAssignment.index)) {
+        fsSafeStoreScopes[targetIndex]!.set(propertyKey, mergedStoreValue);
+        fsSafeJsonStoreScopes[targetIndex]!.set(propertyKey, mergedJsonStoreValue);
       }
-      lastScope(fsSafeStoreScopes).set(propertyKey, mergedStoreValue);
-      lastScope(fsSafeJsonStoreScopes).set(propertyKey, mergedJsonStoreValue);
       if (parentEffect) {
         recordBranchFsSafePropertyAssignment(
           thenAssignment.index,
@@ -2600,15 +2365,10 @@ export function collectDatabaseFirstLegacyStoreViolations(
       const mergedKnownObjectLiteral =
         thenAssignment.knownObjectLiteral && elseAssignment.knownObjectLiteral;
       const propertyKey = objectPropertyKey(thenAssignment.objectName, thenAssignment.propertyName);
-      if (applyToTargetScopes) {
-        legacyObjectPropertyScopes[thenAssignment.index]!.set(propertyKey, mergedValue);
-        legacyKnownObjectLiteralScopes[thenAssignment.index]!.set(
-          propertyKey,
-          mergedKnownObjectLiteral,
-        );
+      for (const targetIndex of targetIndexes(thenAssignment.index)) {
+        legacyObjectPropertyScopes[targetIndex]!.set(propertyKey, mergedValue);
+        legacyKnownObjectLiteralScopes[targetIndex]!.set(propertyKey, mergedKnownObjectLiteral);
       }
-      lastScope(legacyObjectPropertyScopes).set(propertyKey, mergedValue);
-      lastScope(legacyKnownObjectLiteralScopes).set(propertyKey, mergedKnownObjectLiteral);
       if (parentEffect) {
         recordBranchPropertyAssignment(
           thenAssignment.index,
@@ -2626,12 +2386,11 @@ export function collectDatabaseFirstLegacyStoreViolations(
       }
       const { index, name } = thenAssignment;
       const mergedValue = mergeWrapperAssignmentValues(thenAssignment.value, elseAssignment.value);
-      if (applyToTargetScopes) {
-        wrapperFunctionScopes[index]!.set(name, cloneWrapperFunctionValue(mergedValue));
+      for (const targetIndex of targetIndexes(index)) {
+        wrapperFunctionScopes[targetIndex]!.set(name, cloneWrapperFunctionValue(mergedValue));
       }
-      lastScope(wrapperFunctionScopes).set(name, cloneWrapperFunctionValue(mergedValue));
       if (parentEffect) {
-        parentEffect.wrapperAssignments.set(branchWrapperAssignmentKey(index, name), {
+        parentEffect.wrapperAssignments.set(branchIdentifierAssignmentKey(index, name), {
           index,
           name,
           value: cloneWrapperFunctionValue(mergedValue),
@@ -2747,22 +2506,15 @@ export function collectDatabaseFirstLegacyStoreViolations(
     sourceName: string,
     targetScope: StringMap<LegacyPropertyValue> = lastScope(legacyObjectPropertyScopes),
   ) {
-    const sourcePrefix = `${sourceName}.`;
     for (let index = legacyObjectPropertyScopes.length - 1; index >= 0; index--) {
       const scope = legacyObjectPropertyScopes[index]!;
-      const copiedEntries: Array<[string, LegacyPropertyValue]> = [];
-      for (const [key, value] of scope) {
-        if (key.startsWith(sourcePrefix)) {
-          copiedEntries.push([`${targetName}.${key.slice(sourcePrefix.length)}`, value]);
-        }
-      }
+      const copiedEntries = prepareObjectPropertyCopies([scope], sourceName, targetName);
       copiedEntries.sort((left, right) => left[0].length - right[0].length);
       for (const [key, value] of copiedEntries) {
         deleteObjectPropertyDescendants(targetScope, key);
         targetScope.set(key, value);
       }
-      const copied = copiedEntries.length > 0;
-      if (copied || legacyPathScopes[index]!.has(sourceName)) {
+      if (copiedEntries.length > 0 || legacyPathScopes[index]!.has(sourceName)) {
         return;
       }
     }
@@ -2774,22 +2526,19 @@ export function collectDatabaseFirstLegacyStoreViolations(
     targetScope: StringMap<boolean> = lastScope(legacyKnownObjectLiteralScopes),
   ) {
     targetScope.set(targetName, lookupKnownLegacyObjectLiteral(sourceName));
-    const sourcePrefix = `${sourceName}.`;
     for (let index = legacyKnownObjectLiteralScopes.length - 1; index >= 0; index--) {
       const scope = legacyKnownObjectLiteralScopes[index]!;
-      const copiedEntries: Array<[string, boolean]> = [];
-      for (const [key, value] of scope) {
-        if (key.startsWith(sourcePrefix)) {
-          copiedEntries.push([`${targetName}.${key.slice(sourcePrefix.length)}`, value]);
-        }
-      }
+      const copiedEntries = prepareObjectPropertyCopies([scope], sourceName, targetName);
       copiedEntries.sort((left, right) => left[0].length - right[0].length);
       for (const [key, value] of copiedEntries) {
         deleteObjectPropertyDescendants(targetScope, key);
         targetScope.set(key, value);
       }
-      const copied = copiedEntries.length > 0;
-      if (copied || scope.has(sourceName) || legacyPathScopes[index]!.has(sourceName)) {
+      if (
+        copiedEntries.length > 0 ||
+        scope.has(sourceName) ||
+        legacyPathScopes[index]!.has(sourceName)
+      ) {
         return;
       }
     }
@@ -2822,9 +2571,7 @@ export function collectDatabaseFirstLegacyStoreViolations(
       if (!element.name || !ts.isIdentifier(element.name)) {
         continue;
       }
-      const propertyName = element.propertyName
-        ? propertyNameText(element.propertyName)
-        : element.name.text;
+      const propertyName = bindingPropertyName(element);
       const factoryAlias = propertyName
         ? resolveFsSafeStoreFactoryAlias(`${sourceName}.${propertyName}`)
         : null;
@@ -2839,10 +2586,6 @@ export function collectDatabaseFirstLegacyStoreViolations(
       environment: lexicalScopeStacks.map(([scopes]) => [...scopes]),
       node,
     };
-  }
-
-  function registerWrapperFunction(name: string, node: WrapperNode) {
-    lastScope(wrapperFunctionScopes).set(name, wrapperRecordForNode(node));
   }
 
   function setWrapperFunctionValue(
@@ -2863,7 +2606,7 @@ export function collectDatabaseFirstLegacyStoreViolations(
   }
 
   function clearWrapperObjectMethods(scope: StringMap<WrapperValue>, objectName: string) {
-    shadowObjectPropertyScopes([scope], objectName, null, scope);
+    shadowObjectPropertyScopes([scope], objectName, null);
   }
 
   function clearWrapperObjectMethod(scope: StringMap<WrapperValue>, methodName: string) {
@@ -2906,7 +2649,6 @@ export function collectDatabaseFirstLegacyStoreViolations(
     if (!ts.isObjectLiteralExpression(objectLiteral)) {
       return;
     }
-    // Later duplicate keys and unknown spreads clear captured methods in source order.
     const seenProperties = new Set<string>();
     for (const property of objectLiteral.properties) {
       if (ts.isSpreadAssignment(property)) {
@@ -2994,7 +2736,7 @@ export function collectDatabaseFirstLegacyStoreViolations(
     for (const statement of statements) {
       if (ts.isFunctionDeclaration(statement) && statement.name) {
         bindIdentifierFact(statement.name.text, undefinedFact());
-        registerWrapperFunction(statement.name.text, statement);
+        lastScope(wrapperFunctionScopes).set(statement.name.text, wrapperRecordForNode(statement));
         continue;
       }
       if (
@@ -3024,37 +2766,21 @@ export function collectDatabaseFirstLegacyStoreViolations(
   }
 
   function resolveWrapperExpression(expression: ts.Expression) {
-    const unwrapped = unwrapExpression(expression);
-    if (ts.isIdentifier(unwrapped)) {
-      return resolveWrapperFunction(unwrapped.text);
-    }
-    const name = callExpressionName(unwrapped);
+    const name = callExpressionName(expression);
     return name ? resolveWrapperFunction(name) : null;
-  }
-
-  function pathArgumentContainsLegacyStore(argument: ts.Expression) {
-    return expressionContainsLegacyStore(argument);
-  }
-
-  function isUndefinedExpression(expression: ts.Expression) {
-    const unwrapped = unwrapExpression(expression);
-    return (
-      (ts.isIdentifier(unwrapped) && unwrapped.text === "undefined") ||
-      ts.isVoidExpression(unwrapped)
-    );
   }
 
   function isKnownUndefinedExpression(expression: ts.Expression) {
     const unwrapped = unwrapExpression(expression);
     return (
-      isUndefinedExpression(unwrapped) ||
-      (ts.isIdentifier(unwrapped) && resolveKnownUndefinedIdentifier(unwrapped.text))
+      ts.isVoidExpression(unwrapped) ||
+      (ts.isIdentifier(unwrapped) &&
+        (unwrapped.text === "undefined" || resolveKnownUndefinedIdentifier(unwrapped.text)))
     );
   }
 
   function callExpressionName(expression: ts.Expression) {
-    const callee = unwrapExpression(expression);
-    const pathParts = propertyAccessPath(callee);
+    const pathParts = propertyAccessPath(expression);
     return pathParts ? pathParts.join(".") : null;
   }
 
@@ -3416,9 +3142,7 @@ export function collectDatabaseFirstLegacyStoreViolations(
       knownObjects,
       knownUndefined: isKnownUndefinedExpression(expression),
       legacyPath: expressionProducesLegacyPath(expression),
-      literalTexts: ts.isIdentifier(unwrapped)
-        ? resolveLiteralTextIdentifier(unwrapped.text)
-        : literalTextsFromExpression(expression),
+      literalTexts: literalTextsFromExpression(expression),
       properties,
       requireAlias: isRequireAliasExpression(expression),
       store: isFsSafeStoreExpression(expression),
@@ -3476,11 +3200,7 @@ export function collectDatabaseFirstLegacyStoreViolations(
       if (!element.name) {
         continue;
       }
-      const propertyName = element.propertyName
-        ? propertyNameText(element.propertyName)
-        : ts.isIdentifier(element.name)
-          ? element.name.text
-          : null;
+      const propertyName = bindingPropertyName(element);
       if (!propertyName) {
         continue;
       }
@@ -3812,9 +3532,9 @@ export function collectDatabaseFirstLegacyStoreViolations(
       return;
     }
 
-    if (isWrapperNode(node)) {
+    if (ts.isFunctionLikeDeclaration(node)) {
       if (ts.isFunctionDeclaration(node) && node.name) {
-        registerWrapperFunction(node.name.text, node);
+        lastScope(wrapperFunctionScopes).set(node.name.text, wrapperRecordForNode(node));
       }
       if (wrapperCallSites.length === 0) {
         visitFunctionLike(node);
@@ -3857,14 +3577,13 @@ export function collectDatabaseFirstLegacyStoreViolations(
         node.initializer &&
         ts.isObjectBindingPattern(node.name) &&
         isFsBindingExpression(node.initializer);
-      collectFsModuleBindingsFromBinding(node);
-      collectFsWriteAliasesFromBinding(node);
+      if (isFsAliasBinding) {
+        registerFsModuleBindingsFromPattern(node.name);
+        collectFsWriteAliasesFromPattern(node.name, lastScope(fsWriteAliasScopes));
+      }
       markFsSafeStoreShadows(node.name);
       if (!isFsAliasBinding) {
-        markFsWriteAliasShadows(node.name);
-        markFsModuleBindingShadows(node.name);
-        markFsModulePropertyShadows(node.name);
-        markCreateRequireShadows(node.name);
+        markFsBindingShadows(node.name);
       }
       for (const name of bindingPatternNames(node.name)) {
         lastScope(fsSafeStoreFactoryAliasScopes).set(name, null);
@@ -3993,9 +3712,8 @@ export function collectDatabaseFirstLegacyStoreViolations(
           node.left.text,
           nextFsSafeJsonStoreValue,
         );
-        const requireAliasTarget = requireAliasWriteTarget(node.left.text);
-        requireAliasTarget.scope.set(node.left.text, nextRequireAlias);
-        markFsModulePropertyShadows(node.left);
+        scopeForWrite(requireAliasScopes, node.left.text).set(node.left.text, nextRequireAlias);
+        clearFsModuleObjectProperties(lastScope(fsModulePropertyScopes), node.left.text);
         deleteObjectPropertyDescendants(propertyScope, node.left.text);
         markKnownLegacyObjectLiteral(
           node.left.text,
@@ -4008,7 +3726,7 @@ export function collectDatabaseFirstLegacyStoreViolations(
           propertyScope,
           legacyKnownObjectLiteralScopes[index]!,
         );
-        clearFsWriteObjectAliases(fsWriteAliasScopes[index]!, node.left.text);
+        shadowObjectPropertyScopes([fsWriteAliasScopes[index]!], node.left.text, null);
         registerFsWriteObjectAliases(node.left.text, node.right, fsWriteAliasScopes[index]!);
         clearFsSafeStoreObjectAliases(
           fsSafeStoreScopes[index]!,
@@ -4062,15 +3780,18 @@ export function collectDatabaseFirstLegacyStoreViolations(
         lastScope(fsSafeStoreScopes).set(node.left.text, nextFsSafeStoreValue);
         lastScope(fsSafeJsonStoreScopes).set(node.left.text, nextFsSafeJsonStoreValue);
         lastScope(requireAliasScopes).set(node.left.text, nextRequireAlias);
-        recordBranchFsIdentifierAssignment(
-          index,
-          node.left.text,
-          nextFsModuleValue,
-          nextFsWriteAlias,
-          nextFsSafeFactoryAlias,
-          nextFsSafeStoreValue,
-          nextFsSafeJsonStoreValue,
-          nextRequireAlias,
+        lastScope(branchEffectScopes)?.fsIdentifierAssignments.set(
+          branchIdentifierAssignmentKey(index, node.left.text),
+          {
+            index,
+            name: node.left.text,
+            moduleValue: nextFsModuleValue,
+            writeAlias: nextFsWriteAlias,
+            fsSafeFactoryAlias: nextFsSafeFactoryAlias,
+            fsSafeStoreValue: nextFsSafeStoreValue,
+            fsSafeJsonStoreValue: nextFsSafeJsonStoreValue,
+            requireAlias: nextRequireAlias,
+          },
         );
         registerFsWriteObjectAliases(node.left.text, node.right, fsWriteAliasScopes[index]!, true);
         registerFsSafeStoreObjectAliases(
@@ -4194,7 +3915,7 @@ export function collectDatabaseFirstLegacyStoreViolations(
         legacyFsWriteName(node.right),
         conditionalWrapperWrite,
       );
-      setFsModuleObjectProperty(
+      setBooleanObjectProperty(
         fsModulePropertyScopes[wrapperTarget.index]!,
         key,
         isFsModuleExpression(node.right),
@@ -4280,14 +4001,14 @@ export function collectDatabaseFirstLegacyStoreViolations(
         (filePathOptionsWrite
           ? node.arguments[0] && objectFilePathContainsLegacyStore(node.arguments[0])
           : pathArgumentsForFsWrite(fsWriteName, [...node.arguments]).some((argument) =>
-              pathArgumentContainsLegacyStore(argument),
+              expressionContainsLegacyStore(argument),
             ))
       ) {
         addViolation(node.expression, "legacy store filesystem write");
       }
       if (
         fsSafeStoreWritePathArguments(node).some((argument) =>
-          pathArgumentContainsLegacyStore(argument),
+          expressionContainsLegacyStore(argument),
         )
       ) {
         addViolation(node.expression, "legacy store filesystem write");
@@ -4308,12 +4029,7 @@ export function collectDatabaseFirstLegacyStoreViolations(
       }
     }
 
-    if (
-      (ts.isStringLiteralLikeNode(node) ||
-        ts.isIdentifier(node) ||
-        ts.isTemplateExpression(node)) &&
-      bridgeMarkerPattern.test(node.getText(sourceFile))
-    ) {
+    if (syntax.bridgeNodes.has(node)) {
       addViolation(node, "legacy transcript bridge marker");
     }
 
@@ -4324,27 +4040,74 @@ export function collectDatabaseFirstLegacyStoreViolations(
   return violations;
 }
 
-/**
- * Runs the database-first legacy-store guard.
- */
 export async function main() {
   const repoRoot = resolveRepoRoot(import.meta.url);
+  const {
+    values: { base },
+  } = parseArgs({ options: { base: { type: "string" } } });
+  const diff =
+    base &&
+    spawnSync(
+      "git",
+      [
+        "diff",
+        "--no-renames",
+        "--name-status",
+        "-z",
+        "--end-of-options",
+        `${base}^{commit}`,
+        "HEAD",
+        "--",
+      ],
+      { cwd: repoRoot, encoding: "utf8", env: { ...process.env, GIT_NO_LAZY_FETCH: "1" } },
+    );
+  const entries = diff && diff.status === 0 ? diff.stdout.split("\0").slice(0, -1) : null;
+  const fullScan =
+    !entries ||
+    entries.some(
+      (file, index) =>
+        index % 2 === 1 && (legacyStoreAnalysisInputs.has(file) || file.startsWith("patches/")),
+    );
+  const changedFiles = fullScan
+    ? null
+    : entries.filter((_, index) => index % 2 === 1 && entries[index - 1] !== "D");
+  const scanTargets = (roots: string[]) =>
+    (
+      changedFiles?.filter((file) => roots.some((root) => file.startsWith(`${root}/`))) ?? roots
+    ).map((file) => path.join(repoRoot, file));
+  const files = await collectDatabaseFirstLegacyStoreSourceFiles(
+    scanTargets(databaseFirstLegacyStoreSourceRoots),
+  );
+  const nativeFiles = (
+    await Promise.all(scanTargets(databaseFirstNativeSourceRoots).map(collectNativeSourceFiles))
+  ).flat();
+  if (changedFiles) {
+    console.log(
+      `Scanning ${files.length + nativeFiles.length} changed production files for legacy-store writes.`,
+    );
+  } else if (base !== undefined) {
+    console.log(
+      `Scanning the full tree: ${entries ? "legacy-store analysis inputs changed" : "PR diff unavailable"}.`,
+    );
+  }
   using parser = createNativeTypeScriptParser({ cwd: repoRoot });
-  const sourceRoots = databaseFirstLegacyStoreSourceRoots.map((root) => path.join(repoRoot, root));
-  const files = await collectDatabaseFirstLegacyStoreSourceFiles(sourceRoots);
-  const nativeSourceRoots = databaseFirstNativeSourceRoots.map((root) => path.join(repoRoot, root));
-  const nativeFiles = (await Promise.all(nativeSourceRoots.map(collectNativeSourceFiles))).flat();
   const violations = [];
-  for (const filePath of files) {
-    const relativePath = path.relative(repoRoot, filePath).replaceAll(path.sep, "/");
-    const content = await fs.readFile(filePath, "utf8");
-    const sourceFile = parser.parseSourceFile(filePath, content);
-    for (const violation of collectDatabaseFirstLegacyStoreViolations(
-      content,
-      relativePath,
-      sourceFile,
-    )) {
-      violations.push(`${relativePath}:${violation.line} ${violation.kind}`);
+  const batchSize = 32;
+  for (let offset = 0; offset < files.length; offset += batchSize) {
+    const sources: Array<{ fileName: string; text: string }> = [];
+    for (const fileName of files.slice(offset, offset + batchSize)) {
+      sources.push({ fileName, text: await fs.readFile(fileName, "utf8") });
+    }
+    for (const [index, sourceFile] of parser.parseSourceFiles(sources).entries()) {
+      const { fileName, text } = sources[index]!;
+      const relativePath = path.relative(repoRoot, fileName).replaceAll(path.sep, "/");
+      for (const violation of collectDatabaseFirstLegacyStoreViolations(
+        text,
+        relativePath,
+        sourceFile,
+      )) {
+        violations.push(`${relativePath}:${violation.line} ${violation.kind}`);
+      }
     }
   }
   for (const filePath of nativeFiles) {

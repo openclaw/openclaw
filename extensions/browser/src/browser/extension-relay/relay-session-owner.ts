@@ -1,4 +1,6 @@
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { isRetiredFetchInterceptionError } from "../cdp-fetch-interception.js";
 import { RelayFetch } from "./relay-fetch.js";
 import { RelayRuntime } from "./relay-runtime.js";
 import { RelayTarget } from "./relay-target.js";
@@ -40,15 +42,14 @@ type LogicalSession = {
   runtimeGeneration: number;
 };
 export type RelaySessionClient = {
-  socket: { send: (data: string) => void };
+  socket: { readonly bufferedAmount: number; send: (data: string) => void };
   sessions: Map<string, LogicalSession>;
 };
 
-// Cleanup must not wait for a hung body read/evaluation. After one second the
-// native owner detaches even if cleanup is incomplete; detach can resume unseen requests.
 const SESSION_RETIREMENT_MS = 1_000;
+const MAX_NESTED_MESSAGE_BYTES = 2 * 1024 * 1024;
+const MAX_CLIENT_BUFFERED_BYTES = 8 * 1024 * 1024;
 
-/** Owns physical debugger lifetimes and their per-connection logical sessions. */
 export class RelaySessionOwner {
   private readonly physical = new Map<string, PhysicalSession>();
   private nextAlias = 1;
@@ -94,7 +95,7 @@ export class RelaySessionOwner {
       fetch: new RelayFetch((method, params) => this.send(physical, method, params, "fetch")),
     };
     physical.parent?.children.add(physical);
-    this.physical.set(scope.childSessionId ?? scope.rootSessionId, physical);
+    this.physical.set(physical.id, physical);
     return physical;
   }
 
@@ -111,7 +112,6 @@ export class RelaySessionOwner {
       }
     };
     assertCurrent();
-    // prepareRetirement is the only Fetch admission after active work is fenced.
     const signal = physical.active.signal.aborted
       ? physical.lifetime.signal
       : physical.active.signal;
@@ -127,9 +127,11 @@ export class RelaySessionOwner {
       }
       return result;
     } catch (error) {
-      if (domain && !physical.active.signal.aborted) {
-        // Only an actual sender failure retires the scope. Local ownership/stage
-        // rejections never pass here and cannot evict another logical user.
+      if (
+        domain &&
+        !physical.active.signal.aborted &&
+        !(domain === "fetch" && isRetiredFetchInterceptionError(error))
+      ) {
         void this.retireAttachment(physical.rootSessionId).catch(this.report);
       }
       throw error;
@@ -171,25 +173,47 @@ export class RelaySessionOwner {
     this.parentEvent(session, "Target.attachedToTarget", params);
   }
 
-  private deliver(
-    session: LogicalSession,
-    payload: Record<string, unknown>,
-    flatId = session.id,
-  ): void {
-    if (session.parent && !session.flat) {
-      const message = flatId === session.id ? payload : { ...payload, sessionId: flatId };
-      this.deliver(session.parent, {
-        method: "Target.receivedMessageFromTarget",
-        params: {
-          sessionId: session.id,
-          targetId: session.physical.nativeTargetId,
-          message: JSON.stringify(message),
-        },
-      });
-    } else if (session.parent) {
-      this.deliver(session.parent, payload, flatId);
-    } else {
-      session.client.socket.send(JSON.stringify({ ...payload, sessionId: flatId }));
+  private deliver(session: LogicalSession, payload: Record<string, unknown>): void {
+    const socket = session.client.socket;
+    try {
+      if (socket.bufferedAmount >= MAX_CLIENT_BUFFERED_BYTES) {
+        throw new Error("CDP client exceeded the relay output budget");
+      }
+      let nested = false;
+      let current = session;
+      let outgoing = payload;
+      let flatId = session.id;
+      while (current.parent) {
+        if (!current.flat) {
+          const message = JSON.stringify(
+            flatId === current.id ? outgoing : { ...outgoing, sessionId: flatId },
+          );
+          if (Buffer.byteLength(message) > MAX_NESTED_MESSAGE_BYTES) {
+            throw new Error("Nested CDP message exceeded the relay output budget");
+          }
+          outgoing = {
+            method: "Target.receivedMessageFromTarget",
+            params: {
+              sessionId: current.id,
+              targetId: current.physical.nativeTargetId,
+              message,
+            },
+          };
+          flatId = current.parent.id;
+          nested = true;
+        }
+        current = current.parent;
+      }
+      const message = JSON.stringify({ ...outgoing, sessionId: flatId });
+      if (nested && Buffer.byteLength(message) > MAX_NESTED_MESSAGE_BYTES) {
+        throw new Error("Nested CDP message exceeded the relay output budget");
+      }
+      socket.send(message);
+    } catch (error) {
+      if (!session.physical.active.signal.aborted) {
+        this.report(error);
+        void this.retireAttachment(session.physical.rootSessionId).catch(this.report);
+      }
     }
   }
 
@@ -277,8 +301,6 @@ export class RelaySessionOwner {
         this.projectChild(parent, child);
       }
     }
-    // The current parent Target transition already owns this queue; never enqueue
-    // its own child cleanup behind itself. Fetch cleanup is bounded by retire().
     await Promise.all(
       [...physical.children].map(async (child) => {
         if (!child.subscribers.size && !this.childWanted(child)) {
@@ -335,50 +357,59 @@ export class RelaySessionOwner {
     await Promise.all(
       sessions.map(async (session) => {
         const physical = session.physical;
-        if (physical.active.signal.aborted) {
-          return;
-        }
-        if (
-          !this.hasRootSessions(physical.rootSessionId) &&
-          !this.hasPendingClaims(physical.tabId)
-        ) {
-          await this.retireAttachment(physical.rootSessionId);
-          return;
-        }
         const parent = physical.parent;
-        if (
-          parent &&
-          !physical.subscribers.size &&
-          !this.childWanted(physical) &&
-          parent !== reconciling
-        ) {
-          await parent.target.enqueue(() => this.reconcileChildren(parent));
+        let root = physical;
+        while (root.parent) {
+          root = root.parent;
+        }
+        if (physical.active.signal.aborted) {
+          await (root.retiring ?? physical.retiring);
           return;
         }
-        const targetCleanup = physical.target.remove(session);
-        let timer: NodeJS.Timeout | undefined;
         try {
+          if (
+            !this.hasRootSessions(physical.rootSessionId) &&
+            !this.hasPendingClaims(physical.tabId)
+          ) {
+            await this.retireAttachment(physical.rootSessionId);
+            return;
+          }
+          if (
+            parent &&
+            !physical.subscribers.size &&
+            !this.childWanted(physical) &&
+            parent !== reconciling
+          ) {
+            await parent.target.enqueue(() => this.reconcileChildren(parent));
+            return;
+          }
+          const targetCleanup = physical.target.remove(session);
           await Promise.all([
             targetCleanup,
-            Promise.race([
+            raceWithTimeout(
               Promise.all([physical.fetch.close(session), physical.runtime.close(session)]),
-              new Promise<never>((_resolve, reject) => {
-                timer = setTimeout(
-                  () => reject(new Error("Session owner cleanup timed out")),
-                  SESSION_RETIREMENT_MS,
-                );
-                timer.unref?.();
-              }),
-            ]),
+              SESSION_RETIREMENT_MS,
+              () => {
+                throw new Error("Session owner cleanup timed out");
+              },
+              { ref: false },
+            ),
           ]);
+          if (parent && parent !== reconciling && !physical.subscribers.size) {
+            await parent.target.enqueue(() => this.reconcileChildren(parent));
+          }
         } catch (error) {
+          const retiring = root.retiring ?? physical.retiring;
+          if (
+            retiring &&
+            ((physical.active.signal.aborted && error === physical.active.signal.reason) ||
+              (parent?.active.signal.aborted && error === parent.active.signal.reason))
+          ) {
+            await retiring;
+            return;
+          }
           await this.retireAttachment(physical.rootSessionId);
           throw error;
-        } finally {
-          clearTimeout(timer);
-        }
-        if (parent && parent !== reconciling && !physical.subscribers.size) {
-          await parent.target.enqueue(() => this.reconcileChildren(parent));
         }
       }),
     );
@@ -411,9 +442,8 @@ export class RelaySessionOwner {
         for (const parent of scope.parent?.subscribers ?? []) {
           parent.detachedChildren.delete(scope);
         }
-        const id = scope.childSessionId ?? scope.rootSessionId;
-        if (this.physical.get(id) === scope) {
-          this.physical.delete(id);
+        if (this.physical.get(scope.id) === scope) {
+          this.physical.delete(scope.id);
         }
       }
     };
@@ -436,8 +466,6 @@ export class RelaySessionOwner {
           }
         }
       } finally {
-        // Native closure/transport loss can end the scope while cleanup waits.
-        // Its terminal lifetime prevents late cleanup from detaching a successor.
         const needsDetach = !physical.lifetime.signal.aborted;
         dispose();
         if (needsDetach) {
@@ -471,7 +499,6 @@ export class RelaySessionOwner {
   ): void {
     const sessionId = childSessionId ?? rootSessionId;
     const physical = this.physical.get(sessionId);
-    // Only parent attachment creates child routing; late events cannot resurrect a scope.
     if (!physical || physical.active.signal.aborted || physical.rootSessionId !== rootSessionId) {
       return;
     }
@@ -511,12 +538,12 @@ export class RelaySessionOwner {
     if (method === "Target.attachedToTarget") {
       const attached = asOptionalRecord(params);
       const childId = attached?.sessionId;
-      const nativeTargetId = asOptionalRecord(attached?.targetInfo)?.targetId;
+      const targetInfo = asOptionalRecord(attached?.targetInfo);
+      const nativeTargetId = targetInfo?.targetId;
       if (typeof childId !== "string" || typeof nativeTargetId !== "string") {
         this.report(new Error("Native child attachment is missing its session or target identity"));
         return;
       }
-      const targetInfo = asOptionalRecord(attached?.targetInfo);
       if (!targetInfo || typeof targetInfo.type !== "string" || !nativeTargetId) {
         this.report(new Error("Native child attachment is missing its target type"));
         return;
@@ -532,8 +559,6 @@ export class RelaySessionOwner {
         });
         child.attached = { targetInfo, waitingForDebugger: attached?.waitingForDebugger === true };
       }
-      // Live projections use only admitted interests; a pending enable replays
-      // cached children after that caller's worker admission succeeds.
       const child = this.physical.get(childId);
       if (!child || child.parent !== physical || child.active.signal.aborted) {
         return;

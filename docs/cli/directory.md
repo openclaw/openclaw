@@ -24,6 +24,9 @@ whitespace-only values fail with `--channel must not be blank` while options are
 before command bootstrap and directory setup or lookup. Scripts that pass an unset shell
 variable must omit the flag to request automatic selection.
 
+If the channel name is unknown, run `openclaw channels list --all --json`. Use the key
+under `chat` as the `--channel` ID (for example, `googlechat`, not its label `Google Chat`).
+
 Omit `--account` to select the channel default. Explicitly empty and whitespace-only account
 values fail with `--account must not be blank` before account setup or lookup.
 
@@ -32,7 +35,7 @@ Explicitly empty and whitespace-only values are rejected.
 
 Default output renders IDs and names in a table. Empty list results name the channel and account
 that were queried. JSON list output uses an empty array (`[]`). Failures exit nonzero and use the
-canonical `{ "ok": false, "error": { "type": "cli_error", "message": "..." } }` envelope in
+standard `{ "ok": false, "error": { "type": "cli_error", "message": "..." } }` envelope in
 JSON mode.
 
 ## Notes

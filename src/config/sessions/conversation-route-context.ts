@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalLowercaseString,
@@ -7,7 +8,6 @@ import {
 import type { MsgContext } from "../../auto-reply/templating.js";
 
 const MAX_ROUTE_CONTEXT_ID_LENGTH = 512;
-// Discord currently caps server roles below this; keep persisted authorization input bounded.
 const MAX_ROUTE_CONTEXT_ROLE_IDS = 256;
 const MAX_STORED_ROUTE_CONTEXT_LENGTH = 140_000;
 
@@ -47,40 +47,32 @@ function normalizeRoleIds(value: unknown): { valid: boolean; value?: string[] } 
   return unique.length > 0 ? { valid: true, value: unique } : { valid: true };
 }
 
-/** Parses the closed, bounded route facts used to replay configured routing precedence. */
 export function parseConversationRouteContext(
   value: unknown,
 ): ConversationRouteContext | undefined {
   if (!isRecord(value)) {
     return undefined;
   }
-  const guildId = normalizeBoundedId(value.guildId);
-  const peerId = normalizeBoundedId(value.peerId);
-  const teamId = normalizeBoundedId(value.teamId);
-  const parentPeerId = normalizeBoundedId(value.parentPeerId);
+  const context: ConversationRouteContext = {};
+  for (const key of ["peerId", "guildId", "teamId", "parentPeerId"] as const) {
+    const id = normalizeBoundedId(value[key]);
+    if (value[key] !== undefined && !id) {
+      return undefined;
+    }
+    if (id) {
+      context[key] = id;
+    }
+  }
   const memberRoleIds = normalizeRoleIds(value.memberRoleIds);
-  if (
-    (value.peerId !== undefined && !peerId) ||
-    (value.guildId !== undefined && !guildId) ||
-    (value.teamId !== undefined && !teamId) ||
-    (value.parentPeerId !== undefined && !parentPeerId) ||
-    !memberRoleIds.valid
-  ) {
+  if (!memberRoleIds.valid) {
     return undefined;
   }
-  if (!peerId && !guildId && !teamId && !parentPeerId && !memberRoleIds.value) {
-    return undefined;
+  if (memberRoleIds.value) {
+    context.memberRoleIds = memberRoleIds.value;
   }
-  return {
-    ...(peerId ? { peerId } : {}),
-    ...(guildId ? { guildId } : {}),
-    ...(teamId ? { teamId } : {}),
-    ...(parentPeerId ? { parentPeerId } : {}),
-    ...(memberRoleIds.value ? { memberRoleIds: memberRoleIds.value } : {}),
-  };
+  return Object.keys(context).length > 0 ? context : undefined;
 }
 
-/** Captures only authoritative inbound facts needed to replay configured route precedence. */
 export function conversationRouteContextFromMsgContext(
   ctx: MsgContext,
 ): ConversationRouteContext | undefined {
@@ -100,8 +92,6 @@ export function conversationRouteContextFromMsgContext(
 
 type StoredConversationRouteContext = {
   version: 1;
-  // Current writers rotate this on every association update. Older writers preserve it,
-  // allowing the SQLite trigger to invalidate route facts even when activity time is unchanged.
   writeId: string;
   observedAt: number;
   context: ConversationRouteContext | null;
@@ -130,12 +120,7 @@ export function parseStoredConversationRouteContext(
   if (!value || value.length > MAX_STORED_ROUTE_CONTEXT_LENGTH) {
     return undefined;
   }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(value) as unknown;
-  } catch {
-    return undefined;
-  }
+  const parsed = safeParseJson(value);
   if (
     !isRecord(parsed) ||
     parsed.version !== 1 ||

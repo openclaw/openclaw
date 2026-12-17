@@ -1,7 +1,5 @@
 import { UPDATE_RUN_PHASES } from "../../packages/gateway-protocol/src/update-run-vocabulary.js";
 
-// Released drivers persist display labels. Recovery still reads some of these exact keys;
-// project only source-owned labels, never command arguments, into public report identities.
 const stepIds = new Map<string, string>([
   ...[
     ...UPDATE_RUN_PHASES,
@@ -113,6 +111,7 @@ const stepIds = new Map<string, string>([
     "package-rollback-not-needed",
     "repair-continuation",
     "repair-takeover",
+    "repaired-run",
     "exit",
   ].map((phase): [string, string] => [
     `finalize:${phase}`,
@@ -160,8 +159,6 @@ for (const operation of [
     `preflight-${operation.replace(/[^a-z]+/gu, "-").replace(/-$/u, "")}`,
   );
 }
-const publicIds = new Set(stepIds.values());
-
 const gitArgumentSteps: ReadonlyArray<readonly [string, string]> = [
   ["git rollback delete ", "git-rollback-delete-branch"],
   ["git checkout ", "git-checkout"],
@@ -171,17 +168,16 @@ const gitArgumentSteps: ReadonlyArray<readonly [string, string]> = [
   ["git rev-parse ", "git-resolve-target"],
   ["git show-ref ", "git-show-branch"],
 ];
-for (const [, id] of gitArgumentSteps) {
-  publicIds.add(id);
-}
-publicIds.add("git-resolve-upstream");
+const publicIds = new Set([
+  ...stepIds.values(),
+  ...gitArgumentSteps.map(([, id]) => id),
+  "git-resolve-upstream",
+]);
 
-/** A closed projection also handles history produced by a restored released updater. */
 export function resolvePublicUpdateStepId(name: string): string | undefined {
   return (
     stepIds.get(name) ??
     (publicIds.has(name) ? name : undefined) ??
-    // Old preflight labels included a candidate SHA; neither refs nor arguments are public IDs.
     stepIds.get(name.replace(/ \([a-f0-9]{7,40}\)$/u, "")) ??
     gitArgumentSteps.find(([prefix]) => name.startsWith(prefix))?.[1] ??
     (/^repair attempt \d+$/u.test(name) ? "repair-attempt" : undefined)

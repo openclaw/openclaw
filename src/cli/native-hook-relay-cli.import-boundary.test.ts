@@ -1,4 +1,3 @@
-// Native relay hooks are cold processes, so their direct path must not load server runtimes.
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -42,7 +41,7 @@ describe("native hook relay CLI import boundary", () => {
         "src/agents/harness/native-hook-relay-store.ts",
         "src/state/openclaw-state-db.ts",
         "src/state/openclaw-state-db-maintenance.ts",
-        "src/state/state-database-coordinator.ts",
+        "src/infra/state-database-maintenance.ts",
         "src/gateway/call.ts",
       ]),
     ).toEqual([]);

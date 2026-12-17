@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Reproduces memory-search file descriptor retention with a synthetic workspace.
 import { spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
@@ -8,13 +7,14 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { setTimeout as sleep } from "node:timers/promises";
-import { pathToFileURL } from "node:url";
 import { safeParseJson } from "../packages/normalization-core/src/json-coercion.ts";
 import { resolveTimerTimeoutMs } from "../packages/normalization-core/src/number-coercion.ts";
 import { asNullableRecord as asRecord } from "../packages/normalization-core/src/record-coerce.ts";
 import { readNonBlankString } from "../packages/normalization-core/src/string-coerce.ts";
 import { stripLeadingPackageManagerSeparator } from "./lib/arg-utils.mts";
 import { readBoundedResponseText } from "./lib/bounded-response.mjs";
+import { createBuildSmokeEnv } from "./lib/build-smoke-env.mts";
+import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { formatErrorMessage } from "./lib/error-format.mts";
 import { hasUnjoinedWork, runManagedCommand } from "./lib/managed-child-process.mts";
 import { parseStrictNonNegativeDecimal as parseNonNegativeInteger } from "./lib/numeric-options.mjs";
@@ -50,17 +50,8 @@ type InvokeResponseOptions = { httpOk: boolean; status: number; bodyText: string
 const ISSUE_MEMORY_FILE_COUNT = ISSUE_FILE_COUNTS.reduce((sum, [, count]) => sum + count, 0);
 const DEFAULT_FILE_COUNT = 512;
 const DEFAULT_MAX_WORKSPACE_REG_FDS = process.platform === "darwin" ? 8 : 64;
-/**
- * Maximum gateway-ready output tail retained while waiting for startup.
- */
 const GATEWAY_READY_OUTPUT_MAX_CHARS = 128 * 1024;
-/**
- * Maximum bytes read from the memory_search HTTP response.
- */
 const MEMORY_SEARCH_RESPONSE_MAX_BYTES = 256 * 1024;
-/**
- * Probe query expected to hit the synthetic top-level memory file.
- */
 const MEMORY_SEARCH_PROBE_QUERY = "Top-level memory file";
 
 const SKIP_GATEWAY_ENV = {
@@ -120,9 +111,6 @@ function stripPackageManagerSeparatorForKnownFlags(argv: string[]) {
     : argv;
 }
 
-/**
- * Parses a safe positive integer option.
- */
 function readPositiveNumber(value: unknown, label: string) {
   const parsed = parseNonNegativeInteger(value, label);
   if (parsed <= 0) {
@@ -154,9 +142,6 @@ function readTimerTimeoutNumberEnv(name: string, fallback: number, minMs = 1) {
     : readTimerTimeoutNumber(raw, name, minMs);
 }
 
-/**
- * Parses memory FD repro CLI arguments and environment fallbacks.
- */
 export function parseArgs(argv: string[]) {
   const args = stripPackageManagerSeparatorForKnownFlags(argv);
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
@@ -246,12 +231,6 @@ export function parseArgs(argv: string[]) {
   invokeTimeoutMs ??= readTimerTimeoutNumberEnv("OPENCLAW_MEMORY_FD_REPRO_TIMEOUT_MS", 30_000);
   sampleDelayMs ??= readTimerTimeoutNumberEnv("OPENCLAW_MEMORY_FD_REPRO_SAMPLE_DELAY_MS", 1_000, 0);
   settleDelayMs ??= readTimerTimeoutNumberEnv("OPENCLAW_MEMORY_FD_REPRO_SETTLE_DELAY_MS", 5_000, 0);
-  if (!Number.isFinite(fileCount) || fileCount <= 0) {
-    throw new Error("file count must be greater than 0");
-  }
-  if (!Number.isFinite(maxWorkspaceRegFds) || maxWorkspaceRegFds < 0) {
-    throw new Error("max workspace REG FD threshold must be non-negative");
-  }
   return {
     fileCount,
     mode,
@@ -270,8 +249,8 @@ function logStep(message: string) {
   console.log(`[memory-fd-repro] ${message}`);
 }
 
-async function getFreePort() {
-  return await new Promise<number>((resolve, reject) => {
+function getFreePort() {
+  return new Promise<number>((resolve, reject) => {
     const server = net.createServer();
     server.unref();
     server.on("error", reject);
@@ -322,9 +301,6 @@ function writeSyntheticWorkspace(workspaceDir: string, fileCount: number) {
   }
 }
 
-/**
- * Writes isolated OpenClaw config for the synthetic memory workspace.
- */
 export function writeConfig({ homeDir, workspaceDir, port, token }: ConfigOptions) {
   const configDir = path.join(homeDir, ".openclaw");
   fs.mkdirSync(configDir, { recursive: true });
@@ -336,7 +312,6 @@ export function writeConfig({ homeDir, workspaceDir, port, token }: ConfigOption
       },
       entries: {
         main: {
-          default: true,
           tools: { allow: ["memory_search"] },
         },
       },
@@ -393,9 +368,6 @@ function preindexSyntheticMemory(env: NodeJS.ProcessEnv) {
   logStep("preindex complete");
 }
 
-/**
- * Updates bounded gateway-ready output state from a stdout/stderr chunk.
- */
 export function updateGatewayReadyOutputState(
   state: GatewayReadyOutputState,
   chunk: string,
@@ -403,7 +375,7 @@ export function updateGatewayReadyOutputState(
 ) {
   const combined = `${state.tail ?? ""}${chunk}`;
   return {
-    tail: combined.length > maxChars ? combined.slice(-maxChars) : combined,
+    tail: formatTail(combined, maxChars),
     readySeen: state.readySeen || combined.includes("[gateway] ready"),
   };
 }
@@ -483,9 +455,6 @@ function sampleFds({ label, pid, workspaceRealPath }: FdSampleOptions) {
   return sample;
 }
 
-/**
- * Reports whether a spawned child has already exited.
- */
 function hasChildExited(child: ChildExitState) {
   return child.exitCode !== null || child.signalCode !== null;
 }
@@ -502,9 +471,6 @@ function assertGatewayRunning(child: GatewayReadyChild, tail = "") {
   return child.pid;
 }
 
-/**
- * Readiness corroborates the launched PID; a port never selects a process owner.
- */
 export async function waitForGatewayReady({
   child,
   port,
@@ -545,27 +511,26 @@ function parseToolTextContent(result: Record<string, unknown> | null) {
   return null;
 }
 
-/**
- * Classifies the memory_search HTTP response into success/error details.
- */
 export function classifyMemorySearchInvokeResponse({
   httpOk,
   status,
   bodyText,
 }: InvokeResponseOptions) {
-  const parsedBody = safeParseJson(bodyText);
-  const body = asRecord(parsedBody);
-  if (!httpOk) {
+  const body = asRecord(safeParseJson(bodyText));
+  const gatewayOk = body?.ok === true ? true : body?.ok === false ? false : undefined;
+  if (!httpOk || gatewayOk === false) {
     const errorRecord = asRecord(body?.error);
     return {
       ok: false,
       httpOk,
       status,
-      gatewayOk: body?.ok === true ? true : body?.ok === false ? false : undefined,
+      gatewayOk,
       error:
         readNonBlankString(errorRecord?.message) ??
         readNonBlankString(body?.error) ??
-        `memory_search HTTP request failed with status ${status}`,
+        (!httpOk
+          ? `memory_search HTTP request failed with status ${status}`
+          : "memory_search gateway invocation failed"),
     };
   }
   if (!body) {
@@ -574,21 +539,6 @@ export function classifyMemorySearchInvokeResponse({
       httpOk,
       status,
       error: "memory_search response was not JSON",
-    };
-  }
-
-  const gatewayOk = body.ok === true ? true : body.ok === false ? false : undefined;
-  if (gatewayOk === false) {
-    const errorRecord = asRecord(body.error);
-    return {
-      ok: false,
-      httpOk,
-      status,
-      gatewayOk,
-      error:
-        readNonBlankString(errorRecord?.message) ??
-        readNonBlankString(body.error) ??
-        "memory_search gateway invocation failed",
     };
   }
 
@@ -767,13 +717,10 @@ async function main() {
     const configPath = writeConfig({ homeDir, workspaceDir, port, token });
     const workspaceRealPath = fs.realpathSync.native(workspaceDir);
     const env: NodeJS.ProcessEnv = {
-      ...process.env,
+      ...createBuildSmokeEnv(homeDir),
       ...SKIP_GATEWAY_ENV,
-      HOME: homeDir,
-      OPENCLAW_STATE_DIR: path.join(homeDir, ".openclaw"),
       OPENCLAW_CONFIG_PATH: configPath,
       OPENCLAW_GATEWAY_TOKEN: token,
-      // The measured PID must not respawn for compile-cache activation.
       NODE_DISABLE_COMPILE_CACHE: "1",
     };
     env.OPENCLAW_DEV_SOURCE_ROOT ??= process.cwd();
@@ -799,9 +746,7 @@ async function main() {
       shell: false,
       stdio: ["ignore", "pipe", "pipe"],
       signal: stop.signal,
-      // Cancel measurement without replacing the managed owner's signal outcome.
       onSignal: () => invokeStop.abort(),
-      // The shared owner adds its separate 5s output/group drainage allowance.
       abortKillGraceMs: 5_000,
       requireProcessTreeExit: process.platform !== "win32",
       onReady(launched) {
@@ -822,8 +767,6 @@ async function main() {
             captureOutputError(error);
           }
         };
-        // Observe both error channels before data listeners start flowing;
-        // read failures must retire the owner through the same cleanup path.
         launched.stdout!.on("error", captureOutputError);
         launched.stderr!.on("error", captureOutputError);
         launched.stdout!.on("data", append);
@@ -833,8 +776,6 @@ async function main() {
       (code) => ({ code }),
       (error: unknown) => ({ error }),
     );
-    // onReady is synchronous. Observe completion immediately, then measure
-    // outside that callback so setup, measurement and teardown share one owner.
     if (!child) {
       const result = await completion;
       throw "error" in result ? result.error : new Error("gateway failed to launch");
@@ -873,8 +814,6 @@ async function main() {
   } catch (error) {
     errors.push(error);
   } finally {
-    // A sampling failure must also retire the request it started, before
-    // releasing either the Gateway's inputs or the measurement owner.
     invokeStop.abort();
     await pendingInvoke;
     if (completion) {
@@ -883,7 +822,6 @@ async function main() {
       }
       const result = await completion;
       if ("error" in result) {
-        // Only this owner's abort, after the helper verified cleanup, is expected.
         if (
           !stop.signal.aborted ||
           !(result.error instanceof Error) ||
@@ -922,8 +860,6 @@ async function main() {
     if (!measurementPassed) {
       errors.unshift(new Error(formatFailure({ invokePassed, options, peak })));
     }
-    // Retain completed measurements after settlement, even when cleanup failed.
-    // Report-only exempts thresholds, never ownership or cleanup.
     const summary = {
       generatedAt,
       platform: process.platform,
@@ -960,12 +896,7 @@ async function main() {
   }
 }
 
-function isMainModule() {
-  const entrypoint = process.argv[1];
-  return Boolean(entrypoint && import.meta.url === pathToFileURL(path.resolve(entrypoint)).href);
-}
-
-if (isMainModule()) {
+if (isDirectRunUrl(process.argv[1], import.meta.url)) {
   main().catch((error: unknown) => {
     console.error(
       `[memory-fd-repro] failed: ${error instanceof Error ? error.message : String(error)}`,

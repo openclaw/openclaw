@@ -8,11 +8,9 @@ import { createDeferredCore } from "../../shared/deferred.js";
 
 const SINK_NAME = "openclaw_desktop";
 const STARTUP_TIMEOUT_MS = 5_000;
-// A stalled viewer must not accumulate an unbounded live recording (one second of PCM).
 const MAX_BUFFER_BYTES = 48_000 * 2 * 2;
 const AUDIO_GUIDANCE = "Install pulseaudio and pulseaudio-utils for managed desktop audio.";
 
-/** Raw interleaved PCM s16le, 48000 Hz, stereo. No microphone or host mix. */
 export type DesktopAudioSource = {
   start(
     signal: AbortSignal,
@@ -23,12 +21,10 @@ export type DesktopAudioSource = {
 export type ManagedLinuxAudio = {
   source?: DesktopAudioSource;
   unavailableReason?: string;
-  /** Published only after successful startup; the desktop owner handles recovery. */
   failed?: Promise<void>;
   stop(): Promise<void>;
 };
 
-/** Private server/capture routing; apply to apps only after the server is ready. */
 export function managedLinuxAudioEnv(tempDir: string): NodeJS.ProcessEnv {
   const runtimeDir = path.join(tempDir, "pulse");
   return {
@@ -41,13 +37,11 @@ export function managedLinuxAudioEnv(tempDir: string): NodeJS.ProcessEnv {
   };
 }
 
-/** One server per desktop generation; capture processes exist only after source.start(). */
 export function createManagedLinuxAudio(params: {
   supervisor: ProcessSupervisor;
   tempDir: string;
   env: NodeJS.ProcessEnv;
   assertCurrent(): void;
-  runtime?: { detectBinary?: typeof detectBinary; startupTimeoutMs?: number };
 }): { ready: Promise<ManagedLinuxAudio>; stop(): Promise<void> } {
   const { supervisor } = params;
   const env = { ...params.env, ...managedLinuxAudioEnv(params.tempDir) };
@@ -68,7 +62,6 @@ export function createManagedLinuxAudio(params: {
   const serverReady = createDeferredCore();
   const daemonFailed = createDeferredCore();
   const captures = new Set<() => Promise<void>>();
-  const startupTimeoutMs = params.runtime?.startupTimeoutMs ?? STARTUP_TIMEOUT_MS;
   let active = true;
   let closing: Promise<void> | undefined;
   let stderr = "";
@@ -105,12 +98,10 @@ export function createManagedLinuxAudio(params: {
     void stop().catch(() => {});
     daemonFailed.resolve();
   };
-  // Install a handler before any synchronous fake or native process output arrives.
   void serverReady.promise.catch(() => {});
   const timer = setTimeout(() => {
     unavailable(new Error("private PulseAudio startup timed out"));
-  }, startupTimeoutMs);
-  timer.unref?.();
+  }, STARTUP_TIMEOUT_MS).unref();
 
   const source: DesktopAudioSource = {
     async start(signal, assertAuthority) {
@@ -130,7 +121,6 @@ export function createManagedLinuxAudio(params: {
       let captureStderr = "";
       let captureRun: ManagedRun | undefined;
       const stream = new Readable({ read() {}, highWaterMark: MAX_BUFFER_BYTES });
-      // The first failure may race the caller installing its error listener.
       stream.on("error", () => {});
       const stopCapture = (): Promise<void> => {
         if (stopped) {
@@ -161,9 +151,8 @@ export function createManagedLinuxAudio(params: {
       const abort = () => failCapture(new Error("Desktop audio capture aborted"));
       const captureTimer = setTimeout(
         () => failCapture(new Error("Desktop audio capture startup timed out")),
-        startupTimeoutMs,
-      );
-      captureTimer.unref?.();
+        STARTUP_TIMEOUT_MS,
+      ).unref();
       captures.add(stopCapture);
       signal.addEventListener("abort", abort, { once: true });
       stream.once("close", () => void stopCapture().catch(() => {}));
@@ -236,16 +225,14 @@ export function createManagedLinuxAudio(params: {
 
   const launch = Promise.resolve().then(async () => {
     try {
-      const detect = params.runtime?.detectBinary ?? detectBinary;
       for (const binary of ["pulseaudio", "parec"]) {
-        if (!(await detect(binary))) {
+        if (!(await detectBinary(binary))) {
           throw new Error(`${binary} is not installed`);
         }
         assertActive();
       }
       const runtimeDir = path.join(params.tempDir, "pulse");
       await fs.mkdir(runtimeDir, { recursive: true, mode: 0o700 });
-      // Client/server startup files are external-tool contracts, not OpenClaw state.
       await fs.writeFile(path.join(runtimeDir, "client.conf"), "autospawn = no\n", { mode: 0o600 });
       await fs.writeFile(path.join(runtimeDir, "daemon.conf"), "local-server-type = user\n", {
         mode: 0o600,
@@ -258,7 +245,6 @@ export function createManagedLinuxAudio(params: {
           `load-module module-null-sink sink_name=${SINK_NAME} format=s16le rate=48000 channels=2 channel_map=front-left,front-right`,
           `set-default-sink ${SINK_NAME}`,
           `set-default-source ${SINK_NAME}.monitor`,
-          // Socket is under the desktop's mode-0700 directory. No TCP or hardware modules.
           "load-module module-native-protocol-unix auth-anonymous=1 auth-cookie-enabled=0",
           "",
         ].join("\n"),
@@ -316,7 +302,6 @@ export function createManagedLinuxAudio(params: {
     }
   });
   return {
-    // Failed optional startup joins native cleanup before screen startup continues.
     ready: ready.promise.then(async (value) => {
       if (closing) {
         await closing;

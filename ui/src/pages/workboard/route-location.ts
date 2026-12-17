@@ -7,7 +7,6 @@ import {
   restoreBridgedRouteLocation,
   workboardBoardIdFromPath,
 } from "../../app-route-paths.ts";
-// Existing Workboard URLs persist this value for the all-boards route.
 const WORKBOARD_ALL_BOARDS_FILTER = "__all__";
 
 export type WorkboardRouteData = {
@@ -17,8 +16,6 @@ export type WorkboardRouteData = {
 };
 
 export function workboardRouteLocation(location: RouteLocation): RouteLocation {
-  // The router's private bridge must not masquerade as the public legacy
-  // `board` query, or its canonical redirect survives after the real path wins.
   return restoreBridgedRouteLocation(location, INTERNAL_WORKBOARD_PATH_PARAM);
 }
 
@@ -28,45 +25,32 @@ export function resolveWorkboardRouteLocation(
 ): WorkboardRouteData {
   const location = workboardRouteLocation(sourceLocation);
   const pathBoardId = workboardBoardIdFromPath(location.pathname, basePath);
-  if (pathBoardId) {
-    const params = new URLSearchParams(location.search);
-    const hadLegacyBoard = params.has("board");
-    params.delete("board");
-    const search = params.toString();
-    return {
-      boardFilter: pathBoardId,
-      search: search ? `?${search}` : "",
-      ...(hadLegacyBoard
-        ? {
-            canonicalLocation: {
-              pathname: pathForWorkboardBoard(pathBoardId, basePath),
-              search: search ? `?${search}` : "",
-              hash: location.hash,
-            },
-          }
-        : {}),
-    };
-  }
   const params = new URLSearchParams(location.search);
-  if (!params.has("board")) {
+  const hadLegacyBoard = params.has("board");
+  const emptyCard = params.has("p.cardId", "");
+  if (!pathBoardId && !hadLegacyBoard && !emptyCard) {
     return { boardFilter: WORKBOARD_ALL_BOARDS_FILTER, search: location.search };
   }
   const legacyBoardValue = params.get("board")?.trim() ?? "";
   params.delete("board");
+  params.delete("p.cardId", "");
   const search = params.toString();
-  const boardFilter = isValidWorkboardBoardId(legacyBoardValue)
-    ? legacyBoardValue
-    : WORKBOARD_ALL_BOARDS_FILTER;
-  return {
+  const boardFilter =
+    pathBoardId ??
+    (isValidWorkboardBoardId(legacyBoardValue) ? legacyBoardValue : WORKBOARD_ALL_BOARDS_FILTER);
+  const route: WorkboardRouteData = {
     boardFilter,
     search: search ? `?${search}` : "",
-    canonicalLocation: {
+  };
+  if (hadLegacyBoard || emptyCard) {
+    route.canonicalLocation = {
       pathname:
         boardFilter === WORKBOARD_ALL_BOARDS_FILTER
           ? pathForRoute("workboard", basePath)
           : pathForWorkboardBoard(boardFilter, basePath),
-      search: search ? `?${search}` : "",
+      search: route.search,
       hash: location.hash,
-    },
-  };
+    };
+  }
+  return route;
 }

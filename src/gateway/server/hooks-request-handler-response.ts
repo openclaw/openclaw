@@ -2,21 +2,18 @@ import type { ServerResponse } from "node:http";
 import type { HookAgentCompletion, HookAgentDispatchResult } from "../hooks.types.js";
 import { sendJson } from "../http-common.js";
 
-// gog's hook HTTP client aborts after 10 seconds and treats the abort as a
-// delivery failure. Keep the response deadline below that producer timeout.
-export const HOOK_FAN_OUT_RESPONSE_DEADLINE_MS = 8_000;
+const HOOK_FAN_OUT_RESPONSE_DEADLINE_MS = 8_000;
 
 export type WakeResult = { eventOutcome: "queued" | "coalesced" };
+
+export class HookWakeUnavailableError extends Error {}
 
 const FAN_OUT_PENDING = Symbol("hook-fanout-pending");
 type FanOutSettled = HookAgentDispatchResult | typeof FAN_OUT_PENDING;
 
 export async function settleFanOutDispatches(
   dispatches: Array<Promise<HookAgentDispatchResult>>,
-  deadlineMs: number,
 ): Promise<FanOutSettled[]> {
-  // Rejections must settle to failures even when the race already resolved
-  // pending, or the detached dispatch promise rejects unhandled later.
   const guarded = dispatches.map((dispatch) =>
     dispatch.catch((err: unknown): HookAgentDispatchResult => ({
       ok: false,
@@ -26,15 +23,15 @@ export async function settleFanOutDispatches(
   );
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<typeof FAN_OUT_PENDING>((resolve) => {
-    deadlineTimer = setTimeout(() => resolve(FAN_OUT_PENDING), deadlineMs);
-    deadlineTimer.unref?.();
+    deadlineTimer = setTimeout(
+      () => resolve(FAN_OUT_PENDING),
+      HOOK_FAN_OUT_RESPONSE_DEADLINE_MS,
+    ).unref();
   });
   try {
     return await Promise.all(guarded.map((dispatch) => Promise.race([dispatch, deadline])));
   } finally {
-    if (deadlineTimer) {
-      clearTimeout(deadlineTimer);
-    }
+    clearTimeout(deadlineTimer);
   }
 }
 
@@ -62,7 +59,6 @@ export function sendAgentResult(
 export function sendFanOutResult(res: ServerResponse, settled: FanOutSettled[], wake?: WakeResult) {
   const first = settled[0];
   if (settled.length === 1 && first !== undefined && first !== FAN_OUT_PENDING) {
-    // Single-item batches keep the exact single-dispatch response shape.
     void sendAgentResult(res, first, wake);
     return;
   }
@@ -83,8 +79,6 @@ export function sendFanOutResult(res: ServerResponse, settled: FanOutSettled[], 
     sendJson(res, 200, { ...result, ...wake });
     return;
   }
-  // A non-2xx makes the producer redeliver the batch; already-dispatched items
-  // then replay from the cache instead of running twice.
   const failure = failures[0];
   sendJson(res, failure ? failure.statusCode : 503, {
     ok: false,

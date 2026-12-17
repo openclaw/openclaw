@@ -1,14 +1,18 @@
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
-
-type CronAgentScope = {
-  agentId?: string | null;
-  sessionKey?: string | null;
-};
+import type { CronAgentScope } from "./types-shared.js";
 
 export const CRON_AGENT_SELECTION_REQUIRED_MESSAGE =
   "Agent-less cron job has no resolvable owner. Pass --agent <id> when creating or editing the job, or set agents.defaults.systemAgent.agentId.";
 
-/** Resolves cron ownership: explicit non-blank id, scoped session key, then configured default. */
+export class CronAgentSelectionRequiredError extends Error {
+  readonly code = "AGENT_SELECTION_REQUIRED";
+
+  constructor() {
+    super(CRON_AGENT_SELECTION_REQUIRED_MESSAGE);
+    this.name = "CronAgentSelectionRequiredError";
+  }
+}
+
 export function tryResolveCronJobEffectiveAgentId(
   job: CronAgentScope,
   configuredDefaultAgentId?: string,
@@ -20,14 +24,13 @@ export function tryResolveCronJobEffectiveAgentId(
   return agentId ? normalizeAgentId(agentId) : undefined;
 }
 
-/** Requires an owner before cron execution or an owner-scoped mutation. */
 export function resolveCronJobEffectiveAgentId(
   job: CronAgentScope,
   configuredDefaultAgentId?: string,
 ): string {
   const agentId = tryResolveCronJobEffectiveAgentId(job, configuredDefaultAgentId);
   if (!agentId) {
-    throw new Error(CRON_AGENT_SELECTION_REQUIRED_MESSAGE);
+    throw new CronAgentSelectionRequiredError();
   }
   return agentId;
 }

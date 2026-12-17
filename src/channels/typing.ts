@@ -1,15 +1,12 @@
-// Typing indicator lifecycle controller for reply dispatchers.
 import {
   parseFiniteNumber,
   resolveTimerTimeoutMs,
 } from "@openclaw/normalization-core/number-coercion";
 import { createTypingKeepaliveLoop } from "./typing-lifecycle.js";
-import { createTypingStartGuard } from "./typing-start-guard.js";
 
 export type TypingCallbacks = {
   onReplyStart: () => Promise<void>;
   onIdle?: () => void;
-  /** Called when the typing controller is cleaned up (e.g. on NO_REPLY). */
   onCleanup?: () => void;
 };
 
@@ -19,9 +16,7 @@ export type CreateTypingCallbacksParams = {
   onStartError: (err: unknown) => void;
   onStopError?: (err: unknown) => void;
   keepaliveIntervalMs?: number;
-  /** Stop keepalive after this many consecutive start() failures. Default: 2 */
   maxConsecutiveFailures?: number;
-  /** Maximum duration for typing indicator before auto-cleanup (safety TTL). Default: 60s */
   maxDurationMs?: number;
 };
 
@@ -43,20 +38,28 @@ export function createTypingCallbacks(params: CreateTypingCallbacksParams): Typi
   let closed = false;
   let ttlTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const startGuard = createTypingStartGuard({
-    isSealed: () => closed,
-    onStartError: params.onStartError,
-    maxConsecutiveFailures,
-    onTrip: () => {
-      keepaliveLoop.stop();
-    },
-  });
-  // Explicit refreshes and keepalive ticks share this gate so one stalled
-  // provider request cannot fan out into unbounded concurrent starts.
-  let startInFlight: ReturnType<typeof startGuard.run> | undefined;
+  let consecutiveFailures = 0;
+  let tripped = false;
+  const startTyping = async (): Promise<void> => {
+    if (closed || tripped) {
+      return;
+    }
+    try {
+      await params.start();
+      consecutiveFailures = 0;
+    } catch (error) {
+      consecutiveFailures += 1;
+      params.onStartError(error);
+      if (consecutiveFailures >= maxConsecutiveFailures) {
+        tripped = true;
+        keepaliveLoop.stop();
+      }
+    }
+  };
+  let startInFlight: Promise<void> | undefined;
 
   const fireStart = async (): Promise<void> => {
-    const pending = (startInFlight ??= startGuard.run(() => params.start()));
+    const pending = (startInFlight ??= startTyping());
     try {
       await pending;
     } finally {
@@ -81,31 +84,24 @@ export function createTypingCallbacks(params: CreateTypingCallbacksParams): Typi
         console.warn(`[typing] TTL exceeded (${maxDurationMs}ms), auto-stopping typing indicator`);
         fireStop();
       }
-    }, maxDurationMs);
-    ttlTimer.unref?.();
+    }, maxDurationMs).unref();
   };
 
   const clearTtlTimer = () => {
-    if (ttlTimer) {
-      clearTimeout(ttlTimer);
-      ttlTimer = undefined;
-    }
+    clearTimeout(ttlTimer);
+    ttlTimer = undefined;
   };
 
   const onReplyStart = async () => {
-    if (closed) {
-      return;
-    }
-    startGuard.reset();
+    closed = false;
+    consecutiveFailures = 0;
+    tripped = false;
     clearTtlTimer();
     const startPromise = fireStart();
     void startPromise.then(() => {
-      if (closed || startGuard.isTripped()) {
+      if (closed || tripped) {
         return;
       }
-      // Core can refresh an active reply independently of this channel loop.
-      // Restarting the interval here shifts its deadline and can outlive a
-      // provider's visible typing window between consecutive renewals.
       keepaliveLoop.start();
       startTtlTimer();
     });
@@ -122,10 +118,17 @@ export function createTypingCallbacks(params: CreateTypingCallbacksParams): Typi
     if (!stop) {
       return;
     }
-    // An admitted start may publish activity after cleanup. Its terminal stop
-    // must follow that work so late acknowledgments cannot leave typing visible.
-    void (startInFlight ? startInFlight.then(stop) : stop()).catch((err: unknown) =>
-      (params.onStopError ?? params.onStartError)(err),
+    void (async () => {
+      try {
+        if (startInFlight) {
+          await startInFlight;
+        }
+        await stop();
+      } catch (err) {
+        (params.onStopError ?? params.onStartError)(err);
+      }
+    })().catch((err: unknown) =>
+      console.warn(`[typing] stop error callback failed: ${String(err)}`),
     );
   };
 

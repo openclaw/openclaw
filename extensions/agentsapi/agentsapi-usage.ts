@@ -48,7 +48,6 @@ export function aggregateAgentsApiUsage(
 export function makeAgentsApiZeroUsage(): AssistantMessage["usage"] {
   return {
     ...makeZeroUsageSnapshot(),
-    // Turn billing sums hosted model calls; it is not a latest-call context snapshot.
     contextUsage: { state: "unavailable" },
   };
 }

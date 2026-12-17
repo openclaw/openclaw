@@ -105,7 +105,6 @@ function stringListIssue(
   return index < 0 ? undefined : { kind: "entry", index };
 }
 
-/** Executes primitive checks; callers retain their explicit first/all diagnostic schedule. */
 export function createOrderedPolicyShape(value: unknown, context: PolicyShapeContext) {
   const paths = (path: string) => {
     const parts = path === "" ? [] : path.split(".");
@@ -184,6 +183,16 @@ export function createOrderedPolicyShape(value: unknown, context: PolicyShapeCon
         ? undefined
         : diagnostic(path, {
             message: "{policy} {property} must be a boolean.",
+            hint,
+          });
+    },
+    string(path: string, hint: string, required = false) {
+      const current = paths(path).value;
+      return (current === undefined && !required) ||
+        (typeof current === "string" && current.trim() !== "")
+        ? undefined
+        : diagnostic(path, {
+            message: "{policy} {property} must be a non-empty string.",
             hint,
           });
     },

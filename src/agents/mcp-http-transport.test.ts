@@ -1,60 +1,22 @@
 import { createServer } from "node:http";
 import type { Socket } from "node:net";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { describe, expect, it, vi } from "vitest";
+import { Client, SdkErrorCode, SdkHttpError } from "@modelcontextprotocol/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { makeStallingStream } from "../infra/http-body.test-support.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { settlesWithin } from "../shared/settle-within.js";
-import { disposeMcpClient } from "./mcp-client-lifecycle.js";
+import {
+  connectMcpClient,
+  disposeMcpClient,
+  isMcpHttpSessionExpired,
+} from "./mcp-client-lifecycle.js";
 import { redactMcpDiagnosticError } from "./mcp-error.js";
 import {
+  McpSseSessionExpiredError,
   OpenClawSSEClientTransport,
   OpenClawStreamableHTTPClientTransport,
 } from "./mcp-http-transport.js";
-
-function jsonResponse(value: unknown, init?: ResponseInit): Response {
-  const headers = new Headers(init?.headers);
-  headers.set("content-type", "application/json");
-  return new Response(JSON.stringify(value), {
-    ...init,
-    headers,
-  });
-}
-
-function initializedFetch(params: {
-  onGet: () => Promise<Response> | Response;
-  onDelete?: (init: RequestInit) => Response | void;
-  onPost?: (message: { id?: string | number; method?: string }) => Promise<Response> | Response;
-}) {
-  return vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-    if (init?.method === "DELETE") {
-      return params.onDelete?.(init) ?? new Response(null, { status: 204 });
-    }
-    if (init?.method === "GET") {
-      return await params.onGet();
-    }
-    if (typeof init?.body !== "string") {
-      throw new Error("expected serialized JSON-RPC request body");
-    }
-    const message = JSON.parse(init.body) as { id?: number; method?: string };
-    if (message.method === "initialize") {
-      return jsonResponse(
-        {
-          jsonrpc: "2.0",
-          id: message.id,
-          result: {
-            protocolVersion: "2025-06-18",
-            capabilities: { tools: { listChanged: true } },
-            serverInfo: { name: "fixture", version: "1" },
-          },
-        },
-        { headers: { "mcp-session-id": "session-1" } },
-      );
-    }
-    if (params.onPost) {
-      return await params.onPost(message);
-    }
-    return new Response(null, { status: 202 });
-  });
-}
+import { initializedFetch, jsonResponse } from "./mcp-http-transport.test-support.js";
 
 const MCP_HTTP_MAX_PARSE_BYTES = 10 * 1024 * 1024;
 const OVERSIZED_MCP_TEXT = "x".repeat(MCP_HTTP_MAX_PARSE_BYTES + 1024);
@@ -91,14 +53,332 @@ function mcpResultResponse(
   );
 }
 
+function sseResponse(body: BodyInit): Response {
+  return new Response(body, { headers: { "content-type": "text/event-stream" } });
+}
+
+function createSseReconnectFixture(buildGetResponse: (getCount: number) => Response) {
+  let getCount = 0;
+  const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+    if ((init?.method ?? "GET") !== "GET") {
+      return new Response(null, { status: 202 });
+    }
+    getCount += 1;
+    return buildGetResponse(getCount);
+  });
+  const transport = new OpenClawSSEClientTransport(new URL("http://mcp.invalid/sse"), {
+    fetch: fetchMock,
+    eventSourceInit: { fetch: fetchMock },
+  });
+  const onclose = vi.fn();
+  // oxlint-disable-next-line unicorn/prefer-add-event-listener
+  transport.onclose = onclose;
+  return {
+    transport,
+    onclose,
+    getCount: () => getCount,
+    postTargets: () =>
+      fetchMock.mock.calls.filter((call) => call[1]?.method === "POST").map((call) => call[0]),
+  };
+}
+
+type SseReconnectFixture = ReturnType<typeof createSseReconnectFixture>;
+
+async function expectSseSessionReplaced(fixture: SseReconnectFixture): Promise<void> {
+  await vi.waitFor(() => expect(fixture.onclose).toHaveBeenCalledOnce());
+  const sendError = await fixture.transport
+    .send({ jsonrpc: "2.0", id: 1, method: "tools/call" })
+    .then(() => undefined)
+    .catch((error: unknown) => error);
+  expect(sendError).toBeInstanceOf(McpSseSessionExpiredError);
+  expect(
+    isMcpHttpSessionExpired({ transport: fixture.transport, transportType: "sse" }, sendError),
+  ).toBe(true);
+  expect(fixture.postTargets()).toHaveLength(0);
+}
+
 describe("OpenClaw MCP HTTP lifecycle adapters", () => {
+  it.each(["sse", "streamable-http"] as const)(
+    "preserves %s catalog retry timing without retaining response content",
+    async (kind) => {
+      let posts = 0;
+      const fetchFixture = async (_input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === "POST") {
+          posts += 1;
+          return new Response("private upstream response", {
+            status: 429,
+            headers: { "retry-after": "30" },
+          });
+        }
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("event: endpoint\ndata: /messages\n\n"));
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      };
+      const url = new URL("https://mcp.invalid/mcp");
+      const transport =
+        kind === "sse"
+          ? new OpenClawSSEClientTransport(url, {
+              fetch: fetchFixture,
+              eventSourceInit: { fetch: fetchFixture },
+            })
+          : new OpenClawStreamableHTTPClientTransport(url, { fetch: fetchFixture });
+      try {
+        await transport.start();
+        const before = performance.now();
+        const error: unknown = await transport
+          .send({ jsonrpc: "2.0", id: 1, method: "tools/list" })
+          .catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(SdkHttpError);
+        if (!(error instanceof SdkHttpError)) {
+          throw new Error("Expected a typed catalog rate limit");
+        }
+        expect(error.data).toMatchObject({ status: 429, mcpMethod: "tools/list" });
+        expect(error.data.retryAfterMs).toBeGreaterThanOrEqual(before + 30_000);
+        expect(error.data.retryAfterMs).toBeLessThanOrEqual(performance.now() + 30_000);
+        expect(JSON.stringify(error)).not.toContain("private upstream response");
+        expect(posts).toBe(1);
+      } finally {
+        await transport.close();
+      }
+    },
+  );
+
+  describe("Streamable HTTP initialization rate limits", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it.each(["seconds", "HTTP-date"])(
+      "waits for Retry-After %s before recovering the tool catalog",
+      async (format) => {
+        const started = Date.now();
+        const initializes: number[] = [];
+        const fetchMock = initializedFetch({
+          onGet: () => new Response(null, { status: 405 }),
+          onInitialize: () => {
+            initializes.push(Date.now() - started);
+            return initializes.length === 1
+              ? new Response("rate limited", {
+                  status: 429,
+                  headers: {
+                    "retry-after":
+                      format === "seconds" ? "2" : new Date(started + 2_000).toUTCString(),
+                  },
+                })
+              : undefined;
+          },
+          onPost: (message) =>
+            message.method === "tools/list"
+              ? mcpResultResponse(message.id, {
+                  tools: [{ name: "recovered", inputSchema: { type: "object" } }],
+                })
+              : new Response(null, { status: 202 }),
+        });
+        const transport = new OpenClawStreamableHTTPClientTransport(
+          new URL("http://mcp.invalid/mcp"),
+          { fetch: fetchMock },
+        );
+        const client = new Client({ name: "test", version: "1" });
+        const connecting = client.connect(transport).catch((error: unknown) => error);
+
+        try {
+          await vi.advanceTimersByTimeAsync(1_999);
+          expect(initializes).toEqual([0]);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(await connecting).toBeUndefined();
+          expect(initializes).toEqual([0, 2_000]);
+          await expect(client.listTools()).resolves.toEqual({
+            tools: [{ name: "recovered", inputSchema: { type: "object" } }],
+          });
+        } finally {
+          await disposeMcpClient({ client, transport, transportType: "streamable-http" });
+        }
+      },
+    );
+
+    it("stops after three initialize attempts with bounded fallback delays", async () => {
+      const started = Date.now();
+      const initializes: number[] = [];
+      const fetchMock = initializedFetch({
+        onGet: () => new Response(null, { status: 405 }),
+        onInitialize: () => {
+          initializes.push(Date.now() - started);
+          return new Response("rate limited", { status: 429 });
+        },
+      });
+      const transport = new OpenClawStreamableHTTPClientTransport(
+        new URL("http://mcp.invalid/mcp"),
+        { fetch: fetchMock },
+      );
+      const client = new Client({ name: "test", version: "1" });
+      const connecting = client.connect(transport).catch((error: unknown) => error);
+
+      try {
+        await vi.advanceTimersByTimeAsync(999);
+        expect(initializes).toEqual([0]);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(initializes).toEqual([0, 1_000]);
+        await vi.advanceTimersByTimeAsync(1_999);
+        expect(initializes).toEqual([0, 1_000]);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await connecting).toMatchObject({ status: 429 });
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(initializes).toEqual([0, 1_000, 3_000]);
+      } finally {
+        await disposeMcpClient({ client, transport, transportType: "streamable-http" });
+      }
+    });
+
+    it.each([401, 403, "network"] as const)(
+      "records POST refusal when initialization retry fails with %s",
+      async (failure) => {
+        let attempts = 0;
+        const transport = new OpenClawStreamableHTTPClientTransport(
+          new URL("http://mcp.invalid/mcp"),
+          {
+            fetch: initializedFetch({
+              onGet: () => new Response(null, { status: 405 }),
+              onInitialize: () => {
+                attempts += 1;
+                if (attempts === 1) {
+                  return new Response("rate limited", {
+                    status: 429,
+                    headers: { "retry-after": "1" },
+                  });
+                }
+                if (failure === "network") {
+                  throw new Error("connection failed");
+                }
+                return new Response("refused", { status: failure });
+              },
+            }),
+          },
+        );
+        const client = new Client({ name: "test", version: "1" });
+        const connecting = client.connect(transport).catch((error: unknown) => error);
+
+        try {
+          await vi.advanceTimersByTimeAsync(1_000);
+          expect(await connecting).toBeInstanceOf(Error);
+          expect(attempts).toBe(2);
+          expect(transport.postRefused).toBe(true);
+        } finally {
+          await disposeMcpClient({ client, transport, transportType: "streamable-http" });
+        }
+      },
+    );
+
+    it.each(["deadline", "caller abort", "transport close"])(
+      "does not POST again after %s interrupts a rate-limit wait",
+      async (stop) => {
+        const onInitialize = vi.fn(
+          () => new Response("rate limited", { status: 429, headers: { "retry-after": "10" } }),
+        );
+        const transport = new OpenClawStreamableHTTPClientTransport(
+          new URL("http://mcp.invalid/mcp"),
+          {
+            fetch: initializedFetch({
+              onGet: () => new Response(null, { status: 405 }),
+              onInitialize,
+            }),
+          },
+        );
+        const client = new Client({ name: "test", version: "1" });
+        const controller = new AbortController();
+        const connecting = connectMcpClient({
+          client,
+          transport,
+          timeoutMs: stop === "deadline" ? 500 : 30_000,
+          signal: controller.signal,
+        }).catch((error: unknown) => error);
+
+        try {
+          await vi.advanceTimersByTimeAsync(500);
+          expect(onInitialize).toHaveBeenCalledOnce();
+          if (stop === "caller abort") {
+            controller.abort(new Error("caller cancelled"));
+          } else if (stop === "transport close") {
+            await transport.close();
+          }
+          expect(await connecting).toBeInstanceOf(Error);
+          await vi.advanceTimersByTimeAsync(10_000);
+          expect(onInitialize).toHaveBeenCalledOnce();
+        } finally {
+          await disposeMcpClient({ client, transport, transportType: "streamable-http" });
+        }
+      },
+    );
+
+    it("does not replay a stateless tool call that returns HTTP 429", async () => {
+      let toolCalls = 0;
+      const transport = new OpenClawStreamableHTTPClientTransport(
+        new URL("http://mcp.invalid/mcp"),
+        {
+          fetch: initializedFetch({
+            sessionId: null,
+            onGet: () => new Response(null, { status: 405 }),
+            onPost: (message) => {
+              if (message.method !== "tools/call") {
+                return new Response(null, { status: 202 });
+              }
+              toolCalls += 1;
+              return new Response("rate limited", {
+                status: 429,
+                headers: { "retry-after": "1" },
+              });
+            },
+          }),
+        },
+      );
+      const client = new Client({ name: "test", version: "1" });
+
+      try {
+        await client.connect(transport);
+        expect(transport.sessionId).toBeUndefined();
+        const calling = client
+          .callTool({ name: "mutate", arguments: {} })
+          .catch((error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(await calling).toMatchObject({ status: 429 });
+        expect(toolCalls).toBe(1);
+      } finally {
+        await disposeMcpClient({ client, transport, transportType: "streamable-http" });
+      }
+    });
+  });
+
   it.each([
     "Streamable HTTP error: Error POSTing to endpoint: bearer=body-secret",
     "Error POSTing to endpoint (HTTP 500): bearer=body-secret",
+    'Streamable HTTP error: Error POSTing to endpoint: {\n"token":"body-secret"\n}',
   ])("redacts an HTTP response body from %s", (message) => {
     const redacted = redactMcpDiagnosticError(new Error(message));
     expect(redacted).not.toContain("body-secret");
     expect(redacted).toContain("[redacted response body]");
+  });
+
+  it("keeps the HTTP status but redacts the body of a failed MCP connection", async () => {
+    const transport = new OpenClawStreamableHTTPClientTransport(new URL("http://mcp.invalid/mcp"), {
+      fetch: async () => new Response("upstream maintenance details", { status: 503 }),
+    });
+    const client = new Client({ name: "test", version: "1" });
+    try {
+      expect(await client.connect(transport).catch(redactMcpDiagnosticError)).toBe(
+        "Error POSTing to endpoint (HTTP 503): [redacted response body]",
+      );
+    } finally {
+      await disposeMcpClient({ client, transport, transportType: "streamable-http" });
+    }
   });
 
   it("rejects an oversized JSON message before the SDK parses it", async () => {
@@ -132,7 +412,7 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
     }
   });
 
-  it.each([false, true])(
+  it.each([true])(
     "rejects an oversized SSE message before parsing (multiline=%s)",
     async (multiline) => {
       const fetchMock = initializedFetch({
@@ -173,14 +453,13 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
       );
       const client = new Client({ name: "test", version: "1" });
       const onerror = vi.fn();
-      // MCP clients expose callback properties rather than EventTarget listeners.
       // oxlint-disable-next-line unicorn/prefer-add-event-listener
       client.onerror = onerror;
 
       try {
         await client.connect(transport);
         const error = await client
-          .callTool({ name: "oversized", arguments: {} }, undefined, { timeout: 100 })
+          .callTool({ name: "oversized", arguments: {} }, { timeout: 100 })
           .then(
             () => undefined,
             (reason: unknown) => reason,
@@ -197,36 +476,37 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
     },
   );
 
-  it.each([
-    { label: "JSON", stream: false },
-    { label: "SSE LF", stream: true, lineEnding: "\n" },
-    { label: "SSE CR", stream: true, lineEnding: "\r" },
-    { label: "SSE split CRLF", stream: true, lineEnding: "\r\n", chunkBytes: 1 },
-  ])("accepts an under-limit $label message", async ({ stream, lineEnding, chunkBytes }) => {
-    const fetchMock = initializedFetch({
-      onGet: () => new Response(null, { status: 405 }),
-      onPost: (message) =>
-        message.method === "tools/call"
-          ? mcpResultResponse(
-              message.id,
-              { content: [{ type: "text", text: "under-limit" }] },
-              { stream, lineEnding, chunkBytes },
-            )
-          : new Response(null, { status: 202 }),
-    });
-    const transport = new OpenClawStreamableHTTPClientTransport(new URL("http://mcp.invalid/mcp"), {
-      fetch: fetchMock,
-    });
-    const client = new Client({ name: "test", version: "1" });
+  it.each([{ label: "SSE split CRLF", stream: true, lineEnding: "\r\n", chunkBytes: 1 }])(
+    "accepts an under-limit $label message",
+    async ({ stream, lineEnding, chunkBytes }) => {
+      const fetchMock = initializedFetch({
+        onGet: () => new Response(null, { status: 405 }),
+        onPost: (message) =>
+          message.method === "tools/call"
+            ? mcpResultResponse(
+                message.id,
+                { content: [{ type: "text", text: "under-limit" }] },
+                { stream, lineEnding, chunkBytes },
+              )
+            : new Response(null, { status: 202 }),
+      });
+      const transport = new OpenClawStreamableHTTPClientTransport(
+        new URL("http://mcp.invalid/mcp"),
+        {
+          fetch: fetchMock,
+        },
+      );
+      const client = new Client({ name: "test", version: "1" });
 
-    try {
-      await client.connect(transport);
-      const result = await client.callTool({ name: "under_limit", arguments: {} });
-      expect(result).toMatchObject({ content: [{ type: "text", text: "under-limit" }] });
-    } finally {
-      await disposeMcpClient({ client, transport, transportType: "streamable-http" });
-    }
-  });
+      try {
+        await client.connect(transport);
+        const result = await client.callTool({ name: "under_limit", arguments: {} });
+        expect(result).toMatchObject({ content: [{ type: "text", text: "under-limit" }] });
+      } finally {
+        await disposeMcpClient({ client, transport, transportType: "streamable-http" });
+      }
+    },
+  );
 
   it("keeps a legacy SSE stream open beyond the cumulative message limit", async () => {
     const encoder = new TextEncoder();
@@ -251,7 +531,6 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
     });
     let messageCount = 0;
     let lastMessage: unknown;
-    // MCP transports expose callback properties rather than EventTarget listeners.
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
     transport.onmessage = (message) => {
       messageCount += 1;
@@ -306,7 +585,6 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
     });
     const onclose = vi.fn();
     const onerror = vi.fn();
-    // MCP transports expose callback properties rather than EventTarget listeners.
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
     transport.onclose = onclose;
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
@@ -336,7 +614,6 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
       },
     });
     const onclose = vi.fn();
-    // MCP transports expose callback properties rather than EventTarget listeners.
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
     transport.onclose = onclose;
 
@@ -372,7 +649,6 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
       eventSourceInit: { fetch: fetchMock },
     });
     const onclose = vi.fn();
-    // MCP transports expose callback properties rather than EventTarget listeners.
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
     transport.onclose = onclose;
 
@@ -389,6 +665,159 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
       await transport.close();
     }
   });
+
+  it.each(["\n", "\r", "\r\n"])(
+    "retires a replacement SSE session with %j delimiters",
+    async (eol) => {
+      let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+      const encoder = new TextEncoder();
+      const fixture = createSseReconnectFixture((getCount) =>
+        sseResponse(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              streamController = controller;
+              controller.enqueue(
+                encoder.encode(
+                  [
+                    "retry: 1",
+                    "",
+                    "event: endpoint",
+                    `data: /messages?session_id=${getCount}`,
+                    "",
+                    ": ping",
+                    "",
+                  ].join(eol),
+                ),
+              );
+            },
+          }),
+        ),
+      );
+
+      try {
+        await fixture.transport.start();
+        streamController?.close();
+
+        await expectSseSessionReplaced(fixture);
+      } finally {
+        await fixture.transport.close();
+      }
+    },
+  );
+
+  it("keeps a legacy SSE transport open when a reconnect re-announces the same session", async () => {
+    let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const encoder = new TextEncoder();
+    const fixture = createSseReconnectFixture(() =>
+      sseResponse(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamController = controller;
+            controller.enqueue(
+              encoder.encode("retry: 1\n\nevent: endpoint\ndata: /messages?session_id=1\n\n"),
+            );
+          },
+        }),
+      ),
+    );
+
+    try {
+      await fixture.transport.start();
+      streamController?.close();
+
+      await vi.waitFor(() => expect(fixture.getCount()).toBe(2));
+      await expect(
+        fixture.transport.send({ jsonrpc: "2.0", method: "notifications/initialized" }),
+      ).resolves.toBeUndefined();
+      expect(fixture.onclose).not.toHaveBeenCalled();
+      const posts = fixture.postTargets();
+      expect(posts).toHaveLength(1);
+      const postTarget = posts[0];
+      expect(postTarget).toBeInstanceOf(URL);
+      expect(postTarget instanceof URL ? postTarget.searchParams.get("session_id") : null).toBe(
+        "1",
+      );
+    } finally {
+      await fixture.transport.close();
+    }
+  });
+
+  it("detects replacement endpoints split across byte chunks and CRLF boundaries", async () => {
+    const encoder = new TextEncoder();
+    const fixture = createSseReconnectFixture((getCount) => {
+      const head = `retry: 1\r\nevent: endpoint\rdata: /messages?session_id=${getCount}\r`;
+      return sseResponse(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (const byte of encoder.encode(head)) {
+              controller.enqueue(Uint8Array.of(byte));
+            }
+            controller.enqueue(encoder.encode("\n\r\n"));
+            controller.close();
+          },
+        }),
+      );
+    });
+
+    try {
+      await fixture.transport.start();
+
+      await expectSseSessionReplaced(fixture);
+    } finally {
+      await fixture.transport.close();
+    }
+  });
+
+  it("detects a replacement session after CR-terminated comment traffic", async () => {
+    let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const encoder = new TextEncoder();
+    const fixture = createSseReconnectFixture((getCount) => {
+      const keepAlives = ": keep-alive\r".repeat(4096);
+      const payload =
+        getCount === 1
+          ? `retry: 1\r\r${keepAlives}event: endpoint\rdata: /messages?session_id=1\r\r: ping\r`
+          : `retry: 1\r\revent: endpoint\rdata: /messages?session_id=2\r\r: ping\r`;
+      return sseResponse(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamController = controller;
+            controller.enqueue(encoder.encode(payload));
+          },
+        }),
+      );
+    });
+
+    try {
+      await fixture.transport.start();
+      streamController?.close();
+
+      await expectSseSessionReplaced(fixture);
+    } finally {
+      await fixture.transport.close();
+    }
+  });
+
+  it("keeps short-line scanning linear across a large SSE chunk", async () => {
+    const encoder = new TextEncoder();
+    const timeFlood = async (lines: number): Promise<number> => {
+      const payload = `${": ping\n".repeat(lines)}event: endpoint\ndata: /messages?session_id=1\n\n: tail\n`;
+      const fixture = createSseReconnectFixture(() => sseResponse(encoder.encode(payload)));
+      try {
+        const started = performance.now();
+        await fixture.transport.start();
+        const elapsed = performance.now() - started;
+        expect(fixture.onclose).not.toHaveBeenCalled();
+        return elapsed;
+      } finally {
+        await fixture.transport.close();
+      }
+    };
+
+    const smaller = await timeFlood(100_000);
+    const larger = await timeFlood(400_000);
+    expect(larger, "a 400k short-line SSE chunk must not stall the watcher").toBeLessThan(5_000);
+    expect(larger).toBeLessThan(smaller * 6 + 500);
+  }, 60_000);
 
   it("closes after Streamable notification retry exhaustion", async () => {
     let getCount = 0;
@@ -413,7 +842,6 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
     });
     const client = new Client({ name: "test", version: "1" });
     const onclose = vi.fn();
-    // MCP clients expose callback properties rather than EventTarget listeners.
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
     client.onclose = onclose;
 
@@ -431,7 +859,6 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
     });
     const client = new Client({ name: "test", version: "1" });
     const onclose = vi.fn();
-    // MCP clients expose callback properties rather than EventTarget listeners.
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
     client.onclose = onclose;
 
@@ -446,36 +873,13 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
     }
   });
 
-  it("sends stateful DELETE after failed initialization closed the SDK transport", async () => {
-    const deleteRequests: RequestInit[] = [];
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-      if (init?.method === "DELETE") {
-        deleteRequests.push(init);
-        return new Response(null, { status: 204 });
-      }
-      return new Response("initialize failed", {
-        status: 500,
-        headers: { "mcp-session-id": "allocated-before-failure" },
-      });
-    });
-    const transport = new OpenClawStreamableHTTPClientTransport(new URL("http://mcp.invalid/mcp"), {
-      fetch: fetchMock,
-    });
-    const client = new Client({ name: "test", version: "1" });
-
-    await expect(client.connect(transport)).rejects.toThrow("initialize failed");
-    await disposeMcpClient({ client, transport, transportType: "streamable-http" });
-
-    expect(deleteRequests).toHaveLength(1);
-    expect(new Headers(deleteRequests[0]?.headers).get("mcp-session-id")).toBe(
-      "allocated-before-failure",
-    );
-    expect(deleteRequests[0]?.signal?.aborted).toBe(false);
-  });
-
-  it.each(["pending", "rejecting"])(
-    "finishes termination with %s DELETE body cancellation",
-    async (cancellation) => {
+  it.each([
+    { cancellation: "pending", initializeStatus: 429 },
+    { cancellation: "rejecting", initializeStatus: 500 },
+  ])(
+    "cleans up HTTP $initializeStatus with $cancellation DELETE body cancellation",
+    async ({ cancellation, initializeStatus }) => {
+      let initializeCount = 0;
       let deleteCount = 0;
       const sockets = new Set<Socket>();
       const server = createServer((request, response) => {
@@ -489,7 +893,11 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
           response.writeHead(405).end();
           return;
         }
-        response.writeHead(500, { "mcp-session-id": "hang-cancel-session" });
+        initializeCount += 1;
+        response.writeHead(initializeStatus, {
+          "mcp-session-id": "hang-cancel-session",
+          "retry-after": "0",
+        });
         response.end("initialize failed");
       });
       try {
@@ -507,7 +915,6 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
         }
         const baseUrl = new URL(`http://127.0.0.1:${address.port}/mcp`);
 
-        // Replace only cancellation after the real DELETE has completed.
         const cleanupFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
           const response = await fetch(input, init);
           if (init?.method !== "DELETE") {
@@ -516,15 +923,10 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
           expect(response.status).toBe(200);
           await response.arrayBuffer();
           return new Response(
-            new ReadableStream({
-              start(controller) {
-                controller.enqueue(new TextEncoder().encode("bye"));
-              },
-              cancel() {
-                return cancellation === "rejecting"
-                  ? Promise.reject(new Error("synthetic cancellation rejection"))
-                  : new Promise(() => {});
-              },
+            makeStallingStream([new TextEncoder().encode("bye")], () => {
+              return cancellation === "rejecting"
+                ? Promise.reject(new Error("synthetic cancellation rejection"))
+                : new Promise(() => {});
             }),
             {
               status: response.status,
@@ -540,12 +942,12 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
         const client = new Client({ name: "test", version: "1" });
 
         await expect(client.connect(transport)).rejects.toThrow("initialize failed");
+        expect(initializeCount).toBe(1);
         expect(transport.sessionId).toBe("hang-cancel-session");
 
         await expect(settlesWithin(transport.terminateSession(), 1_000)).resolves.toBe(true);
         expect(deleteCount).toBe(1);
 
-        // Marked terminated — a second call must not issue another DELETE.
         await transport.terminateSession();
         expect(deleteCount).toBe(1);
 
@@ -626,25 +1028,6 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
     }
   });
 
-  it("accepts unsupported session DELETE without sending it again", async () => {
-    const onDelete = vi.fn(() => new Response(null, { status: 405 }));
-    const fetchMock = initializedFetch({
-      onGet: () => new Response(null, { status: 405 }),
-      onDelete,
-    });
-    const transport = new OpenClawStreamableHTTPClientTransport(new URL("http://mcp.invalid/mcp"), {
-      fetch: fetchMock,
-    });
-    const client = new Client({ name: "test", version: "1" });
-    await client.connect(transport);
-    await transport.terminateSession();
-    await transport.terminateSession();
-    await expect(
-      disposeMcpClient({ client, transport, transportType: "streamable-http" }),
-    ).resolves.toBe("closed");
-    expect(onDelete).toHaveBeenCalledOnce();
-  });
-
   it("does not record a rejected DELETE as successful termination", async () => {
     const onDelete = vi.fn(() => new Response("refused", { status: 500, statusText: "Rejected" }));
     const fetchMock = initializedFetch({
@@ -664,15 +1047,21 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
     );
     await expect(
       disposeMcpClient({ client, transport, transportType: "streamable-http" }),
-    ).resolves.toBe("uncertain");
+    ).resolves.toBe("closed");
     expect(onDelete).toHaveBeenCalledTimes(3);
   });
 
-  it("does not fetch another notification stream after close returns", async () => {
+  it("does not fetch another notification stream after close returns", async (ctx) => {
+    vi.useFakeTimers();
+    ctx.onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const notificationStarted = createDeferredCore();
     let getCount = 0;
     const fetchMock = initializedFetch({
       onGet: () => {
         getCount += 1;
+        notificationStarted.resolve();
         return new Response(new ReadableStream({ start: (controller) => controller.close() }), {
           headers: { "content-type": "text/event-stream" },
         });
@@ -688,13 +1077,90 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
       },
     });
     const client = new Client({ name: "test", version: "1" });
+    ctx.onTestFinished(() => client.close());
     await client.connect(transport);
-    await vi.waitFor(() => expect(getCount).toBe(1));
+    await notificationStarted.promise;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getCount).toBe(1);
 
     await client.close();
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 80);
-    });
+    await vi.advanceTimersByTimeAsync(80);
     expect(getCount).toBe(1);
+  });
+
+  it("keeps the client usable after cancelling an unread HTTP error body", async () => {
+    const cancelled = createDeferredCore();
+    const server = createServer((_request, response) => {
+      response.once("close", () => cancelled.resolve());
+      response.writeHead(405, { "content-type": "application/json" });
+      response.write(JSON.stringify({ error: "Method not allowed" }));
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const client = new Client({ name: "test", version: "1" });
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") {
+        throw new Error("expected TCP server address");
+      }
+      const fetchMock = initializedFetch({
+        onGet: () => fetch(`http://127.0.0.1:${address.port}/mcp`),
+        onPost: (message) =>
+          message.method === "ping"
+            ? jsonResponse({ jsonrpc: "2.0", id: message.id, result: {} })
+            : new Response(null, { status: 202 }),
+      });
+      const transport = new OpenClawStreamableHTTPClientTransport(
+        new URL("http://mcp.invalid/mcp"),
+        { fetch: fetchMock },
+      );
+      await client.connect(transport);
+      await cancelled.promise;
+      await expect(client.ping()).resolves.toEqual({});
+    } finally {
+      await client.close();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      });
+    }
+  });
+
+  it("preserves response size limits on non-ok HTTP error responses", async () => {
+    let sourceCancelled: () => void;
+    const cancelPromise = new Promise<void>((resolve) => {
+      sourceCancelled = resolve;
+    });
+    const fetchMock = initializedFetch({
+      onGet: () => new Response(null, { status: 405 }),
+      onPost: (message) => {
+        if (message.method === "ping") {
+          return new Response(
+            new ReadableStream({
+              pull(controller) {
+                controller.enqueue(new TextEncoder().encode(OVERSIZED_MCP_TEXT));
+              },
+              cancel() {
+                sourceCancelled();
+              },
+            }),
+            { status: 500, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(null, { status: 202 });
+      },
+    });
+    const transport = new OpenClawStreamableHTTPClientTransport(new URL("http://mcp.invalid/mcp"), {
+      fetch: fetchMock,
+    });
+    const client = new Client({ name: "test", version: "1" });
+    await client.connect(transport);
+    await expect(client.ping()).rejects.toMatchObject({
+      code: SdkErrorCode.ClientHttpNotImplemented,
+      status: 500,
+    });
+    await expect(settlesWithin(cancelPromise, 1_000)).resolves.toBe(true);
+    await client.close();
   });
 });

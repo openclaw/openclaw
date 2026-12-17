@@ -2,12 +2,21 @@
 
 package ai.openclaw.app
 
+import ai.openclaw.app.gateway.GatewayBasicProxyAuthorization
 import ai.openclaw.app.gateway.GatewayBootstrapHandoff
 import ai.openclaw.app.gateway.GatewayCustomHeaders
+import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.GatewayIngressAuthorization
+import ai.openclaw.app.gateway.GatewayProxyCredentials
+import ai.openclaw.app.gateway.GatewayProxyPrincipal
+import ai.openclaw.app.gateway.GatewayProxySaveResult
 import ai.openclaw.app.gateway.GatewayRegistryStore
 import ai.openclaw.app.gateway.GatewayStoreMigration
-import ai.openclaw.app.node.asStringOrNull
+import ai.openclaw.app.gateway.StoredGatewayProxyCredentials
+import ai.openclaw.app.gateway.gatewayProxyDestination
+import ai.openclaw.app.gateway.hasGatewayDeviceTokens
 import ai.openclaw.app.node.parseHexColorArgb
+import ai.openclaw.app.voice.TalkChime
 import ai.openclaw.app.voice.VoiceWakePreferences
 import android.content.Context
 import android.content.SharedPreferences
@@ -47,17 +56,20 @@ data class GatewayCredentials(
   val token: String? = null,
   val bootstrapToken: String? = null,
   val password: String? = null,
+  val setupTlsFingerprint: String? = null,
 ) {
   internal fun normalized(): GatewayCredentials =
     copy(
       token = token?.trim()?.takeIf { it.isNotEmpty() },
       bootstrapToken = bootstrapToken?.trim()?.takeIf { it.isNotEmpty() },
       password = password?.trim()?.takeIf { it.isNotEmpty() },
+      setupTlsFingerprint = setupTlsFingerprint?.trim()?.takeIf { it.isNotEmpty() },
     )
 }
 
-internal val defaultSidebarPageOrder = listOf("settings", "work", "home", "skills", "threads")
-internal val defaultSidebarVisiblePages = defaultSidebarPageOrder
+internal val defaultSidebarVisiblePages = listOf("home", "threads", "skills", "work")
+internal val defaultSidebarPageOrder =
+  defaultSidebarVisiblePages + listOf("agents", "automations", "usage", "dreaming", "terminal", "desktop")
 
 internal fun sanitizeSidebarPageOrder(pageIds: List<String>): List<String> {
   val knownIds = defaultSidebarPageOrder.toSet()
@@ -151,15 +163,14 @@ class SecurePrefs(
     )
   }
 
-  private val _instanceId = MutableStateFlow(loadOrCreateInstanceId())
-  val instanceId: StateFlow<String> = _instanceId
+  val instanceId: StateFlow<String> = MutableStateFlow(loadOrCreateInstanceId())
 
   // Lazy so plain-preference reads never touch the encrypted store (Robolectric
   // has no AndroidKeyStore); the one-time legacy migration runs before the first
   // gateway-state read, which is the earliest the registry can be observed.
   val gatewayRegistry: GatewayRegistryStore by lazy {
     GatewayStoreMigration(this).run()
-    GatewayRegistryStore(this, ::handleActiveGatewayChanged)
+    GatewayRegistryStore(this)
   }
 
   private val _displayName =
@@ -178,10 +189,6 @@ class SecurePrefs(
 
   private val _preventSleep = MutableStateFlow(plainPrefs.getBoolean("screen.preventSleep", true))
   val preventSleep: StateFlow<Boolean> = _preventSleep
-
-  private val _manualEnabled =
-    MutableStateFlow(plainPrefs.getBoolean("gateway.manual.enabled", false))
-  val manualEnabled: StateFlow<Boolean> = _manualEnabled
 
   private val _manualHost =
     MutableStateFlow(plainPrefs.getString("gateway.manual.host", "") ?: "")
@@ -250,11 +257,6 @@ class SecurePrefs(
     MutableStateFlow(plainPrefs.getInt(notificationsForwardingMaxEventsPerMinuteKey, 20).coerceAtLeast(1))
   val notificationForwardingMaxEventsPerMinute: StateFlow<Int> = _notificationForwardingMaxEventsPerMinute
 
-  private val _notificationForwardingSessionKey by lazy {
-    MutableStateFlow(loadNotificationForwardingSessionKey(gatewayRegistry.activeStableId.value))
-  }
-  val notificationForwardingSessionKey: StateFlow<String?> get() = _notificationForwardingSessionKey
-
   private val _voiceMicEnabled = MutableStateFlow(plainPrefs.getBoolean(voiceMicEnabledKey, false))
   val voiceMicEnabled: StateFlow<Boolean> = _voiceMicEnabled
 
@@ -266,6 +268,14 @@ class SecurePrefs(
 
   private val _speakerEnabled = MutableStateFlow(plainPrefs.getBoolean("voice.speakerEnabled", true))
   val speakerEnabled: StateFlow<Boolean> = _speakerEnabled
+  private val talkChimes = TalkChime.entries.associateWith { MutableStateFlow(plainPrefs.getBoolean(it.key, true)) }
+
+  internal fun talkChimeEnabled(cue: TalkChime): StateFlow<Boolean> = talkChimes.getValue(cue)
+
+  internal fun setTalkChimeEnabled(
+    cue: TalkChime,
+    enabled: Boolean,
+  ) = talkChimes.getValue(cue).persistBoolean(cue.key, enabled)
 
   private val _preferredCameraFacing =
     MutableStateFlow(plainPrefs.getString(preferredCameraFacingKey, null).takeIf { it == "back" } ?: "front")
@@ -308,90 +318,47 @@ class SecurePrefs(
   private val _sessionCustomGroups = MutableStateFlow(loadStringList(sessionCustomGroupsKey))
   val sessionCustomGroups: StateFlow<List<String>> = _sessionCustomGroups
 
-  private val _sidebarPageOrder = MutableStateFlow(loadSidebarPageOrder())
+  private val _sidebarPageOrder = MutableStateFlow(sanitizeSidebarPageOrder(loadStringList(sidebarPageOrderKey)))
   val sidebarPageOrder: StateFlow<List<String>> = _sidebarPageOrder
 
-  private val _sidebarVisiblePages = MutableStateFlow(loadSidebarVisiblePages())
+  private val _sidebarVisiblePages = MutableStateFlow(sanitizeSidebarVisiblePages(loadStringList(sidebarVisiblePagesKey)))
   val sidebarVisiblePages: StateFlow<List<String>> = _sidebarVisiblePages
 
-  fun setLastDiscoveredStableId(value: String) {
-    val trimmed = value.trim()
-    plainPrefs.edit { putString("gateway.lastDiscoveredStableID", trimmed) }
-    _lastDiscoveredStableId.value = trimmed
-  }
+  fun setLastDiscoveredStableId(value: String) = _lastDiscoveredStableId.persistString("gateway.lastDiscoveredStableID", value.trim())
 
-  fun setDisplayName(value: String) {
-    val trimmed = value.trim()
-    plainPrefs.edit { putString(displayNameKey, trimmed) }
-    _displayName.value = trimmed
-  }
+  fun setDisplayName(value: String) = _displayName.persistString(displayNameKey, value.trim())
 
-  fun setCameraEnabled(value: Boolean) {
-    plainPrefs.edit { putBoolean(cameraEnabledKey, value) }
-    _cameraEnabled.value = value
-  }
+  fun setCameraEnabled(value: Boolean) = _cameraEnabled.persistBoolean(cameraEnabledKey, value)
 
-  fun setLocationMode(mode: LocationMode) {
-    plainPrefs.edit { putString(locationModeKey, mode.rawValue) }
-    _locationMode.value = mode
-  }
+  fun setLocationMode(mode: LocationMode) = _locationMode.persist(mode) { putString(locationModeKey, mode.rawValue) }
 
-  fun setLocationPreciseEnabled(value: Boolean) {
-    plainPrefs.edit { putBoolean("location.preciseEnabled", value) }
-    _locationPreciseEnabled.value = value
-  }
+  fun setLocationPreciseEnabled(value: Boolean) = _locationPreciseEnabled.persistBoolean("location.preciseEnabled", value)
 
-  fun setPreventSleep(value: Boolean) {
-    plainPrefs.edit { putBoolean("screen.preventSleep", value) }
-    _preventSleep.value = value
-  }
+  fun setPreventSleep(value: Boolean) = _preventSleep.persistBoolean("screen.preventSleep", value)
 
-  fun setManualEnabled(value: Boolean) {
-    plainPrefs.edit { putBoolean("gateway.manual.enabled", value) }
-    _manualEnabled.value = value
-  }
+  fun setManualEnabled(value: Boolean) = plainPrefs.edit { putBoolean("gateway.manual.enabled", value) }
 
-  fun setManualHost(value: String) {
-    val trimmed = value.trim()
-    plainPrefs.edit { putString("gateway.manual.host", trimmed) }
-    _manualHost.value = trimmed
-  }
+  fun setManualHost(value: String) = _manualHost.persistString("gateway.manual.host", value.trim())
 
-  fun setManualPort(value: Int) {
-    plainPrefs.edit { putInt("gateway.manual.port", value) }
-    _manualPort.value = value
-  }
+  fun setManualPort(value: Int) = _manualPort.persist(value) { putInt("gateway.manual.port", value) }
 
-  fun setManualTls(value: Boolean) {
-    plainPrefs.edit { putBoolean("gateway.manual.tls", value) }
-    _manualTls.value = value
-  }
+  fun setManualTls(value: Boolean) = _manualTls.persistBoolean("gateway.manual.tls", value)
 
-  fun setOnboardingCompleted(value: Boolean) {
-    plainPrefs.edit { putBoolean("onboarding.completed", value) }
-    _onboardingCompleted.value = value
-  }
+  fun setOnboardingCompleted(value: Boolean) = _onboardingCompleted.persistBoolean("onboarding.completed", value)
 
-  fun grantInstalledAppsDisclosureConsent() {
-    plainPrefs.edit {
+  fun grantInstalledAppsDisclosureConsent() =
+    _installedAppsSharingEnabled.persist(true) {
       putBoolean(installedAppsSharingEnabledKey, true)
       putInt(installedAppsDisclosureConsentVersionKey, currentInstalledAppsDisclosureConsentVersion)
     }
-    _installedAppsSharingEnabled.value = true
-  }
 
-  fun revokeInstalledAppsDisclosureConsent() {
-    plainPrefs.edit {
+  fun revokeInstalledAppsDisclosureConsent() =
+    _installedAppsSharingEnabled.persist(false) {
       putBoolean(installedAppsSharingEnabledKey, false)
       remove(installedAppsDisclosureConsentVersionKey)
     }
-    _installedAppsSharingEnabled.value = false
-  }
 
-  fun setAccessibilityControlEnabled(value: Boolean) {
-    plainPrefs.edit { putBoolean(accessibilityControlEnabledKey, value) }
-    _accessibilityControlEnabled.value = value
-  }
+  fun setAccessibilityControlEnabled(value: Boolean) = _accessibilityControlEnabled.persistBoolean(accessibilityControlEnabledKey, value)
 
   private fun loadInstalledAppsSharingEnabled(): Boolean {
     val enabled = plainPrefs.getBoolean(installedAppsSharingEnabledKey, false)
@@ -451,15 +418,9 @@ class SecurePrefs(
     )
   }
 
-  internal fun setNotificationForwardingEnabled(value: Boolean) {
-    plainPrefs.edit { putBoolean(notificationsForwardingEnabledKey, value) }
-    _notificationForwardingEnabled.value = value
-  }
+  internal fun setNotificationForwardingEnabled(value: Boolean) = _notificationForwardingEnabled.persistBoolean(notificationsForwardingEnabledKey, value)
 
-  internal fun setNotificationForwardingMode(mode: NotificationPackageFilterMode) {
-    plainPrefs.edit { putString(notificationsForwardingModeKey, mode.rawValue) }
-    _notificationForwardingMode.value = mode
-  }
+  internal fun setNotificationForwardingMode(mode: NotificationPackageFilterMode) = _notificationForwardingMode.persist(mode) { putString(notificationsForwardingModeKey, mode.rawValue) }
 
   internal fun setNotificationForwardingPackages(packages: List<String>) {
     val sanitized =
@@ -470,9 +431,7 @@ class SecurePrefs(
         .distinct()
         .sorted()
         .toList()
-    // Persist deterministic JSON so settings diffs and state restoration are stable.
-    val encoded = JsonArray(sanitized.map { JsonPrimitive(it) }).toString()
-    plainPrefs.edit { putString(notificationsForwardingPackagesKey, encoded) }
+    persistStringList(notificationsForwardingPackagesKey, sanitized)
     _notificationForwardingPackages.value = sanitized.toSet()
   }
 
@@ -482,8 +441,7 @@ class SecurePrefs(
     end: String,
   ): Boolean {
     if (!enabled) {
-      plainPrefs.edit { putBoolean(notificationsForwardingQuietHoursEnabledKey, false) }
-      _notificationForwardingQuietHoursEnabled.value = false
+      _notificationForwardingQuietHoursEnabled.persistBoolean(notificationsForwardingQuietHoursEnabledKey, false)
       return true
     }
     val normalizedStart = normalizeLocalHourMinute(start) ?: return false
@@ -499,13 +457,7 @@ class SecurePrefs(
     return true
   }
 
-  internal fun setNotificationForwardingMaxEventsPerMinute(value: Int) {
-    val normalized = value.coerceAtLeast(1)
-    plainPrefs.edit {
-      putInt(notificationsForwardingMaxEventsPerMinuteKey, normalized)
-    }
-    _notificationForwardingMaxEventsPerMinute.value = normalized
-  }
+  internal fun notificationForwardingSessionKey(): String? = loadNotificationForwardingSessionKey(gatewayRegistry.activeStableId.value)
 
   internal fun setNotificationForwardingSessionKey(value: String?) {
     val stableId = gatewayRegistry.activeStableId.value ?: return
@@ -513,7 +465,6 @@ class SecurePrefs(
     plainPrefs.edit {
       putString(notificationForwardingSessionKeyKey(stableId), normalized.orEmpty())
     }
-    _notificationForwardingSessionKey.value = normalized
   }
 
   fun loadGatewayCredentials(stableId: String): GatewayCredentials {
@@ -542,9 +493,8 @@ class SecurePrefs(
     token: String? = null,
     bootstrapToken: String? = null,
     password: String? = null,
-  ) {
-    saveGatewayCredentials(stableId, GatewayCredentials(token, bootstrapToken, password))
-  }
+    setupTlsFingerprint: String? = null,
+  ) = saveGatewayCredentials(stableId, GatewayCredentials(token, bootstrapToken, password, setupTlsFingerprint))
 
   fun clearGatewayCredentials(stableId: String) {
     synchronized(gatewayCredentialLock) {
@@ -570,12 +520,126 @@ class SecurePrefs(
             gatewayCredentialRevisions[key] != revision -> false
             credentials.bootstrapToken == null -> true
             credentials.bootstrapToken != bootstrapToken.trim() -> false
-            else -> commitSecureStrings(mapOf(key to json.encodeToString(credentials.copy(bootstrapToken = null))))
+            else -> commitSecureStrings(mapOf(key to json.encodeToString(loadGatewayCredentials(stableId).copy(bootstrapToken = null))))
           }
         }
       }
     }
   }
+
+  internal fun promoteGatewaySetupTlsFingerprint(
+    stableId: String,
+    fingerprint: String,
+  ) {
+    gatewayRegistry
+    synchronized(gatewayCredentialLock) {
+      val credentials = loadGatewayCredentials(stableId)
+      if (credentials.setupTlsFingerprint != fingerprint) return
+      plainPrefs.edit(commit = true) { putString("gateway.tls.$stableId", fingerprint) }
+      commitSecureStrings(mapOf(gatewayCredentialsKey(stableId) to json.encodeToString(credentials.copy(setupTlsFingerprint = null))))
+    }
+  }
+
+  private val gatewayProxyLock = Any()
+  private val gatewayProxyRevisions = mutableMapOf<String, Long>()
+
+  fun hasGatewayProxyCredentials(stableId: String): Boolean =
+    synchronized(gatewayProxyLock) {
+      val record = gatewayProxyRecord(stableId)
+      // An unreadable record still counts so connecting surfaces its re-entry error.
+      securePrefs.contains(gatewayProxyKey(stableId)) && (record == null || record.password != null)
+    }
+
+  fun loadGatewayProxyCredentials(endpoint: GatewayEndpoint): GatewayProxyCredentials? =
+    synchronized(gatewayProxyLock) {
+      if (!securePrefs.contains(gatewayProxyKey(endpoint.stableId))) return@synchronized null
+      val record = gatewayProxyRecord(endpoint.stableId) ?: throw IllegalStateException("Saved proxy login is unavailable. Forget this Gateway and add it again.")
+      val password = record.password ?: return@synchronized null
+      check(record.version == 1 && record.destination == gatewayProxyDestination(endpoint).toString()) {
+        "Saved proxy login does not match this secure Gateway destination. Reconfigure proxy login."
+      }
+      GatewayProxyCredentials(record.username, password)
+    }
+
+  internal fun gatewayProxyPrincipal(stableId: String): GatewayProxyPrincipal? =
+    synchronized(gatewayProxyLock) {
+      if (!securePrefs.contains(gatewayProxyKey(stableId))) return@synchronized null
+      val record = gatewayProxyRecord(stableId)
+      // Unreadable and mid-Forget bindings fail closed. Otherwise the handshake commits device tokens
+      // before markConnected persists asynchronously, so either fact establishes the Gateway.
+      val locked =
+        record == null ||
+          record.forgetPending ||
+          gatewayRegistry.entries.value.any { it.stableId == stableId.trim() && it.lastConnectedAtMs > 0L } ||
+          hasGatewayDeviceTokens(stableId)
+      GatewayProxyPrincipal(record?.username, locked)
+    }
+
+  internal fun saveGatewayProxyCredentials(
+    endpoint: GatewayEndpoint,
+    credentials: GatewayProxyCredentials?,
+  ): GatewayProxySaveResult =
+    synchronized(gatewayProxyLock) {
+      if (gatewayProxyPrincipal(endpoint.stableId)?.admits(credentials) == false) return@synchronized GatewayProxySaveResult.ACCOUNT_LOCKED
+      val record =
+        if (credentials != null) {
+          check(loadGatewayCustomHeaders(endpoint.stableId).keys.none { name -> name.equals("Authorization", ignoreCase = true) }) {
+            "Proxy login conflicts with an existing Authorization header."
+          }
+          val forgetPending = gatewayProxyRecord(endpoint.stableId)?.forgetPending == true
+          StoredGatewayProxyCredentials(gatewayProxyDestination(endpoint).toString(), credentials.username, credentials.password, forgetPending = forgetPending)
+        } else {
+          // Remove keeps the account binding so switching accounts still requires Forget Gateway.
+          gatewayProxyAccountBinding(endpoint.stableId)
+        }
+      if (commitGatewayProxyRecord(endpoint.stableId, record)) GatewayProxySaveResult.SAVED else GatewayProxySaveResult.FAILED
+    }
+
+  private fun gatewayProxyRecord(stableId: String): StoredGatewayProxyCredentials? =
+    securePrefs.getString(gatewayProxyKey(stableId), null)?.let { raw ->
+      runCatching { json.decodeFromString<StoredGatewayProxyCredentials>(raw) }.getOrNull()
+    }
+
+  private fun gatewayProxyAccountBinding(
+    stableId: String,
+    forgetPending: Boolean = false,
+  ): StoredGatewayProxyCredentials? = gatewayProxyRecord(stableId)?.let { StoredGatewayProxyCredentials(it.destination, it.username, forgetPending = forgetPending || it.forgetPending) }
+
+  private fun commitGatewayProxyRecord(
+    stableId: String,
+    record: StoredGatewayProxyCredentials?,
+  ): Boolean {
+    val key = gatewayProxyKey(stableId)
+    if (!commitSecureStrings(mapOf(key to record?.let { json.encodeToString(it) }))) return false
+    gatewayProxyRevisions[key] = (gatewayProxyRevisions[key] ?: 0L) + 1L
+    return true
+  }
+
+  /**
+   * Forget retires the password with Gateway auth but keeps a locked binding until local Gateway data
+   * is gone. An unreadable record stays as it is, already locked.
+   */
+  internal fun retireGatewayProxyPassword(stableId: String): Boolean =
+    synchronized(gatewayProxyLock) {
+      val binding = gatewayProxyAccountBinding(stableId, forgetPending = true) ?: return@synchronized true
+      commitGatewayProxyRecord(stableId, binding)
+    }
+
+  internal fun clearGatewayProxyCredentials(stableId: String): Boolean = synchronized(gatewayProxyLock) { commitGatewayProxyRecord(stableId, null) }
+
+  internal fun gatewayProxyAuthorization(endpoint: GatewayEndpoint): GatewayIngressAuthorization? =
+    synchronized(gatewayProxyLock) {
+      val credentials = loadGatewayProxyCredentials(endpoint) ?: return@synchronized null
+      val key = gatewayProxyKey(endpoint.stableId)
+      val revision = gatewayProxyRevisions[key]
+      GatewayBasicProxyAuthorization(endpoint, credentials) {
+        synchronized(gatewayProxyLock) {
+          securePrefs.contains(key) && gatewayProxyRevisions[key] == revision
+        }
+      }
+    }
+
+  private fun gatewayProxyKey(stableId: String): String = "gateway.proxy.basic.${stableId.trim()}"
 
   /**
    * Custom proxy headers are per-gateway credentials (Cloudflare Access-style service tokens).
@@ -595,11 +659,9 @@ class SecurePrefs(
   ) {
     val key = gatewayCustomHeadersKey(stableId)
     val sanitized = GatewayCustomHeaders.sanitized(headers)
-    if (sanitized.isEmpty()) {
-      securePrefs.edit { remove(key) }
-      return
+    securePrefs.edit {
+      if (sanitized.isEmpty()) remove(key) else putString(key, json.encodeToString(sanitized))
     }
-    securePrefs.edit { putString(key, json.encodeToString(sanitized)) }
   }
 
   /** Forgets one gateway's proxy credentials; forgetting a gateway is the removal boundary. */
@@ -610,18 +672,14 @@ class SecurePrefs(
   private fun gatewayCustomHeadersKey(stableId: String) = "$gatewayCustomHeadersKeyPrefix${stableId.trim()}"
 
   /** Loads the pinned gateway TLS fingerprint for a discovered/manual stable endpoint id. */
-  fun loadGatewayTlsFingerprint(stableId: String): String? {
-    val key = "gateway.tls.$stableId"
-    return plainPrefs.getString(key, null)?.trim()?.takeIf { it.isNotEmpty() }
-  }
+  fun loadGatewayTlsFingerprint(stableId: String): String? = plainPrefs.getString("gateway.tls.$stableId", null)?.trim()?.takeIf { it.isNotEmpty() }
 
   /** Persists the gateway TLS fingerprint captured through TOFU or explicit trust. */
   fun saveGatewayTlsFingerprint(
     stableId: String,
     fingerprint: String,
   ) {
-    val key = "gateway.tls.$stableId"
-    plainPrefs.edit { putString(key, fingerprint.trim()) }
+    plainPrefs.edit { putString("gateway.tls.$stableId", fingerprint.trim()) }
   }
 
   fun clearGatewayTlsFingerprint(stableId: String) {
@@ -630,9 +688,6 @@ class SecurePrefs(
 
   fun clearNotificationForwardingSessionKey(stableId: String) {
     plainPrefs.edit { remove(notificationForwardingSessionKeyKey(stableId)) }
-    if (gatewayRegistry.activeStableId.value == stableId) {
-      _notificationForwardingSessionKey.value = null
-    }
   }
 
   fun getString(key: String): String? = securePrefs.getString(key, null)
@@ -728,10 +783,6 @@ class SecurePrefs(
       ?.trim()
       ?.takeIf { it.isNotEmpty() }
 
-  private fun handleActiveGatewayChanged(stableId: String?) {
-    _notificationForwardingSessionKey.value = loadNotificationForwardingSessionKey(stableId)
-  }
-
   private fun loadOrCreateInstanceId(): String {
     val existing = plainPrefs.getString("node.instanceId", null)?.trim()
     if (!existing.isNullOrBlank()) return existing
@@ -752,39 +803,21 @@ class SecurePrefs(
     return resolved
   }
 
-  fun setVoiceMicEnabled(value: Boolean) {
-    plainPrefs.edit { putBoolean(voiceMicEnabledKey, value) }
-    _voiceMicEnabled.value = value
-  }
+  fun setVoiceMicEnabled(value: Boolean) = _voiceMicEnabled.persistBoolean(voiceMicEnabledKey, value)
 
-  fun setVoiceWakeEnabled(value: Boolean) {
-    plainPrefs.edit { putBoolean(voiceWakeEnabledKey, value) }
-    _voiceWakeEnabled.value = value
-  }
+  fun setVoiceWakeEnabled(value: Boolean) = _voiceWakeEnabled.persistBoolean(voiceWakeEnabledKey, value)
 
-  fun setVoiceWakeWords(words: List<String>) {
-    val sanitized = VoiceWakePreferences.sanitizeTriggerWords(words)
-    plainPrefs.edit { putString(voiceWakeWordsKey, JsonArray(sanitized.map(::JsonPrimitive)).toString()) }
-    _voiceWakeWords.value = sanitized
-  }
+  fun setVoiceWakeWords(words: List<String>) = _voiceWakeWords.persistStringList(voiceWakeWordsKey, VoiceWakePreferences.sanitizeTriggerWords(words))
 
-  fun setSpeakerEnabled(value: Boolean) {
-    plainPrefs.edit { putBoolean("voice.speakerEnabled", value) }
-    _speakerEnabled.value = value
-  }
+  fun setSpeakerEnabled(value: Boolean) = _speakerEnabled.persistBoolean("voice.speakerEnabled", value)
 
-  fun setPreferredCameraFacing(value: String) {
-    val facing = value.takeIf { it == "back" } ?: "front"
-    plainPrefs.edit { putString(preferredCameraFacingKey, facing) }
-    _preferredCameraFacing.value = facing
-  }
+  fun setPreferredCameraFacing(value: String) = _preferredCameraFacing.persistString(preferredCameraFacingKey, value.takeIf { it == "back" } ?: "front")
 
   fun setPreferredAudioInputDevice(value: String?) {
     val key = value?.takeIf(String::isNotBlank)
-    plainPrefs.edit {
+    _preferredAudioInputDevice.persist(key) {
       if (key == null) remove(preferredAudioInputDeviceKey) else putString(preferredAudioInputDeviceKey, key)
     }
-    _preferredAudioInputDevice.value = key
   }
 
   private fun loadVoiceWakeWords(): List<String> {
@@ -798,28 +831,21 @@ class SecurePrefs(
   }
 
   private fun loadPendingAppearancePreferences(): List<PendingAppearancePreference> {
-    val stored = plainPrefs.getString(appearancePendingPreferencesKey, null)
+    val stored = plainPrefs.getString(appearancePendingPreferencesKey, null) ?: return emptyList()
     val decoded =
-      stored?.let {
-        runCatching { json.decodeFromString<List<PendingAppearancePreference>>(it) }.getOrNull()
-      }
-    if (decoded != null) {
-      return deduplicatePendingAppearancePreferences(
-        decoded.filter { preference ->
-          preference.key in appearanceSyncKeys &&
-            !preference.gatewayStableId.isNullOrBlank() &&
-            !preference.profileId.isNullOrBlank()
-        },
-      )
-    }
-    return emptyList()
+      runCatching { json.decodeFromString<List<PendingAppearancePreference>>(stored) }.getOrNull()
+        ?: return emptyList()
+    return deduplicatePendingAppearancePreferences(
+      decoded.filter { preference ->
+        preference.key in appearanceSyncKeys &&
+          !preference.gatewayStableId.isNullOrBlank() &&
+          !preference.profileId.isNullOrBlank()
+      },
+    )
   }
 
   @Synchronized
-  fun setAppearanceTextScale(scale: AppearanceTextScale) {
-    plainPrefs.edit { putInt(appearanceTextScaleKey, scale.percent) }
-    _appearanceTextScale.value = scale
-  }
+  fun setAppearanceTextScale(scale: AppearanceTextScale) = _appearanceTextScale.persist(scale) { putInt(appearanceTextScaleKey, scale.percent) }
 
   @Synchronized
   fun setAppearanceThemeMode(
@@ -897,8 +923,7 @@ class SecurePrefs(
     expectedRevision: Long,
   ): Boolean {
     if (!gatewayAppearancePreferenceMayApply("ui.themeMode", expectedRevision)) return false
-    plainPrefs.edit { putString(appearanceThemeModeKey, mode.rawValue) }
-    _appearanceThemeMode.value = mode
+    setAppearanceThemeMode(mode)
     return true
   }
 
@@ -908,8 +933,7 @@ class SecurePrefs(
     expectedRevision: Long,
   ): Boolean {
     if (!gatewayAppearancePreferenceMayApply("ui.theme", expectedRevision)) return false
-    plainPrefs.edit { putString(appearanceThemeFamilyKey, family.rawValue) }
-    _appearanceThemeFamily.value = family
+    setAppearanceThemeFamily(family)
     return true
   }
 
@@ -919,14 +943,7 @@ class SecurePrefs(
     expectedRevision: Long,
   ): Boolean {
     if (!gatewayAppearancePreferenceMayApply("ui.accent", expectedRevision)) return false
-    plainPrefs.edit {
-      if (argb == null) {
-        remove(appearanceAccentArgbKey)
-      } else {
-        putLong(appearanceAccentArgbKey, argb)
-      }
-    }
-    _appearanceAccentArgb.value = argb
+    setAppearanceAccentArgb(argb)
     return true
   }
 
@@ -972,27 +989,32 @@ class SecurePrefs(
       }
     // A profile acknowledgement retires its queue entry, not a newer device-local choice.
     val applyLocally = key !in localOnlyAppearancePreferenceKeys
+
+    fun <T> complete(
+      value: T,
+      state: MutableStateFlow<T>,
+      writeValue: SharedPreferences.Editor.() -> Unit,
+    ) {
+      plainPrefs.edit {
+        if (applyLocally) writeValue()
+        persistPendingAppearancePreferences(this, next)
+      }
+      if (applyLocally) state.value = value
+    }
+
     when (key) {
       "ui.theme" -> {
         val family =
           AppearanceThemeFamily.entries.firstOrNull { it.rawValue == expectedValue }
             ?: return false
-        plainPrefs.edit {
-          if (applyLocally) putString(appearanceThemeFamilyKey, family.rawValue)
-          persistPendingAppearancePreferences(this, next)
-        }
-        if (applyLocally) _appearanceThemeFamily.value = family
+        complete(family, _appearanceThemeFamily) { putString(appearanceThemeFamilyKey, family.rawValue) }
       }
 
       "ui.themeMode" -> {
         val mode =
           AppearanceThemeMode.entries.firstOrNull { it.rawValue == expectedValue }
             ?: return false
-        plainPrefs.edit {
-          if (applyLocally) putString(appearanceThemeModeKey, mode.rawValue)
-          persistPendingAppearancePreferences(this, next)
-        }
-        if (applyLocally) _appearanceThemeMode.value = mode
+        complete(mode, _appearanceThemeMode) { putString(appearanceThemeModeKey, mode.rawValue) }
       }
 
       "ui.accent" -> {
@@ -1001,17 +1023,9 @@ class SecurePrefs(
             expectedValue == null -> null
             else -> parseHexColorArgb(expectedValue) ?: return false
           }
-        plainPrefs.edit {
-          if (applyLocally) {
-            if (argb == null) {
-              remove(appearanceAccentArgbKey)
-            } else {
-              putLong(appearanceAccentArgbKey, argb)
-            }
-          }
-          persistPendingAppearancePreferences(this, next)
+        complete(argb, _appearanceAccentArgb) {
+          if (argb == null) remove(appearanceAccentArgbKey) else putLong(appearanceAccentArgbKey, argb)
         }
-        if (applyLocally) _appearanceAccentArgb.value = argb
       }
 
       else -> {
@@ -1127,34 +1141,45 @@ class SecurePrefs(
       } else {
         _modelFavorites.value + trimmed
       }
-    persistStringList(chatModelFavoritesKey, next)
-    _modelFavorites.value = next
+    _modelFavorites.persistStringList(chatModelFavoritesKey, next)
   }
 
   fun recordModelRecent(ref: String) {
     val trimmed = ref.trim()
     if (trimmed.isEmpty()) return
-    val next = (listOf(trimmed) + _modelRecents.value.filterNot { it == trimmed }).take(maxChatModelRecents)
-    persistStringList(chatModelRecentsKey, next)
-    _modelRecents.value = next
+    _modelRecents.persistStringList(chatModelRecentsKey, (listOf(trimmed) + _modelRecents.value.filterNot { it == trimmed }).take(maxChatModelRecents))
   }
 
-  fun setSessionCustomGroups(groups: List<String>) {
-    val sanitized = groups.map(String::trim).filter { it.isNotEmpty() }.distinct()
-    persistStringList(sessionCustomGroupsKey, sanitized)
-    _sessionCustomGroups.value = sanitized
+  fun setSessionCustomGroups(groups: List<String>) = _sessionCustomGroups.persistStringList(sessionCustomGroupsKey, groups.map(String::trim).filter { it.isNotEmpty() }.distinct())
+
+  fun setSidebarPageOrder(pageIds: List<String>) = _sidebarPageOrder.persistStringList(sidebarPageOrderKey, sanitizeSidebarPageOrder(pageIds))
+
+  fun setSidebarVisiblePages(pageIds: List<String>) = _sidebarVisiblePages.persistStringList(sidebarVisiblePagesKey, sanitizeSidebarVisiblePages(pageIds))
+
+  private fun MutableStateFlow<Boolean>.persistBoolean(
+    key: String,
+    next: Boolean,
+  ) = persist(next) { putBoolean(key, next) }
+
+  private fun MutableStateFlow<String>.persistString(
+    key: String,
+    next: String,
+  ) = persist(next) { putString(key, next) }
+
+  private inline fun <T> MutableStateFlow<T>.persist(
+    next: T,
+    writeValue: SharedPreferences.Editor.() -> Unit,
+  ) {
+    plainPrefs.edit(action = writeValue)
+    value = next
   }
 
-  fun setSidebarPageOrder(pageIds: List<String>) {
-    val sanitized = sanitizeSidebarPageOrder(pageIds)
-    persistStringList(sidebarPageOrderKey, sanitized)
-    _sidebarPageOrder.value = sanitized
-  }
-
-  fun setSidebarVisiblePages(pageIds: List<String>) {
-    val sanitized = sanitizeSidebarVisiblePages(pageIds)
-    persistStringList(sidebarVisiblePagesKey, sanitized)
-    _sidebarVisiblePages.value = sanitized
+  private fun MutableStateFlow<List<String>>.persistStringList(
+    key: String,
+    next: List<String>,
+  ) {
+    this@SecurePrefs.persistStringList(key, next)
+    value = next
   }
 
   private fun persistStringList(
@@ -1186,19 +1211,9 @@ class SecurePrefs(
     if (plainPrefs.contains(cameraEnabledKey)) {
       return plainPrefs.getBoolean(cameraEnabledKey, false)
     }
-    val migratedValue = hadPlainPrefsBeforeInit
-    plainPrefs.edit { putBoolean(cameraEnabledKey, migratedValue) }
-    return migratedValue
+    plainPrefs.edit { putBoolean(cameraEnabledKey, hadPlainPrefsBeforeInit) }
+    return hadPlainPrefsBeforeInit
   }
-
-  private fun loadSidebarPageOrder(): List<String> = sanitizeSidebarPageOrder(loadStringList(sidebarPageOrderKey))
-
-  private fun loadSidebarVisiblePages(): List<String> =
-    if (!plainPrefs.contains(sidebarVisiblePagesKey)) {
-      defaultSidebarVisiblePages
-    } else {
-      sanitizeSidebarVisiblePages(loadStringList(sidebarVisiblePagesKey))
-    }
 
   private fun loadStringList(key: String): List<String> {
     val raw = plainPrefs.getString(key, null)?.trim()

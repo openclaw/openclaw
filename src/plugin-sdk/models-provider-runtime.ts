@@ -1,6 +1,3 @@
-/**
- * Runtime SDK subpath for building model-provider command replies.
- */
 import {
   buildPreparedModelsProviderData,
   type ModelsProviderData,
@@ -12,6 +9,7 @@ export {
 } from "../auto-reply/reply/commands-models-catalog.js";
 export {
   formatModelsAvailableHeader,
+  formatModelsAvailableHeaderAsync,
   MODEL_PICKER_CHANGED_MESSAGE,
   resolveModelsCommandReply,
 } from "../auto-reply/reply/commands-models.js";
@@ -20,8 +18,6 @@ export type {
   ModelsRuntimeChoice,
 } from "../auto-reply/reply/commands-models-catalog.js";
 
-// v2026.7.1-2 plugins construct old-shape results and typed builder adapters.
-// Keep this signature until an explicitly approved SDK-breaking boundary.
 export function buildModelsProviderData(
   ...args: Parameters<typeof buildPreparedModelsProviderData>
 ): Promise<ModelsProviderData> {

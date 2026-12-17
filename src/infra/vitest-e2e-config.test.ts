@@ -1,4 +1,3 @@
-// Covers the standalone Vitest E2E config shape.
 import { readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
@@ -21,11 +20,10 @@ describe("e2e vitest config", () => {
       "src/**/*.e2e.test.ts",
       "packages/**/*.e2e.test.ts",
       "src/gateway/gateway.test.ts",
-      "src/gateway/server.startup-matrix-migration.integration.test.ts",
       BUNDLED_PLUGIN_E2E_TEST_GLOB,
     ]);
     expect(e2eConfig.test?.pool).toBe("forks");
-    expect(e2eConfig.test?.isolate).toBe(false);
+    expect(e2eConfig.test?.isolate).toBe(true);
     expect(normalizeConfigPath(e2eConfig.test?.runner)).toBe("test/non-isolated-runner.ts");
     expect(normalizeConfigPaths(e2eConfig.test?.setupFiles)).toEqual([
       "test/setup.ts",

@@ -1,30 +1,25 @@
 import type {
   GeneratedImageAsset,
   ImageGenerationProvider,
-  ImageGenerationSourceImage,
+  ImageGenerationRequest,
 } from "openclaw/plugin-sdk/image-generation";
 import {
   imageFileExtensionForMimeType,
+  sniffImageMimeType,
   toImageDataUrl,
 } from "openclaw/plugin-sdk/image-generation";
-import { resolveGeneratedMediaMaxBytes } from "openclaw/plugin-sdk/media-generation-runtime";
-import { isProviderApiKeyConfigured } from "openclaw/plugin-sdk/provider-auth";
+import { resolveGeneratedImageDownloadMaxBytes } from "openclaw/plugin-sdk/media-generation-runtime";
+import { normalizeMimeType } from "openclaw/plugin-sdk/media-mime";
+import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
   assertOkOrThrowHttpError,
   assertOkOrThrowProviderError,
   createProviderOperationDeadline,
+  readProviderBinaryResponse,
   readProviderJsonResponse,
   resolveProviderOperationTimeoutMs,
-  type ProviderOperationDeadline,
 } from "openclaw/plugin-sdk/provider-http";
-import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
-import {
-  buildHostnameAllowlistPolicyFromSuffixAllowlist,
-  fetchWithSsrFGuard,
-  mergeSsrFPolicies,
-  type SsrFPolicy,
-  ssrfPolicyFromDangerouslyAllowPrivateNetwork,
-} from "openclaw/plugin-sdk/ssrf-runtime";
+import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   isRecord,
   normalizeLowercaseStringOrEmpty,
@@ -132,7 +127,6 @@ const FAL_IMAGE_MALFORMED_RESPONSE = "fal image generation response malformed";
 const DEFAULT_HTTP_TIMEOUT_MS = 30_000;
 
 type FalImageSize = string | { width: number; height: number };
-type FalEditEndpointSuffix = "edit" | "image-to-image";
 type FalImageModelSchema = {
   geometry: "image_size" | "native_aspect_ratio";
   aspectRatios?: readonly string[];
@@ -142,90 +136,55 @@ type FalImageModelSchema = {
   maxInputImages: number;
   referenceLimitLabel: string;
   referenceLimitNoun: "reference image" | "style reference";
-  appendEditPath: false | FalEditEndpointSuffix;
+  appendEditPath: false | "edit" | "image-to-image";
   supportsCount: boolean;
   supportsOutputFormat: boolean;
 };
-type FalNetworkPolicy = {
-  apiPolicy?: SsrFPolicy;
-  trustedDownloadHostSuffix?: string;
-  trustedDownloadPolicy?: SsrFPolicy;
-};
-
-function matchesTrustedHostSuffix(hostname: string, trustedSuffix: string): boolean {
-  const normalizedHost = normalizeLowercaseStringOrEmpty(hostname);
-  const normalizedSuffix = normalizeLowercaseStringOrEmpty(trustedSuffix);
-  return normalizedHost === normalizedSuffix || normalizedHost.endsWith(`.${normalizedSuffix}`);
-}
-
-function parseFalImageGenerationResponse(payload: unknown): {
-  images: Record<string, unknown>[];
-  prompt?: string;
-} {
+function parseFalImageGenerationResponse(payload: unknown) {
   if (!isRecord(payload)) {
     throw new Error(FAL_IMAGE_MALFORMED_RESPONSE);
   }
-  const rawImages = payload.images;
-  if (rawImages === undefined || rawImages === null) {
-    return { images: [], prompt: normalizeOptionalString(payload.prompt) };
-  }
-  if (!Array.isArray(rawImages)) {
+  const images = payload.images ?? [];
+  if (!Array.isArray(images) || !images.every(isRecord)) {
     throw new Error(FAL_IMAGE_MALFORMED_RESPONSE);
-  }
-  const images: Record<string, unknown>[] = [];
-  for (const entry of rawImages) {
-    if (!isRecord(entry)) {
-      throw new Error(FAL_IMAGE_MALFORMED_RESPONSE);
-    }
-    images.push(entry);
   }
   return { images, prompt: normalizeOptionalString(payload.prompt) };
 }
 
-function resolveFalNetworkPolicy(params: {
-  baseUrl: string;
-  allowPrivateNetwork: boolean;
-}): FalNetworkPolicy {
-  let parsedBaseUrl: URL;
-  try {
-    parsedBaseUrl = new URL(params.baseUrl);
-  } catch {
-    return {};
+function resolveFalImageMimeType(
+  buffer: Buffer,
+  header: string | null,
+  contentType: unknown,
+): string {
+  const type = normalizeMimeType(header);
+  if (header && type && type !== "application/octet-stream" && type !== "binary/octet-stream") {
+    return header.trim();
   }
-
-  const hostSuffix = normalizeLowercaseStringOrEmpty(parsedBaseUrl.hostname);
-  if (!hostSuffix || !params.allowPrivateNetwork) {
-    return {};
-  }
-
-  const hostPolicy = buildHostnameAllowlistPolicyFromSuffixAllowlist([hostSuffix]);
-  const privateNetworkPolicy = ssrfPolicyFromDangerouslyAllowPrivateNetwork(true);
-  const trustedHostPolicy = mergeSsrFPolicies(hostPolicy, privateNetworkPolicy);
-  return {
-    apiPolicy: trustedHostPolicy,
-    trustedDownloadHostSuffix: hostSuffix,
-    trustedDownloadPolicy: trustedHostPolicy,
-  };
+  // The CDN can omit the type, and the requested format need not match the returned image.
+  const hint = normalizeMimeType(normalizeOptionalString(contentType));
+  return sniffImageMimeType(
+    buffer,
+    hint === "image/jpeg" || hint === "image/webp" ? hint : "image/png",
+  ).mimeType;
 }
 
-function ensureFalModelPath(model: string | undefined, hasInputImages: boolean): string {
-  const trimmed = model?.trim() || DEFAULT_FAL_IMAGE_MODEL;
-  const schema = resolveFalImageModelSchema(trimmed);
+function ensureFalModelPath(
+  model: string,
+  hasInputImages: boolean,
+  schema: FalImageModelSchema,
+): string {
   if (!hasInputImages || schema.appendEditPath === false) {
-    return trimmed;
+    return model;
   }
-  if (isFalGptImage25Model(trimmed)) {
-    return trimmed.replace(/\/text-to-image$/, "/edit");
+  if (isFalGptImage25Model(model)) {
+    return model.replace(/\/text-to-image$/, "/edit");
   }
-  if (
-    trimmed.endsWith(`/${schema.appendEditPath}`) ||
-    trimmed.endsWith("/edit") ||
-    trimmed.endsWith(`/${DEFAULT_FAL_EDIT_SUBPATH}`) ||
-    trimmed.includes("/image-to-image/")
-  ) {
-    return trimmed;
-  }
-  return `${trimmed}/${schema.appendEditPath}`;
+  return model.includes("/image-to-image/") ||
+    [schema.appendEditPath, "edit", DEFAULT_FAL_EDIT_SUBPATH].some((suffix) =>
+      model.endsWith(`/${suffix}`),
+    )
+    ? model
+    : `${model}/${schema.appendEditPath}`;
 }
 
 function isFalGptImage25Model(model: string): boolean {
@@ -283,9 +242,6 @@ function resolveFalImageModelSchema(model: string): FalImageModelSchema {
       referenceLimitLabel: isNanoBanana ? "fal Nano Banana 2" : "fal GPT Image edit",
     };
   }
-  // Nano Banana 2 Lite (Gemini 3.1 Flash Lite Image) uses /edit and the same
-  // aspect_ratio/image_urls contracts as Nano Banana 2. Its published schema
-  // has no resolution field, so explicit resolution overrides fail locally.
   if (model.startsWith(FAL_NANO_BANANA_2_LITE_MODEL)) {
     return {
       ...editDefaults,
@@ -296,9 +252,6 @@ function resolveFalImageModelSchema(model: string): FalImageModelSchema {
       referenceLimitLabel: "fal Nano Banana 2 Lite",
     };
   }
-  // Grok Imagine (xAI) — text-to-image at /xai/grok-imagine-image, standard
-  // edits at /xai/grok-imagine-image/edit. Explicit quality/edit model paths
-  // remain unchanged. Accepts up to 3 reference images via image_urls.
   if (model.startsWith(FAL_GROK_IMAGINE_MODEL)) {
     return {
       ...editDefaults,
@@ -333,17 +286,10 @@ function parseSize(raw: string | undefined): { width: number; height: number } |
   }
   const width = Number.parseInt(match[1] ?? "", 10);
   const height = Number.parseInt(match[2] ?? "", 10);
-  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+  if (width <= 0 || height <= 0) {
     return null;
   }
   return { width, height };
-}
-
-function mapResolutionToEdge(resolution: "1K" | "2K" | "4K" | undefined): number | undefined {
-  if (!resolution) {
-    return undefined;
-  }
-  return resolution === "4K" ? 4096 : resolution === "2K" ? 2048 : 1024;
 }
 
 const FAL_ASPECT_RATIO_SIZES = new Map([
@@ -389,21 +335,25 @@ function aspectRatioToDimensions(
   };
 }
 
-function resolveFalImageSize(params: {
-  size?: string;
-  resolution?: "1K" | "2K" | "4K";
-  aspectRatio?: string;
-  hasInputImages: boolean;
-}): FalImageSize | undefined {
-  const parsed = parseSize(params.size);
+function resolveFalImageSize(
+  req: ImageGenerationRequest,
+  hasInputImages: boolean,
+): FalImageSize | undefined {
+  const parsed = parseSize(req.size);
   if (parsed) {
     return parsed;
   }
 
-  const normalizedAspectRatio = params.aspectRatio?.trim();
-  const edge = mapResolutionToEdge(params.resolution);
+  const normalizedAspectRatio = req.aspectRatio?.trim();
+  const edge = req.resolution
+    ? req.resolution === "4K"
+      ? 4096
+      : req.resolution === "2K"
+        ? 2048
+        : 1024
+    : undefined;
   if (normalizedAspectRatio) {
-    if (edge && !params.hasInputImages) {
+    if (edge && !hasInputImages) {
       return aspectRatioToDimensions(normalizedAspectRatio, edge);
     }
     return (
@@ -412,16 +362,6 @@ function resolveFalImageSize(params: {
     );
   }
   return edge ? { width: edge, height: edge } : undefined;
-}
-
-function resolveFalGptImage25AspectRatioSize(aspectRatio: string): FalImageSize {
-  // A 1536px long edge keeps every supported ratio through 3:1 above the
-  // minimum pixel count. Round the short edge to the API's 16px grid.
-  const { width, height } = aspectRatioToDimensions(aspectRatio, 1536);
-  return {
-    width: Math.round(width / 16) * 16,
-    height: Math.round(height / 16) * 16,
-  };
 }
 
 function validateFalGptImage25Size(size: FalImageSize | undefined): void {
@@ -452,183 +392,8 @@ function aspectRatioScore(aspectRatio: string, targetRatio: number): number {
   return Math.abs(Math.log(widthRatio / heightRatio) - Math.log(targetRatio));
 }
 
-function resolveClosestFalAspectRatioForSize(
-  imageSize: FalImageSize | undefined,
-  aspectRatios: readonly string[],
-): string | undefined {
-  if (!imageSize || typeof imageSize === "string") {
-    return undefined;
-  }
-  const targetRatio = imageSize.width / imageSize.height;
-  return aspectRatios.reduce<string | undefined>((best, candidate) => {
-    if (!best) {
-      return candidate;
-    }
-    return aspectRatioScore(candidate, targetRatio) < aspectRatioScore(best, targetRatio)
-      ? candidate
-      : best;
-  }, undefined);
-}
-
-function resolveKreaCreativity(raw: string | undefined): string {
-  const normalized = normalizeLowercaseStringOrEmpty(raw);
-  return (KREA_CREATIVITY_LEVELS as readonly string[]).includes(normalized) ? normalized : "medium";
-}
-
-function resolveFalCreativityOption(providerOptions: Record<string, unknown> | undefined): string {
-  const falOptions = isRecord(providerOptions?.fal) ? providerOptions.fal : undefined;
-  return typeof falOptions?.creativity === "string" ? falOptions.creativity : "";
-}
-
-function resolveNativeFalAspectRatio(params: {
-  schema: FalImageModelSchema;
-  aspectRatio?: string;
-  imageSize?: FalImageSize;
-}): string | undefined {
-  const requestedAspectRatio = params.aspectRatio?.trim();
-  const allowedAspectRatios = params.schema.aspectRatios;
-  if (requestedAspectRatio) {
-    if (allowedAspectRatios && !allowedAspectRatios.includes(requestedAspectRatio)) {
-      throw new Error(
-        `${params.schema.referenceLimitLabel} supports aspectRatio values: ${allowedAspectRatios.join(", ")}`,
-      );
-    }
-    return requestedAspectRatio;
-  }
-  if (allowedAspectRatios) {
-    return resolveClosestFalAspectRatioForSize(params.imageSize, allowedAspectRatios);
-  }
-  return undefined;
-}
-
-function applyFalImageGeometry(params: {
-  requestBody: Record<string, unknown>;
-  schema: FalImageModelSchema;
-  imageSize?: FalImageSize;
-  size?: string;
-  aspectRatio?: string;
-  resolution?: "1K" | "2K" | "4K";
-}) {
-  if (params.schema.geometry === "native_aspect_ratio") {
-    if (params.resolution && params.schema.referenceImages === "image_style_references") {
-      throw new Error("fal Krea 2 supports aspectRatio but not resolution overrides");
-    }
-    const nativeAspectRatio = resolveNativeFalAspectRatio({
-      schema: params.schema,
-      aspectRatio: params.aspectRatio,
-      imageSize: params.size ? params.imageSize : undefined,
-    });
-    if (nativeAspectRatio) {
-      params.requestBody.aspect_ratio = nativeAspectRatio;
-    }
-    if (params.resolution && params.schema.referenceImages === "image_urls") {
-      // Schemas may opt in to resolution validation by declaring `resolutions`.
-      // - `resolutions: undefined` (default, e.g. Nano Banana 2): forward the
-      //   uppercase value unchanged, matching legacy behaviour.
-      // - `resolutions: ["1K", "2K"]` with `resolutionCase: "lower"` (Grok
-      //   Imagine): validate against the allowlist and lowercase before
-      //   sending.
-      // - `resolutions: []` (Nano Banana 2 Lite): reject overrides when the
-      //   published endpoint schema has no resolution field.
-      const allowedResolutions = params.schema.resolutions;
-      if (allowedResolutions === undefined) {
-        params.requestBody.resolution = params.resolution;
-      } else if (allowedResolutions.length === 0) {
-        throw new Error(
-          `${params.schema.referenceLimitLabel} does not support resolution overrides`,
-        );
-      } else if (!allowedResolutions.includes(params.resolution)) {
-        throw new Error(
-          `${params.schema.referenceLimitLabel} supports resolution values: ${allowedResolutions.join(", ")}`,
-        );
-      } else {
-        params.requestBody.resolution =
-          params.schema.resolutionCase === "lower"
-            ? params.resolution.toLowerCase()
-            : params.resolution;
-      }
-    }
-    return;
-  }
-  if (params.imageSize !== undefined) {
-    params.requestBody.image_size = params.imageSize;
-  }
-}
-
-function applyFalReferenceImages(params: {
-  requestBody: Record<string, unknown>;
-  schema: FalImageModelSchema;
-  inputImages: ImageGenerationSourceImage[];
-}) {
-  const encoded = params.inputImages.map((img) => toImageDataUrl(img));
-  if (params.schema.referenceImages === "image_urls") {
-    params.requestBody.image_urls = encoded;
-    return;
-  }
-  if (params.schema.referenceImages === "image_style_references") {
-    params.requestBody.image_style_references = encoded.map((imageUrl) => ({
-      image_url: imageUrl,
-    }));
-    return;
-  }
-  const [input] = encoded;
-  if (!input) {
-    throw new Error("fal image edit request missing reference image");
-  }
-  params.requestBody.image_url = input;
-}
-
-function formatFalReferenceLimitError(
-  schema: FalImageModelSchema,
-  inputImageCount: number,
-): string {
-  const limit = schema.maxInputImages === 1 ? "one" : String(schema.maxInputImages);
-  const noun =
-    schema.maxInputImages === 1 ? schema.referenceLimitNoun : `${schema.referenceLimitNoun}s`;
-  return `${schema.referenceLimitLabel} supports at most ${limit} ${noun} (requested ${inputImageCount})`;
-}
-
-async function fetchImageBuffer(
-  url: string,
-  deadline: ProviderOperationDeadline,
-  networkPolicy: FalNetworkPolicy,
-  maxBytes: number,
-): Promise<{ buffer: Buffer; mimeType: string }> {
-  const downloadPolicy = (() => {
-    const trustedSuffix = networkPolicy?.trustedDownloadHostSuffix;
-    const trustedPolicy = networkPolicy?.trustedDownloadPolicy;
-    if (!trustedSuffix || !trustedPolicy) {
-      return undefined;
-    }
-    try {
-      const parsed = new URL(url);
-      return matchesTrustedHostSuffix(parsed.hostname, trustedSuffix) ? trustedPolicy : undefined;
-    } catch {
-      return undefined;
-    }
-  })();
-  const { response, release } = await fetchWithSsrFGuard({
-    url,
-    timeoutMs: resolveProviderOperationTimeoutMs({
-      deadline,
-      defaultTimeoutMs: deadline.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS,
-    }),
-    policy: downloadPolicy,
-    auditContext: "fal-image-download",
-  });
-  try {
-    await assertOkOrThrowProviderError(response, "fal image download failed");
-    const mimeType = response.headers.get("content-type")?.trim() || "image/png";
-    return {
-      buffer: await readResponseWithLimit(response, maxBytes, {
-        onOverflow: ({ maxBytes: maxBytesLocal }) =>
-          new Error(`fal generated image download exceeds ${maxBytesLocal} bytes`),
-      }),
-      mimeType,
-    };
-  } finally {
-    await release();
-  }
+function mapGptImage25Models<T>(value: () => T): Record<string, T> {
+  return Object.fromEntries(FAL_GPT_IMAGE_25_MODELS.map((model) => [model, value()]));
 }
 
 export function buildFalImageGenerationProvider(): ImageGenerationProvider {
@@ -643,22 +408,23 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
       FAL_KREA_2_LARGE_MODEL,
       ...FAL_GPT_IMAGE_25_MODELS,
     ],
-    isConfigured: (ctx) => isProviderApiKeyConfigured({ provider: "fal", ...ctx }),
+    isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: "fal", ...ctx }),
     capabilities: {
       generate: {
         maxCount: 4,
         supportsSize: true,
         supportsAspectRatio: true,
         supportsResolution: true,
+        supportsGeometryByModel: {
+          [`${DEFAULT_FAL_IMAGE_MODEL}/${DEFAULT_FAL_EDIT_SUBPATH}`]: false,
+        },
       },
       edit: {
         enabled: true,
         maxCount: 4,
         maxInputImages: 1,
         maxInputImagesByModel: {
-          ...Object.fromEntries(
-            FAL_GPT_IMAGE_25_MODELS.map((model) => [model, GPT_IMAGE_25_EDIT_MAX_INPUT_IMAGES]),
-          ),
+          ...mapGptImage25Models(() => GPT_IMAGE_25_EDIT_MAX_INPUT_IMAGES),
           [FAL_NANO_BANANA_MODEL]: NANO_BANANA_LEGACY_EDIT_MAX_INPUT_IMAGES,
           [`${FAL_NANO_BANANA_MODEL}/edit`]: NANO_BANANA_LEGACY_EDIT_MAX_INPUT_IMAGES,
         },
@@ -672,11 +438,15 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
         supportsSize: true,
         supportsAspectRatio: true,
         supportsResolution: true,
+        supportsGeometryByModel: {
+          [DEFAULT_FAL_IMAGE_MODEL]: false,
+          [`${DEFAULT_FAL_IMAGE_MODEL}/${DEFAULT_FAL_EDIT_SUBPATH}`]: false,
+        },
       },
       geometry: {
         sizes: [...FAL_SUPPORTED_SIZES],
         sizesByModel: {
-          ...Object.fromEntries(FAL_GPT_IMAGE_25_MODELS.map((model) => [model, []])),
+          ...mapGptImage25Models(() => []),
           [FAL_KREA_2_MEDIUM_MODEL]: [],
           [FAL_KREA_2_LARGE_MODEL]: [],
         },
@@ -702,7 +472,7 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
         ),
         resolutions: ["1K", "2K", "4K"],
         resolutionsByModel: {
-          ...Object.fromEntries(FAL_GPT_IMAGE_25_MODELS.map((model) => [model, []])),
+          ...mapGptImage25Models(() => []),
           [FAL_KREA_2_MEDIUM_MODEL]: [],
           [FAL_KREA_2_LARGE_MODEL]: [],
           [FAL_NANO_BANANA_MODEL]: [],
@@ -717,15 +487,9 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
       },
       output: {
         formats: [...FAL_OUTPUT_FORMATS],
-        formatsByModel: Object.fromEntries(
-          FAL_GPT_IMAGE_25_MODELS.map((model) => [model, [...GPT_IMAGE_25_OUTPUT_FORMATS]]),
-        ),
-        qualitiesByModel: Object.fromEntries(
-          FAL_GPT_IMAGE_25_MODELS.map((model) => [model, [...GPT_IMAGE_25_QUALITIES]]),
-        ),
-        backgroundsByModel: Object.fromEntries(
-          FAL_GPT_IMAGE_25_MODELS.map((model) => [model, [...GPT_IMAGE_25_BACKGROUNDS]]),
-        ),
+        formatsByModel: mapGptImage25Models(() => [...GPT_IMAGE_25_OUTPUT_FORMATS]),
+        qualitiesByModel: mapGptImage25Models(() => [...GPT_IMAGE_25_QUALITIES]),
+        backgroundsByModel: mapGptImage25Models(() => [...GPT_IMAGE_25_BACKGROUNDS]),
       },
     },
     async generateImage(req) {
@@ -736,6 +500,17 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
       const inputImageCount = req.inputImages?.length ?? 0;
       const hasInputImages = inputImageCount > 0;
       const requestedModel = req.model?.trim() || DEFAULT_FAL_IMAGE_MODEL;
+      const isFluxEdit =
+        requestedModel === `${DEFAULT_FAL_IMAGE_MODEL}/${DEFAULT_FAL_EDIT_SUBPATH}` ||
+        (requestedModel === DEFAULT_FAL_IMAGE_MODEL && hasInputImages);
+      if (
+        isFluxEdit &&
+        (req.size !== undefined || req.aspectRatio !== undefined || req.resolution !== undefined)
+      ) {
+        throw new Error(
+          "fal FLUX dev edit does not support size, aspectRatio, or resolution overrides",
+        );
+      }
       const schema = resolveFalImageModelSchema(requestedModel);
       const isGptImage25 = isFalGptImage25Model(requestedModel);
       if (isGptImage25 && req.resolution) {
@@ -746,31 +521,31 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
       if (isGptImage25 && req.size && req.size !== "auto" && !parseSize(req.size)) {
         throw new Error("fal GPT Image 2.5 size must be WIDTHxHEIGHT or auto");
       }
-      const imageSize =
-        isGptImage25 && req.size === "auto"
-          ? "auto"
-          : isGptImage25 && req.aspectRatio && !req.size
-            ? resolveFalGptImage25AspectRatioSize(req.aspectRatio)
-            : resolveFalImageSize({
-                size: req.size,
-                resolution: req.resolution,
-                aspectRatio: req.aspectRatio,
-                hasInputImages,
-              });
+      let imageSize: FalImageSize | undefined;
+      if (isGptImage25 && req.size === "auto") {
+        imageSize = "auto";
+      } else if (isGptImage25 && req.aspectRatio && !req.size) {
+        const { width, height } = aspectRatioToDimensions(req.aspectRatio, 1536);
+        imageSize = { width: Math.round(width / 16) * 16, height: Math.round(height / 16) * 16 };
+      } else {
+        imageSize = resolveFalImageSize(req, hasInputImages);
+      }
       if (isGptImage25) {
         validateFalGptImage25Size(imageSize);
       }
-      const model = ensureFalModelPath(req.model, hasInputImages);
+      const model = ensureFalModelPath(requestedModel, hasInputImages, schema);
 
       if (hasInputImages && inputImageCount > schema.maxInputImages) {
-        throw new Error(formatFalReferenceLimitError(schema, inputImageCount));
+        const limit = schema.maxInputImages === 1 ? "one" : String(schema.maxInputImages);
+        const noun =
+          schema.maxInputImages === 1 ? schema.referenceLimitNoun : `${schema.referenceLimitNoun}s`;
+        throw new Error(
+          `${schema.referenceLimitLabel} supports at most ${limit} ${noun} (requested ${inputImageCount})`,
+        );
       }
 
-      // Flux/custom edit endpoints use the singular image_url contract.
-      if (hasInputImages && schema.referenceImages === "image_url") {
-        if (req.aspectRatio) {
-          throw new Error("fal flux image edit endpoint does not support aspectRatio overrides");
-        }
+      if (hasInputImages && schema.referenceImages === "image_url" && req.aspectRatio) {
+        throw new Error("fal flux image edit endpoint does not support aspectRatio overrides");
       }
       if (!schema.supportsCount && (req.count ?? 1) > 1) {
         throw new Error(`fal ${requestedModel} supports one output image per request`);
@@ -778,10 +553,11 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
       if (!schema.supportsOutputFormat && req.outputFormat) {
         throw new Error(`fal ${requestedModel} does not support outputFormat overrides`);
       }
-      const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
-        await resolveFalHttpRequestConfig({ req, capability: "image" });
-      const networkPolicy = resolveFalNetworkPolicy({ baseUrl, allowPrivateNetwork });
-      const maxImageBytes = resolveGeneratedMediaMaxBytes(req.cfg, "image");
+      const { baseUrl, headers, dispatcherPolicy } = await resolveFalHttpRequestConfig({
+        req,
+        capability: "image",
+      });
+      const maxImageBytes = resolveGeneratedImageDownloadMaxBytes(req.cfg);
       const requestBody: Record<string, unknown> = {
         prompt: req.prompt,
         ...(schema.supportsCount ? { num_images: req.count ?? 1 } : {}),
@@ -792,28 +568,77 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
         ...(isGptImage25 && req.background ? { background: req.background } : {}),
       };
       if (schema.referenceImages === "image_style_references") {
-        requestBody.creativity = resolveKreaCreativity(
-          resolveFalCreativityOption(req.providerOptions),
-        );
+        const falOptions = isRecord(req.providerOptions?.fal) ? req.providerOptions.fal : undefined;
+        const normalized = normalizeLowercaseStringOrEmpty(falOptions?.creativity);
+        requestBody.creativity = KREA_CREATIVITY_LEVELS.some((level) => level === normalized)
+          ? normalized
+          : "medium";
       }
-      applyFalImageGeometry({
-        requestBody,
-        schema,
-        imageSize,
-        size: req.size,
-        aspectRatio: req.aspectRatio,
-        resolution: req.resolution,
-      });
+      if (schema.geometry === "native_aspect_ratio") {
+        if (req.resolution && schema.referenceImages === "image_style_references") {
+          throw new Error("fal Krea 2 supports aspectRatio but not resolution overrides");
+        }
+        let nativeAspectRatio = req.aspectRatio?.trim();
+        const allowedAspectRatios = schema.aspectRatios;
+        const sizeForAspectRatio = req.size ? imageSize : undefined;
+        if (nativeAspectRatio) {
+          if (allowedAspectRatios && !allowedAspectRatios.includes(nativeAspectRatio)) {
+            throw new Error(
+              `${schema.referenceLimitLabel} supports aspectRatio values: ${allowedAspectRatios.join(", ")}`,
+            );
+          }
+        } else if (
+          allowedAspectRatios &&
+          sizeForAspectRatio &&
+          typeof sizeForAspectRatio !== "string"
+        ) {
+          const targetRatio = sizeForAspectRatio.width / sizeForAspectRatio.height;
+          nativeAspectRatio = allowedAspectRatios.reduce<string | undefined>((best, candidate) => {
+            if (!best) {
+              return candidate;
+            }
+            return aspectRatioScore(candidate, targetRatio) < aspectRatioScore(best, targetRatio)
+              ? candidate
+              : best;
+          }, undefined);
+        }
+        if (nativeAspectRatio) {
+          requestBody.aspect_ratio = nativeAspectRatio;
+        }
+        if (req.resolution && schema.referenceImages === "image_urls") {
+          const allowedResolutions = schema.resolutions;
+          if (allowedResolutions === undefined) {
+            requestBody.resolution = req.resolution;
+          } else if (allowedResolutions.length === 0) {
+            throw new Error(`${schema.referenceLimitLabel} does not support resolution overrides`);
+          } else if (!allowedResolutions.includes(req.resolution)) {
+            throw new Error(
+              `${schema.referenceLimitLabel} supports resolution values: ${allowedResolutions.join(", ")}`,
+            );
+          } else {
+            requestBody.resolution =
+              schema.resolutionCase === "lower" ? req.resolution.toLowerCase() : req.resolution;
+          }
+        }
+      } else if (!isFluxEdit && imageSize !== undefined) {
+        requestBody.image_size = imageSize;
+      }
 
       if (hasInputImages) {
-        applyFalReferenceImages({
-          requestBody,
-          schema,
-          inputImages: req.inputImages ?? [],
-        });
+        const encoded = (req.inputImages ?? []).map(toImageDataUrl);
+        if (schema.referenceImages === "image_urls") {
+          requestBody.image_urls = encoded;
+        } else if (schema.referenceImages === "image_style_references") {
+          requestBody.image_style_references = encoded.map((imageUrl) => ({
+            image_url: imageUrl,
+          }));
+        } else {
+          requestBody.image_url = encoded[0];
+        }
       }
       const { response, release } = await fetchWithSsrFGuard({
         url: `${baseUrl}/${model}`,
+        signal: req.signal,
         init: {
           method: "POST",
           headers,
@@ -826,7 +651,6 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
                 deadline,
                 defaultTimeoutMs: deadline.timeoutMs,
               }),
-        policy: networkPolicy.apiPolicy,
         dispatcherPolicy,
         auditContext: "fal-image-generate",
       });
@@ -837,21 +661,46 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
           await readProviderJsonResponse(response, "fal.image-generation"),
         );
         const images: GeneratedImageAsset[] = [];
-        let imageIndex = 0;
         for (const entry of payload.images) {
           const url = normalizeOptionalString(entry.url);
           if (!url) {
             throw new Error(FAL_IMAGE_MALFORMED_RESPONSE);
           }
-          const downloaded = await fetchImageBuffer(url, deadline, networkPolicy, maxImageBytes);
-          imageIndex += 1;
-          images.push({
-            buffer: downloaded.buffer,
-            mimeType: downloaded.mimeType,
-            fileName: `image-${imageIndex}.${imageFileExtensionForMimeType(
-              downloaded.mimeType || normalizeOptionalString(entry.content_type),
-            )}`,
+          const { response: download, release: releaseDownload } = await fetchWithSsrFGuard({
+            url,
+            signal: req.signal,
+            timeoutMs: resolveProviderOperationTimeoutMs({
+              deadline,
+              defaultTimeoutMs: deadline.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS,
+            }),
+            auditContext: "fal-image-download",
           });
+          try {
+            await assertOkOrThrowProviderError(download, "fal image download failed");
+            const buffer = await readProviderBinaryResponse(
+              download,
+              "fal generated image download",
+              "image",
+              {
+                maxBytes: maxImageBytes,
+                chunkTimeoutMs: 0,
+                onOverflow: ({ maxBytes }) =>
+                  new Error(`fal generated image download exceeds ${maxBytes} bytes`),
+              },
+            );
+            const mimeType = resolveFalImageMimeType(
+              buffer,
+              download.headers.get("content-type"),
+              entry.content_type,
+            );
+            images.push({
+              buffer,
+              mimeType,
+              fileName: `image-${images.length + 1}.${imageFileExtensionForMimeType(mimeType)}`,
+            });
+          } finally {
+            await releaseDownload();
+          }
         }
 
         if (images.length === 0) {
@@ -869,4 +718,3 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
     },
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

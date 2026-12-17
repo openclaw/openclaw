@@ -1,4 +1,3 @@
-// QA Lab Slack tests cover module-specific flow preparation boundaries.
 import { describe, expect, it, vi } from "vitest";
 import { createSlackQaScenarioEnvironment } from "./scenario-environment.js";
 import { slackQaAllowlistBlockScenario } from "./slack-live.scenario-implementations.js";
@@ -9,9 +8,8 @@ function createEnvironment() {
     channelId: "C123456789",
     driverBotUserId: "U123456789",
     driverClient: {} as never,
-    getMessageWriteCursor: () => 0,
+    getMessageWriteCursor: async () => 0,
     readMessageWrites: async () => [],
-    readNativeWrites: async () => [],
     sutAppToken: "xapp-test",
     sutBotToken: "xoxb-test",
     sutIdentity: { userId: "U987654321" },

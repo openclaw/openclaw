@@ -6,12 +6,12 @@ import { resolveRuntimeConfigCacheKey } from "../config/runtime-snapshot.js";
 import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.entry.js";
 import { readSessionEntriesFromStoreInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readExecApprovalsPolicyReadOnlyAsync } from "../infra/exec-approvals-store.js";
 import { resolveExecAutoReviewDecision } from "../infra/exec-auto-review.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 
-/** One bounded assessment cache per Board handler owner, never a cache of grant authority. */
 export function createBoardWidgetApprovalResolver() {
   const approved = new Set<string>();
   let configRevision: string | undefined;
@@ -23,24 +23,45 @@ export function createBoardWidgetApprovalResolver() {
     name: string;
     content: BoardWidgetMaterializedPutParams["content"];
     declared: NonNullable<BoardWidgetMaterializedPutParams["declared"]>;
+    incognitoSession?: {
+      agentId: string;
+      entry: SessionEntry | undefined;
+      sessionKey: string;
+      assertCurrent(): void;
+    };
   }): Promise<"granted" | "rejected" | undefined> => {
     const { cfg, agentId, sessionKey, name, content, declared } = params;
     const currentConfigRevision = resolveRuntimeConfigCacheKey(cfg);
     const scope = { sessionKey, agentId };
     const incognito = isIncognitoSessionKey(sessionKey);
+    const prepared = params.incognitoSession;
+    if (
+      prepared &&
+      (!incognito || prepared.agentId !== agentId || prepared.sessionKey !== sessionKey)
+    ) {
+      throw new Error("Widget approval belongs to another incognito session");
+    }
+    const assertPrepared = () => {
+      prepared?.assertCurrent();
+    };
+    const preparedEntry = prepared && structuredClone(prepared.entry);
     const [policy, sessionEntry] = await Promise.all([
       readExecApprovalsPolicyReadOnlyAsync(),
-      // Incognito state stays with its existing process-held SQLite owner.
-      incognito
-        ? loadSessionEntryReadOnly(scope)
-        : readSessionEntriesFromStoreInWorker({
-            agentId,
-            storePath: resolveSessionStorePathForScope(scope, cfg),
-            sessionKeys: [sessionKey],
-          }).then(
-            (sessions) => sessions.entries.find((entry) => entry.sessionKey === sessionKey)?.entry,
-          ),
+      prepared
+        ? preparedEntry
+        : incognito
+          ? loadSessionEntryReadOnly(scope)
+          : readSessionEntriesFromStoreInWorker({
+              agentId,
+              storePath: resolveSessionStorePathForScope(scope, cfg),
+              sessionKeys: [sessionKey],
+              snapshotFields: [],
+            }).then(
+              (sessions) =>
+                sessions.entries.find((entry) => entry.sessionKey === sessionKey)?.entry,
+            ),
     ]);
+    assertPrepared();
     if (configRevision !== currentConfigRevision || policyRevision !== policy.revision) {
       approved.clear();
       configRevision = currentConfigRevision;
@@ -50,7 +71,7 @@ export function createBoardWidgetApprovalResolver() {
       cfg,
       agentId,
       sessionKey,
-      sessionEntry,
+      sessionEntry: sessionEntry ?? null,
       execApprovals: policy.file,
     }).mode;
     if (mode === "ask") {
@@ -59,9 +80,8 @@ export function createBoardWidgetApprovalResolver() {
     if (mode !== "auto") {
       return mode === "full" ? "granted" : "rejected";
     }
-    // MCP App interactions retain source-session authority and cannot share assessments.
     const key =
-      !incognito && policy.revision && (content.kind === "html" || content.kind === "registered")
+      !incognito && policy.revision && content.kind === "html"
         ? createHash("sha256")
             .update(JSON.stringify([agentId, name, content, declared]))
             .digest("hex")
@@ -70,6 +90,7 @@ export function createBoardWidgetApprovalResolver() {
       return "granted";
     }
     const { createModelExecAutoReviewer } = await import("../agents/exec-auto-reviewer.js");
+    assertPrepared();
     const review = await resolveExecAutoReviewDecision(
       createModelExecAutoReviewer({
         cfg,
@@ -79,12 +100,12 @@ export function createBoardWidgetApprovalResolver() {
       }),
       { kind: "board-widget", name, declared, agent: { id: agentId, sessionKey } },
     );
+    assertPrepared();
     switch (review.decision) {
       case "allow-once": {
         if (review.risk !== "low") {
           return "rejected";
         }
-        // A concurrent request can replace the policy/config generation during review.
         if (key && configRevision === currentConfigRevision && policyRevision === policy.revision) {
           if (approved.size >= 256) {
             approved.delete(approved.keys().next().value!);

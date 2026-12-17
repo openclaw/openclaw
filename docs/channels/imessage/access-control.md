@@ -79,6 +79,8 @@ Who is admitted, how messages route to sessions, and which chats can write confi
     - an explicit `mentionPatterns: []` at the selected agent or global level suppresses identity-derived patterns; iMessage cannot enforce mention gating when no usable patterns remain
     - control commands from authorized senders bypass mention gating
 
+    If someone edits an unmentioned group message while a question is waiting, OpenClaw uses the correction when it receives the edit before submission. An edit alone doesn't start a reply or change input the agent has already accepted.
+
     To process every message from allowed senders in one group, set that chat's `requireMention` to `false`:
 
     ```json5
@@ -97,6 +99,12 @@ Who is admitted, how messages route to sessions, and which chats can write confi
     ```
 
     Replace `123` with the numeric chat ID from `imsg chats --limit 20 --json`. Edit the map already supplying that account's group policy: `channels.imessage.groups`, or `channels.imessage.accounts.<account-id>.groups` when it overrides the root map. This also applies to `accounts.default.groups`; merely having an account entry does not mean its own `groups` map is needed. An empty account map inherits the root map only when at most one account is configured.
+
+    To allow unmentioned follow-ups only in native reply threads started by OpenClaw, set `requireMentionInBotThreads: false` alongside `requireMention: true` in that group entry. The exact group setting overrides `groups["*"].requireMentionInBotThreads`. Set it to `true` to require mentions in those threads, or omit it to preserve normal mention behavior. Sender and group restrictions still apply.
+
+    An explicit `requireMentionInBotThreads: true` remains enforced when mention patterns are disabled. Configure usable mention patterns to address the bot in those threads; otherwise they stay quiet except for authorized control commands.
+
+    Thread ownership comes from the native thread root GUID and OpenClaw's account- and conversation-scoped sent-message cache. The cache retains up to 2,000 messages for six hours and survives restarts within that window. Unknown or evicted roots keep the normal mention requirement. Replying to a bot message inside someone else's thread does not make that thread bot-owned.
 
     Preserve the existing wildcard and every per-group setting, changing only the target chat's `requireMention`. Account maps replace the whole inherited map, so if you intentionally create an account-specific override, first copy the complete inherited map, including all wildcard and per-group policies. When no map previously applied, `"*": {}` preserves admission to other groups while keeping their default mention requirement. Keep a restricted map restricted. `groupAllowFrom` still controls sender access.
 
@@ -135,11 +143,14 @@ Who is admitted, how messages route to sessions, and which chats can write confi
 
   </Tab>
 
-  <Tab title="Sessions and deterministic replies">
+  <Tab title="Sessions and reply routing">
+    <a id="sessions-and-deterministic-replies" />
     - DMs use direct routing; groups use group routing.
     - With default `session.dmScope=main`, iMessage DMs collapse into the agent main session.
     - Group sessions are isolated (`agent:<agentId>:imessage:group:<chat_id>`).
     - Replies route back to iMessage using originating channel/target metadata.
+    - `chat_id`, `chat_guid`, and `chat_identifier` are delivery selectors, not group markers. Outbound session routing resolves the chat through the account's Messages chat list: one-to-one chats use the normalized handle's direct session, and groups use the numeric chat ID. An unresolved selector does not create a guessed session.
+    - Older versions may have created extra group sessions containing delivery mirrors for one-to-one chats. This fix prevents new misclassified mirrors; it preserves existing session history rather than automatically merging or deleting those rows.
 
     Group-ish thread behavior:
 
@@ -176,7 +187,6 @@ Example:
   agents: {
     entries: {
       codex: {
-        default: true,
         runtime: {
           type: "acp",
           acp: { agent: "codex", backend: "acpx", mode: "persistent" },

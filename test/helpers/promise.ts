@@ -2,7 +2,12 @@ import type { StoreWriterQueue } from "../../src/shared/store-writer-queue.js";
 
 export { createDeferredCore as createDeferred } from "../../src/shared/deferred.js";
 
-/** Waits for active drains to settle while rejecting still-pending test writes. */
+export function nextEventLoopTurn(): Promise<void> {
+  return new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+}
+
 export async function drainStoreWriterQueuesForTest(
   queues: Map<string, StoreWriterQueue>,
   message: string,
@@ -24,6 +29,37 @@ export async function drainStoreWriterQueuesForTest(
     }
     await Promise.allSettled(activeDrains);
   }
+}
+
+export function awaitGateBeforeSettlement<T>(
+  gate: PromiseLike<T>,
+  operation: PromiseLike<unknown>,
+  message: string,
+): Promise<Awaited<T>> {
+  return Promise.race([
+    gate,
+    Promise.resolve(operation).then((): never => {
+      throw new Error(message);
+    }),
+  ]);
+}
+
+export function withinTest<T>(work: PromiseLike<T>, signal: AbortSignal): Promise<Awaited<T>> {
+  let onAbort = (): void => {};
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => {
+      const reason: unknown = signal.reason;
+      reject(reason instanceof Error ? reason : new Error("test aborted", { cause: reason }));
+    };
+  });
+  if (signal.aborted) {
+    onAbort();
+  } else {
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
+  return Promise.race([work, aborted]).finally(() => {
+    signal.removeEventListener("abort", onAbort);
+  });
 }
 
 export async function withTestTimeout<T>(

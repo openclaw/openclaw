@@ -25,7 +25,6 @@ export type PluginProviderAuthAliasCandidate = {
   plugin: PluginManifestRecord;
   target: string;
   baseUrls?: readonly string[];
-  /** First eligible declaration owns public map order, even if a later candidate wins. */
   order: number;
 };
 
@@ -46,12 +45,13 @@ export type PluginMetadataSnapshotOwnerMaps = {
   setupProviders: ReadonlyMap<string, readonly string[]>;
   commandAliases: ReadonlyMap<string, readonly string[]>;
   contracts: ReadonlyMap<string, readonly string[]>;
-  /** Empty views must not fall through to process-current model normalization policies. */
   modelIdNormalizationPolicies: ReadonlyMap<string, PluginManifestModelIdNormalizationProvider>;
   providerAuthContributions: readonly PluginProviderAuthContribution[];
   providerAuthAliases?: ReadonlyMap<string, readonly PluginProviderAuthAliasCandidate[]>;
   providerEndpoints?: readonly PluginManifestProviderEndpoint[];
   providerRequests?: ReadonlyMap<string, PluginManifestProviderRequestProvider>;
+  providersManagingOwnAvailability?: ReadonlySet<string>;
+  providerNames?: ReadonlyMap<string, string>;
 };
 
 type PluginMetadataSnapshotMetrics = {
@@ -70,18 +70,15 @@ export type PluginMetadataSnapshot = {
   registrySource?: PluginRegistrySnapshotSource;
   workspaceDir?: string;
   index: InstalledPluginIndex;
-  /** The original workspace-scoped index described by registrySource, before runtime unions. */
   registryIndex: InstalledPluginIndex;
   registryDiagnostics: readonly PluginRegistrySnapshotDiagnostic[];
   manifestRegistry: PluginManifestRegistry;
-  /** Independently validated bundled owners, including packages shadowed by active plugins. */
   bundledManifestRegistry?: PluginManifestRegistry;
   plugins: readonly PluginManifestRecord[];
   diagnostics: readonly PluginDiagnostic[];
   byPluginId: ReadonlyMap<string, PluginManifestRecord>;
   normalizePluginId: (pluginId: string) => string;
   owners: PluginMetadataSnapshotOwnerMaps;
-  /** Strict first-winner literal/setup ownership, separate from public alias maps. */
   declaredProviderOwners: DeclaredProviderOwnerIndex;
   metrics: PluginMetadataSnapshotMetrics;
   discovery?: PluginDiscoveryResult;
@@ -93,7 +90,6 @@ export type PluginMetadataRegistryView = Pick<
 > &
   Partial<Pick<PluginMetadataSnapshot, "declaredProviderOwners">>;
 
-/** Acquired workspace facts before the fleet publishes one immutable snapshot. */
 export type PluginMetadataSnapshotInput = Pick<
   PluginMetadataSnapshot,
   | "policyHash"

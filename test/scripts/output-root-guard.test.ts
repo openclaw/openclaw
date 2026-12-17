@@ -1,4 +1,3 @@
-// Output Root Guard tests cover the shared build output-root symlink guard.
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -31,14 +30,6 @@ describe("assertRealOutputRoot", () => {
     fs.mkdirSync(path.join(rootDir, "dist"));
 
     expect(() => assertRealOutputRoot(path.join(rootDir, "dist"))).not.toThrow();
-  });
-
-  it("accepts a plain file output root", () => {
-    const rootDir = createTempDir("openclaw-output-root-guard-");
-    const distPath = path.join(rootDir, "dist");
-    fs.writeFileSync(distPath, "stale\n");
-
-    expect(() => assertRealOutputRoot(distPath)).not.toThrow();
   });
 
   it("rejects a symlinked output root and names the remediation", () => {

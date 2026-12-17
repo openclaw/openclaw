@@ -4,21 +4,8 @@ import android.app.Application
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicInteger
-
-internal class VisibleActivityTracker {
-  private val count = AtomicInteger()
-
-  fun onStarted() {
-    count.incrementAndGet()
-  }
-
-  fun onStopped() {
-    count.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
-  }
-
-  fun isVisible(): Boolean = count.get() > 0
-}
 
 class WearApplication : Application() {
   internal val processScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -31,11 +18,23 @@ class WearApplication : Application() {
     WearGatewayRepository(proxyClient)
   }
 
-  private val visibleActivities = VisibleActivityTracker()
+  internal val notificationReplies by lazy { WearNotificationReplies(this) }
 
-  internal fun onActivityStarted() = visibleActivities.onStarted()
+  override fun onCreate() {
+    super.onCreate()
+    // Android clears alarms on reboot or force-stop. Resume expiry when the process starts again.
+    processScope.launch { notificationReplies.expireAndSchedule() }
+  }
 
-  internal fun onActivityStopped() = visibleActivities.onStopped()
+  private val visibleActivities = AtomicInteger()
 
-  internal fun isActivityVisible(): Boolean = visibleActivities.isVisible()
+  internal fun onActivityStarted() {
+    visibleActivities.incrementAndGet()
+  }
+
+  internal fun onActivityStopped() {
+    visibleActivities.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
+  }
+
+  internal fun isActivityVisible(): Boolean = visibleActivities.get() > 0
 }

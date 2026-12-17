@@ -1,3 +1,4 @@
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 
 function safeStringify(value: unknown, limit = 800): string {
@@ -10,9 +11,7 @@ function safeStringify(value: unknown, limit = 800): string {
           return v.toString();
         }
         if (typeof v === "function") {
-          const maybeName = (v as { name?: unknown }).name;
-          const name =
-            typeof maybeName === "string" && maybeName.length > 0 ? maybeName : "anonymous";
+          const name = typeof v.name === "string" && v.name.length > 0 ? v.name : "anonymous";
           return `[Function ${name}]`;
         }
         if (typeof v === "object" && v) {
@@ -34,11 +33,7 @@ function safeStringify(value: unknown, limit = 800): string {
   }
 }
 
-function extractBoomDetails(err: unknown): {
-  statusCode?: number;
-  error?: string;
-  message?: string;
-} | null {
+function extractBoomDetails(err: unknown) {
   if (!err || typeof err !== "object") {
     return null;
   }
@@ -48,12 +43,12 @@ function extractBoomDetails(err: unknown): {
   if (!output || typeof output !== "object") {
     return null;
   }
-  const payload = (output as { payload?: unknown }).payload as
+  const payload = output.payload as
     | { error?: unknown; message?: unknown; statusCode?: unknown }
     | undefined;
   const statusCode =
-    typeof (output as { statusCode?: unknown }).statusCode === "number"
-      ? ((output as { statusCode?: unknown }).statusCode as number)
+    typeof output.statusCode === "number"
+      ? output.statusCode
       : typeof payload?.statusCode === "number"
         ? payload.statusCode
         : undefined;
@@ -71,6 +66,28 @@ export function getStatusCode(err: unknown) {
     (err as { status?: number })?.status ??
     (err as { error?: { output?: { statusCode?: number } } })?.error?.output?.statusCode
   );
+}
+
+export function isWhatsApp5xx(status: number | undefined): boolean {
+  return status !== undefined && status >= 500 && status < 600;
+}
+
+export function setupFailureDetail(error: unknown): string | undefined {
+  if (
+    !(error instanceof Error) ||
+    error.message !== "Connection Failure" ||
+    !("data" in error) ||
+    !isRecord(error.data)
+  ) {
+    return undefined;
+  }
+  const { message, location } = error.data;
+  if (typeof message !== "string" || !/^[a-zA-Z][a-zA-Z _-]{0,95}$/.test(message)) {
+    return undefined;
+  }
+  return typeof location === "string" && /^[a-zA-Z]{2,8}$/.test(location)
+    ? `${message} (${location})`
+    : message;
 }
 
 export function formatError(err: unknown): string {

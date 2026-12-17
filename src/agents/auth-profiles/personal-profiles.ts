@@ -1,11 +1,6 @@
-import {
-  readUserModelAuthProfile,
-  updateUserModelAuthProfile,
-} from "../../state/user-model-accounts.js";
-import { AUTH_STORE_VERSION } from "./constants.js";
+import { readUserModelAuthProfile } from "../../state/user-model-accounts.js";
 import type { AuthProfileStore, UserModelAuthProfile } from "./types.js";
 
-/** Personal credentials enter only the selected turn's view, never the shared profile pool. */
 export function materializePersonalAuthProfile(
   store: AuthProfileStore,
   profileId: string,
@@ -17,7 +12,6 @@ export function materializePersonalAuthProfile(
   );
 }
 
-/** Merge an explicitly selected account already read through its canonical owner. */
 export function materializePreparedPersonalAuthProfile(
   store: AuthProfileStore,
   profileId: string,
@@ -36,36 +30,4 @@ export function materializePreparedPersonalAuthProfile(
       ? { usageStats: { ...store.usageStats, [profileId]: profile.usageStats } }
       : {}),
   };
-}
-
-/** Reuses canonical credential/usage mutators within the personal credential owner's transaction. */
-export function updatePersonalAuthProfileStore(params: {
-  profileId: string;
-  updater: (store: AuthProfileStore) => boolean;
-  stateDir?: string;
-}): AuthProfileStore {
-  const store: AuthProfileStore = { version: AUTH_STORE_VERSION, profiles: {} };
-  updateUserModelAuthProfile(
-    params.profileId,
-    (profile) => {
-      store.profiles[params.profileId] = profile.credential;
-      store.usageStats = profile.usageStats
-        ? { [params.profileId]: profile.usageStats }
-        : undefined;
-      if (!params.updater(store)) {
-        return false;
-      }
-      const credential = store.profiles[params.profileId];
-      if (!credential) {
-        throw new Error(
-          "Personal model accounts must be disconnected through their profile owner.",
-        );
-      }
-      profile.credential = credential;
-      profile.usageStats = store.usageStats?.[params.profileId];
-      return true;
-    },
-    params.stateDir ? { env: { ...process.env, OPENCLAW_STATE_DIR: params.stateDir } } : undefined,
-  );
-  return store;
 }

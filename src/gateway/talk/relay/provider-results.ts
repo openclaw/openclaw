@@ -2,6 +2,7 @@ import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent
 import type { RealtimeVoiceToolResultOptions } from "../../../talk/provider-types.js";
 import {
   broadcastToOwner,
+  hasRelayAgentRunRegistrations,
   relaySessions,
   resolveRelayProviderToolCallId,
   type RelaySession,
@@ -27,18 +28,17 @@ export function broadcastToolResultToOwner(
 ): void {
   const payload =
     params.forced === true ? { result: params.result, forced: true } : { result: params.result };
-  broadcastToOwner(session.context, session.connId, {
-    relaySessionId: session.id,
-    type: "toolResult",
-    callId: params.callId,
-    talkEvent: session.harness.talk.emit({
+  broadcastToOwner(
+    session,
+    { type: "toolResult", callId: params.callId },
+    {
       type: "tool.result",
       callId: params.callId,
       turnId: params.turnId,
       payload,
       final: params.final,
-    }),
-  });
+    },
+  );
 }
 
 export function completeAfterToolResultSubmissions(
@@ -61,7 +61,7 @@ export function completeAfterToolResultSubmissions(
   return Promise.all(pending).then(complete);
 }
 
-function trackToolResultCompletion(
+export function trackToolResultCompletion(
   pending: Map<string, Promise<void>>,
   callId: string,
   completion: void | Promise<void>,
@@ -70,8 +70,6 @@ function trackToolResultCompletion(
     return;
   }
   const tracked = completion.finally(() => {
-    // An older completion can settle after a newer replacement is stored.
-    // Delete only the entry this completion still owns.
     if (pending.get(callId) === tracked) {
       pending.delete(callId);
     }
@@ -113,9 +111,6 @@ export function submitFinalProviderToolResult(params: {
       if (!params.session.toolCalls.hasCancelled(params.callId)) {
         return false;
       }
-      // The browser already considers this final submitted while it waits behind
-      // the provider's working-result acknowledgement. Finish the cancelled call
-      // here so the provider is not left waiting for a terminal result.
       const cancellationEpoch = params.session.toolResultEpoch;
       await params.session.bridge.submitToolResult(
         providerCallId,
@@ -170,30 +165,17 @@ export function submitFinalProviderToolResult(params: {
   );
 }
 
-export function trackAgentFinalToolResult(
-  session: RelaySession,
-  callId: string,
-  completion: void | Promise<void>,
-): void | Promise<void> {
-  return trackToolResultCompletion(session.pendingFinalToolResults, callId, completion);
-}
-
-export function trackPendingWorkingToolResult(
-  session: RelaySession,
-  callId: string,
-  completion: void | Promise<void>,
-): void | Promise<void> {
-  return trackToolResultCompletion(session.pendingWorkingToolResults, callId, completion);
-}
-
 export function clearRelayAgentToolCall(session: RelaySession, callId: string): void {
-  const runId = session.activeAgentToolCalls.get(callId);
+  const registration = session.activeAgentToolCalls.get(callId);
   session.activeAgentToolCalls.delete(callId);
-  if (!runId) {
+  if (!registration) {
     return;
   }
-  const runStillActive = [...session.activeAgentToolCalls.values()].includes(runId);
-  if (!runStillActive) {
-    session.activeAgentRuns.delete(runId);
+  const { run } = registration;
+  if (
+    session.activeAgentRuns.get(run.runId) === run &&
+    !hasRelayAgentRunRegistrations(session, run)
+  ) {
+    session.activeAgentRuns.delete(run.runId);
   }
 }

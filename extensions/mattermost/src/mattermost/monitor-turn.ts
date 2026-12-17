@@ -1,6 +1,8 @@
 import { resolveHumanDelayConfig } from "openclaw/plugin-sdk/agent-runtime";
 import {
   isChannelPartialDeliveryError,
+  type BuiltChannelInboundEventContext,
+  type ChannelBotLoopProtectionFacts,
   type ChannelInboundTurnPlan,
 } from "openclaw/plugin-sdk/channel-inbound";
 import {
@@ -11,18 +13,15 @@ import {
   listMessageReceiptPlatformIds,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
-import type { finalizeInboundContext } from "openclaw/plugin-sdk/reply-runtime";
+import type { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
+import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
 import type { MattermostPost } from "./client.js";
-import {
-  createMattermostDraftPreviewBoundaryController,
-  createMattermostDraftStream,
-} from "./draft-stream.js";
+import { createMattermostDraftStream } from "./draft-stream.js";
 import { normalizeMattermostAllowEntry } from "./ingress-identity.js";
 import {
   formatMattermostFinalDeliveryOutcomeLog,
   resolveMattermostReplyRootId,
-  shouldSuppressMattermostDefaultToolProgressMessages,
   shouldUpdateMattermostDraftToolProgress,
 } from "./monitor-context.js";
 import {
@@ -41,32 +40,18 @@ import { recordMattermostThreadParticipation } from "./thread-participation.js";
 type MattermostInboundTurnParams = {
   post: MattermostPost;
   rawText: string;
-  ctxPayload: ReturnType<typeof finalizeInboundContext>;
+  ctxPayload: BuiltChannelInboundEventContext;
   eventPlan: MattermostEventPlan;
   historyKey: string | null;
   historyLimit: number;
   channelHistories: Map<string, HistoryEntry[]>;
+  capturedHistory: Readonly<ReturnType<ReturnType<typeof createChannelHistoryWindow>["capture"]>>;
   pinnedMainDmOwner: string | null;
+  botLoopProtection?: ChannelBotLoopProtectionFacts;
   turnAdoptionLifecycle?: MattermostIngressLifecycle;
+  pendingGroupHistory?: GetReplyOptions["pendingGroupHistory"];
+  queuedMessage?: NonNullable<GetReplyOptions["turnAdoptionLifecycle"]>["queuedMessage"];
 };
-
-function createDisabledMattermostDraftStream(): ReturnType<typeof createMattermostDraftStream> {
-  const noopAsync = async () => {};
-  return {
-    update: () => {},
-    updateAssistantText: () => {},
-    flush: noopAsync,
-    postId: () => undefined,
-    clear: noopAsync,
-    deleteCurrentMessage: noopAsync,
-    discardPending: noopAsync,
-    seal: noopAsync,
-    stop: noopAsync,
-    forceNewMessage: noopAsync,
-    settleBoundaries: noopAsync,
-    resolveFinalText: (text) => ({ kind: "full", text, publishedParts: [] }),
-  };
-}
 
 export async function dispatchMattermostInboundTurn(
   monitor: MattermostMonitorContext,
@@ -74,6 +59,7 @@ export async function dispatchMattermostInboundTurn(
 ): Promise<void> {
   const { account, cfg, client, core, runtime } = monitor;
   const {
+    botLoopProtection,
     channelHistories,
     ctxPayload,
     eventPlan,
@@ -101,8 +87,6 @@ export async function dispatchMattermostInboundTurn(
       accountId: account.accountId,
       typing: baseReplyPipeline.typing,
     });
-  // Provider drafts are visible before outbound modifiers run. Keep them off whenever a hook
-  // can rewrite or cancel so the original payload cannot escape the durable delivery gate.
   const hookRunner = getGlobalHookRunner();
   const allowProviderPreview = !(
     (hookRunner?.hasHooks("reply_payload_sending") ?? false) ||
@@ -112,14 +96,11 @@ export async function dispatchMattermostInboundTurn(
   const draftProgressEnabled =
     draftPreviewEnabled &&
     (account.streamingMode === "progress" || shouldUpdateMattermostDraftToolProgress(account));
-  const suppressDefaultToolProgressMessages =
-    draftPreviewEnabled && shouldSuppressMattermostDefaultToolProgressMessages(account);
   const draftStream = draftPreviewEnabled
     ? createMattermostDraftStream({
         client,
         channelId,
         rootId: effectiveReplyToId,
-        throttleMs: 1200,
         chunkText: (value) =>
           core.channel.text.chunkMarkdownTextWithMode(
             core.channel.text.convertMarkdownTables(value, tableMode),
@@ -129,13 +110,8 @@ export async function dispatchMattermostInboundTurn(
         log: monitor.logVerboseMessage,
         warn: monitor.logVerboseMessage,
       })
-    : createDisabledMattermostDraftStream();
-  const previewBoundaryController = createMattermostDraftPreviewBoundaryController({
-    enabled: draftPreviewEnabled && account.streamingMode === "block",
-    forceNewMessage: async () => {
-      await draftStream.forceNewMessage();
-    },
-  });
+    : undefined;
+  let hasStreamedPreview = false;
   let lastPartialText = "";
   let firstAssistantPreviewPrefix: string | undefined;
   let firstAssistantPreviewPrefixPending = true;
@@ -150,12 +126,12 @@ export async function dispatchMattermostInboundTurn(
     seed: `${account.accountId}:${channelId}`,
     shouldStartNow: (line) => typeof line === "object" && line.kind === "item",
     update: async (previewText, options) => {
-      draftStream.update(previewText);
+      draftStream?.update(previewText);
       if (options?.flush) {
-        await draftStream.flush();
+        await draftStream?.flush();
       }
     },
-    deleteCurrent: () => draftStream.deleteCurrentMessage(),
+    deleteCurrent: () => draftStream?.deleteCurrentMessage(),
   });
   const enterBlockPreviewActivity = (activity: "reasoning" | "text" | "tool") => {
     if (account.streamingMode !== "block") {
@@ -170,15 +146,15 @@ export async function dispatchMattermostInboundTurn(
       activity === "reasoning" && blockPreviewActivity === "reasoning";
     const continuesCurrentActivity =
       continuingToolActivity || continuingTextActivity || continuingReasoningActivity;
-    // Reasoning placeholders are transient: a visible successor reuses them, while entering from durable text/tool rotates generations.
     const startsNewGeneration = !continuesCurrentActivity && blockPreviewActivity !== "reasoning";
     if (startsNewGeneration) {
       currentAssistantPreviewUsesPrefix = false;
     }
-    const boundarySettled = startsNewGeneration
-      ? previewBoundaryController.noteBoundary()
-      : undefined;
-    // Message-start is only a candidate boundary: consecutive tools stay together, while the first visible text or reasoning starts a new block.
+    let boundarySettled: Promise<void> | undefined;
+    if (startsNewGeneration && draftStream && hasStreamedPreview) {
+      hasStreamedPreview = false;
+      boundarySettled = draftStream.forceNewMessage();
+    }
     if (!continuesCurrentActivity) {
       progressDraft.resetActivity();
     }
@@ -190,7 +166,7 @@ export async function dispatchMattermostInboundTurn(
     return boundarySettled;
   };
   const previewLifecycle = createLivePreviewLifecycle<ReplyPayload, string>({
-    draft: draftPreviewEnabled
+    draft: draftStream
       ? {
           flush: draftStream.flush,
           id: draftStream.postId,
@@ -206,7 +182,12 @@ export async function dispatchMattermostInboundTurn(
   });
 
   const resolvePreviewFinalText = (text?: string): MattermostPreviewFinalResolution | undefined => {
-    const resolution = draftStream.resolveFinalText(typeof text === "string" ? text : "");
+    const finalText = text ?? "";
+    const resolution = draftStream?.resolveFinalText(finalText) ?? {
+      kind: "full",
+      text: finalText,
+      publishedParts: [],
+    };
     const confirmedDelivery =
       resolution.publishedParts.length > 0
         ? (() => {
@@ -285,8 +266,8 @@ export async function dispatchMattermostInboundTurn(
           ? cleaned
           : `${firstAssistantPreviewPrefix} ${cleaned}`
         : cleaned;
-    draftStream.updateAssistantText(previewText);
-    previewBoundaryController.noteUpdate();
+    draftStream?.updateAssistantText(previewText);
+    hasStreamedPreview = true;
     return boundarySettled;
   };
 
@@ -300,10 +281,8 @@ export async function dispatchMattermostInboundTurn(
     deliver: async (payloadEntry: ReplyPayload, info) => {
       if (info.kind === "final") {
         await enterBlockPreviewActivity("text");
-        // Final text uses only confirmed-visible generations, so join prior boundary work before deciding whether to edit in place.
-        await draftStream.settleBoundaries();
+        await draftStream?.settleBoundaries();
       }
-      // A visible same-thread final can be a send or an in-place draft edit; either path records participation.
       let threadParticipationRecorded = false;
       const markThreadParticipation = async () => {
         if (!threadParticipationRecorded && kind !== "direct" && effectiveReplyToId) {
@@ -312,9 +291,6 @@ export async function dispatchMattermostInboundTurn(
             account.accountId,
             channelId,
             effectiveReplyToId,
-            {
-              agentId: route.agentId,
-            },
           );
         }
       };
@@ -328,12 +304,13 @@ export async function dispatchMattermostInboundTurn(
         resolvePreviewFinalText,
         logVerboseMessage: monitor.logVerboseMessage,
         recordThreadParticipation: markThreadParticipation,
+        findPostAfterPreview: draftStream?.findPostAfter,
         deliverPayload: async (payloadToDeliver) => {
           const finalTextResolution =
             info.kind === "final" &&
             !payloadToDeliver.isError &&
-            typeof payloadToDeliver.text === "string"
-              ? draftStream.resolveFinalText(payloadToDeliver.text)
+            payloadToDeliver.text !== undefined
+              ? draftStream?.resolveFinalText(payloadToDeliver.text)
               : undefined;
           const resolvedPayload = finalTextResolution
             ? {
@@ -395,6 +372,13 @@ export async function dispatchMattermostInboundTurn(
       channel: "mattermost",
       accountId: route.accountId,
       raw: post,
+      log: (event) => {
+        if (event.reason === "bot-loop-protection") {
+          runtime.log?.(
+            `mattermost: drop bot post (bot-loop-protection channel=${channelId} sender=${senderId})`,
+          );
+        }
+      },
       adapter: {
         ingest: () => ({
           id: post.id ?? `${to}:${Date.now()}`,
@@ -414,6 +398,7 @@ export async function dispatchMattermostInboundTurn(
             sessionKey: route.sessionKey,
           },
           ctxPayload,
+          botLoopProtection,
           record: {
             updateLastRoute:
               kind === "direct"
@@ -446,15 +431,23 @@ export async function dispatchMattermostInboundTurn(
             isGroup: Boolean(historyKey),
             historyKey: historyKey ?? undefined,
             historyMap: channelHistories,
+            capturedEntries: params.capturedHistory,
             limit: historyLimit,
           },
           dispatcherOptions,
           delivery,
           replyOptions: {
+            pendingGroupHistory: params.pendingGroupHistory,
             progressPreambleEnabled: draftProgressEnabled,
             commentaryProgressEnabled: progressDraft.commentaryProgressEnabled,
             ...(turnAdoptionLifecycle
-              ? bindIngressLifecycleToReplyOptions(turnAdoptionLifecycle)
+              ? {
+                  turnAdoptionLifecycle: {
+                    ...bindIngressLifecycleToReplyOptions(turnAdoptionLifecycle)
+                      .turnAdoptionLifecycle,
+                    queuedMessage: params.queuedMessage,
+                  },
+                }
               : {}),
             allowProgressCallbacksWhenSourceDeliverySuppressed: draftProgressEnabled
               ? true
@@ -464,9 +457,7 @@ export async function dispatchMattermostInboundTurn(
               ? () => previewLifecycle.observeDelivery({ visibleReplySent: true })
               : undefined,
             disableBlockStreaming: draftPreviewEnabled ? true : replyOptions.disableBlockStreaming,
-            ...(suppressDefaultToolProgressMessages
-              ? { suppressDefaultToolProgressMessages: true }
-              : {}),
+            ...(draftPreviewEnabled ? { suppressDefaultToolProgressMessages: true } : {}),
             onModelSelected,
             onPartialReply: (payloadResult) =>
               account.streamingMode === "progress"
@@ -481,7 +472,6 @@ export async function dispatchMattermostInboundTurn(
               return false;
             },
             onReasoningEnd: () => {
-              // Hidden reasoning has no boundary; only rendered text, reasoning, or tools rotate preview posts.
               lastPartialText = "";
               progressDraft.resetReasoningProgress();
               return false;
@@ -497,8 +487,8 @@ export async function dispatchMattermostInboundTurn(
               }
               if (!lastPartialText) {
                 const boundarySettled = enterBlockPreviewActivity("reasoning");
-                draftStream.update("Thinking…");
-                previewBoundaryController.noteUpdate();
+                draftStream?.update("Thinking…");
+                hasStreamedPreview = true;
                 await boundarySettled;
               }
               return false;
@@ -512,7 +502,7 @@ export async function dispatchMattermostInboundTurn(
                 explanation: payloadValue.explanation,
                 explanationFormat: payloadValue.explanationFormat,
               });
-              previewBoundaryController.noteUpdate();
+              hasStreamedPreview = true;
               const [, visible] = await Promise.all([boundarySettled, progressSettled]);
               return visible;
             },
@@ -526,7 +516,7 @@ export async function dispatchMattermostInboundTurn(
               }
               const boundarySettled = enterBlockPreviewActivity("tool");
               const progressSettled = progressDraft.pushItemEvent(payloadLocal);
-              previewBoundaryController.noteUpdate();
+              hasStreamedPreview = true;
               const [, visible] = await Promise.all([boundarySettled, progressSettled]);
               return visible;
             },
@@ -536,7 +526,7 @@ export async function dispatchMattermostInboundTurn(
     });
   } finally {
     try {
-      await draftStream.stop();
+      await draftStream?.stop();
       await previewLifecycle.cleanup();
     } catch (err) {
       monitor.logVerboseMessage(`mattermost draft preview cleanup failed: ${String(err)}`);

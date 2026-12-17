@@ -1,4 +1,3 @@
-// Serialized into the standalone shell; keep runtime dependencies inside this function.
 export function runStandaloneMcpAppHost(config: {
   protocolVersion: string;
   viewPath: string;
@@ -28,6 +27,7 @@ export function runStandaloneMcpAppHost(config: {
       getElementById(id: string): { replaceChildren(...children: unknown[]): void } | null;
     };
     innerWidth: number;
+    innerHeight?: number;
     location: { hash: string; origin: string; reload(): void };
     matchMedia(query: string): { matches: boolean };
     navigator: { language: string };
@@ -51,6 +51,11 @@ export function runStandaloneMcpAppHost(config: {
     toolResult: unknown;
     serverTools?: boolean;
     serverResources?: boolean;
+    displayModes?: {
+      availableDisplayModes?: Array<"inline" | "fullscreen">;
+      preferredDisplayMode?: "inline" | "fullscreen";
+    };
+    hostContext?: { "openai/deepLink"?: { url: string } };
   };
 
   const host = browser.document.getElementById("host");
@@ -59,6 +64,8 @@ export function runStandaloneMcpAppHost(config: {
   let payload: ViewPayload | undefined;
   let initializeAccepted = false;
   let initialized = false;
+  let displayMode: "inline" | "fullscreen" = "inline";
+  let availableDisplayModes: Array<"inline" | "fullscreen"> = ["inline", "fullscreen"];
   let requestId = 0;
   let sandboxOrigin: string | undefined;
   let teardownId: JsonRpcId | undefined;
@@ -151,7 +158,6 @@ export function runStandaloneMcpAppHost(config: {
     const body = (await response.json().catch(() => undefined)) as
       | { ok?: boolean; result?: unknown; error?: string }
       | undefined;
-    // Body decoding may reject on cancellation; a retired response cannot close the live App.
     signal.throwIfAborted();
     if (response.status === 401) {
       fail("MCP App ticket was rejected");
@@ -217,8 +223,6 @@ export function runStandaloneMcpAppHost(config: {
       }
       return;
     }
-    // MCP IDs are unique per requestor. A duplicate reply would settle the
-    // original caller; opposite-direction teardown responses are not requests.
     if (typeof message.method === "string" && message.id !== undefined && pending.has(message.id)) {
       return;
     }
@@ -240,6 +244,28 @@ export function runStandaloneMcpAppHost(config: {
         reject(message.id, -32602, "Invalid MCP App initialization");
         return;
       }
+      const capabilities = asStandaloneRecord(asStandaloneRecord(message.params)?.appCapabilities);
+      const hints =
+        payload.displayModes?.availableDisplayModes ??
+        (payload.displayModes?.preferredDisplayMode
+          ? [payload.displayModes.preferredDisplayMode]
+          : capabilities?.availableDisplayModes);
+      availableDisplayModes = (["inline", "fullscreen"] as const).filter(
+        (mode) => !Array.isArray(hints) || hints.includes(mode),
+      );
+      if (!availableDisplayModes.length) {
+        reject(message.id, -32602, "No supported display mode");
+        return;
+      }
+      const preferred = payload.displayModes?.preferredDisplayMode;
+      displayMode =
+        preferred && availableDisplayModes.includes(preferred)
+          ? preferred
+          : availableDisplayModes[0]!;
+      if (frame) {
+        frame.style.height =
+          displayMode === "fullscreen" ? `${browser.innerHeight ?? 600}px` : "600px";
+      }
       initializeAccepted = true;
       respond(message.id, {
         protocolVersion: config.protocolVersion,
@@ -251,9 +277,15 @@ export function runStandaloneMcpAppHost(config: {
         },
         hostContext: {
           theme: browser.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light",
-          displayMode: "inline",
-          availableDisplayModes: ["inline"],
-          containerDimensions: { width: Math.max(1, browser.innerWidth), height: 600 },
+          displayMode,
+          availableDisplayModes,
+          ...(payload.hostContext?.["openai/deepLink"]
+            ? { "openai/deepLink": payload.hostContext["openai/deepLink"] }
+            : {}),
+          containerDimensions: {
+            width: Math.max(1, browser.innerWidth),
+            height: displayMode === "fullscreen" ? (browser.innerHeight ?? 600) : 600,
+          },
           locale: browser.navigator.language,
           timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           platform: "web",
@@ -262,16 +294,36 @@ export function runStandaloneMcpAppHost(config: {
       return;
     }
     if (message.method === "ui/notifications/initialized") {
-      // A view cannot unlock server operations by skipping the validated handshake.
       if (!initializeAccepted) {
         return;
       }
       deliverInitialState();
       return;
     }
+    if (message.method === "ui/request-display-mode" && message.id !== undefined) {
+      if (!initialized) {
+        reject(message.id, -32002, "MCP App initialization is incomplete");
+        return;
+      }
+      const mode = asStandaloneRecord(message.params)?.mode;
+      if ((mode === "inline" || mode === "fullscreen") && availableDisplayModes.includes(mode)) {
+        displayMode = mode;
+        if (frame) {
+          frame.style.height = mode === "fullscreen" ? `${browser.innerHeight ?? 600}px` : "600px";
+        }
+        notify("ui/notifications/host-context-changed", { displayMode });
+      }
+      respond(message.id, { mode: displayMode });
+      return;
+    }
     if (message.method === "ui/notifications/size-changed") {
       const height = asStandaloneRecord(message.params)?.height;
-      if (frame && typeof height === "number" && Number.isFinite(height)) {
+      if (
+        frame &&
+        displayMode === "inline" &&
+        typeof height === "number" &&
+        Number.isFinite(height)
+      ) {
         frame.style.height = `${Math.min(1200, Math.max(160, Math.round(height)))}px`;
       }
       return;
@@ -280,8 +332,6 @@ export function runStandaloneMcpAppHost(config: {
       if (phase !== "active") {
         return;
       }
-      // App.onteardown may await existing work or save through another tool call.
-      // Its acknowledgment or the bounded grace deadline closes request authority.
       phase = "tearing-down";
       const id = ++requestId;
       teardownId = id;
@@ -316,8 +366,6 @@ export function runStandaloneMcpAppHost(config: {
     const id = message.id;
     const controller = new AbortController();
     pending.set(id, controller);
-    // The App owns its request lifetime, not a single upstream RPC's budget.
-    // Retired completions must neither reply nor remove a newer map entry.
     void request(message.method, message.params ?? {}, controller.signal)
       .then((result) => {
         if (pending.get(id) === controller) {
@@ -348,8 +396,6 @@ export function runStandaloneMcpAppHost(config: {
   });
   browser.addEventListener("pageshow", (event) => {
     if (event.persisted && phase === "suspended") {
-      // Teardown may have disposed App state. Revalidate through a fresh document,
-      // never revive the old heap or replay its interrupted operations.
       removeFrame();
       browser.location.reload();
     }

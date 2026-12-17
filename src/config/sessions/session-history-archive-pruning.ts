@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { setImmediate } from "node:timers/promises";
 import { hasErrnoCode } from "../../infra/errno.js";
 import type {
@@ -14,23 +15,22 @@ import {
   type SessionPhysicalDiskUsage,
 } from "./disk-budget.js";
 import type { SqliteSessionArchivePruningDiagnostics } from "./session-accessor.sqlite-contract.js";
-import {
-  readSqliteSessionArchivePruning,
-  withSqliteSessionPageReclamation,
-} from "./session-accessor.sqlite-page-reclamation.js";
+import { withSqliteSessionPageReclamation } from "./session-accessor.sqlite-page-reclamation.js";
 import {
   observeSessionArchivePruning,
   timeArchivePruningAsync,
 } from "./session-history-archive-pruning-diagnostics.js";
 import type { SessionArchivePruningOperations } from "./session-history-archive-pruning.types.js";
+import type { SessionHistoryCheckpointGate } from "./session-history-budget-state.js";
 
 type PageReclamation = {
   reclaimPages?: (maxPages?: number) => Promise<SqliteWalReclamationResult>;
   onCheckpointIncomplete?: (checkpoint: SqliteWalCheckpointSnapshot | undefined) => void;
   assertCurrent?: () => void;
+  checkpointGate?: SessionHistoryCheckpointGate;
 };
 
-type ArchivePruningParams = Pick<PageReclamation, "onCheckpointIncomplete"> & {
+type ArchivePruningParams = Pick<PageReclamation, "onCheckpointIncomplete" | "checkpointGate"> & {
   archiveDirectory: string;
   databaseOptions: OpenClawAgentDatabaseOptions;
   diagnostics?: SqliteSessionArchivePruningDiagnostics;
@@ -47,7 +47,6 @@ type OwnedArchivePruningParams = ArchivePruningParams & {
 export type SessionArchivePruningResult = {
   removedFiles: number;
   usage: SessionPhysicalDiskUsage;
-  completed: boolean;
   checkpointIncomplete: number;
   checkpoint?: SqliteWalHealth;
 };
@@ -55,7 +54,7 @@ export type SessionArchivePruningResult = {
 export async function reclaimSqliteFreePages(
   databaseOptions: OpenClawAgentDatabaseOptions,
   diagnostics?: SqliteSessionArchivePruningDiagnostics,
-  limits?: PageReclamation & { maxPasses?: number; maxPages?: number },
+  limits?: PageReclamation & { maxPages?: number; maxElapsedMs?: number },
 ): Promise<boolean> {
   const reclaimPages = limits?.reclaimPages;
   if (!reclaimPages) {
@@ -73,17 +72,29 @@ export async function reclaimSqliteFreePages(
     );
   }
   let remaining = limits?.maxPages;
-  const maxPasses = limits?.maxPasses ?? Infinity;
-  for (let pass = 0; pass < maxPasses && (remaining === undefined || remaining > 0); pass++) {
+  const deadline =
+    limits?.maxElapsedMs === undefined ? undefined : performance.now() + limits.maxElapsedMs;
+  const gate = limits?.checkpointGate ?? { afterNs: process.hrtime.bigint(), completedAtNs: 0n };
+  for (let pass = 0; remaining === undefined || remaining > 0; pass++) {
     if (pass > 0) {
       await setImmediate();
     }
     limits?.assertCurrent?.();
+    if (pass > 0 && deadline !== undefined && performance.now() >= deadline) {
+      break;
+    }
     const result = await reclaimPages(remaining);
+    if (result.vacuumPasses > 0) {
+      gate.afterNs = result.checkpoint?.observedAtNs ?? process.hrtime.bigint();
+    }
+    const completedAtNs = result.checkpoint?.lastCompletedAtNs ?? 0n;
+    if (completedAtNs > gate.completedAtNs) {
+      gate.completedAtNs = completedAtNs;
+    }
+    const checkpointCompleted = result.checkpointCompleted || gate.completedAtNs >= gate.afterNs;
     if (diagnostics) {
       for (const key of [
         "checkpointCalls",
-        "checkpointIncomplete",
         "checkpointMs",
         "queryMs",
         "vacuumMs",
@@ -97,8 +108,10 @@ export async function reclaimSqliteFreePages(
         result.checkpointMaxMs,
       );
       diagnostics.checkpoint = result.checkpoint?.health;
+      diagnostics.checkpointIncomplete =
+        (diagnostics.checkpointIncomplete ?? 0) + Number(!checkpointCompleted);
     }
-    if (!result.checkpointCompleted) {
+    if (!checkpointCompleted) {
       limits?.onCheckpointIncomplete?.(result.checkpoint);
       return false;
     }
@@ -110,12 +123,6 @@ export async function reclaimSqliteFreePages(
     remaining = Math.min(remaining ?? before, before) - (before - after);
   }
   return true;
-}
-
-export async function hasCanonicalSessionTranscriptArchives(
-  databaseOptions: OpenClawAgentDatabaseOptions,
-): Promise<boolean> {
-  return (await readSqliteSessionArchivePruning(databaseOptions)) !== null;
 }
 
 async function pruneCanonicalSessionTranscriptArchivesToHighWater(
@@ -130,12 +137,6 @@ async function pruneCanonicalSessionTranscriptArchivesToHighWater(
   let removedFiles = 0;
   while (usage.totalBytes > params.highWaterBytes) {
     const removed = await params.archives.withWriter(async () => {
-      // A foreground writer may have freed space while this item waited for admission.
-      usage = await measure();
-      params.assertCurrent();
-      if (usage.totalBytes <= params.highWaterBytes) {
-        return false;
-      }
       const row = await timeArchivePruningAsync(diagnostics, "queryMs", () =>
         params.archives.read(),
       );
@@ -150,17 +151,17 @@ async function pruneCanonicalSessionTranscriptArchivesToHighWater(
       ) {
         throw new Error(`Invalid canonical session archive name for ${row.session_id}`);
       }
-      params.assertCurrent();
+      await params.archives.revalidateSource();
       try {
-        await timeArchivePruningAsync(diagnostics, "fileRemovalMs", () =>
-          fs.promises.rm(archivePath),
-        );
+        await timeArchivePruningAsync(diagnostics, "fileRemovalMs", () => {
+          params.assertCurrent();
+          return fs.promises.rm(archivePath);
+        });
         removedFiles += 1;
         if (diagnostics) {
           diagnostics.removedFiles = (diagnostics.removedFiles ?? 0) + 1;
         }
       } catch (error) {
-        // Keep the canonical recovery copy if its derived file could not be removed.
         if (!hasErrnoCode(error, "ENOENT")) {
           if (diagnostics) {
             diagnostics.failedRemovals = (diagnostics.failedRemovals ?? 0) + 1;
@@ -174,12 +175,14 @@ async function pruneCanonicalSessionTranscriptArchivesToHighWater(
       await timeArchivePruningAsync(diagnostics, "rowDeletionMs", () =>
         params.archives.deletePublished(row),
       );
+      if (params.checkpointGate) {
+        params.checkpointGate.afterNs = process.hrtime.bigint();
+      }
       return true;
     });
     if (!removed) {
       break;
     }
-    // Each page unit owns separate FIFO admission after this item's writer settles.
     const checkpointCompleted = await reclaimSqliteFreePages(
       params.databaseOptions,
       diagnostics,
@@ -196,7 +199,10 @@ async function pruneCanonicalSessionTranscriptArchivesToHighWater(
 export function pruneAllSessionTranscriptArchivesToHighWater(
   input: ArchivePruningParams,
 ): Promise<SessionArchivePruningResult> {
-  const diagnostics = input.diagnostics ?? { trigger: "initial" };
+  const diagnostics: SqliteSessionArchivePruningDiagnostics = input.diagnostics ?? {
+    trigger: "initial",
+  };
+  diagnostics.highWaterBytes = input.highWaterBytes;
   return observeSessionArchivePruning(diagnostics, () =>
     withSqliteSessionPageReclamation(
       input.databaseOptions,
@@ -235,12 +241,13 @@ async function pruneSessionArchivesWithOwner(
     diagnostics.completed = checkpointIncomplete === 0 && !diagnostics.failedRemovals;
     return {
       ...result,
-      completed: diagnostics.completed,
       checkpointIncomplete,
       checkpoint: diagnostics.checkpoint,
     };
   };
-  // Unreclaimable WAL pressure must not destroy archives or create more WAL frames.
+  if (before.totalBytes <= params.highWaterBytes) {
+    return finish({ removedFiles: 0, usage: before });
+  }
   if (!(await reclaimSqliteFreePages(params.databaseOptions, diagnostics, params))) {
     return finish({ removedFiles: 0, usage: await measure() });
   }
@@ -252,17 +259,18 @@ async function pruneSessionArchivesWithOwner(
     diagnostics,
     highWaterBytes: params.highWaterBytes,
     storePath: params.storePath,
-    removeFile: (file) =>
-      params.archives.withWriter(async () => {
-        const usage = await measure();
-        params.assertCurrent();
-        if (usage.totalBytes <= params.highWaterBytes) {
-          return "preserved";
-        }
-        return timeArchivePruningAsync(diagnostics, "fileRemovalMs", () =>
+    removeFile: async (file) => {
+      const usage = await measure();
+      params.assertCurrent();
+      if (usage.totalBytes <= params.highWaterBytes) {
+        return "preserved";
+      }
+      return params.archives.withWriter(() =>
+        timeArchivePruningAsync(diagnostics, "fileRemovalMs", () =>
           params.archives.removeLegacy(file.path),
-        );
-      }),
+        ),
+      );
+    },
   });
   return finish({
     removedFiles: canonical.removedFiles + legacy.removedFiles,

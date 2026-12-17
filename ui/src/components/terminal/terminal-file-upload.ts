@@ -5,28 +5,22 @@ import type {
   TerminalUploadResult,
 } from "../../../../packages/gateway-protocol/src/schema/terminal.ts";
 import { t } from "../../i18n/index.ts";
+import { registerTerminalEnglish } from "../../i18n/locales/en-terminal.ts";
 import { bytesToBase64 } from "../../lib/bytes-base64.ts";
+import type { TerminalGatewayClient } from "./terminal-connection.ts";
+
+registerTerminalEnglish();
 
 type TerminalUploadFile = { name: string; contentBase64: string };
 
-type TerminalUploadClient = {
-  request<T = unknown>(
-    method: string,
-    params?: unknown,
-    options?: { signal?: AbortSignal },
-  ): Promise<T>;
-};
-
 export async function uploadTerminalFile(
-  client: TerminalUploadClient,
+  client: Pick<TerminalGatewayClient, "request">,
   sessionId: string,
   file: TerminalUploadFile,
-  signal?: AbortSignal,
+  signal: AbortSignal,
 ): Promise<TerminalUploadResult> {
   const params = { sessionId, ...file };
-  return await (signal
-    ? client.request<TerminalUploadResult>("terminal.upload", params, { signal })
-    : client.request<TerminalUploadResult>("terminal.upload", params));
+  return await client.request<TerminalUploadResult>("terminal.upload", params, { signal });
 }
 
 export async function encodeTerminalUpload(file: File): Promise<string> {
@@ -43,7 +37,6 @@ function quotePosixUploadPath(filePath: string): string {
   return `'${filePath.replaceAll("'", "'\\''")}'`;
 }
 
-/** Uses the admitted receiver's path contract, keeping shell checks intact. */
 export function quoteTerminalUploadPath(
   filePath: string,
   shell: string,
@@ -57,13 +50,11 @@ export function quoteTerminalUploadPath(
       if (filePath.includes('"')) {
         throw new Error(t("terminal.uploadInvalidNativePath"));
       }
-      // Native CLI parsers recognize Windows paths before POSIX unescaping.
       return `"${filePath}"`;
     }
     if (!filePath.startsWith("/")) {
       throw new Error(t("terminal.uploadInvalidNativePath"));
     }
-    // Native path readers remove outer quotes and backslash escapes, not shell quote concatenation.
     return `"${filePath.replace(/[\\"$`]/gu, "\\$&")}"`;
   }
   const shellName = shell.split(/[\\/]/u).pop()?.toLowerCase() ?? "";

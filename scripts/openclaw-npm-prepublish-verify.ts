@@ -1,5 +1,4 @@
 #!/usr/bin/env -S node --import tsx
-// Openclaw Npm Prepublish Verify script supports OpenClaw repository automation.
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -9,14 +8,13 @@ import { pathToFileURL } from "node:url";
 import { expectDefined } from "../packages/normalization-core/src/expect.js";
 import { formatErrorMessage } from "../src/infra/errors.ts";
 import { type NpmVerifyCommandInvocation, runNpmVerifyCommand } from "./lib/npm-verify-exec.ts";
-import { readWorkerDeployTargetPaths } from "./lib/worker-deploy-target-contract.mts";
 import { runInstalledWorkspaceBootstrapSmoke } from "./lib/workspace-bootstrap-smoke.mts";
 import {
   collectInstalledPackageErrors,
   normalizeInstalledBinaryVersion,
+  npmExec,
   resolveInstalledBinaryCommandInvocation,
 } from "./openclaw-npm-postpublish-verify.ts";
-import { resolveNpmCommandInvocation } from "./openclaw-npm-release-check.ts";
 import { buildCmdExeCommandLine, resolveWindowsCmdExePath } from "./windows-cmd-helpers.mjs";
 
 type InstalledPackageJson = {
@@ -114,17 +112,6 @@ function readPackedPackageJson(tarballPath: string): PackedPackageJson {
   ) as PackedPackageJson;
 }
 
-function npmExec(args: string[], cwd: string): string {
-  const invocation = resolveNpmCommandInvocation({
-    npmArgs: args,
-    npmExecPath: process.env.npm_execpath,
-    nodeExecPath: process.execPath,
-    platform: process.platform,
-  });
-
-  return runNpmVerifyCommand(invocation, cwd);
-}
-
 function main(argv = process.argv.slice(2)): void {
   const args = parseOpenClawNpmPrepublishVerifyArgs(argv);
   if (args.help) {
@@ -132,7 +119,6 @@ function main(argv = process.argv.slice(2)): void {
     return;
   }
 
-  const workerDeployPaths = readWorkerDeployTargetPaths(process.cwd());
   const workingDir = mkdtempSync(join(tmpdir(), "openclaw-prepublish-"));
   const prefixDir = join(workingDir, "prefix");
   try {
@@ -203,7 +189,6 @@ function main(argv = process.argv.slice(2)): void {
       expectedVersion: resolvedExpectedVersion,
       installedVersion: pkg.version?.trim() ?? "",
       packageRoot,
-      workerDeployPaths,
     });
     const installedBinaryVersion = runNpmVerifyCommand(binaryInvocation, workingDir);
     if (normalizeInstalledBinaryVersion(installedBinaryVersion) !== resolvedExpectedVersion) {

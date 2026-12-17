@@ -1,16 +1,29 @@
-// Settings in Urbit's %settings agent hot-reload without restarting the Gateway.
-import { filterStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  asBoolean,
+  asNullableRecord,
+  filterStringEntries,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  TlonClubPolicySchema,
+  TlonClubRulesSchema,
+  type TlonClubPolicy,
+  type TlonClubRules,
+} from "./config-schema.js";
+import { TLON_CLUB_ID_RE } from "./targets.js";
 import type { UrbitSSEClient } from "./urbit/sse-client.js";
 
-/** Pending approval request stored for persistence */
+export const TLON_PENDING_APPROVAL_LIMIT = 100;
+
 export type PendingApproval = {
   id: string;
-  type: "dm" | "channel" | "group";
+  type: "dm" | "channel" | "group" | "club";
   requestingShip: string;
   channelNest?: string;
   groupFlag?: string;
   messagePreview?: string;
-  /** Full message context for processing after approval */
+  clubId?: string;
+  clubMode?: "once" | "message";
+  verifiedDirect?: boolean;
   originalMessage?: {
     messageId: string;
     messageText: string;
@@ -25,67 +38,45 @@ export type PendingApproval = {
 export type TlonSettingsStore = {
   groupChannels?: string[];
   dmAllowlist?: string[];
+  clubPolicy?: TlonClubPolicy;
+  clubRules?: TlonClubRules;
   showModelSig?: boolean;
   autoAcceptDmInvites?: boolean;
   autoDiscoverChannels?: boolean;
   autoAcceptGroupInvites?: boolean;
-  /** Ships allowed to invite us to groups (when autoAcceptGroupInvites is true) */
   groupInviteAllowlist?: string[];
   channelRules?: Record<
     string,
     {
       mode?: "restricted" | "open";
       allowedShips?: string[];
+      requireMentionInBotThreads?: boolean;
     }
   >;
   defaultAuthorizedShips?: string[];
-  /** Ship that receives approval requests for DMs, channel mentions, and group invites */
   ownerShip?: string;
-  /** Pending approval requests awaiting owner response */
   pendingApprovals?: PendingApproval[];
-};
-
-type TlonSettingsState = {
-  current: TlonSettingsStore;
-  loaded: boolean;
 };
 
 const SETTINGS_DESK = "moltbot";
 const SETTINGS_BUCKET = "tlon";
 
-/**
- * Parse channelRules - handles both JSON string and object formats.
- * Settings-store doesn't support nested objects, so we store as JSON string.
- */
-function parseChannelRules(
-  value: unknown,
-): Record<string, { mode?: "restricted" | "open"; allowedShips?: string[] }> | undefined {
-  if (!value) {
-    return undefined;
-  }
-
-  if (typeof value === "string") {
-    try {
-      const parsed = JSON.parse(value);
-      if (isChannelRulesObject(parsed)) {
-        return parsed;
-      }
-    } catch {
-      return undefined;
-    }
-  }
-
-  if (isChannelRulesObject(value)) {
+function parseJsonSetting(value: unknown): unknown {
+  if (typeof value !== "string") {
     return value;
   }
-
-  return undefined;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return undefined;
+  }
 }
 
-/**
- * Parse settings from the raw Urbit settings-store response.
- * The response shape is: { [bucket]: { [key]: value } }
- */
+function parseChannelRules(value: unknown): TlonSettingsStore["channelRules"] {
+  const parsed = parseJsonSetting(value);
+  return isChannelRulesObject(parsed) ? parsed : undefined;
+}
+
 function parseSettingsResponse(raw: unknown): TlonSettingsStore {
   if (!raw || typeof raw !== "object") {
     return {};
@@ -106,17 +97,12 @@ function parseSettingsResponse(raw: unknown): TlonSettingsStore {
     dmAllowlist: Array.isArray(settings.dmAllowlist)
       ? filterStringEntries(settings.dmAllowlist)
       : undefined,
-    autoDiscoverChannels:
-      typeof settings.autoDiscoverChannels === "boolean"
-        ? settings.autoDiscoverChannels
-        : undefined,
-    showModelSig: typeof settings.showModelSig === "boolean" ? settings.showModelSig : undefined,
-    autoAcceptDmInvites:
-      typeof settings.autoAcceptDmInvites === "boolean" ? settings.autoAcceptDmInvites : undefined,
-    autoAcceptGroupInvites:
-      typeof settings.autoAcceptGroupInvites === "boolean"
-        ? settings.autoAcceptGroupInvites
-        : undefined,
+    clubPolicy: TlonClubPolicySchema.safeParse(settings.clubPolicy).data,
+    clubRules: TlonClubRulesSchema.safeParse(parseJsonSetting(settings.clubRules)).data,
+    autoDiscoverChannels: asBoolean(settings.autoDiscoverChannels),
+    showModelSig: asBoolean(settings.showModelSig),
+    autoAcceptDmInvites: asBoolean(settings.autoAcceptDmInvites),
+    autoAcceptGroupInvites: asBoolean(settings.autoAcceptGroupInvites),
     groupInviteAllowlist: Array.isArray(settings.groupInviteAllowlist)
       ? filterStringEntries(settings.groupInviteAllowlist)
       : undefined,
@@ -129,38 +115,15 @@ function parseSettingsResponse(raw: unknown): TlonSettingsStore {
   };
 }
 
-function isChannelRulesObject(
-  val: unknown,
-): val is Record<string, { mode?: "restricted" | "open"; allowedShips?: string[] }> {
+function isChannelRulesObject(val: unknown): val is NonNullable<TlonSettingsStore["channelRules"]> {
   if (!val || typeof val !== "object" || Array.isArray(val)) {
     return false;
   }
-  for (const [, rule] of Object.entries(val)) {
-    if (!rule || typeof rule !== "object") {
-      return false;
-    }
-  }
-  return true;
+  return Object.values(val).every((rule) => rule && typeof rule === "object");
 }
 
-/**
- * Parse pendingApprovals - handles both JSON string and array formats.
- * Settings-store stores complex objects as JSON strings.
- */
 function parsePendingApprovals(value: unknown): PendingApproval[] | undefined {
-  if (!value) {
-    return undefined;
-  }
-
-  let parsed: unknown = value;
-  if (typeof value === "string") {
-    try {
-      parsed = JSON.parse(value);
-    } catch {
-      return undefined;
-    }
-  }
-
+  const parsed = parseJsonSetting(value);
   if (!Array.isArray(parsed)) {
     return undefined;
   }
@@ -172,22 +135,31 @@ function parsePendingApprovals(value: unknown): PendingApproval[] | undefined {
     const obj = item as Record<string, unknown>;
     return (
       typeof obj.id === "string" &&
-      (obj.type === "dm" || obj.type === "channel" || obj.type === "group") &&
+      (obj.type === "dm" ||
+        obj.type === "channel" ||
+        obj.type === "group" ||
+        (obj.type === "club" &&
+          typeof obj.clubId === "string" &&
+          TLON_CLUB_ID_RE.test(obj.clubId) &&
+          (obj.clubMode === "once" || obj.clubMode === "message"))) &&
       typeof obj.requestingShip === "string" &&
-      typeof obj.timestamp === "number"
+      typeof obj.timestamp === "number" &&
+      (obj.clubId === undefined || typeof obj.clubId === "string") &&
+      (obj.verifiedDirect === undefined || typeof obj.verifiedDirect === "boolean")
     );
   });
 }
 
 function parseSettingsEvent(event: unknown): { key: string; value: unknown } | null {
-  if (!event || typeof event !== "object") {
+  const record = asNullableRecord(event);
+  if (!record) {
     return null;
   }
 
-  const evt = event as Record<string, unknown>;
+  const evt = asNullableRecord(record["settings-event"]) ?? record;
 
   const operation = evt["put-entry"] ? "put-entry" : "del-entry";
-  const entry = evt[operation] as Record<string, unknown> | undefined;
+  const entry = asNullableRecord(evt[operation]);
   if (!entry || entry.desk !== SETTINGS_DESK || entry["bucket-key"] !== SETTINGS_BUCKET) {
     return null;
   }
@@ -233,58 +205,25 @@ type SettingsLogger = {
 };
 
 export function createSettingsManager(api: UrbitSSEClient, logger?: SettingsLogger) {
-  const state: TlonSettingsState = {
-    current: {},
-    loaded: false,
-  };
-
-  const listeners = new Set<(settings: TlonSettingsStore) => void>();
-
-  const notify = () => {
-    for (const listener of listeners) {
-      try {
-        listener(state.current);
-      } catch (err) {
-        logger?.error?.(`[settings] Listener error: ${String(err)}`);
-      }
-    }
-  };
+  let current: TlonSettingsStore = {};
 
   return {
-    /**
-     * Get current settings (may be empty if not loaded yet).
-     */
-    get current(): TlonSettingsStore {
-      return state.current;
-    },
-
-    /**
-     * Whether initial settings have been loaded.
-     */
-    get loaded(): boolean {
-      return state.loaded;
-    },
-
     async load(): Promise<TlonSettingsStore> {
       try {
         const raw = await api.scry("/settings/all.json");
-        // Response shape: { all: { [desk]: { [bucket]: { [key]: value } } } }
         const allData = raw as { all?: Record<string, Record<string, unknown>> };
         const deskData = allData?.all?.[SETTINGS_DESK];
-        state.current = parseSettingsResponse(deskData ?? {});
-        state.loaded = true;
-        logger?.log?.(`[settings] Loaded: ${JSON.stringify(state.current)}`);
-        return state.current;
+        current = parseSettingsResponse(deskData ?? {});
+        logger?.log?.("[settings] Loaded");
+        return current;
       } catch (err) {
-        // Settings desk may not exist yet - that's fine, use defaults
         logger?.log?.(`[settings] No settings found (using defaults): ${String(err)}`);
-        state.current = {};
-        state.loaded = true;
-        return state.current;
+        current = {};
+        return current;
       }
     },
 
-    async startSubscription(): Promise<void> {
+    async startSubscription(onChange: (settings: TlonSettingsStore) => void): Promise<void> {
       await api.subscribe({
         app: "settings",
         path: "/desk/" + SETTINGS_DESK,
@@ -294,9 +233,13 @@ export function createSettingsManager(api: UrbitSSEClient, logger?: SettingsLogg
             return;
           }
 
-          logger?.log?.(`[settings] Update: ${update.key} = ${JSON.stringify(update.value)}`);
-          state.current = applySettingsUpdate(state.current, update.key, update.value);
-          notify();
+          logger?.log?.(`[settings] Update: ${update.key}`);
+          current = applySettingsUpdate(current, update.key, update.value);
+          try {
+            onChange(current);
+          } catch (err) {
+            logger?.error?.(`[settings] Listener error: ${String(err)}`);
+          }
         },
         err: (error) => {
           logger?.error?.(`[settings] Subscription error: ${String(error)}`);
@@ -306,11 +249,6 @@ export function createSettingsManager(api: UrbitSSEClient, logger?: SettingsLogg
         },
       });
       logger?.log?.("[settings] Subscribed to settings updates");
-    },
-
-    onChange(listener: (settings: TlonSettingsStore) => void): () => void {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
     },
   };
 }

@@ -8,6 +8,8 @@ export const ControlUiLinkReaderMetadataSchema = closedObject({
   detailMethod: Type.String({ minLength: 1, maxLength: 128 }),
   previewMethod: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
   imageMethod: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+  sessionScoped: Type.Optional(Type.Boolean()),
+  progressive: Type.Optional(Type.Boolean()),
 });
 
 export const ControlUiLinkReaderDescriptorSchema = closedObject({

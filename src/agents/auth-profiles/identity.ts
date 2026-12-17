@@ -1,27 +1,8 @@
-/**
- * Auth profile id and display metadata helpers.
- * Keeps profile id construction and human metadata lookup centralized for auth
- * status, storage, and provider selection.
- */
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { AuthProfileStore } from "./types.js";
 
-// Metadata can be configured separately from stored credentials. Config wins so
-// display labels can be edited without mutating secrets.
-function resolveStoredMetadata(store: AuthProfileStore | undefined, profileId: string) {
-  const profile = store?.profiles[profileId];
-  if (!profile) {
-    return {};
-  }
-  return {
-    displayName:
-      "displayName" in profile ? normalizeOptionalString(profile.displayName) : undefined,
-    email: "email" in profile ? normalizeOptionalString(profile.email) : undefined,
-  };
-}
-
-/** Builds a provider-prefixed auth profile id. */
 export function buildAuthProfileId(params: {
   providerId: string;
   profileName?: string | null;
@@ -32,16 +13,21 @@ export function buildAuthProfileId(params: {
   return `${profilePrefix}:${profileName}`;
 }
 
-/** Resolves display metadata for an auth profile from config/store. */
+export function resolveDefaultTokenProfileId(provider: string): string {
+  return `${normalizeProviderId(provider)}:manual`;
+}
+
 export function resolveAuthProfileMetadata(params: {
   cfg?: OpenClawConfig;
   store?: AuthProfileStore;
   profileId: string;
 }): { displayName?: string; email?: string } {
   const configured = params.cfg?.auth?.profiles?.[params.profileId];
-  const stored = resolveStoredMetadata(params.store, params.profileId);
+  const stored = params.store?.profiles[params.profileId];
   return {
-    displayName: normalizeOptionalString(configured?.displayName) ?? stored.displayName,
-    email: normalizeOptionalString(configured?.email) ?? stored.email,
+    displayName:
+      normalizeOptionalString(configured?.displayName) ??
+      normalizeOptionalString(stored?.displayName),
+    email: normalizeOptionalString(configured?.email) ?? normalizeOptionalString(stored?.email),
   };
 }

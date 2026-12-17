@@ -1,5 +1,4 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { withStateDatabaseCoordinatorRuntimeDirectory } from "../infra/state-database-coordinator.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { runWithCapturedWorkerContext } from "../state/openclaw-state-worker-operation.js";
@@ -18,7 +17,6 @@ export type ExecApprovalMutationPersistence = ExecApprovalManagerOptions<unknown
   workerContext?: OpenClawStateWorkerContext;
 };
 
-/** Bind recovery to the same physical target before the original verdict can yield. */
 export function captureExecApprovalMutationPersistence(
   persistence: ExecApprovalManagerOptions<unknown>["persistence"],
 ): ExecApprovalMutationPersistence {
@@ -34,19 +32,15 @@ export function captureExecApprovalMutationPersistence(
   };
 }
 
-/** Keep later work inside the original write target's maintenance, schema and coordinator scope. */
 export function runWithExecApprovalMutationPersistence<T>(
   persistence: ExecApprovalMutationPersistence,
   operation: () => Promise<T>,
 ): Promise<T> {
   assertExecApprovalMutationPersistenceCurrent(persistence);
   const context = expectDefined(persistence.workerContext, "Approval mutation worker context");
-  return runWithCapturedWorkerContext(context, () =>
-    withStateDatabaseCoordinatorRuntimeDirectory(context.coordinatorRuntime, operation),
-  );
+  return runWithCapturedWorkerContext(context, operation);
 }
 
-/** Recovery may observe only the original physical owner, including before local publication. */
 export function assertExecApprovalMutationPersistenceCurrent(
   persistence: ExecApprovalMutationPersistence,
 ): void {
@@ -70,7 +64,6 @@ export function assertUncertainExecApprovalPersistenceCurrent(
   }
 }
 
-/** Read the durable winner without retrying a verdict or deciding a pending row. */
 export async function readUncertainExecApprovalVerdict<TPayload>(
   error: unknown,
   localRecord: ExecApprovalRecord<TPayload> | undefined,
@@ -89,20 +82,18 @@ export async function readUncertainExecApprovalVerdict<TPayload>(
   const context = expectDefined(persistence.workerContext, "Approval mutation worker context");
   try {
     const lookup = await runWithCapturedWorkerContext(context, () =>
-      withStateDatabaseCoordinatorRuntimeDirectory(context.coordinatorRuntime, () =>
-        getOperatorApprovalDetailed({
-          id,
-          nowMs: createdAtMs,
-          databaseOptions,
-          guard: {
-            family: "worker",
-            assertCurrent: () => {
-              context.admission.assertCurrent();
-              context.maintenanceScope?.assertOwnerCurrent();
-            },
+      getOperatorApprovalDetailed({
+        id,
+        nowMs: createdAtMs,
+        databaseOptions,
+        guard: {
+          family: "worker",
+          assertCurrent: () => {
+            context.admission.assertCurrent();
+            context.maintenanceScope?.assertOwnerCurrent();
           },
-        }),
-      ),
+        },
+      }),
     );
     assertUncertainExecApprovalPersistenceCurrent(error, persistence);
     return lookup.outcome === "found" &&

@@ -1,4 +1,14 @@
 import path from "node:path";
+import { normalizeWindowsPathForComparison } from "@openclaw/fs-safe/path";
+
+export function instructionPathKey(value: string): string {
+  if (!/^(?:[a-z]:[\\/]|[\\/]{2})/iu.test(value)) {
+    return path.posix.normalize(value);
+  }
+  return normalizeWindowsPathForComparison(
+    value.replace(/^([\\/]{2})\.(?=[\\/](?:[a-z]:|UNC)[\\/])/iu, "$1?"),
+  );
+}
 
 type CodexRemoteWorkspacePathParams = {
   value: string;
@@ -6,7 +16,6 @@ type CodexRemoteWorkspacePathParams = {
   remoteWorkspaceRoot?: string;
 };
 
-/** Projects a gateway workspace path into the remote Codex execution workspace. */
 export function mapCodexAppServerRemoteWorkspacePath(
   params: CodexRemoteWorkspacePathParams,
 ): string {
@@ -22,16 +31,16 @@ export function mapCodexAppServerRemoteWorkspacePath(
   if (normalizedValue === localRoot) {
     return remoteRoot;
   }
-  const prefix = `${localRoot}/`;
+  const prefix = localRoot.endsWith("/") ? localRoot : `${localRoot}/`;
   if (!normalizedValue.startsWith(prefix)) {
     throw new Error(
       `Codex remoteWorkspaceRoot is configured but cwd ${params.value} is outside OpenClaw workspace root ${params.localWorkspaceRoot}; refusing to send a gateway-local cwd to the remote Codex app-server.`,
     );
   }
-  return joinRemoteWorkspacePath(remoteRoot, normalizedValue.slice(prefix.length));
+  const suffix = normalizedValue.slice(prefix.length);
+  return `${remoteRoot}${remoteRoot.endsWith("/") ? "" : "/"}${suffix}`;
 }
 
-/** Maps a remote workspace artifact back into the corresponding gateway workspace. */
 export function mapCodexAppServerLocalWorkspacePath(
   params: CodexRemoteWorkspacePathParams,
 ): string {
@@ -62,7 +71,7 @@ export function mapCodexAppServerLocalWorkspacePath(
   }
   const suffix = isRemoteWorkspacePath ? normalizedValue.slice(prefix.length) : normalizedValue;
   const suffixSegments = suffix.split("/");
-  if (suffixSegments.some((segment) => segment === "..")) {
+  if (suffixSegments.includes("..")) {
     throw new Error(
       `Codex remote workspace artifact ${params.value} must stay inside ${params.remoteWorkspaceRoot}.`,
     );
@@ -81,15 +90,10 @@ function normalizeWorkspaceMatchPath(value: string): string {
   return normalized.length > 1 ? normalized.replace(/[\\/]+$/u, "") : normalized;
 }
 
-/** Keeps remote URLs and opaque managed media references out of workspace path mapping. */
 export function isCodexPassThroughMediaSource(value: string): boolean {
   return /^(?:https?|mxc|buffer|media):\/\//iu.test(value) || /^data:/iu.test(value);
 }
 
 function isAbsoluteWorkspacePath(value: string): boolean {
-  return value.startsWith("/") || /^[a-z]:\//iu.test(value) || /^[a-z][a-z0-9+.-]*:/iu.test(value);
-}
-
-function joinRemoteWorkspacePath(remoteRoot: string, suffix: string): string {
-  return remoteRoot.endsWith("/") ? `${remoteRoot}${suffix}` : `${remoteRoot}/${suffix}`;
+  return value.startsWith("/") || /^[a-z][a-z0-9+.-]*:/iu.test(value);
 }

@@ -8,13 +8,15 @@ import type {
   NodeWorkerContainerIdentity,
   NodeWorkerLaunchStore,
 } from "./node-worker-launch-store.js";
-import { inspectNodeWorkerProcessIdentity } from "./node-worker-process-identity.js";
+import {
+  getNodeWorkerBootIdentity,
+  inspectNodeWorkerProcessIdentity,
+} from "./node-worker-process-identity.js";
 
 type NodeWorkerContainerOwner = { gatewayNamespace: string; launchId: string };
 
 export class NodeWorkerContainerContextMismatchError extends Error {}
 
-/** Owns exact container authority and startup cleanup independently of client PIDs. */
 export class NodeWorkerContainerLifecycle {
   constructor(
     private readonly engine: NodeWorkerContainerEngine,
@@ -35,14 +37,16 @@ export class NodeWorkerContainerLifecycle {
       }
     }
 
-    // Pending claims can already own a created container. Sweep before capacity
-    // finalizes stale claims, but preserve another live supervisor's startup.
     for (const container of await listNodeWorkerContainers(this.engine, {
       bundleRoot: this.bundleRoot,
     })) {
       const receipt = await this.store.get(container.launchId);
       if (receipt?.state === "pending" && receipt.gatewayNamespace === container.gatewayNamespace) {
-        const supervisorState = inspectNodeWorkerProcessIdentity(receipt.supervisor);
+        const bootId = getNodeWorkerBootIdentity();
+        const supervisorState =
+          receipt.bootId && bootId && receipt.bootId !== bootId
+            ? "dead"
+            : inspectNodeWorkerProcessIdentity(receipt.supervisor);
         if (supervisorState === "live" || supervisorState === "unknown") {
           continue;
         }

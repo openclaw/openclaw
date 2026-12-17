@@ -1,16 +1,38 @@
-/**
- * Tool filesystem policy resolver.
- *
- * Combines global and agent fs/tool policy into workspace-only and root-expansion decisions.
- */
+import { resolveSessionFullAccessConsent } from "../config/sessions/permission-selection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveAgentConfig } from "./agent-scope.js";
+import type { ParticipationCeiling } from "./participation-ceiling.js";
 import { pickSandboxToolPolicy } from "./sandbox-tool-policy.js";
+import {
+  resolveEffectiveSessionReadOnly,
+  resolveSessionPermissionCoreToolPolicy,
+} from "./session-permission-exec-mode.js";
+import type { PreparedSessionPermissionPolicy, ToolFsPolicy } from "./tool-fs-policy.types.js";
 import { isToolAllowedByPolicies } from "./tool-policy-match.js";
 import { mergeAlsoAllowPolicy, resolveToolProfilePolicy } from "./tool-policy.js";
 
 export type { PreparedSessionPermissionPolicy, ToolFsPolicy } from "./tool-fs-policy.types.js";
 export { resolveSessionPermissionExecMode } from "./session-permission-exec-mode.js";
+
+export function resolveStoredSessionPermissionPolicy(
+  entry:
+    | {
+        permissionMode?: PreparedSessionPermissionPolicy["mode"];
+        sessionRoot?: string;
+        sessionId?: string;
+        fullAccessConsentSessionId?: string;
+      }
+    | undefined,
+  resolvedWorkspace: string,
+): PreparedSessionPermissionPolicy | undefined {
+  return entry?.permissionMode
+    ? Object.freeze({
+        mode: entry.permissionMode,
+        root: entry.sessionRoot ?? resolvedWorkspace,
+        fullAccessConsentSessionId: resolveSessionFullAccessConsent(entry),
+      })
+    : undefined;
+}
 
 export function resolveToolFsConfig(params: { cfg?: OpenClawConfig; agentId?: string }): {
   workspaceOnly?: boolean;
@@ -21,6 +43,30 @@ export function resolveToolFsConfig(params: { cfg?: OpenClawConfig; agentId?: st
     cfg && params.agentId ? resolveAgentConfig(cfg, params.agentId)?.tools?.fs : undefined;
   return {
     workspaceOnly: agentFs?.workspaceOnly ?? globalFs?.workspaceOnly,
+  };
+}
+
+export function resolveOpenClawToolsFsPolicy(params: {
+  cfg?: OpenClawConfig;
+  agentId?: string;
+  sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
+  participationCeiling?: ParticipationCeiling;
+  attachmentReadRoot?: string;
+}): ToolFsPolicy | undefined {
+  const sessionPolicy = params.sessionPermissionPolicy
+    ? resolveSessionPermissionCoreToolPolicy(params.sessionPermissionPolicy)
+    : undefined;
+  const workspaceOnly =
+    params.participationCeiling !== undefined ||
+    (sessionPolicy?.workspaceOnly ?? resolveEffectiveToolFsWorkspaceOnly(params));
+  if (!workspaceOnly) {
+    return undefined;
+  }
+  return {
+    workspaceOnly: true,
+    readOnly: resolveEffectiveSessionReadOnly(params),
+    ...(params.sessionPermissionPolicy ? { root: params.sessionPermissionPolicy.root } : {}),
+    ...(params.attachmentReadRoot ? { readOnlyRoots: [params.attachmentReadRoot] } : {}),
   };
 }
 
@@ -47,7 +93,6 @@ export function resolveEffectiveToolFsRootExpansionAllowed(params: {
   const globalTools = cfg.tools;
   const profile = agentTools?.profile ?? globalTools?.profile;
   const profileAlsoAllow = new Set(agentTools?.alsoAllow ?? globalTools?.alsoAllow ?? []);
-  // tools.fs presence does not grant access; require profile or alsoAllow (#47487).
   const profilePolicy = mergeAlsoAllowPolicy(
     resolveToolProfilePolicy(profile),
     profileAlsoAllow.size > 0 ? Array.from(profileAlsoAllow) : undefined,

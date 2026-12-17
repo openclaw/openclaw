@@ -4,7 +4,6 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { minimatch } from "minimatch";
 import { parse } from "yaml";
-// Materialized PR wrappers must use the verified source, not the caller's tsconfig aliases.
 import { isRecord, readStringField } from "../packages/normalization-core/src/record-coerce.ts";
 import {
   booleanFlag,
@@ -13,6 +12,7 @@ import {
   stringFlag,
 } from "./lib/arg-utils.mts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
+import { loadHostedWorkflowRunsFromChecks } from "./lib/hosted-workflow-discovery.mts";
 import { execGhApiRead, execGhRead, plainGhEnv } from "./lib/plain-gh.mjs";
 
 const SCHEDULED_HOSTED_WORKFLOW_PATHS = new Map([
@@ -29,9 +29,6 @@ const ARTIFACT_FALLBACK_REQUIRED_WORKFLOWS = [
   "Blacksmith ARM Testbox",
   "Workflow Sanity",
 ];
-// Full workflow-run objects are large enough for a 100-row response to exceed
-// the Octopool relay cap on busy SHAs. Keep each REST page bounded and retain
-// the existing 1,000-result search window through pagination.
 const WORKFLOW_RUNS_PAGE_SIZE = 30;
 const MAX_WORKFLOW_RUN_SEARCH_RESULTS = 1_000;
 export const HOSTED_GATE_MAX_AGE_HOURS = 24;
@@ -58,6 +55,7 @@ type CollectHostedGateEvidenceParams = {
   workflowRuns: WorkflowRun[];
   ciGateJobs?: CiGateJob[];
   loadCiReuseCandidates?: () => WorkflowRun[];
+  loadExactHeadEvidence?: () => { workflowRuns: WorkflowRun[]; ciGateJobs: CiGateJob[] };
   execGit?: ExecGit;
   notApplicableScheduledWorkflows?: string[];
   changelogOnly?: boolean;
@@ -294,7 +292,6 @@ function matchingAuthoritativeRuns(
 }
 
 function latestRun(runs: WorkflowRun[]) {
-  // GitHub run_number is creation order; updated_at moves as jobs finish.
   return runs.toSorted(
     (left, right) => (right.run_number ?? right.id ?? 0) - (left.run_number ?? left.id ?? 0),
   )[0];
@@ -327,6 +324,7 @@ function isSuccessfulRecentRun(run: WorkflowRun | undefined, nowMs: number) {
 function runGit(args: string[], { input }: { input?: string } = {}) {
   const result = spawnSync("git", args, {
     encoding: "utf8",
+    env: args[0] === "cat-file" ? { ...process.env, GIT_NO_LAZY_FETCH: "1" } : process.env,
     input,
     maxBuffer: GIT_MAX_BUFFER_BYTES,
     stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
@@ -383,7 +381,7 @@ function ensureCommitAvailable(sha: string, execGit: ExecGit) {
     return true;
   } catch {
     try {
-      execGit(["fetch", "origin", sha]);
+      execGit(["fetch", "--no-tags", "--no-write-fetch-head", "origin", sha]);
       execGit(["cat-file", "-e", `${sha}^{commit}`]);
       return true;
     } catch {
@@ -448,9 +446,7 @@ function findPatchIdenticalCiReuse({
           patchIdMatched: true,
         };
       }
-    } catch {
-      // A candidate is reusable only when every local git proof step succeeds.
-    }
+    } catch {}
   }
   return undefined;
 }
@@ -459,16 +455,6 @@ type PatchIdenticalReuse = NonNullable<ReturnType<typeof findPatchIdenticalCiReu
 
 const CI_GATE_CHECK_NAME = "openclaw/ci-gate";
 
-/**
- * True when this run's own openclaw/ci-gate job already succeeded on the
- * run's CURRENT attempt. The gate job needs every selected lane and fails on
- * any non-success result, so a successful gate proves the merge-relevant
- * outcome minutes before post-gate stragglers (timing summaries, artifact
- * uploads) let the run itself reach completed. Check suites survive reruns,
- * so binding goes through the attempt-scoped jobs listing: the job must carry
- * the run's own run_attempt — a prior attempt's gate success can never vouch
- * for a rerun that has not reached its gate yet.
- */
 function hasSuccessfulCiGateJob(run: WorkflowRun, ciGateJobs: CiGateJob[], nowMs: number) {
   if (!run?.id || !Array.isArray(ciGateJobs)) {
     return false;
@@ -478,10 +464,6 @@ function hasSuccessfulCiGateJob(run: WorkflowRun, ciGateJobs: CiGateJob[], nowMs
     if (job?.name !== CI_GATE_CHECK_NAME) {
       return false;
     }
-    // Workflow attempts share a run id and filter=latest keeps a not-yet-rerun
-    // job's prior-attempt execution, so bind to the attempt explicitly: the
-    // REST job payload exposes run_attempt, and jobs are fetched from the
-    // attempt-specific endpoint. Both must agree with the run's attempt.
     if (job?.run_id !== run.id || (job?.run_attempt ?? runAttempt) !== runAttempt) {
       return false;
     }
@@ -522,8 +504,6 @@ function preferredCiRun(runs: WorkflowRun[], nowMs: number) {
   );
   const latestManualRun = latestRun(runs.filter((run) => run.event === "workflow_dispatch"));
 
-  // Manual proof may replace stale scheduled success or a pending run,
-  // never an unresolved terminal non-success.
   if (latestDecision && latestDecision.conclusion !== "success") {
     return latestDecision;
   }
@@ -560,11 +540,6 @@ function successfulRunOrThrow(
     if (run && isGateProvenInProgressRun(run, ciGateJobs, nowMs)) {
       return run;
     }
-    // A terminal non-success stays blocking unless a NEWER pending SCHEDULED
-    // rerun on the same head has already passed its own gate — the gate needs
-    // every selected lane, so that attempt is authoritative proof the failure
-    // is re-resolved. The newer-than bound stops a stalled older run's gate
-    // from masking a later failure, and manual runs can never mask one.
     if (run?.status === "completed" && run.conclusion !== "success") {
       const failedRunCreatedAtMs = Date.parse(run?.created_at ?? "");
       const gateProvenRerun = matchingRuns.find((candidate) => {
@@ -596,7 +571,7 @@ function hasSuccessfulRecentReleaseGate(workflowRuns: WorkflowRun[], sha: string
   return isSuccessfulRecentRun(releaseGate, nowMs);
 }
 
-function runBelongsToPullRequest(
+export function runBelongsToPullRequest(
   run: WorkflowRun,
   pr: number,
   pullRequestCommitShas: Set<string>,
@@ -609,9 +584,6 @@ function runBelongsToPullRequest(
   if (Array.isArray(run?.pull_requests) && run.pull_requests.length > 0) {
     return false;
   }
-  // Fork pull_request runs currently arrive with pull_requests: []. Require
-  // the immutable commit plus its PR head identity; branch identity alone is
-  // mutable, while ancestry alone can include commits from merged branches.
   return (
     typeof run.head_sha === "string" &&
     pullRequestCommitShas.has(run.head_sha) &&
@@ -692,14 +664,17 @@ export function collectHostedGateEvidence({
   pullRequestCommitShas = [],
   pullRequestHeadBranch = "",
   pullRequestHeadRepository = "",
-  workflowRuns,
-  ciGateJobs = [],
+  workflowRuns: listedWorkflowRuns,
+  ciGateJobs: listedCiGateJobs = [],
   loadCiReuseCandidates = () => [],
+  loadExactHeadEvidence,
   execGit = runGit,
   notApplicableScheduledWorkflows,
   changelogOnly = false,
   nowMs = Date.now(),
 }: CollectHostedGateEvidenceParams): HostedGateEvidence {
+  let workflowRuns = listedWorkflowRuns;
+  let ciGateJobs = listedCiGateJobs;
   if (!Array.isArray(workflowRuns)) {
     throw new Error("workflowRuns must be an array.");
   }
@@ -729,7 +704,6 @@ export function collectHostedGateEvidence({
           successfulRunOrThrow(workflowRuns, "CI", evidenceSha, {
             allowManual,
             nowMs,
-            // Gate proof only vouches for the exact head under verification.
             ciGateJobs: evidenceSha === sha ? ciGateJobs : [],
           }),
       );
@@ -785,24 +759,45 @@ export function collectHostedGateEvidence({
         nowMs,
         ciGateJobs,
       });
-    } catch (exactCiError) {
-      let candidateRuns: WorkflowRun[];
-      try {
-        candidateRuns = loadCiReuseCandidates();
-      } catch {
-        candidateRuns = [];
+    } catch (initialCiError) {
+      let exactCiError = initialCiError;
+      if (loadExactHeadEvidence) {
+        const discovered = loadExactHeadEvidence();
+        const runsById = new Map(workflowRuns.map((run) => [run.id, run]));
+        for (const run of discovered.workflowRuns) {
+          runsById.set(run.id, run);
+        }
+        workflowRuns = [...runsById.values()];
+        ciGateJobs = [...ciGateJobs, ...discovered.ciGateJobs];
+        try {
+          ciRun = successfulRunOrThrow(workflowRuns, "CI", sha, {
+            allowManual: true,
+            nowMs,
+            ciGateJobs,
+          });
+        } catch (error) {
+          exactCiError = error;
+        }
       }
-      ciReuse = findPatchIdenticalCiReuse({
-        sha,
-        mainSha,
-        candidateRuns,
-        nowMs,
-        execGit,
-      });
-      if (!ciReuse) {
-        throw exactCiError;
+      if (!ciRun) {
+        let candidateRuns: WorkflowRun[];
+        try {
+          candidateRuns = loadCiReuseCandidates();
+        } catch {
+          candidateRuns = [];
+        }
+        ciReuse = findPatchIdenticalCiReuse({
+          sha,
+          mainSha,
+          candidateRuns,
+          nowMs,
+          execGit,
+        });
+        if (!ciReuse) {
+          throw exactCiError;
+        }
+        ciRun = ciReuse.run;
       }
-      ciRun = ciReuse.run;
     }
   }
 
@@ -816,9 +811,6 @@ export function collectHostedGateEvidence({
   try {
     selected = collectForSha(sha, { allowManual: true, ciRun });
   } catch (exactError) {
-    // Scheduled hosted workflows retain their existing recent-cohort fallback.
-    // CI itself is either exact-head proof or the patch-identical run selected
-    // above; never silently replace it with an unverified prior-head run.
     const targetScheduledWorkflows = new Set(
       SCHEDULED_HOSTED_WORKFLOWS.filter(
         (workflowName) =>
@@ -926,7 +918,6 @@ function loadWorkflowRunsForQuery(queryForPage: (page: number) => string) {
       }),
     );
 
-  // Bound every SHA query to GitHub's documented search window.
   const firstPage = loadPage(1);
   const workflowRuns = [...firstPage.workflowRuns];
   for (let page = 2; page <= workflowRunPageCount(firstPage.totalCount); page += 1) {
@@ -974,8 +965,6 @@ function loadCiReuseCandidateRuns(repo: string, headBranch: string) {
   if (!runs.every(isRecord)) {
     throw new Error("Expected every gh run list entry to be an object.");
   }
-  // The workflow selector above supplies the path identity that the REST
-  // release-gate matcher normally reads from each full workflow-run object.
   return runs.map((run): WorkflowRun => ({
     id: optionalNumber(run, "databaseId"),
     name: readStringField(run, "workflowName"),
@@ -1020,7 +1009,6 @@ function loadCiGateJobs(
   sha: string,
   nowMs = Date.now(),
 ) {
-  // Only an in-progress exact-head CI run can benefit from gate proof.
   const candidates = workflowRuns.filter(
     (run) =>
       run?.name === "CI" &&
@@ -1030,9 +1018,6 @@ function loadCiGateJobs(
   );
   return candidates.flatMap((run) => {
     const attempt = run.run_attempt ?? 1;
-    // The jobs endpoint pages at 100 and full-scope runs already sit near
-    // that; page until the gate job is visible so growth past one page can
-    // never silently disable the early-proof path.
     const jobs: CiGateJob[] = [];
     for (let page = 1; page <= 5; page += 1) {
       const payload = JSON.parse(
@@ -1055,12 +1040,6 @@ function loadCiGateJobs(
         break;
       }
     }
-    // Re-read the run after fetching its attempt jobs and drop the evidence if
-    // the attempt advanced in between: otherwise a rerun starting in that
-    // window would let the just-fetched prior-attempt gate vouch for an
-    // attempt that has not reached its own gate. Same-attempt completion is
-    // fine — a run that finished successfully still proves this attempt, and
-    // a non-success completion must not be blessed by its own earlier gate.
     const current = JSON.parse(
       execGhRead(
         [
@@ -1132,7 +1111,6 @@ export function main(argv = process.argv.slice(2), observation?: unknown) {
   if (headSha !== args.sha) {
     throw new Error(`PR #${args.pr} head changed from ${args.sha} to ${headSha}.`);
   }
-  // Paths, membership and patch IDs share one snapshot; a newer API base may not exist locally.
   const changedPaths = loadPullRequestChangedPaths(args.mainSha, headSha);
   const workflowRuns = loadWorkflowRuns(args.repo, args.sha, args.recentSha, headBranch);
   const evidence = collectHostedGateEvidence({
@@ -1145,6 +1123,36 @@ export function main(argv = process.argv.slice(2), observation?: unknown) {
     pullRequestHeadRepository: headRepository,
     workflowRuns,
     ciGateJobs: loadCiGateJobs(args.repo, workflowRuns, args.sha),
+    loadExactHeadEvidence: () => {
+      const discovered = loadHostedWorkflowRunsFromChecks(
+        {
+          repo: args.repo,
+          sha: args.sha,
+          pr: args.pr,
+          headBranch,
+          headRepository,
+          workflows: new Map([
+            [CI_WORKFLOW_PATH, "CI"],
+            ...[...SCHEDULED_HOSTED_WORKFLOW_PATHS].map(
+              ([name, workflowPath]) => [workflowPath, name] as const,
+            ),
+          ]),
+        },
+        (endpoint) =>
+          JSON.parse(
+            stripAnsi(
+              execGhApiRead(endpoint, {
+                encoding: "utf8",
+                stdio: ["ignore", "pipe", "pipe"],
+              }),
+            ),
+          ),
+      ).map(toWorkflowRun);
+      return {
+        workflowRuns: discovered,
+        ciGateJobs: loadCiGateJobs(args.repo, discovered, args.sha),
+      };
+    },
     loadCiReuseCandidates: () => loadCiReuseCandidateRuns(args.repo, headBranch),
     notApplicableScheduledWorkflows: notApplicableScheduledHostedWorkflows(changedPaths),
     changelogOnly: args.changelogOnly,

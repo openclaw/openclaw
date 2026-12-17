@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// Checks deprecated JSDoc blocks for required migration details.
 import fs from "node:fs";
 import path from "node:path";
-import * as ts from "typescript/unstable/ast";
+import * as ts from "typescript/ast";
 import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
+import { toLine } from "./lib/ts-guard-utils.mts";
 
 const repoRoot = resolveRepoRoot(import.meta.url);
 const SCAN_ROOTS = ["src", "extensions", "packages"];
@@ -47,10 +47,6 @@ function normalizeCommentText(comment: string) {
     .map((line) => line.replace(/^\s*(?:\*|\/\/)\s?/, "").trim())
     .filter(Boolean)
     .join(" ");
-}
-
-function lineOf(sourceFile: ts.SourceFile, node: ts.Node) {
-  return sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
 }
 
 function isExported(node: ts.ModifiersBase) {
@@ -110,7 +106,7 @@ function collectViolations(filePath: string, sourceFile: ts.SourceFile) {
         !/@deprecated\b/.test(comment)
       ) {
         violations.push({
-          line: lineOf(sourceFile, node),
+          line: toLine(sourceFile, node),
           name: symbolName(node),
           filePath: path.relative(repoRoot, filePath).replaceAll(path.sep, "/"),
         });
@@ -126,10 +122,20 @@ function collectViolations(filePath: string, sourceFile: ts.SourceFile) {
 function scanViolations() {
   using parser = createNativeTypeScriptParser({ cwd: repoRoot });
   const files = SCAN_ROOTS.flatMap((root) => walk(path.join(repoRoot, root)));
-  const sourceFiles = parser.parseSourceFiles(
-    files.map((fileName) => ({ fileName, text: fs.readFileSync(fileName, "utf8") })),
-  );
-  return sourceFiles.flatMap((sourceFile) => collectViolations(sourceFile.fileName, sourceFile));
+  const candidates = files
+    .map((fileName) => ({ fileName, text: fs.readFileSync(fileName, "utf8") }))
+    .filter(({ text }) => text.includes("//") || text.includes("/*"));
+  const violations: Violation[] = [];
+  const batchSize = 32;
+  for (let index = 0; index < candidates.length; index += batchSize) {
+    const sourceFiles = parser.parseSourceFiles(candidates.slice(index, index + batchSize));
+    for (const sourceFile of sourceFiles) {
+      for (const violation of collectViolations(sourceFile.fileName, sourceFile)) {
+        violations.push(violation);
+      }
+    }
+  }
+  return violations;
 }
 
 const violations = scanViolations();

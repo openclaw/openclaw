@@ -1,114 +1,168 @@
-import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import type { SourceFile } from "typescript/unstable/ast";
+import type { SourceFile } from "typescript/ast";
+import { createFileSystem, createFileSystemLayer, type FileSystemCallbacks } from "typescript/fs";
 import {
-  createVirtualFileSystem,
-  type FileSystem,
-  type FileSystemEntries,
-} from "typescript/unstable/fs";
-import { API, type Diagnostic, type Project, type Snapshot } from "typescript/unstable/sync";
+  API,
+  type CreateSnapshotParams,
+  type Diagnostic,
+  type Project,
+  type Snapshot,
+} from "typescript/sync";
+import { launchableCompilerPath } from "./local-check-runtime.mts";
 
 export type NativeTypeScriptSource = { fileName: string; text: string };
 export type NativeTypeScriptParser = ReturnType<typeof createNativeTypeScriptParser>;
 export type NativeTypeScriptProject = ReturnType<typeof createNativeTypeScriptProject>;
+export type NativeTypeScriptObserver = (
+  phase: string,
+  facts?: Readonly<Record<string, string | number>>,
+) => void;
+
+const escapes = /\\/g;
+
+export function containsTrigger(
+  text: string,
+  pattern: RegExp,
+  accept: (token: string) => boolean = () => true,
+): (node: { pos: number; end: number }) => boolean {
+  const positions: number[] = [];
+  for (const match of text.matchAll(pattern)) {
+    if (accept(match[0])) {
+      positions.push(match.index);
+    }
+  }
+  for (const match of text.matchAll(escapes)) {
+    positions.push(match.index);
+  }
+  positions.sort((left, right) => left - right);
+  return ({ pos, end }) => {
+    let low = 0;
+    let high = positions.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (positions[middle]! < pos) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    return low < positions.length && positions[low]! < end;
+  };
+}
+
+export function identifierTokens(names: Iterable<string>): RegExp {
+  const identifier = /^[\p{ID_Start}$_][\p{ID_Continue}$\u200C\u200D]*$/u;
+  const other = [...names]
+    .filter((name) => !identifier.test(name))
+    .map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  return new RegExp(
+    [...other, String.raw`[\p{ID_Start}$_][\p{ID_Continue}$\u200C\u200D]*`].join("|"),
+    "gu",
+  );
+}
+
+export function reportNativeTypeScriptPhase(
+  observer: NativeTypeScriptObserver | undefined,
+  phase: string,
+  facts?: Readonly<Record<string, string | number>>,
+) {
+  try {
+    observer?.(phase, facts);
+  } catch {}
+}
+
+function nativePhaseReporter(getApi: () => API | undefined, observer: NativeTypeScriptObserver) {
+  let totals: Readonly<Record<string, number>> | undefined;
+  return (phase: string, sample = true) => {
+    const api = getApi();
+    if (!api) {
+      return;
+    }
+    let fresh = false;
+    if (sample) {
+      try {
+        const timing = api.getTimingInfo().totals;
+        totals = Object.fromEntries(
+          (
+            [
+              "requestCount",
+              "roundTripMs",
+              "serverTimeMs",
+              "bytesSent",
+              "bytesReceived",
+              "sourceFilesFetched",
+              "nodesFetched",
+              "nodesMaterialized",
+            ] as const
+          ).map((metric) => [metric, timing[metric]]),
+        );
+        fresh = true;
+      } catch {}
+    }
+    reportNativeTypeScriptPhase(observer, phase, {
+      ...totals,
+      timingSample: fresh ? "current" : totals ? "last-successful" : "unavailable",
+    });
+  };
+}
 
 type ProjectOptions = {
   cwd: string;
   configFileName: string;
   files?: Readonly<Record<string, string>>;
-  fs?: FileSystem;
+  fs?: FileSystemCallbacks;
 };
 
-/** Select the same installed compiler as the native API, including in relocated tooling. */
 export function resolveInstalledNativeTypeScriptCompiler() {
   const require = createRequire(import.meta.url);
   const packageJson = require.resolve("typescript/package.json");
   const getExePath: { default: () => string } = require(
     path.join(path.dirname(packageJson), "lib/getExePath.js"),
   );
-  return { executable: getExePath.default(), packageJson };
+  return { executable: launchableCompilerPath(getExePath.default()), packageJson };
 }
 
 function compilerFileName(cwd: string, file: string) {
   return path.resolve(cwd, file).split(path.sep).join("/");
 }
 
-function directoryEntries(directory: string): FileSystemEntries {
-  let entries: fs.Dirent[];
-  try {
-    entries = fs.readdirSync(directory, { withFileTypes: true });
-  } catch (error) {
-    if (
-      error instanceof Error &&
-      "code" in error &&
-      (error.code === "ENOENT" || error.code === "ENOTDIR")
-    ) {
-      return { files: [], directories: [] };
-    }
-    throw error;
-  }
-  const files: string[] = [];
-  const directories: string[] = [];
-  for (const entry of entries) {
-    const isDirectory = entry.isSymbolicLink()
-      ? fs.statSync(path.join(directory, entry.name), { throwIfNoEntry: false })?.isDirectory()
-      : entry.isDirectory();
-    (isDirectory ? directories : files).push(entry.name);
-  }
-  return { files, directories };
-}
-
-function overlayFileSystem(
-  cwd: string,
-  files: Readonly<Record<string, string>>,
-  base: FileSystem = {},
-): FileSystem {
-  const contents = Object.fromEntries(
-    Object.entries(files).map(([file, text]) => [compilerFileName(cwd, file), text]),
-  );
-  const virtual = createVirtualFileSystem(contents);
-  const hasFile = (file: string) => Object.hasOwn(contents, compilerFileName(cwd, file));
-  return {
-    readFile: (file) =>
-      hasFile(file) ? contents[compilerFileName(cwd, file)] : base.readFile?.(file),
-    fileExists: (file) => (hasFile(file) ? true : base.fileExists?.(file)),
-    directoryExists: (directory) =>
-      virtual.directoryExists?.(directory) || base.directoryExists?.(directory),
-    realpath: (file) => (hasFile(file) ? compilerFileName(cwd, file) : base.realpath?.(file)),
-    getAccessibleEntries(directory) {
-      const added = virtual.getAccessibleEntries?.(directory);
-      if (!added) {
-        return base.getAccessibleEntries?.(directory);
-      }
-      const existing = base.getAccessibleEntries?.(directory) ?? directoryEntries(directory);
-      return {
-        files: [...new Set([...existing.files, ...added.files])],
-        directories: [...new Set([...existing.directories, ...added.directories])],
-      };
-    },
-  };
-}
-
-/** Own one native compiler process and its immutable semantic snapshot. */
-export function createNativeTypeScriptProject(options: ProjectOptions) {
+export function createNativeTypeScriptProject(
+  options: ProjectOptions & { observer?: NativeTypeScriptObserver },
+) {
   const cwd = path.resolve(options.cwd);
   const configFileName = compilerFileName(cwd, options.configFileName);
   const api = new API({
     cwd,
-    fs: options.files ? overlayFileSystem(cwd, options.files, options.fs) : options.fs,
+    fs: options.fs,
+    tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,
+    collectTiming: options.observer ? true : undefined,
   });
+  const checkpoint = options.observer && nativePhaseReporter(() => api, options.observer);
   let snapshot: Snapshot;
   let project: Project;
   try {
-    snapshot = api.updateSnapshot({ openProjects: [configFileName] });
-    const opened = snapshot.getProject(configFileName);
+    snapshot = api.createSnapshot({
+      openProjects: [configFileName],
+      ensurePrograms: true,
+      fileSystem: options.files
+        ? createFileSystemLayer(
+            Object.entries(options.files).map(([file, text]) => [
+              compilerFileName(cwd, file),
+              text,
+            ]),
+          )
+        : undefined,
+    });
+    const opened = snapshot.getConfiguredProject(configFileName);
     if (!opened) {
       throw new Error(`Native TypeScript did not open ${configFileName}`);
     }
     project = opened;
+    checkpoint?.("project");
   } catch (error) {
     api.close();
+    checkpoint?.("close", false);
     throw error;
   }
   let closed = false;
@@ -118,20 +172,55 @@ export function createNativeTypeScriptProject(options: ProjectOptions) {
     }
     closed = true;
     api.close();
+    checkpoint?.("close", false);
   };
-  return { api, snapshot, project, close, [Symbol.dispose]: close };
+  return { api, snapshot, project, checkpoint, close, [Symbol.dispose]: close };
 }
 
-/** Batch syntax scans share one explicit process; source trees remain local after disposal. */
+export async function createNativeTypeScriptProjectAsync(options: ProjectOptions) {
+  const { API: AsyncAPI } = await import("typescript/async");
+  const cwd = path.resolve(options.cwd);
+  const configFileName = compilerFileName(cwd, options.configFileName);
+  const api = new AsyncAPI({
+    cwd,
+    fs: options.fs,
+    tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,
+  });
+  try {
+    const snapshot = await api.createSnapshot({
+      openProjects: [configFileName],
+      ensurePrograms: true,
+      fileSystem: options.files
+        ? createFileSystemLayer(
+            Object.entries(options.files).map(([file, text]) => [
+              compilerFileName(cwd, file),
+              text,
+            ]),
+          )
+        : undefined,
+    });
+    const project = snapshot.getConfiguredProject(configFileName);
+    if (!project) {
+      throw new Error(`Native TypeScript did not open ${configFileName}`);
+    }
+    let closePromise: Promise<void> | undefined;
+    const close = () => (closePromise ??= api.close());
+    return { api, snapshot, project, close, [Symbol.asyncDispose]: close };
+  } catch (error) {
+    await api.close();
+    throw error;
+  }
+}
+
 export function createNativeTypeScriptParser({
   cwd = process.cwd(),
   tsserverPath,
-}: { cwd?: string; tsserverPath?: string } = {}) {
+  observer,
+}: { cwd?: string; tsserverPath?: string; observer?: NativeTypeScriptObserver } = {}) {
   const root = path.resolve(cwd);
   const configFileName = compilerFileName(root, ".openclaw-native-parser.tsconfig.json");
-  let files: Record<string, string> = {};
-  let virtual = createVirtualFileSystem(files);
   let api: API | undefined;
+  const checkpoint = observer && nativePhaseReporter(() => api, observer);
   let snapshot: Snapshot | undefined;
   let project: Project | undefined;
   let sourceNames: string[] = [];
@@ -145,6 +234,7 @@ export function createNativeTypeScriptParser({
     assertOpen();
     if (sources.length === 0) {
       snapshot?.dispose();
+      snapshot = undefined;
       project = undefined;
       return [];
     }
@@ -156,7 +246,7 @@ export function createNativeTypeScriptParser({
     if (names.includes(configFileName)) {
       throw new Error(`Native TypeScript parser source conflicts with ${configFileName}`);
     }
-    files = Object.fromEntries(
+    const files = Object.fromEntries(
       sources.map((source) => [compilerFileName(root, source.fileName), source.text]),
     );
     files[configFileName] = JSON.stringify({
@@ -171,44 +261,41 @@ export function createNativeTypeScriptParser({
       },
       files: names,
     });
-    virtual = createVirtualFileSystem(files);
     api ??= new API({
       cwd: root,
-      tsserverPath,
-      fs: {
-        readFile: (file) => virtual.readFile?.(file) ?? null,
-        fileExists: (file) => virtual.fileExists?.(file) ?? false,
-        directoryExists: (directory) => virtual.directoryExists?.(directory) ?? false,
-        getAccessibleEntries: (directory) =>
-          virtual.getAccessibleEntries?.(directory) ?? { files: [], directories: [] },
-        realpath: (file) => file,
-      },
+      tsserverPath: tsserverPath ?? resolveInstalledNativeTypeScriptCompiler().executable,
+      collectTiming: observer ? true : undefined,
     });
     const previousNames = new Set(sourceNames);
     const currentNames = new Set(names);
-    snapshot = api.updateSnapshot({
+    const changes: CreateSnapshotParams = {
       ...(previous ? {} : { openProjects: [configFileName] }),
-      // A config-file change reloads its root list; invalidateAll retains the old roots.
-      fileChanges: {
+      fileSystem: createFileSystem(Object.entries(files)),
+      fileNotifications: {
         changed: [configFileName, ...names.filter((name) => previousNames.has(name))],
         created: names.filter((name) => !previousNames.has(name)),
         deleted: sourceNames.filter((name) => !currentNames.has(name)),
       },
-    });
+      ensurePrograms: true,
+    };
+    snapshot = previous ? previous.update(changes) : api.createSnapshot(changes);
     sourceNames = names;
     previous?.dispose();
-    project = snapshot.getProject(configFileName);
+    project = snapshot.getConfiguredProject(configFileName);
     if (!project) {
       throw new Error("Native TypeScript did not open the syntax scan project");
     }
     const program = project.program;
-    return names.map((fileName) => {
+    checkpoint?.("project");
+    const parsed = names.map((fileName) => {
       const sourceFile = program.getSourceFile(fileName);
       if (!sourceFile) {
         throw new Error(`Native TypeScript did not parse ${fileName}`);
       }
       return sourceFile;
     });
+    checkpoint?.("sources");
+    return parsed;
   };
   const close = () => {
     if (closed) {
@@ -216,14 +303,14 @@ export function createNativeTypeScriptParser({
     }
     closed = true;
     api?.close();
+    checkpoint?.("close", false);
     api = undefined;
     project = undefined;
     snapshot = undefined;
-    files = {};
-    virtual = createVirtualFileSystem(files);
     sourceNames = [];
   };
   return {
+    checkpoint,
     parseSourceFiles,
     parseSourceFile(fileName: string, text: string): SourceFile {
       const sourceFile = parseSourceFiles([{ fileName, text }])[0];

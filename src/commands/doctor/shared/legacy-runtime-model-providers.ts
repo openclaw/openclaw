@@ -1,16 +1,10 @@
-// Legacy model-provider aliases that encoded runtime/backend selection in model refs.
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
-import { normalizeStaticProviderModelId } from "../../../agents/model-ref-shared.js";
+import { normalizeStaticProviderModelId } from "../../../agents/model-selection-normalize.js";
 
 type LegacyRuntimeModelProviderAlias = {
-  /** Legacy provider id that encoded the runtime in the model ref. */
   legacyProvider: string;
-  /** Canonical provider id that should own model selection. */
   provider: string;
-  /** Runtime/backend id selected for the migrated ref. */
   runtime: string;
-  /** True when the runtime is a CLI backend rather than an embedded harness. */
   cli: boolean;
 };
 
@@ -53,27 +47,12 @@ const LEGACY_ALIAS_BY_PROVIDER = new Map(
   ]),
 );
 
-/** Resolve the provider/runtime pair selected by a retired whole-agent CLI runtime. */
-export function resolveLegacyCliRuntimeAlias(
-  runtimeId: unknown,
-): { provider: string; runtime: string } | undefined {
-  const runtime = normalizeOptionalLowercaseString(runtimeId);
-  if (!runtime || runtime === "auto" || runtime === "openclaw") {
-    return undefined;
-  }
-  const alias = LEGACY_RUNTIME_MODEL_PROVIDER_ALIASES.find(
-    (entry) => entry.cli && normalizeProviderId(entry.runtime) === runtime,
-  );
-  return alias ? { provider: alias.provider, runtime: alias.runtime } : undefined;
-}
-
 export function resolveLegacyRuntimeModelProviderAlias(
   provider: string,
 ): LegacyRuntimeModelProviderAlias | undefined {
   return LEGACY_ALIAS_BY_PROVIDER.get(normalizeLegacyRuntimeProviderId(provider));
 }
 
-/** Rewrite a legacy runtime-encoded model ref to canonical provider/model plus runtime intent. */
 export function migrateLegacyRuntimeModelRef(raw: string): {
   ref: string;
   legacyProvider: string;

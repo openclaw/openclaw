@@ -1,7 +1,6 @@
-// Account selection, logout, and runtime lookup for channel lifecycle and status RPCs.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveChannelAccount } from "../../channels/account-resolution.js";
-import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
+import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { ChannelAccountSnapshot, ChannelId } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -38,9 +37,7 @@ export function resolveChannelGatewayAccountId(
     return explicit;
   }
   const channelId = params.plugin.id;
-  // Explicit account controls must not inspect unrelated configured accounts.
   const runtime = getRuntimeSnapshot?.();
-  // Paused controls use recorded selection without entering a quiesced plugin.
   if (runtime?.reloadingChannels?.has(channelId)) {
     return (
       runtime.reloadingChannels.get(channelId) ||
@@ -48,7 +45,6 @@ export function resolveChannelGatewayAccountId(
       DEFAULT_ACCOUNT_ID
     );
   }
-  // Outside reload, preserve setup's default-account precedence.
   return (
     params.plugin.config.defaultAccountId?.(params.cfg) ||
     params.plugin.config.listAccountIds(params.cfg)[0] ||
@@ -71,7 +67,6 @@ export type ChannelAccountParams = {
   plugin: ChannelPlugin;
 };
 
-/** Log out one channel account through its owning channel plugin. */
 export async function logoutChannelAccount(
   params: ChannelAccountParams & {
     methodRegistry: GatewayMethodRegistry | undefined;
@@ -92,7 +87,6 @@ export async function logoutChannelAccount(
     }
   };
   assertCurrent();
-  // Credential removal uses current config rather than a paused runtime's older inventory.
   const resolvedAccountId = resolveChannelGatewayAccountId(params);
   const account = await resolveChannelAccount({
     plugin: params.plugin,
@@ -100,8 +94,6 @@ export async function logoutChannelAccount(
     accountId: resolvedAccountId,
   });
   assertCurrent();
-  // Stop the runtime before clearing channel-owned auth so no active watcher can
-  // immediately reconnect with credentials the user is trying to remove.
   await params.context.stopChannel(params.channelId, resolvedAccountId);
   assertCurrent();
   const result = await params.plugin.gateway?.logoutAccount?.({
@@ -116,7 +108,6 @@ export async function logoutChannelAccount(
   }
   const cleared = result.cleared;
   const loggedOut = typeof result.loggedOut === "boolean" ? result.loggedOut : cleared;
-  // Logout may publish new config; its completed result must not mark a replacement runtime.
   if (loggedOut && isRuntimeCurrent()) {
     params.context.markChannelLoggedOut(params.channelId, true, resolvedAccountId);
   }

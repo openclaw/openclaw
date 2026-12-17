@@ -1,7 +1,11 @@
-// Compile together so child processes share Cron's database connection and command queue.
 const currentModuleUrl = import.meta.url;
 
 export const cronOwnerHardeningEntrypoints = {
+  schedulerClock: {
+    currentModuleUrl,
+    sourceWorkerName: "../test-utils/gateway-scheduler-clock",
+    distWorkerPath: "test-utils/gateway-scheduler-clock.js",
+  },
   service: {
     currentModuleUrl,
     sourceWorkerName: "service",

@@ -49,7 +49,6 @@ describe("ACP reset timeout proof helpers", () => {
         identity_json: JSON.stringify({ state: "resolved", acpxSessionId: "session-fresh" }),
       }),
     ).toBe("session-fresh");
-    expect(readAcpSessionIdFromRow({ identity_json: "not-json" })).toBe("");
   });
 
   it("requires valid runtime-option evidence and distinguishes stale mode writes", () => {

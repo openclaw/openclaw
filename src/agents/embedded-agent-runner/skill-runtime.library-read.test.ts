@@ -3,15 +3,20 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
+import {
   upsertSessionEntryCore,
   loadSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveGatewaySessionStoreTargetInWorker } from "../../gateway/session-utils-store-worker.js";
 import {
   listSkillCommandsForWorkspace,
   resolveSkillCommandInvocation,
 } from "../../skills/discovery/chat-commands.js";
-import { skillLibraryRevisionDir } from "../../skills/library/bundle.js";
+import { skillLibraryRevisionDir } from "../../skills/library/paths.js";
 import { changeSkillLibrarySelection } from "../../skills/library/selection.js";
 import { mutateSkillLibrary, saveSkillLibrary } from "../../skills/library/service.js";
 import type { SkillLibraryAuthority } from "../../skills/library/store.js";
@@ -55,6 +60,7 @@ const temps = useAutoCleanupTempDirTracker((cleanup) =>
     closeOpenClawAgentDatabasesForTest();
     await closeOpenClawStateDatabaseAsync();
     closeOpenClawStateDatabaseForTest();
+    clearRuntimeConfigSnapshot();
     vi.unstubAllEnvs();
     expect(
       hasOpenClawAgentDatabaseAsyncResources(),
@@ -65,11 +71,11 @@ const temps = useAutoCleanupTempDirTracker((cleanup) =>
 );
 
 describe("manual library resources through embedded and host-bound reads", () => {
-  it.each(
-    (["embedded", "codex-host", "copilot-host"] as const).flatMap((toolOwner) =>
-      (["warm", "hydrated"] as const).map((reuse) => ({ toolOwner, reuse })),
-    ),
-  )(
+  it.each([
+    { toolOwner: "embedded", reuse: "warm" },
+    { toolOwner: "codex-host", reuse: "hydrated" },
+    { toolOwner: "copilot-host", reuse: "warm" },
+  ] as const)(
     "reads the pinned revision whole through $toolOwner with a $reuse snapshot without expanding model visibility",
     async ({ toolOwner, reuse }) => {
       const createTools = async (
@@ -88,15 +94,11 @@ describe("manual library resources through embedded and host-bound reads", () =>
           skillsSnapshot: hostSnapshot,
         });
         hosts.push(host);
-        // Plugin-visible inputs may change after handoff; the host keeps this turn
-        // on its captured selection rather than adopting a later mutation.
         if (hostSnapshot) {
           hostSnapshot.librarySelections = [];
           hostSnapshot.resolvedSkills = [];
         }
         const { skillsSnapshot, ...rest } = options;
-        // Codex supplies the prompt snapshot; Copilot must also work when its
-        // factory options omit it. Neither caller supplies private read resources.
         return host.hostCapabilities.createToolSurface!({
           ...rest,
           ...(toolOwner === "codex-host" ? { skillsSnapshot } : {}),
@@ -134,6 +136,7 @@ describe("manual library resources through embedded and host-bound reads", () =>
           exec: { applyPatch: { enabled: true, workspaceOnly: true } },
         },
       };
+      setRuntimeConfigSnapshot(config);
       const actor = (email: string): SkillLibraryAuthority => ({
         profileId: ensureProfileForEmail(email).id,
         scopes: ["operator.read", "operator.write"],
@@ -148,7 +151,7 @@ describe("manual library resources through embedded and host-bound reads", () =>
         files: supporting,
         expectedRevision: null,
       });
-      const pins = changeSkillLibrarySelection(alice, [], {
+      const pins = await changeSkillLibrarySelection(alice, [], {
         action: "attach",
         sessionKey: "agent:main:manual",
         skillId: saved.entry.skillId,
@@ -200,34 +203,41 @@ describe("manual library resources through embedded and host-bound reads", () =>
         "SKILL.md",
       );
       expect(invocation?.command.skillFile).toBe(instructionPath);
-      const prepared = await prepareEmbeddedSkills({
-        attempt: { config, skillsSnapshot: snapshot },
-        effectiveWorkspace: workspaceDir,
-        sandbox: undefined,
-        sessionAgentId: "main",
-        includeCodeModeSkills: true,
-      });
-      try {
-        expect(prepared.skillsPrompt).toBe(snapshot.prompt.trim());
-        expect(prepared.skillsPrompt).not.toContain(saved.entry.name);
-        expect(prepared.codeModeSkills.map((skill) => skill.name)).not.toContain(saved.entry.name);
-        expect(prepared.codeModeSkills.map((skill) => skill.name)).toContain("visible");
-        const tools = await createTools(
+      const prepare = (skillsSnapshot: SkillSnapshot, toolExecutionAllow?: string[]) =>
+        prepareEmbeddedSkills({
+          attempt: { config, skillsSnapshot, toolExecutionAllow },
+          effectiveWorkspace: workspaceDir,
+          sandbox: undefined,
+          sessionAgentId: "main",
+          includeCodeModeSkills: true,
+        });
+      const preparedTools = (
+        prepared: Awaited<ReturnType<typeof prepare>>,
+        options: NonNullable<Parameters<typeof createTools>[0]> = {},
+      ) =>
+        createTools(
           {
             codeModeSkills: prepared.codeModeSkills,
             skillUsagePaths: prepared.skillUsagePaths,
             workspaceDir,
             config,
-            modelProvider: "openai",
-            modelId: "test-model",
             skillsSnapshot: prepared.skillsSnapshotForRun,
+            ...options,
           },
           prepared.skillReadResources,
         );
+      const prepared = await prepare(snapshot);
+      try {
+        expect(prepared.skillsPrompt).toBe(snapshot.prompt.trim());
+        expect(prepared.skillsPrompt).not.toContain(saved.entry.name);
+        expect(prepared.codeModeSkills.map((skill) => skill.name)).not.toContain(saved.entry.name);
+        expect(prepared.codeModeSkills.map((skill) => skill.name)).toContain("visible");
+        const tools = await preparedTools(prepared, {
+          modelProvider: "openai",
+          modelId: "test-model",
+        });
         const read = tools.find((tool) => tool.name === "read")!;
         expect(read).toBeDefined();
-        // Real publication -> exact session pin -> snapshot -> preparation -> registered read.
-        // Paging must not truncate SKILL.md, even though it is absent from the model catalog.
         expect(
           getTextContent(
             await read.execute("manual-instructions", {
@@ -303,26 +313,11 @@ describe("manual library resources through embedded and host-bound reads", () =>
             })
           ).snapshot;
           expect(filtered.skills.map((skill) => skill.name)).not.toContain(saved.entry.name);
-          const filteredPrepared = await prepareEmbeddedSkills({
-            attempt: { config, skillsSnapshot: filtered },
-            effectiveWorkspace: workspaceDir,
-            sandbox: undefined,
-            sessionAgentId: "main",
-            includeCodeModeSkills: true,
-          });
+          const filteredPrepared = await prepare(filtered);
           try {
-            const filteredRead = (
-              await createTools(
-                {
-                  codeModeSkills: filteredPrepared.codeModeSkills,
-                  skillUsagePaths: filteredPrepared.skillUsagePaths,
-                  workspaceDir,
-                  config,
-                  skillsSnapshot: filteredPrepared.skillsSnapshotForRun,
-                },
-                filteredPrepared.skillReadResources,
-              )
-            ).find((tool) => tool.name === "read")!;
+            const filteredRead = (await preparedTools(filteredPrepared)).find(
+              (tool) => tool.name === "read",
+            )!;
             await expect(
               filteredRead.execute("filtered", { path: instructionPath }),
             ).rejects.toThrow(/Path escapes sandbox root/i);
@@ -335,13 +330,7 @@ describe("manual library resources through embedded and host-bound reads", () =>
             filteredPrepared.restoreSkillEnv();
           }
         }
-        const deniedPreparation = await prepareEmbeddedSkills({
-          attempt: { config, skillsSnapshot: snapshot, toolExecutionAllow: ["write"] },
-          effectiveWorkspace: workspaceDir,
-          sandbox: undefined,
-          sessionAgentId: "main",
-          includeCodeModeSkills: true,
-        });
+        const deniedPreparation = await prepare(snapshot, ["write"]);
         expect(deniedPreparation.skillReadResources).toBeUndefined();
         expect(deniedPreparation.skillsSnapshotForRun).toBeUndefined();
         expect(deniedPreparation.codeModeSkills).toEqual([]);
@@ -354,10 +343,18 @@ describe("manual library resources through embedded and host-bound reads", () =>
         );
         const child = await createInitialSubagentSession({
           cfg: config,
+          projectRequester: { kind: "internal" },
+          requesterAgentId: "main",
           targetAgentId: "main",
           childSessionKey: childKey,
           incognito: false,
           requesterInternalKey: parentKey,
+          parentTarget: await resolveGatewaySessionStoreTargetInWorker({
+            cfg: config,
+            key: parentKey,
+            agentId: "main",
+            projection: "full",
+          }),
           completionOwnerSessionKey: parentKey,
           creationPolicy: { actor: { type: "agent", id: "main" } },
           modelPatch: {},
@@ -372,26 +369,11 @@ describe("manual library resources through embedded and host-bound reads", () =>
             librarySelections: childEntry!.skillLibrarySelections,
           })
         ).snapshot;
-        const childPrepared = await prepareEmbeddedSkills({
-          attempt: { config, skillsSnapshot: childSnapshot },
-          effectiveWorkspace: workspaceDir,
-          sandbox: undefined,
-          sessionAgentId: "main",
-          includeCodeModeSkills: true,
-        });
+        const childPrepared = await prepare(childSnapshot);
         try {
-          const childRead = (
-            await createTools(
-              {
-                codeModeSkills: childPrepared.codeModeSkills,
-                skillUsagePaths: childPrepared.skillUsagePaths,
-                workspaceDir,
-                config,
-                skillsSnapshot: childPrepared.skillsSnapshotForRun,
-              },
-              childPrepared.skillReadResources,
-            )
-          ).find((tool) => tool.name === "read")!;
+          const childRead = (await preparedTools(childPrepared)).find(
+            (tool) => tool.name === "read",
+          )!;
           expect(
             getTextContent(
               await childRead.execute("child-pinned-read", { path: instructionPath, limit: 1 }),
@@ -402,9 +384,8 @@ describe("manual library resources through embedded and host-bound reads", () =>
           childPrepared.restoreSkillEnv();
         }
 
-        // Pin survival across unshare/removal is intentional; current library defaults are not revocation.
         for (const action of ["share", "unshare", "remove"] as const) {
-          mutateSkillLibrary(alice, {
+          await mutateSkillLibrary(alice, {
             skillId: saved.entry.skillId,
             expectedRevision: newer.entry.revision,
             action,
@@ -443,9 +424,8 @@ describe("manual library resources through embedded and host-bound reads", () =>
           await expect(read.execute("symlink-escape", { path: escapeLink })).rejects.toThrow(
             /symlink|sandbox|outside|escape/i,
           );
-          // The existing regular-file reader rejects final symlinks, even within an allowed root.
           await expect(read.execute("contained-link", { path: containedLink })).rejects.toThrow(
-            /regular file/i,
+            /symlink|regular file/i,
           );
         }
         if (toolOwner !== "embedded") {

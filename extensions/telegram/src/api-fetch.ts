@@ -12,8 +12,6 @@ type TelegramGetChatResponse = {
   result?: { id?: number | string };
 };
 
-// Shipped runtime API. Internal one-shot callers use resolveTelegramTransport
-// directly so they can close the dispatcher after the response body settles.
 export function resolveTelegramChatLookupFetch(params?: {
   proxyUrl?: string;
   network?: TelegramNetworkConfig;
@@ -37,11 +35,7 @@ export async function lookupTelegramChatId(params: {
   const transport = resolveTelegramTransport(proxyFetch, { network: params.network });
   try {
     return await fetchTelegramChatId({
-      token: params.token,
-      chatId: params.chatId,
-      signal: params.signal,
-      apiRoot: params.apiRoot,
-      timeoutSeconds: params.timeoutSeconds,
+      ...params,
       fetchImpl: transport.fetch,
     });
   } finally {

@@ -1,10 +1,6 @@
-// Parsing for the retired Web Push JSON stores: raw legacy file contents in,
-// validated domain shapes out. Doctor-only, split from
-// state-migrations.web-push.ts which owns detection/claiming/DB import.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
-  createWebPushVapidKeyPair,
   hashWebPushEndpoint,
   isValidWebPushEndpoint,
   isValidWebPushKey,
@@ -98,5 +94,5 @@ export function parseLegacyVapidKeys(raw: string, env: NodeJS.ProcessEnv): Vapid
   ) {
     throw new Error("legacy Web Push VAPID keys are invalid");
   }
-  return createWebPushVapidKeyPair(parsed.publicKey, parsed.privateKey, subject);
+  return { publicKey: parsed.publicKey, privateKey: parsed.privateKey, subject };
 }

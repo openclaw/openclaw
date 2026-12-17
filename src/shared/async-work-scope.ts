@@ -1,33 +1,49 @@
-import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { materializeErrorStack } from "../infra/error-graph-internal.js";
+import "./detached-async-context.js";
+import { runWithAsyncStore } from "./async-store.js";
 import { createDeferredCore } from "./deferred.js";
 import { resolveGlobalSingleton } from "./global-singleton.js";
+import { settlesWithin } from "./settle-within.js";
 
 type AsyncWorkScopeFrame = { scope: AsyncWorkScope; parent?: AsyncWorkScopeFrame };
 
-// Lazy runtime chunks share the context carrier, never the lifetime of its owners.
 const currentWorkScope = resolveGlobalSingleton(
   Symbol.for("openclaw.asyncWorkScope"),
-  () => new AsyncLocalStorage<AsyncWorkScope>(),
+  () => new AsyncLocalStorage<AsyncWorkScope | undefined>(),
 );
-// Keep the shipped owner carrier intact when replacement chunks join a live process.
 const currentWorkScopeAncestry = resolveGlobalSingleton(
   Symbol.for("openclaw.asyncWorkScopeAncestry"),
-  () => new AsyncLocalStorage<AsyncWorkScopeFrame>(),
-);
-const detachedAsyncContext = resolveGlobalSingleton(
-  Symbol.for("openclaw.detachedAsyncContext"),
-  () => new AsyncResource("openclaw.detached-async-context"),
+  () => new AsyncLocalStorage<AsyncWorkScopeFrame | undefined>(),
 );
 
-/** Joins cooperating descendants even when their caller returns a cached value first. */
+export const AsyncWorkScopeClosedError = resolveGlobalSingleton(
+  Symbol.for("openclaw.asyncWorkScopeClosedError"),
+  () =>
+    class ClosedError extends Error {
+      constructor() {
+        super("Async work scope is closed");
+        this.name = "AsyncWorkScopeClosedError";
+      }
+    },
+);
+
 export class AsyncWorkScope {
   private readonly pending = new Set<Promise<unknown>>();
-  private readonly controller = new AbortController();
+  private controller?: AbortController;
   private phase: "open" | "closing" | "closed" = "open";
+  private closedWithReason = false;
 
   constructor(private readonly failures?: Set<unknown>) {}
 
   get signal(): AbortSignal {
+    if (!this.controller) {
+      this.controller = new AbortController();
+      if (this.isClosing) {
+        this.controller.abort();
+        materializeErrorStack(this.controller.signal.reason);
+      }
+    }
     return this.controller.signal;
   }
 
@@ -39,21 +55,30 @@ export class AsyncWorkScope {
     return this.phase !== "open";
   }
 
-  private enter<T>(run: () => T): T {
-    const owner = currentWorkScope.getStore();
-    const ancestry = currentWorkScopeAncestry.getStore();
-    const parent = owner ? (ancestry?.scope === owner ? ancestry : { scope: owner }) : undefined;
-    return currentWorkScopeAncestry.run({ scope: this, parent }, () =>
-      currentWorkScope.run(this, run),
-    );
+  get isRetired(): boolean {
+    return this.isClosing && !this.closedWithReason;
   }
 
-  /** Enters synchronous work without inspecting or assimilating its return value. */
+  private enter<T>(run: () => T): T {
+    const owner = currentWorkScope.getStore();
+    if (owner === this) {
+      return run();
+    }
+    const ancestry = currentWorkScopeAncestry.getStore();
+    const parent = owner ? (ancestry?.scope === owner ? ancestry : { scope: owner }) : undefined;
+    return runWithAsyncStore(currentWorkScope, this, () => {
+      currentWorkScopeAncestry.enterWith({ scope: this, parent });
+      return run();
+    });
+  }
+
   run<T>(run: () => T): T {
     if (this.phase === "closed") {
-      throw new Error("Async work scope is closed");
+      throw new AsyncWorkScopeClosedError();
     }
-    // Synchronous work is removed in finally and needs no promise cleanup reactions.
+    if (this.pending.size > 0) {
+      return this.enter(run);
+    }
     const operation = createDeferredCore();
     this.pending.add(operation.promise);
     try {
@@ -66,11 +91,20 @@ export class AsyncWorkScope {
 
   track<T>(run: () => T | Promise<T>): Promise<T> {
     if (this.phase === "closed") {
-      return Promise.reject(new Error("Async work scope is closed"));
+      return Promise.reject(new AsyncWorkScopeClosedError());
     }
-    // Register before invoking without delaying received node results behind
-    // a subsequent socket-close event. Async descendants inherit this exact owner.
-    const operation = this.registerWork<T>();
+    const operation = createDeferredCore<T>();
+    this.pending.add(operation.promise);
+    void operation.promise.then(
+      () => this.pending.delete(operation.promise),
+      (error: unknown) => {
+        this.pending.delete(operation.promise);
+        if (this.failures) {
+          materializeErrorStack(error);
+          this.failures.add(error);
+        }
+      },
+    );
     try {
       operation.resolve(this.enter(run));
     } catch (error) {
@@ -79,28 +113,20 @@ export class AsyncWorkScope {
     return operation.promise;
   }
 
-  private registerWork<T>() {
-    const operation = createDeferredCore<T>();
-    this.pending.add(operation.promise);
-    void operation.promise.then(
-      () => this.pending.delete(operation.promise),
-      (error: unknown) => {
-        this.pending.delete(operation.promise);
-        this.failures?.add(error);
-      },
-    );
-    return operation;
-  }
-
   beginClose(reason?: unknown): void {
     if (this.phase !== "open") {
       return;
     }
     this.phase = "closing";
-    this.controller.abort(reason);
+    this.closedWithReason = reason !== undefined;
+    const controller =
+      reason === undefined ? this.controller : (this.controller ??= new AbortController());
+    if (controller) {
+      controller.abort(reason);
+      materializeErrorStack(controller.signal.reason);
+    }
   }
 
-  /** Starts the next phase in the same continuation that observes settled pending work. */
   runWhenIdle<T>(run: () => T | Promise<T>): Promise<T> {
     return AsyncWorkScope.runWhenAllIdle(
       () => [this],
@@ -108,7 +134,6 @@ export class AsyncWorkScope {
     );
   }
 
-  /** Reselects owners so work admitted into a later phase is not mistaken for earlier work. */
   static async runWhenAllIdle<T>(
     selectScopes: () => readonly AsyncWorkScope[],
     run: () => T | Promise<T>,
@@ -123,7 +148,6 @@ export class AsyncWorkScope {
 
   async drain(): Promise<void> {
     this.beginClose();
-    // An admitted parent can register a cleanup tail while it settles.
     while (this.pending.size > 0) {
       await Promise.allSettled(this.pending);
     }
@@ -131,14 +155,108 @@ export class AsyncWorkScope {
   }
 }
 
-/** Inspect retained scopes by identity, including instances created by a released runtime. */
+export const GatewayRetainedWorkTimeoutError = resolveGlobalSingleton(
+  Symbol.for("openclaw.gatewayRetainedWorkTimeoutError"),
+  () =>
+    class RetainedWorkTimeoutError extends Error {
+      constructor() {
+        super("Retained Gateway work did not settle after abort; resources remain retained");
+      }
+    },
+);
+
+export class GatewayRetainedWorkScope {
+  private work = new AsyncWorkScope();
+  private readonly scopes = new Set([this.work]);
+  private gateways = 0;
+  private closing = false;
+
+  constructor(
+    private readonly assertSettled?: () => void,
+    private readonly escalation?: { abortPendingAfterMs: () => number; reason: string },
+  ) {}
+
+  get scope(): AsyncWorkScope {
+    return this.work;
+  }
+
+  get isClosing(): boolean {
+    return this.closing;
+  }
+
+  get hasGateways(): boolean {
+    return this.gateways > 0;
+  }
+
+  reopen(): void {
+    this.work = new AsyncWorkScope();
+    this.scopes.add(this.work);
+    this.closing = false;
+  }
+
+  private async drain(scope: AsyncWorkScope): Promise<void> {
+    const settlement = AsyncWorkScope.runWhenAllIdle(
+      () => [scope],
+      async () => {
+        await scope.drain();
+        this.assertSettled?.();
+        this.scopes.delete(scope);
+      },
+    );
+    if (!this.escalation) {
+      return settlement;
+    }
+    const graceMs = this.escalation.abortPendingAfterMs();
+    if (await settlesWithin(settlement, graceMs)) {
+      return;
+    }
+    if (!scope.isClosing) {
+      console.warn(this.escalation.reason);
+      scope.beginClose(new Error(this.escalation.reason));
+    }
+    if (!(await settlesWithin(settlement, graceMs))) {
+      throw new GatewayRetainedWorkTimeoutError();
+    }
+  }
+
+  beginDrainAll(): Promise<void[]> {
+    this.closing = true;
+    return Promise.all([...this.scopes].map((scope) => this.drain(scope)));
+  }
+
+  retainGateway() {
+    if (this.closing) {
+      this.reopen();
+    }
+    this.gateways += 1;
+    let released = false;
+    let pending: Promise<void> | undefined;
+    const beginClose = () => {
+      if (!released) {
+        released = true;
+        if (--this.gateways === 0) {
+          this.closing = true;
+          pending = this.drain(this.work);
+          void pending.catch(() => {});
+        }
+      }
+    };
+    return {
+      beginClose,
+      drain: () => {
+        beginClose();
+        return pending ?? Promise.resolve();
+      },
+    };
+  }
+}
+
 export function isAsyncWorkScopeActiveHere(scope: AsyncWorkScope): boolean {
   const owner = currentWorkScope.getStore();
   if (owner === scope) {
     return true;
   }
   const ancestry = currentWorkScopeAncestry.getStore();
-  // Released detach helpers clear only the owner carrier.
   if (!owner || ancestry?.scope !== owner) {
     return false;
   }
@@ -150,74 +268,32 @@ export function isAsyncWorkScopeActiveHere(scope: AsyncWorkScope): boolean {
   return false;
 }
 
-/** Outside a managed scope, the returned promise remains the caller's responsibility. */
 export async function trackAsyncWork<T>(run: () => T | Promise<T>): Promise<T> {
   const scope = currentWorkScope.getStore();
   return await (scope ? scope.track(run) : run());
 }
 
-/** Captures only work ownership, never the caller's authorization or other async context. */
 export function captureAsyncWorkTracker(): typeof trackAsyncWork {
   const scope = currentWorkScope.getStore();
   return async (run) => await (scope ? scope.track(run) : runOutsideAsyncWorkScope(run));
 }
 
-/** Starts work its caller does not own, so the caller's scope neither waits for it nor closes under it. */
 export function runOutsideAsyncWorkScope<T>(run: () => T): T {
-  return currentWorkScope.exit(() => currentWorkScopeAncestry.exit(run));
+  if (currentWorkScope.getStore() === undefined) {
+    return currentWorkScopeAncestry.getStore() === undefined
+      ? run()
+      : currentWorkScopeAncestry.exit(run);
+  }
+  return runWithAsyncStore(currentWorkScope, undefined, () => {
+    currentWorkScopeAncestry.enterWith(undefined);
+    return run();
+  });
 }
 
-/** Runs under the context-free async root initialized before managed work can begin. */
-export function runInDetachedAsyncContext<T>(run: () => T): T {
-  return detachedAsyncContext.runInAsyncScope(run);
+export function runOutsideRetiredAsyncWorkScope<T>(run: () => T): T {
+  return currentWorkScope.getStore()?.isRetired ? runOutsideAsyncWorkScope(run) : run();
 }
 
 export function getAsyncWorkSignal(): AbortSignal | undefined {
   return currentWorkScope.getStore()?.signal;
-}
-
-/** Preserves cancellation context until cooperating work ends, without delaying its result. */
-export async function runWithTrackedCancellation<T>(
-  signal: AbortSignal,
-  run: (signal: AbortSignal) => T | Promise<T>,
-): Promise<T> {
-  const parentWork = currentWorkScope.getStore();
-  if (!parentWork) {
-    return await run(signal);
-  }
-  const result = createDeferredCore<T>();
-  // The parent owns cleanup before invocation, but the caller only waits for its result.
-  void parentWork
-    .track(async () => {
-      const work = new AsyncWorkScope();
-      const controller = new AbortController();
-      const context = work.run(() => AsyncLocalStorage.snapshot());
-      const abort = () => context(() => controller.abort(signal.reason));
-      const closeWork = () => context(() => work.beginClose(parentWork.signal.reason));
-      signal.addEventListener("abort", abort, { once: true });
-      parentWork.signal.addEventListener("abort", closeWork, { once: true });
-      if (signal.aborted) {
-        abort();
-      }
-      if (parentWork.signal.aborted) {
-        closeWork();
-      }
-      try {
-        result.resolve(await work.track(() => run(controller.signal)));
-      } catch (error) {
-        result.reject(error);
-      } finally {
-        try {
-          await AsyncWorkScope.runWhenAllIdle(
-            () => [work],
-            () => context(() => work.drain()),
-          );
-        } finally {
-          signal.removeEventListener("abort", abort);
-          parentWork.signal.removeEventListener("abort", closeWork);
-        }
-      }
-    })
-    .catch(result.reject);
-  return await result.promise;
 }

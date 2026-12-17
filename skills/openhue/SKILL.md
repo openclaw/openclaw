@@ -41,7 +41,7 @@ Use when:
 Do not use when:
 
 - Non-Hue smart devices (other brands) -> not supported
-- HomeKit scenes or Shortcuts -> use Apple's ecosystem
+- HomeKit scenes or Shortcuts -> use Apple's Home app or Shortcuts
 - TV or entertainment system control
 - Thermostat or HVAC
 - Smart plugs (unless Hue smart plugs)
@@ -66,7 +66,7 @@ openhue set light "Bedroom Lamp" --off
 # Brightness (0-100)
 openhue set light "Bedroom Lamp" --on --brightness 50
 
-# Color temperature (warm to cool: 153-500 mirek)
+# Color temperature (cool to warm: 153-500 mirek)
 openhue set light "Bedroom Lamp" --on --temperature 300
 
 # Color (by name or hex)

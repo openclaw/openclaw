@@ -9,25 +9,33 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
+private val wearTextContentTypes =
+  setOf<JsonElement>(JsonPrimitive("text"), JsonPrimitive("input_text"), JsonPrimitive("output_text"))
+
 internal fun wearReplyText(source: JsonObject): String =
   when (val content = source["content"]) {
+    is JsonPrimitive -> content.contentOrNull.orEmpty()
+    is JsonArray -> content.mapNotNull { it.wearTextPart() }.joinToString("\n")
+    else -> ""
+  }
+
+internal fun JsonElement.wearTextPart(includeNonText: Boolean = false): String? =
+  when (this) {
     is JsonPrimitive -> {
-      content.contentOrNull.orEmpty()
+      contentOrNull
     }
 
-    is JsonArray -> {
-      content
-        .mapNotNull { part ->
-          when (part) {
-            is JsonPrimitive -> part.contentOrNull
-            is JsonObject -> if (part["type"] == null || part["type"] == JsonPrimitive("text")) (part["text"] as? JsonPrimitive)?.contentOrNull else null
-            else -> null
-          }
-        }.joinToString("\n")
+    is JsonObject -> {
+      val type = this["type"]
+      if (includeNonText || type == null || type in wearTextContentTypes) {
+        (this["text"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+      } else {
+        null
+      }
     }
 
     else -> {
-      ""
+      null
     }
   }
 
@@ -45,13 +53,7 @@ internal fun wearReplyIsTruncated(
   val content = source["content"]
   val texts =
     if (content is JsonArray) {
-      content.mapNotNull {
-        when (it) {
-          is JsonPrimitive -> it.contentOrNull
-          is JsonObject -> (it["text"] as? JsonPrimitive)?.contentOrNull
-          else -> null
-        }
-      }
+      content.mapNotNull { it.wearTextPart(includeNonText = true) }
     } else {
       listOf(wearReplyText(source))
     }

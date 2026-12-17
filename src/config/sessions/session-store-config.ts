@@ -56,8 +56,6 @@ export function isSameFixedSessionStoreConfig(
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code !== "ENOENT" && code !== "ENOTDIR") {
-      // An unresolved target may still alias the owned store. Treat that
-      // ambiguity as owned so callers fail closed instead of admitting a writer.
       return true;
     }
   }
@@ -75,10 +73,5 @@ export function isSameFixedSessionStoreConfig(
   }
   const sourceCaseInsensitive = tryResolvePathCaseInsensitive(sourceIdentity);
   const targetCaseInsensitive = tryResolvePathCaseInsensitive(targetIdentity);
-  if (sourceCaseInsensitive === false || targetCaseInsensitive === false) {
-    return false;
-  }
-  // Case-equivalent missing paths are owned when the filesystem folds case or
-  // when probing cannot prove that the future paths will remain distinct.
-  return true;
+  return sourceCaseInsensitive !== false && targetCaseInsensitive !== false;
 }

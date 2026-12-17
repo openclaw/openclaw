@@ -19,8 +19,6 @@ import { z } from "zod";
 import { slackChannelConfigUiHints } from "./config-ui-hints.js";
 
 const SecretInputSchema = buildSecretInputSchema();
-// Match the default per-file AGENTS.md bootstrap budget so one presence wake
-// cannot inject more operator guidance than a normal workspace instruction file.
 const SLACK_PRESENCE_EVENT_PROMPT_MAX_CHARS = 20_000;
 
 const SlackStreamingProgressSchema = ChannelStreamingProgressSchema.extend({
@@ -31,13 +29,6 @@ const SlackStreamingConfigSchema = ChannelPreviewStreamingConfigSchema.extend({
   nativeTransport: z.boolean().optional(),
   progress: SlackStreamingProgressSchema.optional(),
 }).strict();
-const SlackDmSchema = z
-  .object({
-    enabled: z.boolean().optional(),
-    groupEnabled: z.boolean().optional(),
-    groupChannels: z.array(z.union([z.string(), z.number()])).optional(),
-  })
-  .strict();
 
 const SlackPresenceEventsSchema = z
   .object({
@@ -48,6 +39,7 @@ const SlackPresenceEventsSchema = z
 
 const SlackChannelSchema = buildGroupEntrySchema(
   {
+    requireMentionInBotThreads: z.boolean().optional(),
     ignoreOtherMentions: z.boolean().optional(),
     replyToMode: ReplyToModeSchema.optional(),
     allowBots: buildChannelAllowBotsSchema({ allowMentions: true }),
@@ -84,7 +76,7 @@ const SlackRelaySchema = z
 
 const SlackIdentitySchema = z.enum(["bot", "user"]);
 
-const { accountShape, rootPolicyShape } = buildChannelAccountSchemaParts({
+const { accountShape, rootPolicyShape, groupDmShape } = buildChannelAccountSchemaParts({
   omit: ["groupAllowFrom"],
   streaming: SlackStreamingConfigSchema.optional(),
 });
@@ -108,6 +100,7 @@ const SlackAccountSchema = z
     botLoopProtection: ChannelBotLoopProtectionSchema.optional(),
     dangerouslyAllowNameMatching: ChannelDangerouslyAllowNameMatchingSchema,
     requireMention: z.boolean().optional(),
+    requireMentionInBotThreads: z.boolean().optional(),
     implicitMentions: ChannelImplicitMentionsSchema.optional(),
     unfurlLinks: z.boolean().optional(),
     unfurlMedia: z.boolean().optional(),
@@ -123,6 +116,7 @@ const SlackAccountSchema = z
       .object({
         reactions: z.boolean().optional(),
         messages: z.boolean().optional(),
+        channels: z.boolean().optional(),
         pins: z.boolean().optional(),
         search: z.boolean().optional(),
         permissions: z.boolean().optional(),
@@ -141,7 +135,7 @@ const SlackAccountSchema = z
       })
       .strict()
       .optional(),
-    dm: SlackDmSchema.optional(),
+    dm: z.strictObject(groupDmShape).optional(),
     channels: z.record(z.string(), SlackChannelSchema.optional()).optional(),
     typingReaction: z.string().optional(),
   })
@@ -156,8 +150,6 @@ function validateSlackSigningSecretRequirements(
   ctx: z.RefinementCtx,
 ): void {
   const baseMode = value.mode ?? "socket";
-  // Named accounts own their inherited HTTP credentials; only an implicit
-  // default account needs a separate root signing secret.
   const hasImplicitRootAccount = Object.keys(value.accounts ?? {}).length === 0;
   if (
     baseMode === "http" &&

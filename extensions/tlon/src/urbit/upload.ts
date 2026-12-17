@@ -1,19 +1,18 @@
-/**
- * Upload an image from a URL to Tlon storage.
- */
 import { bufferToBlobPart } from "openclaw/plugin-sdk/blob-runtime";
-import { MAX_IMAGE_BYTES, readRemoteMediaBuffer } from "openclaw/plugin-sdk/media-runtime";
+import {
+  buildOutboundMediaLoadOptions,
+  MAX_IMAGE_BYTES,
+  readRemoteMediaBuffer,
+  type OutboundMediaAccess,
+} from "openclaw/plugin-sdk/media-runtime";
 import { TLON_MEDIA_FETCH_TIMEOUTS } from "../media-fetch-timeouts.js";
 import { type ClientConfig, uploadFile } from "../tlon-api.js";
 
-/**
- * Fetch an image from a URL and upload it to Tlon storage.
- * Falls back to the original URL on error, but only after a bounded download when a cap is set.
- */
 export async function uploadImageFromUrl(
   imageUrl: string,
   clientConfig: ClientConfig,
   maxBytes?: number,
+  mediaAccess?: OutboundMediaAccess,
 ): Promise<string> {
   let sourceSizeVerified = false;
   const assertCurrent = clientConfig.assertDirectAdapterHandoff;
@@ -29,7 +28,6 @@ export async function uploadImageFromUrl(
       }
     : undefined;
   try {
-    // Validate URL is http/https before fetching
     const url = new URL(imageUrl);
     if (url.protocol !== "http:" && url.protocol !== "https:") {
       throw new Error("Tlon image URL must use HTTP or HTTPS");
@@ -39,7 +37,7 @@ export async function uploadImageFromUrl(
       url: imageUrl,
       maxBytes: Math.min(maxBytes ?? MAX_IMAGE_BYTES, MAX_IMAGE_BYTES),
       ...TLON_MEDIA_FETCH_TIMEOUTS,
-      ssrfPolicy: undefined,
+      ssrfPolicy: buildOutboundMediaLoadOptions({ mediaAccess }).ssrfPolicy,
       beforeRequest,
       requestInit: { method: "GET" },
     });
@@ -48,11 +46,11 @@ export async function uploadImageFromUrl(
     const contentType = fetched.contentType || "image/png";
     const blob = new Blob([bufferToBlobPart(fetched.buffer)], { type: contentType });
 
-    // Extract filename from URL or use a default
-    const urlPath = new URL(imageUrl).pathname;
-    const fileName = urlPath.split("/").pop() || `upload-${Date.now()}.png`;
+    const fileName =
+      fetched.fileName?.trim() ||
+      url.pathname.split("/").pop()?.trim() ||
+      `upload-${Date.now()}.png`;
 
-    // Upload to Tlon storage
     const result = await uploadFile(
       { blob, fileName, contentType },
       { ...clientConfig, assertDirectAdapterHandoff: beforeRequest },
@@ -60,12 +58,10 @@ export async function uploadImageFromUrl(
 
     return result.url;
   } catch (err) {
-    // Media fetching can wrap the assertion error; never turn it into a URL fallback.
     if (authorityRejection) {
       throw authorityRejection.error;
     }
     assertCurrent?.();
-    // Preserve link fallback only when it cannot bypass an operator's byte cap.
     if (maxBytes !== undefined && !sourceSizeVerified) {
       throw err;
     }

@@ -108,14 +108,6 @@ public struct SkillRequirements: Codable, Sendable {
         self.os = os
     }
 
-    private enum CodingKeys: String, CodingKey {
-        case bins
-        case anyBins
-        case env
-        case config
-        case os
-    }
-
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.bins = try container.decode([String].self, forKey: .bins)
@@ -150,8 +142,6 @@ public struct ClawHubInstalledSkillLink: Codable, Sendable {
     public let valid: Bool
     public let slug: String?
     public let ownerHandle: String?
-    /// Exact reference this skill was installed from. The Gateway records the canonical slug and
-    /// this separately, so an install-only source stays identifiable after install.
     public let requestedReference: String?
     public let installedVersion: String?
     public let reason: String?

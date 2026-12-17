@@ -1,6 +1,4 @@
-/** Immutable decision facts for action boundaries without an owner-native record. */
-import type { DatabaseSync } from "node:sqlite";
-import { sql, type Selectable } from "kysely";
+import type { Selectable } from "kysely";
 import { validateDecisionReceiptV1 } from "../../packages/gateway-protocol/src/audit-run-validators.js";
 import type { DecisionReceiptV1 } from "../../packages/gateway-protocol/src/schema/audit-run.js";
 import {
@@ -8,6 +6,7 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "../infra/kysely-sync.js";
+import type { EngineConnection } from "../infra/sql-connection.js";
 import { normalizeSqliteNumber } from "../infra/sqlite-number.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";
@@ -17,7 +16,8 @@ import {
   type OpenClawStateDatabase,
   type OpenClawStateDatabaseOptions,
 } from "../state/openclaw-state-db.js";
-import { createOpenClawStateSchemaEnsurer } from "../state/openclaw-state-feature-schema.js";
+import { createOpenClawStateSchemaEnsurer } from "../state/openclaw-state-feature-schema-ensure.js";
+import { createAuditRetentionPruner } from "./audit-retention-cache.js";
 
 type ExecutionDecisionDatabase = Pick<
   OpenClawStateKyselyDatabase,
@@ -25,7 +25,6 @@ type ExecutionDecisionDatabase = Pick<
 >;
 type ExecutionDecisionRow = Selectable<OpenClawStateKyselyDatabase["execution_decision_facts"]>;
 type ExecutionDecisionMetadataRow = Omit<ExecutionDecisionRow, "receipt_json"> & {
-  receipt_rowid: number;
   payload_bytes: number;
   bounded_receipt_json: string | null;
 };
@@ -46,9 +45,15 @@ const EXECUTION_DECISION_FACT_MAX_ROWS = 250_000;
 const EXECUTION_DECISION_FACT_PRUNE_BATCH_ROWS = 1_024;
 const EXECUTION_DECISION_FACT_SUMMARY_MAX_ROWS = 128;
 const EXECUTION_DECISION_SELECTOR_PREFIX = "decision-fact:";
+const EXECUTION_DECISION_CURSOR_RETAINED_ERROR = "execution decision cursor is no longer retained";
 
 const ensureExecutionDecisionFactSchema = createOpenClawStateSchemaEnsurer({
   table: "execution_decision_facts",
+  indexes: [
+    "execution_decision_facts_cursor_id_idx",
+    "execution_decision_facts_context_occurred_idx",
+    "execution_decision_facts_run_occurred_idx",
+  ],
   endMarker: "  ON execution_decision_facts (run_id, occurred_at, receipt_id);\n",
   operationLabel: "audit.execution-decision.schema.ensure",
 });
@@ -58,7 +63,7 @@ type ExecutionDecisionFactOptions = OpenClawStateDatabaseOptions & {
   limits?: { maxRows: number; pruneBatchRows: number };
 };
 
-function decisionDb(db: DatabaseSync) {
+function decisionDb(db: EngineConnection) {
   return getNodeSqliteKysely<ExecutionDecisionDatabase>(db);
 }
 
@@ -136,7 +141,10 @@ function unknownDecisionReceipt(
 
 type ExecutionDecisionContext = Pick<DecisionReceiptV1, "contextId" | "executionId" | "runId">;
 
-function hasExactExecutionContext(db: DatabaseSync, context: ExecutionDecisionContext): boolean {
+function hasExactExecutionContext(
+  db: EngineConnection,
+  context: ExecutionDecisionContext,
+): boolean {
   if (!tableExists(db, "execution_identity_contexts")) {
     return false;
   }
@@ -153,7 +161,7 @@ function hasExactExecutionContext(db: DatabaseSync, context: ExecutionDecisionCo
   );
 }
 
-function deleteExpiredDecisionFacts(db: DatabaseSync, now: number, limit: number) {
+function deleteExpiredDecisionFacts(db: EngineConnection, now: number, limit: number) {
   const kysely = decisionDb(db);
   const expiredIds = kysely
     .selectFrom("execution_decision_facts")
@@ -168,37 +176,50 @@ function deleteExpiredDecisionFacts(db: DatabaseSync, now: number, limit: number
   );
 }
 
-function pruneDecisionFactsAfterInsert(
-  db: DatabaseSync,
-  now: number,
-  limits: { maxRows: number; pruneBatchRows: number },
-): void {
+function readDecisionFactCount(db: EngineConnection): number {
+  const row = executeSqliteQueryTakeFirstSync(
+    db,
+    decisionDb(db)
+      .selectFrom("execution_decision_facts")
+      .select((eb) => eb.fn.countAll<number>().as("count")),
+  );
+  return normalizeSqliteNumber(row?.count ?? null) ?? 0;
+}
+
+function readOldestDecisionFactOccurredAt(db: EngineConnection): number | undefined {
+  const row = executeSqliteQueryTakeFirstSync(
+    db,
+    decisionDb(db)
+      .selectFrom("execution_decision_facts")
+      .select((eb) => eb.fn.min<number | null>("occurred_at").as("oldest")),
+  );
+  return normalizeSqliteNumber(row?.oldest ?? null);
+}
+
+function deleteOverflowDecisionFacts(db: EngineConnection, limit: number) {
   const kysely = decisionDb(db);
-  const expired = deleteExpiredDecisionFacts(db, now, limits.pruneBatchRows);
-  const remaining = Math.max(0, limits.pruneBatchRows - Number(expired.numAffectedRows ?? 0n));
-  if (remaining === 0) {
-    return;
-  }
-  const retainedIds = kysely
-    .selectFrom("execution_decision_facts")
-    .select("receipt_id")
-    .orderBy("occurred_at", "desc")
-    .orderBy("receipt_id", "desc")
-    .limit(limits.maxRows);
   const overflowIds = kysely
     .selectFrom("execution_decision_facts")
     .select("receipt_id")
-    .where("receipt_id", "not in", retainedIds)
     .orderBy("occurred_at", "asc")
     .orderBy("receipt_id", "asc")
-    .limit(remaining);
-  executeSqliteQuerySync(
+    .limit(limit);
+  return executeSqliteQuerySync(
     db,
     kysely.deleteFrom("execution_decision_facts").where("receipt_id", "in", overflowIds),
   );
 }
 
-/** Record one immutable fact only when its action owner has no native durable record. */
+const decisionFactRetentionPruner = createAuditRetentionPruner({
+  retentionMs: EXECUTION_DECISION_FACT_RETENTION_MS,
+  readRowCount: readDecisionFactCount,
+  readOldestTimestamp: readOldestDecisionFactOccurredAt,
+  deleteExpired: (db, now, limit) =>
+    Number(deleteExpiredDecisionFacts(db, now, limit).numAffectedRows ?? 0n),
+  deleteOverflow: (db, limit) =>
+    Number(deleteOverflowDecisionFacts(db, limit).numAffectedRows ?? 0n),
+});
+
 export function recordExecutionDecisionFactInDatabase(
   receipt: unknown,
   options: ExecutionDecisionFactOptions & { database: OpenClawStateDatabase },
@@ -219,13 +240,10 @@ export function recordExecutionDecisionFactInDatabase(
     throw new Error("execution decision fact exceeds 16 KiB");
   }
   ensureExecutionDecisionFactSchema(options);
+  decisionFactRetentionPruner.prepare(opened.db);
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
       const kysely = decisionDb(db);
-      // The context is the authoritative tuple owner; reread it inside the commit section.
-      if (!hasExactExecutionContext(db, receipt)) {
-        throw new Error("execution decision fact requires an exact retained execution context");
-      }
       const existing = executeSqliteQueryTakeFirstSync(
         db,
         kysely
@@ -241,7 +259,14 @@ export function recordExecutionDecisionFactInDatabase(
       }
       executeSqliteQuerySync(
         db,
-        kysely.insertInto("execution_decision_facts").values({
+        kysely.insertInto("execution_decision_facts").values((eb) => ({
+          cursor_id: eb
+            .selectFrom("execution_decision_facts")
+            .select((inner) =>
+              inner(inner.fn.coalesce(inner.fn.max<number>("cursor_id"), inner.val(0)), "+", 1).as(
+                "cursor_id",
+              ),
+            ),
           receipt_id: receipt.receiptId,
           context_id: receipt.contextId,
           execution_id: receipt.executionId,
@@ -256,11 +281,12 @@ export function recordExecutionDecisionFactInDatabase(
           occurred_at: receipt.occurredAt,
           receipt_bytes: receiptBytes,
           receipt_json: receiptJson,
-        }),
+        })),
       );
-      pruneDecisionFactsAfterInsert(
+      decisionFactRetentionPruner.pruneAfterInsert(
         db,
         options.now ?? Date.now(),
+        receipt.occurredAt,
         options.limits ?? {
           maxRows: EXECUTION_DECISION_FACT_MAX_ROWS,
           pruneBatchRows: EXECUTION_DECISION_FACT_PRUNE_BATCH_ROWS,
@@ -273,37 +299,27 @@ export function recordExecutionDecisionFactInDatabase(
   );
 }
 
-function retainedDecisionFactsForContextQuery(db: DatabaseSync, contextId: string, now: number) {
+function retainedDecisionFactsForContextQuery(
+  db: EngineConnection,
+  contextId: string,
+  now: number,
+) {
   return decisionDb(db)
     .selectFrom("execution_decision_facts")
     .where("context_id", "=", contextId)
     .where("occurred_at", ">=", now - EXECUTION_DECISION_FACT_RETENTION_MS);
 }
 
-function executionDecisionRowId() {
-  return /* kysely-allow-raw: SQLite rowid keeps the external cursor compact while the indexed receipt id remains the query key. */ sql<number>`execution_decision_facts.rowid`;
-}
-
-function executionDecisionPayloadBytes() {
-  return /* kysely-allow-raw: SQLite byte length excludes oversized retained receipt JSON before materialization. */ sql<number>`length(CAST(execution_decision_facts.receipt_json AS BLOB))`;
-}
-
-function executionDecisionBoundedPayload() {
-  return /* kysely-allow-raw: one page snapshot returns bounded payload bytes beside the owning rowid. */ sql<
-    string | null
-  >`CASE WHEN length(CAST(execution_decision_facts.receipt_json AS BLOB)) <= ${EXECUTION_DECISION_FACT_MAX_BYTES} THEN execution_decision_facts.receipt_json ELSE NULL END`;
-}
-
 function executionDecisionSelectorId(row: ExecutionDecisionMetadataRow): string {
-  const rowId = normalizeSqliteNumber(row.receipt_rowid);
+  const rowId = normalizeSqliteNumber(row.cursor_id);
   if (rowId === undefined || rowId < 1) {
-    throw new Error("invalid execution decision fact rowid");
+    throw new Error("invalid execution decision fact cursor id");
   }
   return `${EXECUTION_DECISION_SELECTOR_PREFIX}${rowId}`;
 }
 
 function retainedDecisionFactMetadata(params: {
-  db: DatabaseSync;
+  db: EngineConnection;
   contextId: string;
   now: number;
   after?: ExecutionDecisionFactCursor;
@@ -316,13 +332,13 @@ function retainedDecisionFactMetadata(params: {
         decisionDb(params.db)
           .selectFrom("execution_decision_facts")
           .select(["receipt_id", "occurred_at"])
-          .where(executionDecisionRowId(), "=", params.after.rowId)
+          .where("cursor_id", "=", params.after.rowId)
           .where("context_id", "=", params.contextId)
           .where("occurred_at", "=", params.after.occurredAt),
       )
     : undefined;
   if (params.after && !boundary) {
-    throw new Error("execution decision cursor is no longer retained");
+    throw new Error(EXECUTION_DECISION_CURSOR_RETAINED_ERROR);
   }
   return executeSqliteQuerySync(
     params.db,
@@ -339,6 +355,7 @@ function retainedDecisionFactMetadata(params: {
         ),
       )
       .select([
+        "cursor_id",
         "receipt_id",
         "context_id",
         "execution_id",
@@ -353,11 +370,19 @@ function retainedDecisionFactMetadata(params: {
         "occurred_at",
         "receipt_bytes",
       ])
-      .select([
-        executionDecisionRowId().as("receipt_rowid"),
-        executionDecisionPayloadBytes().as("payload_bytes"),
-        executionDecisionBoundedPayload().as("bounded_receipt_json"),
-      ])
+      .select((eb) => {
+        const payloadBytes = eb.fn<number>("octet_length", ["receipt_json"]);
+        return [
+          payloadBytes.as("payload_bytes"),
+          eb
+            .case()
+            .when(payloadBytes, "<=", EXECUTION_DECISION_FACT_MAX_BYTES)
+            .then(eb.ref("receipt_json"))
+            .else(null)
+            .end()
+            .as("bounded_receipt_json"),
+        ];
+      })
       .orderBy("occurred_at", "asc")
       .orderBy("receipt_id", "asc")
       .$if(params.offset !== undefined, (query) => query.offset(params.offset!))
@@ -401,9 +426,8 @@ function projectDecisionMetadata(
     : unknownDecisionReceipt(metadata, "decision_fact_record_corrupt", "decision.fact.valid");
 }
 
-/** Summarize at most 128 owner rows; the 129th makes coverage explicitly unknown. */
 export function summarizeExecutionDecisionFactsForContextInDatabase(
-  db: DatabaseSync,
+  db: EngineConnection,
   params: {
     context: ExecutionDecisionContext;
     now?: number;
@@ -426,8 +450,6 @@ export function summarizeExecutionDecisionFactsForContextInDatabase(
   if (count === 0) {
     return { count: 0, missingEvidence: [] };
   }
-  // Whole-set coverage stays conservative without parsing an unbounded
-  // collection of retained JSON receipts on the Gateway event loop.
   if (count > EXECUTION_DECISION_FACT_SUMMARY_MAX_ROWS) {
     return {
       count,
@@ -455,7 +477,7 @@ export function summarizeExecutionDecisionFactsForContextInDatabase(
 }
 
 export function hasExecutionDecisionFactsForRunInDatabase(
-  db: DatabaseSync,
+  db: EngineConnection,
   params: {
     runId: string;
     now?: number;
@@ -482,7 +504,7 @@ export function hasExecutionDecisionFactsForRunInDatabase(
 }
 
 export function pageExecutionDecisionFactsForContextInDatabase(
-  db: DatabaseSync,
+  db: EngineConnection,
   params: {
     context: ExecutionDecisionContext;
     after?: ExecutionDecisionFactCursor;
@@ -492,6 +514,9 @@ export function pageExecutionDecisionFactsForContextInDatabase(
   },
 ): ExecutionDecisionFactPage {
   if (!tableExists(db, "execution_decision_facts")) {
+    if (params.after) {
+      throw new Error(EXECUTION_DECISION_CURSOR_RETAINED_ERROR);
+    }
     return { entries: [], receipts: [] };
   }
   const metadataRows = retainedDecisionFactMetadata({
@@ -515,14 +540,13 @@ export function pageExecutionDecisionFactsForContextInDatabase(
       ? {
           nextCursor: {
             occurredAt: normalizeSqliteNumber(last.occurred_at) ?? 0,
-            rowId: last.receipt_rowid,
+            rowId: last.cursor_id,
           },
         }
       : {}),
   };
 }
 
-/** Delete one bounded batch without creating the optional table. */
 export function pruneExpiredExecutionDecisionFactsInDatabase(params: {
   now?: number;
   database: OpenClawStateDatabaseOptions & { database: OpenClawStateDatabase };
@@ -533,14 +557,16 @@ export function pruneExpiredExecutionDecisionFactsInDatabase(params: {
     return 0;
   }
   return runOpenClawStateWriteTransaction(
-    ({ db }) =>
-      Number(
+    ({ db }) => {
+      decisionFactRetentionPruner.invalidate(db);
+      return Number(
         deleteExpiredDecisionFacts(
           db,
           params.now ?? Date.now(),
           EXECUTION_DECISION_FACT_PRUNE_BATCH_ROWS,
         ).numAffectedRows ?? 0n,
-      ),
+      );
+    },
     { ...databaseOptions, database },
     { operationLabel: "audit.execution-decision.maintenance" },
   );

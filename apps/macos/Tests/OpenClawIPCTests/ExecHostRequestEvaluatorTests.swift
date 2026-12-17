@@ -4,6 +4,29 @@ import Testing
 @testable import OpenClaw
 
 struct ExecHostRequestEvaluatorTests {
+    @Test func `host policy rejects permanent approvals but permits one-time execution`() {
+        let context = Self.makeContext(
+            security: .allowlist,
+            ask: .onMiss,
+            allowAlways: false,
+            allowlistSatisfied: false,
+            boundCommand: ["/usr/bin/echo", "hi"],
+            allowAlwaysPatterns: [ExecAllowAlwaysPattern(pattern: "/usr/bin/echo")])
+        #expect(!context.canPersistAllowAlways)
+        switch ExecHostRequestEvaluator.evaluate(context: context, approvalDecision: .allowAlways) {
+        case let .deny(error):
+            #expect(error.reason == "allow-always-disabled")
+        default:
+            Issue.record("expected disabled permanent approval to be rejected")
+        }
+        switch ExecHostRequestEvaluator.evaluate(context: context, approvalDecision: .allowOnce) {
+        case .allow:
+            break
+        default:
+            Issue.record("expected one-time approval to remain available")
+        }
+    }
+
     @Test func `validate request rejects empty command`() {
         let request = ExecHostRequest(
             command: [],
@@ -304,8 +327,8 @@ struct ExecHostRequestEvaluatorTests {
         let context = Self.makeContext(security: .allowlist, ask: .onMiss, allowlistSatisfied: false)
         let decision = ExecHostRequestEvaluator.evaluate(context: context, approvalDecision: .allowOnce)
         switch decision {
-        case let .allow(approvedByAsk):
-            #expect(approvedByAsk)
+        case .allow:
+            break
         case .requiresPrompt:
             Issue.record("expected allow decision")
         case let .deny(error):
@@ -337,8 +360,8 @@ struct ExecHostRequestEvaluatorTests {
             approvalDecision: nil,
             approvalSource: .askFallback)
         switch decision {
-        case let .allow(approvedByAsk):
-            #expect(!approvedByAsk)
+        case .allow:
+            break
         case .requiresPrompt:
             Issue.record("fallback must not open another prompt")
         case let .deny(error):
@@ -357,8 +380,8 @@ struct ExecHostRequestEvaluatorTests {
             approvalSource: .autoReview)
 
         switch decision {
-        case let .allow(approvedByAsk):
-            #expect(approvedByAsk)
+        case .allow:
+            break
         case .requiresPrompt:
             Issue.record("auto review should not prompt")
         case let .deny(error):
@@ -504,7 +527,6 @@ struct ExecHostRequestEvaluatorTests {
             allowAlwaysPatterns: [],
             allowlistMatches: [entry],
             allowlistAuthorizationSatisfied: true,
-            allowlistSatisfied: false,
             allowlistMatch: nil,
             skillTrust: nil,
             policySnapshot: ExecApprovalPolicySnapshot(
@@ -528,6 +550,7 @@ struct ExecHostRequestEvaluatorTests {
         security: ExecSecurity,
         ask: ExecAsk,
         askFallback: ExecSecurity = .deny,
+        allowAlways: Bool = true,
         allowlistSatisfied: Bool,
         boundCommand: [String]? = nil,
         allowAlwaysPatterns: [ExecAllowAlwaysPattern] = []) -> ExecApprovalEvaluation
@@ -545,7 +568,6 @@ struct ExecHostRequestEvaluatorTests {
             allowAlwaysPatterns: allowAlwaysPatterns,
             allowlistMatches: [],
             allowlistAuthorizationSatisfied: allowlistSatisfied,
-            allowlistSatisfied: allowlistSatisfied,
             allowlistMatch: nil,
             skillTrust: nil,
             policySnapshot: ExecApprovalPolicySnapshot(
@@ -553,6 +575,7 @@ struct ExecHostRequestEvaluatorTests {
                 ask: ask,
                 askFallback: askFallback,
                 autoAllowSkills: false,
+                allowAlways: allowAlways,
                 allowlist: []))
     }
 

@@ -39,7 +39,6 @@ export function buildGeminiOAuthPrepareContext(workspaceDir: string): GeminiPrep
     provider: "google-gemini-cli",
     modelId: "gemini-3.1-pro-preview",
     authProfileId: "google-gemini-cli:user@example.test",
-    // Private bundled-runtime bridge, not public Plugin SDK surface.
     authCredential: {
       type: "oauth",
       provider: "google-gemini-cli",
@@ -50,5 +49,35 @@ export function buildGeminiOAuthPrepareContext(workspaceDir: string): GeminiPrep
       projectId: "profile-project",
       email: "user@example.test",
     },
+  };
+}
+
+export function buildGeminiApiKeyPrepareContext(
+  workspaceDir: string,
+  email?: string,
+): GeminiPrepareContext {
+  return {
+    workspaceDir,
+    agentDir: path.join(workspaceDir, "agent"),
+    provider: "google-gemini-cli",
+    modelId: "gemini-3.1-flash-lite",
+    authProfileId: "google:api-key",
+    authCredential: {
+      type: "api_key",
+      provider: "google",
+      key: "gemini-api-key",
+      ...(email === undefined ? {} : { email }),
+    },
+  };
+}
+
+export function buildGeminiIsolatedPrepareContext(workspaceDir: string): GeminiPrepareContext {
+  return {
+    workspaceDir,
+    provider: "google-gemini-cli",
+    modelId: "gemini-3.1-flash-preview",
+    toolAvailability: { native: [], openClaw: [] },
+    isolatedCompletionModelId: "gemini-3.1-flash-preview",
+    isolatedCompletionSystemPrompt: "Return only JSON.",
   };
 }

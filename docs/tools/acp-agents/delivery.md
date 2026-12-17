@@ -24,6 +24,15 @@ work. The delivery path depends on that shape.
     session, and ACP output is delivered back to that same
     channel/thread/topic.
 
+    With `acp.stream.deliveryMode: "live"`, WebChat shows visible ACP output
+    while the turn is running. Its live text uses the same paragraph boundaries
+    as the final reply. Suppressed automatic replies remain private.
+
+    Once a prepared ACP turn is accepted for submission, the channel's
+    five-minute ingress startup timeout no longer applies. The turn keeps its
+    configured execution timeout and can still be stopped explicitly; a slow
+    reply does not cause the trigger message to be dispatched again.
+
     When an ACP agent requests structured input during a delivered turn,
     OpenClaw presents supported form fields as transient Gateway questions in
     batches of up to three. Single- and multi-select fields support up to four
@@ -47,6 +56,7 @@ work. The delivery path depends on that shape.
 
     - The parent asks for work with `sessions_spawn({ runtime: "acp", mode: "run" })`.
     - The child runs in its own ACP harness session.
+    - With the acpx backend and a harness that supports session loading or resuming, `sessions_send` to the same child key continues its recorded conversation after completion. Completion releases the worker; reset and deletion prevent reuse.
     - Child turns run on the same background lane used by native sub-agent spawns, so a slow ACP harness does not block unrelated main-session work.
     - Completion reports back through the task-completion announce path. OpenClaw converts internal completion metadata into a plain ACP prompt before sending it to an external harness, so harnesses do not see OpenClaw-only runtime context markers.
     - The parent rewrites the child result in normal assistant voice when a user-facing reply is useful.
@@ -70,15 +80,16 @@ work. The delivery path depends on that shape.
     message an ACP target, for example under broad `tools.sessions.visibility`
     settings.
 
-    OpenClaw skips the A2A follow-up only when the requester is the parent of
-    its own parent-owned one-shot ACP child. In that case, running A2A on top
-    of task completion can wake the parent with the child's result, forward
-    the parent's reply back into the child, and create a parent/child echo
-    loop. Accepted `sessions_send` results report target admission separately
+    While a delegated task or caller owns completion, OpenClaw skips the
+    A2A follow-up to avoid returning the same result twice. Persistent ACP
+    children retain their delegated completion path. After a completed run-mode
+    ACP child receives a new follow-up from its parent, a one-way completion
+    returns the result to the parent without a parent/child echo loop.
+    Accepted `sessions_send` results report target admission separately
     from announcement delivery: `targetDisposition` is `queued` or `steered`,
-    while `delivery.status` is `pending` or `skipped`. For this owned-child case,
-    `delivery.status="skipped"` because the completion path is already responsible
-    for the result.
+    while `delivery.status` is `pending` or `skipped`. A follow-up to a completed
+    run-mode child reports `delivery.status="pending"` until its reply is returned;
+    `skipped` applies when another completion owner is already responsible.
 
   </Accordion>
   <Accordion title="Resume an existing session">
@@ -138,6 +149,8 @@ sandbox.
 
 - The external harness can read/write according to its own CLI permissions and the selected `cwd`.
 - OpenClaw's sandbox policy does **not** wrap ACP harness execution.
+- `tools.exec.mode` (including `deny`) does not apply to the harness process. To stop an agent from spawning ACP harnesses, deny `exec` by name (`tools.deny: ["exec"]`) or set `acp.enabled: false`.
+- Harnesses load the project's own config from the session `cwd`, as their CLIs do when you trust a folder. Claude reads `.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json`; Codex reads `.codex/config.toml`. Local MCP servers and hooks declared there can run commands on the Gateway host, some as soon as the session opens (for example a `SessionStart` hook), without an approval prompt from OpenClaw. Starting an ACP session in a directory, or letting an agent pick one (for example a repository it just cloned), trusts that directory's project config. To keep an agent from starting ACP sessions, deny `exec` by name or set `acp.enabled: false`. `acp.allowedAgents` only limits which harnesses can start; an allowed harness still loads the project config in its `cwd`.
 - OpenClaw still enforces ACP feature gates, allowed agents, session ownership, channel bindings, and Gateway delivery policy.
 - Use `runtime: "subagent"` for sandbox-enforced OpenClaw-native work.
 
@@ -147,3 +160,4 @@ Current limitations:
 
 - If the requester session is sandboxed, ACP spawns are blocked for both `sessions_spawn({ runtime: "acp" })` and `/acp spawn`.
 - `sessions_spawn` with `runtime: "acp"` does not support `sandbox: "require"`.
+- Sessions with `read-only`, `guarded`, or `workspace` [permissions](/gateway/permission-modes) cannot spawn ACP agents. Use `runtime: "subagent"`, or choose **Full access** explicitly.

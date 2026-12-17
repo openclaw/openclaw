@@ -8,9 +8,6 @@ function hasRetiredReefPolicyConfig(value: unknown): boolean {
   return isRecord(value) && ["dmPolicy", "allowFrom"].some((key) => Object.hasOwn(value, key));
 }
 
-// Reef reads channels.reef only. Older manifests advertised the full channel
-// schema as plugin-entry config, so a Control UI plugin form could park values
-// under plugins.entries.reef.config where the runtime never saw them.
 const reefStrayEntryConfigMigration = defineStrayPluginEntryConfigMigration({
   pluginId: "reef",
   channelId: "reef",
@@ -34,7 +31,7 @@ export function normalizeCompatibilityConfig({ cfg }: { cfg: OpenClawConfig }): 
   const reef = cfg.channels?.reef;
   let config = cfg;
   const changes: string[] = [];
-  if (isRecord(reef) && hasRetiredReefPolicyConfig(reef)) {
+  if (hasRetiredReefPolicyConfig(reef)) {
     const next = structuredClone(cfg);
     const nextReef = next.channels?.reef;
     if (isRecord(nextReef)) {

@@ -2,7 +2,6 @@ import type { CodexNativeSubagentHistoryOwner } from "./native-subagent-history-
 import type { CodexAppServerBindingIdentity } from "./session-binding-record.js";
 import type { CodexAppServerBindingStore } from "./session-binding.js";
 
-/** Carries one prepared run identity through callers that rederive it from public params. */
 export function scopeCodexRunBindingStore(params: {
   bindingStore: CodexAppServerBindingStore;
   logicalIdentity: Extract<CodexAppServerBindingIdentity, { kind: "session" }>;
@@ -29,16 +28,28 @@ export function scopeCodexRunBindingStore(params: {
       ? { ...owner, sessionId: mapped.sessionId }
       : owner;
   };
-  const readMany = params.bindingStore.readMany?.bind(params.bindingStore);
   return {
     ...params.bindingStore,
     read: (identity) => params.bindingStore.read(mapIdentity(identity)),
-    ...(readMany
-      ? {
-          readMany: (identities: readonly CodexAppServerBindingIdentity[]) =>
-            readMany(identities.map(mapIdentity)),
-        }
-      : {}),
+    readAsync: (identity) => params.bindingStore.readAsync(mapIdentity(identity)),
+    prepareRead: (identity) => params.bindingStore.prepareRead(mapIdentity(identity)),
+    prepareNativeSubagentGuard: (identity, owner) =>
+      params.bindingStore.prepareNativeSubagentGuard(
+        mapIdentity(identity),
+        mapHistoryOwner(identity, owner),
+      ),
+    readMany: (identities) => params.bindingStore.readMany(identities.map(mapIdentity)),
+    readNativeSubagentAssignments: async (identity, owner) =>
+      (
+        (await params.bindingStore.readNativeSubagentAssignments?.(
+          mapIdentity(identity),
+          mapHistoryOwner(identity, owner),
+        )) ?? []
+      ).map((assignment) =>
+        Object.assign({}, assignment, {
+          owner: { ...assignment.owner, sessionId: owner.sessionId },
+        }),
+      ),
     readNativeSubagentSubmissions: (identity, owner) =>
       params.bindingStore.readNativeSubagentSubmissions(
         mapIdentity(identity),
@@ -49,22 +60,34 @@ export function scopeCodexRunBindingStore(params: {
         threadId,
         identity ? mapIdentity(identity) : undefined,
       ),
-    mutate: (identity, mutation, assertCurrent) =>
+    mutate: (identity, mutation, assertCurrent, authority) =>
       params.bindingStore.mutate(
         mapIdentity(identity),
-        mutation.kind === "record-native-subagent-submission" ||
-          mutation.kind === "consume-native-subagent-submission"
-          ? { ...mutation, owner: mapHistoryOwner(identity, mutation.owner) }
-          : mutation,
+        mutation.kind === "record-native-subagent-assignment" ||
+          mutation.kind === "consume-native-subagent-assignment"
+          ? {
+              ...mutation,
+              owner: mapHistoryOwner(identity, mutation.owner),
+              assignment: {
+                ...mutation.assignment,
+                owner: mapHistoryOwner(identity, mutation.assignment.owner),
+              },
+            }
+          : mutation.kind === "record-native-subagent-submission" ||
+              mutation.kind === "consume-native-subagent-submission"
+            ? { ...mutation, owner: mapHistoryOwner(identity, mutation.owner) }
+            : mutation,
         assertCurrent,
+        authority,
       ),
     prepareSessionGenerationReclaim: (identity) =>
       params.bindingStore.prepareSessionGenerationReclaim(mapSessionIdentity(identity)),
-    adoptSessionGeneration: (identity, expectedPreviousSessionId, assertCurrent) =>
+    adoptSessionGeneration: (identity, expectedPreviousSessionId, assertCurrent, authority) =>
       params.bindingStore.adoptSessionGeneration(
         mapSessionIdentity(identity),
         expectedPreviousSessionId,
         assertCurrent,
+        authority,
       ),
     resetSessionGeneration: (identity) =>
       params.bindingStore.resetSessionGeneration(mapSessionIdentity(identity)),
@@ -73,6 +96,7 @@ export function scopeCodexRunBindingStore(params: {
     withSessionDeletion: (identity, assertCurrent, run) =>
       params.bindingStore.withSessionDeletion(mapSessionIdentity(identity), assertCurrent, run),
     withThreadArchiveFence: (run) => params.bindingStore.withThreadArchiveFence(run),
-    withLease: (identity, run) => params.bindingStore.withLease(mapIdentity(identity), run),
+    withLease: (identity, run, options) =>
+      params.bindingStore.withLease(mapIdentity(identity), run, options),
   };
 }

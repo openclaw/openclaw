@@ -1,4 +1,5 @@
 import {
+  buildChannelInboundEventContext,
   buildMentionRegexes,
   implicitMentionKindWhen,
   matchesMentionPatterns,
@@ -55,6 +56,9 @@ export function createQaRunnerRuntime(): PluginRuntime {
         readSessionUpdatedAt({ sessionKey }: { sessionKey: string }) {
           return sessions.has(sessionKey) ? Date.now() : undefined;
         },
+        async readSessionUpdatedAtAsync({ sessionKey }: { sessionKey: string }) {
+          return sessions.has(sessionKey) ? Date.now() : undefined;
+        },
         recordInboundSession({ sessionKey }: { sessionKey: string }) {
           sessions.add(sessionKey);
         },
@@ -79,6 +83,7 @@ export function createQaRunnerRuntime(): PluginRuntime {
         dispatchReplyWithBufferedBlockDispatcher,
       },
       inbound: {
+        buildContext: buildChannelInboundEventContext,
         ingress: {
           createResolver: createChannelIngressResolver,
           resolve: resolveChannelMessageIngress,

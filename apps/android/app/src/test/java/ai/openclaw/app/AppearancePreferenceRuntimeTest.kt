@@ -1,19 +1,20 @@
 package ai.openclaw.app
 
+import ai.openclaw.app.chat.ChatSessionEntry
+import ai.openclaw.app.chat.ChatSessionPatch
+import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.node.ConnectionManager
+import ai.openclaw.app.ui.nextSessionPin
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -31,12 +32,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.Response
 import okhttp3.WebSocket
-import okhttp3.WebSocketListener
-import okhttp3.mockwebserver.Dispatcher
-import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -48,7 +44,6 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
 import java.lang.reflect.InvocationTargetException
-import java.net.InetAddress
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -61,6 +56,124 @@ private const val APPEARANCE_CONNECTION_TIMEOUT_MS = 8_000L
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class AppearancePreferenceRuntimeTest {
+  @Test
+  fun personalPinEditsRequireBothTheCurrentProfileAndThePinPatchGrant() =
+    runBlocking {
+      withAppearanceGateway {
+        // A display identity by itself does not prove a durable preference owner.
+        respond = { request ->
+          when {
+            request.method == "users.prefs.get" && request.profileId == "display-only" -> """{"status":"no_durable_identity"}"""
+            request.method != "users.self" -> null
+            request.profileId != null -> """{"profile":{"id":${JsonPrimitive(request.profileId)}}}"""
+            else -> throw GatewayRequestRejected(ErrorShape("FORBIDDEN", "Sign in"))
+          }
+        }
+        val methods = setOf("sessions.patch", "users.self", "users.prefs.get")
+        val caps = setOf("personal-session-pins")
+        connect(methods = methods, capabilities = caps)
+        withTimeout(APPEARANCE_CONNECTION_TIMEOUT_MS) { runtime.personalSessionPinAccess.first { it.canEdit("member") } }
+        connect(scopes = listOf("operator.sessions.write"), methods = methods, capabilities = caps, activityViewerId = "gateway-owner")
+        assertEquals(PersonalSessionPinAccess.ReadOnly, runtime.personalSessionPinAccess.value)
+        connect(scopes = listOf("operator.sessions.write"), methods = methods, capabilities = caps, sessionCap = "view")
+        withTimeout(APPEARANCE_CONNECTION_TIMEOUT_MS) { runtime.personalSessionPinAccess.first { it.canEdit("owner") } }
+        assertFalse(runtime.personalSessionPinAccess.value.canEdit("member"))
+        connect(scopes = listOf("operator.sessions.write"), methods = methods, capabilities = caps, activityViewerId = "profile-a")
+        withTimeout(APPEARANCE_CONNECTION_TIMEOUT_MS) { runtime.personalSessionPinAccess.first { it.canEdit("owner") } }
+        assertFalse(runtime.personalSessionPinAccess.value.canEdit(null))
+        connect(scopes = listOf("operator.read"), methods = methods, capabilities = caps)
+        assertEquals(PersonalSessionPinAccess.ReadOnly, runtime.personalSessionPinAccess.value)
+        connect(profileId = null, methods = methods, capabilities = caps)
+        assertEquals(PersonalSessionPinAccess.ReadOnly, runtime.personalSessionPinAccess.value)
+        connect(profileId = "display-only", methods = methods, capabilities = caps)
+        withTimeout(APPEARANCE_CONNECTION_TIMEOUT_MS) { runtime.chat.reactionViewerId.first { it == "display-only" } }
+        assertEquals(PersonalSessionPinAccess.ReadOnly, runtime.personalSessionPinAccess.value)
+        connect(methods = methods - "sessions.patch", capabilities = caps)
+        assertEquals(PersonalSessionPinAccess.ReadOnly, runtime.personalSessionPinAccess.value)
+        connect(methods = methods)
+        assertEquals(PersonalSessionPinAccess.Unsupported, runtime.personalSessionPinAccess.value)
+      }
+    }
+
+  @Test
+  fun profileRefreshRecoversSavedPinEditingWithoutWakingTheThread() =
+    runBlocking {
+      withAppearanceGateway {
+        respond = { request ->
+          if (request.method == "users.prefs.get") throw GatewayRequestRejected(ErrorShape("UNAVAILABLE", "Profile pending"))
+          null
+        }
+        connect(methods = setOf("sessions.patch", "users.prefs.get", "users.self"), capabilities = setOf("personal-session-pins"))
+        assertEquals(PersonalSessionPinAccess.ReadOnly, runtime.personalSessionPinAccess.value)
+        val connection = requests.last { it.method == "users.prefs.get" }.connection
+        val row = ChatSessionEntry(key = "agent:main:sleep", updatedAtMs = 0, pinned = false, snoozedUntil = 2000)
+        setProfilePreferences("profile-a", """{"ui.railShortcuts":["session:agent:main:sleep","session-rail:agent:main:other"]}""")
+        respond = { request ->
+          when (request.method) {
+            "config.get" -> throw GatewayRequestRejected(ErrorShape("FORBIDDEN", "No config access"))
+            "sessions.patch" -> """{"ok":true,"key":"agent:main:sleep","entry":{"updatedAt":1}}"""
+            else -> null
+          }
+        }
+        emitOperatorEvent("users.prefs.changed", "{}")
+        val verified = withTimeout(APPEARANCE_CONNECTION_TIMEOUT_MS) { runtime.personalSessionPinAccess.first { it.canEdit("member") } }
+        val requestedKeys = requests.last { it.method == "users.prefs.get" }.params["keys"] as JsonArray
+        assertTrue(JsonPrimitive("ui.railShortcuts") in requestedKeys)
+        assertEquals(null, verified.nextSessionPin(row.copy(key = "agent:main:other"), 1000))
+        val edit = verified.nextSessionPin(row, 1000)
+        assertEquals(false, edit)
+        assertTrue(requests.none { it.method == "sessions.patch" })
+        assertTrue(runtime.chat.patchSession(ChatSessionPatch(key = row.key, pinned = edit)))
+        val fields = requests.single { it.method == "sessions.patch" }.params
+        assertEquals(JsonPrimitive(false), fields["pinned"])
+        assertFalse("snoozedUntil" in fields)
+        setProfilePreferences("profile-a", """{"ui.railShortcuts":[]}""")
+        emitOperatorEvent("users.prefs.changed", "{}")
+        withTimeout(APPEARANCE_CONNECTION_TIMEOUT_MS) { runtime.personalSessionPinAccess.first { it.canEdit("member") && it.nextSessionPin(row, 1000) == null } }
+        respond = { request -> if (request.method == "users.prefs.get") """{"status":"no_durable_identity"}""" else null }
+        emitOperatorEvent("users.prefs.changed", "{}")
+        withTimeout(APPEARANCE_CONNECTION_TIMEOUT_MS) { runtime.personalSessionPinAccess.first { it == PersonalSessionPinAccess.ReadOnly } }
+        assertEquals(setOf(connection), requests.filter { it.method == "users.prefs.get" }.map { it.connection }.toSet())
+        assertTrue(writes.isEmpty())
+      }
+    }
+
+  @Test
+  fun replacementHelloRetiresPinEditingBeforeItsProfileResolves() =
+    runBlocking {
+      withAppearanceGateway {
+        val methods = setOf("sessions.patch", "users.self", "users.prefs.get")
+        val caps = setOf("personal-session-pins")
+        connect(methods = methods, capabilities = caps)
+        withTimeout(APPEARANCE_CONNECTION_TIMEOUT_MS) { runtime.personalSessionPinAccess.first { it.canEdit("owner") } }
+        val pending = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val oldAnswer = CompletableDeferred<Unit>()
+        respond = { request ->
+          if (request.method == "users.prefs.get" && request.profileId == "old-socket") {
+            pending.complete(Unit)
+            release.await()
+            oldAnswer.complete(Unit)
+          }
+          null
+        }
+        try {
+          connect(profileId = "old-socket", methods = methods, capabilities = caps, waitForBranding = false)
+          withTimeout(APPEARANCE_CONNECTION_TIMEOUT_MS) { pending.await() }
+          assertEquals(PersonalSessionPinAccess.ReadOnly, runtime.personalSessionPinAccess.value)
+          connect(profileId = null, methods = methods, capabilities = caps)
+          release.complete(Unit)
+          withTimeout(APPEARANCE_CONNECTION_TIMEOUT_MS) { oldAnswer.await() }
+          refresh()
+          assertEquals(PersonalSessionPinAccess.ReadOnly, runtime.personalSessionPinAccess.value)
+          disconnect()
+          assertFalse(runtime.personalSessionPinAccess.value.canEdit("owner"))
+        } finally {
+          release.complete(Unit)
+        }
+      }
+    }
+
   @Test
   fun textSizeNeverSyncsToProfilesAndSurvivesRuntimeReconstruction() =
     runBlocking {
@@ -189,7 +302,7 @@ class AppearancePreferenceRuntimeTest {
         setProfilePreferences("profile-b", """{"ui.theme":"rose","ui.themeMode":"light","ui.accent":"#E96CB7"}""")
         respond = { request ->
           if (request.method == "users.self") {
-            throw GatewayRequestRejected(GatewaySession.ErrorShape("UNAVAILABLE", "Profile lookup temporarily unavailable"))
+            throw GatewayRequestRejected(ErrorShape("UNAVAILABLE", "Profile lookup temporarily unavailable"))
           }
           null
         }
@@ -225,7 +338,7 @@ class AppearancePreferenceRuntimeTest {
               "users.self" -> {
                 profileLookupStarted.complete(Unit)
                 releaseProfileLookup.await()
-                throw GatewayRequestRejected(GatewaySession.ErrorShape("UNAVAILABLE", "Profile lookup temporarily unavailable"))
+                throw GatewayRequestRejected(ErrorShape("UNAVAILABLE", "Profile lookup temporarily unavailable"))
               }
             }
           }
@@ -274,10 +387,10 @@ class AppearancePreferenceRuntimeTest {
           prefs.setAppearanceThemeFamily(AppearanceThemeFamily.Tide)
           prefs.setAppearanceThemeMode(AppearanceThemeMode.Dark)
           config = """{"ui":{"prefs":{"theme":"dash","themeMode":"light","accent":"#14B8A6"}}}"""
-          val unsupportedMethods = if (catalogOmitsMethod) setOf("config.get") else null
+          val unsupportedMethods = if (catalogOmitsMethod) setOf("agents.list", "config.get") else null
           val unsupportedPreferences: suspend (AppearanceRpcRequest) -> String? = { request ->
             if (request.method == "users.prefs.get") {
-              throw GatewayRequestRejected(GatewaySession.ErrorShape("INVALID_REQUEST", "unknown method: users.prefs.get"))
+              throw GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "unknown method: users.prefs.get"))
             }
             null
           }
@@ -839,9 +952,7 @@ private class AppearanceGatewayFixture(
   private val json = Json { ignoreUnknownKeys = true }
   private val app = RuntimeEnvironment.getApplication() as NodeApp
   private val securePreferences = app.getSharedPreferences("appearance-runtime-" + UUID.randomUUID(), Context.MODE_PRIVATE)
-  private val server = MockWebServer()
-  private val workers = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-  private val sequence = AtomicInteger()
+  private val wire: GatewayWireTestServer
   private val brandingFinished = MutableStateFlow(0)
   private val profiles = ConcurrentHashMap<String, JsonObject>()
   private val connections = ConcurrentHashMap<Int, Connection>()
@@ -851,6 +962,9 @@ private class AppearanceGatewayFixture(
     @Volatile var profileId: String?,
     val scopes: List<String>,
     val methods: Set<String>?,
+    val capabilities: Set<String> = emptySet(),
+    val sessionCap: String? = null,
+    val activityViewerId: String? = null,
   ) {
     val operatorHello = CompletableDeferred<Pair<Int, WebSocket>>()
   }
@@ -882,18 +996,12 @@ private class AppearanceGatewayFixture(
     prefs = SecurePrefs(app, securePreferences)
     runtime = NodeRuntime(app, prefs)
     session = ReflectionHelpers.getField(runtime, "operatorSession")
-    server.dispatcher =
-      object : Dispatcher() {
-        override fun dispatch(request: RecordedRequest): MockResponse {
-          if (!request.getHeader("Upgrade").equals("websocket", ignoreCase = true)) return MockResponse().setResponseCode(404)
-          val number = sequence.incrementAndGet()
-          val identity = nextConnection
-          connections[number] = identity
-          return MockResponse().withWebSocketUpgrade(listener(number, identity))
-        }
-      }
-    server.start(InetAddress.getByName("127.0.0.1"), 0)
-    endpoint = GatewayEndpoint.manual("127.0.0.1", server.port)
+    wire =
+      GatewayWireTestServer(
+        onConnection = { number -> connections[number] = nextConnection },
+        prepareResponse = ::prepareWireResponse,
+      )
+    endpoint = wire.endpoint
   }
 
   suspend fun connect(
@@ -901,9 +1009,12 @@ private class AppearanceGatewayFixture(
     scopes: List<String> = listOf("operator.read", "operator.write"),
     methods: Set<String>? = appearanceMethods,
     waitForBranding: Boolean = true,
+    capabilities: Set<String> = emptySet(),
+    sessionCap: String? = null,
+    activityViewerId: String? = null,
   ) {
     if (!connected) stopStartupJobs()
-    val identity = Connection(profileId, scopes, methods)
+    val identity = Connection(profileId, scopes, methods, capabilities, sessionCap, activityViewerId)
     nextConnection = identity
     if (!connected) {
       ReflectionHelpers.setField(runtime, "connectedEndpoint", endpoint)
@@ -934,7 +1045,7 @@ private class AppearanceGatewayFixture(
     val previousRespond = respond
     respond = { request ->
       if (request.method == "connect") {
-        throw GatewayRequestRejected(GatewaySession.ErrorShape("UNAVAILABLE", "Gateway offline"))
+        throw GatewayRequestRejected(ErrorShape("UNAVAILABLE", "Gateway offline"))
       }
       previousRespond(request)
     }
@@ -982,7 +1093,7 @@ private class AppearanceGatewayFixture(
   }
 
   fun changeCurrentProfile(profileId: String?) {
-    connections.getValue(sequence.get()).profileId = profileId
+    connections.getValue(wire.lastConnection).profileId = profileId
   }
 
   fun viewModel(attachRuntime: Boolean = true): MainViewModel =
@@ -1004,56 +1115,25 @@ private class AppearanceGatewayFixture(
     }
   }
 
-  private fun listener(
-    number: Int,
-    identity: Connection,
-  ) = object : WebSocketListener() {
-    override fun onOpen(
-      webSocket: WebSocket,
-      response: Response,
-    ) {
-      webSocket.send("""{"type":"event","event":"connect.challenge","payload":{"nonce":"appearance-proof","ts":1700000000123}}""")
-    }
-
-    override fun onMessage(
-      webSocket: WebSocket,
-      text: String,
-    ) {
-      val frame = json.parseToJsonElement(text).jsonObject
-      if (frame["type"]?.jsonPrimitive?.content != "req") return
-      val id = checkNotNull(frame["id"])
-      val request =
-        AppearanceRpcRequest(
-          connection = number,
-          profileId = identity.profileId,
-          method = checkNotNull(frame["method"]).jsonPrimitive.content,
-          params = frame["params"] as? JsonObject ?: JsonObject(emptyMap()),
-        )
-      requests += request
-      // The connected callback requests voicewake only after branding returns.
-      // This observes completion without replacing the appearance publication owner.
-      if (request.method == "voicewake.get") brandingFinished.value = number
-      workers.launch {
-        try {
-          val payload = respond(request) ?: response(request, identity)
-          val sent = webSocket.send("""{"type":"res","id":$id,"ok":true,"payload":$payload}""")
-          if (sent && request.method == "connect" && request.params["role"]?.jsonPrimitive?.content == "operator") {
-            identity.operatorHello.complete(number to webSocket)
-          }
-        } catch (error: GatewayRequestRejected) {
-          val code = JsonPrimitive(error.gatewayError.code)
-          val message = JsonPrimitive(error.gatewayError.message)
-          webSocket.send("""{"type":"res","id":$id,"ok":false,"error":{"code":$code,"message":$message}}""")
-        }
+  private fun prepareWireResponse(wireRequest: GatewayWireRequest): suspend () -> Unit {
+    val identity = connections.getValue(wireRequest.connection)
+    val request =
+      AppearanceRpcRequest(
+        connection = wireRequest.connection,
+        profileId = identity.profileId,
+        method = wireRequest.method,
+        params = wireRequest.params,
+      )
+    requests += request
+    // The connected callback requests voicewake only after branding returns.
+    // This observes completion without replacing the appearance publication owner.
+    if (request.method == "voicewake.get") brandingFinished.value = request.connection
+    return {
+      val payload = respond(request) ?: response(request, identity)
+      val sent = wireRequest.reply(payload)
+      if (sent && request.method == "connect" && request.params["role"]?.jsonPrimitive?.content == "operator") {
+        identity.operatorHello.complete(request.connection to wireRequest.socket)
       }
-    }
-
-    override fun onClosing(
-      webSocket: WebSocket,
-      code: Int,
-      reason: String,
-    ) {
-      webSocket.close(code, reason)
     }
   }
 
@@ -1066,13 +1146,21 @@ private class AppearanceGatewayFixture(
         buildJsonObject {
           put("server", buildJsonObject { put("host", JsonPrimitive("appearance-" + request.connection)) })
           identity.methods?.let { methods ->
-            put("features", buildJsonObject { put("methods", JsonArray(methods.map(::JsonPrimitive))) })
+            put(
+              "features",
+              buildJsonObject {
+                put("methods", JsonArray(methods.map(::JsonPrimitive)))
+                put("capabilities", JsonArray(identity.capabilities.map(::JsonPrimitive)))
+              },
+            )
           }
           put(
             "auth",
             buildJsonObject {
               put("role", JsonPrimitive("operator"))
               put("scopes", JsonArray(identity.scopes.map(::JsonPrimitive)))
+              identity.sessionCap?.let { put("sessionCap", JsonPrimitive(it)) }
+              identity.activityViewerId?.let { put("profileActivityViewerId", JsonPrimitive(it)) }
             },
           )
           put("snapshot", json.parseToJsonElement("""{"sessionDefaults":{"mainSessionKey":"main"}}"""))
@@ -1081,6 +1169,10 @@ private class AppearanceGatewayFixture(
 
       "config.get" -> {
         """{"config":$config}"""
+      }
+
+      "agents.list" -> {
+        """{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}"""
       }
 
       "users.prefs.get" -> {
@@ -1115,7 +1207,7 @@ private class AppearanceGatewayFixture(
 
   private fun requireWriteScope(identity: Connection) {
     if ("operator.write" !in identity.scopes) {
-      throw GatewayRequestRejected(GatewaySession.ErrorShape("INVALID_REQUEST", "missing scope: operator.write"))
+      throw GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "missing scope: operator.write"))
     }
   }
 
@@ -1127,13 +1219,12 @@ private class AppearanceGatewayFixture(
       try {
         closeNodeRuntimeTestFixture(runtime)
       } finally {
-        workers.coroutineContext.job.cancelAndJoin()
-        server.shutdown()
+        wire.close()
       }
     }
   }
 
   companion object {
-    private val appearanceMethods = setOf("config.get", "users.self", "users.prefs.get", "users.prefs.set")
+    private val appearanceMethods = setOf("agents.list", "config.get", "users.self", "users.prefs.get", "users.prefs.set")
   }
 }

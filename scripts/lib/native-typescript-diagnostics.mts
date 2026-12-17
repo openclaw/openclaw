@@ -1,7 +1,7 @@
-import type { Project as AsyncProject } from "typescript/unstable/async";
-import { DiagnosticCategory, type Diagnostic, type Project } from "typescript/unstable/sync";
+import type { Project as AsyncProject } from "typescript/async";
+import { DiagnosticCategory, type Diagnostic, type Project } from "typescript/sync";
 
-type DiagnosticOptions = { includeSemantic?: boolean; includeDeclaration?: boolean };
+type DiagnosticOptions = { includeSemantic?: boolean };
 
 function diagnosticQueries(options: DiagnosticOptions) {
   return [
@@ -11,7 +11,6 @@ function diagnosticQueries(options: DiagnosticOptions) {
     "getSyntacticDiagnostics",
     "getBindDiagnostics",
     ...(options.includeSemantic === false ? [] : ["getSemanticDiagnostics" as const]),
-    ...(options.includeDeclaration ? ["getDeclarationDiagnostics" as const] : []),
   ] as const;
 }
 
@@ -27,7 +26,6 @@ function uniqueDiagnostics(diagnostics: readonly Diagnostic[]): Diagnostic[] {
   });
 }
 
-/** Preserve compiler diagnostics across the native program's separate query surfaces. */
 export function collectNativeTypeScriptDiagnostics(
   project: Project,
   options: DiagnosticOptions = {},

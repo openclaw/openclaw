@@ -1,20 +1,16 @@
-/**
- * Projects enabled bundle MCP servers into Codex app-server thread config.
- * The projection keeps loopback approval defaults and header env placeholders
- * compatible with Codex's MCP config shape.
- */
 import crypto from "node:crypto";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
-import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
-import { normalizeConfiguredMcpServers } from "../config/mcp-config-normalize.js";
-import type { SessionToolOverrides } from "../config/sessions/types.js";
-import { loadMcpToolGrants, type McpToolGrant } from "../infra/exec-approvals-mcp.js";
 import {
-  loadEnabledBundleMcpConfig,
-  type BundleMcpConfig,
-  type BundleMcpServerConfig,
-} from "../plugins/bundle-mcp.js";
+  filterStringEntries,
+  normalizeTrimmedStringList,
+} from "@openclaw/normalization-core/string-normalization";
+import type { SessionToolOverrides } from "../config/sessions/types.js";
+import type { McpServerConfig } from "../config/types.mcp.js";
+import type { McpToolGrant } from "../infra/exec-approvals-mcp.js";
+import { loadEnabledBundleMcpConfig } from "../plugins/bundle-mcp.js";
+import type { BundleMcpConfig, BundleMcpServerConfig } from "../plugins/bundle-mcp.types.js";
+import { isValidAgentId, normalizeAgentId } from "../routing/session-key.js";
 import { isRecord } from "../utils.js";
 import {
   decodeHeaderEnvPlaceholder,
@@ -28,8 +24,27 @@ import type {
   LoadCodexBundleMcpThreadConfigParams,
 } from "./codex-mcp-config.types.js";
 import { shouldCreateBundleMcpRuntimeForAttempt } from "./embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { requiresMcpBearerProjection, resolveMcpBearerBundleConfig } from "./mcp-auth-profile.js";
 import { resolveProjectedMcpCodexToolApprovalMode } from "./mcp-codex-tool-approval.js";
 import { partitionMcpServersByConnectionScope } from "./mcp-connection-resolver.js";
+
+export function codexMcpServerAllowsAgent(
+  server: BundleMcpServerConfig,
+  requestedAgentId: string | undefined,
+): boolean {
+  const codex = isRecord(server.codex) ? server.codex : {};
+  if (!Object.hasOwn(codex, "agents")) {
+    return true;
+  }
+  if (!requestedAgentId) {
+    return false;
+  }
+  const agentId = normalizeAgentId(requestedAgentId);
+  return filterStringEntries(codex.agents).some((entry) => {
+    const candidate = entry.trim();
+    return isValidAgentId(candidate) && normalizeAgentId(candidate) === agentId;
+  });
+}
 
 function assertCodexExactToolFilters(
   serverName: string,
@@ -66,7 +81,6 @@ function applyCodexToolFilter(
   }
 }
 
-/** Adds exact session denials to a server's configured filter before Codex projection. */
 export function applyCodexSessionMcpToolDenials(
   name: string,
   server: BundleMcpServerConfig,
@@ -88,7 +102,6 @@ export function applyCodexSessionMcpToolDenials(
   };
 }
 
-/** Normalizes one bundle MCP server into Codex's mcp_servers shape. */
 export function normalizeCodexMcpServerConfig(
   name: string,
   server: BundleMcpServerConfig,
@@ -111,8 +124,6 @@ export function normalizeCodexMcpServerConfig(
   if (defaultToolsApprovalMode) {
     next.default_tools_approval_mode = defaultToolsApprovalMode;
   }
-  // Codex downgrades remembered approvals under explicit prompt; only auto
-  // (including its default) accepts durable grants. Server-wide approve is already sufficient.
   if (defaultToolsApprovalMode === undefined || defaultToolsApprovalMode === "auto") {
     const tools = grants
       .filter((grant) => grant.server === name)
@@ -133,7 +144,6 @@ export function normalizeCodexMcpServerConfig(
         continue;
       }
       if (decoded.bearer && normalizeOptionalLowercaseString(nameLocal) === "authorization") {
-        // Codex has a dedicated bearer token env field for Authorization headers.
         next.bearer_token_env_var = decoded.envVar;
         continue;
       }
@@ -149,30 +159,21 @@ export function normalizeCodexMcpServerConfig(
   return next;
 }
 
-/**
- * Build Codex `mcp_servers` config from normalized bundle MCP config.
- * Requester-scoped servers are excluded: harness-native MCP clients are
- * session-shared and must never dial placeholder or requester-bound URLs.
- */
-export function buildCodexMcpServersConfig(
-  config: BundleMcpConfig,
-  grants: readonly McpToolGrant[] = [],
-): CodexMcpServersConfig {
+export function buildCodexMcpServersConfig(config: BundleMcpConfig): CodexMcpServersConfig {
   const { staticServers } = partitionMcpServersByConnectionScope(config.mcpServers);
   return Object.fromEntries(
     Object.entries(staticServers).map(([name, server]) => [
       name,
-      normalizeCodexMcpServerConfig(name, server, grants),
+      normalizeCodexMcpServerConfig(name, server),
     ]),
   );
 }
 
-/** Side questions need bundle policy without provisioning transports or plugin data directories. */
 export function loadCodexBundleMcpApprovalConfig(
   params: Pick<LoadCodexBundleMcpThreadConfigParams, "workspaceDir" | "cfg" | "toolOverrides">,
 ): CodexMcpServersConfig {
   const { config } = loadEnabledBundleMcpConfig(params);
-  const configuredMcp = normalizeConfiguredMcpServers(params.cfg?.mcp?.servers);
+  const configuredMcp = params.cfg?.mcp?.servers ?? {};
   const selected = selectCodexBundleMcpConfig(
     { mcpServers: { ...config.mcpServers, ...configuredMcp } },
     configuredMcp,
@@ -193,7 +194,7 @@ export function loadCodexBundleMcpApprovalConfig(
 
 function selectCodexBundleMcpConfig(
   config: BundleMcpConfig,
-  configuredMcp: ReturnType<typeof normalizeConfiguredMcpServers>,
+  configuredMcp: Record<string, McpServerConfig>,
   toolOverrides: LoadCodexBundleMcpThreadConfigParams["toolOverrides"],
 ): BundleMcpConfig {
   const serverOverrides = toolOverrides?.mcpServers;
@@ -238,7 +239,6 @@ function fingerprintCodexMcpServersConfig(config: CodexMcpServersConfig): string
     .digest("hex");
 }
 
-/** Load bundle MCP config for one Codex app-server thread. */
 export async function loadCodexBundleMcpThreadConfigCore(
   params: LoadCodexBundleMcpThreadConfigParams,
 ): Promise<CodexBundleMcpThreadConfig> {
@@ -260,7 +260,7 @@ export async function loadCodexBundleMcpThreadConfigCore(
     cfg: params.cfg,
     manifestRegistry: params.manifestRegistry,
   });
-  const configuredMcp = normalizeConfiguredMcpServers(params.cfg?.mcp?.servers);
+  const configuredMcp = params.cfg?.mcp?.servers ?? {};
   const serverOverrides = params.toolOverrides?.mcpServers;
   const effectiveConfig = selectCodexBundleMcpConfig(
     bundleMcp.config,
@@ -274,8 +274,6 @@ export async function loadCodexBundleMcpThreadConfigCore(
       return override !== false && (override === true || server.enabled !== false);
     }),
   );
-  // The native thread projection has separate bundle and owner-config paths,
-  // but scheduled ownership covers their one merged static execution surface.
   const { staticServers: configuredStaticServers } = partitionMcpServersByConnectionScope({
     ...effectiveConfig.mcpServers,
     ...enabledConfiguredMcp,
@@ -293,38 +291,72 @@ export async function loadCodexBundleMcpThreadConfigCore(
       "Native fork preparation cannot provision plugin data directories. Complete plugin setup before retrying.",
     );
   }
-  const preparedDataDirs = prepareOwnedBundleMcpDataDirs({
-    config: effectiveConfig,
+  const projection = params.oauthProjection;
+  const bundleOnlyConfig = {
+    mcpServers: Object.fromEntries(
+      Object.entries(effectiveConfig.mcpServers).filter(
+        ([name, server]) =>
+          !Object.hasOwn(enabledConfiguredMcp, name) &&
+          (!projection || codexMcpServerAllowsAgent(server, params.agentId)),
+      ),
+    ),
+  };
+  let projectableConfig: BundleMcpConfig = bundleOnlyConfig;
+  if (projection) {
+    const oauthServers = Object.fromEntries(
+      Object.entries(
+        partitionMcpServersByConnectionScope(bundleOnlyConfig.mcpServers).staticServers,
+      ).filter(([, server]) => requiresMcpBearerProjection(server)),
+    );
+    if (params.preparationOnly && Object.keys(oauthServers).length > 0) {
+      throw new Error(
+        "Native fork preparation cannot resolve MCP bearer credentials. Fork an original imported message instead.",
+      );
+    }
+    let resolvedServers: BundleMcpConfig["mcpServers"] = {};
+    if (projection.allowLiteralOAuthProjection) {
+      resolvedServers = (
+        await resolveMcpBearerBundleConfig({
+          config: { mcpServers: oauthServers },
+          cfg: params.cfg,
+          agentDir: projection.agentDir,
+          tokenProjection: "literal",
+          omitUnavailableOAuthServers: true,
+          onServerUnavailable: projection.onServerUnavailable,
+          signal: projection.signal,
+        })
+      ).config.mcpServers;
+    } else {
+      for (const name of Object.keys(oauthServers)) {
+        projection.onServerUnavailable?.(
+          name,
+          new Error(
+            "MCP OAuth bearer projection is only supported for local app-server connections.",
+          ),
+        );
+      }
+    }
+    projectableConfig = {
+      mcpServers: Object.fromEntries([
+        ...Object.entries(bundleOnlyConfig.mcpServers).filter(
+          ([name]) => !Object.hasOwn(oauthServers, name),
+        ),
+        ...Object.entries(resolvedServers),
+      ]),
+    };
+  }
+  const preparedDataDirs = await prepareOwnedBundleMcpDataDirs({
+    config: projectableConfig,
     prepareDataDirsByServer: bundleMcp.prepareDataDirsByServer ?? {},
   });
   const diagnostics = [...bundleMcp.diagnostics, ...preparedDataDirs.diagnostics];
-  const grants = params.agentId ? await loadMcpToolGrants(params.agentId) : [];
-  const configuredGrants = grants.filter((grant) => {
-    const server = Object.hasOwn(configuredMcp, grant.server)
-      ? configuredMcp[grant.server]
-      : undefined;
-    if (!server) {
-      return false;
-    }
-    const mode = resolveProjectedMcpCodexToolApprovalMode(grant.server, server);
-    return mode === undefined || mode === "auto";
-  });
-  const mcpServers = buildCodexMcpServersConfig(preparedDataDirs.config, configuredGrants);
-  if (Object.keys(mcpServers).length === 0) {
-    return {
-      diagnostics,
-      evaluated: true,
-      staticServerNames,
-      userStaticServerNames,
-    };
-  }
+  const mcpServers = buildCodexMcpServersConfig(preparedDataDirs.config);
+  const hasServers = Object.keys(mcpServers).length > 0;
   return {
-    configPatch: {
-      mcp_servers: mcpServers,
-    },
+    ...(hasServers ? { configPatch: { mcp_servers: mcpServers } } : {}),
     diagnostics,
     evaluated: true,
-    fingerprint: fingerprintCodexMcpServersConfig(mcpServers),
+    ...(hasServers ? { fingerprint: fingerprintCodexMcpServersConfig(mcpServers) } : {}),
     staticServerNames,
     userStaticServerNames,
   };

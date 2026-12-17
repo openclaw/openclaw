@@ -198,7 +198,10 @@ function parseNodeSessionPage(
     throw new Error(options.messages.invalidNodeCursor);
   }
   return {
-    sessions: value.sessions,
+    sessions: value.sessions.map((session) => ({
+      ...session,
+      exportPolicy: { origin: "federated", automatic: false },
+    })),
     ...(nextCursor !== undefined ? { nextCursor } : {}),
   };
 }
@@ -238,20 +241,6 @@ function projectPageCapabilities(
   return {
     ...page,
     sessions: page.sessions.map((session) => project(session, capabilities)),
-  };
-}
-
-function projectAdoptedSessions(
-  page: SessionCatalogPage,
-  adopted: ReadonlyMap<string, string>,
-  localHostId: string,
-): SessionCatalogPage {
-  return {
-    ...page,
-    sessions: page.sessions.map((session) => {
-      const sessionKey = adopted.get(sessionCatalogAdoptedSourceKey(localHostId, session.threadId));
-      return sessionKey ? { ...session, sessionKey } : session;
-    }),
   };
 }
 
@@ -327,6 +316,12 @@ async function listHosts(
     (await options.local.available(query))
   ) {
     let host: SessionCatalogHost;
+    const common = {
+      hostId: options.local.hostId,
+      label: options.local.label,
+      kind: "gateway" as const,
+      connected: true,
+    };
     try {
       query.signal?.throwIfAborted();
       const capabilities = await options.capabilities.local();
@@ -337,26 +332,22 @@ async function listHosts(
       query.signal?.throwIfAborted();
       const localPage = await options.local.list(query);
       query.signal?.throwIfAborted();
-      const page = projectAdoptedSessions(
-        projectPageCapabilities(localPage, capabilities, options.capabilities.project),
-        adopted,
-        options.local.hostId,
-      );
+      const page = projectPageCapabilities(localPage, capabilities, options.capabilities.project);
+      page.sessions = page.sessions.map((session) => {
+        const sessionKey = adopted.get(
+          sessionCatalogAdoptedSourceKey(options.local.hostId, session.threadId),
+        );
+        return sessionKey ? { ...session, sessionKey } : session;
+      });
       query.signal?.throwIfAborted();
       host = {
-        hostId: options.local.hostId,
-        label: options.local.label,
-        kind: "gateway",
-        connected: true,
+        ...common,
         ...page,
       };
     } catch {
       query.signal?.throwIfAborted();
       host = {
-        hostId: options.local.hostId,
-        label: options.local.label,
-        kind: "gateway",
-        connected: true,
+        ...common,
         sessions: [],
         error: { code: "LOCAL_READ_FAILED", message: options.messages.localReadFailed },
       };
@@ -365,7 +356,6 @@ async function listHosts(
     query.onHost?.(host);
   }
   query.signal?.throwIfAborted();
-  // Use the captured host selection after local discovery and progress callbacks.
   if (requested && !Array.from(requested).some((hostId) => hostId.startsWith("node:"))) {
     return hosts;
   }
@@ -396,7 +386,6 @@ async function listHosts(
   try {
     nodeHosts = await Promise.all(pending);
   } finally {
-    // Retirement or a failed publication must not release still-running node work.
     await Promise.allSettled(pending);
   }
   query.signal?.throwIfAborted();
@@ -512,7 +501,6 @@ async function openTerminal(
   };
 }
 
-/** Compose the shared local-plus-paired-node runtime for one CLI session-catalog family. */
 export function createSessionCatalogFamily(
   options: SessionCatalogFamilyOptions,
   isExactCursor: (value: unknown) => value is string,
@@ -541,7 +529,6 @@ export function createSessionCatalogFamily(
       }
       const agentId = options.continuation.resolveAgentId(request.agentId);
       const sourceKey = sessionCatalogAdoptedSourceKey(request.hostId, request.threadId);
-      // Scope in-flight results to the agent without changing host/thread adoption lookup keys.
       const operationKey = `${agentId}\0${sourceKey}`;
       return await continueAdoption({
         sourceKey: operationKey,
@@ -583,14 +570,12 @@ export type SessionCatalogNodeHostBindingsOptions = {
   list: (params: unknown) => Promise<SessionCatalogPage>;
   read: (params: unknown) => Promise<SessionsCatalogReadResult>;
   requireSession: (threadId: string) => Promise<SessionCatalogSession>;
-  /** Explicitly account for work that can outlive any of the catalog handlers. */
   hasActiveWork?: () => boolean;
   terminalIoRequiredMessage: string;
   terminalUnavailableMessage: string;
   invalidThreadIdMessage: string;
 };
 
-/** Build the three node-host commands and their explicit terminal-only invoke policy. */
 export function createSessionCatalogNodeHostBindings(
   options: SessionCatalogNodeHostBindingsOptions,
 ): {
@@ -639,24 +624,15 @@ export function createSessionCatalogNodeHostBindings(
   };
   return {
     commands: [
-      {
-        command: options.listCommand,
+      ...(["list", "read"] as const).map((operation): OpenClawPluginNodeHostCommand => ({
+        command: options[`${operation}Command`],
         cap: options.capability,
         dangerous: false,
         hasActiveWork: options.hasActiveWork,
         isAvailable: options.listAvailable,
         handle: async (paramsJSON) =>
-          JSON.stringify(await options.list(options.parseParams(paramsJSON))),
-      },
-      {
-        command: options.readCommand,
-        cap: options.capability,
-        dangerous: false,
-        hasActiveWork: options.hasActiveWork,
-        isAvailable: options.listAvailable,
-        handle: async (paramsJSON) =>
-          JSON.stringify(await options.read(options.parseParams(paramsJSON))),
-      },
+          JSON.stringify(await options[operation](options.parseParams(paramsJSON))),
+      })),
       terminal,
     ],
     policies: [

@@ -34,6 +34,8 @@ private data class CachedMessageContent(
   val sizeBytes: Long? = null,
   val durationMs: Long? = null,
   val playback: String? = null,
+  // Older cached payloads omit this key and load as untranscribed.
+  val transcribed: Boolean = false,
   val toolActivity: ChatToolActivity? = null,
 )
 
@@ -212,6 +214,17 @@ internal interface ChatCacheDao {
     sessionKey: String,
   )
 
+  @Query(
+    "DELETE FROM cached_messages WHERE gatewayId = :gatewayId AND agentId = :agentId " +
+      "AND sessionKey = :sessionKey AND rowOrder >= :firstRowOrder",
+  )
+  suspend fun deleteTranscriptTail(
+    gatewayId: String,
+    agentId: String,
+    sessionKey: String,
+    firstRowOrder: Int,
+  )
+
   @Query("SELECT COALESCE(MAX(rowOrder), -1) + 1 FROM cached_sessions WHERE gatewayId = :gatewayId AND agentId = :agentId")
   suspend fun nextSessionRowOrder(
     gatewayId: String,
@@ -232,17 +245,6 @@ internal interface ChatCacheDao {
     agentId: String,
     keepSessionKey: String,
     keep: Int,
-  )
-
-  // Owner-local cleanup runs before the gateway-wide bound below; transcripts never outlive
-  // their corresponding session row.
-  @Query(
-    "DELETE FROM cached_messages WHERE gatewayId = :gatewayId AND agentId = :agentId AND sessionKey NOT IN " +
-      "(SELECT sessionKey FROM cached_sessions WHERE gatewayId = :gatewayId AND agentId = :agentId)",
-  )
-  suspend fun evictOrphanedTranscripts(
-    gatewayId: String,
-    agentId: String,
   )
 
   // A gateway can expose many agent owners. Cap their aggregate cache by recent writes so
@@ -270,15 +272,18 @@ internal interface ChatCacheDao {
  * before their suspend point, so a connection switch cannot re-scope an old response.
  */
 class RoomChatTranscriptCache internal constructor(
-  private val database: GatewayCacheDatabase,
+  private val openDatabase: suspend () -> GatewayCacheDatabase,
 ) : ChatTranscriptCache {
+  internal constructor(database: GatewayCacheDatabase) : this({ database })
+
   private val json = Json { ignoreUnknownKeys = true }
   private val cachedPayloadSerializer = CachedMessagePayload.serializer()
   private val cachedContentSerializer = ListSerializer(CachedMessageContent.serializer())
   private val legacyTextPartsSerializer = ListSerializer(String.serializer())
 
   override suspend fun loadLastDefaultAgentId(gatewayId: String): String? {
-    val gateway = scopedGatewayId(gatewayId) ?: return null
+    val database = openDatabase()
+    val gateway = scopedCacheId(gatewayId) ?: return null
     return database
       .dao()
       .lastDefaultAgentId(gateway)
@@ -290,8 +295,9 @@ class RoomChatTranscriptCache internal constructor(
     gatewayId: String,
     agentId: String,
   ) {
-    val gateway = scopedGatewayId(gatewayId) ?: return
-    val agent = scopedAgentId(agentId) ?: return
+    val database = openDatabase()
+    val gateway = scopedCacheId(gatewayId) ?: return
+    val agent = scopedCacheId(agentId) ?: return
     database.dao().upsertGatewayOwner(CachedGatewayOwnerEntity(gatewayId = gateway, agentId = agent))
   }
 
@@ -299,8 +305,9 @@ class RoomChatTranscriptCache internal constructor(
     gatewayId: String,
     agentId: String,
   ): List<ChatSessionEntry> {
-    val gateway = scopedGatewayId(gatewayId) ?: return emptyList()
-    val agent = scopedAgentId(agentId) ?: return emptyList()
+    val database = openDatabase()
+    val gateway = scopedCacheId(gatewayId) ?: return emptyList()
+    val agent = scopedCacheId(agentId) ?: return emptyList()
     return database.dao().sessions(gateway, agent).map { row ->
       ChatSessionEntry(
         key = row.sessionKey,
@@ -323,8 +330,9 @@ class RoomChatTranscriptCache internal constructor(
     agentId: String,
     sessionKey: String,
   ): List<ChatMessage> {
-    val gateway = scopedGatewayId(gatewayId) ?: return emptyList()
-    val agent = scopedAgentId(agentId) ?: return emptyList()
+    val database = openDatabase()
+    val gateway = scopedCacheId(gatewayId) ?: return emptyList()
+    val agent = scopedCacheId(agentId) ?: return emptyList()
     val key = sessionKey.trim().takeIf { it.isNotEmpty() } ?: return emptyList()
     return database.dao().messages(gateway, agent, key).mapNotNull { row ->
       val role = normalizeVisibleChatMessageRole(row.role) ?: return@mapNotNull null
@@ -348,6 +356,7 @@ class RoomChatTranscriptCache internal constructor(
               sizeBytes = part.sizeBytes,
               durationMs = part.durationMs,
               playback = part.playback,
+              transcribed = part.transcribed,
               toolActivity = part.toolActivity,
             )
           },
@@ -379,8 +388,9 @@ class RoomChatTranscriptCache internal constructor(
     sessions: List<ChatSessionEntry>,
     retainedSessionKey: String?,
   ) {
-    val gateway = scopedGatewayId(gatewayId) ?: return
-    val agent = scopedAgentId(agentId) ?: return
+    val database = openDatabase()
+    val gateway = scopedCacheId(gatewayId) ?: return
+    val agent = scopedCacheId(agentId) ?: return
     val retainedKey = retainedSessionKey?.trim()?.takeIf { it.isNotEmpty() }
     val dao = database.dao()
     database.withWriteTransaction {
@@ -402,7 +412,6 @@ class RoomChatTranscriptCache internal constructor(
       dao.deleteSessions(gateway, agent)
       dao.insertSessions(rows)
       retainedRow?.let { dao.insertSessions(listOf(it.copy(rowOrder = rows.size))) }
-      dao.evictOrphanedTranscripts(gateway, agent)
       dao.evictGatewaySessionsBeyond(gateway, MAX_CACHED_SESSIONS)
       dao.evictGatewayOrphanedTranscripts(gateway)
     }
@@ -415,17 +424,20 @@ class RoomChatTranscriptCache internal constructor(
     messages: List<ChatMessage>,
     sessionInfo: ChatSessionEntry?,
   ) {
-    val gateway = scopedGatewayId(gatewayId) ?: return
-    val agent = scopedAgentId(agentId) ?: return
+    val database = openDatabase()
+    val gateway = scopedCacheId(gatewayId) ?: return
+    val agent = scopedCacheId(agentId) ?: return
     val key = sessionKey.trim().takeIf { it.isNotEmpty() } ?: return
     // Persist small managed-media references, never attachment bytes. Cards remain visible offline
     // even though their short-lived download capability must be reacquired after reconnecting.
     val rows =
       messages
+        .asReversed()
+        .asSequence()
         .mapNotNull { message ->
           val role = normalizeVisibleChatMessageRole(message.role) ?: return@mapNotNull null
           val content =
-            message.content.mapNotNull { part ->
+            (message.privateCommandRedactedContent ?: message.content).mapNotNull { part ->
               val isImage = part.type == "image"
               when {
                 part.type == "text" && !part.text.isNullOrBlank() -> {
@@ -436,7 +448,7 @@ class RoomChatTranscriptCache internal constructor(
                   CachedMessageContent(type = part.type, toolActivity = part.toolActivity)
                 }
 
-                (isImage && !part.artifactId.isNullOrBlank() && !part.url.isNullOrBlank()) ||
+                (isImage && part.imageLoadKey() != null && !part.url.isNullOrBlank()) ||
                   part.type == "audio" || part.type == "video" || part.type == "file" -> {
                   CachedMessageContent(
                     type = part.type,
@@ -451,6 +463,7 @@ class RoomChatTranscriptCache internal constructor(
                     sizeBytes = part.sizeBytes,
                     durationMs = part.durationMs.takeUnless { isImage },
                     playback = part.playback.takeUnless { isImage },
+                    transcribed = part.transcribed,
                   )
                 }
 
@@ -485,7 +498,9 @@ class RoomChatTranscriptCache internal constructor(
               isError = message.isError,
             )
           Triple(message, role, payload)
-        }.takeLast(MAX_CACHED_MESSAGES_PER_SESSION)
+        }.take(MAX_CACHED_MESSAGES_PER_SESSION)
+        .toList()
+        .asReversed()
         .mapIndexed { index, (message, role, payload) ->
           CachedMessageEntity(
             gatewayId = gateway,
@@ -500,8 +515,31 @@ class RoomChatTranscriptCache internal constructor(
         }
     val dao = database.dao()
     database.withWriteTransaction {
-      dao.deleteTranscript(gateway, agent, key)
-      dao.insertMessages(rows)
+      dao.deleteTranscriptTail(gateway, agent, key, rows.size)
+      if (rows.isNotEmpty()) {
+        usePrepared(
+          "INSERT INTO cached_messages (gatewayId, agentId, sessionKey, rowOrder, role, textPartsJson, timestampMs, idempotencyKey) " +
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) " +
+            "ON CONFLICT (gatewayId, agentId, sessionKey, rowOrder) DO UPDATE SET " +
+            "role = excluded.role, textPartsJson = excluded.textPartsJson, " +
+            "timestampMs = excluded.timestampMs, idempotencyKey = excluded.idempotencyKey " +
+            "WHERE role IS NOT excluded.role OR textPartsJson IS NOT excluded.textPartsJson " +
+            "OR timestampMs IS NOT excluded.timestampMs OR idempotencyKey IS NOT excluded.idempotencyKey",
+        ) { statement ->
+          for (row in rows) {
+            statement.bindText(1, row.gatewayId)
+            statement.bindText(2, row.agentId)
+            statement.bindText(3, row.sessionKey)
+            statement.bindLong(4, row.rowOrder.toLong())
+            statement.bindText(5, row.role)
+            statement.bindText(6, row.textPartsJson)
+            row.timestampMs?.let { statement.bindLong(7, it) } ?: statement.bindNull(7)
+            row.idempotencyKey?.let { statement.bindText(8, it) } ?: statement.bindNull(8)
+            statement.step()
+            statement.reset()
+          }
+        }
+      }
       // A transcript may arrive for a session missing from the cached list (e.g. deep session
       // switch); keep a stub row so the transcript stays reachable, then re-apply the bounds.
       val currentSession = dao.session(gateway, agent, key)
@@ -520,14 +558,14 @@ class RoomChatTranscriptCache internal constructor(
         ),
       )
       dao.evictSessionsBeyondKeeping(gateway, agent, keepSessionKey = key, keep = MAX_CACHED_SESSIONS - 1)
-      dao.evictOrphanedTranscripts(gateway, agent)
       dao.evictGatewaySessionsBeyond(gateway, MAX_CACHED_SESSIONS)
       dao.evictGatewayOrphanedTranscripts(gateway)
     }
   }
 
   override suspend fun clearGateway(gatewayId: String) {
-    val gateway = scopedGatewayId(gatewayId) ?: return
+    val database = openDatabase()
+    val gateway = scopedCacheId(gatewayId) ?: return
     val dao = database.dao()
     database.withWriteTransaction {
       dao.deleteMessages(gateway)
@@ -541,8 +579,9 @@ class RoomChatTranscriptCache internal constructor(
     agentId: String,
     sessionKey: String,
   ) {
-    val gateway = scopedGatewayId(gatewayId) ?: return
-    val agent = scopedAgentId(agentId) ?: return
+    val database = openDatabase()
+    val gateway = scopedCacheId(gatewayId) ?: return
+    val agent = scopedCacheId(agentId) ?: return
     val key = sessionKey.trim().takeIf { it.isNotEmpty() } ?: return
     val dao = database.dao()
     database.withWriteTransaction {
@@ -551,9 +590,7 @@ class RoomChatTranscriptCache internal constructor(
     }
   }
 
-  private fun scopedGatewayId(gatewayId: String): String? = gatewayId.trim().takeIf { it.isNotEmpty() }
-
-  private fun scopedAgentId(agentId: String): String? = agentId.trim().takeIf { it.isNotEmpty() }
+  private fun scopedCacheId(value: String): String? = value.trim().takeIf { it.isNotEmpty() }
 
   private fun decodeCachedMessage(encoded: String): CachedMessagePayload =
     runCatching { json.decodeFromString(cachedPayloadSerializer, encoded) }.getOrElse {

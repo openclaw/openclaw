@@ -1,17 +1,68 @@
-// Routes Gateway and embedded events to the exact selected TUI conversation.
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
   readSessionMessageIdentity,
   readSessionMessageSequence,
 } from "../../packages/gateway-client/src/session-projection.js";
-import { parseAgentSessionKey, toAgentStoreSessionKey } from "../routing/session-key.js";
+import {
+  agentSessionKeysMatchByRequestKey,
+  normalizeAgentId,
+  parseAgentSessionKey,
+  toAgentStoreSessionKey,
+} from "../routing/session-key.js";
 import { extractTextFromMessage } from "./tui-formatters.js";
 import { extractTuiImageSources, type TuiImageSource } from "./tui-images.js";
 import type { SessionMessageEvent, TuiStateAccess } from "./tui-types.js";
 
 type OwnedTuiEvent = { sessionKey?: string | null; agentId?: string | null };
 
-/** Reads the durable user identity without mistaking another run's prompt for this one. */
+export function captureTuiSessionSelection(
+  state: Pick<TuiStateAccess, "currentAgentId" | "currentSessionKey">,
+) {
+  return { sessionKey: state.currentSessionKey, agentId: state.currentAgentId };
+}
+
+export function captureTuiSessionIncarnation(
+  state: TuiStateAccess,
+  matchesSelection = matchesTuiSessionSelection,
+) {
+  const selection = captureTuiSessionSelection(state);
+  const sessionId = state.currentSessionId;
+  const generation = state.sessionGeneration ?? 0;
+  return {
+    selection,
+    sessionId,
+    isCurrent: () =>
+      matchesSelection(state, selection) &&
+      (state.sessionGeneration ?? 0) === generation &&
+      (sessionId === null || state.currentSessionId === sessionId),
+  };
+}
+
+export function matchesTuiSessionSelection(
+  state: Pick<TuiStateAccess, "currentAgentId" | "currentSessionKey">,
+  selection: { sessionKey: string; agentId: string },
+): boolean {
+  return (
+    state.currentAgentId === selection.agentId &&
+    (state.currentSessionKey === "global") === (selection.sessionKey === "global") &&
+    agentSessionKeysMatchByRequestKey(state.currentSessionKey, selection.sessionKey)
+  );
+}
+
+export function matchesTuiSessionMetadata(
+  state: Pick<TuiStateAccess, "currentAgentId" | "currentSessionKey">,
+  result: { key?: string },
+): boolean {
+  if (!result.key) {
+    return true;
+  }
+  const parsed = parseAgentSessionKey(result.key);
+  return (
+    (!parsed || normalizeAgentId(parsed.agentId) === state.currentAgentId) &&
+    agentSessionKeysMatchByRequestKey(state.currentSessionKey, result.key)
+  );
+}
+
 export function readTuiSessionUserMessage(event: SessionMessageEvent): {
   text: string;
   messageId: string;
@@ -29,8 +80,6 @@ export function readTuiSessionUserMessage(event: SessionMessageEvent): {
     return null;
   }
   const persistedSequence = readSessionMessageSequence(message);
-  // Imported IDs are provider-local. Namespace their complete source tuple or
-  // persisted transcript position so incomplete imports cannot collide with native rows.
   const messageId = identity.isImported
     ? identity.externalSource
       ? `external:${identity.externalSource}`
@@ -52,7 +101,6 @@ export function readTuiSessionUserMessage(event: SessionMessageEvent): {
   };
 }
 
-/** Preserves opaque peer IDs while guarding canonical, global, and alias ownership. */
 export function matchesSelectedTuiSession(
   state: TuiStateAccess,
   event: OwnedTuiEvent,
@@ -65,7 +113,6 @@ export function matchesSelectedTuiSession(
   return matchesOwnedTuiSession(state.currentSessionKey, state.currentAgentId, event, legacyOwner);
 }
 
-/** Compare qualified identities without accepting contradictory owner claims. */
 export function matchesOwnedTuiSession(
   session: string,
   agentId: string,

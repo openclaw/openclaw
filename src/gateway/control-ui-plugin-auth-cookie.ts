@@ -1,8 +1,11 @@
-// Control UI plugin-tab cookie auth lets an authenticated UI open gateway-auth plugin iframes.
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { TLSSocket } from "node:tls";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
+import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
+import type { GatewayPluginReadCookieV1 } from "../plugins/gateway-ingress.types.js";
+import { safeEqualSecret } from "../security/secret-equal.js";
+import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import {
   CONTROL_UI_PLUGIN_AUTH_GRANT_TTL_MS,
   CONTROL_UI_PLUGIN_AUTH_PROBE_MESSAGE,
@@ -11,16 +14,58 @@ import {
 } from "./control-ui-contract.js";
 import { controlUiPluginAssetPrefix } from "./control-ui-plugin-assets-contract.js";
 import type { ControlUiPluginTabAuthGrant } from "./control-ui-plugin-tabs.js";
+import {
+  getRemoteControlUiIngressContext,
+  assertRemoteControlUiIngressCurrent,
+  readGatewayIngressTransport,
+} from "./ingress-attribution.js";
 import { isLocalDirectRequest, isLoopbackHost, resolveHostName } from "./net.js";
 import { isOperatorScope, type OperatorScope } from "./operator-scopes.js";
+import type { PairedDeviceAccessReference } from "./person-device-token.js";
+import type { RemoteControlUiIngressContext } from "./server/client-identity-types.js";
 import { resolvePluginRoutePathContext } from "./server/plugins-http/path-context.js";
 
-// Cookies are hostname-scoped, never port-scoped. The suffix prevents trusted
-// same-host Gateways from overwriting one another; it does not isolate them.
-// Do not cohost mutually untrusted services on the Gateway's cookie hostname.
 const CONTROL_UI_PLUGIN_AUTH_COOKIE_PREFIX = `__openclaw_plugin_tab_auth_${randomBytes(8).toString("hex")}`;
 const CONTROL_UI_PLUGIN_AUTH_COOKIE_SCOPE = "plugin-tab";
 const controlUiPluginAuthCookieSecret = randomBytes(32);
+const ingressCookieGenerations = new WeakMap<
+  RemoteControlUiIngressContext["resolvePrincipal"],
+  string
+>();
+
+function requestCookieGeneration(generation: string, req?: IncomingMessage): string {
+  const ingress = req && getRemoteControlUiIngressContext(req);
+  if (!ingress) {
+    return generation;
+  }
+  let binding = ingressCookieGenerations.get(ingress.resolvePrincipal);
+  if (!binding) {
+    binding = randomBytes(32).toString("base64url");
+    ingressCookieGenerations.set(ingress.resolvePrincipal, binding);
+  }
+  return createHash("sha256").update(`${generation}\0${binding}`).digest("base64url");
+}
+
+export function filterRemoteControlUiPluginReadCookies(header: string): string | undefined {
+  const prefix = `${CONTROL_UI_PLUGIN_AUTH_COOKIE_PREFIX}_`;
+  const cookies = header
+    .split(";")
+    .map((entry) => entry.trimStart())
+    .filter((entry) => {
+      const separator = entry.indexOf("=");
+      if (separator < 0) {
+        return false;
+      }
+      const name = entry.slice(0, separator);
+      const value = entry.slice(separator + 1);
+      return (
+        name.startsWith(prefix) &&
+        /^[a-f0-9]{64}$/.test(name.slice(prefix.length)) &&
+        /^v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(value)
+      );
+    });
+  return cookies.length ? cookies.join("; ") : undefined;
+}
 
 type PluginAuthCookiePayload = {
   scope: typeof CONTROL_UI_PLUGIN_AUTH_COOKIE_SCOPE;
@@ -31,11 +76,13 @@ type PluginAuthCookiePayload = {
   generation: string;
   exp: number;
   profileId?: string;
+  pairedDeviceAccess?: PairedDeviceAccessReference;
 };
 
 type PluginAuthCookieOptions = {
   generation: string | undefined;
   profileId?: string;
+  pairedDeviceAccess?: ControlUiPluginTabAuthGrant["pairedDeviceAccess"];
   nowMs?: number;
   basePath?: string;
   request?: IncomingMessage;
@@ -45,12 +92,6 @@ function signPayload(encodedPayload: string): string {
   return createHmac("sha256", controlUiPluginAuthCookieSecret)
     .update(encodedPayload)
     .digest("base64url");
-}
-
-function safeEqual(a: string, b: string): boolean {
-  const left = createHash("sha256").update(a).digest();
-  const right = createHash("sha256").update(b).digest();
-  return timingSafeEqual(left, right);
 }
 
 function readCookieHeaderValues(
@@ -78,26 +119,16 @@ function cookieNameForPlugin(pluginId: string): string {
   return `${CONTROL_UI_PLUGIN_AUTH_COOKIE_PREFIX}_${pluginKey}`;
 }
 
-function hasInvalidCookiePathCharacter(path: string): boolean {
-  for (const character of path) {
-    const code = character.charCodeAt(0);
-    if (character === ";" || code <= 0x1f || code === 0x7f) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function normalizeCookiePath(path: string): string | undefined {
-  if (!path.startsWith("/") || path.startsWith("//") || hasInvalidCookiePathCharacter(path)) {
+  if (
+    !path.startsWith("/") ||
+    path.startsWith("//") ||
+    path.includes(";") ||
+    containsAsciiControlCharacter(path)
+  ) {
     return undefined;
   }
-  try {
-    const normalized = new URL(path, "http://localhost").pathname;
-    return normalized === path ? normalized : undefined;
-  } catch {
-    return undefined;
-  }
+  return URL.parse(path, "http://localhost")?.pathname === path ? path : undefined;
 }
 
 function createControlUiPluginAuthCookie(
@@ -122,17 +153,23 @@ function createControlUiPluginAuthCookie(
     scopes: grant.scopes.filter(isOperatorScope),
     path,
     match: grant.match,
-    generation: params.generation,
+    generation: requestCookieGeneration(params.generation, params.request),
     exp,
     ...(params.profileId ? { profileId: params.profileId } : {}),
+    ...(params.pairedDeviceAccess
+      ? {
+          pairedDeviceAccess: {
+            identity: params.pairedDeviceAccess.identity,
+            scopes: params.pairedDeviceAccess.scopes,
+          },
+        }
+      : {}),
   };
   const encodedPayload = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
   const sig = signPayload(encodedPayload);
   const isNativeAsset =
     grant.match === "prefix" &&
     path === controlUiPluginAssetPrefix(grant.pluginId, params.basePath);
-  // Native assets load in the UI's own origin. Only a verified direct HTTP
-  // loopback request may omit Secure so WebKit can retain and send the cookie.
   const req = params.request;
   const allowInsecureNativeAssets =
     req &&
@@ -140,11 +177,27 @@ function createControlUiPluginAuthCookie(
     isLocalDirectRequest(req) &&
     isLoopbackHost(resolveHostName(req.headers.host));
   const secure = !isNativeAsset || !allowInsecureNativeAssets;
-  // The sandboxed frame has an opaque origin, so descendant requests are
-  // cross-site for cookie purposes even when the panel URL is same-host.
-  // CHIPS cannot be used here: its cross-site-ancestor key prevents nested
-  // opaque frames from receiving the grant. HTTP auth limits it to safe reads.
-  return `${cookieNameForPlugin(grant.pluginId)}=v1.${encodedPayload}.${sig}; Path=${path}; HttpOnly;${secure ? " Secure;" : ""} SameSite=${isNativeAsset ? "Strict" : "None"}; Max-Age=${Math.ceil(CONTROL_UI_PLUGIN_AUTH_GRANT_TTL_MS / 1000)}`;
+  const name = cookieNameForPlugin(grant.pluginId);
+  const value = `v1.${encodedPayload}.${sig}`;
+  const maxAgeSeconds = Math.ceil(CONTROL_UI_PLUGIN_AUTH_GRANT_TTL_MS / 1000);
+  return {
+    serialized: `${name}=${value}; Path=${path}; HttpOnly;${secure ? " Secure;" : ""} SameSite=${isNativeAsset ? "Strict" : "None"}; Max-Age=${maxAgeSeconds}`,
+    metadata: {
+      name,
+      value,
+      path,
+      maxAgeSeconds,
+      kind: isNativeAsset ? "native-assets" : "iframe-read",
+    } satisfies GatewayPluginReadCookieV1,
+  };
+}
+
+const issuedReadCookies = new WeakMap<ServerResponse, readonly GatewayPluginReadCookieV1[]>();
+
+export function readGatewayPluginReadCookies(
+  res: ServerResponse,
+): readonly GatewayPluginReadCookieV1[] {
+  return issuedReadCookies.get(res) ?? [];
 }
 
 export function setControlUiPluginAuthCookie(
@@ -152,14 +205,25 @@ export function setControlUiPluginAuthCookie(
   grants: readonly ControlUiPluginTabAuthGrant[],
   params: PluginAuthCookieOptions,
 ) {
+  assertRemoteControlUiIngressCurrent(
+    params.request ? getRemoteControlUiIngressContext(params.request) : undefined,
+  );
+  if (
+    params.request &&
+    readGatewayIngressTransport(params.request)?.kind === "openclaw-id-tunnel"
+  ) {
+    return [...grants];
+  }
   const issuedGrants: ControlUiPluginTabAuthGrant[] = [];
+  const metadata: GatewayPluginReadCookieV1[] = [];
   const cookiesToAdd = grants.flatMap((grant) => {
     const cookie = createControlUiPluginAuthCookie(grant, params);
     if (!cookie) {
       return [];
     }
     issuedGrants.push(grant);
-    return [cookie];
+    metadata.push(Object.freeze(cookie.metadata));
+    return [cookie.serialized];
   });
   if (cookiesToAdd.length === 0) {
     return issuedGrants;
@@ -171,6 +235,7 @@ export function setControlUiPluginAuthCookie(
       ? [existing, ...cookiesToAdd]
       : cookiesToAdd;
   res.setHeader("Set-Cookie", cookies);
+  issuedReadCookies.set(res, Object.freeze([...readGatewayPluginReadCookies(res), ...metadata]));
   return issuedGrants;
 }
 
@@ -194,10 +259,12 @@ export function resolveControlUiPluginAuthCookieGrants(
   params: {
     requestPath: string;
     generation: string | undefined;
-    nowMs?: number;
   },
 ): ControlUiPluginTabAuthGrant[] {
-  const now = asDateTimestampMs(params.nowMs ?? Date.now());
+  const ingress = getRemoteControlUiIngressContext(req);
+  assertRemoteControlUiIngressCurrent(ingress);
+  const principal = ingress?.resolvePrincipal();
+  const now = asDateTimestampMs(Date.now());
   if (now === undefined) {
     return [];
   }
@@ -219,7 +286,7 @@ export function resolveControlUiPluginAuthCookieGrants(
       continue;
     }
     const [, encodedPayload, sig] = parts;
-    if (!encodedPayload || !sig || !safeEqual(sig, signPayload(encodedPayload))) {
+    if (!encodedPayload || !sig || !safeEqualSecret(sig, signPayload(encodedPayload))) {
       continue;
     }
     try {
@@ -229,11 +296,12 @@ export function resolveControlUiPluginAuthCookieGrants(
       if (
         payload?.scope !== CONTROL_UI_PLUGIN_AUTH_COOKIE_SCOPE ||
         payload.exp <= now ||
-        payload.generation !== params.generation ||
+        payload.generation !== requestCookieGeneration(params.generation, req) ||
         typeof payload.pluginId !== "string" ||
         payload.pluginId.length === 0 ||
         (payload.profileId !== undefined &&
           (typeof payload.profileId !== "string" || payload.profileId.length === 0)) ||
+        (principal && payload.profileId !== principal.authenticatedUserProfile.profileId) ||
         !Array.isArray(payload.scopes) ||
         typeof payload.path !== "string" ||
         normalizeCookiePath(payload.path) !== payload.path ||
@@ -253,12 +321,16 @@ export function resolveControlUiPluginAuthCookieGrants(
       ) {
         continue;
       }
+      const scopes = payload.scopes.filter(isOperatorScope);
       const grant = {
         pluginId: payload.pluginId,
         path: payload.path,
         match: payload.match,
-        scopes: payload.scopes.filter(isOperatorScope),
+        scopes: principal
+          ? intersectOperatorScopes(scopes, principal.scopes).filter(isOperatorScope)
+          : scopes,
         ...(payload.profileId ? { profileId: payload.profileId } : {}),
+        ...(payload.pairedDeviceAccess ? { pairedDeviceAccess: payload.pairedDeviceAccess } : {}),
       };
       grants.push(grant);
     } catch {
@@ -268,37 +340,27 @@ export function resolveControlUiPluginAuthCookieGrants(
   return grants.toSorted((left, right) => right.path.length - left.path.length);
 }
 
-/**
- * Confirms that the browser actually sent a grant from inside the opaque
- * sandbox. Secure contexts can still block third-party cookies, so bootstrap
- * acknowledgement alone is not enough to mount the plugin frame.
- */
 export function respondControlUiPluginAuthCookieProbe(
   req: IncomingMessage,
   res: ServerResponse,
 ): boolean {
+  const ingress = getRemoteControlUiIngressContext(req);
+  assertRemoteControlUiIngressCurrent(ingress);
   const url = new URL(req.url ?? "/", "http://localhost");
   const nonce = url.searchParams.get(CONTROL_UI_PLUGIN_AUTH_PROBE_QUERY);
   if (nonce === null) {
     return false;
   }
   const targetOrigin = url.searchParams.get(CONTROL_UI_PLUGIN_AUTH_PROBE_ORIGIN_QUERY);
-  let validTargetOrigin = false;
-  if (targetOrigin) {
-    try {
-      const parsedOrigin = new URL(targetOrigin);
-      validTargetOrigin =
-        parsedOrigin.origin === targetOrigin &&
-        (parsedOrigin.protocol === "https:" || parsedOrigin.protocol === "http:");
-    } catch {
-      validTargetOrigin = false;
-    }
-  }
+  const parsedOrigin = targetOrigin ? URL.parse(targetOrigin) : null;
+  const validTargetOrigin =
+    parsedOrigin?.origin === targetOrigin &&
+    (parsedOrigin?.protocol === "https:" || parsedOrigin?.protocol === "http:");
   if (!/^[a-zA-Z0-9_-]{16,128}$/.test(nonce) || !validTargetOrigin) {
     res.statusCode = 400;
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("Content-Type", "text/plain; charset=utf-8");
-    res.end("Invalid plugin frame auth probe");
+    res.end("Invalid plugin frame auth check");
     return true;
   }
   res.statusCode = 200;
@@ -306,7 +368,7 @@ export function respondControlUiPluginAuthCookieProbe(
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader(
     "Content-Security-Policy",
-    "default-src 'none'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+    `default-src 'none'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors ${ingress ? [ingress.publicOrigin, ...ingress.frameAncestors].join(" ") : "'self'"}`,
   );
   res.setHeader("Referrer-Policy", "no-referrer");
   res.setHeader("X-Content-Type-Options", "nosniff");

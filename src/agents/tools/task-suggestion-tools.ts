@@ -1,4 +1,3 @@
-/** Model tools for proposing and withdrawing operator-approved follow-up work. */
 import path from "node:path";
 import { Type } from "typebox";
 import type {
@@ -63,27 +62,20 @@ const DismissTaskToolSchema = Type.Object(
   { additionalProperties: false },
 );
 
-type GatewayCaller = typeof callGatewayTool;
-
 export function createTaskSuggestionTools(params: {
   sessionKey: string;
   agentId?: string;
   cwd: string;
-  callGateway?: GatewayCaller;
 }): AnyAgentTool[] {
-  const gatewayCall = params.callGateway ?? callGatewayTool;
   return [
     {
       label: "Suggest Task",
       name: "suggest_task",
       displaySummary: SUGGEST_TASK_TOOL_DISPLAY_SUMMARY,
       description: [
-        "Flag an out-of-scope issue as a separate follow-up task instead of ignoring it, fixing it inline, or only mentioning it in your reply — a follow-up described in prose is lost; recording it here is what surfaces it to the operator.",
-        "Nothing is spawned or started: this only records a card.",
-        "This is the tool behind requests like 'flag it as a follow-up', 'note that for later', or 'make a task for that'; whenever you would write 'Follow-up:' in a reply, call this instead.",
-        "Use this whenever work you were not asked to do surfaces along the way: dead code, stale docs, missing coverage, a confirmed TODO, or a security issue spotted in passing.",
-        "Requests to stay scoped or skip cleanup apply to doing the work, not to flagging it: this only records a suggestion card in the operator's UI; nothing runs unless they accept it, and your current turn continues uninterrupted.",
-        "Do not flag vague code-smell observations or low-confidence hunches.",
+        "Only when this turn supports task suggestions, record a card for confirmed out-of-scope work, such as missing coverage or a stale TODO. Otherwise, mention it only if a reply is appropriate.",
+        "Use for proposals like 'flag it for later', not explicit requests to start work. Nothing runs until the user accepts.",
+        "Stay within scope: flag confirmed issues without fixing them inline. Skip low-confidence hunches.",
         "The prompt must stand alone: the started task sees only that text, never this conversation.",
         "Accepting opens a new session in the suggested folder, without requiring Git or creating a worktree. If the task later needs a worktree, the new session must explain why and ask the user first.",
         "cwd must be an absolute working directory; local debugging and non-code tasks are supported.",
@@ -103,7 +95,7 @@ export function createTaskSuggestionTools(params: {
         if (!path.isAbsolute(cwd)) {
           throw new ToolInputError("cwd must be an absolute path");
         }
-        const result = await gatewayCall<TaskSuggestionsCreateResult>(
+        const result = await callGatewayTool<TaskSuggestionsCreateResult>(
           "taskSuggestions.create",
           {},
           {
@@ -123,7 +115,7 @@ export function createTaskSuggestionTools(params: {
       name: "dismiss_task",
       displaySummary: DISMISS_TASK_TOOL_DISPLAY_SUMMARY,
       description: [
-        "Withdraw a pending suggestion card you created when it is now stale, superseded, or already handled in this session.",
+        "Only when this turn supports task suggestions, withdraw a pending card you created that is stale, superseded, or already handled in this session.",
         "To replace a card, record the better suggestion first, then dismiss the old task_id.",
         "Only cards the operator has not acted on can be withdrawn; accepted ones cannot.",
       ].join(" "),
@@ -132,7 +124,7 @@ export function createTaskSuggestionTools(params: {
         const input = args as Record<string, unknown>;
         const taskId = readToolStringParam(input, "task_id", { required: true });
         const reason = readToolStringParam(input, "reason");
-        const result = await gatewayCall<TaskSuggestionsDismissResult>(
+        const result = await callGatewayTool<TaskSuggestionsDismissResult>(
           "taskSuggestions.dismiss",
           {},
           {

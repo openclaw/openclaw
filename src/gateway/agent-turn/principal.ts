@@ -3,10 +3,10 @@ import {
   hasGatewayClientCap,
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import { transferGatewayLocalUserIngress } from "../local-user-ingress.js";
+import { transferGatewayOperatorSourceIdentity } from "../operator-run-authority.js";
 import type { GatewayClient, GatewayRequestContext } from "../server-methods/shared-types.js";
 import type { AgentTurnPrincipal } from "./types.js";
 
-/** Captures the transport identity without rebuilding its trusted metadata. */
 export function captureAgentTurnPrincipal(client: GatewayClient | null): AgentTurnPrincipal | null {
   if (!client) {
     return null;
@@ -14,16 +14,19 @@ export function captureAgentTurnPrincipal(client: GatewayClient | null): AgentTu
   const principal: AgentTurnPrincipal = {
     authenticatedUserId: client.authenticatedUserId,
     authenticatedUserProfile: client.authenticatedUserProfile,
+    authPolicy: client.authPolicy,
     connId: client.connId,
     connect: client.connect,
     internal: client.internal,
     isDeviceTokenAuth: client.isDeviceTokenAuth,
+    usesSharedGatewayAuth: client.usesSharedGatewayAuth,
+    sharedGatewaySessionGeneration: client.sharedGatewaySessionGeneration,
   };
   transferGatewayLocalUserIngress(client, principal);
+  transferGatewayOperatorSourceIdentity(client, principal);
   return principal;
 }
 
-/** Preserve capability-gated tool-event observation across agent turn entry paths. */
 export function resolveAgentTurnRunObserver(params: {
   principal: AgentTurnPrincipal | null;
   registerToolEventRecipient: GatewayRequestContext["registerToolEventRecipient"];

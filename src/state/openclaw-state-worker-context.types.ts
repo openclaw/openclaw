@@ -10,8 +10,7 @@ export type OpenClawStateWorkerContext = Omit<SqliteWorkerStateContext, "environ
     OPENCLAW_SUPERVISOR_MODE?: "external";
   };
   admission: OpenClawStateDatabaseReadAdmission;
-  /** Host-only captured scope; reentry never extends the original admission lifetime. */
+  assertPublicationCurrent?: () => void;
   runInCapturedSchemaScope?: <T>(operation: () => T) => T;
-  /** Host-only ownership; worker messages carry only a per-job coordinator delegate. */
   maintenanceScope?: OpenClawDatabaseMaintenanceScope;
 };

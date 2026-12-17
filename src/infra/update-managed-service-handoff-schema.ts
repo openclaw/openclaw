@@ -1,15 +1,16 @@
 import path from "node:path";
 import { z } from "zod";
+import { safeParseJsonWithSchema } from "../utils/zod-parse.js";
+import { managedHandoffBootSchema } from "./update-managed-service-handoff-boot-schema.js";
 
 const text = z.string().min(1).max(4096);
 const nativeProcessIdentityShape = {
   pid: z.number().int().positive(),
   startIdentity: text.max(128),
 };
-const processIdentitySchema = z
+export const processIdentitySchema = z
   .strictObject({
     ...nativeProcessIdentityShape,
-    // Older strict readers must not mistake an argv digest for a dead process.
     startIdentitySource: z.literal("argv-sha256").nullable().optional(),
   })
   .refine(({ startIdentity, startIdentitySource }) =>
@@ -17,20 +18,6 @@ const processIdentitySchema = z
       ? /^win32-argv-sha256:[a-f0-9]{64}$/.test(startIdentity)
       : !startIdentity.startsWith("win32-argv-sha256:"),
   );
-export const managedHandoffBootSchema = z.union([
-  z.strictObject({
-    platform: z.enum(["linux", "darwin"]),
-    identity: z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i),
-  }),
-  z.strictObject({
-    platform: z.literal("win32"),
-    identity: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$/),
-  }),
-  z.strictObject({
-    platform: z.literal("freebsd"),
-    identity: z.string().regex(/^[a-f0-9]{32}$/),
-  }),
-]);
 const nativeLifetimeSchema = z.strictObject({
   kind: z.literal("native"),
   unit: text,
@@ -43,8 +30,17 @@ const nativeLifetimeSchema = z.strictObject({
     }),
   ]),
 });
+const cancellationProtocol = z.literal("original-cancellation-v1");
+const cancellableUpdateAction = z.strictObject({
+  kind: z.literal("update"),
+  mutationProtocol: cancellationProtocol,
+});
+const updateAction = cancellableUpdateAction.extend({
+  mutationProtocol: cancellationProtocol.optional(),
+  custody: z.enum(["reserved", "bound"]).optional(),
+});
 const actionSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("update") }),
+  updateAction,
   z
     .strictObject({
       kind: z.literal("triage"),
@@ -83,10 +79,59 @@ const commonPayload = {
   helper: processIdentitySchema,
   action: actionSchema,
 };
-// Preserve v3 decoding solely to refuse retained custody. No current producer
-// creates or upgrades these records, and process death never reclaims them.
+const originalUpdateSchema = z.strictObject({
+  version: z.literal(2),
+  executor: processIdentitySchema,
+  helper: processIdentitySchema,
+  action: updateAction,
+});
+const originalGenerationSchema = z.strictObject({
+  key: text,
+  owner: text,
+  payload: z.string().min(1),
+  updatedAt: z.number().int().nonnegative(),
+});
+const cancellingPayloadSchema = z
+  .strictObject({
+    version: z.literal(4),
+    executor: processIdentitySchema,
+    helper: processIdentitySchema,
+    action: updateAction,
+    cancellation: originalGenerationSchema,
+  })
+  .refine((value) => {
+    const original = safeParseJsonWithSchema(originalUpdateSchema, value.cancellation.payload);
+    return (
+      original !== null &&
+      JSON.stringify(original.helper) === JSON.stringify(value.helper) &&
+      JSON.stringify(original.executor) === JSON.stringify(value.executor) &&
+      JSON.stringify(original.action) === JSON.stringify(value.action) &&
+      (JSON.stringify(value.helper) === JSON.stringify(value.executor) ||
+        original.action.mutationProtocol === "original-cancellation-v1")
+    );
+  });
+
+const currentPayloadSchema = z
+  .strictObject({
+    version: z.literal(2),
+    ...commonPayload,
+    mutationOriginal: originalGenerationSchema.optional(),
+  })
+  .refine((value) => {
+    if (!value.mutationOriginal) {
+      return true;
+    }
+    const original = safeParseJsonWithSchema(originalUpdateSchema, value.mutationOriginal.payload);
+    return (
+      original !== null &&
+      !value.mutationOriginal.key.includes("/.openclaw-update-child-") &&
+      original.action.mutationProtocol === "original-cancellation-v1"
+    );
+  });
+
 const payloadSchema = z.discriminatedUnion("version", [
-  z.strictObject({ version: z.literal(2), ...commonPayload }),
+  cancellingPayloadSchema,
+  currentPayloadSchema,
   z.strictObject({
     version: z.literal(3),
     ...commonPayload,
@@ -100,29 +145,25 @@ export type HandoffNativeLifetime = z.infer<typeof nativeLifetimeSchema>;
 export type ManagedHandoffLeaseAction = z.infer<typeof actionSchema>;
 export type ManagedHandoffLeasePayload = z.infer<typeof payloadSchema>;
 
-// A retired v1 record names one process. It predates both the executor/helper
-// split and native custody, so it can never carry a v3 borrower.
+export function isHandoffProcessIdentity(value: unknown): value is HandoffProcessIdentity {
+  return processIdentitySchema.safeParse(value).success;
+}
+
+export function isManagedHandoffLeasePayload(value: unknown): value is ManagedHandoffLeasePayload {
+  return payloadSchema.safeParse(value).success;
+}
+
 const retiredPayloadSchema = z.strictObject({
   version: z.literal(1),
   ...nativeProcessIdentityShape,
 });
 
 export function parseManagedHandoffLeasePayload(value: string) {
-  try {
-    return payloadSchema.parse(JSON.parse(value));
-  } catch {
-    return null;
-  }
+  return safeParseJsonWithSchema(payloadSchema, value);
 }
 
-/** Distinguish an exactly decoded retired record from unreadable prospective data. */
 export function parseRetiredManagedHandoffLeasePayload(value: string) {
-  try {
-    const parsed = retiredPayloadSchema.safeParse(JSON.parse(value));
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
+  return safeParseJsonWithSchema(retiredPayloadSchema, value);
 }
 
 export function isRetiredManagedHandoffLeasePayload(value: string): boolean {

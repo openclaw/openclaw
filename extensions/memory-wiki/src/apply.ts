@@ -4,7 +4,7 @@ import {
   withTrailingNewline,
 } from "openclaw/plugin-sdk/memory-host-markdown";
 import { readFiniteNumberParam } from "openclaw/plugin-sdk/param-readers";
-import { FsSafeError, root as fsRoot } from "openclaw/plugin-sdk/security-runtime";
+import { root as fsRoot } from "openclaw/plugin-sdk/security-runtime";
 import {
   asNonArrayRecord,
   normalizeSingleOrTrimmedStringList,
@@ -14,37 +14,25 @@ import {
 import { compileMemoryWikiVault, type CompileMemoryWikiResult } from "./compile.js";
 import type { ResolvedMemoryWikiConfig } from "./config.js";
 import {
+  HUMAN_START_MARKER,
+  HUMAN_END_MARKER,
   parseWikiMarkdown,
   renderWikiMarkdown,
+  escapeWikiTitle,
   slugifyWikiPageStem,
   slugifyWikiSegment,
   normalizeWikiClaims,
   type WikiClaim,
 } from "./markdown.js";
 import { withMemoryWikiVaultMutation } from "./mutation-coordinator.js";
-import { readQueryableWikiPages, resolveQueryableWikiPageByLookup } from "./query.js";
+import { readMemoryWikiPageByLookup } from "./query.js";
+import { isMissingWikiPageError, readExistingWikiPage } from "./vault-page-write.js";
 import { initializeMemoryWikiVault } from "./vault.js";
 
 const GENERATED_START = "<!-- openclaw:wiki:generated:start -->";
 const GENERATED_END = "<!-- openclaw:wiki:generated:end -->";
-const HUMAN_START = "<!-- openclaw:human:start -->";
-const HUMAN_END = "<!-- openclaw:human:end -->";
 
-type CreateSynthesisMemoryWikiMutation = {
-  op: "create_synthesis";
-  title: string;
-  body: string;
-  sourceIds: string[];
-  claims?: WikiClaim[];
-  contradictions?: string[];
-  questions?: string[];
-  confidence?: number;
-  status?: string;
-};
-
-type UpdateMetadataMemoryWikiMutation = {
-  op: "update_metadata";
-  lookup: string;
+type MemoryWikiMutationMetadata = {
   sourceIds?: string[];
   claims?: WikiClaim[];
   contradictions?: string[];
@@ -53,39 +41,34 @@ type UpdateMetadataMemoryWikiMutation = {
   status?: string;
 };
 
+type CreateSynthesisMemoryWikiMutation = MemoryWikiMutationMetadata & {
+  op: "create_synthesis";
+  title: string;
+  body: string;
+  sourceIds: string[];
+  confidence?: number;
+};
+
+type UpdateMetadataMemoryWikiMutation = MemoryWikiMutationMetadata & {
+  op: "update_metadata";
+  lookup: string;
+};
+
 type ApplyMemoryWikiMutation = CreateSynthesisMemoryWikiMutation | UpdateMetadataMemoryWikiMutation;
+
+type MetadataListChanges = Partial<
+  Record<"sourceIds" | "claims" | "contradictions" | "questions", { before: number; after: number }>
+>;
 
 type ApplyMemoryWikiMutationResult = {
   changed: boolean;
   operation: ApplyMemoryWikiMutation["op"];
   pagePath: string;
   pageId?: string;
+  metadataListChanges?: MetadataListChanges;
   compile: CompileMemoryWikiResult;
 };
 
-function normalizeMutationConfidence(
-  params: Record<string, unknown>,
-  options: { allowNull: false },
-): number | undefined;
-function normalizeMutationConfidence(
-  params: Record<string, unknown>,
-  options: { allowNull: true },
-): number | null | undefined;
-function normalizeMutationConfidence(
-  params: Record<string, unknown>,
-  options: { allowNull: boolean },
-): number | null | undefined {
-  if (options.allowNull && params.confidence === null) {
-    return null;
-  }
-  return readFiniteNumberParam(params, "confidence", {
-    min: 0,
-    max: 1,
-  });
-}
-
-// Reads stay tolerant of legacy or hand-written frontmatter. Mutations reject
-// new invalid confidence before source sync or a vault write can persist it.
 function normalizeMutationClaims(claims: unknown[]): WikiClaim[] {
   const normalizedClaims = normalizeWikiClaims(claims);
   for (const [index, claim] of normalizedClaims.entries()) {
@@ -112,17 +95,11 @@ function normalizeMemoryWikiMutationOp(op: unknown): ApplyMemoryWikiMutation["op
 }
 
 export function normalizeMemoryWikiMutationInput(rawParams: unknown): ApplyMemoryWikiMutation {
-  const params = asNonArrayRecord(rawParams) as {
+  const params = asNonArrayRecord(rawParams) as MemoryWikiMutationMetadata & {
     op: unknown;
     title?: string;
     body?: string;
     lookup?: string;
-    sourceIds?: string[];
-    claims?: WikiClaim[];
-    contradictions?: string[];
-    questions?: string[];
-    confidence?: number | null;
-    status?: string;
   };
   const op = normalizeMemoryWikiMutationOp(params.op);
   if (op === "create_synthesis") {
@@ -135,9 +112,7 @@ export function normalizeMemoryWikiMutationInput(rawParams: unknown): ApplyMemor
     if (!params.sourceIds || params.sourceIds.length === 0) {
       throw new Error("wiki mutation requires at least one sourceId for create_synthesis.");
     }
-    const confidence = normalizeMutationConfidence(params as Record<string, unknown>, {
-      allowNull: false,
-    });
+    const confidence = readFiniteNumberParam(params, "confidence", { min: 0, max: 1 });
     return {
       op: "create_synthesis",
       title: params.title,
@@ -146,16 +121,17 @@ export function normalizeMemoryWikiMutationInput(rawParams: unknown): ApplyMemor
       ...(Array.isArray(params.claims) ? { claims: normalizeMutationClaims(params.claims) } : {}),
       ...(params.contradictions ? { contradictions: params.contradictions } : {}),
       ...(params.questions ? { questions: params.questions } : {}),
-      ...(typeof confidence === "number" ? { confidence } : {}),
+      ...(confidence !== undefined ? { confidence } : {}),
       ...(params.status ? { status: params.status } : {}),
     };
   }
   if (!params.lookup?.trim()) {
     throw new Error("wiki mutation requires lookup for update_metadata.");
   }
-  const confidence = normalizeMutationConfidence(params as Record<string, unknown>, {
-    allowNull: true,
-  });
+  const confidence =
+    params.confidence === null
+      ? null
+      : readFiniteNumberParam(params, "confidence", { min: 0, max: 1 });
   return {
     op: "update_metadata",
     lookup: params.lookup,
@@ -176,12 +152,12 @@ function normalizeUniqueStrings(values: string[] | undefined): string[] | undefi
 }
 
 function ensureHumanNotesBlock(body: string): string {
-  if (body.includes(HUMAN_START) && body.includes(HUMAN_END)) {
+  if (body.includes(HUMAN_START_MARKER) && body.includes(HUMAN_END_MARKER)) {
     return body;
   }
   const trimmed = body.trimEnd();
   const prefix = trimmed.length > 0 ? `${trimmed}\n\n` : "";
-  return `${prefix}## Notes\n${HUMAN_START}\n${HUMAN_END}\n`;
+  return `${prefix}## Notes\n${HUMAN_START_MARKER}\n${HUMAN_END_MARKER}\n`;
 }
 
 function buildSynthesisBody(params: {
@@ -191,7 +167,7 @@ function buildSynthesisBody(params: {
 }): string {
   const base = params.originalBody?.trim().length
     ? params.originalBody
-    : `# ${params.title}\n\n## Notes\n${HUMAN_START}\n${HUMAN_END}\n`;
+    : `# ${escapeWikiTitle(params.title)}\n\n## Notes\n${HUMAN_START_MARKER}\n${HUMAN_END_MARKER}\n`;
   const withGenerated = replaceManagedMarkdownBlock({
     original: base,
     heading: "## Summary",
@@ -202,27 +178,6 @@ function buildSynthesisBody(params: {
   return ensureHumanNotesBlock(withGenerated);
 }
 
-type VaultRoot = Awaited<ReturnType<typeof fsRoot>>;
-
-function isMissingWikiPageError(error: unknown): boolean {
-  return error instanceof FsSafeError && error.code === "not-found";
-}
-
-async function readExistingWikiPage(root: VaultRoot, pagePath: string): Promise<string> {
-  try {
-    return await root.readText(pagePath);
-  } catch {
-    try {
-      return await root.readText(pagePath);
-    } catch (retryError) {
-      if (isMissingWikiPageError(retryError)) {
-        return "";
-      }
-      throw retryError;
-    }
-  }
-}
-
 async function writeWikiPage(params: {
   rootDir: string;
   relativePath: string;
@@ -230,13 +185,17 @@ async function writeWikiPage(params: {
   body: string;
 }): Promise<boolean> {
   const root = await fsRoot(params.rootDir);
+  const existing = await readExistingWikiPage(
+    () => root.readText(params.relativePath),
+    isMissingWikiPageError,
+  );
   const rendered = withTrailingNewline(
     renderWikiMarkdown({
       frontmatter: params.frontmatter,
       body: params.body,
+      original: existing,
     }),
   );
-  const existing = await readExistingWikiPage(root, params.relativePath);
   if (existing === rendered) {
     return false;
   }
@@ -252,11 +211,16 @@ async function applyCreateSynthesisMutation(params: {
   const pageStem = slugifyWikiPageStem(params.mutation.title);
   const pagePath = path.join("syntheses", `${pageStem}.md`).replace(/\\/g, "/");
   const root = await fsRoot(params.config.vault.path);
-  const existing = await readExistingWikiPage(root, pagePath);
+  const existing = await readExistingWikiPage(
+    () => root.readText(pagePath),
+    isMissingWikiPageError,
+  );
   const parsed = parseWikiMarkdown(existing);
   const pageId =
     (typeof parsed.frontmatter.id === "string" && parsed.frontmatter.id.trim()) ||
     `synthesis.${slug}`;
+  const contradictions = normalizeUniqueStrings(params.mutation.contradictions);
+  const questions = normalizeUniqueStrings(params.mutation.questions);
   const changed = await writeWikiPage({
     rootDir: params.config.vault.path,
     relativePath: pagePath,
@@ -267,16 +231,15 @@ async function applyCreateSynthesisMutation(params: {
       title: params.mutation.title,
       sourceIds: normalizeSingleOrTrimmedStringList(params.mutation.sourceIds),
       ...(params.mutation.claims ? { claims: normalizeWikiClaims(params.mutation.claims) } : {}),
-      ...(normalizeUniqueStrings(params.mutation.contradictions)
-        ? { contradictions: normalizeUniqueStrings(params.mutation.contradictions) }
-        : {}),
-      ...(normalizeUniqueStrings(params.mutation.questions)
-        ? { questions: normalizeUniqueStrings(params.mutation.questions) }
-        : {}),
-      ...(typeof params.mutation.confidence === "number"
+      ...(contradictions ? { contradictions } : {}),
+      ...(questions ? { questions } : {}),
+      ...(params.mutation.confidence !== undefined
         ? { confidence: params.mutation.confidence }
         : {}),
-      status: params.mutation.status?.trim() || "active",
+      status:
+        params.mutation.status?.trim() ||
+        (typeof parsed.frontmatter.status === "string" && parsed.frontmatter.status.trim()) ||
+        "active",
       updatedAt: new Date().toISOString(),
     },
     body: buildSynthesisBody({
@@ -299,17 +262,12 @@ function buildUpdatedFrontmatter(params: {
   if (params.mutation.sourceIds) {
     frontmatter.sourceIds = normalizeSingleOrTrimmedStringList(params.mutation.sourceIds);
   }
-  if (params.mutation.claims) {
-    const claims = normalizeWikiClaims(params.mutation.claims);
-    if (claims.length > 0) {
-      frontmatter.claims = claims;
-    } else {
-      delete frontmatter.claims;
-    }
-  }
-  for (const key of ["contradictions", "questions"] as const) {
+  for (const key of ["claims", "contradictions", "questions"] as const) {
     if (params.mutation[key]) {
-      const values = normalizeUniqueStrings(params.mutation[key]) ?? [];
+      const values =
+        key === "claims"
+          ? normalizeWikiClaims(params.mutation.claims)
+          : (normalizeUniqueStrings(params.mutation[key]) ?? []);
       if (values.length > 0) {
         frontmatter[key] = values;
       } else {
@@ -319,7 +277,7 @@ function buildUpdatedFrontmatter(params: {
   }
   if (params.mutation.confidence === null) {
     delete frontmatter.confidence;
-  } else if (typeof params.mutation.confidence === "number") {
+  } else if (params.mutation.confidence !== undefined) {
     frontmatter.confidence = params.mutation.confidence;
   }
   if (params.mutation.status?.trim()) {
@@ -331,62 +289,50 @@ function buildUpdatedFrontmatter(params: {
 async function applyUpdateMetadataMutation(params: {
   config: ResolvedMemoryWikiConfig;
   mutation: UpdateMetadataMemoryWikiMutation;
-}): Promise<{ changed: boolean; pagePath: string; pageId?: string }> {
-  const page = resolveQueryableWikiPageByLookup(
-    await readQueryableWikiPages(params.config.vault.path),
+  signal?: AbortSignal;
+}): Promise<{
+  changed: boolean;
+  pagePath: string;
+  pageId?: string;
+  metadataListChanges?: MetadataListChanges;
+}> {
+  const page = await readMemoryWikiPageByLookup(
+    params.config.vault.path,
     params.mutation.lookup,
+    params.signal ? { signal: params.signal } : {},
   );
   if (!page) {
     throw new Error(`Wiki page not found: ${params.mutation.lookup}`);
   }
   const parsed = page.parsed;
+  const frontmatter = buildUpdatedFrontmatter({
+    original: parsed.frontmatter,
+    mutation: params.mutation,
+  });
+  const metadataListChanges: MetadataListChanges = {};
+  for (const key of ["sourceIds", "claims", "contradictions", "questions"] as const) {
+    if (params.mutation[key] !== undefined) {
+      const count = (value: unknown) =>
+        key === "claims"
+          ? normalizeWikiClaims(value).length
+          : normalizeSingleOrTrimmedStringList(value).length;
+      metadataListChanges[key] = {
+        before: count(parsed.frontmatter[key]),
+        after: count(frontmatter[key]),
+      };
+    }
+  }
   const changed = await writeWikiPage({
     rootDir: params.config.vault.path,
     relativePath: page.relativePath,
-    frontmatter: buildUpdatedFrontmatter({
-      original: parsed.frontmatter,
-      mutation: params.mutation,
-    }),
+    frontmatter,
     body: parsed.body,
   });
   return {
     changed,
     pagePath: page.relativePath,
     ...(page.id ? { pageId: page.id } : {}),
-  };
-}
-
-async function applyMemoryWikiMutationUnlocked(params: {
-  config: ResolvedMemoryWikiConfig;
-  mutation: ApplyMemoryWikiMutation;
-  signal?: AbortSignal;
-}): Promise<ApplyMemoryWikiMutationResult> {
-  await initializeMemoryWikiVault(
-    params.config,
-    params.signal ? { signal: params.signal } : undefined,
-  );
-  params.signal?.throwIfAborted();
-  const result =
-    params.mutation.op === "create_synthesis"
-      ? await applyCreateSynthesisMutation({
-          config: params.config,
-          mutation: params.mutation,
-        })
-      : await applyUpdateMetadataMutation({
-          config: params.config,
-          mutation: params.mutation,
-        });
-  params.signal?.throwIfAborted();
-  const compile = await compileMemoryWikiVault(
-    params.config,
-    params.signal ? { signal: params.signal } : undefined,
-  );
-  return {
-    changed: result.changed,
-    operation: params.mutation.op,
-    pagePath: result.pagePath,
-    ...(result.pageId ? { pageId: result.pageId } : {}),
-    compile,
+    ...(Object.keys(metadataListChanges).length > 0 ? { metadataListChanges } : {}),
   };
 }
 
@@ -395,7 +341,32 @@ export async function applyMemoryWikiMutation(params: {
   mutation: ApplyMemoryWikiMutation;
   signal?: AbortSignal;
 }): Promise<ApplyMemoryWikiMutationResult> {
-  return await withMemoryWikiVaultMutation(params.config.vault.path, () =>
-    applyMemoryWikiMutationUnlocked(params),
-  );
+  return await withMemoryWikiVaultMutation(params.config.vault.path, async () => {
+    await initializeMemoryWikiVault(
+      params.config,
+      params.signal ? { signal: params.signal } : undefined,
+    );
+    params.signal?.throwIfAborted();
+    const result =
+      params.mutation.op === "create_synthesis"
+        ? await applyCreateSynthesisMutation({
+            config: params.config,
+            mutation: params.mutation,
+          })
+        : await applyUpdateMetadataMutation({
+            config: params.config,
+            mutation: params.mutation,
+            ...(params.signal ? { signal: params.signal } : {}),
+          });
+    params.signal?.throwIfAborted();
+    const compile = await compileMemoryWikiVault(
+      params.config,
+      params.signal ? { signal: params.signal } : undefined,
+    );
+    return {
+      ...result,
+      operation: params.mutation.op,
+      compile,
+    };
+  });
 }

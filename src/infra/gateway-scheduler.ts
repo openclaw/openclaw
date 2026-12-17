@@ -1,7 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { formatErrorStackWithMessage } from "@openclaw/normalization-core/error-coercion";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { runWithSessionControllerCleanup } from "../sessions/session-controller.cleanup-context.js";
 import { AsyncWorkScope, runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import { materializeErrorStack } from "./error-graph-internal.js";
+import { runWithMainThreadTask } from "./main-thread-stall.js";
 
 export type GatewaySchedulerClock = {
   now: () => number;
@@ -10,44 +15,77 @@ export type GatewaySchedulerClock = {
 };
 
 export type GatewayScheduledJob = {
+  readonly atMs: number;
   cancel: () => void;
   stop: () => Promise<void>;
 };
 
+type ScheduleParams = {
+  id: string;
+  everyMs?: number;
+  phase?: "maintenance";
+  mode?: "replace" | "earliest";
+  run: () => void | Promise<unknown>;
+} & ({ atMs: number } | { delayMs: number });
+
+export type GatewaySchedulerScope = Pick<
+  GatewayScheduler,
+  "signal" | "now" | "schedule" | "beginClose" | "stop"
+> & {
+  close: () => Promise<void> | undefined;
+};
+
+type ScheduleOwner = {
+  signal: AbortSignal;
+  jobs: Set<ScheduledWork>;
+};
+
 type ScheduledWork = {
   id: string;
+  diagnosticName: string;
   atMs: number;
   elapsedAtMs?: number;
   everyMs?: number;
+  phase?: "maintenance";
   run: () => void | Promise<unknown>;
   context: ReturnType<typeof AsyncLocalStorage.snapshot>;
-  pending: Set<Promise<void>>;
+  running?: Promise<void>;
   cancelled: boolean;
+  owner?: ScheduleOwner;
 };
 
 const log = createSubsystemLogger("gateway/scheduler");
+
+function reportJobFailure(id: string, error: unknown): void {
+  const detail = error instanceof Error ? formatErrorStackWithMessage(error) : String(error);
+  log.error(`${id} failed: ${detail}`);
+}
+
 const hostClock: GatewaySchedulerClock = {
   now: () => Date.now(),
   monotonicNow: () => performance.now(),
   arm: (run, delayMs) => {
-    // Host callbacks stay synchronous; execution joins belong to the scheduler.
     const timer = setTimeout(() => {
-      void run();
+      runWithMainThreadTask("scheduler:wake", () => {
+        void run();
+      });
     }, delayMs);
     timer.unref();
     return () => clearTimeout(timer);
   },
 };
 
-/** Owns Gateway wakeups; stores and execution owners retain their deadlines and authority. */
+function nextMaintenanceSlot(slotMs: number, clockMs: number, everyMs: number): number {
+  return slotMs + (Math.floor(Math.max(0, clockMs - slotMs) / everyMs) + 1) * everyMs;
+}
+
 export class GatewayScheduler {
   private readonly clock: GatewaySchedulerClock;
   private readonly jobs = new Map<string, ScheduledWork>();
   private readonly pending = new Set<Promise<void>>();
   private cancelTimer?: () => void;
   private dispatching = false;
-  private timerGeneration = 0;
-  private closed = false;
+  private fenced = false;
   private readonly controller = new AbortController();
 
   constructor(
@@ -71,7 +109,7 @@ export class GatewayScheduler {
     const elapsedMs = this.clock.monotonicNow();
     let next: number | null = null;
     for (const job of this.jobs.values()) {
-      if (job.pending.size > 0) {
+      if (job.running) {
         continue;
       }
       const atMs = nowMs + this.remaining(job, nowMs, elapsedMs);
@@ -80,69 +118,133 @@ export class GatewayScheduler {
     return next;
   }
 
-  schedule(
-    params: {
-      id: string;
-      everyMs?: number;
-      run: () => void | Promise<unknown>;
-    } & ({ atMs: number } | { delayMs: number }),
-  ): GatewayScheduledJob {
+  scope(): GatewaySchedulerScope {
+    const controller = new AbortController();
+    const owner: ScheduleOwner = {
+      signal: AbortSignal.any([this.signal, controller.signal]),
+      jobs: new Set(),
+    };
+    const beginClose = () => {
+      controller.abort();
+      materializeErrorStack(controller.signal.reason);
+      materializeErrorStack(owner.signal.reason);
+      for (const job of owner.jobs) {
+        this.cancel(job);
+      }
+    };
+    const close = () => {
+      beginClose();
+      const running = [...owner.jobs].flatMap((job) => job.running ?? []);
+      return running.length > 0 ? Promise.all(running).then(() => undefined) : undefined;
+    };
+    return {
+      signal: owner.signal,
+      now: () => this.now(),
+      schedule: (params) => this.scheduleOwned(params, owner),
+      beginClose,
+      close,
+      stop: async () => {
+        await close();
+      },
+    };
+  }
+
+  schedule(params: ScheduleParams): GatewayScheduledJob {
+    return this.scheduleOwned(params);
+  }
+
+  private scheduleOwned(params: ScheduleParams, owner?: ScheduleOwner): GatewayScheduledJob {
     const relative = "delayMs" in params;
     const nowMs = this.now();
-    const atMs = relative ? nowMs + params.delayMs : params.atMs;
+    const requestedAtMs = relative ? nowMs + params.delayMs : params.atMs;
+    const atMs =
+      params.phase === "maintenance"
+        ? Math.max(nowMs, Math.floor(requestedAtMs / 10_000) * 10_000)
+        : requestedAtMs;
     if (
       !Number.isFinite(atMs) ||
       (params.everyMs !== undefined && (!Number.isFinite(params.everyMs) || params.everyMs <= 0))
     ) {
       throw new Error(`Invalid Gateway schedule: ${params.id}`);
     }
-    const previous = this.jobs.get(params.id);
-    if (previous) {
-      previous.cancelled = true;
-    }
+    const cancelled = this.fenced || owner?.signal.aborted === true;
+    const previous = cancelled ? undefined : this.jobs.get(params.id);
     const job: ScheduledWork = {
       id: params.id,
+      diagnosticName: `scheduler:${
+        params.id.startsWith("maintenance:")
+          ? params.id.split(":").slice(0, 3).join(":")
+          : params.id.split(/[:/]/u, 1)[0]!
+      }`,
       run: params.run,
       everyMs: params.everyMs,
+      phase: params.phase,
       atMs,
       elapsedAtMs:
-        relative || params.everyMs !== undefined
+        params.phase !== "maintenance" && (relative || params.everyMs !== undefined)
           ? this.clock.monotonicNow() + Math.max(0, atMs - nowMs)
           : undefined,
-      context: runOutsideAsyncWorkScope(() => AsyncLocalStorage.snapshot()),
-      pending: new Set(),
-      cancelled: this.closed,
+      context: runOutsideAsyncWorkScope(() =>
+        runWithSessionControllerCleanup(() => AsyncLocalStorage.snapshot()),
+      ),
+      cancelled,
+      owner,
     };
-    const cancel = () => {
-      job.cancelled = true;
-      if (this.jobs.get(job.id) === job) {
-        this.jobs.delete(job.id);
-        this.arm();
+    if (params.mode === "earliest" && previous && !previous.running) {
+      job.atMs = Math.min(job.atMs, previous.atMs);
+      if (params.phase !== "maintenance" && previous.elapsedAtMs !== undefined) {
+        job.elapsedAtMs =
+          job.elapsedAtMs === undefined
+            ? previous.elapsedAtMs
+            : Math.min(job.elapsedAtMs, previous.elapsedAtMs);
       }
-    };
-    if (!this.closed) {
+    }
+    const cancel = () => this.cancel(job);
+    if (!cancelled) {
+      owner?.jobs.add(job);
       this.jobs.set(job.id, job);
+      if (previous) {
+        this.cancel(previous);
+      }
       this.arm();
     }
     return {
+      get atMs() {
+        return job.atMs;
+      },
       cancel,
       stop: async () => {
         cancel();
-        await Promise.all(job.pending);
+        await job.running;
       },
     };
   }
 
-  beginClose(): void {
-    this.closed = true;
-    this.controller.abort();
-    this.timerGeneration += 1;
+  private cancel(job: ScheduledWork): void {
+    job.cancelled = true;
+    if (!job.running) {
+      job.owner?.jobs.delete(job);
+    }
+    if (this.jobs.get(job.id) === job) {
+      this.jobs.delete(job.id);
+      this.arm();
+    }
+  }
+
+  fence(): void {
+    this.fenced = true;
     this.cancelTimer?.();
     this.cancelTimer = undefined;
     for (const job of this.jobs.values()) {
-      job.cancelled = true;
+      this.cancel(job);
     }
     this.jobs.clear();
+  }
+
+  beginClose(): void {
+    this.fence();
+    this.controller.abort();
+    materializeErrorStack(this.controller.signal.reason);
   }
 
   async stop(): Promise<void> {
@@ -152,100 +254,113 @@ export class GatewayScheduler {
 
   private remaining(job: ScheduledWork, nowMs: number, elapsedMs: number): number {
     const wallDelay = job.atMs - nowMs;
-    // Wall time catches sleep on hosts whose monotonic clock pauses; elapsed time
-    // keeps cadences moving through backward wall-clock corrections.
     return job.elapsedAtMs === undefined
       ? wallDelay
       : Math.min(wallDelay, job.elapsedAtMs - elapsedMs);
   }
 
   private arm(): void {
-    if (this.closed || this.dispatching) {
+    if (this.fenced || this.dispatching) {
       return;
     }
     this.cancelTimer?.();
     this.cancelTimer = undefined;
-    const generation = ++this.timerGeneration;
     const next = this.nextWakeAtMs;
     if (next !== null) {
       const nowMs = this.now();
-      // Node clamps larger delays to 1ms. Long deadlines retain their absolute due time.
-      const delayMs = Math.min(2_147_483_647, Math.max(0, next - nowMs));
-      this.cancelTimer = this.clock.arm(
-        () => (generation === this.timerGeneration ? this.wake(nowMs + delayMs) : undefined),
-        delayMs,
+      const delayMs = Math.min(2_147_483_647, Math.max(0, Math.ceil(next - nowMs)));
+      this.cancelTimer = runInDetachedAsyncContext(() =>
+        this.clock.arm(() => this.wake(nowMs + delayMs), delayMs),
       );
     }
   }
 
   private wake(expectedAtMs: number): Promise<void> | void {
     this.cancelTimer = undefined;
-    if (this.closed) {
+    if (this.fenced) {
       return;
     }
     const nowMs = this.now();
     const elapsedMs = this.clock.monotonicNow();
     const due = [...this.jobs.values()]
-      .filter((job) => job.pending.size === 0 && this.remaining(job, nowMs, elapsedMs) <= 0)
+      .filter((job) => !job.running && this.remaining(job, nowMs, elapsedMs) <= 0)
       .toSorted(
         (a, b) => this.remaining(a, nowMs, elapsedMs) - this.remaining(b, nowMs, elapsedMs),
       );
-    const started: Promise<void>[] = [];
+    let started: Promise<void>[] | undefined;
     if (nowMs - expectedAtMs > 60_000) {
       log.debug(`late wake by ${nowMs - expectedAtMs}ms; coalescing ${due.length} due jobs`);
     }
     this.dispatching = true;
     try {
       for (const job of due) {
-        if (this.closed || job.cancelled || this.jobs.get(job.id) !== job) {
+        if (
+          this.fenced ||
+          job.cancelled ||
+          job.owner?.signal.aborted ||
+          this.jobs.get(job.id) !== job
+        ) {
           continue;
         }
         if (job.everyMs === undefined) {
           this.jobs.delete(job.id);
         }
-        started.push(this.run(job));
+        const running = this.run(job);
+        if (running) {
+          (started ??= []).push(running);
+        }
       }
     } finally {
       this.dispatching = false;
       this.arm();
     }
-    return Promise.all(started).then(() => undefined);
+    return started ? Promise.all(started).then(() => undefined) : undefined;
   }
 
-  private run(job: ScheduledWork): Promise<void> {
-    log.debug(`running ${job.id}`);
+  private run(job: ScheduledWork): Promise<void> | void {
+    log[job.everyMs === undefined ? "debug" : "trace"](`running ${job.id}`);
     const done = createDeferredCore();
     const work = new AsyncWorkScope();
-    job.pending.add(done.promise);
+    job.running = done.promise;
     this.pending.add(done.promise);
     const finish = () => {
-      job.pending.delete(done.promise);
+      job.running = undefined;
       this.pending.delete(done.promise);
-      // Coalesce all missed periods, including time spent in the callback, into this one run.
-      if (job.everyMs !== undefined && !job.cancelled && !this.closed) {
-        job.atMs = this.now() + job.everyMs;
-        job.elapsedAtMs = this.clock.monotonicNow() + job.everyMs;
+      if (job.everyMs !== undefined && !job.cancelled && !this.fenced) {
+        if (job.phase === "maintenance") {
+          job.atMs = Math.floor(job.atMs / 10_000) * 10_000;
+          job.atMs = nextMaintenanceSlot(job.atMs, this.now(), job.everyMs);
+        } else {
+          job.atMs = this.now() + job.everyMs;
+          job.elapsedAtMs = this.clock.monotonicNow() + job.everyMs;
+        }
+      } else {
+        job.owner?.jobs.delete(job);
       }
       done.resolve();
       this.arm();
     };
     let result: void | Promise<unknown> = undefined;
     try {
-      result = job.context(() => work.run(job.run));
+      result = job.context(() =>
+        runWithMainThreadTask(job.diagnosticName, () => work.run(job.run)),
+      );
     } catch (error) {
-      log.error(`${job.id} failed: ${String(error)}`);
+      reportJobFailure(job.id, error);
     }
     if (!result && !work.hasPendingWork) {
       finish();
-      return done.promise;
+      return;
     }
     void Promise.resolve(result)
-      .catch((error: unknown) => log.error(`${job.id} failed: ${String(error)}`))
+      .catch((error: unknown) => reportJobFailure(job.id, error))
       .then(() =>
-        AsyncWorkScope.runWhenAllIdle(
-          () => [work],
-          () => work.drain(),
-        ),
+        work.hasPendingWork
+          ? AsyncWorkScope.runWhenAllIdle(
+              () => [work],
+              () => work.drain(),
+            )
+          : work.drain(),
       )
       .finally(finish);
     return done.promise;

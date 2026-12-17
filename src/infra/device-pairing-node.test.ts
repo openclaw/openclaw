@@ -1,19 +1,20 @@
-// Tests node-role capability approvals stored on canonical paired-device records.
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import type { NodeHostStats } from "../shared/node-host-stats.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
 import { approveDevicePairing } from "./device-pairing-approval.js";
+import { withDevicePairingLock } from "./device-pairing-lock.js";
 import { updatePairedNodeBins, updatePairedNodeSessionHost } from "./device-pairing-node-facts.js";
 import {
   approveNodePairing,
   beginNodePairingConnect,
   finalizeNodePairingCleanupClaim,
   listNodePairing,
+  type NodePairingRequestInput,
   recordPairedNodeConnection,
   recordPairedNodeDisconnection,
   recordPairedNodeHostStats,
@@ -23,6 +24,7 @@ import {
   reusePendingNodePairingForReconnect,
 } from "./device-pairing-node.js";
 import { seedNodeDevice, setupPairedNode } from "./device-pairing-node.test-support.js";
+import { revokeDeviceToken } from "./device-pairing-tokens.js";
 import {
   getPairedDevice,
   listDevicePairingReadOnly,
@@ -61,6 +63,46 @@ async function findPairedNode(nodeId: string, baseDir: string) {
   return pairing.paired.find((node) => node.nodeId === nodeId) ?? null;
 }
 
+type Surface = Omit<NodePairingRequestInput, "nodeId" | "platform">;
+
+async function requestTwice(baseDir: string, nodeId: string, initial: Surface, next: Surface) {
+  await seedNodeDevice(baseDir, nodeId);
+  const request = (surface: Surface) =>
+    requestNodePairing({ nodeId, platform: "darwin", ...surface }, baseDir);
+  const first = await request(initial);
+  const second = await request(next);
+  return [first, second] as const;
+}
+
+function expandedSurface() {
+  return { nodeId: "node-1", platform: "darwin", commands: ["system.run", "canvas.snapshot"] };
+}
+
+function requestExpandedSurface(baseDir: string) {
+  return requestNodePairing(expandedSurface(), baseDir);
+}
+
+async function setupPendingExpansion(baseDir: string) {
+  await setupPairedNode(baseDir);
+  return requestExpandedSurface(baseDir);
+}
+
+function approveAsAdmin(baseDir: string, request: { requestId: string }) {
+  return approveNodePairing(
+    request.requestId,
+    { callerScopes: ["operator.pairing", "operator.admin"] },
+    baseDir,
+  );
+}
+
+async function approveSystemWhich(baseDir: string) {
+  const pending = await requestNodePairing(
+    { nodeId: "node-1", platform: "darwin", commands: ["system.run", "system.which"] },
+    baseDir,
+  );
+  await approveAsAdmin(baseDir, pending.request);
+}
+
 const requireRecord = createRequireRecord("record", "expected-non-array-record");
 
 function findRecordByField<T extends Record<string, unknown>>(
@@ -97,21 +139,7 @@ describe("node surface approvals", () => {
 
   test("reuses pending requests for metadata refreshes", async () => {
     await withNodePairingDir(async (baseDir) => {
-      await seedNodeDevice(baseDir, "node-1");
-      const first = await requestNodePairing(
-        {
-          nodeId: "node-1",
-          platform: "darwin",
-        },
-        baseDir,
-      );
-      const second = await requestNodePairing(
-        {
-          nodeId: "node-1",
-          platform: "darwin",
-        },
-        baseDir,
-      );
+      const [first, second] = await requestTwice(baseDir, "node-1", {}, {});
 
       expect(first.created).toBe(true);
       expect(second.created).toBe(false);
@@ -119,24 +147,11 @@ describe("node surface approvals", () => {
       expect("revision" in first.request).toBe(false);
       expect("revision" in second.request).toBe(false);
 
-      await seedNodeDevice(baseDir, "node-2");
-      const commandFirst = await requestNodePairing(
-        {
-          nodeId: "node-2",
-          platform: "darwin",
-          commands: ["canvas.snapshot"],
-        },
+      const [commandFirst, commandSecond] = await requestTwice(
         baseDir,
-      );
-
-      const commandSecond = await requestNodePairing(
-        {
-          nodeId: "node-2",
-          platform: "darwin",
-          displayName: "Updated Node",
-          commands: ["canvas.snapshot"],
-        },
-        baseDir,
+        "node-2",
+        { commands: ["canvas.snapshot"] },
+        { displayName: "Updated Node", commands: ["canvas.snapshot"] },
       );
 
       expect(commandSecond.created).toBe(false);
@@ -145,24 +160,19 @@ describe("node surface approvals", () => {
       expect(commandSecond.request.displayName).toBe("Updated Node");
       expect(commandSecond.request.commands).toEqual(["canvas.snapshot"]);
 
-      await seedNodeDevice(baseDir, "node-3");
-      const reorderedFirst = await requestNodePairing(
+      const [reorderedFirst, reorderedSecond] = await requestTwice(
+        baseDir,
+        "node-3",
         {
-          nodeId: "node-3",
-          platform: "darwin",
           caps: ["camera", "screen"],
           commands: ["canvas.snapshot", "system.run"],
+          permissions: { "caf\u00e9": true, "cafe\u0301": false },
         },
-        baseDir,
-      );
-      const reorderedSecond = await requestNodePairing(
         {
-          nodeId: "node-3",
-          platform: "darwin",
           caps: ["screen", "camera"],
           commands: ["system.run", "canvas.snapshot"],
+          permissions: { "cafe\u0301": false, "caf\u00e9": true },
         },
-        baseDir,
       );
 
       expect(reorderedSecond.created).toBe(false);
@@ -190,24 +200,11 @@ describe("node surface approvals", () => {
 
   test("supersedes pending requests when the approval surface changes", async () => {
     await withNodePairingDir(async (baseDir) => {
-      await seedNodeDevice(baseDir, "node-1");
-      const first = await requestNodePairing(
-        {
-          nodeId: "node-1",
-          platform: "darwin",
-          caps: ["camera"],
-          commands: ["canvas.snapshot"],
-          permissions: { camera: true },
-        },
+      const [first, second] = await requestTwice(
         baseDir,
-      );
-      const second = await requestNodePairing(
-        {
-          nodeId: "node-1",
-          platform: "darwin",
-          commands: ["canvas.snapshot", "system.run"],
-        },
-        baseDir,
+        "node-1",
+        { caps: ["camera"], commands: ["canvas.snapshot"], permissions: { camera: true } },
+        { commands: ["canvas.snapshot", "system.run"] },
       );
 
       expect(second.created).toBe(true);
@@ -219,40 +216,19 @@ describe("node surface approvals", () => {
       expect(list.pending[0]?.requestId).toBe(second.request.requestId);
       expect(list.pending[0]?.commands).toEqual(["canvas.snapshot", "system.run"]);
 
-      await expect(
-        approveNodePairing(
-          first.request.requestId,
-          { callerScopes: ["operator.pairing", "operator.admin"] },
-          baseDir,
-        ),
-      ).resolves.toBeNull();
+      await expect(approveAsAdmin(baseDir, first.request)).resolves.toBeNull();
 
-      const approved = await approveNodePairing(
-        second.request.requestId,
-        { callerScopes: ["operator.pairing", "operator.admin"] },
-        baseDir,
-      );
+      const approved = await approveAsAdmin(baseDir, second.request);
       const approvedRecord = requireRecord(approved);
       const approvedNode = requireRecord(approvedRecord.node);
       expect(approvedRecord.requestId).toBe(second.request.requestId);
       expect(approvedNode.commands).toEqual(["canvas.snapshot", "system.run"]);
 
-      await seedNodeDevice(baseDir, "node-2");
-      const capsFirst = await requestNodePairing(
-        {
-          nodeId: "node-2",
-          platform: "darwin",
-          caps: ["camera"],
-        },
+      const [capsFirst, capsSecond] = await requestTwice(
         baseDir,
-      );
-      const capsSecond = await requestNodePairing(
-        {
-          nodeId: "node-2",
-          platform: "darwin",
-          caps: ["camera", "screen"],
-        },
-        baseDir,
+        "node-2",
+        { caps: ["camera"] },
+        { caps: ["camera", "screen"] },
       );
       expect(capsSecond.created).toBe(true);
       expect(capsSecond.superseded).toEqual([
@@ -260,24 +236,12 @@ describe("node surface approvals", () => {
       ]);
       expect(capsSecond.request.requestId).not.toBe(capsFirst.request.requestId);
 
-      await seedNodeDevice(baseDir, "node-3");
-      const permissionsFirst = await requestNodePairing(
-        {
-          nodeId: "node-3",
-          platform: "darwin",
-          permissions: { camera: true },
-        },
+      const [permissionsFirst, permissionsSecond] = await requestTwice(
         baseDir,
+        "node-3",
+        { permissions: { camera: true } },
+        { permissions: { camera: true, screen: true } },
       );
-      const permissionsSecond = await requestNodePairing(
-        {
-          nodeId: "node-3",
-          platform: "darwin",
-          permissions: { camera: true, screen: true },
-        },
-        baseDir,
-      );
-
       expect(permissionsSecond.created).toBe(true);
       expect(permissionsSecond.superseded).toEqual([
         { requestId: permissionsFirst.request.requestId, nodeId: "node-3" },
@@ -288,15 +252,7 @@ describe("node surface approvals", () => {
 
   test("rejects every pending request for one node without removing its approval", async () => {
     await withNodePairingDir(async (baseDir) => {
-      await setupPairedNode(baseDir);
-      const pending = await requestNodePairing(
-        {
-          nodeId: "node-1",
-          platform: "darwin",
-          commands: ["system.run", "canvas.snapshot"],
-        },
-        baseDir,
-      );
+      const pending = await setupPendingExpansion(baseDir);
       const snapshot = await beginNodePairingConnect("node-1", baseDir);
       expect(snapshot.cleanupClaim).toBeDefined();
 
@@ -317,25 +273,10 @@ describe("node surface approvals", () => {
 
   test("preserves a pending request refreshed after the connect snapshot", async () => {
     await withNodePairingDir(async (baseDir) => {
-      await setupPairedNode(baseDir);
-      const pending = await requestNodePairing(
-        {
-          nodeId: "node-1",
-          platform: "darwin",
-          commands: ["system.run", "canvas.snapshot"],
-        },
-        baseDir,
-      );
+      const pending = await setupPendingExpansion(baseDir);
       const snapshot = await beginNodePairingConnect("node-1", baseDir);
       expect(snapshot.cleanupClaim).toBeDefined();
-      const refreshed = await requestNodePairing(
-        {
-          nodeId: "node-1",
-          platform: "darwin",
-          commands: ["system.run", "canvas.snapshot"],
-        },
-        baseDir,
-      );
+      const refreshed = await requestExpandedSurface(baseDir);
       expect(refreshed.request.requestId).toBe(pending.request.requestId);
 
       await expect(finalizeNodePairingCleanupClaim(snapshot.cleanupClaim!)).resolves.toEqual([]);
@@ -345,40 +286,59 @@ describe("node surface approvals", () => {
 
   test("reuses an unchanged reconnect request without leaving stale cleanup ownership", async () => {
     await withNodePairingDir(async (baseDir) => {
-      await setupPairedNode(baseDir);
-      const pending = await requestNodePairing(
-        {
-          nodeId: "node-1",
-          platform: "darwin",
-          commands: ["system.run", "canvas.snapshot"],
-        },
-        baseDir,
-      );
+      const pending = await setupPendingExpansion(baseDir);
       const snapshot = await beginNodePairingConnect("node-1", baseDir);
       expect(snapshot.cleanupClaim).toBeDefined();
 
       await expect(
-        reusePendingNodePairingForReconnect(
-          {
-            nodeId: "node-1",
-            platform: "darwin",
-            commands: ["system.run", "canvas.snapshot"],
-          },
-          snapshot.cleanupClaim,
-          baseDir,
-        ),
+        reusePendingNodePairingForReconnect(expandedSurface(), snapshot.cleanupClaim, baseDir),
       ).resolves.toMatchObject({
         request: { requestId: pending.request.requestId },
         created: false,
       });
       await expect(finalizeNodePairingCleanupClaim(snapshot.cleanupClaim!)).resolves.toEqual([]);
-      await expect(
-        approveNodePairing(
-          pending.request.requestId,
-          { callerScopes: ["operator.pairing", "operator.admin"] },
-          baseDir,
-        ),
-      ).resolves.toMatchObject({ requestId: pending.request.requestId });
+      await expect(approveAsAdmin(baseDir, pending.request)).resolves.toMatchObject({
+        requestId: pending.request.requestId,
+      });
+    });
+  });
+
+  test("claims and reuses a committed reconnect while the pairing writer is occupied", async ({
+    signal,
+  }) => {
+    await withNodePairingDir(async (baseDir) => {
+      const pending = await setupPendingExpansion(baseDir);
+      const entered = createDeferred();
+      const release = createDeferred();
+      const writer = withDevicePairingLock(async () => {
+        entered.resolve();
+        await release.promise;
+      });
+      let snapshot: Awaited<ReturnType<typeof beginNodePairingConnect>> | undefined;
+      try {
+        await withinTest(entered.promise, signal);
+        snapshot = await withinTest(beginNodePairingConnect("node-1", baseDir), signal);
+        expect(snapshot.pairedNode?.commands).toEqual(["system.run"]);
+        expect(snapshot.cleanupClaim).toBeDefined();
+        await expect(
+          withinTest(
+            reusePendingNodePairingForReconnect(expandedSurface(), snapshot.cleanupClaim, baseDir),
+            signal,
+          ),
+        ).resolves.toMatchObject({
+          request: { requestId: pending.request.requestId },
+          created: false,
+        });
+      } finally {
+        release.resolve();
+        await writer;
+        if (snapshot?.cleanupClaim) {
+          await releaseNodePairingCleanupClaim(snapshot.cleanupClaim);
+        }
+      }
+      await expect(approveAsAdmin(baseDir, pending.request)).resolves.toMatchObject({
+        requestId: pending.request.requestId,
+      });
     });
   });
 
@@ -416,26 +376,14 @@ describe("node surface approvals", () => {
 
   test("preserves newer cleanup ownership after an older reconnect reuses pending state", async () => {
     await withNodePairingDir(async (baseDir) => {
-      await setupPairedNode(baseDir);
-      const pending = await requestNodePairing(
-        {
-          nodeId: "node-1",
-          platform: "darwin",
-          commands: ["system.run", "canvas.snapshot"],
-        },
-        baseDir,
-      );
+      const pending = await setupPendingExpansion(baseDir);
       const matchingReconnect = await beginNodePairingConnect("node-1", baseDir);
       const changedReconnect = await beginNodePairingConnect("node-1", baseDir);
       expect(matchingReconnect.cleanupClaim).toBeDefined();
       expect(changedReconnect.cleanupClaim).toBeDefined();
 
       await reusePendingNodePairingForReconnect(
-        {
-          nodeId: "node-1",
-          platform: "darwin",
-          commands: ["system.run", "canvas.snapshot"],
-        },
+        expandedSurface(),
         matchingReconnect.cleanupClaim,
         baseDir,
       );
@@ -449,15 +397,7 @@ describe("node surface approvals", () => {
 
   test("preserves a replacement pending request created after the connect snapshot", async () => {
     await withNodePairingDir(async (baseDir) => {
-      await setupPairedNode(baseDir);
-      const pending = await requestNodePairing(
-        {
-          nodeId: "node-1",
-          platform: "darwin",
-          commands: ["system.run", "canvas.snapshot"],
-        },
-        baseDir,
-      );
+      const pending = await setupPendingExpansion(baseDir);
       const snapshot = await beginNodePairingConnect("node-1", baseDir);
       expect(snapshot.cleanupClaim).toBeDefined();
       const replacement = await requestNodePairing(
@@ -479,15 +419,7 @@ describe("node surface approvals", () => {
 
   test("blocks approval until a reconnect cleanup claim is released", async () => {
     await withNodePairingDir(async (baseDir) => {
-      await setupPairedNode(baseDir);
-      const pending = await requestNodePairing(
-        {
-          nodeId: "node-1",
-          platform: "darwin",
-          commands: ["system.run", "canvas.snapshot"],
-        },
-        baseDir,
-      );
+      const pending = await setupPendingExpansion(baseDir);
       const firstSnapshot = await beginNodePairingConnect("node-1", baseDir);
       const secondSnapshot = await beginNodePairingConnect("node-1", baseDir);
       expect(firstSnapshot.cleanupClaim).toBeDefined();
@@ -495,31 +427,15 @@ describe("node surface approvals", () => {
         firstSnapshot.cleanupClaim!.generation,
       );
 
-      await expect(
-        approveNodePairing(
-          pending.request.requestId,
-          { callerScopes: ["operator.pairing", "operator.admin"] },
-          baseDir,
-        ),
-      ).resolves.toBeNull();
+      await expect(approveAsAdmin(baseDir, pending.request)).resolves.toBeNull();
 
       await releaseNodePairingCleanupClaim(firstSnapshot.cleanupClaim!);
-      await expect(
-        approveNodePairing(
-          pending.request.requestId,
-          { callerScopes: ["operator.pairing", "operator.admin"] },
-          baseDir,
-        ),
-      ).resolves.toBeNull();
+      await expect(approveAsAdmin(baseDir, pending.request)).resolves.toBeNull();
 
       await releaseNodePairingCleanupClaim(secondSnapshot.cleanupClaim!);
-      await expect(
-        approveNodePairing(
-          pending.request.requestId,
-          { callerScopes: ["operator.pairing", "operator.admin"] },
-          baseDir,
-        ),
-      ).resolves.toMatchObject({ requestId: pending.request.requestId });
+      await expect(approveAsAdmin(baseDir, pending.request)).resolves.toMatchObject({
+        requestId: pending.request.requestId,
+      });
     });
   });
 
@@ -566,11 +482,7 @@ describe("node surface approvals", () => {
 
   test("updates remote skill bins and reports missing nodes", async () => {
     await withNodePairingDir(async (baseDir) => {
-      await setupPairedNode(baseDir);
-      const generation = resolveNodePairingGeneration(await getPairedDevice("node-1", baseDir));
-      if (!generation) {
-        throw new Error("expected node pairing generation");
-      }
+      const generation = await setupPairedNode(baseDir);
 
       await expect(recordPairedNodeConnection("node-1", 1_234, baseDir)).resolves.toEqual({
         recorded: true,
@@ -591,11 +503,7 @@ describe("node surface approvals", () => {
 
   test("persists exact session-host consent across read-only and reopened readers", async () => {
     await withNodePairingDir(async (baseDir) => {
-      await setupPairedNode(baseDir);
-      const generation = resolveNodePairingGeneration(await getPairedDevice("node-1", baseDir));
-      if (!generation) {
-        throw new Error("expected node pairing generation");
-      }
+      const generation = await setupPairedNode(baseDir);
       const database = openOpenClawStateDatabase({
         env: { ...process.env, OPENCLAW_STATE_DIR: baseDir },
       });
@@ -641,11 +549,7 @@ describe("node surface approvals", () => {
 
   test("rejects session-host consent after its connection ownership is replaced", async () => {
     await withNodePairingDir(async (baseDir) => {
-      await setupPairedNode(baseDir);
-      const generation = resolveNodePairingGeneration(await getPairedDevice("node-1", baseDir));
-      if (!generation) {
-        throw new Error("expected node pairing generation");
-      }
+      const generation = await setupPairedNode(baseDir);
       const snapshotLoaded = createDeferred();
       const releaseMutation = createDeferred();
       const lockedMutation = withPairedDeviceRecords(baseDir, async () => {
@@ -674,13 +578,7 @@ describe("node surface approvals", () => {
 
   test("rejects retired-generation bins after node-surface reapproval", async () => {
     await withNodePairingDir(async (baseDir) => {
-      await setupPairedNode(baseDir);
-      const previousGeneration = resolveNodePairingGeneration(
-        await getPairedDevice("node-1", baseDir),
-      );
-      if (!previousGeneration) {
-        throw new Error("expected previous node pairing generation");
-      }
+      const previousGeneration = await setupPairedNode(baseDir);
       await expect(
         updatePairedNodeBins("node-1", ["retired-bin"], previousGeneration, baseDir),
       ).resolves.toBe(true);
@@ -694,15 +592,7 @@ describe("node surface approvals", () => {
         }),
       ).resolves.toBe(true);
 
-      const pending = await requestNodePairing(
-        { nodeId: "node-1", platform: "darwin", commands: ["system.run", "system.which"] },
-        baseDir,
-      );
-      await approveNodePairing(
-        pending.request.requestId,
-        { callerScopes: ["operator.pairing", "operator.admin"] },
-        baseDir,
-      );
+      await approveSystemWhich(baseDir);
 
       const currentGeneration = resolveNodePairingGeneration(
         await getPairedDevice("node-1", baseDir),
@@ -772,6 +662,7 @@ describe("node surface approvals", () => {
           nodeId: "node-1",
           connectedAtMs: 1_000,
           disconnectedAtMs: 1_500,
+          hostStats,
           expectedPairingGeneration: generation,
           baseDir,
         }),
@@ -779,30 +670,38 @@ describe("node surface approvals", () => {
       expect(await findPairedNode("node-1", baseDir)).toMatchObject({
         lastConnectedAtMs: 1_000,
         lastDisconnectedAtMs: 1_500,
+        lastHostStats: hostStats,
       });
 
       await expect(
         recordPairedNodeConnection("node-1", 2_000, baseDir, generation),
       ).resolves.toEqual({ recorded: true, firstConnection: false });
       expect((await findPairedNode("node-1", baseDir))?.lastDisconnectedAtMs).toBeUndefined();
+      const finalHostStats = { ...hostStats, memoryFreeBytes: 2048, updatedAtMs: 2_750 };
       await expect(
         recordPairedNodeDisconnection({
           nodeId: "node-1",
           connectedAtMs: 1_000,
           disconnectedAtMs: 2_500,
+          hostStats: finalHostStats,
           expectedPairingGeneration: generation,
           baseDir,
         }),
       ).resolves.toEqual({ recorded: false });
       expect((await findPairedNode("node-1", baseDir))?.lastDisconnectedAtMs).toBeUndefined();
+      expect((await findPairedNode("node-1", baseDir))?.lastHostStats).toEqual(hostStats);
       await recordPairedNodeDisconnection({
         nodeId: "node-1",
         connectedAtMs: 2_000,
         disconnectedAtMs: 3_000,
+        hostStats: finalHostStats,
         expectedPairingGeneration: generation,
         baseDir,
       });
-      expect((await findPairedNode("node-1", baseDir))?.lastDisconnectedAtMs).toBe(3_000);
+      expect(await findPairedNode("node-1", baseDir)).toMatchObject({
+        lastDisconnectedAtMs: 3_000,
+        lastHostStats: finalHostStats,
+      });
     });
   });
 
@@ -826,6 +725,7 @@ describe("node surface approvals", () => {
       );
       expect((await findPairedNode("node-1", baseDir))?.lastHostStats).toEqual(hostStats);
       await recordPairedNodeConnection("node-1", 4_000, baseDir, generation);
+      await renamePairedNode("node-1", "Checkpoint node", baseDir);
       const nextStats = {
         cpuCount: 8,
         memoryTotalBytes: 16384,
@@ -840,7 +740,10 @@ describe("node surface approvals", () => {
           baseDir,
         }),
       ).resolves.toBe(true);
-      expect((await findPairedNode("node-1", baseDir))?.lastHostStats).toEqual(nextStats);
+      expect(await findPairedNode("node-1", baseDir)).toMatchObject({
+        displayName: "Checkpoint node",
+        lastHostStats: nextStats,
+      });
     });
   });
 
@@ -865,41 +768,54 @@ describe("node surface approvals", () => {
     });
   });
 
-  test("rejects disconnect history and host stats from a retired pairing generation", async () => {
-    await withNodePairingDir(async (baseDir) => {
-      const previousGeneration = await setupPairedNode(baseDir);
-      await recordPairedNodeConnection("node-1", 1_000, baseDir, previousGeneration);
-      const pending = await requestNodePairing(
-        { nodeId: "node-1", platform: "darwin", commands: ["system.run", "system.which"] },
-        baseDir,
-      );
-      await approveNodePairing(
-        pending.request.requestId,
-        { callerScopes: ["operator.pairing", "operator.admin"] },
-        baseDir,
-      );
+  test.each(["approval", "revocation"] as const)(
+    "rejects disconnect history and host stats after durable %s retires the pairing generation",
+    async (retirement) => {
+      await withNodePairingDir(async (baseDir) => {
+        const previousGeneration = await setupPairedNode(baseDir);
+        await recordPairedNodeConnection("node-1", 1_000, baseDir, previousGeneration);
+        const database = openOpenClawStateDatabase({
+          env: { ...process.env, OPENCLAW_STATE_DIR: baseDir },
+        });
+        if (retirement === "approval") {
+          await approveSystemWhich(baseDir);
+        } else {
+          await expect(
+            revokeDeviceToken({ deviceId: "node-1", role: "node", baseDir }),
+          ).resolves.toMatchObject({ ok: true });
+        }
+        expect(await closeOpenClawStateDatabaseByPathAsync(database.path)).toBe(true);
+        const reopened = await getPairedDevice("node-1", baseDir);
+        expect(resolveNodePairingGeneration(reopened)?.key).not.toBe(previousGeneration.key);
+        if (retirement === "approval") {
+          expect(reopened?.nodeSurface?.commands).toEqual(["system.run", "system.which"]);
+        } else {
+          expect(reopened?.tokens?.node?.revokedAtMs).toEqual(expect.any(Number));
+        }
 
-      await expect(
-        recordPairedNodeDisconnection({
-          nodeId: "node-1",
-          connectedAtMs: 1_000,
-          disconnectedAtMs: 1_500,
-          expectedPairingGeneration: previousGeneration,
-          baseDir,
-        }),
-      ).resolves.toEqual({ recorded: false });
-      expect((await findPairedNode("node-1", baseDir))?.lastDisconnectedAtMs).toBeUndefined();
-      await expect(
-        recordPairedNodeHostStats({
-          nodeId: "node-1",
-          hostStats,
-          expectedPairingGeneration: previousGeneration,
-          baseDir,
-        }),
-      ).resolves.toBe(false);
-      expect((await findPairedNode("node-1", baseDir))?.lastHostStats).toBeUndefined();
-    });
-  });
+        await expect(
+          recordPairedNodeDisconnection({
+            nodeId: "node-1",
+            connectedAtMs: 1_000,
+            disconnectedAtMs: 1_500,
+            hostStats,
+            expectedPairingGeneration: previousGeneration,
+            baseDir,
+          }),
+        ).resolves.toEqual({ recorded: false });
+        expect((await findPairedNode("node-1", baseDir))?.lastDisconnectedAtMs).toBeUndefined();
+        await expect(
+          recordPairedNodeHostStats({
+            nodeId: "node-1",
+            hostStats,
+            expectedPairingGeneration: previousGeneration,
+            baseDir,
+          }),
+        ).resolves.toBe(false);
+        expect((await findPairedNode("node-1", baseDir))?.lastHostStats).toBeUndefined();
+      });
+    },
+  );
 
   test("serializes connection metadata with locked node-surface mutations", async () => {
     await withNodePairingDir(async (baseDir) => {
@@ -941,14 +857,7 @@ describe("node surface approvals", () => {
     await withNodePairingDir(async (baseDir) => {
       const previousGeneration = await setupPairedNode(baseDir);
 
-      const pending = await requestNodePairing(
-        {
-          nodeId: "node-1",
-          platform: "darwin",
-          commands: ["system.run", "canvas.snapshot"],
-        },
-        baseDir,
-      );
+      const pending = await requestExpandedSurface(baseDir);
       await approveNodePairing(
         pending.request.requestId,
         { callerScopes: ["operator.pairing", "operator.admin", "operator.write"] },
@@ -977,17 +886,8 @@ describe("node surface approvals", () => {
   test("keeps the approved node surface across a device pairing re-approval", async () => {
     await withNodePairingDir(async (baseDir) => {
       await setupPairedNode(baseDir);
-      const pendingSurface = await requestNodePairing(
-        {
-          nodeId: "node-1",
-          platform: "darwin",
-          commands: ["system.run", "canvas.snapshot"],
-        },
-        baseDir,
-      );
+      const pendingSurface = await requestExpandedSurface(baseDir);
 
-      // A device repair (same id, fresh keypair) rebuilds the paired record;
-      // approved and pending node surfaces must survive that rebuild.
       const repair = await requestDevicePairing(
         {
           deviceId: "node-1",
@@ -1010,13 +910,7 @@ describe("node surface approvals", () => {
 
   test("keeps the operator-facing node name through capability reapproval", async () => {
     await withNodePairingDir(async (baseDir) => {
-      await setupPairedNode(baseDir, "Reported iPad");
-      const initialGeneration = resolveNodePairingGeneration(
-        await getPairedDevice("node-1", baseDir),
-      );
-      if (!initialGeneration) {
-        throw new Error("expected initial node pairing generation");
-      }
+      const initialGeneration = await setupPairedNode(baseDir, "Reported iPad");
       const upgrade = await requestNodePairing(
         {
           nodeId: "node-1",
@@ -1026,10 +920,11 @@ describe("node surface approvals", () => {
         },
         baseDir,
       );
-      expect(upgrade.request.displayName).toBe("Reported iPad (updated)");
+      expect(upgrade.request.displayName).toBe("Reported iPad");
 
       const renamed = await renamePairedNode("node-1", "Living Room iPad", baseDir);
       expect(renamed?.displayName).toBe("Living Room iPad");
+      expect((await listNodePairing(baseDir)).pending[0]?.displayName).toBe("Living Room iPad");
       await expect(renamePairedNode("missing", "Nope", baseDir)).resolves.toBeNull();
 
       await expect(

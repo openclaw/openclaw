@@ -1,9 +1,8 @@
 import type { ApplicationContext } from "../../app/context.ts";
-import type { NewSessionDraftController } from "./draft-controller.ts";
+import type { NewSessionDraft } from "./draft.ts";
 import type { PaletteIdentityPreferences } from "./palette-identity-preferences.ts";
 import type { PaletteSessionPreference } from "./preferences.ts";
 
-/** A view-local selection layered over the shared, authenticated users.prefs owner. */
 export class PaletteSessionPreferences {
   remember = false;
   saving = false;
@@ -16,10 +15,20 @@ export class PaletteSessionPreferences {
   private source: ApplicationContext["gateway"] | undefined;
   private generation = 0;
   private pending: PaletteSessionPreference | null = null;
+  private presentation = Promise.withResolvers<void>();
+
+  get presentationLifetime() {
+    return this.presentation.promise;
+  }
+
+  retirePresentation() {
+    this.presentation.resolve();
+    this.presentation = Promise.withResolvers<void>();
+  }
 
   constructor(
     private readonly read: () => {
-      draft: NewSessionDraftController | undefined;
+      draft: NewSessionDraft | undefined;
       context: ApplicationContext | undefined;
     },
     private readonly restore: (preference: PaletteSessionPreference | null) => void,
@@ -55,11 +64,11 @@ export class PaletteSessionPreferences {
       gateway.snapshot.selfUser?.id ?? "",
       gateway.snapshot.hello?.auth?.recoveryScope ?? "",
     ]);
-    // A transport reconnect keeps local choices. A principal or Gateway change never does.
     if (
       gateway.snapshot.phase === "connected" &&
       (this.scope !== scope || this.source !== gateway)
     ) {
+      this.retirePresentation();
       this.scope = scope;
       this.source = gateway;
       this.generation += 1;
@@ -73,14 +82,13 @@ export class PaletteSessionPreferences {
     }
     const binding = draft.gateway.preferenceState;
     if (binding !== this.binding) {
+      this.retirePresentation();
       const interrupted = this.saving;
       this.binding = binding;
       this.observed = undefined;
       this.generation += 1;
       this.saving = false;
       if (interrupted) {
-        // The old handshake cannot confirm its queued writes for this view.
-        // Preserve the latest intent for an explicit retry on the new binding.
         this.failed = true;
         this.remember = false;
         this.notify();
@@ -90,7 +98,6 @@ export class PaletteSessionPreferences {
     if (this.observed === preference || binding?.mode === "loading" || !draft.agentsReady()) {
       return;
     }
-    // A confirmation may arrive after a same-owner replacement has already loaded.
     this.observed = preference;
     if (
       this.edited ||
@@ -120,23 +127,29 @@ export class PaletteSessionPreferences {
 
   setRemember(value: boolean) {
     if (!this.available) {
-      return;
+      return undefined;
     }
     this.edited = true;
     this.remember = value;
     this.selection = value ? this.capture() : null;
-    // Only placement state resets; the prompt element, selection and submission stay intact.
     if (!value) {
       this.restore(null);
     }
-    void this.save(this.selection);
+    const pending = this.save(this.selection);
     this.notify();
+    return pending;
   }
 
   retry() {
     if (this.failed && this.available) {
-      void this.save(this.pending);
+      return this.save(this.pending);
     }
+    return undefined;
+  }
+
+  reportFailure() {
+    this.failed = true;
+    this.notify();
   }
 
   private capture(): PaletteSessionPreference | null {
@@ -145,7 +158,6 @@ export class PaletteSessionPreferences {
       return null;
     }
     const selection = place.preferenceSelection();
-    // A name belongs to one submitted draft, never to remembered launcher settings.
     delete selection.worktreeName;
     return { agentId: place.agentId, selection };
   }
@@ -160,13 +172,12 @@ export class PaletteSessionPreferences {
     this.pending = preference;
     this.saving = true;
     this.failed = false;
-    const saved = await draft.gateway.savePalettePreference(preference);
+    const saved = await draft.gateway.savePalettePreference(preference).catch(() => false);
     if (generation !== this.generation || binding !== draft.gateway.preferenceState) {
       return;
     }
     this.saving = false;
     this.failed = !saved;
-    // Failed opt-in must not claim that the settings were remembered.
     if (!saved && preference && !binding?.palettePreference) {
       this.remember = false;
     }

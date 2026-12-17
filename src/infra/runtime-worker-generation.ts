@@ -1,10 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { isEmbeddedStandaloneModule } from "../../cli-invocation.mjs";
+import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { registerSignalExitFinalizer } from "../cli/signal-exit-barrier.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { setProcessRuntimeWorkerResolver } from "./runtime-worker-process-generation.js";
 
 export type RuntimeWorkerGeneration = {
   resolve(url: URL): URL;
-  retain(owner: object, close: () => Promise<void>): void;
+  retain(owner: object, settle: () => Promise<void | (() => Promise<void>)>): void;
 };
 
 type GenerationScope = { generation?: RuntimeWorkerGeneration };
@@ -12,14 +15,25 @@ const scope = resolveGlobalSingleton(
   Symbol.for("openclaw.runtimeWorkerGeneration"),
   () => new AsyncLocalStorage<GenerationScope>(),
 );
-/** Capture before queues or detached pool contexts discard the caller's scope. */
+export function captureRuntimeWorkerGenerationContext() {
+  const captured: GenerationScope = { generation: scope.getStore()?.generation };
+  return <T>(operation: () => T): T => scope.run(captured, operation);
+}
+
+export function resolveRuntimeWorkerGenerationUrl(
+  url: URL,
+  generation: RuntimeWorkerGeneration | undefined,
+): URL {
+  return isEmbeddedStandaloneModule(url.href) ? url : (generation?.resolve(url) ?? url);
+}
+
 export function captureRuntimeWorkerSource(url: URL): {
   moduleUrl: URL;
   runtimeGeneration?: RuntimeWorkerGeneration;
 } {
   const generation = scope.getStore()?.generation;
-  const bound = generation?.resolve(url);
-  return bound && bound.href !== url.href
+  const bound = resolveRuntimeWorkerGenerationUrl(url, generation);
+  return bound.href !== url.href
     ? { moduleUrl: bound, runtimeGeneration: generation }
     : { moduleUrl: url };
 }
@@ -30,20 +44,31 @@ export async function withRuntimeWorkerGeneration<T>(
   retainedDirectory?: (reason: string) => string | undefined,
 ): Promise<T> {
   const current: GenerationScope = {};
-  const resources = new Map<object, () => Promise<void>>();
-  let closing = false;
+  const resources = new Map<object, Parameters<RuntimeWorkerGeneration["retain"]>[1]>();
   return await scope.run(current, async () => {
     let outcome: { value: T } | { error: unknown };
     let settlement: Promise<void> | undefined;
     const settleGeneration = () => {
-      closing = true;
       return (settlement ??= (async () => {
         const settled = await Promise.allSettled(
-          [...resources.values()].map((close) => Promise.resolve().then(close)),
+          [...resources.values()].map((settle) => Promise.resolve().then(settle)),
         );
         const failures = settled.flatMap((result) =>
           result.status === "rejected" ? [result.reason] : [],
         );
+        const terminate = settled.flatMap((result) =>
+          result.status === "fulfilled" && result.value ? [result.value] : [],
+        );
+        const termination = Promise.allSettled(
+          terminate.map((close) => Promise.resolve().then(close)),
+        );
+        const observed = await raceWithTimeout(termination, 10_000, () => undefined);
+        if (!observed) {
+          retainedDirectory?.(
+            "retained updater worker termination is still pending after settlement; waiting for native retirement before releasing the runtime",
+          );
+        }
+        const terminated = observed ?? (await termination);
         if (failures.length) {
           const reason = "retained updater workers did not settle; keep it until the workers stop";
           const directory = retainedDirectory?.(reason);
@@ -53,29 +78,33 @@ export async function withRuntimeWorkerGeneration<T>(
               (directory ? `. Runtime retained at ${directory}: ${reason}.` : ""),
           );
         }
+        if (terminated.some((result) => result.status === "rejected")) {
+          retainedDirectory?.(
+            "retained updater worker termination failed after settlement; retry openclaw update cleanup after this process exits",
+          );
+          return;
+        }
         await release();
       })());
     };
-    // Signal owners drain mutation/recovery barriers before retiring worker code.
     const unregister = registerSignalExitFinalizer(settleGeneration);
     try {
       outcome = {
-        value: await operation((resolve) => {
-          if (closing || current.generation) {
-            throw new Error("The updater already retained its worker generation");
-          }
+        value: await operation((bound) => {
+          const produced = new Set<string>();
+          const resolve = (url: URL) => {
+            if (produced.has(url.href)) {
+              return url;
+            }
+            const resolved = bound(url);
+            produced.add(resolved.href);
+            return resolved;
+          };
+          setProcessRuntimeWorkerResolver(resolve);
           current.generation = Object.freeze({
-            resolve(url: URL) {
-              if (closing) {
-                throw new Error("The updater's retained worker generation is closing");
-              }
-              return resolve(url);
-            },
-            retain(owner: object, close: () => Promise<void>) {
-              if (closing) {
-                throw new Error("The updater's retained worker generation is closing");
-              }
-              resources.set(owner, close);
+            resolve,
+            retain(owner: object, settle: Parameters<RuntimeWorkerGeneration["retain"]>[1]) {
+              resources.set(owner, settle);
             },
           });
         }),
@@ -96,6 +125,7 @@ export async function withRuntimeWorkerGeneration<T>(
       throw error;
     } finally {
       unregister();
+      setProcessRuntimeWorkerResolver(undefined);
     }
     if ("error" in outcome) {
       throw outcome.error;

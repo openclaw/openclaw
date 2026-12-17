@@ -98,19 +98,26 @@ Use WebSocket signals instead of a log substring:
 3. Send `connect` with the challenge-bound device signature.
 4. Treat `hello-ok` as application readiness for authenticated RPC.
 
-The challenge is deliberately earlier than full initialization. If startup
-sidecars are still pending, `connect` returns a retryable `UNAVAILABLE` error with
+The challenge is deliberately earlier than full initialization. While authentication
+and request state are still being prepared, `connect` returns a retryable `UNAVAILABLE` error with
 `details.reason: "startup-sidecars"`, a bounded `retryAfterMs`, and then closes
 with code `1013` and reason `gateway starting`. Use
 `resolveGatewayStartupRetryAfterMs` from
 `@openclaw/gateway-protocol/startup-unavailable` or the reference client's built-in
-policy, then reconnect.
+policy, then reconnect. Background session recovery does not hold authenticated
+connections or reads of available sessions. A successful handshake does not mean
+every agent is ready for writes; honor each RPC's recovery response.
 
 ## Interpret restart and shutdown
 
 Before an orderly close, the Gateway broadcasts a `shutdown` event with `reason`
 and optional `restartExpectedMs`. A numeric `restartExpectedMs` means an in-process
 or supervised restart is expected; an absent or null value means a terminal shutdown.
+When a tracked update owns the restart, clients with `operator.admin` that
+advertise `shutdown-update-run-id` in their connect capabilities may receive
+`updateRunId`. After reconnecting, use `update.runs.get` with that ID to read
+the durable outcome. The shutdown event is best-effort; a missing ID does not
+rule out an update.
 
 The subsequent WebSocket close code is `1012` for both cases. The ordinary client
 close reason is also `service restart` in both cases, so neither the close code nor

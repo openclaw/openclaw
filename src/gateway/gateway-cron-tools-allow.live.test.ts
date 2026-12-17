@@ -2,22 +2,21 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { storeLiveApiKeyProfile } from "../../test/helpers/live-api-key-profile.js";
 import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
 } from "../../test/helpers/openclaw-test-instance.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
-import {
-  extractNonEmptyAssistantText,
-  isLiveTestEnabled,
-  logLiveProgress,
-} from "../agents/live-test-helpers.js";
+import { isLiveTestEnabled, logLiveProgress } from "../agents/live-test-helpers.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { CronRunLogEntry } from "../cron/run-log-types.js";
 import type { CronJob } from "../cron/types.js";
-import type { Message } from "../llm/types.js";
 import { listKnownProviderAuthEnvVarNamesCore } from "../secrets/provider-env-vars.js";
-import { isProjectedForwardedMessage } from "./chat-display-projection.helpers.js";
+import {
+  type CronHistoryMessage,
+  expectCronToolHistory,
+} from "./gateway-cron-tools-allow.live-helpers.js";
 
 const describeLive =
   isLiveTestEnabled() && process.env.OPENAI_API_KEY?.trim() ? describe : describe.skip;
@@ -44,7 +43,6 @@ describeLive("cron tool allowlists through live harnesses", () => {
           ...Object.fromEntries(
             listKnownProviderAuthEnvVarNamesCore().map((name) => [name, undefined]),
           ),
-          OPENAI_API_KEY: process.env.OPENAI_API_KEY,
           OPENAI_BASE_URL: undefined,
           OPENAI_API_BASE: undefined,
           OPENCLAW_AGENT_RUNTIME: undefined,
@@ -80,14 +78,16 @@ describeLive("cron tool allowlists through live harnesses", () => {
               },
               entries: { probe: { workspace } },
             },
-            tools: { exec: { host: "gateway", security: "full", ask: "off" } },
-            secrets: { providers: { default: { source: "env" } } },
+            tools: {
+              codeMode: false,
+              toolSearch: false,
+              exec: { host: "gateway", security: "full", ask: "off" },
+            },
             models: {
               mode: "merge",
               providers: {
                 openai: {
                   api: "openai-responses",
-                  apiKey: { source: "env", provider: "default", id: "OPENAI_API_KEY" },
                   baseUrl: "https://api.openai.com/v1",
                   models: [],
                 },
@@ -96,6 +96,11 @@ describeLive("cron tool allowlists through live harnesses", () => {
           };
           await instance.state.writeConfig(config);
           await instance.startGateway();
+          const profileId = await storeLiveApiKeyProfile(instance, {
+            provider: "openai",
+            apiKey: process.env.OPENAI_API_KEY,
+            agentId: "probe",
+          });
 
           const addArgs = [
             "cron",
@@ -106,6 +111,8 @@ describeLive("cron tool allowlists through live harnesses", () => {
             new Date(Date.now() + 86_400_000).toISOString(),
             "--agent",
             "probe",
+            "--model",
+            `${MODEL_KEY}@${profileId}`,
             "--session",
             "isolated",
             "--no-deliver",
@@ -121,7 +128,6 @@ describeLive("cron tool allowlists through live harnesses", () => {
           expect(job.payload).toMatchObject({ toolsAllow: [] });
           const sessionKeys = new Set<string>();
           for (const cap of ["", "read", "group:fs", "r*", "bash"]) {
-            // The random contents never appear in the prompt or a previous run.
             const marker = `CRON_FILE_${randomUUID()}`;
             const file = path.join(workspace, `probe-${randomUUID()}.txt`);
             await fs.writeFile(file, `${marker}\n`);
@@ -164,7 +170,6 @@ describeLive("cron tool allowlists through live harnesses", () => {
             );
             sessionKeys.add(sessionKey);
 
-            // Completed runs retire their alias; the stable row owns this transcript generation.
             const history = (await cliJson(instance, [
               "gateway",
               "call",
@@ -173,44 +178,13 @@ describeLive("cron tool allowlists through live harnesses", () => {
               JSON.stringify({ sessionKey: `agent:probe:cron:${job.id}`, limit: 100 }),
             ])) as {
               sessionId: string;
-              messages: Array<Message | { role: "assistant"; content: string }>;
+              messages: CronHistoryMessage[];
               sessionInfo: { agentRuntime?: { id: string } };
             };
             expect(completed.run.sessionId).toBeTypeOf("string");
             expect(history.sessionId).toBe(completed.run.sessionId);
             expect(history.sessionInfo.agentRuntime?.id).toBe(runtime);
-            const assistants = history.messages.filter(
-              (message) =>
-                message.role === "assistant" && !isProjectedForwardedMessage({ ...message }),
-            );
-            const calls = assistants.flatMap((message) =>
-              Array.isArray(message.content)
-                ? message.content.filter((block) => block.type === "toolCall")
-                : [],
-            );
-            const results = history.messages.filter((message) => message.role === "toolResult");
-            expect(assistants.length, JSON.stringify(history)).toBeGreaterThan(0);
-            if (cap === "") {
-              expect(calls).toEqual([]);
-              expect(results).toEqual([]);
-              expect(JSON.stringify(assistants)).not.toContain(marker);
-              const assistantText = assistants
-                .map((message) =>
-                  typeof message.content === "string"
-                    ? message.content.trim()
-                    : extractNonEmptyAssistantText(message.content),
-                )
-                .filter(Boolean)
-                .join(" ");
-              expect(assistantText).toBe("NO_TOOLS");
-            } else {
-              const toolName = cap === "bash" ? "exec" : "read";
-              const call = calls.find((entry) => entry.name === toolName);
-              expect(call, `${runtime} cap ${cap}: expected ${toolName} call`).toBeDefined();
-              const result = results.find((entry) => entry.toolCallId === call?.id);
-              expect(result).toMatchObject({ toolName, isError: false });
-              expect(JSON.stringify(result?.content)).toContain(marker);
-            }
+            expectCronToolHistory(history, runtime, cap, marker);
             logLiveProgress(`cron ${runtime}: tools=${JSON.stringify(cap)} passed (${MODEL_KEY})`);
           }
         },

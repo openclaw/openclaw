@@ -1,0 +1,11 @@
+export function projectTranscriptNavigationFields(
+  record: Record<string, unknown>,
+  navigation: Record<string, unknown> = {},
+): Record<string, unknown> {
+  for (const key of ["type", "id", "parentId", "targetId", "appendParentId", "appendMode"]) {
+    if (Object.hasOwn(record, key)) {
+      navigation[key] = record[key];
+    }
+  }
+  return navigation;
+}

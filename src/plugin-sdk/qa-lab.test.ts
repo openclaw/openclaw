@@ -1,6 +1,3 @@
-/**
- * Tests QA Lab SDK facades and private runtime loading behavior.
- */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const loadBundledPluginPublicSurfaceModuleSyncCore = vi.hoisted(() => vi.fn());
@@ -34,12 +31,6 @@ describe("plugin-sdk qa-lab", () => {
       dirName: "qa-lab",
       artifactBasename: "cli.js",
     });
-  });
-
-  it("delegates qa cli registration through the bundled public surface", async () => {
-    const module = await import("./qa-lab.js");
-
-    module.registerQaLabCli({} as never);
     expect(registerQaLabCliImpl).toHaveBeenCalledWith({} as never);
   });
 

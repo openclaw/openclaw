@@ -2,8 +2,8 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { z } from "zod";
+import { isRecord } from "../packages/normalization-core/src/record-coerce.ts";
 
 type ResumeRunRecord = Partial<
   Record<
@@ -24,7 +24,8 @@ type ResumeTagRecord = {
   object?: Partial<Record<"sha" | "type", unknown>>;
   verification?: { verified?: unknown };
 };
-type ResumeJobRecord = Partial<Record<"conclusion" | "name", unknown>>;
+type ResumeStepRecord = Partial<Record<"conclusion" | "name", unknown>>;
+type ResumeJobRecord = Partial<Record<"conclusion" | "name" | "steps", unknown>>;
 type NpmPublication = { version: string; tarballSha512: string; document: unknown };
 
 export interface OpenClawNpmResumeValidationInput {
@@ -41,8 +42,6 @@ export interface OpenClawNpmResumeValidationInput {
 const SHA_PATTERN = /^[a-f0-9]{40}$/u;
 const RELEASE_PUBLISH_REF_PATTERN = /^release-publish\/([a-f0-9]{12})-([1-9][0-9]*)$/u;
 const WORKFLOW_PATH = ".github/workflows/openclaw-npm-release.yml";
-// Resume checks run during release recovery, so keep enough headroom for GitHub
-// latency while preventing one stalled read from consuming the workflow budget.
 const GH_COMMAND_TIMEOUT_MS = 60_000;
 const publicationDocumentSchema = z.object({
   attestations: z.array(
@@ -135,8 +134,6 @@ function resolvePublishedNpmRun(repo: string, publication: NpmPublication) {
       "Published npm provenance has missing or ambiguous publisher evidence; preserve the original runs and reconcile before resuming.",
     );
   }
-  // Discovery is not authorization: the entrypoint validates the live run and
-  // protected tag, then verifies this receipt with the canonical Sigstore policy.
   return publisher;
 }
 
@@ -171,6 +168,34 @@ function resumeTagRecord(value: unknown): ResumeTagRecord {
 
 function resumeJobRecords(value: unknown): ResumeJobRecord[] {
   return Array.isArray(value) ? value.filter(isRecord) : [];
+}
+
+export function isRecoverableOpenClawNpmRegistryReadbackFailure(jobs: unknown): boolean {
+  const records = resumeJobRecords(jobs);
+  const publishJobs = records.filter((job) => job.name === "publish_openclaw_npm");
+  const [publishJob] = publishJobs;
+  if (publishJob?.conclusion !== "failure" || !Array.isArray(publishJob.steps)) {
+    return false;
+  }
+  const steps = publishJob.steps.filter(isRecord) as ResumeStepRecord[];
+  const failedSteps = steps.filter((step) => step.conclusion === "failure");
+  return (
+    publishJobs.length === 1 &&
+    records.every(
+      (job) => job === publishJob || job.conclusion === "success" || job.conclusion === "skipped",
+    ) &&
+    steps.some((step) => step.name === "Publish" && step.conclusion === "success") &&
+    failedSteps.length === 1 &&
+    failedSteps[0]?.name === "Verify extended-stable registry readback"
+  );
+}
+
+function hasAcceptedOpenClawNpmPublication(jobs: unknown): boolean {
+  const records = resumeJobRecords(jobs);
+  return (
+    records.some((job) => job.name === "publish_openclaw_npm" && job.conclusion === "success") ||
+    isRecoverableOpenClawNpmRegistryReadbackFailure(records)
+  );
 }
 
 function requiredString(value: unknown, label: string): string {
@@ -210,7 +235,8 @@ export function validateOpenClawNpmResumeRun({
   const sha = requiredSha(run?.head_sha, "head_sha");
   const path = requiredString(run?.path, "path");
   if (
-    run?.conclusion !== "success" ||
+    (run?.conclusion !== "success" &&
+      !(run?.conclusion === "failure" && isRecoverableOpenClawNpmRegistryReadbackFailure(jobs))) ||
     run?.event !== "workflow_dispatch" ||
     path !== WORKFLOW_PATH ||
     run?.workflow_id !== canonicalWorkflowId ||
@@ -315,8 +341,6 @@ export function resolveOpenClawNpmResumeRun({
     );
   }
 
-  // The signed invocation identifies the publisher, even if a later rerun
-  // changes the run's latest status. Never substitute that mutable projection.
   const run = resumeRunRecord(api(`actions/runs/${runId}/attempts/${publisher.runAttempt}`));
   if (
     run.id !== Number(runId) ||
@@ -352,9 +376,9 @@ export function resolveOpenClawNpmResumeRun({
       "resume run jobs",
     ),
   );
-  if (!jobs.some((job) => job.name === "publish_openclaw_npm" && job.conclusion === "success")) {
+  if (!hasAcceptedOpenClawNpmPublication(jobs)) {
     fail(
-      "OpenClaw npm resume run lacks a successful npm publish job; preserve the original publication evidence.",
+      "OpenClaw npm resume run lacks a successful npm publish job or recoverable registry-readback receipt; preserve the original publication evidence.",
     );
   }
 

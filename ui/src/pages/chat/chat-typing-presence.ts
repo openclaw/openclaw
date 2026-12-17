@@ -1,34 +1,57 @@
 import { asNullableRecord as recordOrNull } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as stringValue } from "@openclaw/normalization-core/string-coerce";
-import { readTranscriptSenderIdentity } from "../../../../src/chat/sender-identity.js";
+import { readTranscriptSenderIdentity } from "../../lib/chat/sender-identity.ts";
 import { readSessionChangedEvent } from "../../lib/sessions/reconcile.ts";
 import { uiSessionEventMatches } from "../../lib/sessions/session-key.ts";
 
-export function clearTypingActorForSessionMessage(
+export type ChatTypingActorState = {
+  label: string;
+  retireAt: number;
+  paused?: boolean;
+  preview?: string;
+  cursor?: number;
+  exitDurationMs?: number;
+};
+
+export type ChatTypingActorView = Omit<ChatTypingActorState, "retireAt"> & {
+  id: string;
+};
+
+export type ChatTypingOverflow = {
+  several: true;
+};
+
+export function typingDraftPreview(text: string, cursor = text.length) {
+  if (!text.trim()) {
+    return undefined;
+  }
+  const points = Array.from(text);
+  let caretPoint = 0;
+  let offset = 0;
+  while (caretPoint < points.length && offset + points[caretPoint]!.length <= cursor) {
+    offset += points[caretPoint++]!.length;
+  }
+  const start = Math.max(0, Math.min(caretPoint - 150, points.length - 300));
+  return {
+    preview: points.slice(start, start + 300).join(""),
+    cursor: points.slice(start, caretPoint).join("").length,
+  };
+}
+
+export function typingActorIdForSessionMessage(
   payload: unknown,
-  actors: Map<string, unknown>,
-  timers: Map<string, number>,
   sessionHost: Parameters<typeof uiSessionEventMatches>[0],
-): boolean {
+): string | undefined {
   const event = readSessionChangedEvent(payload);
   if (!event || !uiSessionEventMatches(sessionHost, event.key, event.agentId ?? undefined)) {
-    return false;
+    return undefined;
   }
   const message = recordOrNull(recordOrNull(payload)?.message);
   if (stringValue(message?.role)?.toLowerCase() !== "user") {
-    return false;
+    return undefined;
   }
   const identity = readTranscriptSenderIdentity(
     recordOrNull(message?.["__openclaw"])?.senderIdentity,
   );
-  const actorId = identity?.type === "profile" ? identity.id : undefined;
-  if (!actorId || !actors.delete(actorId)) {
-    return false;
-  }
-  const timer = timers.get(actorId);
-  if (timer !== undefined) {
-    window.clearTimeout(timer);
-    timers.delete(actorId);
-  }
-  return true;
+  return identity?.type === "profile" ? identity.id : undefined;
 }

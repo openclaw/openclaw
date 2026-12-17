@@ -1,19 +1,25 @@
+import { normalizeConfiguredProviderCatalogModelId } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { resolveModelAgentRuntimeMetadata } from "../agents/agent-runtime-metadata.js";
+import {
+  resolveModelAgentRuntimeMetadata,
+  resolveCurrentSessionAgentRuntimeMetadata,
+} from "../agents/agent-runtime-metadata.js";
 import { resolveSessionAgentId } from "../agents/agent-scope.js";
 import { resolveCliRuntimeCanonicalProvider } from "../agents/cli-backends.js";
 import { resolveContextTokensForModel } from "../agents/context.js";
-import { DEFAULT_CONTEXT_TOKENS, DEFAULT_MODEL, DEFAULT_PROVIDER } from "../agents/defaults.js";
-import { selectModelCatalogRuntimeEntry } from "../agents/model-catalog-view.js";
+import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import {
   findModelCatalogEntry,
-  type ModelCatalogEntry,
+  findModelInCatalog,
   modelSupportsInput,
-} from "../agents/model-catalog.js";
+} from "../agents/model-catalog-lookup.js";
+import { selectModelCatalogRuntimeEntry } from "../agents/model-catalog-view.js";
+import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
+import { normalizeCatalogRouteBaseUrl } from "../agents/model-compat-catalog.js";
 import { resolveModelContextWindowProfile } from "../agents/model-context-window.js";
 import type { ModelRef } from "../agents/model-ref-shared.js";
 import {
@@ -37,20 +43,29 @@ import {
   type ThinkingCatalogResolver,
 } from "../auto-reply/thinking.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
+import { materializeConfiguredProviderModelRows } from "../config/model-provider-rows.js";
+import { projectConfigOntoRuntimeSourceSnapshot } from "../config/runtime-source-projection.js";
 import { resolveAgentMainSessionKey, type SessionEntry } from "../config/sessions.js";
 import { projectPublicSessionEntry } from "../config/sessions/session-entry-projection.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
+import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { PluginInstanceUnavailableError } from "../plugins/plugin-instance-error.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { LEGACY_IMPLICIT_AGENT_ID, normalizeAgentId } from "../routing/session-key.js";
+import { resolveSessionCommunicationPolicy } from "../sessions/communication-policy.js";
 import type { GatewayModelCatalogSnapshot } from "./server-model-catalog.types.js";
+import { resolveSessionProjectedAutoRuntime } from "./session-runtime-resolution.js";
 import {
   createSessionRowModelCacheKey,
   type GatewayModelThinkingFacts,
   type GatewayModelThinkingProfile,
   type SessionListRowContext,
 } from "./session-utils-contracts.js";
-import { resolveGatewaySessionRuntimeProjection } from "./session-utils-projection.js";
+import {
+  resolveGatewaySessionRuntimeProjection,
+  resolveGatewaySessionRuntimeSelectionLocked,
+} from "./session-utils-projection.js";
 import type { GatewaySessionsDefaults, SessionsPatchResult } from "./session-utils.types.js";
 import { projectWorkerPlacementAgentRuntime } from "./worker-environments/placement-session-runtime.js";
 
@@ -72,9 +87,6 @@ function resolveGatewaySessionThinkingLevel(
         modelId: params.model,
       })
     : undefined;
-  // Lightweight projections can omit the catalog or carry identity-only entries.
-  // Runtime/model patches normalize persisted state with authoritative metadata;
-  // projections must not reinterpret an already-validated level without it.
   if (
     !catalogEntry ||
     (params.providerPolicySource !== undefined &&
@@ -89,6 +101,7 @@ function resolveGatewaySessionThinkingLevel(
 type GatewayModelThinkingParams = {
   cfg: OpenClawConfig;
   agentId: string;
+  withoutAgentThinkingDefault?: boolean;
   provider: string;
   model: string;
   agentRuntime?: string;
@@ -125,7 +138,7 @@ function resolveGatewayModelThinkingFacts(
   const thinkingPolicyProvider = params.thinkingPolicyProvider ?? params.provider;
   const policySource =
     typeof params.providerPolicySource === "object" ? "prepared" : params.providerPolicySource;
-  const key = `${normalizeAgentId(params.agentId)}\0${agentRuntime}\0${normalizeLowercaseStringOrEmpty(thinkingPolicyProvider)}\0${String(params.configuredReasoning)}\0${policySource ?? "active-or-bundled"}\0${createSessionRowModelCacheKey(
+  const key = `${params.agentId}${params.withoutAgentThinkingDefault ? "\0inherited" : ""}\0${agentRuntime}\0${normalizeLowercaseStringOrEmpty(thinkingPolicyProvider)}\0${policySource ?? "active-or-bundled"}\0${createSessionRowModelCacheKey(
     params.provider,
     params.model,
   )}`;
@@ -133,69 +146,76 @@ function resolveGatewayModelThinkingFacts(
   if (cached) {
     return cached;
   }
-  const thinkingProfile = resolveThinkingProfile({
-    provider: thinkingPolicyProvider,
-    model: params.model,
-    catalog: params.modelCatalog,
-    catalogResolver: params.catalogResolver,
-    agentRuntime,
-    configuredReasoning: params.configuredReasoning,
-    providerPolicySource: params.providerPolicySource,
-  });
-  const thinkingLevels = thinkingProfile.levels.map(({ id, label }) => ({ id, label }));
+  let thinkingProfile: ReturnType<typeof resolveThinkingProfile>;
   let thinkingDefault: GatewayModelThinkingProfile["thinkingDefault"];
-  if (thinkingLevels.length > 0) {
-    const defaultLevel = resolveThinkingDefaultCore({
-      cfg: params.cfg,
-      agentId: params.agentId,
-      provider: params.provider,
+  try {
+    thinkingProfile = resolveThinkingProfile({
+      provider: thinkingPolicyProvider,
       model: params.model,
       catalog: params.modelCatalog,
       catalogResolver: params.catalogResolver,
       agentRuntime,
+      configuredReasoning: params.configuredReasoning,
       providerPolicySource: params.providerPolicySource,
     });
-    const resolved = resolveGatewaySessionThinkingLevel(params, thinkingProfile, defaultLevel);
-    // A harness-only Ultra choice must not invent an unsupported Off default.
-    // An explicit Ultra default remains valid even without native effort controls.
-    thinkingDefault =
-      thinkingProfile.levels.some(({ id }) => id !== "ultra") || resolved === "ultra"
-        ? resolved
-        : undefined;
+    if (thinkingProfile.levels.length > 0) {
+      const defaultLevel = resolveThinkingDefaultCore({
+        cfg: params.cfg,
+        agentId: params.agentId,
+        withoutAgentThinkingDefault: params.withoutAgentThinkingDefault,
+        provider: params.provider,
+        model: params.model,
+        catalog: params.modelCatalog,
+        catalogResolver: params.catalogResolver,
+        agentRuntime,
+        providerPolicySource: params.providerPolicySource,
+      });
+      const resolved = resolveGatewaySessionThinkingLevel(params, thinkingProfile, defaultLevel);
+      thinkingDefault =
+        thinkingProfile.levels.some(({ id }) => id !== "ultra") || resolved === "ultra"
+          ? resolved
+          : undefined;
+    }
+  } catch (error) {
+    if (!(error instanceof PluginInstanceUnavailableError)) {
+      throw error;
+    }
+    return resolveGatewayModelThinkingFacts({
+      ...params,
+      agentRuntime,
+      modelCatalog: [],
+      catalogResolver: undefined,
+      rowContext: undefined,
+      providerPolicySource: { providers: [] },
+    });
   }
+  const thinkingLevels = thinkingProfile.levels.map(({ id, label, fallback }) =>
+    fallback ? { id, label, fallback } : { id, label },
+  );
   const facts = { profile: thinkingProfile, metadata: { thinkingLevels, thinkingDefault } };
   params.rowContext?.thinkingFactsByModelRef.set(key, facts);
   return facts;
 }
 
-// Public callers spread this into replies; keep the resolved profile private.
 export function resolveGatewayModelThinkingProfile(
   params: GatewayModelThinkingParams,
 ): GatewayModelThinkingProfile {
   return resolveGatewayModelThinkingFacts(params).metadata;
 }
 
-type GatewaySessionThinkingProjectionParams = {
-  cfg: OpenClawConfig;
-  provider: string;
-  model: string;
-  agentId: string;
-  sessionKey: string;
-  entry?: SessionEntry;
-  preparedAcpMeta?: SessionEntry["acp"] | null;
+type GatewaySessionThinkingProjectionParams = Parameters<
+  typeof resolveGatewaySessionRuntimeProjection
+>[0] & {
   modelCatalog?: ModelCatalogEntry[];
   modelCatalogRouteVariants?: readonly ModelCatalogEntry[];
-  metadataSnapshot?: PluginMetadataSnapshot;
-  rowContext?: SessionListRowContext;
   providerPolicySource?: ThinkingProviderPolicySource;
 };
 
 export function resolveGatewaySessionThinkingProjectionInternal(
   params: GatewaySessionThinkingProjectionParams,
 ) {
-  const { acpMeta, agentRuntime, runtimeSelectionLocked } =
+  const { acpMeta, agentRuntime, runtimeSelectionLocked, configuredRuntime, embeddedAutoRuntime } =
     resolveGatewaySessionRuntimeProjection(params);
-  // ACP owns runtime selection, but context-window projection still needs model metadata.
   const logicalEntry = params.modelCatalog
     ? (params.rowContext?.findModelCatalogEntry ?? findModelCatalogEntry)(params.modelCatalog, {
         provider: params.provider,
@@ -206,16 +226,24 @@ export function resolveGatewaySessionThinkingProjectionInternal(
     ? concretizeAgentRuntime(acpMeta.backend ?? agentRuntime.id)
     : agentRuntime.source === "session"
       ? agentRuntime.id
-      : resolveEffectiveAgentRuntime({
-          cfg: params.cfg,
-          provider: params.provider,
-          modelId: params.model,
-          modelApi: logicalEntry?.api,
-          modelBaseUrl: logicalEntry?.baseUrl,
-          agentScope: { kind: "prepared", agentId: params.agentId },
-          sessionKey: params.sessionKey,
-          sessionEntry: params.entry,
-        });
+      : !logicalEntry?.api && !normalizeOptionalString(logicalEntry?.baseUrl)
+        ? configuredRuntime === "auto"
+          ? (embeddedAutoRuntime ??
+            params.runtimeResolution?.effective(params) ??
+            resolveSessionProjectedAutoRuntime(params))
+          : configuredRuntime
+        : (params.runtimeResolution?.effective(params, logicalEntry, embeddedAutoRuntime) ??
+          resolveEffectiveAgentRuntime({
+            cfg: params.cfg,
+            provider: params.provider,
+            modelId: params.model,
+            modelApi: logicalEntry?.api,
+            modelBaseUrl: logicalEntry?.baseUrl,
+            preparedAutoRuntime: embeddedAutoRuntime,
+            agentScope: { kind: "prepared", agentId: params.agentId },
+            sessionKey: params.sessionKey,
+            sessionEntry: params.entry,
+          }));
   const catalogEntry =
     logicalEntry && params.modelCatalogRouteVariants
       ? (params.rowContext?.selectModelCatalogRuntimeEntry ?? selectModelCatalogRuntimeEntry)({
@@ -232,12 +260,16 @@ export function resolveGatewaySessionThinkingProjectionInternal(
     provider: params.provider,
     model: params.model,
     agentRuntime: thinkingRuntime,
+    configuredReasoning:
+      catalogEntry !== logicalEntry
+        ? (logicalEntry?.configuredReasoning ?? logicalEntry?.reasoning)
+        : undefined,
     modelCatalog: runtimeCatalog,
     rowContext: params.rowContext,
     providerPolicySource: params.providerPolicySource,
   });
   const storedThinkingLevel = normalizeThinkLevel(params.entry?.thinkingLevel);
-  const thinkingLevel = storedThinkingLevel
+  const effectiveThinkingLevel = storedThinkingLevel
     ? resolveGatewaySessionThinkingLevel(
         { ...params, modelCatalog: runtimeCatalog },
         thinkingProfile,
@@ -247,14 +279,61 @@ export function resolveGatewaySessionThinkingProjectionInternal(
   return {
     acpMeta,
     catalogEntry,
+    capacityCatalogEntry: logicalEntry
+      ? (params.rowContext?.selectModelCatalogRuntimeEntry ?? selectModelCatalogRuntimeEntry)({
+          entry: logicalEntry,
+          routeVariants: params.modelCatalogRouteVariants ?? [],
+          runtimeId: thinkingRuntime,
+          allowApiFallback: false,
+        }).entry
+      : undefined,
+    capacityRuntime: thinkingRuntime,
     agentRuntime,
     runtimeSelectionLocked,
-    thinkingLevel,
-    effectiveThinkingLevel: thinkingLevel ?? metadata.thinkingDefault,
-    // Preserve the established serialized projection order for byte-stable responses.
+    thinkingLevel: storedThinkingLevel,
+    effectiveThinkingLevel: effectiveThinkingLevel ?? metadata.thinkingDefault,
     thinkingLevels: metadata.thinkingLevels,
     thinkingOptions: metadata.thinkingLevels.map((level) => level.label),
     thinkingDefault: metadata.thinkingDefault,
+  };
+}
+
+export function resolveGatewaySessionUnconfiguredRuntimeProjection(params: {
+  cfg: OpenClawConfig;
+  agentId: string;
+  sessionKey: string;
+  entry?: SessionEntry;
+  preparedAcpMeta?: SessionEntry["acp"] | null;
+}) {
+  const acpMeta = params.preparedAcpMeta ?? undefined;
+  const agentRuntime = resolveCurrentSessionAgentRuntimeMetadata({
+    cfg: params.cfg,
+    agentScope: { kind: "prepared", agentId: params.agentId },
+    sessionKey: params.sessionKey,
+    sessionEntry: params.entry,
+    acpRuntime: acpMeta != null,
+    acpBackend: acpMeta?.backend,
+  });
+  return { acpMeta, agentRuntime };
+}
+
+export function resolveGatewaySessionUnconfiguredThinkingProjection(
+  params: Parameters<typeof resolveGatewaySessionUnconfiguredRuntimeProjection>[0],
+): ReturnType<typeof resolveGatewaySessionThinkingProjectionInternal> {
+  const { acpMeta, agentRuntime } = resolveGatewaySessionUnconfiguredRuntimeProjection(params);
+  const thinkingLevel = normalizeThinkLevel(params.entry?.thinkingLevel);
+  return {
+    acpMeta,
+    catalogEntry: undefined,
+    capacityCatalogEntry: undefined,
+    capacityRuntime: agentRuntime.id,
+    agentRuntime,
+    runtimeSelectionLocked: resolveGatewaySessionRuntimeSelectionLocked(params.entry, acpMeta),
+    thinkingLevel,
+    effectiveThinkingLevel: thinkingLevel,
+    thinkingLevels: [],
+    thinkingOptions: [],
+    thinkingDefault: undefined,
   };
 }
 
@@ -265,13 +344,17 @@ export function getSessionDefaults(
     agentId?: string;
     modelRef?: ModelRef;
     allowPluginNormalization?: boolean;
-    metadataSnapshot?: PluginMetadataSnapshot;
+    metadataSnapshot?: PluginMetadataSnapshot | null;
     providerPolicySource?: ThinkingProviderPolicySource;
   },
 ): GatewaySessionsDefaults {
   const agentId = normalizeAgentId(
     options?.agentId ?? tryResolveLegacyCompatibilityAgentId(cfg) ?? LEGACY_IMPLICIT_AGENT_ID,
   );
+  const manifestPlugins = options?.metadataSnapshot === null ? [] : options?.metadataSnapshot;
+  const providerPolicySource =
+    options?.providerPolicySource ??
+    (options?.metadataSnapshot !== undefined ? "active" : undefined);
   const resolved =
     options?.modelRef ??
     (options?.agentId
@@ -279,19 +362,27 @@ export function getSessionDefaults(
           cfg,
           agentId,
           allowPluginNormalization: options.allowPluginNormalization,
-          manifestPlugins: options.metadataSnapshot,
+          manifestPlugins,
         })
       : resolveConfiguredModelRef({
           cfg,
           defaultProvider: DEFAULT_PROVIDER,
-          defaultModel: DEFAULT_MODEL,
           allowPluginNormalization: options?.allowPluginNormalization,
-          manifestPlugins: options?.metadataSnapshot,
+          manifestPlugins,
         }));
+  if (!resolved) {
+    return {
+      modelProvider: null,
+      model: null,
+      contextTokens: null,
+      communication: resolveSessionCommunicationPolicy({ config: cfg }),
+    };
+  }
   const displayModel = resolveSessionDisplayModelIdentityRefCached({
     cfg,
     provider: resolved.provider,
     model: resolved.model,
+    metadataSnapshot: options?.metadataSnapshot,
   });
   const catalogEntry = modelCatalog
     ? findModelCatalogEntry(modelCatalog, {
@@ -300,17 +391,20 @@ export function getSessionDefaults(
       })
     : undefined;
   const contextWindowProfile = resolveModelContextWindowProfile({ catalogEntry });
-  const resolvedContextTokens =
-    resolveContextTokensForModel({
-      cfg,
-      provider: resolved.provider,
-      model: resolved.model,
-      modelContextTokens: catalogEntry?.contextTokens,
-      modelContextWindow: contextWindowProfile.contextTokens,
-      allowAsyncLoad: false,
-    }) ?? DEFAULT_CONTEXT_TOKENS;
+  const resolvedContextTokens = resolveContextTokensForModel({
+    cfg,
+    provider: resolved.provider,
+    model: resolved.model,
+    modelContextTokens: catalogEntry?.contextTokens,
+    modelContextWindow: contextWindowProfile.contextTokens,
+    allowAsyncLoad: false,
+    allowCacheLookup: false,
+  });
   const contextTokens = contextWindowProfile.contextTokens
-    ? Math.min(resolvedContextTokens, contextWindowProfile.contextTokens)
+    ? Math.min(
+        resolvedContextTokens ?? contextWindowProfile.contextTokens,
+        contextWindowProfile.contextTokens,
+      )
     : resolvedContextTokens;
   const sessionKey = resolveAgentMainSessionKey({ cfg, agentId });
   const agentRuntime = projectWorkerPlacementAgentRuntime(
@@ -330,12 +424,11 @@ export function getSessionDefaults(
     agentId,
     modelCatalog:
       modelCatalog ??
-      (options?.providerPolicySource !== undefined &&
-      options.providerPolicySource !== "active-or-bundled"
+      (providerPolicySource !== undefined && providerPolicySource !== "active-or-bundled"
         ? []
         : undefined),
     sessionKey,
-    providerPolicySource: options?.providerPolicySource,
+    providerPolicySource,
   });
   return {
     modelProvider: displayModel.provider ?? resolved.provider,
@@ -345,25 +438,37 @@ export function getSessionDefaults(
     contextWindows: contextWindowProfile.contextWindows,
     contextWindowDefault: contextWindowProfile.contextWindowDefault,
     agentRuntime,
-    // Preserve the established serialized projection order for byte-stable responses.
     thinkingLevels: thinkingProfile.thinkingLevels,
     thinkingOptions: thinkingProfile.thinkingLevels.map((level) => level.label),
     thinkingDefault: thinkingProfile.thinkingDefault,
+    communication: resolveSessionCommunicationPolicy({ config: cfg }),
   };
 }
 
 function normalizeGatewayModelCapabilityBaseUrl(value: string | undefined): string | undefined {
-  const baseUrl = normalizeOptionalString(value);
-  if (!baseUrl) {
+  return normalizeCatalogRouteBaseUrl(normalizeOptionalString(value));
+}
+
+function findConfiguredGatewayModel(
+  models: ModelDefinitionConfig[] | undefined,
+  provider: string,
+  modelId: string,
+): ModelDefinitionConfig | undefined {
+  if (!models?.length) {
     return undefined;
   }
-  try {
-    const parsed = new URL(baseUrl);
-    parsed.pathname = parsed.pathname.replace(/\/+$/u, "") || "/";
-    return parsed.toString();
-  } catch {
-    return baseUrl.replace(/\/+$/u, "");
+  const normalizeModelId = (id: string) => normalizeConfiguredProviderCatalogModelId(provider, id);
+  const rows = materializeConfiguredProviderModelRows({ models }, normalizeModelId).models.map(
+    (model) => ({ id: model.id, provider, model }),
+  );
+  const exact = findModelInCatalog(rows, provider, modelId);
+  if (exact) {
+    return exact.model;
   }
+  const normalizedModelId = normalizeModelId(modelId.trim());
+  return normalizedModelId && normalizedModelId !== modelId.trim()
+    ? findModelInCatalog(rows, provider, normalizedModelId)?.model
+    : undefined;
 }
 
 function isGatewayModelExplicitlyConfiguredTextOnly(params: {
@@ -374,12 +479,13 @@ function isGatewayModelExplicitlyConfiguredTextOnly(params: {
   if (!params.provider) {
     return false;
   }
-  const configuredModel = findNormalizedProviderValue(
-    params.snapshot.config.models?.providers,
+  const configuredModel = findConfiguredGatewayModel(
+    findNormalizedProviderValue(
+      projectConfigOntoRuntimeSourceSnapshot(params.snapshot.config).models?.providers,
+      params.provider,
+    )?.models,
     params.provider,
-  )?.models?.find(
-    (model) =>
-      normalizeLowercaseStringOrEmpty(model.id) === normalizeLowercaseStringOrEmpty(params.model),
+    params.model,
   );
   return configuredModel?.input !== undefined && !configuredModel.input.includes("image");
 }
@@ -414,16 +520,14 @@ function resolveGatewayProviderStaticModel(params: {
     return undefined;
   }
 
-  if (isGatewayModelExplicitlyConfiguredTextOnly(params)) {
-    return undefined;
-  }
   const configuredProvider = findNormalizedProviderValue(
     params.snapshot.config.models?.providers,
     params.provider,
   );
-  const normalizedModelId = normalizeLowercaseStringOrEmpty(params.model);
-  const configuredModel = configuredProvider?.models?.find(
-    (model) => normalizeLowercaseStringOrEmpty(model.id) === normalizedModelId,
+  const configuredModel = findConfiguredGatewayModel(
+    configuredProvider?.models,
+    params.provider,
+    params.model,
   );
   const configuredApi = configuredModel?.api ?? configuredProvider?.api;
   if (configuredApi && configuredApi !== staticEntry.api) {
@@ -456,8 +560,6 @@ export async function resolveGatewayModelSupportsImages(params: {
   }
 
   try {
-    // Attachment admission first consumes lifecycle-prepared capabilities. Runtime-only models
-    // retain the evidence-based live fallback without making known models wait for discovery.
     for (const readOnly of [true, false]) {
       const loadParams = {
         ...(params.agentId ? { agentId: params.agentId } : {}),
@@ -473,8 +575,16 @@ export async function resolveGatewayModelSupportsImages(params: {
         provider: params.provider,
         modelId: params.model,
       });
-      // Same-generation provider facts repair stale discovered capabilities without
-      // crossing agent ownership, physical routes, or authored input policy.
+      if (
+        snapshot &&
+        isGatewayModelExplicitlyConfiguredTextOnly({
+          snapshot,
+          provider: params.provider ?? catalogEntry?.provider,
+          model: params.model,
+        })
+      ) {
+        return false;
+      }
       const staticEntry =
         snapshot && (!catalogEntry || !modelSupportsInput(catalogEntry, "image"))
           ? resolveGatewayProviderStaticModel({
@@ -506,8 +616,6 @@ export async function resolveGatewayModelSupportsImages(params: {
         if (modelSupportsInput(modelEntry, "image")) {
           return true;
         }
-        // Legacy safety shim for stale persisted Foundry rows that predate
-        // provider-owned capability normalization.
         if (
           normalizedProvider === "microsoft-foundry" &&
           normalizedCandidates.some(
@@ -521,29 +629,14 @@ export async function resolveGatewayModelSupportsImages(params: {
         ) {
           return true;
         }
-        if (claudeCliSupportsImages) {
-          return true;
-        }
-        if (
-          readOnly &&
-          !snapshot?.catalogComplete &&
-          (!snapshot ||
-            !isGatewayModelExplicitlyConfiguredTextOnly({
-              snapshot,
-              provider: params.provider,
-              model: params.model,
-            }))
-        ) {
-          continue;
-        }
-        return false;
       }
       if (claudeCliSupportsImages) {
         return true;
       }
-      if (readOnly && snapshot?.catalogComplete) {
-        return false;
+      if (readOnly && !snapshot?.catalogComplete) {
+        continue;
       }
+      return false;
     }
     return false;
   } catch {
@@ -555,18 +648,19 @@ export function resolveSessionDisplayModelIdentityRefCached(params: {
   cfg: OpenClawConfig;
   provider?: string;
   model?: string;
+  metadataSnapshot?: PluginMetadataSnapshot | null;
   rowContext?: SessionListRowContext;
 }): { provider?: string; model?: string } {
   const ctx = params.rowContext;
   const key = ctx ? createSessionRowModelCacheKey(params.provider, params.model) : undefined;
   const cached = key === undefined ? undefined : ctx?.displayModelIdentityByKey.get(key);
-  if (cached) {
-    return cached;
+  if (cached && cached.metadataSnapshot === params.metadataSnapshot) {
+    return cached.identity;
   }
   const provider = normalizeOptionalString(params.provider);
   const model = normalizeOptionalString(params.model);
   let value = { provider, model };
-  if (provider && model && isCliProvider(provider, params.cfg)) {
+  if (provider && model && isCliProvider(provider, params.cfg, params.metadataSnapshot)) {
     const identity = (model.includes("/")
       ? parseModelRef(model, provider, {
           allowPluginNormalization: false,
@@ -579,12 +673,16 @@ export function resolveSessionDisplayModelIdentityRefCached(params: {
           runtime: identity.provider,
           config: params.cfg,
           includeSetupRegistry: true,
+          metadataSnapshot: params.metadataSnapshot,
         }) ?? identity.provider,
       model: identity.model,
     };
   }
   if (ctx && key !== undefined) {
-    ctx.displayModelIdentityByKey.set(key, value);
+    ctx.displayModelIdentityByKey.set(key, {
+      metadataSnapshot: params.metadataSnapshot,
+      identity: value,
+    });
   }
   return value;
 }
@@ -593,6 +691,7 @@ export function projectSessionPatchResult(params: {
   canonicalKey: string;
   cfg: OpenClawConfig;
   entry: SessionEntry;
+  preparedAcpMeta: SessionEntry["acp"] | null;
   modelCatalog?: ModelCatalogEntry[];
   modelCatalogRouteVariants?: readonly ModelCatalogEntry[];
   storePath: string;
@@ -604,39 +703,53 @@ export function projectSessionPatchResult(params: {
     agentId: params.targetAgentId,
   });
   const resolved = resolveSessionModelRef(params.cfg, params.entry, agentId);
+  const entry = projectPublicSessionEntry(params.entry);
+  delete entry.skillsSnapshot;
+  delete entry.systemPromptReport;
+  const path = resolveSqliteTargetFromSessionStorePath(params.storePath, {
+    agentId: params.targetAgentId,
+  }).path;
+  if (!resolved) {
+    return { ok: true, path, key: params.canonicalKey, entry };
+  }
   const displayModel = resolveSessionDisplayModelIdentityRefCached({
     cfg: params.cfg,
     provider: resolved.provider,
     model: resolved.model,
   });
   const modelCatalog = params.modelCatalog;
-  const thinking = resolveGatewaySessionThinkingProjectionInternal({
+  const projection = {
     cfg: params.cfg,
     agentId,
     provider: resolved.provider,
     model: resolved.model,
     sessionKey: params.canonicalKey,
     entry: params.entry,
+    preparedAcpMeta: params.preparedAcpMeta,
     modelCatalog,
     modelCatalogRouteVariants: params.modelCatalogRouteVariants,
-  });
-  const contextWindow = resolveModelContextWindowProfile({
-    catalogEntry: thinking.catalogEntry,
-    selected: params.entry.contextWindow,
-  });
+  };
+  const thinking = modelCatalog
+    ? resolveGatewaySessionThinkingProjectionInternal(projection)
+    : undefined;
+  const runtime = thinking ?? resolveGatewaySessionRuntimeProjection(projection);
+  const contextWindow = thinking
+    ? resolveModelContextWindowProfile({
+        catalogEntry: thinking.catalogEntry,
+        selected: params.entry.contextWindow,
+      })
+    : undefined;
   return {
     ok: true,
-    path: resolveSqliteTargetFromSessionStorePath(params.storePath, {
-      agentId: params.targetAgentId,
-    }).path,
+    path,
     key: params.canonicalKey,
-    entry: projectPublicSessionEntry(params.entry),
+    entry,
     resolved: {
       modelProvider: displayModel.provider,
       model: displayModel.model,
-      agentRuntime: thinking.agentRuntime,
-      runtimeSelectionLocked: thinking.runtimeSelectionLocked,
-      ...(modelCatalog
+      agentRuntime: runtime.agentRuntime,
+      runtimeSelectionLocked: runtime.runtimeSelectionLocked,
+      ...(thinking && contextWindow
         ? {
             contextWindow: contextWindow.contextWindow,
             contextWindows: contextWindow.contextWindows,

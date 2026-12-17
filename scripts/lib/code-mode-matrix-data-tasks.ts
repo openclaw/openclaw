@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { createGatewayMatrixPluginSource } from "./code-mode-matrix-gateway-fixtures.ts";
 import type { MatrixPerformanceFixture } from "./code-mode-matrix-performance-types.ts";
 
@@ -74,7 +75,6 @@ function invoiceData(repetition: number) {
         creditCents: random(100),
         memo: `Synthetic delivery ${random(10_000)}; ${["east", "west", "north"][random(3)]} desk. Packaging reviewed; supporting correspondence archived.`,
       };
-      // These latest revisions distinguish zero, null, missing, and final-page coverage.
       if (index < 4 && revision === 2) {
         row.status = "open";
         row.dueDate = cutoffDate;
@@ -111,7 +111,6 @@ function invoiceData(repetition: number) {
   return { snapshotId, cutoffDate, invoices, pages };
 }
 
-// The oracle works from complete records, independently of paging and tool execution.
 function reconcile(invoices: readonly Invoice[], snapshotId: string, cutoffDate: string) {
   const ids = [...new Set(invoices.map((row) => row.invoiceId))].toSorted();
   const payableInvoices: PayableInvoice[] = [];
@@ -245,12 +244,7 @@ api.registerTool({
           fs.readFile(path.join(params.workspace, name), "utf8").catch(() => undefined),
         ),
       );
-      let actual: unknown;
-      try {
-        actual = JSON.parse(jsonText ?? "");
-      } catch {
-        actual = undefined;
-      }
+      const actual = safeParseJson(jsonText ?? "");
       const receipts = params.receipts.filter(
         (row): row is Record<string, unknown> => typeof row === "object" && row !== null,
       );

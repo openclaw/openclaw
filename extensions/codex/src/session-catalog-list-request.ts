@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { withTimeout } from "./app-server/timeout.js";
-import { CodexCatalogLoadingError } from "./session-catalog-availability.js";
+import {
+  CodexCatalogLoadingError,
+  withCodexCatalogLoadingTimeout,
+} from "./session-catalog-availability.js";
 import { CatalogParamsError, MAX_TITLE_SEARCH_CATALOG_PAGES } from "./session-catalog-parsing.js";
 
 export type CodexCatalogSourceAttempt =
@@ -18,7 +20,6 @@ export function currentCodexCatalogListRequest(): CodexCatalogListRequest | unde
   return listRequest.getStore();
 }
 
-/** One foreground request owns its native read budget and source-health outcome. */
 export class CodexCatalogListRequest {
   private deadlineAt: number | undefined;
   private pages = 0;
@@ -60,24 +61,17 @@ export class CodexCatalogListRequest {
 
   async run<T>(run: () => Promise<T>): Promise<T> {
     this.assertActive();
-    // The action initializes its configured deadline before its first await.
     const pending = listRequest.run(this, run);
     const remaining =
       this.deadlineAt === undefined ? undefined : this.deadlineAt - performance.now();
     if (remaining !== undefined && remaining <= 0) {
-      // Work already started; retain its rejection handler after the caller times out.
       void pending.catch(() => {});
       throw new CodexCatalogLoadingError();
     }
     const result =
       remaining === undefined
         ? await pending
-        : await withTimeout(
-            pending,
-            remaining,
-            "Codex session catalog is still loading",
-            () => new CodexCatalogLoadingError(),
-          );
+        : await withCodexCatalogLoadingTimeout(pending, remaining);
     this.assertActive();
     return result;
   }
@@ -89,12 +83,7 @@ export class CodexCatalogListRequest {
     }
     this.pages++;
     try {
-      const result = await withTimeout(
-        read(remaining),
-        remaining,
-        "Codex session catalog is still loading",
-        () => new CodexCatalogLoadingError(),
-      );
+      const result = await withCodexCatalogLoadingTimeout(read(remaining), remaining);
       this.assertActive();
       return result;
     } catch (error) {

@@ -9,13 +9,15 @@ read_when:
 title: "Firecrawl"
 ---
 
-OpenClaw can use **Firecrawl** in three ways:
+OpenClaw can use [Firecrawl](https://www.firecrawl.dev/) in three ways:
 
 - as the `web_search` provider
 - as explicit plugin tools: `firecrawl_search` and `firecrawl_scrape`
 - as a fallback extractor for `web_fetch`
 
 It is a hosted extraction/search service that supports bot circumvention and caching, which helps with JS-heavy sites or pages that block plain HTTP fetches.
+
+For structured data such as company filings or court records, see [Firecrawl Alexandria](https://alexandria.firecrawl.dev/). It uses the same Firecrawl API key but is separate from the OpenClaw plugin.
 
 ## Install plugin
 
@@ -41,6 +43,7 @@ Firecrawl registers two `web_search` providers:
 The explicitly selected Firecrawl `web_fetch` fallback is also keyless. The
 explicit `firecrawl_search` and `firecrawl_scrape` tools require an API key. Add
 `FIRECRAWL_API_KEY` in the gateway environment or configure it for higher limits.
+Get a key from the [Firecrawl dashboard](https://www.firecrawl.dev/app/api-keys).
 
 ## Configure Firecrawl search
 
@@ -77,6 +80,10 @@ Notes:
 - For Firecrawl-specific controls like `sources`, `categories`, or result scraping, use `firecrawl_search`.
 - `baseUrl` defaults to hosted Firecrawl at `https://api.firecrawl.dev`. Self-hosted overrides are allowed only for private/internal endpoints; HTTP is accepted only for those private targets.
 - `FIRECRAWL_BASE_URL` is the shared env fallback for Firecrawl search and scrape base URLs.
+- Search and scrape select their own `webSearch` or `webFetch` connection settings.
+  If that scope has neither an API key nor a base URL, the sibling connection is
+  reused. Once either field is configured, missing fields use the shared environment
+  or hosted defaults; credentials and endpoints are never mixed across scopes.
 - Firecrawl search requests default to a 30-second timeout; `firecrawl_search`'s `timeoutSeconds` parameter overrides it per call.
 
 Both Firecrawl `web_search` providers and `firecrawl_search` use
@@ -124,6 +131,8 @@ Notes:
 - Legacy `tools.web.fetch.firecrawl.*` and `tools.web.search.firecrawl.*` config is auto-migrated by `openclaw doctor --fix`.
 - Firecrawl scrape/base URL overrides follow the same hosted/private rule as search: public hosted traffic uses `https://api.firecrawl.dev`; self-hosted overrides must resolve to private/internal endpoints.
 - `firecrawl_scrape` rejects obvious private, loopback, metadata, and non-HTTP(S) target URLs before forwarding them to Firecrawl, matching the `web_fetch` target-safety contract for explicit Firecrawl scrape calls.
+- Fetch results keep the requested `url`; `finalUrl` prefers Firecrawl's resolved
+  `metadata.url`, falling back to `metadata.sourceURL` when it is missing or invalid.
 
 `firecrawl_scrape` reuses the same `plugins.entries.firecrawl.config.webFetch.*` settings and env vars, including its required API key.
 

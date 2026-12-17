@@ -1,29 +1,11 @@
-// Canonical published Gateway protocol schema document. The generator that
-// writes protocol.schema.json and the verifier that inspects the packed tarball
-// both build the envelope here; a second copy is how the shipped machine-readable
-// contract drifts without any lane noticing.
-
 export type ProtocolMethodMetadata = {
   name: string;
   scope: string;
   since?: string;
 };
 
-export type ProtocolSchemaDocument = {
-  $id: string;
-  $schema: string;
-  definitions: Record<string, unknown>;
-  description: string;
-  discriminator: {
-    mapping: Record<string, string>;
-    propertyName: string;
-  };
-  methods: Record<string, { scope: string; since?: string }>;
-  oneOf: { $ref: string }[];
-  title: string;
-};
+export type ProtocolSchemaDocument = ReturnType<typeof buildProtocolSchemaDocument>;
 
-/** Frame definitions every consumer of the published schema resolves by name. */
 export const REQUIRED_PROTOCOL_DEFINITIONS = [
   "ConnectParams",
   "RequestFrame",
@@ -31,9 +13,6 @@ export const REQUIRED_PROTOCOL_DEFINITIONS = [
   "EventFrame",
 ] as const;
 
-// Frame order is part of the published contract: generated clients select the
-// oneOf branch positionally before reading the discriminator, so req/res/event
-// must stay in this order across regenerations.
 const FRAME_DEFINITIONS_BY_TYPE = [
   ["req", "RequestFrame"],
   ["res", "ResponseFrame"],
@@ -49,11 +28,10 @@ const FRAME_DISCRIMINATOR_MAPPING = Object.fromEntries(
   ]),
 );
 
-/** Builds the JSON document published as protocol.schema.json. */
 export function buildProtocolSchemaDocument(params: {
   methods: readonly ProtocolMethodMetadata[];
   schemas: Record<string, unknown>;
-}): ProtocolSchemaDocument {
+}) {
   const document = {
     $schema: "http://json-schema.org/draft-07/schema#",
     $id: "https://openclaw.ai/protocol.schema.json",
@@ -64,9 +42,7 @@ export function buildProtocolSchemaDocument(params: {
       propertyName: "type",
       mapping: FRAME_DISCRIMINATOR_MAPPING,
     },
-    methods: Object.fromEntries(
-      // Omit an absent `since` instead of carrying undefined so the document
-      // equals the JSON the artifact ships.
+    methods: Object.fromEntries<Omit<ProtocolMethodMetadata, "name">>(
       params.methods.map(({ name, scope, since }) => [
         name,
         since === undefined ? { scope } : { since, scope },
@@ -74,12 +50,9 @@ export function buildProtocolSchemaDocument(params: {
     ),
     definitions: params.schemas,
   };
-  // TypeBox schemas carry symbol keys that never reach JSON; cloning them away
-  // lets the producer and the published-artifact verifier compare one document.
-  return structuredClone(document) as ProtocolSchemaDocument;
+  return structuredClone(document);
 }
 
-/** Rejects a published document that lost the frame contract clients decode by. */
 export function assertProtocolSchemaDocument(document: ProtocolSchemaDocument): void {
   const problems = REQUIRED_PROTOCOL_DEFINITIONS.filter(
     (definition) => !Object.hasOwn(document.definitions, definition),

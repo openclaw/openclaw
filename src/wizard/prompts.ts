@@ -1,4 +1,5 @@
-// Wizard prompt types abstract selectable, confirm, and text prompts.
+import type { ProviderAuthFailureReason } from "../plugins/provider-auth-failure.js";
+
 export type WizardSelectOption<T = string> = {
   value: T;
   label: string;
@@ -32,8 +33,6 @@ type WizardTextParams = {
   placeholder?: string;
   validate?: (value: string) => string | undefined;
   signal?: AbortSignal;
-  // Render as a masked input. The entered value is never echoed to the
-  // terminal — keeps secrets out of scrollback, transcripts, and screenshots.
   sensitive?: boolean;
   navigation?: WizardPromptNavigation;
 };
@@ -46,15 +45,10 @@ type WizardConfirmParams = {
 };
 
 export type WizardProgress = {
-  update: (message: string) => void;
+  update: (message: string, reason?: ProviderAuthFailureReason) => void;
   stop: (message?: string) => void;
 };
 
-/**
- * Device-code phishing gets the victim to enter the attacker's code, so warning
- * only against sharing the code misses the actual attack. Wording tracks the
- * Codex CLI prompt so operators see one story across both tools.
- */
 export const DEVICE_CODE_PHISHING_WARNING =
   "Continue only if you started this sign-in yourself. If a website or another person gave you this code, cancel.";
 
@@ -66,12 +60,10 @@ type WizardDeviceCodeParams = {
 };
 
 export type WizardPrompter = {
-  /** End a hosted flow after a required choice is declined. */
   cancel?: (message: string) => never;
   intro: (title: string) => Promise<void>;
   outro: (message: string) => Promise<void>;
   note: (message: string, title?: string) => Promise<void>;
-  /** Present a browser device code as structured UI when the client supports it. */
   deviceCode?: (params: WizardDeviceCodeParams) => Promise<void>;
   plain?: (message: string) => Promise<void>;
   select: <T>(params: WizardSelectParams<T>) => Promise<T>;
@@ -79,7 +71,6 @@ export type WizardPrompter = {
   text: (params: WizardTextParams) => Promise<string>;
   confirm: (params: WizardConfirmParams) => Promise<boolean>;
   progress: (label: string) => WizardProgress;
-  /** Queue an explicit browser destination for the next client step or browser-wait progress. */
   openUrl?: (url: string) => Promise<void>;
   disableBackNavigation?: () => void;
 };

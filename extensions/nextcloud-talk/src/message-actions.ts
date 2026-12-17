@@ -1,4 +1,3 @@
-// Nextcloud Talk plugin module implements message actions behavior.
 import {
   jsonResult,
   readStringParam,
@@ -49,11 +48,6 @@ export const nextcloudTalkMessageActions: ChannelMessageActionAdapter = {
     }
 
     if (action === "react") {
-      // describeMessageTool only offers `react` for enabled, configured accounts.
-      // An explicit accountId can still target a disabled or uncredentialed
-      // account, so enforce the same gate at dispatch before it reaches the
-      // sender — otherwise a disabled account with leftover credentials still
-      // emits reactions.
       const account = resolveNextcloudTalkAccount({ cfg: cfg as CoreConfig, accountId });
       if (!isAccountConfigured(account)) {
         throw new Error(
@@ -74,9 +68,6 @@ export const nextcloudTalkMessageActions: ChannelMessageActionAdapter = {
 
       const emoji = readStringParam(params, "emoji", { required: true });
 
-      // Reaction removal is part of the shared `react` tool contract but is not
-      // yet wired through to a Nextcloud Talk DELETE sender. Reject explicitly
-      // so callers do not get the opposite of what they requested.
       if (params.remove === true) {
         throw new Error(
           "Nextcloud Talk reaction removal is not supported yet; only adding reactions is implemented.",

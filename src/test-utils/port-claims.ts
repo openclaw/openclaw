@@ -8,7 +8,6 @@ import { getDeterministicFreePortBlock } from "./ports.js";
 
 export type { TestPortClaim } from "./port-claim-lock.js";
 
-/** Retain exclusive test ownership while a socket is handed to its eventual listener. */
 export async function acquireTestPortBlock(params: {
   offsets: number[];
   port?: number;
@@ -44,7 +43,7 @@ export async function acquireTestPortBlock(params: {
   const seen = new Set<number>();
   while (true) {
     signal?.throwIfAborted();
-    const port = await getDeterministicFreePortBlock({ offsets });
+    const port = await getDeterministicFreePortBlock({ offsets, signal });
     signal?.throwIfAborted();
     if (seen.has(port)) {
       throw new Error("no unclaimed test Gateway port block available");
@@ -60,10 +59,10 @@ export async function acquireTestPortBlock(params: {
   }
 }
 
-/** Hold the real loopback listener as well as the cooperative port claim. */
 export async function reserveTestPortListener<T extends Server>(params: {
   offsets: number[];
-  port?: number;
+  port?: number | TestPortClaim;
+  host?: string;
   signal?: AbortSignal;
   createListener: () => T;
   verifyCleanup?: (cleanup: () => Promise<void>) => Promise<void>;
@@ -71,7 +70,14 @@ export async function reserveTestPortListener<T extends Server>(params: {
   const verifyCleanup = params.verifyCleanup ?? ((cleanup: () => Promise<void>) => cleanup());
   const seen = new Set<number>();
   while (true) {
-    const claim = await acquireTestPortBlock(params);
+    const claim =
+      typeof params.port === "object"
+        ? params.port
+        : await acquireTestPortBlock({
+            offsets: params.offsets,
+            port: params.port,
+            signal: params.signal,
+          });
     let reservation: { listener: T; releaseListener: () => Promise<void> } | undefined;
     let bindError: unknown;
     try {
@@ -92,7 +98,7 @@ export async function reserveTestPortListener<T extends Server>(params: {
           reject(error);
         };
         listener.once("error", failed);
-        listener.listen(claim.port, "127.0.0.1", () => {
+        listener.listen(claim.port, params.host ?? "127.0.0.1", () => {
           listener.off("error", failed);
           resolve();
         });
@@ -112,8 +118,6 @@ export async function reserveTestPortListener<T extends Server>(params: {
           () => verifyCleanup(claim.release),
         );
       } catch (rollbackError) {
-        // Windows can deny a candidate after its probe too. Only initial automatic
-        // selection may move, after both provisional owners drain.
         if (
           rollbackError !== error ||
           params.port !== undefined ||

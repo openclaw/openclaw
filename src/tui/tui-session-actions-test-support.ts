@@ -1,8 +1,8 @@
-// Provides typed dependency fixtures for TUI session-action tests.
 import { TuiMainScreen, type TUI } from "@earendil-works/pi-tui";
 import { vi } from "vitest";
 import { ChatLog } from "./components/chat-log.js";
 import type { TuiBackend } from "./tui-backend.js";
+import { makeTuiState } from "./tui-event-test-support.js";
 import { createSessionActions } from "./tui-session-actions.js";
 import type { TuiStateAccess } from "./tui-types.js";
 
@@ -26,7 +26,6 @@ export function makeTuiSessionDescription(
   return { session: null, defaults: {}, ...overrides };
 }
 
-/** Creates a complete backend fixture while keeping scenario overrides type-checked. */
 export function makeTuiBackend(overrides: Partial<TuiBackend> = {}): TuiBackend {
   const backend: TuiBackend = {
     connection: { url: "ws://test.invalid" },
@@ -63,14 +62,12 @@ export function makeTuiBackend(overrides: Partial<TuiBackend> = {}): TuiBackend 
   return { ...backend, ...overrides };
 }
 
-/** Creates a real chat log with optional typed method spies. */
 export function makeChatLog(): ChatLog;
 export function makeChatLog<T extends Partial<ChatLog>>(overrides: T): ChatLog & T;
 export function makeChatLog(overrides: Partial<ChatLog> = {}): ChatLog {
   return Object.assign(new ChatLog(), overrides);
 }
 
-/** Creates a real TUI backed by an inert terminal and a render spy. */
 export function makeTui(overrides: Partial<TUI> = {}): TUI {
   const terminal = {
     start: vi.fn(),
@@ -88,34 +85,14 @@ export function makeTui(overrides: Partial<TUI> = {}): TUI {
     clearScreen: vi.fn(),
     setTitle: vi.fn(),
     setProgress: vi.fn(),
+    setProgramStatus: vi.fn(),
   } satisfies ConstructorParameters<typeof TuiMainScreen>[0];
   const tui = new TuiMainScreen(terminal);
   return Object.assign(tui, { requestRender: vi.fn(), ...overrides });
 }
 
-export const createBaseState = (overrides: Partial<TuiStateAccess> = {}): TuiStateAccess => ({
-  agentDefaultId: "main",
-  sessionMainKey: "agent:main:main",
-  sessionScope: "global",
-  agents: [],
-  currentAgentId: "main",
-  currentSessionKey: "agent:main:main",
-  currentSessionId: null,
-  activeChatRunId: null,
-  pendingSubmit: null,
-  historyLoaded: false,
-  sessionInfo: {},
-  initialSessionApplied: true,
-  isConnected: true,
-  autoMessageSent: false,
-  toolsExpanded: false,
-  showThinking: false,
-  connectionStatus: "connected",
-  activityStatus: "idle",
-  statusTimeout: null,
-  lastCtrlCAt: 0,
-  ...overrides,
-});
+export const createBaseState = (overrides: Partial<TuiStateAccess> = {}): TuiStateAccess =>
+  makeTuiState({ currentSessionId: null, historyLoaded: false, sessionInfo: {}, ...overrides });
 
 export const createTestSessionActions = (
   overrides: Partial<Parameters<typeof createSessionActions>[0]>,

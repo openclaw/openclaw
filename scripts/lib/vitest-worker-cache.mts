@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { parseNodeOptionsEnvVar } from "../../node-runtime-env.mjs";
 import {
   acquireBuildArtifactLockAsync,
   ARTIFACT_CACHE_VERSION,
@@ -13,11 +14,33 @@ import {
 } from "./build-artifact-cache.mts";
 import {
   hashVitestWorkerArtifact,
-  verifyVitestWorkerArtifacts,
+  verifyVitestWorkerInputs,
+  verifyVitestWorkerOutputs,
   type VitestWorkerManifest,
 } from "./vitest-worker-artifacts.mts";
+import type { VitestWorkerPreset } from "./vitest-worker-descriptor.mts";
 
-const isCacheSlot = (directory: string) => /^run-cache-\d+$/u.test(path.basename(directory));
+const isCacheSlot = (directory: string) =>
+  /^run-cache-(?:(?:runtime|tooling)-)?\d+$/u.test(path.basename(directory));
+
+type VitestWorkerCacheMissReason =
+  | "record-unavailable"
+  | "record-changed"
+  | "manifest-invalid"
+  | "input-validation"
+  | "output-inventory"
+  | "output-validation"
+  | "environment-signature";
+
+function compilerNodeOptions(value: string | undefined) {
+  const args = parseNodeOptionsEnvVar(value);
+  if (args === null) {
+    return value;
+  }
+  return JSON.stringify(
+    args.filter((arg) => !/^--max-old-space-size=\d+$/u.test(arg.replaceAll("_", "-"))),
+  );
+}
 
 function cacheLocation(root: string, directory: string) {
   const cacheRoot = path.join(root, ".artifacts/vitest-worker-cache");
@@ -43,13 +66,13 @@ function cacheLocation(root: string, directory: string) {
   return { stampPath: planned.stampPath, outputRoot: planned.outputRoot, record: planned.record };
 }
 
-function inputSignature(metadata: string, inputs: string[], hashes: Record<string, string>) {
+function inputSignature(metadata: string, inputs: string[], hashes: Record<string, string | null>) {
   return hashVitestWorkerArtifact(
     JSON.stringify([
       metadata,
       inputs.map((file) => {
         const hash = hashes[file];
-        if (!hash) {
+        if (hash !== null && (typeof hash !== "string" || !hash)) {
           throw new Error(`Compiler input hash unavailable: ${file}`);
         }
         return [file, hash];
@@ -87,7 +110,6 @@ function outputInventory(
   return outputs;
 }
 
-/** An inventory authorizes regular files and only their ancestor directories. */
 async function hasExactInventory(
   root: string,
   outputs: Record<string, string>,
@@ -154,12 +176,7 @@ function matchesInventory(
   );
 }
 
-async function transferRoots(
-  source: string,
-  target: string,
-  outputs: Record<string, string>,
-  verifyHeld: () => Promise<boolean>,
-) {
+async function transferRoots(source: string, target: string, outputs: Record<string, string>) {
   const roots = [...new Set(Object.keys(outputs).map((name) => name.split("/")[0]!))];
   for (const name of roots) {
     try {
@@ -173,88 +190,84 @@ async function transferRoots(
     throw new Error(`Compiled subprocess transfer target already exists: ${name}`);
   }
   for (const name of roots) {
-    if (!(await verifyHeld())) {
-      throw new Error("Compiled subprocess cache transfer lock changed");
-    }
     await fs.promises.rename(path.join(source, name), path.join(target, name));
   }
 }
 
-/** Metadata preparation belongs to the compiler; joined cleanup does not load that graph. */
 export async function createVitestWorkerCache(
   root: string,
   directory: string,
-  compilerInputs: string[],
+  preset: VitestWorkerPreset = "full",
+  onVerified?: () => void,
 ) {
   if (!isCacheSlot(directory)) {
     return undefined;
   }
   const { CompilerInputSnapshot } = await import("./compiler-input-snapshot.mts");
-  const snapshot = () =>
-    new CompilerInputSnapshot(root, {
-      toolchainFiles: resolveTsdownCompilerFiles(),
-      generatorInputs: ["package.json", "pnpm-lock.yaml", ...compilerInputs],
-      isGeneratorInput: (file) => file.endsWith("/package.json"),
-    });
-  // These absolute external URLs must return to the same exclusively reserved slot.
   const args = [
     `output=${fs.realpathSync(directory)}`,
+    `preset=${preset}`,
     `schtasks=${process.env.CI_WINDOWS_SCHTASKS_INTEGRATION ?? ""}`,
-    `node-options=${process.env.NODE_OPTIONS ?? ""}`,
+    `node-options=${compilerNodeOptions(process.env.NODE_OPTIONS)}`,
     `node-arguments=${JSON.stringify(process.execArgv)}`,
     `umask=${process.umask()}`,
   ];
-  const before = snapshot();
-  let startedAt: number;
   let metadata: Promise<string> | undefined;
-  const prepareBefore = () =>
+  const prepare = () =>
     (metadata ??= (async () => {
-      await before.prepare();
-      const signature = before.signature("tsconfig.json", args, []);
-      startedAt = Date.now();
-      return signature;
+      const snapshot = new CompilerInputSnapshot(root, {
+        toolchainFiles: resolveTsdownCompilerFiles(),
+        generatorInputs: ["package.json", "pnpm-lock.yaml"],
+        isGeneratorInput: (file) => file.endsWith("/package.json"),
+      });
+      await snapshot.prepare();
+      return snapshot.environmentSignature(args);
     })());
+  let missReason: VitestWorkerCacheMissReason | undefined;
+  const miss = (reason: VitestWorkerCacheMissReason) => {
+    missReason = reason;
+    return undefined;
+  };
 
   async function restoreGeneration(): Promise<VitestWorkerManifest | undefined> {
     const location = cacheLocation(root, directory);
     const lock = await acquireBuildArtifactLockAsync(location.stampPath);
     try {
       const record = readArtifactRecord(location.stampPath);
-      if (!record?.inputs || JSON.stringify(record) !== JSON.stringify(location.record)) {
-        return undefined;
+      if (!record?.inputs) {
+        return miss("record-unavailable");
+      }
+      if (JSON.stringify(record) !== JSON.stringify(location.record)) {
+        return miss("record-changed");
       }
       let manifest: VitestWorkerManifest;
       let outputs: Record<string, string>;
+      let validation: VitestWorkerCacheMissReason = "manifest-invalid";
       try {
         const bytes = await fs.promises.readFile(path.join(location.outputRoot, "manifest.json"));
         manifest = JSON.parse(bytes.toString("utf8"));
         const inventory = outputInventory(directory, manifest, bytes);
-        if (
-          !inventory ||
-          !matchesInventory(record, manifest, inventory) ||
-          !(await hasExactInventory(location.outputRoot, inventory, false))
-        ) {
-          return undefined;
+        if (!inventory || !matchesInventory(record, manifest, inventory)) {
+          return miss("manifest-invalid");
         }
-        await verifyVitestWorkerArtifacts(location.outputRoot, manifest);
+        validation = "input-validation";
+        await verifyVitestWorkerInputs(manifest, onVerified);
+        validation = "output-inventory";
+        if (!(await hasExactInventory(location.outputRoot, inventory, false))) {
+          return miss("output-inventory");
+        }
+        validation = "output-validation";
+        await verifyVitestWorkerOutputs(location.outputRoot, manifest, onVerified);
         outputs = inventory;
       } catch {
-        return undefined;
+        return miss(validation);
       }
-      // No compiler runs on a hit. Observe resolution after the byte reads,
-      // immediately before transfer, rather than scanning the namespace twice.
-      const signature = await prepareBefore();
+      const signature = await prepare();
       if (inputSignature(signature, record.inputs, manifest.inputs) !== record.signature) {
-        return undefined;
-      }
-      if (!(await lock.verifyStillHeld())) {
-        throw new Error("Compiled subprocess cache restoration lock changed");
-      }
-      if (JSON.stringify(readArtifactRecord(location.stampPath)) !== JSON.stringify(record)) {
-        return undefined;
+        return miss("environment-signature");
       }
       await fs.promises.rm(location.stampPath, { force: true });
-      await transferRoots(location.outputRoot, directory, outputs, () => lock.verifyStillHeld());
+      await transferRoots(location.outputRoot, directory, outputs);
       await fs.promises.rmdir(location.outputRoot);
       return manifest;
     } finally {
@@ -263,21 +276,18 @@ export async function createVitestWorkerCache(
   }
 
   return {
-    get startedAt() {
-      return startedAt;
+    get missReason() {
+      return missReason;
     },
     async restore(): Promise<VitestWorkerManifest | undefined> {
+      missReason = undefined;
       const restored = await restoreGeneration();
-      // A miss still captures the complete pre-compilation snapshot for sealing.
-      await prepareBefore();
+      await prepare();
       return restored;
     },
     async seal(manifest: VitestWorkerManifest) {
-      const after = snapshot();
-      await after.prepare();
-      const sealed = after.seal("tsconfig.json", args, [], before, startedAt);
       return inputSignature(
-        sealed.signature,
+        await prepare(),
         Object.keys(manifest.inputs).toSorted(),
         manifest.inputs,
       );
@@ -285,7 +295,6 @@ export async function createVitestWorkerCache(
   };
 }
 
-/** Only the run owner may retain artifacts after every borrower and resource has joined. */
 export async function retainVitestWorkerArtifacts(
   root: string,
   directory: string,
@@ -306,7 +315,6 @@ export async function retainVitestWorkerArtifacts(
   if (!outputs || !(await hasExactInventory(directory, outputs, true))) {
     return false;
   }
-  // Rebuild the manifest from the owner's captured facts, never runtime-written metadata.
   const temporary = path.join(directory, `.manifest-${randomUUID()}.tmp`);
   try {
     await fs.promises.writeFile(temporary, bytes, { flag: "wx" });
@@ -317,25 +325,10 @@ export async function retainVitestWorkerArtifacts(
   const location = cacheLocation(root, directory);
   const lock = await acquireBuildArtifactLockAsync(location.stampPath);
   try {
-    if (!(await lock.verifyStillHeld())) {
-      throw new Error("Compiled subprocess cache retention lock changed");
-    }
     await fs.promises.rm(location.stampPath, { force: true });
-    if (!(await lock.verifyStillHeld())) {
-      throw new Error("Compiled subprocess cache retention lock changed");
-    }
     await fs.promises.rm(location.outputRoot, { force: true, recursive: true });
-    if (!(await lock.verifyStillHeld())) {
-      throw new Error("Compiled subprocess cache retention lock changed");
-    }
     await fs.promises.mkdir(location.outputRoot, { recursive: true, mode: 0o700 });
-    if (!(await lock.verifyStillHeld())) {
-      throw new Error("Compiled subprocess cache retention lock changed");
-    }
-    await transferRoots(directory, location.outputRoot, outputs, () => lock.verifyStillHeld());
-    if (!(await lock.verifyStillHeld())) {
-      throw new Error("Compiled subprocess cache retention lock changed");
-    }
+    await transferRoots(directory, location.outputRoot, outputs);
     writeArtifactRecord(location.stampPath, {
       version: ARTIFACT_CACHE_VERSION,
       signature: completed.cacheSignature!,

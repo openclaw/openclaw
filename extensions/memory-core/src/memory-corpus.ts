@@ -8,6 +8,8 @@ import {
   listMemoryCorpusSupplements,
   type MemoryCorpusSearchResult,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
+import { createPausedDeadline } from "./memory/paused-deadline.js";
 import {
   createMemorySearchDeadlineError,
   DEFAULT_MEMORY_SEARCH_TIMEOUT_MS,
@@ -39,18 +41,10 @@ export type MemoryCorpusAttempt<T> =
   | (Omit<UnavailableMemoryCorpus<T>, "outcome"> & { outcome: "partial" })
   | { corpus: MemoryCorpus; outcome: "not-registered" };
 
-/**
- * Flattening the failure to a string is where provenance would be lost: a
- * provider is free to emit the very text this tool uses for its own timeout, so
- * the deadline is carried across the boundary as a flag taken from the error
- * object while it is still here. Callers that already hold a flattened error
- * pass the flag they were given.
- */
 export function unavailableMemoryCorpus<T>(
   corpus: MemoryCorpus,
   value: T,
   error: unknown,
-  deadline = isMemorySearchDeadlineError(error),
 ): UnavailableMemoryCorpus<T> {
   const code = extractErrorCode(error);
   return {
@@ -58,7 +52,7 @@ export function unavailableMemoryCorpus<T>(
     outcome: "unavailable",
     value,
     error: formatErrorMessage(error),
-    deadline,
+    deadline: isMemorySearchDeadlineError(error),
     ...(code ? { code } : {}),
   };
 }
@@ -67,44 +61,35 @@ async function raceMemoryCorpusSignal<T>(signal: AbortSignal, run: () => Promise
   if (signal.aborted) {
     throw resolveMemorySearchAbortError(signal);
   }
-  let removeAbort = () => {};
-  const aborted = new Promise<never>((_resolve, reject) => {
-    const onAbort = () => reject(resolveMemorySearchAbortError(signal));
-    signal.addEventListener("abort", onAbort, { once: true });
-    removeAbort = () => signal.removeEventListener("abort", onAbort);
-  });
-  try {
-    const task = Promise.resolve().then(run);
-    const result = await Promise.race([task, aborted]);
-    memoryCorpusDeadlineChecks.get(signal)?.();
-    if (signal.aborted) {
-      throw resolveMemorySearchAbortError(signal);
-    }
-    return result;
-  } finally {
-    removeAbort();
+  const result = await racePromiseWithAbortSignal(
+    Promise.resolve().then(run),
+    signal,
+    resolveMemorySearchAbortError,
+  );
+  memoryCorpusDeadlineChecks.get(signal)?.();
+  if (signal.aborted) {
+    throw resolveMemorySearchAbortError(signal);
   }
+  return result;
 }
 
 export async function attemptMemoryCorpus<T>(params: {
-  corpus: MemoryCorpus;
   signal: AbortSignal;
-  unavailableValue: T;
   getPartialValue?: () => T | null;
   run: () => Promise<T>;
-}): Promise<MemoryCorpusAttempt<T>> {
+}): Promise<MemoryCorpusAttempt<T | null>> {
   try {
     return {
-      corpus: params.corpus,
+      corpus: "memory",
       outcome: "ok",
       value: await raceMemoryCorpusSignal(params.signal, params.run),
     };
   } catch (error) {
     const partial = isMemorySearchDeadlineError(error) ? params.getPartialValue?.() : null;
     if (partial != null) {
-      return { ...unavailableMemoryCorpus(params.corpus, partial, error), outcome: "partial" };
+      return { ...unavailableMemoryCorpus("memory", partial, error), outcome: "partial" };
     }
-    return unavailableMemoryCorpus(params.corpus, params.unavailableValue, error);
+    return unavailableMemoryCorpus("memory", null, error);
   }
 }
 
@@ -121,50 +106,21 @@ export async function runMemoryCorpusDeadline<T>(params: {
     `${params.operation} timed out after ${DEFAULT_MEMORY_SEARCH_TIMEOUT_MS / 1000}s`,
   );
   const expire = () => controller.abort(timeoutError);
-  // Managed readiness has its own deadline; preserve the remaining search budget.
-  let remainingMs = DEFAULT_MEMORY_SEARCH_TIMEOUT_MS;
-  let segmentStartedAt = performance.now();
-  let paused = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const armTimer = () => {
-    segmentStartedAt = performance.now();
-    timer = setTimeout(() => {
-      timer = undefined;
-      expire();
-    }, remainingMs);
-    timer.unref?.();
-  };
-  const checkDeadline = () => {
-    // A synchronous database operation can finish before an overdue timer is serviced.
-    if (controller.signal.aborted || paused) {
-      return;
-    }
-    if (performance.now() - segmentStartedAt >= remainingMs) {
-      expire();
-    }
-  };
   const control = createMemorySearchDeadlineControl();
-  const unsubscribe = control.subscribe((action) => {
-    if (controller.signal.aborted) {
-      return;
-    }
-    if (action === "pause") {
-      paused = true;
-      if (timer) {
-        clearTimeout(timer);
-        timer = undefined;
-      }
-      remainingMs = Math.max(0, remainingMs - (performance.now() - segmentStartedAt));
-      if (remainingMs === 0) {
-        expire();
-      }
-      return;
-    }
-    paused = false;
-    armTimer();
+  const deadline = createPausedDeadline({
+    kind: "corpus",
+    timeoutMs: DEFAULT_MEMORY_SEARCH_TIMEOUT_MS,
+    signal: controller.signal,
+    control,
+    expire,
   });
+  const checkDeadline = () => {
+    if (!controller.signal.aborted && deadline.isExpired()) {
+      expire();
+    }
+  };
   memoryCorpusDeadlineChecks.set(controller.signal, checkDeadline);
-  armTimer();
+  deadline.start();
   const onParentAbort = () => controller.abort(resolveMemorySearchAbortError(params.parentSignal!));
   params.parentSignal?.addEventListener("abort", onParentAbort, { once: true });
   try {
@@ -179,22 +135,16 @@ export async function runMemoryCorpusDeadline<T>(params: {
     }
     return result;
   } finally {
-    unsubscribe();
-    if (timer) {
-      clearTimeout(timer);
-    }
+    deadline.close();
     memoryCorpusDeadlineChecks.delete(controller.signal);
     params.parentSignal?.removeEventListener("abort", onParentAbort);
   }
 }
 
 export function composeMemoryCorpusMetadata(
-  attempts: readonly MemoryCorpusAttempt<unknown>[],
+  ordered: readonly MemoryCorpusAttempt<unknown>[],
   extraWarnings: readonly string[] = [],
 ) {
-  const ordered = attempts.toSorted(
-    (left, right) => Number(left.corpus === "wiki") - Number(right.corpus === "wiki"),
-  );
   const warnings = ordered.flatMap((attempt) => {
     const label = attempt.corpus === "memory" ? "Memory" : "Wiki";
     if ("error" in attempt) {
@@ -268,7 +218,6 @@ async function settleMemorySupplements<T>(params: {
     orderedFailures.length === 1
       ? orderedFailures[0]!.error
       : orderedFailures.map((entry) => `${entry.pluginId}: ${entry.error}`).join("; ");
-  // Individual supplement failures are the plugin's, never this tool's deadline.
   return { corpus: "wiki", outcome: "unavailable", value, error, deadline: false };
 }
 

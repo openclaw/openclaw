@@ -3,14 +3,14 @@ import { emitAgentEvent } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { projectNormalizedToolItem } from "./event-projector-events.js";
 import { readItem } from "./event-projector-values.js";
-import { readNativeTurnEnd } from "./native-subagent-history-recovery.js";
-import type { ChildState, NativeExecutionWait } from "./native-subagent-monitor-types.js";
 import {
   codexNativeSubagentRunId,
   normalizeIdentifier,
   readCodexNativeSubagentRunId,
   readNativeSubagentThreadIds,
-} from "./native-subagent-task-ids.js";
+} from "./native-subagent-assignment.js";
+import { readNativeTurnEnd } from "./native-subagent-history-recovery.js";
+import type { ChildState, NativeExecutionWait } from "./native-subagent-monitor-types.js";
 import type { CodexServerNotification } from "./protocol.js";
 import { isJsonObject } from "./protocol.js";
 
@@ -41,15 +41,8 @@ export class CodexNativeSubagentTurnObservation {
   }
 
   markActivityUnknown(childState: ChildState): void {
-    this.projectedActivityWaits.delete(childState);
-    childState.activityObserved = true;
-    this.callbacks.emitTaskEvent(childState, {
-      stream: "execution",
-      data: {
-        state: "unknown",
-        sourceId: this.observationSourceId,
-        executionId: childState.nativeTurnId,
-      },
+    this.observeActivity(childState, "unknown", undefined, {
+      executionId: childState.nativeTurnId,
     });
   }
 
@@ -83,7 +76,6 @@ export class CodexNativeSubagentTurnObservation {
     }
     const wait = { ...activityWait.wait, dependencies };
     childState.activityWait = { ...activityWait, wait };
-    // Attention flags can temporarily overlay a native wait without ending it.
     if (this.projectedActivityWaits.has(childState)) {
       this.observeActivity(childState, "waiting", wait);
     }
@@ -93,6 +85,7 @@ export class CodexNativeSubagentTurnObservation {
     childState: ChildState,
     state: "running" | "waiting" | "unknown",
     wait?: NativeExecutionWait,
+    execution = childState.nativeTurnId ? { executionId: childState.nativeTurnId } : {},
   ): void {
     if (wait && wait === childState.activityWait?.wait) {
       this.projectedActivityWaits.add(childState);
@@ -105,10 +98,20 @@ export class CodexNativeSubagentTurnObservation {
       data: {
         state,
         sourceId: this.observationSourceId,
-        ...(childState.nativeTurnId ? { executionId: childState.nativeTurnId } : {}),
+        ...execution,
         ...(wait ? { wait } : {}),
       },
     });
+  }
+
+  private emitActivityEvent(
+    child: ChildState,
+    event: Parameters<NativeSubagentTurnObservationCallbacks["emitTaskEvent"]>[1],
+  ): void {
+    if (!child.activityObserved) {
+      this.observeActivity(child, "running");
+    }
+    this.callbacks.emitTaskEvent(child, event);
   }
 
   emitChildTaskActivity(notification: CodexServerNotification, childState: ChildState): void {
@@ -138,8 +141,6 @@ export class CodexNativeSubagentTurnObservation {
     if (notification.method === "turn/completed") {
       childState.nativeTurnState = readNativeTurnEnd(turn);
       childState.activityWait = undefined;
-      // Ending a native turn does not settle its task. The completion owner
-      // still resolves the result, and interrupted children can receive input.
       observe("unknown");
       const current = this.callbacks.onTurnEnded(childState);
       if (current?.nativeTurnId !== turnId && current?.nativeTurnState === "active") {
@@ -179,10 +180,7 @@ export class CodexNativeSubagentTurnObservation {
     ) {
       const delta = readString(params, "delta");
       if (delta) {
-        if (!childState.activityObserved) {
-          observe("running");
-        }
-        this.callbacks.emitTaskEvent(childState, {
+        this.emitActivityEvent(childState, {
           stream: notification.method === "item/agentMessage/delta" ? "assistant" : "thinking",
           data: { delta },
         });
@@ -202,7 +200,6 @@ export class CodexNativeSubagentTurnObservation {
         const receivers = [
           ...new Set(readNativeSubagentThreadIds(item.receiverThreadIds).map((id) => id.trim())),
         ];
-        // V2 has no target IDs; V1 exposes its selected children explicitly.
         const wait: NativeExecutionWait =
           receivers.length > 0
             ? {
@@ -224,20 +221,14 @@ export class CodexNativeSubagentTurnObservation {
       return;
     }
     if (item?.type === "agentMessage" && notification.method === "item/completed" && item.text) {
-      if (!childState.activityObserved) {
-        observe("running");
-      }
-      this.callbacks.emitTaskEvent(childState, { stream: "assistant", data: { text: item.text } });
+      this.emitActivityEvent(childState, { stream: "assistant", data: { text: item.text } });
     }
     const projection = projectNormalizedToolItem({
       phase: notification.method === "item/started" ? "start" : "result",
       item,
     });
     if (projection?.event) {
-      if (!childState.activityObserved) {
-        observe("running");
-      }
-      this.callbacks.emitTaskEvent(childState, projection.event);
+      this.emitActivityEvent(childState, projection.event);
     }
   }
 }

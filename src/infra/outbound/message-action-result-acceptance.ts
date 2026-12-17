@@ -62,13 +62,11 @@ export function hasAcceptedMessageActionResult(
   );
 }
 
-export async function annotateSourceDelivery<T extends MessageActionResult>(
-  result: T,
+export async function annotateSourceDelivery(
+  result: MessageActionResult,
   ctx: ResolvedActionContext,
   replyToIsExplicit: boolean,
-): Promise<T> {
-  // Current-source identity comes from the authorized route and delivery receipt,
-  // not the reply mode; automatic runs also use this marker to avoid false fallbacks.
+): Promise<MessageActionResult> {
   const authorization = ctx.input.messageActionAuthorization;
   if (result.kind === "broadcast" || !authorization?.toolContext) {
     return result;
@@ -80,7 +78,7 @@ export async function annotateSourceDelivery<T extends MessageActionResult>(
     cfg: ctx.cfg,
     accountId: ctx.accountId,
     currentAccountId: authorization.requesterAccountId ?? ctx.input.defaultAccountId,
-    sessionKey: ctx.input.sessionKey,
+    sessionKey: ctx.input.sourceReplySessionKey,
     sessionId: ctx.input.sessionId,
     agentId: ctx.agentId,
     toolContext: authorization.toolContext,
@@ -95,8 +93,6 @@ export async function annotateSourceDelivery<T extends MessageActionResult>(
     throwIfAborted(ctx.abortSignal);
     ctx.input.assertDirectAdapterHandoff?.();
   } catch (error) {
-    // Optional annotation cannot erase accepted delivery or known partial progress.
-    // Keep the original result and error without adding an unproven source route.
     if (hasAcceptedMessageActionResult(result, authorization.scheduled !== undefined)) {
       return result;
     }
@@ -118,6 +114,5 @@ export async function annotateSourceDelivery<T extends MessageActionResult>(
           },
         }
       : {}),
-    // SAFETY: preserve the concrete result variant while adding route metadata to its payloads.
-  } as T;
+  };
 }

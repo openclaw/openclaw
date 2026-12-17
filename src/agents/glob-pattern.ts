@@ -1,6 +1,3 @@
-/**
- * Compiles and matches lightweight glob patterns used by agent policies.
- */
 import { escapeRegExp } from "../shared/regexp.js";
 
 type CompiledGlobPattern =
@@ -13,9 +10,6 @@ function compileGlobPattern(params: {
   normalize: (value: string) => string;
 }): CompiledGlobPattern {
   const normalized = params.normalize(params.raw);
-  if (!normalized) {
-    return { kind: "exact", value: "" };
-  }
   if (normalized === "*") {
     return { kind: "all" };
   }
@@ -42,20 +36,17 @@ export function compileGlobPatterns(params: {
 
 export function matchesAnyGlobPattern(value: string, patterns: CompiledGlobPattern[]): boolean {
   for (const pattern of patterns) {
-    if (pattern.kind === "all") {
-      return true;
-    }
-    if (pattern.kind === "exact" && value === pattern.value) {
-      return true;
-    }
-    if (pattern.kind === "regex" && pattern.value.test(value)) {
+    if (
+      pattern.kind === "all" ||
+      (pattern.kind === "exact" && value === pattern.value) ||
+      (pattern.kind === "regex" && pattern.value.test(value))
+    ) {
       return true;
     }
   }
   return false;
 }
 
-/** Conservative discovery hint; concrete values still need the full glob matcher. */
 export function mayMatchGlobWithPrefix(pattern: string, prefix: string): boolean {
   const wildcard = pattern.indexOf("*");
   if (wildcard < 0) {

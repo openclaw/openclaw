@@ -1,4 +1,3 @@
-// Log substring assertion helper for onboard E2E scenarios.
 import fs from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
@@ -35,6 +34,9 @@ export function logContains(file, needle) {
 
   const scan = (text) => {
     for (const character of text) {
+      if (ansiState !== "plain" && (character === "\r" || character === "\n")) {
+        continue;
+      }
       if (ansiState === "osc") {
         if (character === "\u0007") {
           ansiState = "plain";

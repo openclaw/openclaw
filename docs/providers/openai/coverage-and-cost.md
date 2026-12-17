@@ -10,6 +10,8 @@ sidebarTitle: "Coverage and cost"
 
 ## Usage and cost tracking
 
+For direct OpenAI Chat Completions, session cost estimates use the service tier OpenAI reports, including Fast mode enabled at the project level. OpenAI-compatible proxies keep their own pricing. For direct GPT-4.1 requests, both Chat Completions and Responses use [OpenAI’s Fast rate](https://openai.com/api-fast-mode/) of 1.75 times Standard.
+
 OpenClaw keeps subscription quota and Platform API billing distinct:
 
 - ChatGPT/Codex OAuth shows the subscription plan, quota windows, and credit balance.
@@ -35,7 +37,6 @@ changing config.
 | Codex app-server harness  | Codex-compatible HTTPS route with runtime unset/`auto`, or explicit `agentRuntime.id: codex`  | Yes                                                                |
 | Server-side web search    | Native OpenAI Responses tool                                                                  | Yes, when web search is enabled and no other provider is pinned    |
 | Images                    | `image_generate`                                                                              | Yes                                                                |
-| Videos                    | `video_generate`                                                                              | Yes                                                                |
 | Text-to-speech            | `tts.provider: "openai"` / `tts`                                                              | Yes                                                                |
 | Batch speech-to-text      | `tools.media.audio` / media understanding                                                     | Yes                                                                |
 | Streaming speech-to-text  | Voice Call `streaming.provider: "openai"`                                                     | Yes                                                                |

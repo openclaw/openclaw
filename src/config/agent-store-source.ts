@@ -6,7 +6,7 @@ import {
   readAgentRosterProperty,
   resolveEffectiveAgentDir,
 } from "../agents/agent-scope-config.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { resolveUserPath } from "../utils.js";
 import { cloneEnvWithPlatformSemantics } from "./config-env-vars.js";
 import {
@@ -21,7 +21,6 @@ import { resolveSessionStorePathCore } from "./sessions/paths.js";
 import { listSqliteTargetCandidatePathsForSessionStorePath } from "./sessions/session-sqlite-target-paths.js";
 import { listConfiguredSessionStoreAgentIds } from "./sessions/targets-configured-agents.js";
 
-/** Inspect authored SQLite locators without runtime config, plugin loading, or state access. */
 export function readAgentStorePathsFromConfig(env: NodeJS.ProcessEnv, stateDir: string): string[] {
   const readEnv = cloneEnvWithPlatformSemantics(env);
   readEnv.OPENCLAW_STATE_DIR = stateDir;
@@ -30,9 +29,7 @@ export function readAgentStorePathsFromConfig(env: NodeJS.ProcessEnv, stateDir: 
   try {
     raw = fs.readFileSync(configPath, "utf8");
   } catch (error) {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      throw error;
-    }
+    ignoreMissingPath(error);
   }
   const parsed = parseConfigJson5(raw);
   if (!parsed.ok) {

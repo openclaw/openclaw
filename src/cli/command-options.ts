@@ -1,4 +1,3 @@
-// Commander option-source helpers for explicit flags and bounded parent inheritance.
 import type { Command, OptionValueSource } from "commander";
 
 export function hasExplicitOptions(command: Command, names: readonly string[]): boolean {
@@ -26,7 +25,6 @@ export function listExplicitOptionFlagsExcept(
     .toSorted();
 }
 
-// Defensive guardrail: allow expected parent/grandparent inheritance without unbounded deep traversal.
 const MAX_INHERIT_DEPTH = 2;
 
 // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- Commander option values are typed by the caller.

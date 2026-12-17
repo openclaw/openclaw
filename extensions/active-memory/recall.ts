@@ -1,6 +1,10 @@
 import { resolveAgentConfig } from "openclaw/plugin-sdk/agent-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import {
+  rethrowIncognitoSessionError,
+  type SessionEntry,
+} from "openclaw/plugin-sdk/session-store-runtime";
 import { normalizeActiveMemoryFastMode } from "./config.js";
 import { getModelRef } from "./query.js";
 import { runRecallSubagent } from "./recall-run.js";
@@ -22,7 +26,6 @@ import {
   buildPersistedDebugSummary,
   buildPluginStatusLine,
   persistPluginStatusLines,
-  resolveCanonicalSessionKeyFromSessionId,
 } from "./session.js";
 import {
   buildSubagentRecallResult,
@@ -67,48 +70,6 @@ function formatActiveMemoryFastMode(fastMode: ActiveMemoryFastMode | undefined):
         : "auto";
 }
 
-function prepareRecallRunContext(params: {
-  api: OpenClawPluginApi;
-  runtimeConfig: OpenClawConfig;
-  config: ResolvedActiveRecallPluginConfig;
-  agentId: string;
-  sessionKey?: string;
-  sessionId?: string;
-}): {
-  parentSessionKey?: string;
-  storePath: string;
-  fastMode?: ActiveMemoryFastMode;
-} {
-  const parentSessionKey =
-    params.sessionKey ??
-    resolveCanonicalSessionKeyFromSessionId({
-      api: params.api,
-      agentId: params.agentId,
-      sessionId: params.sessionId,
-    });
-  const storePath = params.api.runtime.agent.session.resolveStorePath(
-    params.runtimeConfig.session?.store,
-    { agentId: params.agentId },
-  );
-  if (params.config.fastMode !== undefined) {
-    return { parentSessionKey, storePath, fastMode: params.config.fastMode };
-  }
-  const sessionFastMode = parentSessionKey
-    ? params.api.runtime.agent.session.getSessionEntry({
-        agentId: params.agentId,
-        sessionKey: parentSessionKey,
-        storePath,
-        readConsistency: "latest",
-      })?.fastMode
-    : undefined;
-  const fastMode =
-    normalizeActiveMemoryFastMode(sessionFastMode) ??
-    normalizeActiveMemoryFastMode(
-      resolveAgentConfig(params.runtimeConfig, params.agentId)?.fastModeDefault,
-    );
-  return { parentSessionKey, storePath, fastMode };
-}
-
 type ActiveRecallParams = {
   api: OpenClawPluginApi;
   runtimeConfig: OpenClawConfig;
@@ -116,10 +77,12 @@ type ActiveRecallParams = {
   agentId: string;
   sessionKey?: string;
   sessionId?: string;
+  sessionEntry: SessionEntry | undefined;
+  storePath: string;
   messageProvider?: string;
   channelId?: string;
+  senderId?: string;
   query: string;
-  /** Undefined uses legacy query identity; null disables request-local reuse. */
   requestKey?: string | null;
   searchQuery: string;
   currentModelProviderId?: string;
@@ -130,10 +93,17 @@ type ActiveRecallParams = {
   authorityFingerprint: string;
   memorySlot?: string;
   activeProjectKeys?: string[];
+  memoryAudience?: Parameters<
+    OpenClawPluginApi["runtime"]["agent"]["runEmbeddedAgent"]
+  >[0]["memoryAudience"];
+  assertMemoryAudienceCurrent?: () => void;
 };
 
 async function recordRecallResult(
-  params: Pick<ActiveRecallParams, "abortSignal" | "agentId" | "api" | "config" | "sessionKey"> & {
+  params: Pick<
+    ActiveRecallParams,
+    "abortSignal" | "agentId" | "api" | "assertMemoryAudienceCurrent" | "config" | "sessionKey"
+  > & {
     logPrefix: string;
     result: ActiveRecallResult;
   },
@@ -142,6 +112,7 @@ async function recordRecallResult(
     params.api.logger.info?.(buildRecallDoneLogLine(params.logPrefix, params.result));
   }
   params.abortSignal?.throwIfAborted();
+  params.assertMemoryAudienceCurrent?.();
   await persistPluginStatusLines({
     api: params.api,
     agentId: params.agentId,
@@ -151,6 +122,7 @@ async function recordRecallResult(
     searchDebug: params.result.searchDebug,
   });
   params.abortSignal?.throwIfAborted();
+  params.assertMemoryAudienceCurrent?.();
 }
 
 async function resolveActiveRecall(
@@ -164,8 +136,6 @@ async function resolveActiveRecall(
     modelProviderId: params.currentModelProviderId,
     modelId: params.currentModelId,
   });
-  // Memory Core re-authorizes every conversation-recall request against live
-  // session state. Never replay a cached private summary after eligibility changes.
   const cacheKey = params.conversationRecall
     ? undefined
     : buildCacheKey({
@@ -174,6 +144,7 @@ async function resolveActiveRecall(
         sessionId: params.sessionId,
         query: params.query,
         authorityFingerprint: params.authorityFingerprint,
+        memoryAudience: params.memoryAudience,
         memorySlot: params.memorySlot,
         activeProjectKeys: params.activeProjectKeys,
         modelProviderId: resolvedModelRef?.provider,
@@ -197,6 +168,7 @@ async function resolveActiveRecall(
   let logPrefix = buildLogPrefix(params.config.fastMode);
   if (cached) {
     params.abortSignal?.throwIfAborted();
+    params.assertMemoryAudienceCurrent?.();
     await persistPluginStatusLines({
       api: params.api,
       agentId: params.agentId,
@@ -214,8 +186,6 @@ async function resolveActiveRecall(
     return cached;
   }
 
-  // Circuit breaker: skip recall when the same agent/model has timed out
-  // too many times in a row (#74054).
   const cbKey = buildCircuitBreakerKey(
     params.agentId,
     resolvedModelRef?.provider,
@@ -234,7 +204,7 @@ async function resolveActiveRecall(
   const recordRecallTimeout = () => {
     if (!circuitBreakerTimeoutRecorded) {
       circuitBreakerTimeoutRecorded = true;
-      recordCircuitBreakerTimeout(cbKey, params.config.circuitBreakerCooldownMs);
+      recordCircuitBreakerTimeout(cbKey);
     }
     scheduleTimeoutCleanup();
   };
@@ -251,22 +221,27 @@ async function resolveActiveRecall(
       summary: null,
     };
     if (params.config.logging) {
-      params.api.logger.info?.(
-        `${logPrefix} skipped (circuit breaker open after consecutive timeouts)`,
-      );
+      params.api.logger.info?.(`${logPrefix} skipped (recall paused after consecutive timeouts)`);
     }
     params.abortSignal?.throwIfAborted();
     await persistPluginStatusLines({
       api: params.api,
       agentId: params.agentId,
       sessionKey: params.sessionKey,
-      statusLine: `${buildPluginStatusLine({ result, config: params.config })} circuit-breaker`,
+      statusLine: `${buildPluginStatusLine({ result, config: params.config })} recall paused after repeated timeouts`,
     });
     return result;
   }
 
-  const runContext = prepareRecallRunContext(params);
-  logPrefix = buildLogPrefix(runContext.fastMode);
+  const fastMode =
+    params.config.fastMode ??
+    normalizeActiveMemoryFastMode(params.sessionEntry?.fastMode) ??
+    normalizeActiveMemoryFastMode(
+      resolveAgentConfig(params.runtimeConfig, params.agentId)?.fastModeDefault,
+    );
+  params.abortSignal?.throwIfAborted();
+  params.assertMemoryAudienceCurrent?.();
+  logPrefix = buildLogPrefix(fastMode);
 
   if (params.config.logging) {
     params.api.logger.info?.(
@@ -312,15 +287,13 @@ async function resolveActiveRecall(
     const subagentPromise = runRecallSubagent({
       ...params,
       modelRef: resolvedModelRef,
-      parentSessionKey: runContext.parentSessionKey,
-      storePath: runContext.storePath,
-      fastMode: runContext.fastMode,
+      parentSessionKey: params.sessionKey,
+      parentSessionEntry: params.sessionEntry,
+      fastMode,
       abortSignal: controller.signal,
       onTranscriptSources: (sources) => {
         transcriptSources = sources;
       },
-      // Completed execution owns the result; transcript recovery and cleanup
-      // must not let a later poll replace it with terminal unavailability.
       onEmbeddedRunSettled: () => terminalMemorySearchWatch?.stop(),
     });
     terminalMemorySearchWatch = watchTerminalMemorySearchResult({
@@ -328,8 +301,6 @@ async function resolveActiveRecall(
       abortSignal: controller.signal,
       toolsAllow: params.config.toolsAllow,
     });
-    // Silently catch late rejections after timeout so they don't become
-    // unhandled promise rejections.
     subagentPromise.catch(() => undefined);
 
     let raceResult = await Promise.race([
@@ -345,8 +316,6 @@ async function resolveActiveRecall(
       "status" in raceResult &&
       raceResult.hasUsableMemoryResult
     ) {
-      // A later unavailable call must not discard a summary grounded in an
-      // earlier successful recall. The existing watchdog remains the deadline.
       fallbackSearchDebug = raceResult.searchDebug;
       fallbackHasUsableMemoryResult = true;
       raceResult = await Promise.race([subagentPromise, timeoutPromise]);
@@ -402,10 +371,12 @@ async function resolveActiveRecall(
     resetCircuitBreaker(cbKey);
     await recordRecallResult({ ...params, logPrefix, result });
     if (cacheKey && shouldCacheResult(result)) {
+      params.assertMemoryAudienceCurrent?.();
       setCachedResult(cacheKey, result, params.config.cacheTtlMs);
     }
     return result;
   } catch (error) {
+    rethrowIncognitoSessionError(error);
     if (params.abortSignal?.aborted) {
       if (recallTimedOut) {
         recordRecallTimeout();
@@ -447,7 +418,9 @@ async function resolveActiveRecall(
   }
 }
 
-async function maybeResolveActiveRecall(params: ActiveRecallParams): Promise<ActiveRecallResult> {
+export async function maybeResolveActiveRecall(
+  params: ActiveRecallParams,
+): Promise<ActiveRecallResult> {
   const { runId, ...recallParams } = params;
   if (!runId || params.requestKey === null) {
     return await resolveActiveRecall(recallParams);
@@ -460,9 +433,9 @@ async function maybeResolveActiveRecall(params: ActiveRecallParams): Promise<Act
     agentId: params.agentId,
     sessionKey: params.sessionKey,
     sessionId: params.sessionId,
-    // Run-local reuse follows request identity; the cross-turn content cache stays query-based.
     query: params.requestKey ?? params.query,
     authorityFingerprint: params.authorityFingerprint,
+    memoryAudience: params.memoryAudience,
     memorySlot: params.memorySlot,
     activeProjectKeys: params.activeProjectKeys,
     modelProviderId: model?.provider,
@@ -474,5 +447,3 @@ async function maybeResolveActiveRecall(params: ActiveRecallParams): Promise<Act
     resolveActiveRecall({ ...recallParams, onTimeoutCleanup }),
   );
 }
-
-export { maybeResolveActiveRecall };

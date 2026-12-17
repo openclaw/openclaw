@@ -7,38 +7,54 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { runNodeScript } from "../../../test/helpers/run-node-script.js";
-import * as backoff from "../../infra/backoff.js";
 import {
-  resolveRuntimeWorkerArgv,
-  resolveRuntimeWorkerUrl,
-} from "../../infra/runtime-worker-url.js";
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
+import * as backoff from "../../infra/backoff.js";
+import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
-import * as pidAlive from "../../shared/pid-alive.js";
+import * as execOutput from "../../process/exec-output.js";
+import * as commandRunner from "../../process/exec-runner.js";
+import { SpawnBrokerError } from "../../process/spawn-broker/protocol.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
-import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
-import * as worktreeCapacity from "./capacity.js";
+import * as allocation from "./allocation.js";
+import {
+  createWorktreeCapacityStatfs,
+  useInProcessWorktreeCapacityTransport,
+} from "./capacity.test-support.js";
+import { nativeWorktreeFilesystem } from "./filesystem-native.js";
+import { git } from "./git-fixture.test-support.js";
 import * as worktreeGit from "./git.js";
 import { requireGit } from "./git.js";
-import { findLiveRegistryWorktreeByPath, getRegistryWorktree } from "./registry.js";
+import { reservePendingWorktree } from "./pending-slots.js";
+import { insertRegistryWorktree, updateRegistryWorktree } from "./registry.js";
+import { findLiveRegistryWorktreeByPath, getRegistryWorktree } from "./registry.test-support.js";
+import { RetiredCheckoutInUseError } from "./removal-errors.js";
+import * as retiredCleanup from "./removal-git.js";
+import { resolveRegisteredRepository } from "./repository-paths.js";
+import { IDLE_GC_MS } from "./retention.js";
+import { RETIRED_CHECKOUT_IN_USE } from "./retired-worktree-cleanup-contract.js";
 import { managedWorktreeGcEntrypoint } from "./service-gc-runtime.test-support.js";
-import { IDLE_GC_MS, ManagedWorktreeService, SNAPSHOT_RETENTION_MS } from "./service.js";
+import { ManagedWorktreeService, SNAPSHOT_RETENTION_MS } from "./service.js";
 import {
-  useManagedWorktreeTestRepository,
   materializeManagedWorktreeFixture,
-  materializeManagedWorktreeFixtures,
+  removeForExpiry,
+  useManagedWorktreeTestRepository,
 } from "./service.test-support.js";
+import {
+  collectRetiredWorktreeTemplates,
+  prepareWorktreeTemplate,
+  retainWorktreeTemplate,
+} from "./template-cache.js";
+import * as templateRegistry from "./template-registry-async.js";
+import { listTemplatesAsync, reserveTemplateAsync } from "./template-registry-async.js";
 
 const execFileAsync = promisify(execFile);
 
-async function git(cwd: string, ...args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf8" });
-  return stdout.trim();
-}
-
-/** Commits both sides of a modify/delete conflict for a tracked `entry` file. */
 async function commitConflictedParent(repo: string): Promise<void> {
   await fs.writeFile(path.join(repo, "entry"), "base\n");
   await git(repo, "add", "entry");
@@ -86,32 +102,525 @@ describe("ManagedWorktreeService garbage collection", () => {
     });
   }
 
+  async function materializeRegisteredFixture(name: string) {
+    const { fingerprint } = await resolveRegisteredRepository(repo);
+    return materializeManagedWorktreeFixture({
+      env,
+      name,
+      now,
+      repoRoot: repo,
+      repoFingerprint: fingerprint,
+      stateDir,
+    });
+  }
+
   const materializeRunOwnedFixture = (
     name: string,
     ownerKind: "session" | "workboard",
     ownerId?: string,
   ) => materializeDownstreamFixture(name, { ownerKind, ownerId });
 
+  function ageForCollection(id: string) {
+    return updateRegistryWorktree(env, id, {
+      lastActiveAt: Date.now() - IDLE_GC_MS - 3_600_001,
+    });
+  }
+
+  async function prepareTemplateGenerations(count: number) {
+    let clock = Date.now();
+    const generations = [];
+    for (let index = 0; index < count; index++) {
+      const contentKey = `commit-${index}`;
+      const template = await prepareWorktreeTemplate({
+        env,
+        now: () => clock++,
+        options: { commitGuard: () => {} },
+        cacheKey: "repository",
+        contentKey,
+        repoRoot: repo,
+        commonDir: path.join(repo, ".git"),
+        worktreeRoot: path.join(root, "templates"),
+        sourceCommit: contentKey,
+        backend: "native",
+        requireSpace: async () => {},
+        prepare: async (record) => void (await fs.mkdir(record.path, { recursive: true })),
+      });
+      await template!.release();
+      generations.push(template!);
+    }
+    return generations;
+  }
+
+  const templateIds = async () => (await listTemplatesAsync(env)).map(({ id }) => id);
+
+  function failTemplateDeletion(id: string) {
+    const deleteRow = templateRegistry.deleteTemplateAsync;
+    vi.spyOn(templateRegistry, "deleteTemplateAsync").mockImplementation(async (...args) => {
+      if (args[1] === id) {
+        throw new Error("synthetic registry failure");
+      }
+      return await deleteRow(...args);
+    });
+  }
+
+  async function createRetiredCheckouts(suffixes: readonly string[]) {
+    const parent = path.join(stateDir, "worktrees", "fingerprint");
+    for (const suffix of suffixes) {
+      await fs.mkdir(
+        path.join(parent, `.openclaw-removing-01234567-89ab-4def-8abc-0123456789a${suffix}`),
+        { recursive: true },
+      );
+    }
+    return parent;
+  }
+
   beforeEach(async () => {
     root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "openclaw-worktree-gc-"));
     repo = await initializeRepository(root);
     stateDir = path.join(root, "state");
     env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
-    now = 1_700_000_000_000;
-    service = new ManagedWorktreeService({ env, now: () => now });
+    now = Date.now();
+    setRuntimeConfigSnapshot({});
+    service = new ManagedWorktreeService({ env });
   });
 
   afterEach(async () => {
     await closeOpenClawStateDatabaseAsync();
     closeOpenClawStateDatabaseForTest();
+    clearRuntimeConfigSnapshot();
     await fs.rm(root, { recursive: true, force: true });
+  });
+
+  it("skips allocation leases for registered artifacts and discovers a later orphan", async () => {
+    const registered = await materializeDownstreamFixture("retained");
+    const acquire = vi.spyOn(allocation, "withWorktreeAllocationLease");
+    try {
+      expect((await service.gc()).orphansDeleted).toBe(0);
+      expect((await service.gc()).orphansDeleted).toBe(0);
+      expect(acquire.mock.calls.length).toBe(0);
+      const orphan = await fs.mkdtemp(path.join(path.dirname(registered.path), "orphan-"));
+      expect((await service.gc()).orphansDeleted).toBe(1);
+      expect(acquire.mock.calls.length).toBe(1);
+      await expect(fs.stat(orphan)).rejects.toMatchObject({ code: "ENOENT" });
+      await git(repo, "branch", "openclaw/later-orphan");
+      expect((await service.gc()).failedCount).toBe(0);
+      expect(acquire.mock.calls.length).toBe(1);
+      expect(await git(repo, "branch", "--list", "openclaw/later-orphan")).toBe("");
+      expect(await fs.readFile(path.join(registered.path, "README.md"), "utf8")).toBe("base\n");
+    } finally {
+      acquire.mockRestore();
+    }
+  });
+
+  it("lets its caller stop between the last template removal and orphan cleanup", async () => {
+    const template = await prepareWorktreeTemplate({
+      env,
+      now: () => 1,
+      options: { commitGuard: () => {} },
+      cacheKey: "runtime",
+      contentKey: "commit",
+      repoRoot: repo,
+      commonDir: path.join(repo, ".git"),
+      worktreeRoot: path.join(root, "templates"),
+      sourceCommit: "commit",
+      backend: "sandbox-test",
+      requireSpace: async () => {},
+      validate: async () => true,
+      prepare: async (record) => void (await fs.mkdir(record.path, { recursive: true })),
+    });
+    await template!.release();
+    const orphan = path.join(stateDir, "worktrees", "another-fingerprint", "orphan");
+    await fs.mkdir(orphan, { recursive: true });
+    let removing = false;
+    let stopping = false;
+
+    await expect(
+      service.gc({
+        beforeTemplateRemoval: async () => {
+          removing = true;
+        },
+        checkpoint: async () => {
+          stopping = removing;
+        },
+        commitGuard: () => {
+          if (stopping) {
+            throw new Error("stopped");
+          }
+        },
+      }),
+    ).rejects.toThrow("stopped");
+    expect(await listTemplatesAsync(env)).toEqual([]);
+    expect(await fs.stat(orphan)).toBeTruthy();
+  });
+
+  it("lets its caller stop between two orphan removals", async () => {
+    const orphans = ["first", "second"].map((name) =>
+      path.join(stateDir, "worktrees", "another-fingerprint", name),
+    );
+    await Promise.all(orphans.map((orphan) => fs.mkdir(orphan, { recursive: true })));
+    let started = 0;
+    let stopping = false;
+
+    const warnings = createWarnLogCapture("openclaw-orphan-suspend");
+    await expect(
+      service.gc({
+        beforeArtifactRemoval: () => {
+          if (started++ > 0) {
+            stopping = true;
+            throw new Error("stopped");
+          }
+        },
+        commitGuard: () => {
+          if (stopping) {
+            throw new Error("stopped");
+          }
+        },
+      }),
+    ).rejects.toThrow("stopped");
+    const kept = await Promise.all(
+      orphans.map((orphan) =>
+        fs.stat(orphan).then(
+          () => orphan,
+          () => "",
+        ),
+      ),
+    );
+    expect(kept.filter(Boolean)).toHaveLength(1);
+    expect(await warnings.findText("worktree orphan cleanup deferred")).toBeUndefined();
+    warnings.cleanup();
+  });
+
+  it("retires unpublished templates with missing directories while ordinary removal waits", async () => {
+    let clock = Date.now();
+    const prepare = async (contentKey: string) => {
+      const template = await prepareWorktreeTemplate({
+        env,
+        now: () => clock++,
+        options: { commitGuard: () => {} },
+        cacheKey: "repository",
+        contentKey,
+        repoRoot: repo,
+        commonDir: path.join(repo, ".git"),
+        worktreeRoot: path.join(root, "templates"),
+        sourceCommit: contentKey,
+        backend: "native",
+        requireSpace: async () => {},
+        prepare: async (record) =>
+          void (await git(repo, "worktree", "add", "--detach", record.path)),
+      });
+      await template!.release();
+      return template!;
+    };
+    const held = await prepare("commit-1");
+    const idle = await prepare("commit-2");
+    const current = await prepare("commit-3");
+    const reader = await retainWorktreeTemplate(env, held, () => {});
+    const building = {
+      cacheKey: "preparing:in-flight",
+      id: "in-flight",
+      repoRoot: current.repoRoot,
+      commonDir: current.commonDir,
+      worktreeRoot: current.worktreeRoot,
+      path: path.join(root, "templates", ".templates", "in-flight"),
+      backend: current.backend,
+      sourceCommit: "commit-4",
+      contentKey: "commit-4",
+      status: "preparing" as const,
+      createdAt: clock,
+      lastUsedAt: clock,
+    };
+    await reserveTemplateAsync(env, building, () => {});
+    const builder = await retainWorktreeTemplate(env, building, () => {});
+    for (const template of [held, idle]) {
+      await fs.rm(template.path, { recursive: true, force: true });
+    }
+    const registrations = async () =>
+      (await git(repo, "worktree", "list", "--porcelain"))
+        .split("\n")
+        .filter((line) => line.startsWith("worktree "))
+        .map((line) => line.slice("worktree ".length));
+    expect(await registrations()).toEqual(expect.arrayContaining([held.path, idle.path]));
+    const ordinary = await materializeRunOwnedFixture("ordinary-backlog", "workboard");
+    await git(repo, "worktree", "lock", "--reason", "openclaw pid=999999", ordinary.path);
+    await ageForCollection(ordinary.id);
+    const waiting = createDeferred();
+    const resume = createDeferred();
+    const beforeTemplateRemoval = vi.fn(async () => {});
+    const logical = service.gc({
+      deferArtifacts: true,
+      beforeRemoval: async () => {
+        waiting.resolve();
+        await resume.promise;
+      },
+      beforeTemplateRemoval,
+    });
+    const events: string[] = [];
+    const retain = templateRegistry.retainTemplateReaderAsync;
+    const remove = nativeWorktreeFilesystem.remove;
+    const run = worktreeGit.requireGit;
+    const deleteRow = templateRegistry.deleteTemplateAsync;
+    vi.spyOn(templateRegistry, "hasTemplateReadersAsync").mockResolvedValue(false);
+    vi.spyOn(templateRegistry, "retainTemplateReaderAsync").mockImplementation(async (...args) => {
+      const retained = await retain(...args);
+      events.push(
+        `reader ${"id" in args[1] ? args[1].id : "selection"} ${retained ? "held" : "refused"}`,
+      );
+      return retained;
+    });
+    vi.spyOn(nativeWorktreeFilesystem, "remove").mockImplementation(async (target, options) => {
+      events.push(`remove ${path.basename(target)}`);
+      return await remove(target, options);
+    });
+    vi.spyOn(worktreeGit, "requireGit").mockImplementation(async (cwd, args, options) => {
+      if (args[0] === "worktree" && args[1] === "remove") {
+        events.push(`unregister ${path.basename(args.at(-1)!)}`);
+      }
+      return await run(cwd, args, options);
+    });
+    vi.spyOn(templateRegistry, "deleteTemplateAsync").mockImplementation(async (...args) => {
+      events.push(`delete ${args[1]}`);
+      return await deleteRow(...args);
+    });
+    try {
+      await waiting.promise;
+      const admitOrphanRemoval = vi.fn(() => true);
+
+      const result = await service.collectArtifacts({ admitOrphanRemoval });
+
+      expect(result.failedCount).toBe(0);
+      expect(admitOrphanRemoval.mock.calls.flat()).not.toContain(false);
+      expect(events).toEqual([
+        `reader ${held.id} refused`,
+        `reader ${idle.id} held`,
+        `remove ${idle.id}`,
+        `unregister ${idle.id}`,
+        `delete ${idle.id}`,
+      ]);
+      expect((await listTemplatesAsync(env)).map(({ id, cacheKey }) => [id, cacheKey])).toEqual(
+        expect.arrayContaining([
+          [held.id, `retired:${held.id}`],
+          [current.id, "repository"],
+          [building.id, building.cacheKey],
+        ]),
+      );
+      expect(await listTemplatesAsync(env)).toHaveLength(3);
+      expect(await registrations()).toContain(held.path);
+      expect(await registrations()).not.toContain(idle.path);
+    } finally {
+      vi.restoreAllMocks();
+      resume.resolve();
+      await logical;
+      await reader!.release();
+    }
+    expect(beforeTemplateRemoval).toHaveBeenCalledOnce();
+    await service.collectArtifacts({ admitOrphanRemoval: () => true });
+    expect((await templateIds()).toSorted()).toEqual([current.id, building.id].toSorted());
+    expect(await registrations()).not.toContain(held.path);
+    await builder!.release();
+  });
+
+  it("resumes retired template cleanup after candidates that keep failing", async () => {
+    const generations = await prepareTemplateGenerations(7);
+    const failing = new Set(generations.slice(0, 4).map((template) => template.path));
+    await fs.rm(generations[5]!.path, { recursive: true, force: true });
+    const reader = await retainWorktreeTemplate(env, generations[5]!, () => {});
+    const remove = nativeWorktreeFilesystem.remove;
+    vi.spyOn(nativeWorktreeFilesystem, "remove").mockImplementation(async (target, options) => {
+      if (failing.has(target)) {
+        throw new Error("synthetic deletion failure");
+      }
+      return await remove(target, options);
+    });
+    const sweep = () => {
+      let slots = 4;
+      return service.collectArtifacts({
+        admitOrphanRemoval: (alreadyRetired) => alreadyRetired || slots-- > 0,
+      });
+    };
+    try {
+      expect((await sweep()).failedCount).toBe(4);
+      expect(await listTemplatesAsync(env)).toHaveLength(7);
+
+      await sweep();
+
+      const remaining = await templateIds();
+      expect(remaining).not.toContain(generations[4]!.id);
+      expect(remaining).toEqual(
+        expect.arrayContaining(
+          [...generations.slice(0, 4), generations[5]!, generations[6]!].map(({ id }) => id),
+        ),
+      );
+      await expect(fs.stat(generations[4]!.path)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      vi.restoreAllMocks();
+      await reader!.release();
+    }
+  });
+
+  it("stops retired template discovery when the sweep budget is closed", async () => {
+    const generations = await prepareTemplateGenerations(3);
+    const retired = generations.slice(0, 2);
+    for (const template of retired) {
+      await fs.rm(template.path, { recursive: true, force: true });
+    }
+    const probe = vi.spyOn(worktreeGit, "worktreePathExists");
+    const closed = vi.fn(() => false);
+    try {
+      await service.collectArtifacts({ admitOrphanRemoval: closed });
+
+      expect(closed.mock.calls).toEqual([[true]]);
+      const probed = probe.mock.calls.map(([target]) => target);
+      expect(probed).not.toEqual(expect.arrayContaining([retired[0]!.path]));
+      expect(probed).not.toEqual(expect.arrayContaining([retired[1]!.path]));
+      expect(await listTemplatesAsync(env)).toHaveLength(3);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    await service.collectArtifacts({ admitOrphanRemoval: () => true });
+    expect(await templateIds()).toEqual([generations[2]!.id]);
+  });
+
+  it("advances retired templates and checkouts when either uses a whole sweep budget", async () => {
+    const generations = await prepareTemplateGenerations(2);
+    await fs.rm(generations[0]!.path, { recursive: true, force: true });
+    const parent = await createRetiredCheckouts(["a", "b", "c", "d", "e", "f"]);
+    const sweep = () => {
+      let budget = 3;
+      return service.collectArtifacts({ admitOrphanRemoval: () => budget-- > 0 });
+    };
+
+    const first = await sweep();
+    expect(await templateIds()).toEqual([generations[1]!.id]);
+    expect(first.orphansDeleted).toBe(0);
+    expect((await sweep()).orphansDeleted).toBe(1);
+    expect((await sweep()).orphansDeleted).toBe(1);
+    expect(await fs.readdir(parent)).toHaveLength(4);
+  });
+
+  it("resumes missing-template cleanup past a failure while physical removal is deferred", async () => {
+    const generations = await prepareTemplateGenerations(4);
+    const [deferred, failing, healthy] = generations;
+    for (const template of [failing!, healthy!]) {
+      await fs.rm(template.path, { recursive: true, force: true });
+    }
+    failTemplateDeletion(failing!.id);
+    const sweep = () => {
+      let budget = 3;
+      return service.collectArtifacts({
+        admitOrphanRemoval: (alreadyRetired) => alreadyRetired && budget-- > 0,
+      });
+    };
+    try {
+      expect((await sweep()).failedCount).toBe(1);
+      expect(await templateIds()).toContain(healthy!.id);
+
+      await sweep();
+
+      const remaining = await templateIds();
+      expect(remaining).not.toContain(healthy!.id);
+      expect(remaining).toEqual(expect.arrayContaining([deferred!.id, failing!.id]));
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("gives missing templates, checkouts, on-disk templates and snapshots each a first turn", async () => {
+    const expired = await materializeRegisteredFixture("expiry-backlog");
+    await removeForExpiry(service, expired);
+    await updateRegistryWorktree(env, expired.id, {
+      removedAt: Date.now() - SNAPSHOT_RETENTION_MS - 1,
+    });
+    const generations = await prepareTemplateGenerations(7);
+    const missing = generations.slice(0, 4);
+    const present = generations.slice(4, 6);
+    for (const template of missing) {
+      await fs.rm(template.path, { recursive: true, force: true });
+    }
+    const parent = await createRetiredCheckouts(["a", "b", "c", "d", "e", "f"]);
+    let elapsed = 0;
+    const failing = new Set(missing.map(({ id }) => id));
+    const deleteRow = templateRegistry.deleteTemplateAsync;
+    vi.spyOn(templateRegistry, "deleteTemplateAsync").mockImplementation(async (...args) => {
+      if (failing.has(args[1])) {
+        elapsed += 2;
+        throw new Error("synthetic Git cleanup timeout");
+      }
+      return await deleteRow(...args);
+    });
+    const deleteCheckout = retiredCleanup.deleteRetiredCheckout;
+    vi.spyOn(retiredCleanup, "deleteRetiredCheckout").mockImplementation(async (...args) => {
+      await deleteCheckout(...args);
+      elapsed += 2;
+    });
+    const remove = nativeWorktreeFilesystem.remove;
+    vi.spyOn(nativeWorktreeFilesystem, "remove").mockImplementation(async (target, options) => {
+      await remove(target, options);
+      elapsed += 1;
+    });
+    const sweep = () => {
+      elapsed = 0;
+      return service.collectArtifacts({ admitOrphanRemoval: () => elapsed < 4 });
+    };
+    try {
+      expect((await sweep()).failedCount).toBe(2);
+      expect((await sweep()).orphansDeleted).toBe(2);
+      await sweep();
+
+      const remaining = await templateIds();
+      expect(remaining).not.toEqual(expect.arrayContaining([present[0]!.id]));
+      expect(remaining).not.toEqual(expect.arrayContaining([present[1]!.id]));
+      expect(remaining).toEqual(expect.arrayContaining(missing.map(({ id }) => id)));
+      expect(await fs.readdir(parent)).toHaveLength(4);
+      expect(getRegistryWorktree(env, expired.id)?.snapshotRef).toBeTruthy();
+      expect((await sweep()).snapshotsPruned).toBe(1);
+      expect(getRegistryWorktree(env, expired.id)).toBeUndefined();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("passes skipped records and attempts each retired template once per sweep", async () => {
+    const generations = await prepareTemplateGenerations(4);
+    const [first, , missing] = generations;
+    await fs.rm(missing!.path, { recursive: true, force: true });
+    const cursor = {};
+    const sweep = (checks: number, presentFirst = false) => {
+      const physical = presentFirst;
+      let remaining = checks;
+      const failures: string[] = [];
+      return collectRetiredWorktreeTemplates(
+        env,
+        {
+          commitGuard: () => {},
+          cursor,
+          presentFirst,
+          admitRemoval: (alreadyRemoved) => (alreadyRemoved ? remaining-- > 0 : physical),
+        },
+        (_error, id) => failures.push(id),
+      ).then(() => failures);
+    };
+
+    await sweep(3);
+    expect(await templateIds()).toContain(missing!.id);
+    await sweep(2);
+    expect(await templateIds()).not.toContain(missing!.id);
+
+    failTemplateDeletion(first!.id);
+    try {
+      expect(await sweep(10, true)).toEqual([first!.id]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect((await templateIds()).toSorted()).toEqual([first!.id, generations[3]!.id].toSorted());
   });
 
   it("exempts manual worktrees and garbage collects idle run-owned worktrees", async () => {
     const manual = await materializeDownstreamFixture("manual-idle");
     const created = await materializeRunOwnedFixture("idle-dead", "workboard");
     await git(repo, "worktree", "lock", "--reason", "openclaw pid=999999", created.path);
-    now += IDLE_GC_MS + 1;
+    for (const record of [manual, created]) {
+      await ageForCollection(record.id);
+    }
 
     const result = await service.gc();
     expect(result.removed).toEqual([created.id]);
@@ -120,37 +629,988 @@ describe("ManagedWorktreeService garbage collection", () => {
     expect(await fs.stat(manual.path)).toBeTruthy();
   });
 
-  it("garbage collects ignored dependency trees under the Git output cap and restores edits", async () => {
+  it("drains retired siblings after restart despite activity and a new checkout claim", async () => {
+    const live = await materializeRegisteredFixture("active");
+    const removed = await materializeRegisteredFixture("removed");
+    await fs.writeFile(path.join(removed.path, "unsaved.txt"), "recover me");
+    const runCommand = commandRunner.runCommandWithTimeout;
+    const interrupted = createDeferred<string>();
+    using worker = vi
+      .spyOn(commandRunner, "runCommandWithTimeout")
+      .mockImplementation(async (argv, options) => {
+        const target = argv.at(-1)!;
+        if (path.basename(target).startsWith(`.openclaw-removing-${removed.id}.`)) {
+          await fs.unlink(path.join(target, "README.md"));
+          interrupted.resolve(target);
+          return {
+            stdout: "",
+            stderr: "",
+            code: null,
+            signal: "SIGTERM",
+            killed: true,
+            termination: "signal",
+          };
+        }
+        return runCommand(argv, options);
+      });
+    const snapshot = await service.remove({ id: removed.id, reason: "shutdown" });
+    const leftover = await interrupted.promise;
+    worker.mockRestore();
+    const parent = path.dirname(live.path);
+    const retired = (id = "") =>
+      path.join(
+        parent,
+        `.openclaw-removing-${id ? `${id}.` : ""}01234567-89ab-4def-8abc-0123456789ab`,
+      );
+    const claimed = path.join(parent, "new-claim");
+    expect(await fs.readFile(path.join(leftover, "unsaved.txt"), "utf8")).toBe("recover me");
+    for (const directory of [retired(), claimed, retired(live.id)]) {
+      await fs.mkdir(directory);
+      await fs.writeFile(path.join(directory, "payload"), "keep until verified");
+    }
+    await closeOpenClawStateDatabaseAsync();
+    const restarted = new ManagedWorktreeService({ env });
+    const allocate = allocation.withWorktreeAllocationLease;
+    let changes = 0;
+    using admission = vi
+      .spyOn(allocation, "withWorktreeAllocationLease")
+      .mockImplementation(async (params, run) => {
+        await updateRegistryWorktree(env, live.id, { lastActiveAt: now + ++changes });
+        if (changes === 1) {
+          await insertRegistryWorktree(env, {
+            ...live,
+            id: "claim",
+            path: claimed,
+            branch: "openclaw/claim",
+          });
+        }
+        return allocate(params, run);
+      });
+    const result = await restarted.gc({ automatic: true });
+    admission.mockRestore();
+    expect(result).toMatchObject({ orphansDeleted: 2, failedCount: 0, snapshotsPruned: 0 });
+    expect(await git(repo, "show", `${snapshot.snapshotRef}:unsaved.txt`)).toBe("recover me");
+    for (const directory of [leftover, retired()]) {
+      await expect(fs.stat(directory)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    for (const directory of [claimed, retired(live.id)]) {
+      expect(await fs.readFile(path.join(directory, "payload"), "utf8")).toBe(
+        "keep until verified",
+      );
+    }
+  });
+
+  it.each(["activity", "new owner", "restore"])(
+    "rechecks a retired claim during Git inspection: %s",
+    async (change) => {
+      const record = await materializeRegisteredFixture("interrupted");
+      const live = await materializeDownstreamFixture("still-live");
+      const retired = path.join(
+        path.dirname(record.path),
+        `.openclaw-removing-${record.id}.01234567-89ab-4def-8abc-0123456789ab`,
+      );
+      const marker = await fs.readFile(path.join(record.path, ".git"));
+      await git(repo, "worktree", "remove", "--force", "--", record.path);
+      await updateRegistryWorktree(env, record.id, { removedAt: now });
+      await fs.mkdir(retired);
+      await fs.writeFile(path.join(retired, ".git"), marker);
+      const list = worktreeGit.listGitWorktrees;
+      let changed = false;
+      using inventory = vi
+        .spyOn(worktreeGit, "listGitWorktrees")
+        .mockImplementation(async (cwd, options) => {
+          const result = await list(cwd, options);
+          if (options?.lowerPriority && !changed) {
+            changed = true;
+            if (change === "activity") {
+              await updateRegistryWorktree(env, live.id, { lastActiveAt: now + 1 });
+            } else if (change === "new owner") {
+              await insertRegistryWorktree(env, {
+                ...live,
+                id: "new-owner",
+                path: retired,
+                branch: "openclaw/new-owner",
+              });
+            } else {
+              await updateRegistryWorktree(env, record.id, { removedAt: undefined });
+            }
+          }
+          return result;
+        });
+      const result = await service.gc({ automatic: true });
+      expect(inventory).toHaveBeenCalledWith(
+        repo,
+        expect.objectContaining({ lowerPriority: true }),
+      );
+      expect(changed).toBe(true);
+      if (change === "activity") {
+        expect(result).toMatchObject({ orphansDeleted: 1, failedCount: 0 });
+        await expect(fs.stat(retired)).rejects.toMatchObject({ code: "ENOENT" });
+      } else {
+        expect(result.orphansDeleted).toBe(0);
+        expect(await fs.readFile(path.join(retired, ".git"))).toEqual(marker);
+      }
+    },
+  );
+
+  it.each(["registered", "changed repository"])(
+    "preserves a markerless retirement: %s",
+    async (state) => {
+      const record = await materializeRegisteredFixture("registered");
+      const retired = path.join(
+        path.dirname(record.path),
+        `.openclaw-removing-${record.id}.01234567-89ab-4def-8abc-0123456789ab`,
+      );
+      if (state === "registered") {
+        await git(repo, "worktree", "move", record.path, retired);
+        await fs.unlink(path.join(retired, ".git"));
+        expect(await git(repo, "worktree", "list", "--porcelain")).toContain(retired);
+      } else {
+        await git(repo, "worktree", "remove", record.path);
+        await git(repo, "config", "remote.origin.url", "https://example.invalid/other.git");
+        await fs.mkdir(retired);
+      }
+      await updateRegistryWorktree(env, record.id, { removedAt: now });
+      await fs.writeFile(path.join(retired, "edits"), "not captured");
+      const result = await service.gc({ retryDeferred: true });
+      expect(result.orphansDeleted).toBe(0);
+      expect(await fs.readFile(path.join(retired, "edits"), "utf8")).toBe("not captured");
+      expect(result.retiredCheckoutPaths).toEqual([retired]);
+      expect(result.issues).toContainEqual(
+        expect.objectContaining({
+          stage: "orphans",
+          outcome: "deferred",
+          id: retired,
+          reason: expect.stringContaining(
+            state === "registered" ? "Git still lists" : "repository identity changed",
+          ),
+        }),
+      );
+    },
+  );
+
+  it("preserves a replacement during the orphan pacing wait", async () => {
+    const parent = path.join(stateDir, "worktrees", "fingerprint");
+    await fs.mkdir(path.join(parent, "orphan"), { recursive: true });
+    let replacement = "";
+    const result = await service.gc({
+      beforeOrphanRemoval: async () => {
+        const [name] = await fs.readdir(parent);
+        replacement = path.join(parent, name!);
+        await fs.rename(replacement, path.join(root, "previous"));
+        await fs.mkdir(replacement);
+        await fs.writeFile(path.join(replacement, "edits"), "uncaptured");
+      },
+    });
+    expect(result.orphansDeleted).toBe(0);
+    expect(await fs.readFile(path.join(replacement, "edits"), "utf8")).toBe("uncaptured");
+  });
+
+  it("reports an inherited markerless retirement after its record expired", async () => {
+    const retired = path.join(
+      stateDir,
+      "worktrees",
+      "fingerprint",
+      ".openclaw-removing-expired.01234567-89ab-4def-8abc-0123456789ab",
+    );
+    await fs.mkdir(retired, { recursive: true });
+    await fs.writeFile(path.join(retired, "edits"), "unverified");
+    for (const params of [{ automatic: true }, { retryDeferred: true }]) {
+      const result = await service.gc(params);
+      expect(result.retiredCheckoutPaths).toContain(retired);
+      expect(result.issues).toContainEqual(
+        expect.objectContaining({
+          stage: "orphans",
+          outcome: "deferred",
+          id: retired,
+          reason: expect.stringContaining("no matching worktree record"),
+        }),
+      );
+      expect(await fs.readFile(path.join(retired, "edits"), "utf8")).toBe("unverified");
+    }
+  });
+
+  it("keeps the recovery link across interrupted expiry under a symlinked default root", async () => {
+    const physical = path.join(root, "physical-worktrees");
+    await fs.mkdir(physical);
+    await fs.mkdir(stateDir, { recursive: true });
+    await fs.symlink(
+      physical,
+      path.join(stateDir, "worktrees"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const other = await service.create({
+      repoRoot: repo,
+      name: "expiry-unrelated",
+      baseRef: "HEAD",
+    });
+    await removeForExpiry(service, other);
+    await updateRegistryWorktree(env, other.id, { removedAt: now - SNAPSHOT_RETENTION_MS - 1 });
+    const created = await service.create({
+      repoRoot: repo,
+      name: "expiry-interrupted",
+      baseRef: "HEAD",
+    });
+    expect(path.dirname(path.dirname(created.path))).toBe(physical);
+    await fs.writeFile(path.join(created.path, "edits"), "saved edit");
+    const removed = await removeForExpiry(service, created);
+    await updateRegistryWorktree(env, created.id, { removedAt: now - SNAPSHOT_RETENTION_MS - 1 });
+    const retired = path.join(
+      path.dirname(created.path),
+      `.openclaw-removing-${created.id}.01234567-89ab-4def-8abc-0123456789ab`,
+    );
+    await fs.mkdir(retired, { recursive: true });
+    await fs.writeFile(path.join(retired, "edits"), "saved edit");
+    const stopped = await service.gc({
+      beforeOrphanRemoval: async () => {
+        throw new SpawnBrokerError("Spawn broker is unavailable");
+      },
+    });
+    expect(getRegistryWorktree(env, other.id)).toBeUndefined();
+    expect(stopped).toMatchObject({ failedCount: 1, orphansDeleted: 0, snapshotsPruned: 1 });
+    expect(stopped.retiredCheckoutPaths).toEqual([
+      expect.stringContaining(`.openclaw-removing-${created.id}.`),
+    ]);
+    expect(getRegistryWorktree(env, created.id)?.snapshotRef).toBe(removed.snapshotRef);
+    expect(await git(repo, "show", `${removed.snapshotRef}:edits`)).toBe("saved edit");
+    await closeOpenClawStateDatabaseAsync();
+    const restarted = new ManagedWorktreeService({ env });
+    expect(await restarted.gc()).toMatchObject({
+      orphansDeleted: 1,
+      snapshotsPruned: 1,
+      failedCount: 0,
+    });
+    expect(getRegistryWorktree(env, created.id)).toBeUndefined();
+    expect(await fs.readdir(path.dirname(retired))).toEqual([]);
+  });
+
+  it("finishes the sweep when a queued sibling disappears after enumeration", async () => {
+    const parent = await createRetiredCheckouts(["a", "b", "c"]);
+    let finished = false;
+    const result = await service.gc({
+      automatic: true,
+      beforeOrphanRemoval: async () => {
+        if (!finished) {
+          const sibling = (await fs.readdir(parent)).find((name) =>
+            name.startsWith(".openclaw-removing-"),
+          );
+          await fs.rmdir(path.join(parent, sibling!));
+          finished = true;
+        }
+      },
+    });
+    expect(result).toMatchObject({ orphansDeleted: 2, failedCount: 0 });
+    expect(await fs.readdir(parent)).toEqual([]);
+  });
+
+  it("keeps a pending restore's retirement without blocking an unrelated orphan", async () => {
+    const restoring = await service.create({ repoRoot: repo, name: "restoring", baseRef: "HEAD" });
+    await git(repo, "worktree", "remove", restoring.path);
+    await updateRegistryWorktree(env, restoring.id, { removedAt: now });
+    await allocation.withWorktreeAllocationLease({ env, id: restoring.id }, (guard) =>
+      reservePendingWorktree(env, restoring, guard.workerAuthority),
+    );
+    const parent = path.dirname(restoring.path);
+    const retired = path.join(
+      parent,
+      `.openclaw-removing-${restoring.id}.01234567-89ab-4def-8abc-0123456789ab`,
+    );
+    await fs.mkdir(retired);
+    await fs.writeFile(path.join(retired, "payload"), "pending restore");
+    const orphan = await fs.mkdtemp(path.join(parent, "orphan-"));
+    expect(await service.gc({ automatic: true })).toMatchObject({
+      orphansDeleted: 1,
+      failedCount: 0,
+    });
+    await expect(fs.stat(orphan)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(path.join(retired, "payload"), "utf8")).toBe("pending restore");
+  });
+
+  it("retries orphan cleanup after a concurrent worktree root change without manual retry", async () => {
+    let worktreeRoot: string | undefined;
+    service = new ManagedWorktreeService({ env, getConfig: () => ({ worktreeRoot }) });
+    const registered = await materializeDownstreamFixture("retained");
+    const orphan = await fs.mkdtemp(path.join(path.dirname(registered.path), "orphan-"));
+    const sibling = path.join(stateDir, "worktrees", "another-fingerprint", "orphan");
+    await fs.mkdir(sibling, { recursive: true });
+    const allocate = allocation.withWorktreeAllocationLease;
+    const admission = vi
+      .spyOn(allocation, "withWorktreeAllocationLease")
+      .mockImplementationOnce(async (params, run) => {
+        worktreeRoot = path.join(root, "changed-root");
+        return await allocate(params, run);
+      });
+    try {
+      expect(await service.gc()).toMatchObject({ orphansDeleted: 0, failedCount: 1 });
+      expect(await fs.stat(orphan)).toBeTruthy();
+      expect(await fs.stat(sibling)).toBeTruthy();
+      expect(await service.gc()).toMatchObject({ orphansDeleted: 2, failedCount: 0 });
+      await expect(fs.stat(orphan)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(fs.stat(sibling)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await fs.readFile(path.join(registered.path, "README.md"), "utf8")).toBe("base\n");
+    } finally {
+      admission.mockRestore();
+    }
+  });
+
+  it.each([false, true])(
+    "distinguishes a failed idle removal from sweep cancellation (cancel sweep: %s)",
+    async (cancelSweep) => {
+      const first = await materializeRunOwnedFixture("abort-a", "session");
+      const second = await materializeRunOwnedFixture("abort-b", "session");
+      await ageForCollection(first.id);
+      await ageForCollection(second.id);
+      const controller = new AbortController();
+      const failure = new DOMException("Aborted", "AbortError");
+      const workspace =
+        await import("../../gateway/worker-environments/local-workspace-projection.js");
+      const settle = vi
+        .spyOn(workspace, "withSettledLocalWorkspace")
+        .mockImplementationOnce(async () => {
+          if (cancelSweep) {
+            controller.abort(failure);
+          }
+          throw failure;
+        });
+      try {
+        const sweep = service.gc({ signal: controller.signal });
+        if (cancelSweep) {
+          await expect(sweep).rejects.toBe(failure);
+          expect(settle).toHaveBeenCalledTimes(1);
+          for (const record of [first, second]) {
+            expect(await fs.readFile(path.join(record.path, "README.md"), "utf8")).toBe("base\n");
+          }
+        } else {
+          const result = await sweep;
+          const failed = settle.mock.calls[0]![0].worktree;
+          expect(result).toMatchObject({
+            outcome: "partial",
+            failedCount: 1,
+            removed: [failed.id === first.id ? second.id : first.id],
+            issues: [
+              {
+                stage: "idle",
+                outcome: "failed",
+                id: failed.id,
+                reason: "cleanup-failed: Aborted",
+              },
+            ],
+          });
+          expect(await fs.readFile(path.join(failed.path, "README.md"), "utf8")).toBe("base\n");
+        }
+      } finally {
+        settle.mockRestore();
+      }
+    },
+  );
+
+  it("spreads equal-age expiry across a stable extra hour without shortening retention", async () => {
+    const later = await materializeRunOwnedFixture("jitter-a", "session");
+    const earlier = await materializeRunOwnedFixture("jitter-b", "session");
+    for (const record of [later, earlier]) {
+      await updateRegistryWorktree(env, record.id, { lastActiveAt: now - IDLE_GC_MS });
+    }
+    expect((await service.gc()).removed).toEqual([]);
+    for (const record of [later, earlier]) {
+      await updateRegistryWorktree(env, record.id, { lastActiveAt: now - IDLE_GC_MS - 1_800_000 });
+    }
+    expect((await service.gc()).removed).toEqual([earlier.id]);
+    expect((await service.gc()).removed).toEqual([]);
+    await updateRegistryWorktree(env, later.id, { lastActiveAt: now - IDLE_GC_MS - 3_600_001 });
+    expect((await service.gc()).removed).toEqual([later.id]);
+    expect(getRegistryWorktree(env, later.id)?.snapshotRef).toBeTruthy();
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "removes read-only orphan dependencies without changing symlink targets or hardlinked files",
+    async () => {
+      const orphan = path.join(stateDir, "worktrees", "fingerprint", ".openclaw-removing-fixture");
+      const dependency = path.join(orphan, "node_modules", ".pnpm", "package", "nested");
+      const outside = path.join(root, "outside");
+      const sharedFile = path.join(outside, "shared.txt");
+      await fs.mkdir(dependency, { recursive: true });
+      await fs.mkdir(outside);
+      await fs.writeFile(sharedFile, "preserve shared content\n");
+      await fs.link(sharedFile, path.join(dependency, "hardlink.txt"));
+      await fs.symlink(outside, path.join(dependency, "external"));
+      await fs.chmod(sharedFile, 0o444);
+      await fs.chmod(outside, 0o555);
+      await fs.chmod(dependency, 0o555);
+      await fs.chmod(path.dirname(dependency), 0o555);
+      try {
+        expect(await service.gc()).toMatchObject({ orphansDeleted: 1, outcome: "completed" });
+        await expect(fs.lstat(orphan)).rejects.toMatchObject({ code: "ENOENT" });
+        expect((await fs.stat(outside)).mode & 0o777).toBe(0o555);
+        expect((await fs.stat(sharedFile)).mode & 0o777).toBe(0o444);
+        expect(await fs.readFile(sharedFile, "utf8")).toBe("preserve shared content\n");
+        expect((await service.gc()).orphansDeleted).toBe(0);
+      } finally {
+        await fs.chmod(outside, 0o755);
+        for (const directory of [path.dirname(dependency), dependency]) {
+          await fs.chmod(directory, 0o755).catch(() => undefined);
+        }
+      }
+    },
+  );
+
+  it("retries retired checkout deletion after the spawn broker recovers", async () => {
+    const fingerprint = path.join(stateDir, "worktrees", "fingerprint");
+    const name = ".openclaw-removing-01234567-89ab-4def-8abc-0123456789ab";
+    const retired = path.join(fingerprint, name);
+    const rollback = path.join(fingerprint, name.replace(/b$/, "c"));
+    await fs.mkdir(retired, { recursive: true });
+    await fs.writeFile(path.join(retired, "README.md"), "retired checkout");
+    await fs.mkdir(rollback);
+    await fs.writeFile(path.join(rollback, ".git"), "gitdir: interrupted removal\n");
+
+    const run = commandRunner.runCommandWithTimeout;
+    let unavailable = true;
+    using cleanup = vi
+      .spyOn(commandRunner, "runCommandWithTimeout")
+      .mockImplementation(async (argv, options) => {
+        if (unavailable && argv.at(-1)?.startsWith(fingerprint + path.sep)) {
+          throw new SpawnBrokerError("Spawn broker is unavailable");
+        }
+        return run(argv, options);
+      });
+    expect(await service.gc()).toMatchObject({ orphansDeleted: 0, failedCount: 1 });
+    unavailable = false;
+    expect(await service.gc()).toMatchObject({ orphansDeleted: 1, failedCount: 0 });
+    expect(
+      cleanup.mock.calls.filter(([argv]) => argv.at(-1)?.startsWith(fingerprint + path.sep)),
+    ).toHaveLength(2);
+    await expect(fs.stat(retired)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.readdir(fingerprint)).resolves.toEqual([path.basename(rollback)]);
+  });
+
+  it("drains later retirements while ordinary orphan removal is paced", async () => {
+    const parent = path.join(stateDir, "worktrees", "fingerprint");
+    await fs.mkdir(path.join(parent, "orphan"), { recursive: true });
+    for (const suffix of ["a", "b"]) {
+      const retired = path.join(
+        parent,
+        `.openclaw-removing-01234567-89ab-4def-8abc-0123456789a${suffix}`,
+      );
+      await fs.mkdir(retired);
+
+      const result = await service.collectArtifacts({
+        admitOrphanRemoval: (alreadyRetired) => alreadyRetired,
+      });
+
+      expect(result).toMatchObject({ orphansDeleted: 1, deferredCount: 1, failedCount: 0 });
+      expect(await fs.readdir(parent)).toEqual(["orphan"]);
+    }
+  });
+
+  it("resumes beyond a protected checkout when the preceding sweep ran out of time", async () => {
+    const parent = path.join(stateDir, "worktrees", "fingerprint");
+    const names = ["a", "b"].map(
+      (suffix) => `.openclaw-removing-01234567-89ab-4def-8abc-0123456789a${suffix}`,
+    );
+    await Promise.all(names.map((name) => fs.mkdir(path.join(parent, name), { recursive: true })));
+    await fs.writeFile(path.join(parent, names[0]!, ".git"), "protected");
+    let admitted = 0;
+
+    const first = await service.collectArtifacts({ admitOrphanRemoval: () => admitted++ === 0 });
+
+    expect(first.orphansDeleted).toBe(0);
+    admitted = 0;
+    const queued = await service.collectArtifacts({ admitOrphanRemoval: () => admitted++ === 0 });
+    expect(queued).toMatchObject({ orphansDeleted: 0, failedCount: 0 });
+    expect(queued.retiredCheckoutPaths).toHaveLength(1);
+    expect((await fs.stat(queued.retiredCheckoutPaths[0]!)).isDirectory()).toBe(true);
+    admitted = 0;
+    const next = await service.collectArtifacts({ admitOrphanRemoval: () => admitted++ < 2 });
+    expect(next.orphansDeleted).toBe(1);
+    expect(await fs.readdir(parent)).toEqual([names[0]]);
+  });
+
+  it("defers physical deletion when the budget closes after claiming an ordinary orphan", async () => {
+    const parent = path.join(stateDir, "worktrees", "fingerprint");
+    await fs.mkdir(path.join(parent, "orphan"), { recursive: true });
+    const first = await service.collectArtifacts({ admitOrphanRemoval: (retired) => !retired });
+
+    expect(first).toMatchObject({ orphansDeleted: 0, failedCount: 0 });
+    expect(await fs.readdir(parent)).toEqual([path.basename(first.retiredCheckoutPaths[0]!)]);
+    const next = await service.collectArtifacts({ admitOrphanRemoval: (retired) => retired });
+    expect(next.orphansDeleted).toBe(1);
+    expect(await fs.readdir(parent)).toEqual([]);
+  });
+
+  const layouts = ["ancestor", "nested", "symlink"];
+  if (process.platform !== "win32") {
+    layouts.push("unavailable");
+  }
+  it.each(layouts)("resumes retired checkouts with %s root", async (layout) => {
+    const ancestor = path.join(root, "custom");
+    let worktreeRoot: string | undefined;
+    if (layout !== "symlink") {
+      worktreeRoot = path.join(ancestor, "old");
+    } else {
+      await fs.mkdir(stateDir);
+      const alias = path.join(root, "alias");
+      await fs.symlink(stateDir, alias, process.platform === "win32" ? "junction" : "dir");
+      env.OPENCLAW_STATE_DIR = alias;
+    }
+    const getConfig = () => ({ worktreeRoot });
+    const initial = new ManagedWorktreeService({ env, getConfig });
+    const record = await initial.create({ repoRoot: repo, name: "interrupted", baseRef: "HEAD" });
+    const parent = path.dirname(record.path);
+    const brokenDefault = layout === "unavailable";
+    if (brokenDefault) {
+      await fs.symlink("worktrees", path.join(stateDir, "worktrees"));
+    }
+    let retired: string | undefined;
+    const run = commandRunner.runCommandWithTimeout;
+    {
+      using worker = vi.spyOn(commandRunner, "runCommandWithTimeout");
+      worker.mockImplementation(async (argv, options) => {
+        const target = argv.at(-1)!;
+        if (!target.startsWith(path.join(parent, `.openclaw-removing-${record.id}.`))) {
+          return run(argv, options);
+        }
+        retired = target;
+        return {
+          code: RETIRED_CHECKOUT_IN_USE,
+          termination: "exit",
+          signal: null,
+          killed: false,
+          stdout: "",
+          stderr: "interrupted",
+        };
+      });
+      await initial.remove({ id: record.id, reason: "manual" });
+    }
+    expect(retired).toBeDefined();
+    const unrelated = path.join(
+      parent,
+      `.openclaw-removing-${record.id}.01234567-89ab-4def-8abc-0123456789ab`,
+    );
+    if (layout !== "symlink") {
+      worktreeRoot = brokenDefault ? path.join(stateDir, "worktrees") : ancestor;
+      await fs.mkdir(unrelated);
+      await fs.writeFile(path.join(unrelated, "keep"), "private");
+    } else {
+      await fs.rename(repo, path.join(root, "offline"));
+    }
+    const restarted = new ManagedWorktreeService({ env, getConfig });
+    if (layout === "symlink") {
+      const offline = await restarted.gc();
+      expect(offline.orphansDeleted).toBe(0);
+      expect(await fs.readFile(path.join(retired!, "README.md"), "utf8")).toBe("base\n");
+      await fs.rename(path.join(root, "offline"), repo);
+    }
+    if (layout === "nested") {
+      worktreeRoot = path.join(retired!, "new");
+      await fs.rename(unrelated, worktreeRoot);
+      expect((await restarted.gc()).orphansDeleted).toBe(0);
+      const defaultLink = path.join(stateDir, "worktrees");
+      await fs.symlink(
+        worktreeRoot,
+        defaultLink,
+        process.platform === "win32" ? "junction" : "dir",
+      );
+      expect((await restarted.gc()).orphansDeleted).toBe(0);
+      await fs.unlink(defaultLink);
+      await fs.rename(worktreeRoot, unrelated);
+      await fs.symlink(unrelated, worktreeRoot, process.platform === "win32" ? "junction" : "dir");
+      expect((await restarted.gc()).orphansDeleted).toBe(0);
+      await fs.unlink(worktreeRoot);
+      worktreeRoot = unrelated;
+    }
+    const blocked =
+      layout === "ancestor" && process.platform !== "win32" && process.getuid?.() !== 0;
+    const defaultRoot = path.join(stateDir, "worktrees");
+    if (blocked) {
+      await fs.mkdir(path.join(defaultRoot, "other"), { recursive: true });
+      await fs.chmod(defaultRoot, 0o600);
+    }
+    try {
+      const result = await restarted.gc();
+      expect(result.orphansDeleted).toBe(1);
+      if (brokenDefault || blocked) {
+        expect(result.issues).toContainEqual(
+          expect.objectContaining({
+            stage: "orphans",
+            reason: expect.stringContaining(blocked ? "EACCES" : "ELOOP"),
+          }),
+        );
+      }
+    } finally {
+      if (blocked) {
+        await fs.chmod(defaultRoot, 0o700);
+      }
+    }
+    if (layout !== "symlink") {
+      expect(await fs.readFile(path.join(unrelated, "keep"), "utf8")).toBe("private");
+    }
+    await expect(fs.stat(retired!)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("resumes a registered retirement only after removal is recorded", async () => {
+    const record = await materializeRegisteredFixture("interrupted");
+    const retired = path.join(
+      path.dirname(record.path),
+      `.openclaw-removing-${record.id}.01234567-89ab-4def-8abc-0123456789ab`,
+    );
+    const marker = await fs.readFile(path.join(record.path, ".git"));
+    await fs.rename(record.path, retired);
+    await fs.mkdir(record.path);
+    await fs.writeFile(path.join(record.path, ".git"), marker);
+    expect((await service.gc()).orphansDeleted).toBe(0);
+    expect(await fs.readFile(path.join(retired, "README.md"), "utf8")).toBe("base\n");
+
+    await git(repo, "worktree", "remove", "--force", "--", record.path);
+    await fs.mkdir(record.path);
+    expect((await service.gc()).orphansDeleted).toBe(0);
+    expect(getRegistryWorktree(env, record.id)?.removedAt).toBeUndefined();
+    await fs.rmdir(record.path);
+
+    const interrupted = await service.gc({
+      beforeOrphanRemoval: async () => {
+        throw new SpawnBrokerError("Spawn broker is unavailable");
+      },
+    });
+    expect(interrupted).toMatchObject({ orphansRetired: 1, orphansDeleted: 0 });
+    const parent = path.dirname(record.path);
+    const [claimed] = await fs.readdir(parent);
+    expect(claimed).toMatch(new RegExp(`^\\.openclaw-removing-${record.id}\\.`, "u"));
+    await expect(fs.readFile(path.join(parent, claimed!, ".git"))).resolves.toEqual(marker);
+
+    expect((await service.gc()).orphansDeleted).toBe(1);
+    await expect(fs.readdir(parent)).resolves.toEqual([]);
+  });
+
+  it.each([
+    "legacy name",
+    "unknown record",
+    "wrong sibling",
+    "wrong repository identity",
+    "foreign pointer",
+    "existing gitdir",
+    ".git directory",
+    ".git symlink",
+    "registered original",
+    "registered retirement",
+    "failed Git inventory",
+  ])("preserves a marker-bearing retirement with %s", async (guard) => {
+    if (guard === ".git symlink" && process.platform === "win32") {
+      return;
+    }
+    const { commonDir, fingerprint } = await resolveRegisteredRepository(repo);
+    const record = await materializeManagedWorktreeFixture({
+      env,
+      name: "interrupted",
+      now,
+      repoRoot: repo,
+      repoFingerprint:
+        guard === "wrong repository identity" ? "different-fingerprint" : fingerprint,
+      stateDir,
+    });
+    const parent =
+      guard === "wrong sibling"
+        ? path.join(stateDir, "worktrees", "other-repository")
+        : path.dirname(record.path);
+    const id =
+      guard === "legacy name" ? "" : guard === "unknown record" ? "unregistered." : record.id + ".";
+    const retired = path.join(
+      parent,
+      `.openclaw-removing-${id}01234567-89ab-4def-8abc-0123456789ab`,
+    );
+    const pointer = await fs.readFile(path.join(record.path, ".git"), "utf8");
+    await git(repo, "worktree", "remove", "--force", "--", record.path);
+    await updateRegistryWorktree(env, record.id, { removedAt: now });
+
+    const elsewhere = path.join(root, "replacement");
+    if (["existing gitdir", "registered original", "registered retirement"].includes(guard)) {
+      await git(repo, "worktree", "add", "--detach", elsewhere);
+      if (guard !== "existing gitdir") {
+        await git(
+          repo,
+          "worktree",
+          "move",
+          elsewhere,
+          guard === "registered original" ? record.path : retired,
+        );
+      }
+    }
+    await fs.mkdir(retired, { recursive: true });
+    const marker = path.join(retired, ".git");
+    switch (guard) {
+      case "foreign pointer":
+        await fs.writeFile(marker, `gitdir: ${path.join(commonDir, "foreign", "missing")}\n`);
+        break;
+      case "existing gitdir":
+        await fs.copyFile(path.join(elsewhere, ".git"), marker);
+        break;
+      case ".git directory":
+        await fs.mkdir(marker);
+        break;
+      case ".git symlink": {
+        const outside = path.join(root, "pointer");
+        await fs.writeFile(outside, pointer);
+        await fs.symlink(outside, marker);
+        break;
+      }
+      default:
+        await fs.writeFile(marker, pointer);
+    }
+    const run = worktreeGit.listGitWorktrees;
+    using inventory = vi
+      .spyOn(worktreeGit, "listGitWorktrees")
+      .mockImplementation((cwd, options) => {
+        if (guard === "failed Git inventory" && options?.lowerPriority) {
+          return Promise.reject(new Error("fixture: Git inventory unavailable"));
+        }
+        return run(cwd, options);
+      });
+    expect((await service.gc()).orphansDeleted).toBe(0);
+    await expect(fs.lstat(marker)).resolves.toBeDefined();
+    if (guard === "failed Git inventory") {
+      expect(inventory).toHaveBeenCalledWith(
+        repo,
+        expect.objectContaining({ lowerPriority: true }),
+      );
+    }
+  });
+
+  it("retries interrupted physical deletion on a later hourly sweep without a restart", async () => {
+    const parent = path.join(stateDir, "worktrees", "fingerprint");
+    await fs.mkdir(path.join(parent, ".openclaw-removing-01234567-89ab-4def-8abc-0123456789ab"), {
+      recursive: true,
+    });
+    const run = commandRunner.runCommandWithTimeout;
+    let interrupted = false;
+    using cleanup = vi
+      .spyOn(commandRunner, "runCommandWithTimeout")
+      .mockImplementation(async (argv, options) => {
+        if (!interrupted && argv.at(-1)?.startsWith(parent + path.sep)) {
+          interrupted = true;
+          return {
+            stdout: "",
+            stderr: "",
+            code: null,
+            signal: "SIGTERM",
+            killed: true,
+            termination: "signal",
+          };
+        }
+        return run(argv, options);
+      });
+    expect(await service.gc({ automatic: true })).toMatchObject({
+      orphansDeleted: 0,
+      failedCount: 1,
+    });
+    expect(interrupted).toBe(true);
+    expect(await service.gc({ automatic: true })).toMatchObject({
+      orphansDeleted: 0,
+      failedCount: 1,
+    });
+    const later = performance.now() + 60 * 60_000;
+    using clock = vi.spyOn(performance, "now").mockReturnValue(later);
+    const retry = await service.gc({ automatic: true });
+    clock.mockRestore();
+    expect(retry).toMatchObject({ orphansDeleted: 1, failedCount: 0 });
+    expect(
+      cleanup.mock.calls.filter(([argv]) => argv.at(-1)?.startsWith(parent + path.sep)),
+    ).toHaveLength(2);
+    expect(await fs.readdir(parent)).toEqual([]);
+  });
+
+  it("reports a failed orphan once, cleans siblings, and allows early retry on request", async () => {
+    const fingerprint = path.join(stateDir, "worktrees", "fingerprint");
+    let orphan = path.join(fingerprint, "blocked");
+    const sibling = path.join(fingerprint, "healthy");
+    await fs.mkdir(orphan, { recursive: true });
+    await fs.mkdir(sibling);
+    const permissionError = Object.assign(new Error("fixture access denied"), { code: "EACCES" });
+    const remove = retiredCleanup.deleteRetiredCheckout;
+    let attempts = 0;
+    let blocked = true;
+    const rename = fs.rename;
+    const retirement = vi.spyOn(fs, "rename").mockImplementation(async (source, target) => {
+      await rename(source, target);
+      if (source === orphan) {
+        orphan = String(target);
+      }
+    });
+    const removal = vi
+      .spyOn(retiredCleanup, "deleteRetiredCheckout")
+      .mockImplementation(async (target) => {
+        if (target === orphan) {
+          attempts += 1;
+          if (blocked) {
+            throw permissionError;
+          }
+        }
+        return await remove(target);
+      });
+    let warnings = createWarnLogCapture("openclaw-orphan-first-failure");
+    try {
+      expect(await service.gc()).toMatchObject({ orphansDeleted: 1, failedCount: 1 });
+      await expect(fs.lstat(sibling)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(attempts).toBe(1);
+      expect(
+        await warnings.findText(`worktree orphan cleanup deferred for ${orphan}`),
+      ).toBeDefined();
+      warnings.cleanup();
+      warnings = createWarnLogCapture("openclaw-orphan-repeated-failure");
+      expect(await service.gc()).toMatchObject({ orphansDeleted: 0, failedCount: 1 });
+      expect(attempts).toBe(1);
+      expect(await warnings.findText("worktree orphan cleanup deferred")).toBeUndefined();
+      for (const directory of [path.dirname(fingerprint), fingerprint]) {
+        const readdir = fs.readdir;
+        const enumeration = vi.spyOn(fs, "readdir").mockImplementation(async (...args) => {
+          if (args[0] === directory) {
+            throw permissionError;
+          }
+          return await readdir(...args);
+        });
+        try {
+          expect((await service.gc()).outcome).toBe("partial");
+        } finally {
+          enumeration.mockRestore();
+        }
+        expect((await service.gc()).failedCount).toBe(1);
+        expect(attempts).toBe(1);
+        expect(await warnings.findText("worktree orphan cleanup deferred")).toBeUndefined();
+      }
+      blocked = false;
+      expect((await service.gc({ retryDeferred: true })).orphansDeleted).toBe(1);
+      expect(attempts).toBe(2);
+    } finally {
+      removal.mockRestore();
+      retirement.mockRestore();
+      warnings.cleanup();
+    }
+  });
+
+  it("does not defer a replacement orphan after the previous directory fails removal", async () => {
+    let orphan = path.join(stateDir, "worktrees", "fingerprint", "replaced");
+    const retained = path.join(root, "retained-original");
+    await fs.mkdir(orphan, { recursive: true });
+    const remove = retiredCleanup.deleteRetiredCheckout;
+    const removal = vi
+      .spyOn(retiredCleanup, "deleteRetiredCheckout")
+      .mockImplementationOnce(async (target) => {
+        if (!target.startsWith(path.dirname(orphan))) {
+          return await remove(target);
+        }
+        orphan = target;
+        await fs.rename(orphan, retained);
+        await fs.mkdir(orphan);
+        await fs.writeFile(path.join(orphan, "replacement.txt"), "new incarnation\n");
+        throw Object.assign(new Error("fixture replaced during removal"), { code: "EACCES" });
+      });
+    try {
+      expect(await service.gc()).toMatchObject({ orphansDeleted: 0, failedCount: 1 });
+      expect(await fs.readFile(path.join(orphan, "replacement.txt"), "utf8")).toBe(
+        "new incarnation\n",
+      );
+      expect(await service.gc()).toMatchObject({ orphansDeleted: 1, outcome: "completed" });
+      await expect(fs.lstat(orphan)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await fs.stat(retained)).toBeTruthy();
+    } finally {
+      removal.mockRestore();
+    }
+  });
+
+  it("retries an orphan deferred for live process use on the next sweep", async () => {
+    const fingerprint = path.join(stateDir, "worktrees", "fingerprint");
+    const retired = path.join(
+      fingerprint,
+      ".openclaw-removing-01234567-89ab-4def-8abc-0123456789ab",
+    );
+    await fs.mkdir(retired, { recursive: true });
+    await fs.writeFile(path.join(retired, "payload"), "preserved");
+    const deletion = vi
+      .spyOn(retiredCleanup, "deleteRetiredCheckout")
+      .mockRejectedValueOnce(
+        new RetiredCheckoutInUseError("A local process is using the retired checkout"),
+      );
+    try {
+      const deferred = await service.gc();
+      expect(deferred).toMatchObject({ orphansDeleted: 0, deferredCount: 1, failedCount: 0 });
+      const [held] = await fs.readdir(fingerprint);
+      expect(await fs.readFile(path.join(fingerprint, held!, "payload"), "utf8")).toBe("preserved");
+      expect(await service.gc()).toMatchObject({ orphansDeleted: 1, failedCount: 0 });
+      expect(await fs.readdir(fingerprint)).toEqual([]);
+    } finally {
+      deletion.mockRestore();
+    }
+  });
+
+  it("preserves orphan registry state when caller authority is revoked after path inspection", async () => {
+    const created = await materializeDownstreamFixture("revoked-orphan");
+    await git(repo, "worktree", "remove", created.path);
+    const before = getRegistryWorktree(env, created.id);
+    const exists = worktreeGit.worktreePathExists;
+    const revoked = new Error("caller authority revoked after path inspection");
+    let current = true;
+    const inspect = vi
+      .spyOn(worktreeGit, "worktreePathExists")
+      .mockImplementation(async (target) => {
+        const present = await exists(target);
+        if (target === created.path) {
+          current = false;
+        }
+        return present;
+      });
+    try {
+      await expect(
+        service.gc({
+          commitGuard: () => {
+            if (!current) {
+              throw revoked;
+            }
+          },
+        }),
+      ).rejects.toBe(revoked);
+      expect(getRegistryWorktree(env, created.id)).toEqual(before);
+    } finally {
+      inspect.mockRestore();
+    }
+  });
+
+  it("garbage collects worktrees whose required Git reads exceed the default output cap and restores edits", async () => {
     await fs.writeFile(path.join(repo, ".gitignore"), "dependencies/\n");
-    await git(repo, "add", ".gitignore");
-    await git(repo, "commit", "-m", "ignore generated dependencies");
+    const tracked = Array.from(
+      { length: 128 },
+      (_, index) => `tracked/generated-source-file-with-a-long-name-${index}.txt`,
+    );
+    await fs.mkdir(path.join(repo, "tracked"));
+    for (const file of tracked) {
+      await fs.writeFile(path.join(repo, file), "original\n");
+    }
+    await git(repo, "add", ".gitignore", "tracked");
+    await git(repo, "commit", "-m", "track generated sources");
     const created = await materializeRunOwnedFixture("bounded-ignored", "workboard");
     const dependencies = path.join(created.path, "dependencies", "package");
     await fs.mkdir(dependencies, { recursive: true });
     for (let index = 0; index < 64; index++) {
       await fs.writeFile(path.join(dependencies, `generated-dependency-file-${index}.txt`), "");
     }
-    await fs.writeFile(path.join(created.path, "README.md"), "preserve local edit\n");
-    now += IDLE_GC_MS + 1;
-    const realRun = worktreeGit.runGitBuffered;
+    for (const file of tracked) {
+      await fs.writeFile(path.join(created.path, file), "preserve local edit\n");
+    }
+    await ageForCollection(created.id);
+    const resolve = execOutput.resolveMaxOutputBytes;
     const capped = vi
-      .spyOn(worktreeGit, "runGitBuffered")
-      .mockImplementation(async (cwd, args, options) => {
-        return await realRun(
-          cwd,
-          args,
-          cwd === created.path && args[0] === "ls-files" && args.includes("--ignored")
-            ? { ...options, maxOutputBytes: 256 }
-            : options,
-        );
-      });
+      .spyOn(execOutput, "resolveMaxOutputBytes")
+      .mockImplementation((value, stream) =>
+        (typeof value === "number" ? value : value?.[stream]) === undefined
+          ? 4096
+          : resolve(value, stream),
+      );
     try {
       expect((await service.gc()).removed).toEqual([created.id]);
       await expect(fs.stat(created.path)).rejects.toMatchObject({ code: "ENOENT" });
       const restored = await service.restore({ id: created.id });
-      expect(await fs.readFile(path.join(restored.path, "README.md"), "utf8")).toBe(
-        "preserve local edit\n",
-      );
+      for (const file of [tracked[0]!, tracked.at(-1)!]) {
+        expect(await fs.readFile(path.join(restored.path, file), "utf8")).toBe(
+          "preserve local edit\n",
+        );
+      }
       await expect(fs.stat(path.join(restored.path, "dependencies"))).rejects.toMatchObject({
         code: "ENOENT",
       });
@@ -189,7 +1649,7 @@ describe("ManagedWorktreeService garbage collection", () => {
     }
     await fs.writeFile(path.join(generated, "cache", "rebuildable.txt"), "ignored\n");
     await fs.writeFile(path.join(created.path, "README.md"), "preserve local edit\n");
-    now += IDLE_GC_MS + 1;
+    await ageForCollection(created.id);
     const capped = await capUntrackedListing(created.path);
     const warnLogs = createWarnLogCapture("openclaw-worktree-gc-bounded-untracked");
     try {
@@ -222,14 +1682,12 @@ describe("ManagedWorktreeService garbage collection", () => {
       await git(repo, "add", "entry");
       await git(repo, "commit", "-m", "add tracked parent");
       const created = await materializeRunOwnedFixture(`replaced-${_label}`, "workboard");
-      // Git skips its worktree comparison for flagged entries, so neither the collapsed
-      // listing nor diff-files reports the directory that replaced this tracked file.
       await git(created.path, "update-index", flag, "entry");
       const parentPath = path.join(created.path, "entry");
       await fs.rm(parentPath);
       await fs.mkdir(parentPath);
       await fs.writeFile(path.join(parentPath, "child.txt"), "discovered child\n");
-      now += IDLE_GC_MS + 1;
+      await ageForCollection(created.id);
       const warnLogs = createWarnLogCapture(`openclaw-worktree-gc-replaced-${_label}`);
       try {
         expect((await service.gc()).removed).toEqual([created.id]);
@@ -247,9 +1705,6 @@ describe("ManagedWorktreeService garbage collection", () => {
   it("detects a nested repository inside a directory replacing a conflicted tracked file", async () => {
     await commitConflictedParent(repo);
     const created = await materializeRunOwnedFixture("replaced-conflicted", "workboard");
-    // A modify/delete conflict leaves index stages 1 and 3 without stage 2, which
-    // diff-files reports as unmerged rather than deleted, and which keeps the
-    // replacement directory out of the collapsed untracked listing.
     await expect(
       execFileAsync("git", ["-C", created.path, "merge", "theirs"]),
     ).rejects.toBeTruthy();
@@ -258,7 +1713,7 @@ describe("ManagedWorktreeService garbage collection", () => {
     await fs.mkdir(parentPath);
     const nested = await initializeNestedRepository(created.path, "entry/nested");
     await fs.writeFile(path.join(nested, "local.txt"), "nested state\n");
-    now += IDLE_GC_MS + 1;
+    await ageForCollection(created.id);
     const warnLogs = createWarnLogCapture("openclaw-worktree-gc-replaced-conflicted");
     try {
       expect((await service.gc()).removed).toEqual([]);
@@ -276,8 +1731,6 @@ describe("ManagedWorktreeService garbage collection", () => {
     await expect(
       execFileAsync("git", ["-C", created.path, "merge", "theirs"]),
     ).rejects.toBeTruthy();
-    // Stages 1 and 3 without stage 2, and no blob in HEAD: the snapshot index has
-    // no stage 0 entry Git could drop by name when the path becomes a directory.
     expect(
       (await git(created.path, "ls-files", "--stage", "--", "entry"))
         .split("\n")
@@ -288,7 +1741,7 @@ describe("ManagedWorktreeService garbage collection", () => {
     await fs.rm(parentPath, { force: true });
     await fs.mkdir(parentPath);
     await fs.writeFile(path.join(parentPath, "child.txt"), "replacement\n");
-    now += IDLE_GC_MS + 1;
+    await ageForCollection(created.id);
 
     expect((await service.gc()).removed).toEqual([created.id]);
     await expect(fs.stat(created.path)).rejects.toMatchObject({ code: "ENOENT" });
@@ -307,7 +1760,7 @@ describe("ManagedWorktreeService garbage collection", () => {
     }
     const nested = await initializeNestedRepository(created.path, "generated/package/nested");
     await fs.writeFile(path.join(nested, "local.txt"), "nested state\n");
-    now += IDLE_GC_MS + 1;
+    await ageForCollection(created.id);
     const capped = await capUntrackedListing(created.path);
     const warnLogs = createWarnLogCapture("openclaw-worktree-gc-bounded-nested");
     try {
@@ -324,7 +1777,6 @@ describe("ManagedWorktreeService garbage collection", () => {
   it("garbage collects a large Git index and restores local edits and deletions", async () => {
     const created = await materializeRunOwnedFixture("large-index", "workboard");
     const blob = await git(created.path, "rev-parse", "HEAD:README.md");
-    // Build real tracked entries without creating thousands of files; their absence is a deletion.
     const entries = Array.from(
       { length: 180_000 },
       (_, index) => `100644 ${blob}\tfile-${String(index).padStart(6, "0")}\n`,
@@ -335,17 +1787,10 @@ describe("ManagedWorktreeService garbage collection", () => {
     const commit = await git(created.path, "commit-tree", tree, "-p", parent, "-m", "large tree");
     await git(created.path, "update-ref", "HEAD", commit);
     await fs.writeFile(path.join(created.path, "README.md"), "preserve local edit\n");
-    now += IDLE_GC_MS + 1;
+    await ageForCollection(created.id);
 
-    // Gateway cleanup runs on Node's main thread, whose stack limit differs from Vitest workers.
     const collected = await runNodeScript(
-      [
-        ...resolveRuntimeWorkerArgv(
-          resolveRuntimeWorkerUrl(managedWorktreeGcEntrypoint),
-          resolveTestNodeExecPath(),
-        ),
-        String(now),
-      ],
+      (workerArgv) => workerArgv(resolveRuntimeWorkerUrl(managedWorktreeGcEntrypoint)),
       env,
       60_000,
       { requireProcessTreeExit: true },
@@ -364,66 +1809,37 @@ describe("ManagedWorktreeService garbage collection", () => {
     });
   });
 
-  it("preserves an ignored unregistered nested linked worktree without cleanup warnings", async () => {
-    await fs.writeFile(path.join(repo, ".gitignore"), ".claude/\n");
+  it.each(["linked", "foreign"])("preserves an ignored nested %s repository", async (kind) => {
+    const relative = kind === "linked" ? ".claude/worktrees/nested-agent" : "vendor/dependency";
+    await fs.writeFile(path.join(repo, ".gitignore"), `${relative.split("/")[0]}/\n`);
     await git(repo, "add", ".gitignore");
-    await git(repo, "commit", "-m", "ignore agent checkout state");
-
-    const created = await materializeRunOwnedFixture("ignored-nested", "workboard");
-    const nested = path.join(created.path, ".claude", "worktrees", "nested-agent");
-    await fs.mkdir(path.dirname(nested), { recursive: true });
-    await git(repo, "worktree", "add", "--detach", nested, "HEAD");
-    expect((await fs.stat(path.join(nested, ".git"))).isFile()).toBe(true);
-    await fs.writeFile(path.join(nested, "local.txt"), "ignored agent state\n");
-    expect(findLiveRegistryWorktreeByPath(env, nested)).toBeUndefined();
-    expect(await git(created.path, "ls-files", "--others", "--exclude-standard")).toBe("");
-    now += IDLE_GC_MS + 1;
-
-    const warnLogs = createWarnLogCapture("openclaw-worktree-gc-nested-linked");
-    try {
-      expect((await service.gc()).removed).toEqual([]);
-      expect((await service.gc()).removed).toEqual([]);
-      expect(await warnLogs.findText(`idle cleanup failed for ${created.id}`)).toBeUndefined();
-      expect(await fs.readFile(path.join(nested, "local.txt"), "utf8")).toBe(
-        "ignored agent state\n",
-      );
-      expect(await git(repo, "worktree", "list", "--porcelain")).toContain(nested);
-      expect(getRegistryWorktree(env, created.id)?.removedAt).toBeUndefined();
-    } finally {
-      warnLogs.cleanup();
-    }
-  });
-
-  it.each([
-    ["an ignored nested foreign repository", true],
-    ["an empty ignored nested foreign repository", false],
-  ])("preserves %s", async (_description, hasLocalState) => {
-    await fs.writeFile(path.join(repo, ".gitignore"), "vendor/\n");
-    await git(repo, "add", ".gitignore");
-    await git(repo, "commit", "-m", "ignore vendored repositories");
-
-    const created = await materializeRunOwnedFixture("ignored-foreign", "workboard");
-    const nested = await initializeNestedRepository(created.path, "vendor/dependency");
-    const localState = path.join(nested, "local.txt");
-    if (hasLocalState) {
-      await fs.writeFile(localState, "keep foreign repository state\n");
+    await git(repo, "commit", "-m", "ignore nested repository");
+    const created = await materializeRunOwnedFixture(`ignored-${kind}`, "workboard");
+    const nested = path.join(created.path, relative);
+    if (kind === "linked") {
+      await fs.mkdir(path.dirname(nested), { recursive: true });
+      await git(repo, "worktree", "add", "--detach", nested, "HEAD");
+      await fs.writeFile(path.join(nested, "local.txt"), "local\n");
     } else {
+      await initializeNestedRepository(created.path, relative);
       expect(await fs.readdir(nested)).toEqual([".git"]);
       expect(
         await git(created.path, "ls-files", "--others", "--ignored", "--exclude-standard"),
-      ).toContain("vendor/dependency/");
+      ).toContain(`${relative}/`);
     }
+    expect(findLiveRegistryWorktreeByPath(env, nested)).toBeUndefined();
     expect(await git(created.path, "ls-files", "--others", "--exclude-standard")).toBe("");
-    now += IDLE_GC_MS + 1;
-
-    const warnLogs = createWarnLogCapture("openclaw-worktree-gc-nested-foreign");
+    await ageForCollection(created.id);
+    const warnLogs = createWarnLogCapture(`openclaw-worktree-gc-nested-${kind}`);
     try {
       expect((await service.gc()).removed).toEqual([]);
       expect((await service.gc()).removed).toEqual([]);
       expect(await warnLogs.findText(`idle cleanup failed for ${created.id}`)).toBeUndefined();
-      expect((await fs.stat(path.join(nested, ".git"))).isDirectory()).toBe(true);
-      if (hasLocalState) {
-        expect(await fs.readFile(localState, "utf8")).toBe("keep foreign repository state\n");
+      const marker = await fs.stat(path.join(nested, ".git"));
+      expect(kind === "linked" ? marker.isFile() : marker.isDirectory()).toBe(true);
+      if (kind === "linked") {
+        expect(await fs.readFile(path.join(nested, "local.txt"), "utf8")).toBe("local\n");
+        expect(await git(repo, "worktree", "list", "--porcelain")).toContain(nested);
       }
       expect(getRegistryWorktree(env, created.id)?.removedAt).toBeUndefined();
     } finally {
@@ -431,71 +1847,24 @@ describe("ManagedWorktreeService garbage collection", () => {
     }
   });
 
-  it("garbage collects modified provisioned files into the immutable snapshot", async () => {
-    await fs.writeFile(path.join(repo, ".gitignore"), ".env.local\n");
-    await fs.writeFile(path.join(repo, ".worktreeinclude"), ".env.local\n");
-    await git(repo, "add", ".gitignore", ".worktreeinclude");
-    await git(repo, "commit", "-m", "configure worktree provisioning");
-    await fs.writeFile(path.join(repo, ".env.local"), "value=old-source\n");
-
-    const created = await materializeDownstreamFixture("idle-rotated", {
-      ownerKind: "workboard",
-      provisionedPaths: [".env.local"],
-    });
-    await fs.rm(path.join(repo, ".worktreeinclude"));
-    await fs.writeFile(path.join(created.path, ".env.local"), "value=rotated-only-copy\n");
-    now += IDLE_GC_MS + 1;
-
-    expect((await service.gc()).removed).toEqual([created.id]);
-    await fs.writeFile(path.join(repo, ".env.local"), "value=newer-source\n");
-    const restored = await service.restore({ id: created.id });
-    expect(await fs.readFile(path.join(restored.path, ".env.local"), "utf8")).toBe(
-      "value=rotated-only-copy\n",
-    );
-  });
-
-  it("uses owner activity to protect only active idle session worktrees", async () => {
-    const active = await materializeRunOwnedFixture(
-      "active-session",
-      "session",
-      "agent:main:active",
-    );
-    const inactive = await materializeRunOwnedFixture(
-      "inactive-session",
-      "session",
-      "agent:main:inactive",
-    );
-    now += IDLE_GC_MS + 1;
-    const shouldProtectOwner = vi.fn(
-      (_ownerKind: string, ownerId: string) => ownerId === "agent:main:active",
-    );
-
-    const result = await service.gc({ shouldProtectOwner });
-
-    expect(result.removed).toEqual([inactive.id]);
-    expect(shouldProtectOwner).toHaveBeenCalledWith("session", "agent:main:active");
-    expect(shouldProtectOwner).toHaveBeenCalledWith("session", "agent:main:inactive");
-    expect(getRegistryWorktree(env, active.id)?.removedAt).toBeUndefined();
-    expect(getRegistryWorktree(env, inactive.id)?.removedAt).toBeDefined();
-  });
-
-  it("shares one fresh lock inventory across idle and limit prefilters for a repository", async () => {
+  it("shares one fresh lock inventory across idle prefilters for a repository", async () => {
     const records = [];
     for (let index = 0; index < 3; index++) {
       const record = await materializeRunOwnedFixture(`foreign-lock-${index}`, "session");
       await git(repo, "worktree", "lock", "--reason", "other-tool", record.path);
       records.push(record);
     }
-    now += IDLE_GC_MS + 1;
+    for (const record of records) {
+      await ageForCollection(record.id);
+    }
     const inventories = vi.spyOn(worktreeGit, "listGitWorktrees");
     const warnLogs = createWarnLogCapture("openclaw-worktree-gc-lock-inventory");
     try {
-      expect((await service.gc({ limits: { maxCount: 1 } })).removed).toEqual([]);
+      expect((await service.gc()).removed).toEqual([]);
       expect(inventories).toHaveBeenCalledTimes(1);
       for (const record of records) {
         expect(await fs.stat(record.path)).toBeTruthy();
       }
-      // A later collection must discover an externally released lock.
       await git(repo, "worktree", "unlock", records[0]!.path);
       expect((await service.gc()).removed).toEqual([records[0]!.id]);
     } finally {
@@ -506,7 +1875,7 @@ describe("ManagedWorktreeService garbage collection", () => {
 
   it("rechecks a lock acquired after the GC prefilter before removing the checkout", async () => {
     const record = await materializeRunOwnedFixture("late-foreign-lock", "session");
-    now += IDLE_GC_MS + 1;
+    await ageForCollection(record.id);
     const readInventory = worktreeGit.listGitWorktrees;
     const inventories = vi
       .spyOn(worktreeGit, "listGitWorktrees")
@@ -528,352 +1897,25 @@ describe("ManagedWorktreeService garbage collection", () => {
     }
   });
 
-  it("checks process liveness only for the requested GC candidates", async () => {
-    const manual = await materializeDownstreamFixture("unrelated-live-lock");
-    const candidate = await materializeRunOwnedFixture("candidate-live-lock", "session");
-    await git(repo, "worktree", "lock", "--reason", `openclaw pid=${process.ppid}`, manual.path);
-    await git(repo, "worktree", "lock", "--reason", `openclaw pid=${process.pid}`, candidate.path);
-    now += IDLE_GC_MS + 1;
-    const liveness = vi.spyOn(pidAlive, "isPidDefinitelyDead");
+  it("preserves a worktree used after the idle cleanup inspection", async () => {
+    const created = await materializeRunOwnedFixture("resumed", "session", "agent:main:resumed");
+    await ageForCollection(created.id);
+    const remove = service.remove.bind(service);
+    const resumed = vi.spyOn(service, "remove").mockImplementationOnce(async (params) => {
+      await service.acquire(created.id);
+      await service.release(created.id);
+      return await remove(params);
+    });
     try {
-      expect((await service.gc()).removed).toEqual([]);
-      expect(liveness).toHaveBeenCalledWith(process.pid);
-      expect(liveness).not.toHaveBeenCalledWith(process.ppid);
-    } finally {
-      liveness.mockRestore();
-    }
-  });
-
-  it("protects a visible nested repository while collecting another idle worktree", async () => {
-    const removable = await materializeRunOwnedFixture("removable", "workboard");
-    now += 1;
-    const nestedRecord = await materializeRunOwnedFixture("nested-idle", "workboard");
-    const nested = await initializeNestedRepository(nestedRecord.path, "nested");
-    await fs.writeFile(path.join(nested, "local.txt"), "visible nested state\n");
-    now += IDLE_GC_MS + 1;
-
-    const warnLogs = createWarnLogCapture("openclaw-worktree-gc-nested-visible");
-    try {
+      const started = Date.now();
       const result = await service.gc();
-      expect(result.removed).toEqual([removable.id]);
-      expect(result).toMatchObject({
-        outcome: "deferred",
-        issues: [
-          {
-            id: nestedRecord.id,
-            stage: "idle",
-            outcome: "deferred",
-            reason: "worktree contains a nested repository",
-          },
-        ],
-      });
-      expect(await warnLogs.findText(`idle cleanup failed for ${nestedRecord.id}`)).toBeUndefined();
-      expect(getRegistryWorktree(env, nestedRecord.id)?.removedAt).toBeUndefined();
-      expect(await fs.readFile(path.join(nested, "local.txt"), "utf8")).toBe(
-        "visible nested state\n",
-      );
-      await expect(fs.stat(removable.path)).rejects.toMatchObject({ code: "ENOENT" });
-    } finally {
-      warnLogs.cleanup();
-    }
-  });
-
-  it("reports a failed record once and does not retry it during limit enforcement", async () => {
-    const otherRepo = await initializeRepository(path.join(root, "other"));
-    const removable = await materializeDownstreamFixture("other-removable", {
-      repoRoot: otherRepo,
-      ownerKind: "session",
-    });
-    now += 1;
-    const broken = await materializeDownstreamFixture("missing-control", {
-      ownerKind: "session",
-    });
-    await fs.rename(repo, path.join(root, "moved-repo"));
-    now += IDLE_GC_MS + 1;
-    const result = await service.gc({ limits: { maxCount: 0 } });
-
-    expect(result.removed).toEqual([removable.id]);
-    expect(result).toMatchObject({
-      outcome: "partial",
-      issueCount: 1,
-      issues: [
-        {
-          id: broken.id,
-          stage: "idle",
-          outcome: "failed",
-          reason: expect.stringContaining("cleanup-failed"),
-        },
-      ],
-      limitsSatisfied: false,
-    });
-    expect(getRegistryWorktree(env, broken.id)?.removedAt).toBeUndefined();
-  });
-
-  it("evicts the least recently active run-owned worktrees over the count limit", async () => {
-    const manual = await materializeDownstreamFixture("manual-kept");
-    const oldest = await materializeRunOwnedFixture("count-oldest", "session", "agent:main:oldest");
-    now += 1;
-    const middle = await materializeRunOwnedFixture("count-middle", "workboard", "card-middle");
-    now += 1;
-    const newest = await materializeRunOwnedFixture("count-newest", "session", "agent:main:newest");
-
-    const result = await service.gc({ limits: { maxCount: 2 } });
-
-    expect(result.removed).toEqual([oldest.id, middle.id]);
-    expect(getRegistryWorktree(env, manual.id)?.removedAt).toBeUndefined();
-    expect(getRegistryWorktree(env, newest.id)?.removedAt).toBeUndefined();
-    expect(getRegistryWorktree(env, oldest.id)?.snapshotRef).toBeTruthy();
-    await expect(fs.stat(oldest.path)).rejects.toMatchObject({ code: "ENOENT" });
-  });
-
-  it("skips active owners during count-limit eviction", async () => {
-    const activeOldest = await materializeRunOwnedFixture(
-      "limit-active",
-      "session",
-      "agent:main:active",
-    );
-    now += 1;
-    const idle = await materializeRunOwnedFixture("limit-idle", "session", "agent:main:idle");
-    const shouldProtectOwner = vi.fn(
-      (_ownerKind: string, ownerId: string) => ownerId === "agent:main:active",
-    );
-
-    const result = await service.gc({ limits: { maxCount: 1 }, shouldProtectOwner });
-
-    expect(result.removed).toEqual([idle.id]);
-    expect(getRegistryWorktree(env, activeOldest.id)?.removedAt).toBeUndefined();
-  });
-
-  it.each([
-    { limit: "count", limits: { maxCount: 1 } },
-    { limit: "size", limits: { maxTotalSizeBytes: 60_000 } },
-  ])("protects nested repositories during $limit limit eviction", async ({ limits }) => {
-    const protectedRecord = await materializeRunOwnedFixture("limit-nested", "workboard");
-    const nested = await initializeNestedRepository(protectedRecord.path, "nested");
-    await fs.writeFile(path.join(nested, "local.txt"), "protected nested state\n");
-    now += 1;
-    const removable = await materializeRunOwnedFixture("limit-removable", "workboard");
-    await fs.writeFile(path.join(removable.path, "blob.bin"), Buffer.alloc(100_000));
-
-    const warnLogs = createWarnLogCapture("openclaw-worktree-gc-nested-limit");
-    try {
-      expect((await service.gc({ limits })).removed).toEqual([removable.id]);
-      expect(
-        await warnLogs.findText(`cleanup limit removal failed for ${protectedRecord.id}`),
-      ).toBeUndefined();
-      expect(getRegistryWorktree(env, protectedRecord.id)?.removedAt).toBeUndefined();
-      expect(await fs.readFile(path.join(nested, "local.txt"), "utf8")).toBe(
-        "protected nested state\n",
-      );
-      await expect(fs.stat(removable.path)).rejects.toMatchObject({ code: "ENOENT" });
-    } finally {
-      warnLogs.cleanup();
-    }
-  });
-
-  it("evicts oldest worktrees until total size fits the size limit", async () => {
-    const oldest = await materializeRunOwnedFixture(
-      "size-oldest",
-      "session",
-      "agent:main:size-old",
-    );
-    await fs.writeFile(path.join(oldest.path, "blob.bin"), Buffer.alloc(10_000));
-    now += 1;
-    const newest = await materializeRunOwnedFixture(
-      "size-newest",
-      "session",
-      "agent:main:size-new",
-    );
-
-    const result = await service.gc({ limits: { maxTotalSizeBytes: 6_000 } });
-
-    expect(result.removed).toEqual([oldest.id]);
-    expect(getRegistryWorktree(env, newest.id)?.removedAt).toBeUndefined();
-    expect(getRegistryWorktree(env, oldest.id)?.snapshotRef).toBeTruthy();
-  });
-
-  it("keeps unmeasurable worktrees out of size accounting instead of counting zero", async () => {
-    if (process.getuid?.() === 0) {
-      return; // chmod-based EACCES cannot be simulated as root
-    }
-    const unreadable = await materializeRunOwnedFixture(
-      "size-unreadable",
-      "session",
-      "agent:main:size-unreadable",
-    );
-    await fs.writeFile(path.join(unreadable.path, "blob.bin"), Buffer.alloc(10_000));
-    const locked = path.join(unreadable.path, "locked");
-    await fs.mkdir(locked);
-    await fs.chmod(locked, 0o000);
-    try {
-      const result = await service.gc({ limits: { maxTotalSizeBytes: 6_000 } });
-      // The failed measurement excludes the record from the size total, so the
-      // limit pass does not evict against a bogus zero-byte reading.
       expect(result.removed).toEqual([]);
-      expect(result.limitsSatisfied).toBeNull();
-      expect(getRegistryWorktree(env, unreadable.id)?.removedAt).toBeUndefined();
+      expect(getRegistryWorktree(env, created.id)?.lastActiveAt).toBeGreaterThanOrEqual(started);
+      expect(getRegistryWorktree(env, created.id)?.lastActiveAt).toBeLessThanOrEqual(Date.now());
+      expect(await fs.readFile(path.join(created.path, "README.md"), "utf8")).toBe("base\n");
     } finally {
-      await fs.chmod(locked, 0o755);
+      resumed.mockRestore();
     }
-  });
-
-  it("reports false when the count cap is exceeded despite unknown current size", async () => {
-    if (process.getuid?.() === 0) {
-      return;
-    }
-    const unreadable = await materializeDownstreamFixture("manual-size-unreadable");
-    const locked = path.join(unreadable.path, "locked");
-    await fs.mkdir(locked);
-    await fs.chmod(locked, 0o000);
-    try {
-      const result = await service.gc({ limits: { maxCount: 0, maxTotalSizeBytes: 6_000 } });
-      expect(result.limitsSatisfied).toBe(false);
-      expect(result.removed).toEqual([]);
-    } finally {
-      await fs.chmod(locked, 0o755);
-    }
-  });
-
-  it("reports unknown size compliance for worktrees created during enforcement", async () => {
-    const oversized = await materializeRunOwnedFixture("size-race-oldest", "session");
-    await fs.writeFile(path.join(oversized.path, "blob.bin"), Buffer.alloc(10_000));
-    let concurrentId = "";
-    const realRemove = service.remove.bind(service);
-    vi.spyOn(service, "remove").mockImplementationOnce(async (params) => {
-      const concurrent = await materializeRunOwnedFixture("size-race-created", "session");
-      concurrentId = concurrent.id;
-      return await realRemove(params);
-    });
-
-    const result = await service.gc({ limits: { maxTotalSizeBytes: 6_000 } });
-
-    expect(result.limitsSatisfied).toBeNull();
-    expect(result.issues).toContainEqual({
-      id: concurrentId,
-      stage: "limits",
-      outcome: "deferred",
-      reason: "created during cleanup; run cleanup again",
-    });
-  });
-
-  it("refreshes a below-limit inventory before reporting compliance", async () => {
-    await materializeRunOwnedFixture("size-race-within-limit", "session");
-    let concurrentId = "";
-    const readSize = worktreeCapacity.directorySizeBytes;
-    const directorySize = vi
-      .spyOn(worktreeCapacity, "directorySizeBytes")
-      .mockImplementationOnce(async (worktreePath) => {
-        const bytes = await readSize(worktreePath);
-        const concurrent = await materializeRunOwnedFixture("size-race-cap-breach", "session");
-        concurrentId = concurrent.id;
-        return bytes;
-      });
-    try {
-      const result = await service.gc({
-        limits: { maxCount: 2, maxTotalSizeBytes: 1024 ** 3 },
-      });
-      expect(result.limitsSatisfied).toBeNull();
-      expect(result.outcome).toBe("deferred");
-      expect(result.issues).toContainEqual({
-        id: concurrentId,
-        stage: "limits",
-        outcome: "deferred",
-        reason: "created during cleanup; run cleanup again",
-      });
-    } finally {
-      directorySize.mockRestore();
-    }
-  });
-
-  it("counts a competing removal instead of evicting an extra worktree", async () => {
-    const oldest = await materializeRunOwnedFixture(
-      "race-oldest",
-      "session",
-      "agent:main:race-old",
-    );
-    now += 1;
-    const middle = await materializeRunOwnedFixture(
-      "race-middle",
-      "session",
-      "agent:main:race-mid",
-    );
-    now += 1;
-    const newest = await materializeRunOwnedFixture(
-      "race-newest",
-      "session",
-      "agent:main:race-new",
-    );
-    const realRemove = service.remove.bind(service);
-    const removeSpy = vi
-      .spyOn(service, "remove")
-      .mockImplementationOnce(async (params: Parameters<typeof realRemove>[0]) => {
-        // Simulate a concurrent cleanup winning the removal claim first.
-        await realRemove({ ...params, reason: "concurrent-gc" });
-        throw new Error("removal already claimed");
-      });
-
-    const result = await service.gc({ limits: { maxCount: 2 } });
-
-    // The stale-count correction stops the pass at two live worktrees instead
-    // of evicting middle as well.
-    expect(result.removed).toEqual([]);
-    expect(getRegistryWorktree(env, oldest.id)?.removedAt).toBeDefined();
-    expect(getRegistryWorktree(env, middle.id)?.removedAt).toBeUndefined();
-    expect(getRegistryWorktree(env, newest.id)?.removedAt).toBeUndefined();
-    removeSpy.mockRestore();
-  });
-
-  it.each(["idle", "limit"])(
-    "preserves a worktree used after the %s cleanup inspection",
-    async (kind) => {
-      const created = await materializeRunOwnedFixture("resumed", "session", "agent:main:resumed");
-      now += kind === "idle" ? IDLE_GC_MS + 1 : 1;
-      const remove = service.remove.bind(service);
-      const resumed = vi.spyOn(service, "remove").mockImplementationOnce(async (params) => {
-        await service.acquire(created.id);
-        await service.release(created.id);
-        return await remove(params);
-      });
-      try {
-        const result = await service.gc({
-          limits: kind === "limit" ? { maxCount: 0 } : {},
-        });
-        expect(result.removed).toEqual([]);
-        expect(getRegistryWorktree(env, created.id)).toMatchObject({ lastActiveAt: now });
-        expect(await fs.readFile(path.join(created.path, "README.md"), "utf8")).toBe("base\n");
-      } finally {
-        resumed.mockRestore();
-      }
-    },
-  );
-
-  it("leaves everything in place when limits are not exceeded", async () => {
-    const created = await materializeRunOwnedFixture("under-limit", "session", "agent:main:under");
-
-    const result = await service.gc({
-      limits: { maxCount: 5, maxTotalSizeBytes: 1024 ** 3 },
-    });
-
-    expect(result.removed).toEqual([]);
-    expect(getRegistryWorktree(env, created.id)?.removedAt).toBeUndefined();
-  });
-
-  it("enforces one hundred live checkouts by default without evicting manual work", async () => {
-    await materializeManagedWorktreeFixtures({
-      env,
-      names: Array.from({ length: 99 }, (_, index) => `manual-${index}`),
-      now,
-      repoRoot: repo,
-      stateDir,
-    });
-    const oldest = await materializeRunOwnedFixture("default-oldest", "session");
-    now += 1;
-    const newest = await materializeRunOwnedFixture("default-newest", "session");
-    expect((await service.gc()).removed).toEqual([oldest.id]);
-    expect(
-      (await service.listRegistryRecords()).filter((record) => record.removedAt === undefined),
-    ).toHaveLength(100);
-    expect(getRegistryWorktree(env, newest.id)?.removedAt).toBeUndefined();
   });
 
   it("cleans recent retired owners while preserving a live lock and manual checkout", async () => {
@@ -888,7 +1930,7 @@ describe("ManagedWorktreeService garbage collection", () => {
     });
     await git(repo, "worktree", "lock", "--reason", `openclaw pid=${process.pid}`, busy.path);
     await fs.writeFile(path.join(retired.path, "uncommitted.txt"), "archived work\n");
-    const result = await service.gc({ shouldRemoveOwner: () => true });
+    const result = await service.gc({ readOwnerState: () => "retired" });
     expect(result.removed).toEqual([retired.id]);
     expect(getRegistryWorktree(env, busy.id)?.removedAt).toBeUndefined();
     expect(getRegistryWorktree(env, manual.id)?.removedAt).toBeUndefined();
@@ -904,63 +1946,258 @@ describe("ManagedWorktreeService garbage collection", () => {
       "session",
       "agent:main:removed",
     );
+    const removedStarted = Date.now();
     const snapshot = await service.remove({ id: removed.id, reason: "test-retention" });
     const snapshotCommit = await git(repo, "rev-parse", snapshot.snapshotRef!);
     const live = await materializeRunOwnedFixture("live-owner", "session", "agent:main:live");
-    const shouldRemoveOwner = vi.fn(() => false);
+    const readOwnerState = vi.fn(() => "active" as const);
 
-    const result = await service.gc({ shouldRemoveOwner });
+    const result = await service.gc({ readOwnerState });
 
-    expect(shouldRemoveOwner.mock.calls).toEqual([["session", live.ownerId]]);
+    expect(readOwnerState.mock.calls).toEqual([["session", live.ownerId]]);
     expect(result.removed).toEqual([]);
     expect(result.snapshotsPruned).toBe(0);
     expect(getRegistryWorktree(env, removed.id)).toMatchObject({
-      removedAt: now,
+      removedAt: expect.any(Number),
       snapshotRef: snapshot.snapshotRef,
     });
+    expect(getRegistryWorktree(env, removed.id)?.removedAt).toBeGreaterThanOrEqual(removedStarted);
+    expect(getRegistryWorktree(env, removed.id)?.removedAt).toBeLessThanOrEqual(Date.now());
     expect(await git(repo, "rev-parse", snapshot.snapshotRef!)).toBe(snapshotCommit);
     expect(getRegistryWorktree(env, live.id)?.removedAt).toBeUndefined();
   });
 
-  it("prunes expired snapshot refs and registry rows", async () => {
-    const created = await materializeDownstreamFixture("expired");
-    const removed = await service.remove({ id: created.id, reason: "retention" });
-    now += SNAPSHOT_RETENTION_MS + 1;
+  it.each(["default", "custom"])(
+    "keeps the recovery record for an interrupted %s checkout during a snapshot turn",
+    async (layout) => {
+      const getConfig = () => (layout === "custom" ? { worktreeRoot: path.join(root, "old") } : {});
+      const initial = new ManagedWorktreeService({ env, getConfig });
+      const record = await initial.create({ repoRoot: repo, name: "interrupted", baseRef: "HEAD" });
+      const marker = await fs.readFile(path.join(record.path, ".git"));
+      const removed = await removeForExpiry(initial, record);
+      await updateRegistryWorktree(env, record.id, {
+        removedAt: Date.now() - SNAPSHOT_RETENTION_MS - 1,
+      });
+      const retired = path.join(
+        path.dirname(record.path),
+        `.openclaw-removing-${record.id}.01234567-89ab-4def-8abc-0123456789ab`,
+      );
+      await fs.mkdir(retired, { recursive: true });
+      await fs.writeFile(path.join(retired, ".git"), marker);
+      const unrelated = path.join(
+        path.dirname(record.path),
+        `.openclaw-removing-${record.id}.ffffffff-ffff-4fff-8fff-ffffffffffff`,
+      );
+      if (layout === "custom") {
+        await fs.mkdir(unrelated);
+        await fs.writeFile(path.join(unrelated, "keep"), "unrelated");
+      }
+      for (let pass = 0; pass < 3; pass++) {
+        await service.collectArtifacts({ admitOrphanRemoval: () => false });
+      }
 
-    const result = await service.gc();
-    expect(result.snapshotsPruned).toBe(1);
+      const result = await service.collectArtifacts({ admitOrphanRemoval: () => true });
+      expect(result).toMatchObject({ snapshotsPruned: 0, retiredCheckoutPaths: [retired] });
+      expect(await fs.readFile(path.join(retired, ".git"))).toEqual(marker);
+      expect(getRegistryWorktree(env, record.id)?.snapshotRef).toBe(removed.snapshotRef);
+
+      const restarted = new ManagedWorktreeService({ env });
+      expect(await restarted.collectArtifacts({ admitOrphanRemoval: () => true })).toMatchObject({
+        orphansDeleted: 1,
+        snapshotsPruned: 1,
+        retiredCheckoutPaths: [],
+      });
+      expect(getRegistryWorktree(env, record.id)).toBeUndefined();
+      if (layout === "custom") {
+        expect(await fs.readFile(path.join(unrelated, "keep"), "utf8")).toBe("unrelated");
+      }
+    },
+  );
+
+  it("resumes snapshot expiry past a protected checkout on the next sweep", async () => {
+    const held = await materializeRegisteredFixture("expiry-held");
+    const ready = await materializeRegisteredFixture("expiry-ready");
+    for (const record of [held, ready]) {
+      await removeForExpiry(service, record);
+      await updateRegistryWorktree(env, record.id, {
+        removedAt: Date.now() - SNAPSHOT_RETENTION_MS - 1,
+      });
+    }
+    await fs.mkdir(held.path, { recursive: true });
+    const file = path.join(held.path, "keep.txt");
+    await fs.writeFile(file, "unrecovered data");
+    const sweep = () => {
+      let remaining = 1;
+      return service.collectArtifacts({
+        admitOrphanRemoval: (retired) => retired && remaining-- > 0,
+      });
+    };
+
+    const first = await sweep();
+    expect(first.snapshotsPruned).toBe(0);
+    expect(first.retiredCheckoutPaths).toEqual([held.path]);
+    expect(first.issues).toContainEqual(
+      expect.objectContaining({ id: ready.id, stage: "snapshots", outcome: "deferred" }),
+    );
+    expect(getRegistryWorktree(env, ready.id)?.snapshotRef).toBeTruthy();
+
+    expect((await sweep()).snapshotsPruned).toBe(1);
+    expect(getRegistryWorktree(env, ready.id)).toBeUndefined();
+    expect(getRegistryWorktree(env, held.id)?.gcProtection).toBeTruthy();
+    expect(await fs.readFile(file, "utf8")).toBe("unrecovered data");
+  });
+
+  it.each(["empty", "files", "symlink"] as const)(
+    "finishes empty retired checkouts and remembers %s retention holds across restart",
+    async (leftover) => {
+      const created = await materializeRegisteredFixture("retention-leftover");
+      const removed = await removeForExpiry(service, created);
+      await git(repo, "update-ref", `refs/heads/${created.branch}`, "HEAD");
+      await updateRegistryWorktree(env, created.id, {
+        removedAt: Date.now() - SNAPSHOT_RETENTION_MS - 1,
+      });
+      const external = path.join(root, "external");
+      await fs.mkdir(external);
+      await fs.writeFile(path.join(external, "keep.txt"), "unowned data");
+      if (leftover === "symlink") {
+        await fs.mkdir(path.dirname(created.path), { recursive: true });
+        await fs.symlink(external, created.path, "dir");
+      } else {
+        await fs.mkdir(created.path, { recursive: true });
+        if (leftover === "files") {
+          await fs.writeFile(path.join(created.path, "keep.txt"), "unrecovered data");
+        }
+      }
+      const first = await service.gc();
+      if (leftover !== "empty") {
+        expect(first).toMatchObject({
+          snapshotsPruned: 0,
+          failedCount: 0,
+          retiredCheckoutPaths: [created.path],
+        });
+        expect(getRegistryWorktree(env, created.id)?.gcProtection).toContain(
+          "recovery and branch preserved",
+        );
+        expect(await git(repo, "rev-parse", "--verify", removed.snapshotRef!)).toBeTruthy();
+        expect(await git(repo, "rev-parse", "--verify", created.branch)).toBeTruthy();
+        if (leftover === "files") {
+          expect(await fs.readFile(path.join(created.path, "keep.txt"), "utf8")).toBe(
+            "unrecovered data",
+          );
+          await fs.unlink(path.join(created.path, "keep.txt"));
+        } else {
+          await fs.unlink(created.path);
+          await fs.mkdir(created.path);
+        }
+        await closeOpenClawStateDatabaseAsync();
+        closeOpenClawStateDatabaseForTest();
+        service = new ManagedWorktreeService({ env });
+        expect(await service.gc()).toMatchObject({
+          snapshotsPruned: 0,
+          failedCount: 0,
+          retiredCheckoutPaths: [created.path],
+        });
+        expect((await fs.stat(created.path)).isDirectory()).toBe(true);
+        const retired = path.join(
+          path.dirname(created.path),
+          `.openclaw-removing-${created.id}.01234567-89ab-4def-8abc-0123456789ab`,
+        );
+        await fs.mkdir(retired);
+        await fs.writeFile(path.join(retired, "captured"), "pending deletion");
+        const held = await service.gc({ automatic: true });
+        expect(held).toMatchObject({
+          orphansDeleted: 0,
+          snapshotsPruned: 0,
+          retiredCheckoutPaths: [retired, created.path],
+        });
+        expect(held.issues).toContainEqual(
+          expect.objectContaining({
+            id: created.id,
+            stage: "snapshots",
+            outcome: "deferred",
+            reason: getRegistryWorktree(env, created.id)?.gcProtection,
+          }),
+        );
+        expect(await fs.readFile(path.join(retired, "captured"), "utf8")).toBe("pending deletion");
+        expect(await service.gc({ retryDeferred: true })).toMatchObject({
+          orphansDeleted: 1,
+          snapshotsPruned: 1,
+        });
+        await expect(fs.stat(retired)).rejects.toMatchObject({ code: "ENOENT" });
+      } else {
+        expect(first.snapshotsPruned).toBe(1);
+      }
+      await expect(fs.lstat(created.path)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(getRegistryWorktree(env, created.id)).toBeUndefined();
+      expect(
+        await git(
+          repo,
+          "for-each-ref",
+          "--format=%(refname)",
+          removed.snapshotRef!,
+          `refs/heads/${created.branch}`,
+        ),
+      ).toBe("");
+      expect(await fs.readFile(path.join(external, "keep.txt"), "utf8")).toBe("unowned data");
+      expect((await service.gc()).snapshotsPruned).toBe(0);
+    },
+  );
+
+  it("preserves expired recovery refs when the removal pin is locked", async () => {
+    const created = await materializeDownstreamFixture("locked-expiry-pin");
+    const removed = await removeForExpiry(service, created);
+    const snapshotRef = removed.snapshotRef!;
+    const snapshot = await git(repo, "rev-parse", snapshotRef);
+    const pendingRef = `refs/openclaw/removals/${created.id}`;
+    await git(repo, "update-ref", pendingRef, snapshot);
+    await git(repo, "pack-refs", "--all");
+    const lock = path.join(repo, ".git", `${pendingRef}.lock`);
+    await fs.mkdir(path.dirname(lock), { recursive: true });
+    await fs.writeFile(lock, "", { flag: "wx" });
+    await updateRegistryWorktree(env, created.id, {
+      removedAt: Date.now() - SNAPSHOT_RETENTION_MS - 1,
+    });
+    try {
+      expect((await service.gc()).snapshotsPruned).toBe(0);
+      expect(getRegistryWorktree(env, created.id)?.snapshotRef).toBe(snapshotRef);
+      expect(await git(repo, "rev-parse", "--verify", snapshotRef)).toBe(snapshot);
+      expect(await git(repo, "rev-parse", "--verify", pendingRef)).toBe(snapshot);
+    } finally {
+      await fs.unlink(lock);
+    }
+    expect((await service.gc()).snapshotsPruned).toBe(1);
     expect(getRegistryWorktree(env, created.id)).toBeUndefined();
-    await expect(git(repo, "show-ref", "--verify", removed.snapshotRef!)).rejects.toThrow();
+    expect(await git(repo, "for-each-ref", "--format=%(refname)", snapshotRef, pendingRef)).toBe(
+      "",
+    );
   });
 
   it("does not restore a snapshot while garbage collection is expiring it", async () => {
+    useInProcessWorktreeCapacityTransport();
     const disk = fsSync.statfsSync(root);
-    const diskSpace = vi.spyOn(fsSync, "statfsSync").mockReturnValue({
-      type: disk.type,
-      files: disk.files,
-      frsize: disk.frsize,
-      ffree: disk.ffree,
-      bsize: 4096,
-      blocks: 1024 ** 4 / 4096,
-      bavail: (100 * 1024 ** 3) / 4096,
-      bfree: (100 * 1024 ** 3) / 4096,
-    });
+    const diskSpace = vi
+      .spyOn(fsSync, "statfsSync")
+      .mockReturnValue(createWorktreeCapacityStatfs(disk, 100 * 1024 ** 3));
     service = new ManagedWorktreeService({
       env,
-      now: () => now,
       getConfig: () => ({ worktreeAcceleration: false }),
     });
     const created = await materializeDownstreamFixture("restoring-expired");
     await fs.writeFile(path.join(created.path, "README.md"), "saved edit\n");
-    const removed = await service.remove({ id: created.id, reason: "retention" });
-    now += SNAPSHOT_RETENTION_MS + 1;
+    const removed = await removeForExpiry(service, created);
+    await updateRegistryWorktree(env, created.id, {
+      removedAt: Date.now() - SNAPSHOT_RETENTION_MS - 1,
+    });
     const deleting = createDeferred();
     const resume = createDeferred();
     const realGit = worktreeGit.requireGit;
     const blockedDeletion = vi
       .spyOn(worktreeGit, "requireGit")
       .mockImplementation(async (cwd, args, options) => {
-        if (args[0] === "update-ref" && args[1] === "-d" && args[2] === removed.snapshotRef) {
+        if (
+          args[0] === "update-ref" &&
+          options?.input?.toString().includes(`delete ${removed.snapshotRef}\0`)
+        ) {
           deleting.resolve();
           await resume.promise;
         }

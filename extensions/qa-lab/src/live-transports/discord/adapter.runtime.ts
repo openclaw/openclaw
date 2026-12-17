@@ -1,25 +1,34 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { toStringifiedError } from "openclaw/plugin-sdk/error-runtime";
 import type { QaRunnerCliRegistration } from "openclaw/plugin-sdk/qa-runner-runtime";
+import { sleep } from "openclaw/plugin-sdk/runtime-env";
+import { createQaPollingErrorState } from "../../qa-transport.js";
+import { releaseQaCredentialLease } from "../shared/credential-lease-cleanup.js";
 import {
   acquireQaCredentialLease,
   startQaCredentialLeaseHeartbeat,
 } from "../shared/credential-lease.runtime.js";
 import { createDiscordChannelE2eSession, type DiscordChannelE2eSession } from "./channel-e2e.js";
-import { discordQaScenarioSupport } from "./discord-live.runtime.js";
+import type { DiscordUser } from "./discord-live.evidence.js";
+import {
+  buildDiscordQaConfig,
+  getCurrentDiscordUser,
+  pollChannelMessages,
+  sendChannelMessage,
+  parseDiscordQaCredentialPayload,
+  resolveDiscordQaRuntimeEnv,
+  waitForDiscordChannelRunning,
+} from "./discord-live.runtime.js";
 import { createDiscordQaScenarioEnvironment } from "./scenario-environment.js";
 
 type AdapterFactory = NonNullable<QaRunnerCliRegistration["adapterFactory"]>;
-type FactoryContext = Parameters<AdapterFactory["create"]>[0];
 type AdapterDefinition = Awaited<ReturnType<AdapterFactory["create"]>>;
 
 function discordSnowflakeForTimestamp(timestampMs: number) {
-  // Seed the cursor at adapter startup so old channel history is not replayed into the QA bus.
   return (BigInt(timestampMs - 1_420_070_400_000) << 22n).toString();
 }
 
 export async function createDiscordQaTransportAdapter(
-  context: FactoryContext,
+  context: Parameters<AdapterFactory["create"]>[0],
 ): Promise<AdapterDefinition> {
   const options = context.adapterOptions ?? {};
   const lease = await acquireQaCredentialLease({
@@ -27,22 +36,18 @@ export async function createDiscordQaTransportAdapter(
     source: options.credentialSource,
     role: options.credentialRole,
     cwd: options.repoRoot,
-    resolveEnvPayload: () => discordQaScenarioSupport.testing.resolveDiscordQaRuntimeEnv(),
-    parsePayload: discordQaScenarioSupport.testing.parseDiscordQaCredentialPayload,
+    resolveEnvPayload: () => resolveDiscordQaRuntimeEnv(),
+    parsePayload: parseDiscordQaCredentialPayload,
   });
   const heartbeat = startQaCredentialLeaseHeartbeat(lease);
   const runtimeEnv = lease.payload;
-  let driverIdentity: Awaited<
-    ReturnType<typeof discordQaScenarioSupport.testing.getCurrentDiscordUser>
-  >;
-  let sutIdentity: Awaited<
-    ReturnType<typeof discordQaScenarioSupport.testing.getCurrentDiscordUser>
-  >;
+  let driverIdentity: DiscordUser;
+  let sutIdentity: DiscordUser;
   try {
     heartbeat.throwIfFailed();
     [driverIdentity, sutIdentity] = await Promise.all([
-      discordQaScenarioSupport.testing.getCurrentDiscordUser(runtimeEnv.driverBotToken),
-      discordQaScenarioSupport.testing.getCurrentDiscordUser(runtimeEnv.sutBotToken),
+      getCurrentDiscordUser(runtimeEnv.driverBotToken),
+      getCurrentDiscordUser(runtimeEnv.sutBotToken),
     ]);
     heartbeat.throwIfFailed();
     if (driverIdentity.id === sutIdentity.id) {
@@ -52,11 +57,7 @@ export async function createDiscordQaTransportAdapter(
       throw new Error("Discord QA SUT application id must match the SUT bot user id.");
     }
   } catch (error) {
-    try {
-      await heartbeat.stop();
-    } finally {
-      await lease.release();
-    }
+    await releaseQaCredentialLease(lease, heartbeat);
     throw error;
   }
   const accountId = options.sutAccountId?.trim() || "sut";
@@ -71,13 +72,10 @@ export async function createDiscordQaTransportAdapter(
   };
   const waitReady: AdapterDefinition["waitReady"] = async ({ gateway }) => {
     assertActive();
-    await discordQaScenarioSupport.testing.waitForDiscordChannelRunning(
-      gateway as never,
-      accountId,
-    );
+    await waitForDiscordChannelRunning(gateway as never, accountId);
     assertActive();
   };
-  let pollingError: Error | undefined;
+  const pollingError = createQaPollingErrorState(() => stopped);
   let afterSnowflake = discordSnowflakeForTimestamp(Date.now());
   const polling = (async () => {
     for (;;) {
@@ -86,17 +84,11 @@ export async function createDiscordQaTransportAdapter(
       }
       try {
         assertActive();
-        const observed: Parameters<
-          typeof discordQaScenarioSupport.testing.pollChannelMessages
-        >[0]["observedMessages"] = [];
-        const matched = await discordQaScenarioSupport.testing.pollChannelMessages({
+        const matched = await pollChannelMessages({
           token: runtimeEnv.driverBotToken,
           channelId: runtimeEnv.channelId,
           afterSnowflake,
           timeoutMs: 1_500,
-          observedMessages: observed,
-          observationScenarioId: "adapter",
-          observationScenarioTitle: "Discord adapter",
           predicate: (message: { senderId: string }) => message.senderId === sutIdentity.id,
         });
         assertActive();
@@ -113,15 +105,9 @@ export async function createDiscordQaTransportAdapter(
           throw error;
         }
       }
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, 250);
-      });
+      await sleep(250);
     }
-  })().catch((error: unknown) => {
-    if (!stopped) {
-      pollingError = toStringifiedError(error);
-    }
-  });
+  })().catch(pollingError.capture);
   const scenarioEnvironment = createDiscordQaScenarioEnvironment({
     accountId,
     driverIdentity,
@@ -137,9 +123,7 @@ export async function createDiscordQaTransportAdapter(
     ...(options.agentE2e ? { whenUnhealthy: heartbeat.whenFailed } : {}),
     assertTransportHealthy() {
       assertActive();
-      if (pollingError) {
-        throw pollingError;
-      }
+      pollingError.assertHealthy();
       activeE2eSession?.assertHealthy();
     },
     async sendInbound(input) {
@@ -153,20 +137,16 @@ export async function createDiscordQaTransportAdapter(
           mention: input.text.includes("@openclaw"),
         });
         assertActive();
-        return await context.messages.addInboundMessage({
-          ...input,
-          accountId,
-          senderId: driverIdentity.id,
-        });
+      } else {
+        const text = input.text.replaceAll("@openclaw", `<@${runtimeEnv.sutApplicationId}>`);
+        const sent = await sendChannelMessage(
+          runtimeEnv.driverBotToken,
+          runtimeEnv.channelId,
+          text,
+        );
+        assertActive();
+        afterSnowflake = sent.id;
       }
-      const text = input.text.replaceAll("@openclaw", `<@${runtimeEnv.sutApplicationId}>`);
-      const sent = await discordQaScenarioSupport.testing.sendChannelMessage(
-        runtimeEnv.driverBotToken,
-        runtimeEnv.channelId,
-        text,
-      );
-      assertActive();
-      afterSnowflake = sent.id;
       return await context.messages.addInboundMessage({
         ...input,
         accountId,
@@ -175,7 +155,7 @@ export async function createDiscordQaTransportAdapter(
     },
     resetTransport: () => undefined,
     createGatewayConfig: () =>
-      discordQaScenarioSupport.testing.buildDiscordQaConfig({} as OpenClawConfig, {
+      buildDiscordQaConfig({} as OpenClawConfig, {
         guildId: runtimeEnv.guildId,
         channelId: runtimeEnv.channelId,
         driverBotId: driverIdentity.id,

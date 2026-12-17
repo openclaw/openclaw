@@ -1,6 +1,3 @@
-/**
- * Resolves memory-search source, sync, and ranking configuration.
- */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../config/config.js";
 import {
@@ -17,7 +14,25 @@ import { runtimeMemorySecretOwnerId } from "../secrets/runtime-memory-secret-own
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { clampNumber } from "../utils.js";
 import { resolveAgentConfig } from "./agent-scope.js";
-import { resolveMemorySearchSourcePolicy } from "./memory-search-source-policy.js";
+
+type MemorySearchSource = "memory" | "sessions";
+
+const DEFAULT_SOURCES: MemorySearchSource[] = ["memory"];
+
+function normalizeSources(
+  sources: readonly MemorySearchSource[] | undefined,
+  sessionMemoryEnabled: boolean,
+): MemorySearchSource[] {
+  const input = sources?.length ? sources : DEFAULT_SOURCES;
+  const normalized = [
+    ...new Set(
+      input.filter(
+        (source) => source === "memory" || (source === "sessions" && sessionMemoryEnabled),
+      ),
+    ),
+  ];
+  return normalized.length > 0 ? normalized : [...DEFAULT_SOURCES];
+}
 
 type ProducedMemorySearchConfig = NonNullable<ReturnType<typeof produceMemorySearchConfig>>;
 
@@ -25,16 +40,20 @@ export type ResolvedMemorySearchConfig = Omit<
   ProducedMemorySearchConfig,
   | "cache"
   | "documentInputType"
+  | "inputFormat"
   | "inputType"
   | "local"
   | "outputDimensionality"
   | "queryInputType"
+  | "queryInstruction"
   | "remote"
   | "store"
   | "sync"
 > & {
+  inputFormat?: { query: string; document: string };
   inputType?: string;
   queryInputType?: string;
+  queryInstruction?: string;
   documentInputType?: string;
   outputDimensionality?: number;
   cache: Omit<ProducedMemorySearchConfig["cache"], "maxEntries"> & { maxEntries?: number };
@@ -45,6 +64,7 @@ export type ResolvedMemorySearchConfig = Omit<
   };
   remote?: Omit<Partial<NonNullable<ProducedMemorySearchConfig["remote"]>>, "batch"> & {
     batch?: NonNullable<ProducedMemorySearchConfig["remote"]>["batch"];
+    /** @deprecated Ignored; retained for SDK source compatibility until the next major. */
     nonBatchConcurrency?: number;
   };
   store: Omit<ProducedMemorySearchConfig["store"], "vector"> & {
@@ -59,41 +79,37 @@ export type ResolvedMemorySearchConfig = Omit<
 
 export type ResolvedMemorySearchSyncConfig = ResolvedMemorySearchConfig["sync"];
 
-const DEFAULT_CHUNK_TOKENS = 400;
-const DEFAULT_CHUNK_OVERLAP = 80;
-const DEFAULT_WATCH_DEBOUNCE_MS = 1500;
-const DEFAULT_SESSION_DELTA_BYTES = 100_000;
-const DEFAULT_SESSION_DELTA_MESSAGES = 50;
 const DEFAULT_MAX_RESULTS = 6;
 const DEFAULT_MIN_SCORE = 0.35;
-const DEFAULT_HYBRID_ENABLED = true;
-const DEFAULT_HYBRID_VECTOR_WEIGHT = 0.7;
-const DEFAULT_HYBRID_TEXT_WEIGHT = 0.3;
-const DEFAULT_HYBRID_CANDIDATE_MULTIPLIER = 4;
-const DEFAULT_MMR_ENABLED = true;
-const DEFAULT_MMR_LAMBDA = 0.7;
-const DEFAULT_TEMPORAL_DECAY_ENABLED = true;
-const DEFAULT_TEMPORAL_DECAY_HALF_LIFE_DAYS = 30;
 const DEFAULT_CACHE_ENABLED = true;
-// LRU bound for the embedding cache. #111382 purged the operator knob but left the
-// built-in default unset, so pruneEmbeddingCacheIfNeeded early-returns and the cache grows
-// without limit. Must stay above a typical live chunk count: a cap below the working set
-// evicts rows the next sync needs and forces paid re-embedding.
 const DEFAULT_CACHE_MAX_ENTRIES = 50_000;
 const DEFAULT_MEMORY_EMBEDDING_PROVIDER = "openai";
-const DEFAULT_REMOTE_BATCH_POLL_INTERVAL_MS = 2_000;
-const DEFAULT_REMOTE_BATCH_TIMEOUT_MINUTES = 60;
+
+export function resolveMemorySearchProviderId(provider?: string): string {
+  const configured = provider?.trim();
+  if (configured?.toLowerCase() === "none") {
+    return "none";
+  }
+  return configured && configured.toLowerCase() !== "auto"
+    ? configured
+    : DEFAULT_MEMORY_EMBEDDING_PROVIDER;
+}
+
+export function isSameMemorySearchProvider(left?: string, right?: string): boolean {
+  const canonical = (id?: string) => {
+    const normalized = resolveMemorySearchProviderId(normalizeProviderId(id ?? ""));
+    return normalized === "google" ? "gemini" : normalized;
+  };
+  return canonical(left) === canonical(right);
+}
 
 function getConfiguredMemoryEmbeddingProvider(providerId: string, cfg: OpenClawConfig) {
-  // `none` is the built-in FTS-only sentinel, never a plugin capability.
-  // Avoid cold plugin discovery when semantic memory is intentionally disabled.
   if (normalizeProviderId(providerId) === "none") {
     return undefined;
   }
   return getMemoryEmbeddingProvider(providerId, cfg);
 }
 
-/** Resolves source and query settings without loading an embedding provider runtime. */
 export function resolveMemorySearchIndexConfig(cfg: OpenClawConfig, agentId: string) {
   const defaults = cfg.memory?.search;
   const overrides = resolveAgentConfig(cfg, agentId)?.memory?.search;
@@ -106,20 +122,36 @@ export function resolveMemorySearchIndexConfig(cfg: OpenClawConfig, agentId: str
   const configuredSessionMemory =
     overrides?.experimental?.sessionMemory ?? defaults?.experimental?.sessionMemory ?? false;
   const configuredSources = overrides?.sources ?? defaults?.sources;
-  const { sessionMemory, searchSources, sources } = resolveMemorySearchSourcePolicy({
-    configuredSources,
-    rememberAcrossConversations,
-    configuredSessionMemory,
-  });
+  const sessionMemory = rememberAcrossConversations || configuredSessionMemory;
+  const searchSources = normalizeSources(configuredSources, sessionMemory);
+  const sources = normalizeSources(
+    rememberAcrossConversations ? [...searchSources, "sessions"] : configuredSources,
+    sessionMemory,
+  );
+  const sessionSourceExcluded =
+    configuredSources?.includes("sessions") === true && !searchSources.includes("sessions");
   return {
     enabled,
     rememberAcrossConversations,
     sources,
     searchSources,
+    sessionSourceExcluded,
     extraPaths: normalizeConfiguredMemoryExtraPaths([
       ...(defaults?.extraPaths ?? []),
       ...(overrides?.extraPaths ?? []),
     ]),
+    excludePaths: [
+      ...new Set(
+        [...(defaults?.excludePaths ?? []), ...(overrides?.excludePaths ?? [])].flatMap((entry) => {
+          const pattern = entry
+            .trim()
+            .replaceAll("\\", "/")
+            .replace(/^\.?\//, "")
+            .replace(/\/$/, "/**");
+          return pattern ? [pattern] : [];
+        }),
+      ),
+    ],
     query: {
       maxResults:
         overrides?.query?.maxResults ?? defaults?.query?.maxResults ?? DEFAULT_MAX_RESULTS,
@@ -129,18 +161,12 @@ export function resolveMemorySearchIndexConfig(cfg: OpenClawConfig, agentId: str
         1,
       ),
       hybrid: {
-        enabled: DEFAULT_HYBRID_ENABLED,
-        vectorWeight: DEFAULT_HYBRID_VECTOR_WEIGHT,
-        textWeight: DEFAULT_HYBRID_TEXT_WEIGHT,
-        candidateMultiplier: DEFAULT_HYBRID_CANDIDATE_MULTIPLIER,
-        mmr: {
-          enabled: DEFAULT_MMR_ENABLED,
-          lambda: DEFAULT_MMR_LAMBDA,
-        },
-        temporalDecay: {
-          enabled: DEFAULT_TEMPORAL_DECAY_ENABLED,
-          halfLifeDays: DEFAULT_TEMPORAL_DECAY_HALF_LIFE_DAYS,
-        },
+        enabled: true,
+        vectorWeight: 0.7,
+        textWeight: 0.3,
+        candidateMultiplier: 4,
+        mmr: { enabled: true, lambda: 0.7 },
+        temporalDecay: { enabled: true, halfLifeDays: 30 },
       },
     },
     experimental: { sessionMemory },
@@ -155,119 +181,122 @@ function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
   }
   const defaults = cfg.memory?.search;
   const overrides = resolveAgentConfig(cfg, agentId)?.memory?.search;
-  const rawProvider = overrides?.provider ?? defaults?.provider;
-  const provider =
-    rawProvider?.trim() === "auto"
-      ? DEFAULT_MEMORY_EMBEDDING_PROVIDER
-      : rawProvider?.trim() || DEFAULT_MEMORY_EMBEDDING_PROVIDER;
+  const provider = resolveMemorySearchProviderId(overrides?.provider ?? defaults?.provider);
   const primaryAdapter = getConfiguredMemoryEmbeddingProvider(provider, cfg);
+  const sameProvider = isSameMemorySearchProvider(provider, defaults?.provider);
+  const providerDefaults = sameProvider ? defaults : undefined;
   const defaultRemote = defaults?.remote;
   const overrideRemote = overrides?.remote;
-  const fallback = overrides?.fallback ?? defaults?.fallback ?? "none";
+  const inheritedRemote =
+    sameProvider || (overrideRemote?.baseUrl === undefined && defaultRemote?.baseUrl?.trim())
+      ? defaultRemote
+      : undefined;
+  const configuredFallback = overrides?.fallback ?? defaults?.fallback ?? "none";
+  const fallback = configuredFallback.toLowerCase() === "none" ? "none" : configuredFallback;
   const fallbackAdapter =
     normalizeProviderId(provider) !== "none" && fallback && fallback !== "none"
       ? getConfiguredMemoryEmbeddingProvider(fallback, cfg)
       : undefined;
-  const hasRemoteConfig = Boolean(
-    overrideRemote?.baseUrl ||
-    overrideRemote?.apiKey ||
-    overrideRemote?.headers ||
-    defaultRemote?.baseUrl ||
-    defaultRemote?.apiKey ||
-    defaultRemote?.headers ||
-    false,
+  const hasRemoteConfig = [overrideRemote, defaultRemote].some(
+    (remote) => remote?.baseUrl || remote?.apiKey || remote?.headers,
   );
   const includeRemote =
     hasRemoteConfig ||
     primaryAdapter?.transport !== "local" ||
     fallbackAdapter?.transport === "remote";
-  const batch = {
-    enabled: overrideRemote?.batch?.enabled ?? defaultRemote?.batch?.enabled ?? false,
-    wait: true,
-    concurrency: 2,
-    pollIntervalMs: DEFAULT_REMOTE_BATCH_POLL_INTERVAL_MS,
-    timeoutMinutes: DEFAULT_REMOTE_BATCH_TIMEOUT_MINUTES,
-  };
   const remote = includeRemote
     ? {
-        baseUrl: overrideRemote?.baseUrl ?? defaultRemote?.baseUrl,
-        apiKey: overrideRemote?.apiKey ?? defaultRemote?.apiKey,
-        headers: overrideRemote?.headers ?? defaultRemote?.headers,
-        batch,
+        baseUrl: overrideRemote?.baseUrl ?? inheritedRemote?.baseUrl,
+        apiKey: overrideRemote?.apiKey ?? inheritedRemote?.apiKey,
+        headers: overrideRemote?.headers ?? inheritedRemote?.headers,
+        batch: {
+          enabled: overrideRemote?.batch?.enabled ?? defaultRemote?.batch?.enabled ?? false,
+          wait: true,
+          concurrency: 2,
+          pollIntervalMs: 2_000,
+          timeoutMinutes: 60,
+        },
       }
     : undefined;
-  const model = overrides?.model ?? defaults?.model ?? primaryAdapter?.defaultModel ?? "";
-  const inputType = overrides?.inputType?.trim() || defaults?.inputType?.trim() || undefined;
+  const inputType =
+    overrides?.inputType?.trim() || providerDefaults?.inputType?.trim() || undefined;
   const queryInputType =
-    overrides?.queryInputType?.trim() || defaults?.queryInputType?.trim() || undefined;
+    overrides?.queryInputType?.trim() || providerDefaults?.queryInputType?.trim() || undefined;
   const documentInputType =
-    overrides?.documentInputType?.trim() || defaults?.documentInputType?.trim() || undefined;
-  const outputDimensionality = overrides?.outputDimensionality ?? defaults?.outputDimensionality;
-  const local = {
-    modelPath: overrides?.local?.modelPath ?? defaults?.local?.modelPath,
-  };
-  const multimodal = normalizeMemoryMultimodalSettings({
+    overrides?.documentInputType?.trim() ||
+    providerDefaults?.documentInputType?.trim() ||
+    undefined;
+  const outputDimensionality =
+    overrides?.outputDimensionality ?? providerDefaults?.outputDimensionality;
+  const model = overrides?.model ?? providerDefaults?.model ?? primaryAdapter?.defaultModel ?? "";
+  const configuredMultimodal = normalizeMemoryMultimodalSettings({
     enabled: overrides?.multimodal?.enabled ?? defaults?.multimodal?.enabled,
     modalities: overrides?.multimodal?.modalities ?? defaults?.multimodal?.modalities,
     maxFileBytes: overrides?.multimodal?.maxFileBytes ?? defaults?.multimodal?.maxFileBytes,
   });
-  const vector = {
-    enabled: overrides?.store?.vector?.enabled ?? defaults?.store?.vector?.enabled ?? true,
-    extensionPath:
-      overrides?.store?.vector?.extensionPath ?? defaults?.store?.vector?.extensionPath,
-  };
-  const fts = {
-    tokenizer: overrides?.store?.fts?.tokenizer ?? defaults?.store?.fts?.tokenizer ?? "unicode61",
-  };
-  const store = {
-    driver: "sqlite" as const,
-    databasePath: resolveOpenClawAgentSqlitePath({ agentId, env: process.env }),
-    fts,
-    vector,
-  };
-  const chunking = {
-    tokens: DEFAULT_CHUNK_TOKENS,
-    overlap: DEFAULT_CHUNK_OVERLAP,
-  };
-  const cache = {
-    enabled: overrides?.cache?.enabled ?? defaults?.cache?.enabled ?? DEFAULT_CACHE_ENABLED,
-    maxEntries: DEFAULT_CACHE_MAX_ENTRIES,
-  };
-
-  const resolved = {
+  const configuredMediaActive = isMemoryMultimodalEnabled(configuredMultimodal);
+  const supportedMedia =
+    configuredMediaActive &&
+    primaryAdapter &&
+    (primaryAdapter.mediaModalities?.({ model }) ??
+      (primaryAdapter.supportsMultimodalEmbeddings?.({ model }) ? ["image", "audio"] : []));
+  const skippedModalities = supportedMedia
+    ? configuredMultimodal.modalities.filter((modality) => !supportedMedia.includes(modality))
+    : [];
+  const allowPartial = overrides?.multimodal?.allowPartial ?? defaults?.multimodal?.allowPartial;
+  if (skippedModalities.length && !allowPartial) {
+    throw new Error(
+      `memory.search.multimodal requires a provider adapter that supports multimodal embeddings for the configured model. Unsupported modalities: ${skippedModalities.join(", ")}.`,
+    );
+  }
+  if (configuredMediaActive && fallback !== "none") {
+    throw new Error(
+      'memory.search.multimodal does not support memory.search.fallback. Set fallback to "none".',
+    );
+  }
+  const multimodal = skippedModalities.length
+    ? {
+        ...configuredMultimodal,
+        modalities: configuredMultimodal.modalities.filter(
+          (modality) => !skippedModalities.includes(modality),
+        ),
+        skippedModalities,
+      }
+    : configuredMultimodal;
+  return {
     ...indexConfig,
     multimodal,
     provider,
     remote,
     fallback,
     model,
+    inputFormat: overrides?.inputFormat ?? providerDefaults?.inputFormat,
     inputType,
     queryInputType,
+    queryInstruction:
+      (overrides?.queryInstruction ?? providerDefaults?.queryInstruction) || undefined,
     documentInputType,
     outputDimensionality,
-    local,
-    store,
-    chunking,
-    cache,
+    local: { modelPath: overrides?.local?.modelPath ?? defaults?.local?.modelPath },
+    store: {
+      driver: "sqlite" as const,
+      databasePath: resolveOpenClawAgentSqlitePath({ agentId, env: process.env }),
+      fts: {
+        tokenizer:
+          overrides?.store?.fts?.tokenizer ?? defaults?.store?.fts?.tokenizer ?? "unicode61",
+      },
+      vector: {
+        enabled: overrides?.store?.vector?.enabled ?? defaults?.store?.vector?.enabled ?? true,
+        extensionPath:
+          overrides?.store?.vector?.extensionPath ?? defaults?.store?.vector?.extensionPath,
+      },
+    },
+    chunking: { tokens: 400, overlap: 80 },
+    cache: {
+      enabled: overrides?.cache?.enabled ?? defaults?.cache?.enabled ?? DEFAULT_CACHE_ENABLED,
+      maxEntries: DEFAULT_CACHE_MAX_ENTRIES,
+    },
   };
-  const multimodalActive = isMemoryMultimodalEnabled(resolved.multimodal);
-  // Custom provider ids can map to a memory adapter through models.providers.<id>.api.
-  // Reuse the same config-aware adapter for defaults and multimodal validation.
-  if (
-    multimodalActive &&
-    primaryAdapter &&
-    !(primaryAdapter.supportsMultimodalEmbeddings?.({ model: resolved.model }) ?? false)
-  ) {
-    throw new Error(
-      "memory.search.multimodal requires a provider adapter that supports multimodal embeddings for the configured model.",
-    );
-  }
-  if (multimodalActive && resolved.fallback !== "none") {
-    throw new Error(
-      'memory.search.multimodal does not support memory.search.fallback. Set fallback to "none".',
-    );
-  }
-  return resolved;
 }
 
 export function resolveMemorySearchConfig(
@@ -282,12 +311,12 @@ function resolveSyncConfig() {
     onSessionStart: true,
     onSearch: true,
     watch: true,
-    watchDebounceMs: DEFAULT_WATCH_DEBOUNCE_MS,
+    watchDebounceMs: 1500,
     intervalMinutes: 0,
     embeddingBatchTimeoutSeconds: undefined,
     sessions: {
-      deltaBytes: DEFAULT_SESSION_DELTA_BYTES,
-      deltaMessages: DEFAULT_SESSION_DELTA_MESSAGES,
+      deltaBytes: 100_000,
+      deltaMessages: 50,
       postCompactionForce: true,
     },
   };

@@ -10,6 +10,9 @@ export type AgentDatabasePreflightStats = {
   schemaProcessCount: number;
   schemaInspectionCount: number;
   schemaSnapshotCount: number;
+  statePreflightMs?: number;
+  agentPreflightMs?: number;
+  stateSealCount?: number;
 };
 
 export type IncompatibleOpenClawDatabase = {
@@ -43,6 +46,7 @@ export type OpenClawDatabaseSchemaPreflight = {
   indeterminate: IndeterminateOpenClawDatabase[];
   agentRefusals?: AgentDatabaseAdmissionRefusal[];
   pendingMigrations?: Omit<IncompatibleOpenClawDatabase, "writerAppVersion">[];
+  readReadyAgentPaths?: string[];
   deferredSchemaPublications?: DeferredStateSchemaPublication[];
 };
 
@@ -74,19 +78,24 @@ export type OpenClawDatabaseSchemaPreflightOperation =
   | "gateway-restart"
   | "gateway-startup";
 
+export type StartupStateSchemaReader = () =>
+  | ReturnType<
+      typeof import("./openclaw-agent-schema-inspection-worker.js").createAgentSchemaInspectionWorker
+    >
+  | undefined;
+
 export type OpenClawDatabasePreflightOptions = {
+  takeStateSchemaReader?: StartupStateSchemaReader;
   env: NodeJS.ProcessEnv;
   onAgentDatabaseDiscovery?: (prepared: PreparedAgentDatabaseMigrationDiscovery) => void;
   onAgentInspection?: (stats: AgentDatabasePreflightStats) => void;
+  onRegisteredAgentDatabases?: (targets: readonly { agentId: string; path: string }[]) => void;
   scope?: "state";
   signal?: AbortSignal;
-  /** Updates use the isolated online reader; other inspections preserve source artifacts. */
   preserveSourceArtifacts?: boolean;
-  /** Omit for current-runtime checks; updates pass their complete target pair. */
   supportedVersions?: OpenClawSchemaVersions;
   verifyCurrentSchemaShape?: boolean;
   requireStartupMigrationReadiness?: boolean;
-  /** Consume this startup owner's unchanged compatibility headers once, never readiness proof. */
   reuseStartupSchemaPreparation?: boolean;
   configuredAgentDatabaseTargets?:
     | readonly { agentId: string; path: string }[]
@@ -94,6 +103,24 @@ export type OpenClawDatabasePreflightOptions = {
         registeredDatabases: readonly { agentId: string; path: string }[],
       ) => readonly { agentId: string; path: string }[]);
   configuredAgentDatabaseCandidatePaths?: readonly string[];
+  inspectHeldAgentDatabaseTargets?: readonly { agentId: string; path: string }[];
   agentAdmissionConfig?: OpenClawConfig;
   openStateSchemaReadAdmission?: OpenClawStateSchemaReadAdmission;
 };
+
+export type OpenClawDatabaseReadinessOptions = {
+  takeStateSchemaReader?: StartupStateSchemaReader;
+  env: NodeJS.ProcessEnv;
+  onAgentInspection?: (stats: AgentDatabasePreflightStats) => void;
+  onRegisteredAgentDatabases?: OpenClawDatabasePreflightOptions["onRegisteredAgentDatabases"];
+} & (
+  | {
+      operation: "doctor";
+      configuredAgentDatabaseTargets: readonly { agentId: string; path: string }[];
+      config?: OpenClawConfig;
+      onDeferredSchemaPublication?: (publication: DeferredStateSchemaPublication) => void;
+      onVerified?: (schemas: OpenClawDatabaseSchemaPreflight) => void;
+    }
+  | { operation: "gateway-restart"; config?: OpenClawConfig }
+  | { operation: "gateway-startup"; config: OpenClawConfig }
+);

@@ -1,26 +1,35 @@
-/** Transport-independent CLI node-host runtime shared by Gateway and app workers. */
-import type { CloudflareAccessCredentials } from "../../packages/gateway-client/src/cloudflare-access.js";
 import type { OpenClawConfig } from "../config/config.js";
-import { getRuntimeConfig } from "../config/config.js";
+import { captureRuntimeConfigAsyncReader } from "../config/config.js";
+import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { NODE_CLAUDE_SKILLS_MESSAGE_BYTES } from "../infra/node-claude-skill-protocol.js";
 import {
   NODE_AGENT_CLI_CLAUDE_RUN_COMMAND,
   NODE_DUPLEX_INVOKE_IDLE_TIMEOUT_MS,
+  NODE_WORKER_BUNDLE_INSTALL_COMMAND,
+  NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
+  NODE_WORKER_WORKSPACE_PREPARE_COMMAND,
 } from "../infra/node-commands.js";
 import { createNodeDuplexEndpoint } from "../infra/node-duplex-framing.js";
 import type { NodeWorkerCapacitySnapshot } from "../infra/node-runner-inventory.js";
 import { ensureOpenClawCliOnPath } from "../infra/path-env.js";
 import { ensureTerminalUploadCleanup } from "../infra/terminal-file-upload.js";
 import { logDebug } from "../logger.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { OpenClawPluginNodeHostCommandIo } from "../plugins/types.js";
 import type { OpenClawPluginNodeHostCommandContext } from "../plugins/types.node-host.js";
 import { BoundedBuffer } from "../shared/bounded-buffer.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { NODE_DESKTOP_STREAM_COMMAND } from "../shared/node-desktop-stream.js";
+import {
+  NODE_WORKER_EXECUTION_ENV,
+  parseNodeExecutionContext,
+} from "../worker/node-execution-context.js";
+import type { NodeWorkerProcessesChanged } from "../worker/worker-process-observation.js";
 import { createNodeInvokeResponder, type NodeHostClient } from "./client.js";
 import { resolveNodeDesktopHostConfig } from "./desktop-stream-command.js";
 import { requestsClaudeNodeSkillRuntime } from "./invoke-agent-cli-claude-params.js";
 import { handleInvoke, type NodeInvokeRequestPayload } from "./invoke.js";
+import { listEnabledNodeHostMcpServers } from "./mcp-server-config.js";
 import { startNodeHostMcpManager, type NodeHostMcpManager } from "./mcp.js";
 import { buildNodeEventParams } from "./node-event-params.js";
 import {
@@ -32,7 +41,14 @@ import { createNodeInvokeProgressWriter } from "./node-invoke-progress.js";
 import { NodeWorkerBundleInstaller } from "./node-worker-bundle-installer.js";
 import { resolveNodeWorkerContainerEngine } from "./node-worker-container-engine.js";
 import { NodeWorkerContainerContextMismatchError } from "./node-worker-container-lifecycle.js";
+import {
+  captureNodeWorkerManagedIdentityTransport,
+  captureNodeWorkerPlatformTrust,
+} from "./node-worker-environment.js";
+import { NodeWorkerMcpPolicy } from "./node-worker-mcp.js";
+import { snapshotNodeWorkerNativeInference } from "./node-worker-native-inference.js";
 import { createNodeWorkerSupervisor } from "./node-worker-supervisor.js";
+import type { NodeWorkerTransferGateway } from "./node-worker-transfer-client.js";
 import { NodeWorkerWorkspaceRuntime } from "./node-worker-workspace.js";
 import {
   ensureNodeHostPluginRegistry,
@@ -43,6 +59,7 @@ import {
   watchRegisteredNodeHostCommandAvailability,
 } from "./plugin-node-host.js";
 import {
+  requireRequestedCommands,
   buildNodeHostManifest,
   createNodeHostInventory,
   sameNodeHostManifest,
@@ -50,43 +67,43 @@ import {
   type NodeHostInventory,
 } from "./runtime-manifest.js";
 import { resolveExecutableTrustPathFromEnv, SkillBinsCache } from "./runtime-skill-bins.js";
-import { createNodeHostUpdatePause } from "./runtime-update-pause.js";
 import { scanNodeHostedSkills } from "./skills.js";
 export type { NodeHostInventory } from "./runtime-manifest.js";
 
 const DEFAULT_NODE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 const WORKER_INITIALIZATION_RETRY_MS = 5_000;
+const workerLog = createSubsystemLogger("node/worker");
 
-type PreparedNodeHostRuntime = {
-  manifest: NodeHostManifest;
-  workerHostingEnabled: boolean;
-  preparedWorkspacesEnabled: boolean;
-  restrictedSurface?: true;
-  workerHostingDisabledReason?: string;
-  initialInventory: NodeHostInventory;
-  start(params: {
-    client: NodeHostClient;
-    onInventoryChanged?: (inventory: NodeHostInventory) => void;
-    onManifestChanged?: (manifest: NodeHostManifest) => void;
-    onRunnerCapacityChanged?: (capacity: NodeWorkerCapacitySnapshot) => void;
-    onWorkerHostingDisabled?: (reason: string) => void;
-  }): ActiveNodeHostRuntime;
-};
-
-type ActiveNodeHostRuntime = {
-  invoke(frame: NodeInvokeRequestPayload): Promise<void>;
-  handleInput(invokeId: string, seq: number, payloadJSON: string): void;
-  cancel(invokeId: string): void;
-  cancelAll(): void;
-  tryPauseForUpdate(): Promise<boolean>;
-  resumeAfterUpdate(): void;
-  updateGatewayConnection(connection?: {
-    url: string;
-    tlsFingerprint?: string;
-    cloudflareAccess?: CloudflareAccessCredentials;
-  }): void;
-  close(): Promise<void>;
-};
+function createNodeHostUpdatePause(params: {
+  hasLocalActiveWork: () => boolean;
+  hasWorkerActiveWork: () => Promise<boolean> | undefined;
+}) {
+  let updatePause = false;
+  return {
+    get isPaused() {
+      return updatePause;
+    },
+    async tryPauseForUpdate(this: void) {
+      if (updatePause || params.hasLocalActiveWork()) {
+        return false;
+      }
+      updatePause = true;
+      let admitted = false;
+      try {
+        const workerBusy = await params.hasWorkerActiveWork();
+        admitted = !workerBusy && !params.hasLocalActiveWork();
+        return admitted;
+      } finally {
+        if (!admitted) {
+          updatePause = false;
+        }
+      }
+    },
+    resumeAfterUpdate(this: void) {
+      updatePause = false;
+    },
+  };
+}
 
 type ActiveNodeInvoke = {
   controller: AbortController;
@@ -95,9 +112,10 @@ type ActiveNodeInvoke = {
 };
 
 const MAX_PENDING_INVOKE_INPUT_BYTES = 64 * 1024;
+declare const WORKER_DEPLOY_BUILD: boolean;
 
 function ensureNodePathEnv(): string {
-  ensureOpenClawCliOnPath({ pathEnv: process.env.PATH ?? "" });
+  ensureOpenClawCliOnPath();
   const current = process.env.PATH ?? "";
   if (current.trim()) {
     return current;
@@ -106,36 +124,35 @@ function ensureNodePathEnv(): string {
   return DEFAULT_NODE_PATH;
 }
 
+async function settleNodeHostCleanup(owners: Array<Promise<unknown> | undefined>): Promise<void> {
+  const results = await Promise.allSettled(owners.filter((owner) => owner !== undefined));
+  const errors = [
+    ...new Set(results.flatMap((result) => (result.status === "rejected" ? [result.reason] : []))),
+  ];
+  throwCollectedErrors(errors, "node-host runtime cleanup failed");
+}
+
 export async function prepareNodeHostRuntime(params?: {
   config?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
-  /** The embedded app worker never advertises native agent runs. */
   enableAgentRuns?: boolean;
-  /** The embedded app worker never advertises full worker session hosting. */
-  enableWorkerRuns?: boolean;
-  /** Process-scoped worker hosting for environment-managed disposable nodes. */
+  receivesLocalMcpPolicy?: true;
   forceWorkerRuns?: boolean;
-  /** Disposable cloud nodes expose computer control only through the private carrier. */
   ephemeral?: boolean;
-  /** Embedded workers may still host long-lived plugin commands over the app-owned socket. */
-  enableDuplexPluginCommands?: boolean;
   installedAppsSharingEnabled?: boolean;
   desktopSharingEnabled?: boolean;
   commands?: readonly string[];
-  platform?: NodeJS.Platform;
-}): Promise<PreparedNodeHostRuntime> {
+}) {
   const commandAllowlist = params?.commands === undefined ? undefined : new Set(params.commands);
   if (!commandAllowlist) {
     void ensureTerminalUploadCleanup();
   }
-  const config = params?.config ?? getRuntimeConfig();
+  const config = params?.config ?? (await captureRuntimeConfigAsyncReader()());
   const env = params?.env ?? process.env;
+  const platform = process.platform;
   await ensureNodeHostPluginRegistry({ config, env, commandAllowlist });
   const pathEnv = ensureNodePathEnv();
   env.PATH = pathEnv;
-  const duplexEnabled =
-    params?.enableAgentRuns === true || params?.enableDuplexPluginCommands === true;
-  const platform = params?.platform ?? process.platform;
   const installedAppsSharingEnabled =
     platform === "darwin" && params?.installedAppsSharingEnabled === true;
   const desktopHostConfig = resolveNodeDesktopHostConfig({
@@ -146,30 +163,47 @@ export async function prepareNodeHostRuntime(params?: {
   });
   const availabilityContext = { config, env };
   const resolvePluginNodeHost = () =>
-    listRegisteredNodeHostCapsAndCommands(availabilityContext, {
-      includeDuplex: duplexEnabled,
-      ...(commandAllowlist ? { commandAllowlist } : {}),
-    });
+    listRegisteredNodeHostCapsAndCommands(
+      availabilityContext,
+      commandAllowlist ? { commandAllowlist } : {},
+    );
   const pluginNodeHost = resolvePluginNodeHost();
-  // Opt-in and binary resolution are node-local enforcement points. A Gateway
-  // cannot advertise or enable this command on the host's behalf.
   const claudePath =
     params?.enableAgentRuns === true && config.nodeHost?.agentRuns?.claude?.enabled === true
-      ? resolveExecutableTrustPathFromEnv("claude", pathEnv)
+      ? await resolveExecutableTrustPathFromEnv("claude", pathEnv)
       : null;
   let workerRunsEnabled =
     !commandAllowlist &&
-    params?.enableWorkerRuns === true &&
-    (params.forceWorkerRuns === true || config.nodeHost?.workerRuns?.enabled === true);
-  const workspaceOptions = { env, ephemeral: params?.ephemeral };
-  let preparedContainerWorkspace: NodeWorkerWorkspaceRuntime | undefined;
+    (params?.forceWorkerRuns === true || config.nodeHost?.workerRuns?.enabled === true);
+  const dedicatedNodeExecution =
+    workerRunsEnabled &&
+    params?.ephemeral === true &&
+    config.nodeHost?.workerRuns?.isolation !== "container";
+  const managedIdentityTransport = dedicatedNodeExecution
+    ? captureNodeWorkerManagedIdentityTransport(env)
+    : undefined;
+  const platformTrust = dedicatedNodeExecution ? captureNodeWorkerPlatformTrust(env) : undefined;
+  const executionContext = dedicatedNodeExecution
+    ? parseNodeExecutionContext(env[NODE_WORKER_EXECUTION_ENV])
+    : undefined;
+  const workspaceOptions = {
+    env,
+    gatewayProxyEnv: dedicatedNodeExecution ? env : undefined,
+    filesystemIsolation: config.nodeHost?.workerRuns?.isolation === "filesystem",
+    ephemeral: params?.ephemeral,
+    managedIdentityTransport,
+    platformTrust,
+    folders: config.nodeHost?.workerRuns?.folders,
+  };
+  let preparedWorkerWorkspace: NodeWorkerWorkspaceRuntime | undefined;
   let preparedContainerSupervisor: ReturnType<typeof createNodeWorkerSupervisor> | undefined;
   let preparedContainerCapacity: NodeWorkerCapacitySnapshot | undefined;
   let preparedContainerInitialized = false;
   let workerCleanupIncomplete = false;
   let publishContainerCapacity: ((capacity: NodeWorkerCapacitySnapshot) => void) | undefined;
+  let publishProcessChanges: ((binding: NodeWorkerProcessesChanged) => void) | undefined;
   let workerHostingDisabledReason: string | undefined;
-  const disablePreparedContainerHosting = async (error: unknown) => {
+  const disablePreparedWorkerHosting = async (error: unknown) => {
     let failure = error;
     workerCleanupIncomplete ||= error instanceof NodeWorkerContainerContextMismatchError;
     try {
@@ -181,11 +215,19 @@ export async function prepareNodeHostRuntime(params?: {
       }
     }
     workerRunsEnabled = false;
-    preparedContainerWorkspace = undefined;
+    preparedWorkerWorkspace = undefined;
     preparedContainerSupervisor = undefined;
     preparedContainerCapacity = undefined;
     workerHostingDisabledReason = failure instanceof Error ? failure.message : String(failure);
   };
+  if (workerRunsEnabled) {
+    try {
+      preparedWorkerWorkspace = new NodeWorkerWorkspaceRuntime(workspaceOptions);
+      await preparedWorkerWorkspace.checkAdmission();
+    } catch (error) {
+      await disablePreparedWorkerHosting(error);
+    }
+  }
   if (workerRunsEnabled && config.nodeHost?.workerRuns?.isolation === "container") {
     try {
       if (platform === "win32") {
@@ -194,91 +236,118 @@ export async function prepareNodeHostRuntime(params?: {
         );
       }
       const containerEngine = await resolveNodeWorkerContainerEngine({ env });
-      preparedContainerWorkspace = new NodeWorkerWorkspaceRuntime(workspaceOptions);
       preparedContainerSupervisor = createNodeWorkerSupervisor({
         env,
         capacity: config.nodeHost?.workerRuns?.capacity,
-        workspace: preparedContainerWorkspace,
+        workspace: preparedWorkerWorkspace,
         containerEngine,
-        ...(config.nodeHost?.workerRuns?.containerImage
-          ? { containerImage: config.nodeHost.workerRuns.containerImage }
-          : {}),
+        containerImage: config.nodeHost?.workerRuns?.containerImage || undefined,
         onCapacityChanged: (capacity) => {
           preparedContainerCapacity = capacity;
           publishContainerCapacity?.(capacity);
         },
+        onProcessesChanged: (binding) => publishProcessChanges?.(binding),
       });
       try {
-        // Container ownership and orphan cleanup must precede positive capacity publication.
         await preparedContainerSupervisor.initialize();
         preparedContainerInitialized = true;
       } catch (error) {
         if (error instanceof NodeWorkerContainerContextMismatchError) {
-          await disablePreparedContainerHosting(error);
+          await disablePreparedWorkerHosting(error);
         } else {
           logDebug(`node-host: worker capacity reconciliation failed: ${String(error)}`);
         }
       }
     } catch (error) {
-      await disablePreparedContainerHosting(error);
+      await disablePreparedWorkerHosting(error);
     }
   }
+  const subprocessWorkers =
+    workerRunsEnabled && config.nodeHost?.workerRuns?.isolation !== "container";
+  const localMcpEnabled =
+    params?.receivesLocalMcpPolicy === true &&
+    subprocessWorkers &&
+    listEnabledNodeHostMcpServers(config.nodeHost?.mcp?.servers).length > 0;
+  const nativeInferenceSnapshot = subprocessWorkers
+    ? await snapshotNodeWorkerNativeInference(config, env, platform)
+    : undefined;
   const skills =
     commandAllowlist || config.nodeHost?.skills?.enabled === false ? null : scanNodeHostedSkills();
+  const systemRunPty =
+    platform === "linux" &&
+    !(typeof WORKER_DEPLOY_BUILD === "boolean" && WORKER_DEPLOY_BUILD) &&
+    (!commandAllowlist || commandAllowlist.has("system.run")) &&
+    (await import("@lydell/node-pty").then(
+      () => true,
+      () => false,
+    ));
   const buildManifest = (pluginManifest: typeof pluginNodeHost) =>
     buildNodeHostManifest({
       pluginManifest,
       commandAllowlist,
+      systemRunPty,
       claudeEnabled: Boolean(claudePath),
       installedAppsSharingEnabled,
       desktopStreamingEnabled: desktopHostConfig.enabled,
       ephemeral: params?.ephemeral === true,
       pathEnv,
     });
-  const manifest = buildManifest(pluginNodeHost);
-  if (commandAllowlist && manifest.commands.length === 0) {
-    const requested = [...commandAllowlist].toSorted().join(", ") || "(empty allowlist)";
-    throw new Error(
-      `Node command allowlist retained no available commands. Unknown or unavailable ids: ${requested}. Check --commands and enable the plugin that provides each command.`,
-    );
-  }
-  const initialInventory = createNodeHostInventory(skills, pluginNodeHost.nodePluginTools);
+  const manifest = requireRequestedCommands(buildManifest(pluginNodeHost), commandAllowlist);
 
   return {
     manifest,
     workerHostingEnabled: workerRunsEnabled,
+    ...(workerRunsEnabled && workspaceOptions.folders?.length !== 0
+      ? { deviceFoldersEnabled: true as const }
+      : {}),
     preparedWorkspacesEnabled: workerRunsEnabled && params?.ephemeral === true,
+    ...(localMcpEnabled ? { localMcpEnabled: true as const } : {}),
+    nativeInferenceEnabled: workerRunsEnabled && nativeInferenceSnapshot !== undefined,
     ...(commandAllowlist ? { restrictedSurface: true as const } : {}),
     ...(workerHostingDisabledReason ? { workerHostingDisabledReason } : {}),
-    initialInventory,
+    initialInventory: createNodeHostInventory(skills, pluginNodeHost.nodePluginTools),
     start({
       client,
       onInventoryChanged,
       onManifestChanged,
       onRunnerCapacityChanged,
+      onProcessesChanged,
       onWorkerHostingDisabled,
+    }: {
+      client: NodeHostClient;
+      onInventoryChanged?: (inventory: NodeHostInventory) => void;
+      onManifestChanged?: (manifest: NodeHostManifest) => void;
+      onRunnerCapacityChanged?: (capacity: NodeWorkerCapacitySnapshot) => void;
+      onProcessesChanged?: (binding: NodeWorkerProcessesChanged) => void;
+      onWorkerHostingDisabled?: (reason: string) => void;
     }) {
       const mcpAbort = new AbortController();
       let closing = false;
-      let inFlightInvokes = 0;
       let connectionGeneration = 0;
       let closePromise: Promise<void> | undefined;
       let supervisorClose: Promise<void> | undefined;
       let mcpClose: Promise<void> | undefined;
       let initializationRetry: ReturnType<typeof setTimeout> | undefined;
-      const workerWorkspace =
-        preparedContainerWorkspace ??
-        (workerRunsEnabled ? new NodeWorkerWorkspaceRuntime(workspaceOptions) : undefined);
+      publishProcessChanges = onProcessesChanged;
+      const workerWorkspace = preparedWorkerWorkspace;
       const workerBundleInstaller = workerRunsEnabled
         ? new NodeWorkerBundleInstaller({ env })
         : undefined;
+      let manager: NodeHostMcpManager | undefined;
+      const localMcpPolicy = localMcpEnabled ? new NodeWorkerMcpPolicy() : undefined;
       let workerSupervisor =
         preparedContainerSupervisor ??
         (workerRunsEnabled
           ? createNodeWorkerSupervisor({
               env,
               capacity: config.nodeHost?.workerRuns?.capacity,
+              nativeInferenceSnapshot,
+              executionContext,
+              filesystemIsolation: config.nodeHost?.workerRuns?.isolation === "filesystem",
+              managedIdentityTransport,
+              platformTrust,
               onCapacityChanged: onRunnerCapacityChanged,
+              onProcessesChanged: publishProcessChanges,
               workspace: workerWorkspace,
             })
           : undefined);
@@ -299,7 +368,6 @@ export async function prepareNodeHostRuntime(params?: {
             return;
           }
           if (error instanceof NodeWorkerContainerContextMismatchError) {
-            // Closing this supervisor cannot retire claims on a different daemon.
             workerCleanupIncomplete = true;
             workerSupervisor = undefined;
             onWorkerHostingDisabled?.(error.message);
@@ -320,9 +388,12 @@ export async function prepareNodeHostRuntime(params?: {
       }
       let skillBins = new SkillBinsCache(client, pathEnv);
       const activeInvokes = new Map<string, ActiveNodeInvoke>();
-      let pluginDisconnectCleanup: Promise<void> = Promise.resolve();
-      let pendingPluginDisconnectCleanups = 0;
-      let pluginDisconnectCleanupFailed = false;
+      const pendingInvokes = new Set<Promise<void>>();
+      let provisioningInvokes = 0;
+      let manifestChangePending = false;
+      let disconnectCleanup: Promise<void> = Promise.resolve();
+      let pendingDisconnectCleanups = 0;
+      let disconnectCleanupFailed = false;
       const pluginCommandContext: OpenClawPluginNodeHostCommandContext = {
         sendNodeEvent: async (event, payload) =>
           await client.request("node.event", buildNodeEventParams(event, payload)),
@@ -337,14 +408,7 @@ export async function prepareNodeHostRuntime(params?: {
       };
       let currentPluginNodeHost = pluginNodeHost;
       let currentManifest = manifest;
-      let gatewayConnection:
-        | {
-            url: string;
-            tlsFingerprint?: string;
-            cloudflareAccess?: CloudflareAccessCredentials;
-          }
-        | undefined;
-      let manager: NodeHostMcpManager | undefined;
+      let gatewayConnection: NodeWorkerTransferGateway | undefined;
       let mcpStartupComplete = Boolean(commandAllowlist);
       const publishInventory = () =>
         onInventoryChanged?.(
@@ -357,6 +421,7 @@ export async function prepareNodeHostRuntime(params?: {
       const startup = commandAllowlist
         ? Promise.resolve(undefined)
         : startNodeHostMcpManager(config.nodeHost?.mcp?.servers, {
+            ...(config.mcp?.apps?.enabled === true ? { elicitationClient: client } : {}),
             signal: mcpAbort.signal,
             onDescriptorsChanged: () => {
               if (!closing && manager) {
@@ -379,6 +444,10 @@ export async function prepareNodeHostRuntime(params?: {
         const nextManifest = buildManifest(nextPluginNodeHost);
         currentPluginNodeHost = nextPluginNodeHost;
         if (!sameNodeHostManifest(currentManifest, nextManifest)) {
+          if (provisioningInvokes > 0) {
+            manifestChangePending = true;
+            return;
+          }
           currentManifest = nextManifest;
           onManifestChanged?.(nextManifest);
         }
@@ -391,8 +460,6 @@ export async function prepareNodeHostRuntime(params?: {
             commandAllowlist,
           )
         : async () => {};
-      // The watcher cannot replay a socket change between preparation and
-      // registration. Resolve once after attachment to close that race.
       if (onManifestChanged) {
         refreshAvailability();
       }
@@ -400,15 +467,31 @@ export async function prepareNodeHostRuntime(params?: {
         hasLocalActiveWork: () =>
           closing ||
           !mcpStartupComplete ||
-          inFlightInvokes > 0 ||
-          pendingPluginDisconnectCleanups > 0 ||
-          pluginDisconnectCleanupFailed ||
+          pendingInvokes.size > 0 ||
+          pendingDisconnectCleanups > 0 ||
+          disconnectCleanupFailed ||
           hasRegisteredNodeHostCommandActiveWork() ||
           workerCleanupIncomplete,
-        hasWorkerActiveWork: () => workerSupervisor?.hasActiveWork(),
+        hasWorkerActiveWork: async () => {
+          if (await workerSupervisor?.hasActiveWork()) {
+            return true;
+          }
+          await workerSupervisor?.retireIdle();
+          return false;
+        },
       });
       return {
-        async invoke(frame) {
+        async invoke(frame: NodeInvokeRequestPayload) {
+          if (frame.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND) {
+            workerLog.debug("Worker launch phase", {
+              phase: "rpc-received",
+              invokeId: frame.id,
+              launchId: frame.idempotencyKey,
+            });
+          }
+          if (closing) {
+            return;
+          }
           if (updatePause.isPaused) {
             await createNodeInvokeResponder(client, frame).error(
               "UNAVAILABLE",
@@ -416,34 +499,31 @@ export async function prepareNodeHostRuntime(params?: {
             );
             return;
           }
-          // Admission precedes the first await; disconnects and duplicate IDs do
-          // not release update ownership before the original command settles.
-          inFlightInvokes += 1;
+          const settled = createDeferredCore();
+          pendingInvokes.add(settled.promise);
+          const provisioning =
+            frame.command === NODE_WORKER_BUNDLE_INSTALL_COMMAND ||
+            frame.command === NODE_WORKER_WORKSPACE_PREPARE_COMMAND;
+          if (provisioning) {
+            provisioningInvokes++;
+          }
+          const localMcp = localMcpPolicy?.sessionForCommand(frame.command, manager);
           try {
             const generation = connectionGeneration;
             try {
-              await pluginDisconnectCleanup;
+              await disconnectCleanup;
             } catch {
               if (!closing && generation === connectionGeneration) {
-                await client
-                  .request("node.invoke.result", {
-                    id: frame.id,
-                    nodeId: frame.nodeId,
-                    ok: false,
-                    error: {
-                      code: "UNAVAILABLE",
-                      message: "Node plugin cleanup failed. Reconnect the node to retry cleanup.",
-                    },
-                  })
-                  .catch(() => {});
+                await createNodeInvokeResponder(client, frame).error(
+                  "UNAVAILABLE",
+                  "Node disconnect cleanup failed. Reconnect the node to retry cleanup.",
+                );
               }
               return;
             }
             if (closing || generation !== connectionGeneration) {
               return;
             }
-            // Enforce the declaration locally too: a paired Gateway cannot widen
-            // an operator-restricted surface by sending a hidden command directly.
             if (commandAllowlist && !currentManifest.commands.includes(frame.command)) {
               await createNodeInvokeResponder(client, frame).error(
                 "UNAVAILABLE",
@@ -454,12 +534,9 @@ export async function prepareNodeHostRuntime(params?: {
             const claudeSkills =
               frame.command === NODE_AGENT_CLI_CLAUDE_RUN_COMMAND &&
               requestsClaudeNodeSkillRuntime(frame.paramsJSON);
-            const duplexCommand =
-              duplexEnabled && (claudeSkills || isRegisteredNodeHostCommandDuplex(frame.command));
+            const duplexCommand = claudeSkills || isRegisteredNodeHostCommandDuplex(frame.command);
             const progressEnabled = duplexCommand || frame.command === NODE_DESKTOP_STREAM_COMMAND;
             const controller = new AbortController();
-            // Every command must remain cancellable after dispatch; only duplex
-            // commands own ordered input and its pre-spawn buffer.
             const input: NodeInvokeInputTarget | undefined = duplexCommand
               ? {
                   nextInputSeq: 0,
@@ -478,8 +555,6 @@ export async function prepareNodeHostRuntime(params?: {
                 }
               : undefined;
             const active: ActiveNodeInvoke = { controller, ...(input ? { input } : {}) };
-            // Redelivered IDs must not orphan the original command's process or
-            // let its cleanup unregister the replacement invocation.
             activeInvokes.get(frame.id)?.controller.abort();
             activeInvokes.set(frame.id, active);
             const progress = progressEnabled
@@ -487,6 +562,7 @@ export async function prepareNodeHostRuntime(params?: {
                   client,
                   frame,
                   idleTimeoutMs: NODE_DUPLEX_INVOKE_IDLE_TIMEOUT_MS,
+                  signal: controller.signal,
                   onError: () => controller.abort(),
                 })
               : undefined;
@@ -543,6 +619,7 @@ export async function prepareNodeHostRuntime(params?: {
                 ...(claudePath ? { claudePath } : {}),
                 signal: controller.signal,
                 pluginCommandIo,
+                localMcp,
                 flushPluginCommandIo: framedIo?.drain,
                 canReportAbortedFailure: (error) =>
                   controller.signal.aborted &&
@@ -559,7 +636,6 @@ export async function prepareNodeHostRuntime(params?: {
                 desktopHostConfig,
                 ...(progress ? { emitProgress: (text) => progress.write(text) } : {}),
                 installedAppsSharingEnabled,
-                installedAppsPlatform: platform,
                 pluginCommandContext,
                 ...(params?.ephemeral === true && !commandAllowlist
                   ? { workerComputer: { capabilities: () => resolvePluginNodeHost().computerUse } }
@@ -577,104 +653,94 @@ export async function prepareNodeHostRuntime(params?: {
               }
             }
           } finally {
-            inFlightInvokes -= 1;
+            pendingInvokes.delete(settled.promise);
+            settled.resolve();
+            if (provisioning && --provisioningInvokes === 0 && manifestChangePending) {
+              manifestChangePending = false;
+              refreshAvailability();
+            }
           }
         },
-        handleInput(invokeId, seq, payloadJSON) {
+        handleInput(invokeId: string, seq: number, payloadJSON: string) {
           const input = activeInvokes.get(invokeId)?.input;
           if (!dispatchNodeInvokeInput(input, seq, payloadJSON)) {
             logDebug(`node-host: dropped inactive or duplicate input for invoke ${invokeId}`);
           }
         },
-        cancel(invokeId) {
+        cancel(invokeId: string) {
           activeInvokes.get(invokeId)?.controller.abort();
         },
+        setLocalMcpAllowed: (allowed: boolean) => localMcpPolicy?.setAllowed(allowed),
         cancelAll() {
           connectionGeneration += 1;
-          // Retired refreshes may still finish; their cache must never serve the next connection.
+          localMcpPolicy?.setAllowed(false);
           skillBins = new SkillBinsCache(client, pathEnv);
-          // Close can reenter from an abort listener and must see this cleanup barrier.
-          pendingPluginDisconnectCleanups += 1;
-          const cleanup = pluginDisconnectCleanup
-            .catch(() => {})
-            .then(async () => await notifyRegisteredNodeHostCommandDisconnect())
-            .finally(() => {
-              pendingPluginDisconnectCleanups -= 1;
-            });
-          pluginDisconnectCleanup = cleanup;
-          // Logging observes the failure; invocation and shutdown retain the rejected result.
+          pendingDisconnectCleanups += 1;
+          const idleCleanup = workerSupervisor?.retireIdle();
+          const cleanup = settleNodeHostCleanup([
+            disconnectCleanup.catch(() => {}).then(notifyRegisteredNodeHostCommandDisconnect),
+            idleCleanup,
+          ]).finally(() => {
+            pendingDisconnectCleanups -= 1;
+          });
+          disconnectCleanup = cleanup;
           void cleanup.then(
             () => {
-              if (pluginDisconnectCleanup === cleanup) {
-                pluginDisconnectCleanupFailed = false;
+              if (disconnectCleanup === cleanup) {
+                disconnectCleanupFailed = false;
               }
             },
             (error: unknown) => {
-              if (pluginDisconnectCleanup === cleanup) {
-                pluginDisconnectCleanupFailed = true;
+              if (disconnectCleanup === cleanup) {
+                disconnectCleanupFailed = true;
               }
-              logDebug(`node-host: plugin disconnect cleanup failed: ${String(error)}`);
+              logDebug(`node-host: disconnect cleanup failed: ${String(error)}`);
             },
           );
           for (const active of activeInvokes.values()) {
             active.controller.abort();
           }
           activeInvokes.clear();
+          return cleanup;
         },
         tryPauseForUpdate: updatePause.tryPauseForUpdate,
         resumeAfterUpdate: updatePause.resumeAfterUpdate,
-        updateGatewayConnection(connection) {
+        updateGatewayConnection(connection?: typeof gatewayConnection) {
           gatewayConnection = connection;
         },
-        close() {
+        close(): Promise<void> {
           if (closePromise) {
             return closePromise;
           }
           const wasClosing = closing;
           closing = true;
-          // Install the shared completion before abort listeners or cleanup can reenter close.
           const completion = createDeferredCore();
           closePromise = completion.promise;
           const closeOwners = async () => {
-            if (!wasClosing) {
-              if (initializationRetry) {
-                clearTimeout(initializationRetry);
-                initializationRetry = undefined;
-              }
-              this.cancelAll();
-            } else if (pluginDisconnectCleanupFailed) {
-              this.cancelAll();
+            if (!wasClosing && initializationRetry) {
+              clearTimeout(initializationRetry);
+              initializationRetry = undefined;
+            }
+            if (!wasClosing || disconnectCleanupFailed) {
+              void this.cancelAll();
             }
             const watcherClose = stopAvailabilityWatch();
-            // Startup observes this signal before either independent owner is joined.
             mcpAbort.abort();
-            const disconnectClose = pluginDisconnectCleanup;
+            const disconnectClose = disconnectCleanup;
             supervisorClose ??= Promise.resolve()
               .then(() => workerSupervisor?.close())
               .catch((error: unknown) => {
-                // The supervisor retains failed retirement records and an open journal for retry.
                 supervisorClose = undefined;
                 throw error;
               });
-            // MCP close is terminal: another call after failure can return an empty success.
             mcpClose ??= startup.then((resolved) => resolved?.close());
-            const results = await Promise.allSettled([
+            await settleNodeHostCleanup([
               watcherClose,
               disconnectClose,
               supervisorClose,
               mcpClose,
+              ...pendingInvokes,
             ]);
-            const errors = [
-              ...new Set(
-                results.flatMap((result) => (result.status === "rejected" ? [result.reason] : [])),
-              ),
-            ];
-            if (errors.length === 1) {
-              throw errors[0];
-            }
-            if (errors.length > 1) {
-              throw new AggregateError(errors, "node-host runtime close failed");
-            }
           };
           void closeOwners().then(completion.resolve, (error: unknown) => {
             closePromise = undefined;

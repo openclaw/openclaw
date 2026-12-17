@@ -1,5 +1,9 @@
+import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
+import { registerSettingsSidebarEnglish } from "../../i18n/locales/en-settings-sidebar.ts";
+import { createConfigAutoSaveSchedule } from "./config-autosave-schedule.ts";
 import { createConfigDraftDiscard } from "./config-draft-discard.ts";
 import {
   removeConfigFormValue,
@@ -7,6 +11,7 @@ import {
   updateConfigFormValue,
   updateConfigRawValue,
 } from "./config-draft-model.ts";
+import { createConfigExternalSaveStatus } from "./config-external-save-status.ts";
 import { createConfigFieldDiscard } from "./config-field-discard.ts";
 import {
   executeConfigExternalMutation,
@@ -15,6 +20,7 @@ import {
   refreshConfigAfterMutation,
   submitConfigDraft,
   type ConfigSubmissionObserver,
+  type ConfigFieldFailureReporter,
   type ConfigWriteCoordinator,
   type ConfigMethod,
   type ConfigWriteCoordinatorContext,
@@ -35,7 +41,8 @@ import {
   type ConfigWriteFlight,
 } from "./config-write-reconciliation.ts";
 
-/** Debounce window between the last form edit and its automatic config.set. */
+registerSettingsSidebarEnglish();
+
 const CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS = 800;
 
 export function createConfigWriteCoordinator({
@@ -48,36 +55,21 @@ export function createConfigWriteCoordinator({
   resetConfigLoad,
   refreshConnectionState,
   canCallConfigMethod,
-  cancelAppliedRefresh,
-  reconcileAppliedRefresh,
-  disposeAppliedRefresh,
+  appliedRefresh,
   isDisposed,
 }: ConfigWriteCoordinatorContext): ConfigWriteCoordinator {
-  let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
   let inFlight: ConfigWriteFlight | null = null;
-  let autoSaveTrailing = false;
+  const autoSave = createConfigAutoSaveSchedule(state, CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS, publish);
+  let scheduledAutoSaveFeedback: ConfigFieldFailureReporter | undefined;
   let autoSaveDraftConnection: { client: GatewayBrowserClient; epoch: number } | null = null;
   let autoSaveRequiresExplicitSubmit = false;
-  // Blocks trailing autosaves while a discard drains pending writes; the
-  // drained draft is about to be thrown away, not re-written.
   let suppressAutoSave = 0;
-  // Wakes drains awaiting a request a connection change just orphaned — that
-  // request may never settle, and a drain stuck on it would wedge the app
-  // updater barrier, applies, and discards until then.
-  let connectionWake: (() => void) | null = null;
-  let connectionWakePromise: Promise<void> = Promise.resolve();
-  const armConnectionWake = () => {
-    connectionWakePromise = new Promise((resolve) => {
-      connectionWake = resolve;
-    });
-  };
-  armConnectionWake();
-  // App-updater interlock: config writes or gateway restarts mid-update can
-  // corrupt the install, so all writes pause until the updater settles.
+  let draftRevision = 0;
+  let connectionWake = createDeferredCore();
   let writesSuspended = false;
   let refreshWriteAdmission: (() => Promise<void>) | undefined;
-  let writesResumed: (() => void) | null = null;
-  let writesResumedPromise: Promise<void> = Promise.resolve();
+  let writesResumed: Deferred | null = null;
+  const externalSaves = createConfigExternalSaveStatus(state, publish);
   const canDispatchConfigMutation = (method: ConfigMethod): boolean => {
     const allowed = canCallConfigMethod(method);
     if (!allowed && state.connected) {
@@ -102,22 +94,20 @@ export function createConfigWriteCoordinator({
   };
   const pauseAutoSaveDraftConnection = () => {
     autoSaveRequiresExplicitSubmit = true;
-    // Conflict outranks the reconnect latch: the snapshot is still stale.
     if (state.configFormMode === "form" && state.configAutoSaveStatus !== "conflict") {
       state.configAutoSaveStatus = "paused";
     }
   };
-  const captureAutoSaveDraftConnection = () => {
-    if (autoSaveRequiresExplicitSubmit) {
+  const captureAutoSaveDraftConnection = (explicit = false) => {
+    if (!explicit && autoSaveRequiresExplicitSubmit) {
       pauseAutoSaveDraftConnection();
       return;
     }
     if (
-      autoSaveDraftConnection ||
       !state.client ||
       !state.connected ||
-      !state.configFormDirty ||
-      state.configFormMode !== "form"
+      state.configFormMode !== "form" ||
+      (!explicit && (autoSaveDraftConnection || !state.configFormDirty))
     ) {
       return;
     }
@@ -125,21 +115,13 @@ export function createConfigWriteCoordinator({
       client: state.client,
       epoch: currentConfigConnectionEpoch(state),
     };
-  };
-  const bindDraftToExplicitSubmit = () => {
-    if (!state.client || !state.connected || state.configFormMode !== "form") {
-      return;
-    }
-    autoSaveDraftConnection = {
-      client: state.client,
-      epoch: currentConfigConnectionEpoch(state),
-    };
-    autoSaveRequiresExplicitSubmit = false;
-    if (state.configAutoSaveStatus === "paused") {
-      state.configAutoSaveStatus = "idle";
+    if (explicit) {
+      autoSaveRequiresExplicitSubmit = false;
+      if (state.configAutoSaveStatus === "paused") {
+        state.configAutoSaveStatus = "idle";
+      }
     }
   };
-  // Stale bases and previous connections require explicit recovery, including teardown.
   const canAutoSaveDraft = () =>
     state.configAutoSaveStatus !== "conflict" &&
     state.configRecoveryError === null &&
@@ -159,7 +141,7 @@ export function createConfigWriteCoordinator({
     pauseAutoSaveDraftConnection,
     clearAutoSaveDraftConnection,
     publish,
-    reconcileAppliedRefresh,
+    reconcileAppliedRefresh: appliedRefresh.reconcile,
   });
   const { applySnapshot, unacknowledgedDraftWrite, hasUnacknowledgedDraftWrite } = reconciliation;
   const reconcileAutoSaveDraftConnection = () => {
@@ -170,15 +152,12 @@ export function createConfigWriteCoordinator({
     }
   };
   const cancelScheduledAutoSave = () => {
-    if (autoSaveTimer) {
-      clearTimeout(autoSaveTimer);
-      autoSaveTimer = null;
-    }
-    autoSaveTrailing = false;
+    scheduledAutoSaveFeedback = undefined;
+    autoSave.cancel();
   };
   const invalidateConfigLoad = () => {
     resetConfigLoad();
-    nextRequestVersion(state, "config");
+    nextRequestVersion(state);
     state.configLoading = false;
   };
   const trackWrite = <T>(
@@ -190,8 +169,6 @@ export function createConfigWriteCoordinator({
     flight.promise = submit
       .catch(() => false)
       .then((saved) => {
-        // Disconnect deregisters the flight; its late completion must not steal
-        // the replacement connection's registration or trailing save.
         if (inFlight !== flight) {
           return;
         }
@@ -206,17 +183,17 @@ export function createConfigWriteCoordinator({
           auto ? reconcileAutoSaveDraftConnection : undefined,
         );
         const wantsTrailing =
-          autoSaveTrailing ||
+          autoSave.trailing ||
           (auto &&
             saved &&
             state.configFormDirty &&
             state.configFormMode === "form" &&
-            autoSaveTimer === null);
-        autoSaveTrailing = false;
+            !autoSave.timerPending);
+        autoSave.setTrailing(false);
         if (wantsTrailing && !isDisposed()) {
           runAutoSave();
         } else {
-          reconcileAppliedRefresh();
+          appliedRefresh.reconcile();
         }
       });
     inFlight = flight;
@@ -230,40 +207,43 @@ export function createConfigWriteCoordinator({
       !canAutoSaveDraft() ||
       !canCallConfigMethod("config.set")
     ) {
+      scheduledAutoSaveFeedback = undefined;
       return;
     }
     if (inFlight) {
-      // Edits during any write fold into one trailing autosave on its new base.
-      autoSaveTrailing = true;
+      autoSave.setTrailing(true);
       return;
     }
-    cancelAppliedRefresh();
+    const reportFailure = scheduledAutoSaveFeedback;
+    scheduledAutoSaveFeedback = undefined;
+    appliedRefresh.cancel();
     void trackWrite(
       (onSubmitted) =>
         run(() =>
-          submitConfigDraft(state, "auto", onSubmitted, () => {
-            if (!canDispatchConfigMutation("config.set")) {
-              return false;
-            }
-            patches.clear();
-            return true;
-          }),
+          submitConfigDraft(
+            state,
+            "auto",
+            onSubmitted,
+            () => {
+              if (!canDispatchConfigMutation("config.set")) {
+                return false;
+              }
+              patches.clear();
+              return true;
+            },
+            reportFailure,
+          ),
         ),
       true,
     ).catch(() => undefined);
   };
-  const flushScheduledAutoSave = () => {
-    if (!autoSaveTimer) {
-      return;
+  const flushScheduledAutoSave = (reportFailure?: ConfigFieldFailureReporter) => {
+    if (autoSave.stopTimer()) {
+      scheduledAutoSaveFeedback = reportFailure ?? scheduledAutoSaveFeedback;
+      runAutoSave();
     }
-    clearTimeout(autoSaveTimer);
-    autoSaveTimer = null;
-    runAutoSave();
   };
   const scheduleAutoSave = () => {
-    // Only form-draft edits auto-save; raw-text drafts stay manual so a
-    // half-typed JSON5 buffer never gets written to disk. Suspended writes
-    // (app updater running) stay dirty and reschedule when suspension lifts.
     if (
       isDisposed() ||
       writesSuspended ||
@@ -274,45 +254,23 @@ export function createConfigWriteCoordinator({
     ) {
       return;
     }
-    cancelAppliedRefresh();
-    if (autoSaveTimer) {
-      clearTimeout(autoSaveTimer);
-    }
-    autoSaveTimer = setTimeout(() => {
-      autoSaveTimer = null;
-      runAutoSave();
-    }, CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS);
+    appliedRefresh.cancel();
+    autoSave.start(runAutoSave);
   };
-  // Manual save/apply serialize the current draft themselves; cancel any
-  // dangling debounce and settle an in-flight autosave first so the explicit
-  // write does not race it on the baseHash guard. The submit starts
-  // synchronously when nothing is in flight so it binds to the current
-  // connection epoch.
-  // Drains ALL pending config writes: the autosave chain (a settling flight
-  // can spawn a trailing save) AND any manual Save still in flight.
   const drainPendingWrites = async (flushScheduledDraft = false): Promise<void> => {
     while (true) {
       if (flushScheduledDraft) {
-        // A debounce timer is pending persisted intent. Flush it into a tracked
-        // flight before draining so external writers cannot race the draft.
         flushScheduledAutoSave();
       }
       const flight = inFlight;
       if (!flight) {
         return;
       }
-      // Race the connection wake: a disconnect deregisters in-flight writes,
-      // and a drain already awaiting one resumes from that deregistration
-      // instead of depending on the transport's close-time rejection order.
-      await Promise.race([flight.promise, connectionWakePromise]);
+      await Promise.race([flight.promise, connectionWake.promise]);
       if (isDisposed()) {
         return;
       }
       if (!flushScheduledDraft) {
-        // save/apply submit the latest full draft themselves. Edits made
-        // while the preceding flight settled may have armed a fresh debounce;
-        // cancel it before the explicit write starts or it can race the same
-        // post-flight base hash.
         cancelScheduledAutoSave();
       }
     }
@@ -327,9 +285,6 @@ export function createConfigWriteCoordinator({
       }
     };
   };
-  // Explicit ops (save/apply/patch) also serialize among THEMSELVES: two
-  // callers queued behind the same in-flight write would otherwise both
-  // finish draining and dispatch against the same base hash.
   let explicitOpQueue: Promise<unknown> | null = null;
   const afterPendingWritesSettled = <T>(
     task: (onSubmitted: ConfigSubmissionObserver) => Promise<T>,
@@ -341,28 +296,18 @@ export function createConfigWriteCoordinator({
     }
     const client = state.client;
     const connectionEpoch = currentConfigConnectionEpoch(state);
-    if (options.flushScheduledDraft) {
-      flushScheduledAutoSave();
-    } else {
-      cancelScheduledAutoSave();
-    }
-    // Start synchronously when no explicit op is queued so the submit binds
-    // to the CURRENT connection epoch; only genuine queuing pays the hop.
+    const settleScheduledDraft = options.flushScheduledDraft
+      ? flushScheduledAutoSave
+      : cancelScheduledAutoSave;
+    settleScheduledDraft();
     const start = () =>
       run(async () => {
         if (writesSuspended && refreshWriteAdmission && !isDisposed()) {
-          // The Gateway classifies driver liveness and retained recovery before this interlock can open.
           await refreshWriteAdmission();
           if (!writesSuspended) {
-            if (options.flushScheduledDraft) {
-              flushScheduledAutoSave();
-            } else {
-              cancelScheduledAutoSave();
-            }
+            settleScheduledDraft();
           }
         }
-        // Drain before the explicit op — otherwise an apply could race a
-        // pending config.set on the same base hash into a CAS failure.
         if (inFlight) {
           await drainPendingWrites(options.flushScheduledDraft);
         }
@@ -371,16 +316,12 @@ export function createConfigWriteCoordinator({
             ? currentConfigRead(state)
             : null;
         if (reconnectRead) {
-          await Promise.race([reconnectRead.completion.promise, reconnectRead.invalidated.promise]);
+          await reconnectRead.settled;
         }
-        // The updater may have started while we drained; suspension must be a
-        // real barrier or an apply could restart the gateway mid-update.
         const connected = client && isCurrentConfigConnection(state, client, connectionEpoch);
         if (writesSuspended || isDisposed() || !connected) {
           return unavailable();
         }
-        // Hello method/scope metadata can change while the client and
-        // connection epoch stay stable. Recheck at the dispatch boundary.
         if (state.configRecoveryError !== null || options.canDispatch?.() === false) {
           return unavailable(state.configRecoveryError ?? undefined);
         }
@@ -405,59 +346,56 @@ export function createConfigWriteCoordinator({
   const fieldDiscard = createConfigFieldDiscard({
     state,
     serialize: (task) => afterPendingWritesSettled(task, () => false),
-    readSnapshot: () => run(() => loadConfig(state, { draftWrites: writes }), "config"),
+    readSnapshot: (onReadFailure) =>
+      run(() => loadConfig(state, { draftWrites: writes, onReadFailure }), "config"),
     hasUnacknowledgedDraftWrite,
     holdAutoSave,
     isDisposed,
     publish,
     reconcileDraft: reconcileAutoSaveDraftConnection,
   });
+  let pluginGeneration = gateway.snapshot.pluginCapabilities?.generation;
+  let canRead = hasOperatorReadAccess(gateway.snapshot.hello?.auth ?? null);
   const stopGateway = gateway.subscribe((snapshot) => {
     const clientChanged = state.client !== snapshot.client;
     const connectionChanged = state.connected !== (snapshot.phase === "connected");
+    const nextCanRead = hasOperatorReadAccess(snapshot.hello?.auth ?? null);
+    const accessLost = snapshot.phase === "connected" && canRead && !nextCanRead;
+    if (snapshot.phase === "connected") {
+      canRead = nextCanRead;
+    }
+    const nextPluginGeneration = snapshot.pluginCapabilities?.generation;
+    const pluginsChanged =
+      nextPluginGeneration !== undefined && nextPluginGeneration !== pluginGeneration;
+    pluginGeneration = nextPluginGeneration;
     state.client = snapshot.client;
     state.connected = snapshot.phase === "connected";
     state.applySessionKey = snapshot.sessionKey;
-    if (clientChanged || connectionChanged) {
+    if (clientChanged || connectionChanged || accessLost) {
       const unacknowledged = unacknowledgedDraftWrite();
       fieldDiscard.invalidate();
       reconciliation.retireConnection();
       patches.clear();
-      const draftBelongsToPreviousConnection =
-        state.configFormDirty || inFlight !== null || unacknowledged !== null;
+      externalSaves.clear();
+      if (clientChanged || inFlight !== null || unacknowledged !== null) {
+        autoSaveDraftConnection = null;
+      }
       resetLoads();
-      // A dead prior-connection flight must not keep the reconnected owner's
-      // explicit-operation FIFO waiting forever.
       explicitOpQueue = null;
-      // A reconnect may reuse the client object. Keep generations monotonic so work
-      // from the previous connection cannot commit into the new connection epoch.
       invalidateConfigConnection(state);
       cancelScheduledAutoSave();
-      cancelAppliedRefresh();
-      if (draftBelongsToPreviousConnection) {
-        // A retained draft belongs to the Gateway connection where the edit
-        // began. Preserve it across replacement, but require an explicit
-        // Save/Apply or reload before the new Gateway may receive it. The
-        // latch must be visible: without a rendered state the form looks
-        // normal while every subsequent edit silently never saves.
+      appliedRefresh.cancel();
+      if (state.configFormDirty || unacknowledged !== null) {
         pauseAutoSaveDraftConnection();
       }
       if (inFlight !== null || unacknowledged !== null) {
-        // The epoch guard already blocks these flights from mutating state;
-        // deregistering releases drain barriers and the trailing-save chain
-        // promptly instead of waiting on the transport's close-time
-        // rejection (protocol-client flushRequests rejects all pending
-        // requests on socket close, so nothing here can hang forever).
-        // Remember the uncertain submission for reconnect reconciliation.
         reconciliation.interrupt(inFlight?.submission ?? unacknowledged);
         inFlight = null;
-        autoSaveTrailing = false;
+        autoSave.setTrailing(false);
       }
-      // Re-arm before waking so a resumed drain that loops again races the
-      // fresh (still-pending) signal, not the one just resolved.
       const wake = connectionWake;
-      armConnectionWake();
-      wake?.();
+      connectionWake = createDeferredCore();
+      wake.resolve();
       state.configLoading = false;
       state.configSchemaLoading = false;
       state.configSaving = false;
@@ -465,13 +403,50 @@ export function createConfigWriteCoordinator({
       if (state.configAutoSaveStatus === "saving") {
         state.configAutoSaveStatus = "idle";
       }
-      if (state.connected && state.client) {
+      if (state.connected && state.client && !accessLost) {
         if (reconciliation.interrupted) {
           reconciliation.refreshInterrupted();
-        } else {
-          void refreshDraft(state, refreshConnectionState, publish, reconcileAppliedRefresh);
+        } else if (state.configSnapshot || state.configFormDirty || !state.bootstrapConfig) {
+          const draftConnection = autoSaveDraftConnection;
+          const draftBaseHash = state.configDraftBaseHash ?? state.configSnapshot?.hash ?? null;
+          const client = state.client;
+          const epoch = currentConfigConnectionEpoch(state);
+          void refreshDraft(
+            state,
+            async () => {
+              const loaded = await refreshConnectionState();
+              if (
+                loaded &&
+                isCurrentConfigConnection(state, client, epoch) &&
+                draftConnection !== null &&
+                autoSaveDraftConnection === draftConnection
+              ) {
+                if (
+                  draftConnection.client === client &&
+                  draftBaseHash !== null &&
+                  draftBaseHash === state.configSnapshot?.hash
+                ) {
+                  captureAutoSaveDraftConnection(true);
+                  scheduleAutoSave();
+                  publish();
+                } else {
+                  autoSaveDraftConnection = null;
+                }
+              }
+              return loaded;
+            },
+            publish,
+            appliedRefresh.reconcile,
+          );
         }
       }
+    } else if (pluginsChanged && state.connected && state.configSnapshot) {
+      void refreshDraft(
+        state,
+        () => refreshConnectionState({ background: true }),
+        publish,
+        appliedRefresh.reconcile,
+      );
     }
     publish();
   });
@@ -484,8 +459,7 @@ export function createConfigWriteCoordinator({
         flushScheduledDraft: true,
         canDispatch: () => canDispatchConfigMutation("config.patch"),
       }),
-    cancelAppliedRefresh,
-    reconcileAppliedRefresh,
+    appliedRefresh,
     scheduleAutoSave: () => {
       if (!hasUnacknowledgedDraftWrite()) {
         scheduleAutoSave();
@@ -493,11 +467,53 @@ export function createConfigWriteCoordinator({
     },
   });
   const mutateDraft = (mutation: () => void, path?: Array<string | number>) => {
+    draftRevision++;
     fieldDiscard.invalidate(path);
     mutate(mutation);
     reconcileAutoSaveDraftConnection();
     scheduleAutoSave();
   };
+  const submitExplicitDraft = (mode: "save" | "apply", canDispatch: () => boolean) =>
+    !canDispatch()
+      ? Promise.resolve(false)
+      : afterPendingWritesSettled(
+          async (onSubmitted) => {
+            captureAutoSaveDraftConnection(true);
+            appliedRefresh.cancel();
+            try {
+              if (mode === "apply" && state.configFormDirty && state.configFormMode === "raw") {
+                state.configAutoSaveStatus = "error";
+                state.lastError = t("configView.rawDraftBlocksApply");
+                return false;
+              }
+              const saved = await submitConfigDraft(
+                state,
+                mode,
+                (submission) => {
+                  if (mode === "save" && submission.ack === null) {
+                    patches.clear();
+                  }
+                  onSubmitted(submission);
+                },
+                () => {
+                  if (!canDispatch()) {
+                    return false;
+                  }
+                  if (mode === "apply") {
+                    patches.clear();
+                  }
+                  return true;
+                },
+              );
+              reconcileAutoSaveDraftConnection();
+              return saved;
+            } finally {
+              appliedRefresh.reconcile();
+            }
+          },
+          () => false,
+          { canDispatch },
+        );
   const writes: ConfigWriteCoordinator = {
     hasUnacknowledgedDraftWrite,
     applySnapshot,
@@ -505,22 +521,25 @@ export function createConfigWriteCoordinator({
     removeFormValue: (path) => mutateDraft(() => removeConfigFormValue(state, path), path),
     setRaw: (value) =>
       mutateDraft(() => updateConfigRawValue(state, value, hasUnacknowledgedDraftWrite())),
-    discardFormValue: fieldDiscard.discard,
+    discardFormValue: (path, reportFailure) => {
+      draftRevision++;
+      return fieldDiscard.discard(path, reportFailure);
+    },
     discardDraft: createConfigDraftDiscard({
       state,
+      currentDraftRevision: () => draftRevision,
       invalidateFieldDiscards: fieldDiscard.invalidate,
       hasInFlightWrite: () => inFlight !== null,
       holdAutoSave,
       drainPendingWrites,
-      clearPatches: patches.clear,
+      clearPatches: () => externalSaves.discard(patches.clear),
       run,
       mutate,
       clearDraftConnection: () => {
         reconciliation.clear();
         clearAutoSaveDraftConnection();
       },
-      cancelAppliedRefresh,
-      reconcileAppliedRefresh,
+      appliedRefresh,
     }),
     setWritesSuspended: (suspended, refreshAdmission) => {
       refreshWriteAdmission = refreshAdmission;
@@ -530,28 +549,26 @@ export function createConfigWriteCoordinator({
       writesSuspended = suspended;
       if (suspended) {
         cancelScheduledAutoSave();
-        writesResumedPromise = new Promise((resolve) => {
-          writesResumed = resolve;
-        });
+        writesResumed = createDeferredCore();
       } else {
         const resume = writesResumed;
         writesResumed = null;
-        resume?.();
-        // Resume pending edits, but an uncertain write still needs explicit recovery.
+        resume?.resolve();
         if (!hasUnacknowledgedDraftWrite()) {
           scheduleAutoSave();
         }
       }
     },
     waitForPendingWrites: () => drainPendingWrites(true),
-    flushFormChanges: async () => {
+    flushFormChanges: async (reportFailure) => {
       const client = state.client;
       const epoch = currentConfigConnectionEpoch(state);
       if (!client || !canCallConfigMethod("config.set") || state.configFormMode !== "form") {
         return false;
       }
-      // Field commits skip the debounce, but never rebind a retained draft as
-      // manual Save does. A new revision alone cannot acknowledge this draft.
+      if (reportFailure) {
+        flushScheduledAutoSave(reportFailure);
+      }
       await drainPendingWrites(true);
       return (
         !isDisposed() &&
@@ -561,94 +578,39 @@ export function createConfigWriteCoordinator({
         (state.configAutoSaveStatus === "saved" || state.configAutoSaveStatus === "idle")
       );
     },
-    save: (options = {}) => {
-      const canDispatch = () =>
-        canDispatchConfigMutation("config.set") && (options.canDispatch?.() ?? true);
-      return !canDispatch()
-        ? Promise.resolve(false)
-        : afterPendingWritesSettled(
-            async (onSubmitted) => {
-              bindDraftToExplicitSubmit();
-              cancelAppliedRefresh();
-              try {
-                const saved = await submitConfigDraft(
-                  state,
-                  "save",
-                  (submission) => {
-                    if (submission.ack === null) {
-                      patches.clear();
-                    }
-                    onSubmitted(submission);
-                  },
-                  canDispatch,
-                );
-                reconcileAutoSaveDraftConnection();
-                return saved;
-              } finally {
-                reconcileAppliedRefresh();
-              }
-            },
-            () => false,
-            { canDispatch },
-          );
+    save: (options = {}) =>
+      submitExplicitDraft(
+        "save",
+        () => canDispatchConfigMutation("config.set") && (options.canDispatch?.() ?? true),
+      ),
+    get retryBlockedByGateway() {
+      return (
+        reconciliation.draftWriteTargetsDifferentGateway &&
+        !externalSaves.hasRetry &&
+        !patches.hasRetry
+      );
     },
     retry: () =>
+      externalSaves.retry() ??
       patches.retry(() =>
         reconciliation.latestSubmission?.operation === "apply" ? writes.apply() : writes.save(),
       ),
-    apply: () =>
-      !canDispatchConfigMutation("config.apply")
-        ? Promise.resolve(false)
-        : afterPendingWritesSettled(
-            async (onSubmitted) => {
-              bindDraftToExplicitSubmit();
-              cancelAppliedRefresh();
-              // Checked after the drain: a raw draft whose explicit Save is in
-              // flight resolves clean and may apply. A raw draft that is STILL
-              // dirty here was never reviewed-saved — applying would implicitly
-              // write unreviewed raw text, so refuse and point at the Raw editor.
-              if (state.configFormDirty && state.configFormMode === "raw") {
-                state.configAutoSaveStatus = "error";
-                state.lastError = t("configView.rawDraftBlocksApply");
-                reconcileAppliedRefresh();
-                return false;
-              }
-              try {
-                const applied = await submitConfigDraft(state, "apply", onSubmitted, () => {
-                  if (!canDispatchConfigMutation("config.apply")) {
-                    return false;
-                  }
-                  patches.clear();
-                  return true;
-                });
-                reconcileAutoSaveDraftConnection();
-                return applied;
-              } finally {
-                reconcileAppliedRefresh();
-              }
-            },
-            () => false,
-            { canDispatch: () => canDispatchConfigMutation("config.apply") },
-          ),
+    apply: () => submitExplicitDraft("apply", () => canDispatchConfigMutation("config.apply")),
     stageDefaultAgent: (agentId) => {
       if (!canDispatchConfigMutation("config.set")) {
         return false;
       }
       fieldDiscard.invalidate(["agents"]);
+      draftRevision++;
       const changed = stageDefaultAgentConfigEntry(state, agentId);
       publish();
       reconcileAutoSaveDraftConnection();
       scheduleAutoSave();
       return changed;
     },
-    // Patches are config writes too: they must honor updater suspension and
-    // register as a drainable flight, or a patch could overlap update.run.
-    // Unlike save/apply, a patch does not submit the form draft — flush a
-    // scheduled autosave into a flight first (the settle below drains it) and
-    // re-arm the debounce after so a dirty form is never left timer-less.
-    patch: (options) =>
+    patch: (options, onFailureReported) =>
       canDispatchConfigMutation("config.patch") && (options.canDispatch?.() ?? true)
-        ? patches.queue(() => ({ options }))
+        ? patches.queue(() => ({ options }), onFailureReported)
         : Promise.resolve(false),
     patchFromSnapshot: (build) =>
       canDispatchConfigMutation("config.patch")
@@ -669,7 +631,7 @@ export function createConfigWriteCoordinator({
         if (options.waitForWritesResumed && writesSuspended && !isDisposed()) {
           await refreshWriteAdmission?.();
           if (writesSuspended && !isDisposed()) {
-            await writesResumedPromise;
+            await writesResumed?.promise;
           }
         }
         if (
@@ -682,13 +644,13 @@ export function createConfigWriteCoordinator({
             error: "Connection changed before the configuration update started.",
           };
         }
-        const result = await afterPendingWritesSettled<RuntimeConfigExternalMutationResult<T>>(
+        let result = await afterPendingWritesSettled<RuntimeConfigExternalMutationResult<T>>(
           (onSubmitted) =>
             executeConfigExternalMutation(
               state,
               mutationClient,
               mutationConnectionEpoch,
-              task,
+              externalSaves.track(task, options),
               options,
               () => run(() => refreshConfigAfterMutation(state, { draftWrites: writes }), "config"),
               onSubmitted,
@@ -704,6 +666,7 @@ export function createConfigWriteCoordinator({
           }),
           { flushScheduledDraft: true },
         );
+        result = externalSaves.settle(result, options, mutationClient, mutationConnectionEpoch);
         if (
           !(
             options.waitForWritesResumed &&
@@ -719,21 +682,15 @@ export function createConfigWriteCoordinator({
     dispose() {
       fieldDiscard.invalidate();
       patches.clear();
-      writesResumed?.();
+      writesResumed?.resolve();
       writesResumed = null;
-      // Free any drain awaiting a flight that will never be reconciled now;
-      // the isDisposed() guard exits its loop.
-      connectionWake?.();
-      // SPA teardown right after an edit must not silently drop it: fire one
-      // last save before timers die, or chain once behind an in-flight save.
-      // Invalidation retires live callbacks; the retained receipt below still
-      // updates the draft, while dispatch keeps its captured admission checks.
+      connectionWake.resolve();
       const client = state.client;
       const canFlush =
         state.connected && client !== null && !writesSuspended && canCallConfigMethod("config.set");
       const pendingFlight = inFlight;
       cancelScheduledAutoSave();
-      disposeAppliedRefresh();
+      appliedRefresh.dispose();
       if (client && pendingFlight) {
         reconciliation.flushDisposedFlight(
           client,

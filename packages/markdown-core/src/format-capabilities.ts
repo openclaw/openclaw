@@ -1,25 +1,7 @@
-export type FormatConstruct =
-  | "bold"
-  | "italic"
-  | "underline"
-  | "strikethrough"
-  | "spoiler"
-  | "codeInline"
-  | "codeBlock"
-  | "codeLanguage"
-  | "linkLabel"
-  | "heading"
-  | "bulletList"
-  | "orderedList"
-  | "taskList"
-  | "table"
-  | "blockquote"
-  | "image"
-  | "mention";
+export type FormatConstruct = keyof typeof NATIVE_FORMAT_CONSTRUCTS;
 
 export type ConstructSupport = "native" | "fallback" | "strip";
 
-/** Static formatting capabilities declared by an outbound channel. */
 export type FormatCapabilityProfile = {
   mechanism: "markdown" | "html" | "ranges" | "blocks" | "plain";
   constructs: Record<FormatConstruct, ConstructSupport>;
@@ -48,7 +30,7 @@ const NATIVE_FORMAT_CONSTRUCTS = {
   blockquote: "native",
   image: "native",
   mention: "native",
-} as const satisfies FormatCapabilityProfile["constructs"];
+} as const;
 
 type DefinedConstructs<Overrides extends Partial<FormatCapabilityProfile["constructs"]>> = {
   [Construct in FormatConstruct]: Construct extends keyof Overrides
@@ -61,10 +43,9 @@ type DefinedChunk<Chunk extends FormatCapabilityProfile["chunk"]> = Omit<
   "unit"
 > & { unit: Chunk["unit"] };
 
-/** Defines a channel profile with native support as the default for each construct. */
 function defineFormatProfile<
   const Mechanism extends FormatCapabilityProfile["mechanism"],
-  const Overrides extends Partial<FormatCapabilityProfile["constructs"]> = Record<never, never>,
+  const Overrides extends Partial<FormatCapabilityProfile["constructs"]> = object,
   const Chunk extends FormatCapabilityProfile["chunk"] = FormatCapabilityProfile["chunk"],
 >(profile: {
   mechanism: Mechanism;
@@ -85,5 +66,4 @@ function defineFormatProfile<
   };
 }
 
-/** Runtime helpers for defining static channel formatting capabilities. */
 export const FormatCapabilityProfile = { define: defineFormatProfile };

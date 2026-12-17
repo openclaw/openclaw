@@ -1,8 +1,5 @@
-/**
- * Stream option extensions and prompt-cache policy for Amazon Bedrock models.
- * Provider registration and runtime streaming share these contracts.
- */
 import type { CachePointBlock } from "@aws-sdk/client-bedrock-runtime";
+import { resolveClaudeModelIdentity } from "openclaw/plugin-sdk/claude-model-runtime";
 import type {
   CacheRetention,
   Model,
@@ -10,13 +7,80 @@ import type {
   StreamOptions,
   ThinkingBudgets,
 } from "openclaw/plugin-sdk/llm";
-import { resolveClaudeModelIdentity } from "openclaw/plugin-sdk/provider-model-shared";
+import type { ProviderModelProfileClassesContext } from "openclaw/plugin-sdk/plugin-entry";
+import { AMAZON_BEDROCK_CLAUDE_CACHE_RETENTION } from "./model-profiles/claude.generated.js";
+import { matchesAmazonErgoProfile } from "./thinking-policy.js";
+
+export type BedrockPromptCachePolicy = "nova" | "claude" | "claude-short";
+
+function isCacheableClaudeVersion(id: string): boolean {
+  return (
+    /^claude-[a-z]+-\d+(?:[.-]\d)?(?:-\d{8})?(?:-v\d+(?::\d+)?)?$/i.test(id) &&
+    resolveBedrockClaudeCachePolicy(id) === "claude"
+  );
+}
+
+function isNamedBedrockCacheModel(id: string, canonicalModelId?: unknown): boolean {
+  const name = /^(?:(?:us|us-gov|eu|ap|apac|au|jp|global)\.)?anthropic\.(.+)$/i.exec(
+    id.trim(),
+  )?.[1];
+  return (
+    name !== undefined &&
+    isCacheableClaudeVersion(name) &&
+    (typeof canonicalModelId !== "string" ||
+      isCacheableClaudeVersion(resolveClaudeModelIdentity({ id: canonicalModelId })))
+  );
+}
+
+export function resolveModelProfileClasses(
+  ctx: ProviderModelProfileClassesContext,
+): readonly string[] | undefined {
+  if (
+    ctx.provider !== "amazon-bedrock" ||
+    ctx.runtime !== "embedded" ||
+    ctx.classes.includes("openclaw:gpt-5-prompt")
+  ) {
+    return undefined;
+  }
+  const classId = matchesAmazonErgoProfile(ctx.modelId, ctx.catalogCanonicalModelId)
+    ? "openclaw:amazon-bedrock-ergo"
+    : isNamedBedrockCacheModel(ctx.modelId, ctx.catalogCanonicalModelId)
+      ? "openclaw:amazon-bedrock-claude-cache"
+      : undefined;
+  if (!classId) {
+    return undefined;
+  }
+  return ctx.classes.includes(classId) ? ctx.classes : [...ctx.classes, classId];
+}
+
+export function resolveBedrockCacheRetention(
+  policy: BedrockPromptCachePolicy | undefined,
+  options: Pick<StreamOptions, "cacheRetention" | "cacheRetentionDefault">,
+  nativeModel?: Pick<Model, "provider" | "api" | "id" | "params">,
+): CacheRetention {
+  if (options.cacheRetention) {
+    return options.cacheRetention;
+  }
+  if (policy === "nova") {
+    return "none";
+  }
+  if (typeof process !== "undefined" && process.env.OPENCLAW_CACHE_RETENTION === "long") {
+    return "long";
+  }
+  if (
+    policy === "claude" &&
+    nativeModel?.provider === "amazon-bedrock" &&
+    nativeModel.api === "bedrock-converse-stream" &&
+    isNamedBedrockCacheModel(nativeModel.id, nativeModel.params?.canonicalModelId)
+  ) {
+    return options.cacheRetentionDefault ?? AMAZON_BEDROCK_CLAUDE_CACHE_RETENTION;
+  }
+  return "short";
+}
 
 export function resolveBedrockPromptCachePolicy(
   model: Pick<Model, "id" | "params"> & { name?: string },
-): "nova" | "claude" | undefined {
-  // AWS Nova model cards allow system/messages checkpoints with a five-minute TTL.
-  // Only unwrap foundation models and system profiles; application profiles stay opaque.
+): BedrockPromptCachePolicy | undefined {
   const modelId = model.id
     .trim()
     .toLowerCase()
@@ -28,20 +92,13 @@ export function resolveBedrockPromptCachePolicy(
   if (/^amazon\.nova-(?:micro|lite|pro|premier|2-lite)-v1:0$/.test(modelId)) {
     return "nova";
   }
-  if (
-    supportsBedrockClaudePromptCaching(model.id, model.name) ||
-    supportsBedrockClaudePromptCaching(resolveClaudeModelIdentity(model), model.name)
-  ) {
-    return "claude";
-  }
-  return undefined;
+  return resolveBedrockClaudeCachePolicy(resolveClaudeModelIdentity(model), model.name);
 }
 
 export function resolveBedrockCachePoint(
-  model: Pick<Model, "id" | "params"> & { name?: string },
+  policy: BedrockPromptCachePolicy | undefined,
   retention: CacheRetention,
 ): CachePointBlock | undefined {
-  const policy = resolveBedrockPromptCachePolicy(model);
   if (!policy || retention === "none") {
     return undefined;
   }
@@ -51,10 +108,8 @@ export function resolveBedrockCachePoint(
   };
 }
 
-/** How Bedrock thinking output should be displayed to users. */
 type BedrockThinkingDisplay = "summarized" | "omitted";
 
-/** Extra Bedrock-specific stream options accepted by the provider runtime. */
 export interface BedrockOptions extends StreamOptions {
   region?: string;
   profile?: string;
@@ -67,43 +122,31 @@ export interface BedrockOptions extends StreamOptions {
   bearerToken?: string;
 }
 
-function getModelMatchCandidates(modelId: string, modelName?: string): string[] {
-  const values = modelName ? [modelId, modelName] : [modelId];
-  return values.flatMap((value) => {
-    const lower = value.toLowerCase();
-    return [lower, lower.replace(/[\s_.:]+/g, "-")];
-  });
-}
-
-/** Return whether a Bedrock model is known to support Anthropic prompt caching. */
-export function supportsBedrockClaudePromptCaching(modelId: string, modelName?: string): boolean {
-  const candidates = getModelMatchCandidates(modelId, modelName);
+function resolveBedrockClaudeCachePolicy(
+  modelId: string,
+  modelName?: string,
+): "claude" | "claude-short" | undefined {
+  const candidates = [modelId, modelName].map((id) => resolveClaudeModelIdentity({ id }));
   const hasClaudeRef = candidates.some((s) => s.includes("claude"));
   if (!hasClaudeRef) {
-    if (typeof process !== "undefined" && process.env.AWS_BEDROCK_FORCE_CACHE === "1") {
-      return true;
-    }
-    return false;
-  }
-  if (candidates.some((s) => s.includes("-4-"))) {
-    return true;
+    return typeof process !== "undefined" && process.env.AWS_BEDROCK_FORCE_CACHE === "1"
+      ? "claude-short"
+      : undefined;
   }
   if (
-    candidates.some(
-      (candidate) =>
-        candidate.includes("claude-fable-5") ||
-        candidate.includes("claude-mythos-5") ||
-        candidate.includes("claude-opus-5") ||
-        candidate.includes("claude-sonnet-5"),
+    candidates.some((candidate) =>
+      /^claude-(?:haiku-(?:4-5|5-5)|sonnet-(?:4-[56]|5(?:-5)?)|opus-(?:4-[5-8]|5(?:-5)?)|(?:fable|mythos)-5(?:-1)?)(?:$|-v\d|-\d{8}(?:-|$))/.test(
+        candidate,
+      ),
     )
   ) {
-    return true;
+    return "claude";
   }
-  if (candidates.some((s) => s.includes("claude-3-7-sonnet"))) {
-    return true;
-  }
-  if (candidates.some((s) => s.includes("claude-3-5-haiku"))) {
-    return true;
-  }
-  return false;
+  return candidates.some(
+    (candidate) =>
+      candidate.includes("-4-") ||
+      /^claude-(?:fable-5|mythos-5|opus-5|sonnet-5|haiku-5|3-7-sonnet|3-5-haiku)/.test(candidate),
+  )
+    ? "claude-short"
+    : undefined;
 }

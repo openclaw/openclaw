@@ -1,6 +1,5 @@
 import { resolveFiniteTimeoutDelayMs } from "./timeouts.js";
 
-/** Readiness probe outcome with timing data for diagnosing event-loop stalls. */
 export type EventLoopReadyResult = {
   ready: boolean;
   elapsedMs: number;
@@ -9,7 +8,6 @@ export type EventLoopReadyResult = {
   aborted: boolean;
 };
 
-/** Controls how aggressively the client waits for low-drift timer checks before starting IO. */
 export type EventLoopReadyOptions = {
   maxWaitMs?: number;
   intervalMs?: number;
@@ -27,7 +25,6 @@ function resolvePositiveInteger(value: number | undefined, fallback: number): nu
   return Number.isFinite(value) && value !== undefined ? Math.max(1, Math.floor(value)) : fallback;
 }
 
-/** Waits until timer drift stays low for consecutive checks, or aborts/times out. */
 export async function waitForEventLoopReady(
   options: EventLoopReadyOptions = {},
 ): Promise<EventLoopReadyResult> {
@@ -51,20 +48,12 @@ export async function waitForEventLoopReady(
   let maxDriftMs = 0;
 
   return await new Promise<EventLoopReadyResult>((resolve) => {
-    let settled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const clearTimer = () => {
+    const finish = (ready: boolean, aborted = false) => {
       if (timer) {
         clearTimeout(timer);
         timer = null;
       }
-    };
-    const finish = (ready: boolean, aborted = false) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      clearTimer();
       signal?.removeEventListener("abort", onAbort);
       resolve({
         ready,
@@ -84,10 +73,6 @@ export async function waitForEventLoopReady(
     signal?.addEventListener("abort", onAbort, { once: true });
 
     const scheduleNext = () => {
-      if (signal?.aborted) {
-        finish(false, true);
-        return;
-      }
       const elapsedMs = Math.max(0, Date.now() - startedAt);
       const remainingMs = maxWaitMs - elapsedMs;
       if (remainingMs <= 0) {

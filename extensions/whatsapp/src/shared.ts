@@ -64,7 +64,7 @@ const whatsappResolveDmPolicy = createScopedDmSecurityResolver<ResolvedWhatsAppA
   resolvePolicy: (account) => account.dmPolicy,
   resolveAllowFrom: (account) => account.allowFrom,
   policyPathSuffix: "dmPolicy",
-  normalizeEntry: (raw) => normalizeE164(raw),
+  normalizeEntry: normalizeE164,
   inheritSharedDefaultsFromDefaultAccount: true,
 });
 
@@ -150,6 +150,7 @@ export function createWhatsAppPluginBase() {
       chatTypes: ["direct", "group", "channel"],
       polls: true,
       reactions: true,
+      reactionSlots: "single",
       media: true,
       tts: {
         voice: {
@@ -158,17 +159,18 @@ export function createWhatsAppPluginBase() {
         },
       },
     },
-    // Root/account `enabled` flips must restart the channel so a disabled
-    // provider is torn down;
-    // the broad `channels.whatsapp` noop prefix below otherwise swallows it as a
-    // hot no-op and leaves the account connected until a full restart.
     reload: {
       configPrefixes: [
         "channels.whatsapp.enabled",
         "channels.whatsapp.accounts",
         "channels.whatsapp.selfChatMode",
       ],
-      noopPrefixes: ["channels.whatsapp", "messages.inbound", "messages.ackReactionScope"],
+      noopPrefixes: [
+        "channels.whatsapp",
+        "channels.whatsapp.accounts.*.allowFrom",
+        "messages.inbound",
+        "messages.ackReactionScope",
+      ],
     },
     gatewayMethodDescriptors: [{ name: "web.login.start" }, { name: "web.login.wait" }],
     configSchema: WhatsAppChannelConfigSchema,
@@ -212,8 +214,7 @@ export function createWhatsAppPluginBase() {
       deriveLegacySessionChatType,
       resolveLegacyGroupSessionKey,
       isLegacyGroupSessionKey,
-      canonicalizeLegacySessionKey: (paramsLocal) =>
-        canonicalizeLegacySessionKey({ key: paramsLocal.key, agentId: paramsLocal.agentId }),
+      canonicalizeLegacySessionKey,
     },
     secrets: {
       unsupportedSecretRefSurfacePatterns,

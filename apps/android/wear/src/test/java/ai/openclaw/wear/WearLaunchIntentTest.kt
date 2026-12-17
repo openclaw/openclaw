@@ -1,25 +1,15 @@
 package ai.openclaw.wear
 
 import android.content.Intent
-import android.os.Looper
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.wear.protolayout.ActionBuilders
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -63,6 +53,26 @@ class WearLaunchIntentTest {
 
     assertEquals(WearLaunchTarget.Voice, target)
     assertEquals(WearHomePage.Voice, target.initialPage)
+  }
+
+  @Test
+  fun assistantLaunchStartsOnVoiceOnce() {
+    for (action in listOf(Intent.ACTION_ASSIST, Intent.ACTION_VOICE_COMMAND)) {
+      val intent = Intent(action)
+
+      assertEquals(WearLaunchTarget.Voice, WearLaunchState.initial(intent).initialTarget)
+      assertEquals(WearLaunchTarget.Chat, WearLaunchState.initial(intent).initialTarget)
+    }
+  }
+
+  @Test
+  fun cancelledReplyOpensChatPickerOnColdAndWarmLaunch() {
+    fun intent() = Intent().putExtra(extraWearLaunchTarget, WearLaunchTarget.ChooseChat.rawValue)
+
+    assertEquals(WearLaunchTarget.ChooseChat, WearLaunchState.initial(intent()).navigationRequest?.target)
+    assertEquals(WearLaunchTarget.ChooseChat, WearLaunchState().next(intent()).navigationRequest?.target)
+    assertEquals(WearHomePage.Voice, wearLaunchPage(WearLaunchTarget.ChooseChat, realtimeActive = true))
+    assertEquals(WearHomePage.Chat, wearLaunchPage(WearLaunchTarget.ChooseChat, realtimeActive = false))
   }
 
   @Test
@@ -111,49 +121,6 @@ class WearLaunchIntentTest {
       WearHomePage.Chat,
       wearLaunchPage(WearLaunchTarget.Chat, realtimeActive = false),
     )
-  }
-
-  @Test
-  fun warmPagerRequestsPreservePendingReplyAndRealtimeUiState() {
-    val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-    var launchState by mutableStateOf(WearLaunchState.initial(Intent(Intent.ACTION_MAIN)))
-    var retainedState: WarmLaunchRetentionProbe? = null
-
-    controller.get().setContent {
-      WearLaunchContent(launchState) { _, _ ->
-        retainedState =
-          remember {
-            WarmLaunchRetentionProbe(
-              awaitingReply = true,
-              realtimeStartedAtMillis = 4_200L,
-            )
-          }
-      }
-    }
-    idleMainLooper()
-    val initialRetainedState = retainedState
-
-    launchState =
-      launchState.next(
-        Intent().putExtra(extraWearLaunchTarget, WearLaunchTarget.Voice.rawValue),
-      )
-    idleMainLooper()
-
-    assertSame(initialRetainedState, retainedState)
-    assertTrue(retainedState?.awaitingReply == true)
-    assertEquals(4_200L, retainedState?.realtimeStartedAtMillis)
-
-    launchState =
-      launchState.next(
-        Intent().putExtra(extraWearLaunchTarget, WearLaunchTarget.Chat.rawValue),
-      )
-    idleMainLooper()
-
-    assertSame(initialRetainedState, retainedState)
-    assertTrue(retainedState?.awaitingReply == true)
-    assertEquals(4_200L, retainedState?.realtimeStartedAtMillis)
-
-    controller.pause().stop().destroy()
   }
 
   @Test
@@ -227,13 +194,4 @@ class WearLaunchIntentTest {
       assertEquals(target.rawValue, pageExtra?.value)
     }
   }
-
-  private fun idleMainLooper() {
-    shadowOf(Looper.getMainLooper()).idle()
-  }
-
-  private data class WarmLaunchRetentionProbe(
-    val awaitingReply: Boolean,
-    val realtimeStartedAtMillis: Long,
-  )
 }

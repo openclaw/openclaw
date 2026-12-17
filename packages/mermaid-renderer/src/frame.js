@@ -1,7 +1,5 @@
-// A classic script is required here: opaque sandbox frames cannot import
-// same-origin ES modules without relaxing the host's asset CORS policy.
 (() => {
-  const mermaid = globalThis.mermaid;
+  const pele = globalThis.pele;
   const truncateUtf16Safe = (value, maxLength) => {
     if (value.length <= maxLength) {
       return value;
@@ -12,40 +10,11 @@
         : maxLength;
     return value.slice(0, boundary);
   };
-  const properties = [
-    "fill",
-    "fill-opacity",
-    "fill-rule",
-    "stroke",
-    "stroke-width",
-    "stroke-opacity",
-    "stroke-linecap",
-    "stroke-linejoin",
-    "stroke-dasharray",
-    "stroke-dashoffset",
-    "opacity",
-    "font-family",
-    "font-size",
-    "font-weight",
-    "font-style",
-    "text-anchor",
-    "dominant-baseline",
-    "alignment-baseline",
-    "baseline-shift",
-    "text-decoration",
-    "letter-spacing",
-    "word-spacing",
-    "visibility",
-    "display",
-  ];
-  // Both application scripts are already loaded. Diagram input can now cause
-  // no script, image, stylesheet, font, fetch, or nested-frame network requests.
-  const policy = document.createElement("meta");
-  policy.httpEquiv = "Content-Security-Policy";
-  policy.content =
+  const offlineCsp = document.createElement("meta");
+  offlineCsp.httpEquiv = "Content-Security-Policy";
+  offlineCsp.content =
     "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
-  document.head.append(policy);
-  mermaid.initialize({ startOnLoad: false });
+  document.head.append(offlineCsp);
 
   const initialize = (event) => {
     if (
@@ -57,8 +26,11 @@
     }
     window.removeEventListener("message", initialize);
     const port = event.ports[0];
+    const properties = event.data.presentationAttributes;
     let busy = false;
-    const render = async ({ data: { id, source, config, maxSvgLength, maxSvgElements } }) => {
+    const render = ({
+      data: { id, source, theme, maxSourceLength, maxEdges, maxSvgLength, maxSvgElements },
+    }) => {
       if (busy) {
         return;
       }
@@ -66,17 +38,16 @@
       const container = document.createElement("div");
       document.body.replaceChildren(container);
       try {
-        // Lock every supported configuration root, including future defaults.
-        // The source may describe diagrams, but cannot change host policy.
-        config.secure = [
-          ...new Set([
-            ...Object.keys(mermaid.mermaidAPI.defaultConfig),
-            ...Object.keys(config),
-            ...config.secure,
-          ]),
-        ];
-        mermaid.initialize(config);
-        const { svg } = await mermaid.render(`mermaid-${id}`, source, container);
+        const { svg } = pele.render(source, {
+          idPrefix: `diagram-${id}`,
+          fontFamily: theme.fontFamily,
+          fontSize: 14,
+          limit: maxSourceLength,
+          maxEdges,
+          outputLimit: maxSvgLength,
+          links: false,
+          images: false,
+        });
         if (svg.length > maxSvgLength) {
           throw new Error("Mermaid diagram output is too large.");
         }
@@ -85,12 +56,23 @@
         if (!root) {
           throw new Error("Mermaid returned an invalid diagram.");
         }
+        for (const [property, value] of Object.entries({
+          bg: theme.background,
+          fg: theme.foreground,
+          muted: theme.muted,
+          line: theme.muted,
+          surface: theme.background,
+          "surface-alt": theme.background,
+          border: theme.border,
+          accent: theme.accent,
+          font: theme.fontFamily,
+        })) {
+          root.style.setProperty(`--pele-${property}`, value);
+        }
         const elements = [root, ...root.querySelectorAll("*")];
         if (elements.length > maxSvgElements) {
           throw new Error("Mermaid diagram contains too many elements.");
         }
-        // Freeze browser-computed presentation before removing CSS. The parent
-        // can then discard all CSS without parsing untrusted style expressions.
         const styles = elements.map((element) => {
           const computed = getComputedStyle(element);
           return properties.map((property) => [property, computed.getPropertyValue(property)]);
@@ -119,7 +101,7 @@
         busy = false;
       }
     };
-    port.addEventListener("message", (message) => void render(message));
+    port.addEventListener("message", render);
     port.start();
     port.postMessage({ type: "ready" });
   };

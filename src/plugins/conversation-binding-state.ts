@@ -1,5 +1,6 @@
 import { createDedupeCache, type DedupeCache } from "../infra/dedupe.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
@@ -39,7 +40,6 @@ export const pluginBindingGlobalState = resolveGlobalSingleton<PluginBindingGlob
       clear();
       return undefined;
     }
-    // Keep admitted decisions and their cache publication owned until settlement.
     state.resetting = Promise.allSettled([
       ...state.operations,
       ...(state.approvalTail ? [state.approvalTail] : []),
@@ -62,10 +62,7 @@ export async function withPluginBindingApprovalOperation<T>(
     }
   };
   assertCurrent();
-  let release!: () => void;
-  const retained = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const { promise: retained, resolve: release } = createDeferredCore();
   state.operations.add(retained);
   try {
     return await run(assertCurrent);
@@ -142,7 +139,6 @@ export function addPersistentApproval(entry: PluginBindingApprovalEntry): Promis
   return serializeApprovalOperation(async () => {
     const { runOpenClawStateWorkerOperation } =
       await import("../state/openclaw-state-worker-store.js");
-    // A failed write must never publish permission that did not reach disk.
     await runOpenClawStateWorkerOperation(context, (scope) =>
       scope.execute({ type: "plugins.conversationBindingApprovals.upsert", input: prepared }),
     );

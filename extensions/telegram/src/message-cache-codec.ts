@@ -1,20 +1,20 @@
 import type { Message } from "grammy/types";
-import { formatLocationText } from "openclaw/plugin-sdk/channel-inbound";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
-import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { asFiniteNumber, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
+  resolveTelegramNonTextBody,
   resolveTelegramPrimaryMedia,
-  resolveTelegramRichMessageBody,
+  resolveTelegramRichMessagePlaceholder,
   type TelegramMediaKind,
 } from "./bot/body-helpers.js";
 import {
   buildSenderName,
-  extractTelegramLocation,
   getTelegramTextParts,
   normalizeForwardedContext,
   type TelegramThreadSpec,
 } from "./bot/helpers.js";
+import { isTelegramForumServiceMessage } from "./forum-service-message.js";
 import {
   isTelegramMessageCacheSourceMessage,
   parseTelegramResolvedMedia,
@@ -37,6 +37,7 @@ export type TelegramCachedMessageNode = Omit<TelegramReplyChainEntry, "messageId
   messageId: string;
   resolvedMedia?: TelegramResolvedMedia;
   sourceMessage: Message;
+  editUpdateId?: number;
   promptContextProjectionMarker?: TelegramPromptContextProjectionMarker;
   threadBinding?: TelegramMessageThreadBinding;
   historyEligible?: true;
@@ -64,7 +65,7 @@ export function isGroupMessage(msg: Message): boolean {
 
 export function resolveReplyMessage(msg: Message) {
   if (msg.reply_to_message) {
-    return msg.reply_to_message;
+    return isTelegramForumServiceMessage(msg.reply_to_message) ? undefined : msg.reply_to_message;
   }
   const externalReply = msg.external_reply;
   return externalReply?.chat && externalReply.chat.id === msg.chat?.id ? externalReply : undefined;
@@ -78,30 +79,17 @@ export function isTelegramMessageFromCurrentBot(msg: Message, botUserId?: number
   return msg.from?.id === currentBotUserId || msg.sender_business_bot?.id === currentBotUserId;
 }
 
-function resolveMessageBody(msg: Message, preserveWhitespace: boolean): string | undefined {
-  const text = getTelegramTextParts(msg).text;
-  if (text.trim()) {
-    return preserveWhitespace ? text : text.trim();
-  }
-  const location = extractTelegramLocation(msg);
-  if (location) {
-    return formatLocationText(location);
-  }
-  return resolveTelegramRichMessageBody(msg);
-}
-
 function resolveMessageTimestamp(msg: MessageWithPromptContextTimestamp): number | undefined {
-  const promptContextTimestamp = msg.openclaw_prompt_context_timestamp_ms;
-  return typeof promptContextTimestamp === "number" && Number.isFinite(promptContextTimestamp)
-    ? promptContextTimestamp
-    : msg.date
-      ? msg.date * 1000
-      : undefined;
+  return (
+    asFiniteNumber(msg.openclaw_prompt_context_timestamp_ms) ??
+    (msg.date ? msg.date * 1000 : undefined)
+  );
 }
 
 export function normalizeMessageNode(
   msg: Message,
   params: {
+    editUpdateId?: number;
     threadId?: number;
     promptContextProjectionMarker?: TelegramPromptContextProjectionMarker;
     resolvedMedia?: TelegramResolvedMedia;
@@ -113,7 +101,15 @@ export function normalizeMessageNode(
   const fileId = media?.fileRef.file_id;
   const forwardedFrom = normalizeForwardedContext(msg);
   const replyMessage = resolveReplyMessage(msg);
-  const body = resolveMessageBody(msg, params.promptContextProjectionMarker !== undefined);
+  const preserveWhitespace = params.promptContextProjectionMarker !== undefined;
+  const text = getTelegramTextParts(msg).text;
+  let body: string | undefined;
+  if (text.trim()) {
+    body = preserveWhitespace ? text : text.trim();
+  } else {
+    const nonText = resolveTelegramNonTextBody(msg);
+    body = nonText ? nonText.text : resolveTelegramRichMessagePlaceholder(msg);
+  }
   const threadBinding = normalizeTelegramMessageThreadBinding(params.threadBinding);
   const threadId =
     threadBinding?.threadSpec.scope === "none"
@@ -122,6 +118,7 @@ export function normalizeMessageNode(
   const timestamp = resolveMessageTimestamp(msg);
   return {
     sourceMessage: msg,
+    ...(params.editUpdateId !== undefined ? { editUpdateId: params.editUpdateId } : {}),
     messageId: String(msg.message_id),
     sender: buildSenderName(msg) ?? "unknown sender",
     ...(msg.from?.id != null ? { senderId: String(msg.from.id) } : {}),
@@ -244,10 +241,7 @@ export function normalizeMessageNodes(
 }
 
 export function parsePersistedCacheValue(key: string, value: unknown) {
-  if (
-    !isRecord(value) ||
-    (value.version !== undefined && value.version !== TELEGRAM_MESSAGE_CACHE_PERSISTED_VERSION)
-  ) {
+  if (!isRecord(value) || value.version !== TELEGRAM_MESSAGE_CACHE_PERSISTED_VERSION) {
     return [];
   }
   const separatorIndex = key.lastIndexOf(":");
@@ -256,24 +250,21 @@ export function parsePersistedCacheValue(key: string, value: unknown) {
   }
   const threadId = parseTelegramMessageThreadId(value.threadId);
   const botUserId = parseStrictPositiveInteger(value.botUserId);
-  const promptContextProjectionMarker =
-    value.version === TELEGRAM_MESSAGE_CACHE_PERSISTED_VERSION &&
-    isTelegramMessageFromCurrentBot(value.sourceMessage, botUserId)
-      ? parseTelegramPromptContextProjection(value.promptContextProjection)
-      : undefined;
-  const threadBinding =
-    value.version === TELEGRAM_MESSAGE_CACHE_PERSISTED_VERSION
-      ? normalizeTelegramMessageThreadBinding(value.threadBinding)
-      : undefined;
+  const promptContextProjectionMarker = isTelegramMessageFromCurrentBot(
+    value.sourceMessage,
+    botUserId,
+  )
+    ? parseTelegramPromptContextProjection(value.promptContextProjection)
+    : undefined;
+  const threadBinding = normalizeTelegramMessageThreadBinding(value.threadBinding);
   const resolvedMedia = parseTelegramResolvedMedia(value.resolvedMedia);
   return normalizeMessageNodes(value.sourceMessage, {
-    ...(threadId !== undefined ? { threadId } : {}),
-    ...(promptContextProjectionMarker ? { promptContextProjectionMarker } : {}),
-    ...(threadBinding ? { threadBinding } : {}),
-    ...(resolvedMedia ? { resolvedMedia } : {}),
-    ...(value.version === TELEGRAM_MESSAGE_CACHE_PERSISTED_VERSION && value.historyEligible === true
-      ? { historyEligible: true }
-      : {}),
+    threadId,
+    editUpdateId: asFiniteNumber(value.editUpdateId),
+    promptContextProjectionMarker,
+    threadBinding,
+    resolvedMedia,
+    historyEligible: value.historyEligible === true,
   }).map(({ node, mode }) => ({
     key: `${key.slice(0, separatorIndex + 1)}${node.messageId}`,
     node,
@@ -298,24 +289,27 @@ export function mergeCachedMessageNode(
   incoming: TelegramCachedMessageNode,
   mode: TelegramMessageObservationMode,
 ): TelegramCachedMessageNode {
+  const previousEdit = existing.sourceMessage.edit_date;
+  const incomingDate = incoming.sourceMessage.edit_date ?? incoming.sourceMessage.date;
   const preferExisting =
     mode === "partial" ||
-    (existing.sourceMessage.edit_date !== undefined &&
-      existing.sourceMessage.edit_date >
-        (incoming.sourceMessage.edit_date ?? incoming.sourceMessage.date));
-  const mergedSourceMessage = preferExisting
-    ? mergeTelegramSourceMessage(existing.sourceMessage, incoming.sourceMessage)
-    : mergeTelegramSourceMessage(incoming.sourceMessage, existing.sourceMessage);
+    (previousEdit !== undefined &&
+      (previousEdit > incomingDate ||
+        (previousEdit === incomingDate &&
+          (existing.editUpdateId ?? -1) > (incoming.editUpdateId ?? -1))));
+  const preferred = preferExisting ? existing : incoming;
+  const other = preferExisting ? incoming : existing;
+  const mergedSourceMessage = mergeTelegramSourceMessage(
+    preferred.sourceMessage,
+    other.sourceMessage,
+  );
   const syntheticOutboundFrom =
     existing.senderId === "0" && incoming.sourceMessage.sender_chat
       ? existing.sourceMessage.from
       : undefined;
-  // sender_chat pairs with a fake `from`; preserve our outbound-only id=0 sentinel.
   const sourceMessage = syntheticOutboundFrom
     ? { ...mergedSourceMessage, from: syntheticOutboundFrom }
     : mergedSourceMessage;
-  const preferred = preferExisting ? existing : incoming;
-  const other = preferExisting ? incoming : existing;
   const promptContextProjectionMarker =
     preferred.promptContextProjectionMarker ?? other.promptContextProjectionMarker;
   const threadBinding =
@@ -328,18 +322,16 @@ export function mergeCachedMessageNode(
           threadBinding?.threadSpec.id ?? preferred.threadId ?? other.threadId,
         );
   const primaryMediaId = resolveTelegramPrimaryMedia(sourceMessage)?.fileRef.file_unique_id;
-  const resolvedMedia =
-    preferred.resolvedMedia?.fileUniqueId === primaryMediaId
-      ? preferred.resolvedMedia
-      : other.resolvedMedia?.fileUniqueId === primaryMediaId
-        ? other.resolvedMedia
-        : undefined;
+  const resolvedMedia = [preferred.resolvedMedia, other.resolvedMedia].find(
+    (media) => media?.fileUniqueId === primaryMediaId,
+  );
   return normalizeMessageNode(sourceMessage, {
-    ...(threadId !== undefined ? { threadId } : {}),
-    ...(promptContextProjectionMarker ? { promptContextProjectionMarker } : {}),
-    ...(threadBinding ? { threadBinding } : {}),
-    ...(resolvedMedia ? { resolvedMedia } : {}),
-    ...(existing.historyEligible || incoming.historyEligible ? { historyEligible: true } : {}),
+    threadId,
+    editUpdateId: preferred.editUpdateId,
+    promptContextProjectionMarker,
+    threadBinding,
+    resolvedMedia,
+    historyEligible: existing.historyEligible || incoming.historyEligible,
   });
 }
 
@@ -357,6 +349,7 @@ export function persistedCacheNode(
   return {
     version: TELEGRAM_MESSAGE_CACHE_PERSISTED_VERSION,
     sourceMessage: node.sourceMessage,
+    ...(node.editUpdateId !== undefined ? { editUpdateId: node.editUpdateId } : {}),
     ...(botUserId !== undefined ? { botUserId } : {}),
     ...(promptContextProjection ? { promptContextProjection } : {}),
     ...(node.resolvedMedia ? { resolvedMedia: node.resolvedMedia } : {}),

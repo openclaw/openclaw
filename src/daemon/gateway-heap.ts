@@ -1,7 +1,6 @@
-/** Adaptive Node heap policy for the managed Gateway service. */
 import os from "node:os";
+import { parseNodeOptionsEnvVar } from "../../node-runtime-env.mjs";
 import type { GatewayDaemonRuntime } from "../commands/daemon-runtime.js";
-import { parseNodeOptionsEnvVar } from "../infra/node-options.js";
 import { resolveServiceEntrypointIndex } from "./service-layout.js";
 import {
   hasGatewayServiceEnvironmentOverride,
@@ -29,17 +28,12 @@ export type GatewayHeapLimitReport = GatewayHeapLimit & {
   execArgv: string[];
 };
 
-type GatewayHeapMemoryInputs = {
-  constrainedMemoryBytes?: number;
-  physicalMemoryBytes?: number;
-};
-
-function readAvailableMemory(params: GatewayHeapMemoryInputs): {
+function readAvailableMemory(): {
   bytes: number | null;
   source: GatewayHeapMemorySource;
 } {
-  const constrainedMemoryBytes = params.constrainedMemoryBytes ?? process.constrainedMemory();
-  const physicalMemoryBytes = params.physicalMemoryBytes ?? os.totalmem();
+  const constrainedMemoryBytes = process.constrainedMemory();
+  const physicalMemoryBytes = os.totalmem();
   const validPhysical = Number.isSafeInteger(physicalMemoryBytes) && physicalMemoryBytes > 0;
   if (
     Number.isSafeInteger(constrainedMemoryBytes) &&
@@ -54,8 +48,8 @@ function readAvailableMemory(params: GatewayHeapMemoryInputs): {
   };
 }
 
-function resolveGatewayHeapLimit(params: GatewayHeapMemoryInputs = {}): GatewayHeapLimit {
-  const memory = readAvailableMemory(params);
+function resolveGatewayHeapLimit(): GatewayHeapLimit {
+  const memory = readAvailableMemory();
   if (memory.bytes === null || memory.bytes < 2 * MEBIBYTE_BYTES) {
     return {
       maxOldSpaceSizeMiB: null,
@@ -69,8 +63,6 @@ function resolveGatewayHeapLimit(params: GatewayHeapMemoryInputs = {}): GatewayH
   const availableMemoryMiB = Math.floor(memory.bytes / MEBIBYTE_BYTES);
   const halfMemoryMiB = Math.floor(availableMemoryMiB / 2);
   const capMiB = Math.max(GATEWAY_HEAP_CAP_MIB, Math.floor(availableMemoryMiB / 4));
-  // Old space is only part of Gateway RSS. Bound the nominal floor so smaller
-  // hosts retain room for young-generation, native, and buffer allocations.
   const headroomCapMiB = Math.floor(availableMemoryMiB * 0.75);
   return {
     maxOldSpaceSizeMiB: Math.min(
@@ -110,8 +102,6 @@ function parseHeapControls(tokens: readonly string[]): string[] {
       controls.set(flag, value);
     }
   }
-  // Keep total-heap and old-space controls together: V8 uses both to size its
-  // generations. Node resolves percentage precedence and argv overrides itself.
   return Array.from(controls, ([flag, value]) => `${flag}=${value}`);
 }
 
@@ -119,14 +109,10 @@ export function resolveGatewayHeapNodeOptions(
   existingNodeOptions: string | undefined,
   runtime: GatewayDaemonRuntime = "node",
 ): string {
-  // Keep the durable service value heap-only. Ambient or adjacent startup flags
-  // must not reopen the NODE_OPTIONS preload/debug boundary.
   const controls = parseHeapControls(parseNodeOptionsEnvVar(existingNodeOptions) ?? []).join(" ");
   if (controls || runtime !== "bun") {
     return controls;
   }
-  // Bun retains its existing environment budget; only direct Node services move
-  // automatic sizing to argv. Do not change Bun's spawned-Node behavior here.
   const limit = resolveGatewayHeapLimit().maxOldSpaceSizeMiB;
   return limit === null ? "" : `--max-old-space-size=${Math.min(GATEWAY_HEAP_CAP_MIB, limit)}`;
 }
@@ -141,8 +127,6 @@ export function resolveGatewayHeapExecArgv(
 ): string[] {
   const managed = resolveManagedGatewayServiceCommand(existingCommand);
   const existing = readServiceHeapExecArgv(managed?.programArguments ?? []);
-  // Stored argv already has native precedence. A new automatic flag must not
-  // shadow operator-owned NODE_OPTIONS, even an empty value or an environment reset.
   if (
     existing.length ||
     resolveGatewayHeapNodeOptions(managed?.environment?.NODE_OPTIONS) ||
@@ -156,11 +140,10 @@ export function resolveGatewayHeapExecArgv(
 
 export function inspectGatewayHeapLimit(
   nodeOptions: string | undefined,
-  memory: GatewayHeapMemoryInputs = {},
   programArguments: readonly string[] = [],
 ): GatewayHeapLimitReport {
   return {
-    ...resolveGatewayHeapLimit(memory),
+    ...resolveGatewayHeapLimit(),
     nodeOptions: resolveGatewayHeapNodeOptions(nodeOptions),
     execArgv: readServiceHeapExecArgv(programArguments),
   };

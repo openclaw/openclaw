@@ -1,8 +1,9 @@
-// Keep shared Talk identity independent of the storage runtime used to prepare it.
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+
 export type PreparedTalkSessionTarget = Readonly<{
   agentId: string;
-  /** Voice records and close/resume retain the client's exact key, not its storage alias. */
   sessionKey: string;
   canonicalKey: string;
   storePath: string;
+  assertCurrent(cfg: OpenClawConfig): void;
 }>;

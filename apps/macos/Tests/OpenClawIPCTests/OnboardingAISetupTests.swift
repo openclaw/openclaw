@@ -1,10 +1,8 @@
 import AppKit
-import ApplicationServices
 import ConcurrencyExtras
 import CryptoKit
 import Foundation
 import ObjectiveC
-import Observation
 @testable import OpenClaw
 import OpenClawChatUI
 import OpenClawDiscovery
@@ -120,6 +118,7 @@ private actor AISetupRequestRecorder {
     private var methods: [String] = []
     private var apiKeys: [String] = []
     private var authChoices: [String] = []
+    private let recorded = AsyncTestSignal()
 
     func record(_ message: URLSessionWebSocketTask.Message) {
         guard let request = aiSetupRequest(from: message) else { return }
@@ -129,6 +128,19 @@ private actor AISetupRequestRecorder {
         }
         if let authChoice = request.params["authChoice"] as? String {
             authChoices.append(authChoice)
+        }
+        self.recorded.notify()
+    }
+
+    func waitForCount(_ count: Int, sourceLocation: SourceLocation) async throws {
+        try await self.recorded.wait("\(count) AI setup requests", sourceLocation: sourceLocation) {
+            self.methods.count >= count
+        }
+    }
+
+    func waitForMethod(_ method: String, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        try await self.recorded.wait("\(method) request", sourceLocation: sourceLocation) {
+            self.methods.contains(method)
         }
     }
 
@@ -284,6 +296,34 @@ private func detectedSetupResponse(
     )
 }
 
+private func knownSetupOptionsResponse(id: String) -> Data {
+    Data(
+        """
+        {"type":"res","id":"\(id)","ok":true,"payload":{
+          "candidates":[],"unavailableCandidates":[],"recommendedInstalls":[],
+          "prepareOptions":[{"id":"llama-app","label":"Llama","actionLabel":"Connect Llama",
+            "website":"https://llama.app/"}],
+          "manualProviders":[{"id":"openai-api-key","brandId":"openai","label":"OpenAI API key","hint":null}],
+          "authOptions":[{"id":"provider-login","brandId":"openai","label":"Provider sign-in",
+            "kind":"oauth","featured":true}],
+          "workspace":"/tmp/openclaw-workspace","configuredModel":null,"setupComplete":false}}
+        """.utf8
+    )
+}
+
+private func localAppDetectionResponse(id: String, offerLlamaDownload: Bool) -> Data {
+    let website = offerLlamaDownload ? #","website":"https://llama.app/""# : ""
+    return Data("""
+    {"type":"res","id":"\(id)","ok":true,"payload":{
+      "candidates":[{"kind":"claude-cli","label":"Claude Code","detail":"installed",
+        "modelRef":"claude-cli/claude-opus-4-8","credentials":true}],
+      "manualProviders":[{"id":"openai-api-key","label":"OpenAI API key"}],
+      "prepareOptions":[{"id":"llama-app","label":"Llama","actionLabel":"Connect Llama"\(website)}],
+      "recommendedInstalls":[{"id":"lmstudio","label":"LM Studio","hint":"Install",
+        "website":"https://lmstudio.ai/download","icon":""}],"setupComplete":false}}
+    """.utf8)
+}
+
 private func successfulEmptyResponse(id: String) -> Data {
     Data(#"{"type":"res","id":"\#(id)","ok":true,"payload":{}}"#.utf8)
 }
@@ -371,19 +411,13 @@ private func configuredModelResponse(id: String) -> Data {
     )
 }
 
-/// Poll on the progress owner's executor; do not exhaust the wait while its work is queued.
-@MainActor
 private func waitForAISetupRequests(
     _ recorder: AISetupRequestRecorder,
-    count: Int
-) async -> (methods: [String], apiKeys: [String], authChoices: [String]) {
-    for _ in 0 ..< 200 {
-        let snapshot = await recorder.snapshot()
-        if snapshot.methods.count >= count {
-            return snapshot
-        }
-        try? await Task.sleep(nanoseconds: 5_000_000)
-    }
+    count: Int,
+    sourceLocation: SourceLocation = #_sourceLocation) async throws
+    -> (methods: [String], apiKeys: [String], authChoices: [String])
+{
+    try await recorder.waitForCount(count, sourceLocation: sourceLocation)
     return await recorder.snapshot()
 }
 
@@ -427,19 +461,6 @@ private func wizardDoneResponse(
 
 private func settleQueuedAISetupTasks() async {
     try? await Task.sleep(nanoseconds: 100_000_000)
-}
-
-@MainActor
-private func waitForAISetupState(_ condition: () -> Bool) async {
-    while !condition() {
-        await withCheckedContinuation { continuation in
-            withObservationTracking {
-                _ = condition()
-            } onChange: {
-                continuation.resume()
-            }
-        }
-    }
 }
 
 private func pendingState(
@@ -509,7 +530,7 @@ private func routeIdentity(
     transport: AppState.RemoteTransport = .direct,
     url: String = "",
     target: String = "",
-    localStateDir: URL = OpenClawConfigFile.stateDirURL(),
+    localStateDir: URL = OpenClawPaths.stateDirURL,
     sshRemotePort: Int = 18789
 ) -> String? {
     OnboardingSystemAgentResumeStore.routeIdentity(
@@ -830,34 +851,24 @@ private func setupAdmissionBusyResponse(id: String, confirmed: Bool = true) -> D
     )
 }
 
-private enum OnboardingEntryError: Error {
-    case timedOut(String)
-}
-
 @MainActor
 private final class OnboardingEntryEvents {
-    var persistenceCalls = 0
-    var missingReplies = 0
-    var sawSnapshot = false
-    var healthFinished = false
-}
-
-@MainActor
-private func waitForOnboardingEntry(
-    _ description: String,
-    until condition: () async throws -> Bool
-) async throws {
-    let clock = ContinuousClock()
-    let deadline = clock.now.advanced(by: .seconds(5))
-    while clock.now < deadline {
-        try Task.checkCancellation()
-        if try await condition() {
-            return
-        }
-        // Poll a concrete event/UI predicate; elapsed time is never ordering proof.
-        try await Task.sleep(for: .milliseconds(10))
+    let changed = AsyncTestSignal()
+    var persistenceCalls = 0 {
+        didSet { self.changed.notify() }
     }
-    throw OnboardingEntryError.timedOut(description)
+
+    var missingReplies = 0 {
+        didSet { self.changed.notify() }
+    }
+
+    var sawSnapshot = false {
+        didSet { self.changed.notify() }
+    }
+
+    var healthFinished = false {
+        didSet { self.changed.notify() }
+    }
 }
 
 @MainActor
@@ -869,9 +880,13 @@ private func pressOnboardingEntryButton(_ title: String, in root: NSView) async 
         guard visited.insert(ObjectIdentifier(element)).inserted else { return }
         let text = [element.accessibilityLabel?(), AppKitTestSupport.accessibilityTitle(of: element)]
             .compactMap(\.self)
-        if element.accessibilityRole?() == .button,
+        let role = element.accessibilityRole?()
+        if role == .button || role == .link,
            element.isAccessibilityEnabled?() == true,
-           text.contains(where: { $0 == title || (title == "API Keys" && $0.contains(title)) })
+           // Choice rows can combine their title and subtitle into one label.
+           element.accessibilityIdentifier?() == title ||
+           text.contains(where: { $0 == title || $0.hasPrefix("\(title),") ||
+               (title == "API key" && $0.hasPrefix(title)) })
         {
             matches.append(element)
         }
@@ -886,7 +901,6 @@ private func pressOnboardingEntryButton(_ title: String, in root: NSView) async 
 }
 
 private enum AISetupAccessibilityError: Error {
-    case requestFailed(code: Int32)
     case missingGetter(String)
 }
 
@@ -894,16 +908,10 @@ private enum AISetupAccessibilityError: Error {
 private func inspectAISetupAccessibility(_ root: NSView) async throws
     -> (labels: [String], actions: [String: Bool])
 {
-    // A real client request materializes SwiftUI's lazy AX tree. Keep MainActor free
-    // for AppKit's reply; window metadata is not used to select the retained root.
-    let result = await Task.detached {
-        let application = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
-        var windows: CFTypeRef?
-        return AXUIElementCopyAttributeValue(application, kAXWindowsAttribute as CFString, &windows)
-    }.value
-    guard result == .success else {
-        throw AISetupAccessibilityError.requestFailed(code: result.rawValue)
-    }
+    // A process-wide executor override would send other suites' detached work to main.
+    let detachedTaskRanOnMain = await Task.detached { pthread_main_np() != 0 }.value
+    #expect(!detachedTaskRanOnMain)
+    try AppKitTestSupport.primeAccessibility(in: root)
     func required<T>(_ getter: T?, _ name: String) throws -> T {
         guard let getter else { throw AISetupAccessibilityError.missingGetter(name) }
         return getter
@@ -942,8 +950,8 @@ private func inspectAISetupAccessibility(_ root: NSView) async throws
 private func inspectAISetupSheet(
     _ model: OnboardingAISetupModel,
     colorScheme: ColorScheme = .light
-) async -> (labels: [String], actions: [String: Bool], size: NSSize) {
-    let snapshot = await inspectAISetupSurface(OnboardingAISetupSheet(model: model), colorScheme: colorScheme)
+) async -> (labels: [String], actions: [String: Bool]) {
+    let snapshot = await inspectAISetupSurface(OnboardingProviderSetupSteps(model: model), colorScheme: colorScheme)
     #expect(snapshot.actions["Cancel"] != nil)
     return snapshot
 }
@@ -952,8 +960,7 @@ private func inspectAISetupSheet(
 private func inspectAISetupSurface(
     _ content: some View,
     colorScheme: ColorScheme = .light
-) async -> (labels: [String], actions: [String: Bool], size: NSSize) {
-    // Self-process AX enumerates all windows; keep this fixture isolated through teardown.
+) async -> (labels: [String], actions: [String: Bool]) {
     await TestIsolation.withIsolatedState {
         _ = AppKitTestSupport.application
         var appeared = false
@@ -983,11 +990,11 @@ private func inspectAISetupSurface(
             Issue.record(error)
             snapshot = ([], [:])
         }
-        return (snapshot.labels, snapshot.actions, hosting.fittingSize)
+        return (snapshot.labels, snapshot.actions)
     }
 }
 
-@Suite(.serialized)
+@Suite(.serialized, .testWaitLimit)
 @MainActor
 struct OnboardingAISetupTests {
     @Test func `detection never activates the first candidate`() async throws {
@@ -1007,6 +1014,277 @@ struct OnboardingAISetupTests {
         #expect(model.selectedKind == nil)
         #expect(model.phase == .ready)
         await gateway.shutdown()
+    }
+
+    @Test func `local models row explains where the model runs and lists Llama first`() async throws {
+        let defaults = try #require(isolatedAISetupDefaults(prefix: "OnboardingLocalModelsTests"))
+        let session = makeAISetupRequestSession(handler: { task, request in
+            guard request.method == "openclaw.setup.detect" else { return }
+            task.emitReceiveSuccess(.data(detectedSetupResponse(
+                id: request.id,
+                kind: "provider-auto:lmstudio",
+                credentials: true,
+                modelRef: "lmstudio/qwen-local"
+            )))
+        })
+        let gateway = makeAISetupGateway(url: try #require(URL(string: "ws://example.invalid")), session: session)
+        let model = makeAISetupModel(gateway: gateway, defaults: defaults)
+        await model.detectConnections()
+
+        let surface = await inspectAISetupSurface(OnboardingAISetupView(
+            model: model,
+            returnToGatewayAuthentication: {},
+            retryConfiguredGatewayProbe: { _ in }
+        ))
+        #expect(surface.labels.contains { $0.contains("Run a local model on your own computer") })
+        #expect(surface.labels.contains { $0.contains("Using Llama, LM Studio and Ollama") })
+        await gateway.shutdown()
+    }
+
+    private func withMountedPicker(
+        _ model: OnboardingAISetupModel,
+        width: Int,
+        inspect: (NSView) async throws -> Void) async rethrows
+    {
+        _ = AppKitTestSupport.application
+        let hosting = NSHostingView(rootView: OnboardingAISetupView(
+            model: model, returnToGatewayAuthentication: {}, retryConfiguredGatewayProbe: { _ in }
+        ))
+        hosting.frame = NSRect(x: 0, y: 0, width: CGFloat(width), height: width == 360 ? 240 : 540)
+        let window = NSWindow(contentRect: hosting.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+            window.close()
+        }
+        window.orderFront(nil)
+        hosting.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        try await inspect(hosting)
+    }
+
+    @Test(arguments: [360, 520])
+    func `provider disclosure exposes setup downloads and refresh at both widths`(_ width: Int) async throws {
+        try await TestIsolation.withIsolatedState {
+            let defaults = try #require(isolatedAISetupDefaults(prefix: "OnboardingProviderDisclosureTests"))
+            let session = makeAISetupRequestSession(handler: { task, request in
+                guard request.method == "openclaw.setup.detect" else { return }
+                task.emitReceiveSuccess(.data(Data("""
+                {"type":"res","id":"\(request.id)","ok":true,"payload":{
+                  "candidates":[],"manualProviders":[{"id":"key","label":"API key"}],
+                  "authOptions":[{"id":"other","label":"Other provider","kind":"oauth","featured":false}],
+                  "recommendedInstalls":[{"id":"codex-cli","label":"Codex","hint":"Install",
+                    "website":"https://example.invalid/download","icon":""}],
+                  "workspace":"/tmp/openclaw-workspace","setupComplete":false}}
+                """.utf8)))
+            })
+            let gateway = makeAISetupGateway(url: try #require(URL(string: "ws://example.invalid")), session: session)
+            let model = makeAISetupModel(gateway: gateway, defaults: defaults)
+            await model.detectConnections()
+            try await self.withMountedPicker(model, width: width) { hosting in
+                try await pressOnboardingEntryButton("More providers", in: hosting)
+                try await TestWait.state("provider setup and external download are separate") {
+                    let surface = try await inspectAISetupAccessibility(hosting)
+                    return surface.labels.contains("Setup") && surface.labels.contains("Download apps") &&
+                        surface.actions["Download Codex"] == true && surface.actions["Refresh apps"] == true
+                }
+                try await pressOnboardingEntryButton("Fewer providers", in: hosting)
+                try await TestWait.state("provider choices collapsed") {
+                    let surface = try await inspectAISetupAccessibility(hosting)
+                    return surface.actions["More providers"] == true && !surface.labels.contains("Download apps")
+                }
+            }
+            await gateway.shutdown()
+        }
+    }
+
+    @Test(arguments: [
+        "newly-ready", "already-ready", "still-idle", "background", "changed-selection",
+        "retry-ollama", "retry-catalog", "retry-background", "retry-changed-selection", "retry-already-ready",
+    ])
+    func `only an explicit local refresh reveals newly ready Llama`(_ scenario: String) async throws {
+        try await TestIsolation.withIsolatedState {
+            let defaults = try #require(isolatedAISetupDefaults(prefix: "OnboardingLocalRefreshTests"))
+            let recorder = AISetupRequestRecorder()
+            let detections = AISetupSocketGeneration()
+            let failures = scenario == "retry-catalog" ? 2 : (scenario.hasPrefix("retry-") ? 1 : 0)
+            let scans = (0...failures).map { _ in AISetupRequestGate() }
+            let wasReady = scenario.hasSuffix("already-ready")
+            let changeSelection = scenario.hasSuffix("changed-selection")
+            let session = makeAISetupRequestSession(
+                recorder: recorder,
+                handler: { task, request in
+                    let partial = request.method == "openclaw.setup.options"
+                    guard partial || request.method == "openclaw.setup.detect" else { return }
+                    let scan = partial ? 0 : detections.claim()
+                    if scan > 0 {
+                        guard scan <= scans.count else { return }
+                        await scans[scan - 1].wait()
+                        if scan <= failures {
+                            task.emitReceiveSuccess(.data(unavailableGatewayResponse(id: request.id)))
+                            return
+                        }
+                    }
+                    let ready = wasReady || (scan > 0 && scenario != "still-idle")
+                    let llama = """
+                    {"kind":"provider-auto:llama-app","label":"Llama","detail":"Ready model",
+                      "modelRef":"llama-app/ggml-org/gemma-4-E4B-it-GGUF:Q8_0"}
+                    """
+                    let ollama = #"{"kind":"ollama-auto","label":"Ollama","detail":"Local","modelRef":"ollama/test"}"#
+                    let idle = #"{"id":"llama-app","label":"Llama","detail":"running","reason":"No eligible model"}"#
+                    let catalogOnly = scenario == "retry-catalog"
+                    let candidates = [ready ? llama : nil, catalogOnly ? nil : ollama].compactMap { $0 }
+                    let install = """
+                    {"id":"lmstudio","label":"LM Studio","hint":"Install","website":"https://lmstudio.ai/","icon":""}
+                    """
+                    task.emitReceiveSuccess(.data(Data("""
+                    {"type":"res","id":"\(request.id)","ok":true,"payload":{
+                      "candidates":[\(partial ? "" : candidates.joined(separator: ","))],
+                      "unavailableCandidates":[\(partial || ready ? "" : idle)],
+                      "recommendedInstalls":[\(!partial && catalogOnly ? install : "")],
+                      "manualProviders":[{"id":"key","label":"API key"}],
+                      "prepareOptions":[{"id":"llama-app","label":"Llama","website":"https://llama.app/",
+                        "actionLabel":"Connect Llama"}],"setupComplete":false}}
+                    """.utf8)))
+                },
+                receiveHook: { task, index in
+                    if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+                    return .data(GatewayWebSocketTestSupport.connectOkData(
+                        id: task.snapshotConnectRequestID() ?? "connect",
+                        methods: ["openclaw.setup.options", "openclaw.setup.prepare.start"]
+                    ))
+                }
+            )
+            let url = try #require(URL(string: "ws://example.invalid"))
+            let gateway = makeAISetupGateway(url: url, session: session)
+            let model = makeAISetupModel(gateway: gateway, defaults: defaults)
+            await model.detectConnections()
+            do {
+                try await self.withMountedPicker(model, width: 520) { hosting in
+                    try await pressOnboardingEntryButton("onboarding-ai-row-local-model", in: hosting)
+                    try await TestWait.state("local choices open") {
+                        try await inspectAISetupAccessibility(hosting).actions["Refresh apps"] == true
+                    }
+                    if scenario == "background" {
+                        model.retryFromScratch()
+                    } else {
+                        try await pressOnboardingEntryButton("Refresh apps", in: hosting)
+                    }
+                    for (index, scan) in scans.enumerated() {
+                        try await TestWait.state("manifest options before discovery") {
+                            let surface = try await inspectAISetupAccessibility(hosting)
+                            return model.discovering && surface.labels.contains { $0.contains("Connect Llama") }
+                        }
+                        let partial = try await inspectAISetupAccessibility(hosting)
+                        #expect(!partial.labels.contains("Download apps"))
+                        #expect(partial.actions["Download Llama"] == nil)
+                        if index == failures { break }
+                        await scan.release()
+                        try await TestWait.state("scan failure offers a retry without downloads") {
+                            let surface = try await inspectAISetupAccessibility(hosting)
+                            return !model.discovering && model.detectError != nil &&
+                                surface.actions["Try again"] == true
+                        }
+                        let failed = try await inspectAISetupAccessibility(hosting)
+                        #expect(!failed.labels.contains("Download apps"))
+                        #expect(failed.actions["Download Llama"] == nil)
+                        if scenario == "retry-background" {
+                            model.retryFromScratch()
+                        } else {
+                            try await pressOnboardingEntryButton("Try again", in: hosting)
+                        }
+                    }
+                    if changeSelection {
+                        try await pressOnboardingEntryButton("Choose another AI", in: hosting)
+                        try await TestWait.state("returned to provider list") {
+                            try await inspectAISetupAccessibility(hosting).actions["More providers"] == true
+                        }
+                        try await pressOnboardingEntryButton("onboarding-ai-row-api-key", in: hosting)
+                        try await TestWait.state("selected API key during refresh") {
+                            let surface = try await inspectAISetupAccessibility(hosting)
+                            return surface.labels.contains { $0.contains("Paste a key from your provider") }
+                        }
+                    }
+                    await scans.last?.release()
+                    try await TestWait.state("full discovery respects the current choice") {
+                        guard !model.discovering, model.phase == .ready else { return false }
+                        let surface = try await inspectAISetupAccessibility(hosting)
+                        if ["newly-ready", "retry-ollama", "retry-catalog"].contains(scenario) {
+                            return surface.actions["More providers"] == true &&
+                                surface.labels.contains { $0.contains("Ready model") }
+                        }
+                        if changeSelection {
+                            return surface.labels.contains { $0.contains("Paste a key from your provider") }
+                        }
+                        return surface.actions["Refresh apps"] == true && surface.actions["Download Llama"] == nil
+                    }
+                    #expect(model.selectedKind == nil)
+                    let methods = await recorder.snapshot().methods
+                    #expect(methods.filter { $0 == "openclaw.setup.detect" }.count == 2 + failures)
+                    #expect(!methods.contains("openclaw.setup.activate"))
+                }
+            } catch {
+                for scan in scans { await scan.release() }
+                model.resetForGatewayChange()
+                await gateway.shutdown()
+                throw error
+            }
+            await gateway.shutdown()
+        }
+    }
+
+    @Test func `failed Claude activation does not hide downloads from a completed scan`() async throws {
+        try await TestIsolation.withIsolatedState {
+            let defaults = try #require(isolatedAISetupDefaults(prefix: "OnboardingDownloadAfterActivationTests"))
+            let recorder = AISetupRequestRecorder()
+            let session = makeAISetupRequestSession(recorder: recorder, handler: { task, request in
+                switch request.method {
+                case "openclaw.setup.detect":
+                    task.emitReceiveSuccess(.data(Data("""
+                    {"type":"res","id":"\(request.id)","ok":true,"payload":{
+                      "candidates":[{"kind":"claude-cli","label":"Claude Code","detail":"Installed",
+                        "modelRef":"claude-cli/claude-opus-4-8","credentials":true}],
+                      "manualProviders":[{"id":"key","label":"API key"}],
+                      "recommendedInstalls":[
+                        {"id":"llama-app","label":"Llama","website":"https://llama.app/","hint":"","icon":""},
+                        {"id":"codex-cli","label":"Codex","website":"https://example.invalid/","hint":"","icon":""}],
+                      "setupComplete":false}}
+                    """.utf8)))
+                case "openclaw.setup.activate":
+                    task.emitReceiveSuccess(.data(failedActivationResponse(id: request.id)))
+                default:
+                    break
+                }
+            })
+            let gateway = makeAISetupGateway(url: try #require(URL(string: "ws://example.invalid")), session: session)
+            let model = makeAISetupModel(gateway: gateway, defaults: defaults)
+            await model.detectConnections()
+            try await self.withMountedPicker(model, width: 520) { hosting in
+                try await pressOnboardingEntryButton("onboarding-ai-row-claude", in: hosting)
+                try await TestWait.state("Claude activation failed") {
+                    model.phase == .ready && model.detectError != nil
+                }
+                try await pressOnboardingEntryButton("Choose another AI", in: hosting)
+                try await TestWait.state("return to provider choices") {
+                    try await inspectAISetupAccessibility(hosting).actions["More providers"] == true
+                }
+                try await pressOnboardingEntryButton("More providers", in: hosting)
+                try await TestWait.state("other app download still available") {
+                    try await inspectAISetupAccessibility(hosting).actions["Download Codex"] == true
+                }
+                try await pressOnboardingEntryButton("onboarding-ai-row-local-model", in: hosting)
+                try await TestWait.state("local app download still available") {
+                    try await inspectAISetupAccessibility(hosting).actions["Download Llama"] == true
+                }
+                #expect(model.detectError != nil)
+                let methods = await recorder.snapshot().methods
+                #expect(methods.filter { $0 == "openclaw.setup.detect" }.count == 1)
+                #expect(methods.filter { $0 == "openclaw.setup.activate" }.count == 1)
+            }
+            await gateway.shutdown()
+        }
     }
 
     @Test func `remote custom endpoint shows host-side credential handoff`() async throws {
@@ -1030,7 +1308,7 @@ struct OnboardingAISetupTests {
             featured: false, modelTarget: nil
         )
 
-        model.startProviderAuth(option)
+        model.startProviderWizard(option, kind: .auth)
 
         #expect(model.activeAuthOption == option)
         #expect(model.authError?.detail?.contains("openclaw onboard --auth-choice custom-api-key") == true)
@@ -1049,6 +1327,66 @@ struct OnboardingAISetupTests {
         #expect(failure.summary == "Codex CLI is installed, but the login didn’t work. Sign in again, then retry.")
         #expect(failure.detail == "Codex login expired (request 42)")
         #expect(failure.copyText == "Codex login expired (request 42)")
+    }
+
+    @Test func `missing Codex runtime is explained inline when testing detected access`() {
+        let detail = #"Requested agent harness "codex" does not support openai/test "# +
+            "(no native Codex app-server binary is available; install Codex or configure " +
+            "appServer.command for a native build)."
+        let failure = OnboardingAISetupModel.failure(
+            label: "Codex", status: "unknown", error: detail, kind: "codex-cli")
+
+        #expect(failure.summary.contains("Codex executable"))
+        #expect(failure.summary.contains("computer running your Gateway"))
+        #expect(failure.copyText == detail)
+        let expired = OnboardingAISetupModel.failure(
+            label: "Codex", status: "auth", error: "Codex login expired", kind: "codex-cli")
+        #expect(expired.summary == "Codex is installed, but the login didn’t work. Sign in again, then retry.")
+    }
+
+    @Test func `manual API key rejection tells the user to check the key`() {
+        let failure = OnboardingAISetupModel.failure(
+            label: "Anthropic API key",
+            status: "auth",
+            error: "Invalid API key",
+            kind: "api-key"
+        )
+
+        #expect(failure.summary ==
+            "The provider rejected this API key. Check that you pasted the full key, then try again.")
+        #expect(failure.detail == "Invalid API key")
+    }
+
+    @Test func `claude code sign-in failure shows the gateway's next step`() {
+        let notSignedIn = "Claude Code isn’t signed in. Run claude auth login, then try again."
+        let rejected = OnboardingAISetupError.activationRejected(
+            status: "auth", error: notSignedIn, recovery: "claude-code-sign-in")
+        let failure = OnboardingAISetupModel.activationFailure(rejected, label: "Claude Code", kind: "claude-cli")
+
+        #expect(failure.summary == notSignedIn)
+        #expect(failure.detail == nil)
+        #expect(failure.claudeCodeSignIn)
+        // Other providers and other Claude failures keep the generic summary.
+        #expect(!OnboardingAISetupModel.activationFailure(rejected, label: "Codex CLI", kind: "codex-cli")
+            .claudeCodeSignIn)
+        #expect(!OnboardingAISetupModel.failure(
+            label: "Claude Code", status: "timeout", error: "slow", kind: "claude-cli").claudeCodeSignIn)
+    }
+
+    @Test func `Claude Code API key rejection does not offer interactive sign-in`() {
+        let result = OnboardingAISetupModel.activationWizardResult(
+            done: true, status: "error", error: "Invalid API key", preparedModelRef: nil,
+            modelActivation: nil, activationRejection: [
+                "disposition": AnyCodable("rejected-before-promotion"),
+                "status": AnyCodable("auth"),
+            ])
+        guard case let .failure(error) = result else {
+            Issue.record("Expected the Gateway to reject the key")
+            return
+        }
+        let failure = OnboardingAISetupModel.activationFailure(error, label: "Claude Code", kind: "claude-cli")
+        #expect(!failure.claudeCodeSignIn)
+        #expect(failure.summary == "Invalid API key")
     }
 
     @Test func `candidate failure omits empty detail`() {
@@ -1119,6 +1457,9 @@ struct OnboardingAISetupTests {
     @Test func `prepare choices use wire presentation and hide usable local models`() {
         let candidates = [
             OnboardingAISetupModel.Candidate(
+                brandId: nil,
+                icon: nil,
+                website: nil,
                 kind: "provider-auto:ollama",
                 label: "Ollama",
                 detail: "available locally",
@@ -1127,6 +1468,9 @@ struct OnboardingAISetupTests {
                 modelTarget: nil
             ),
             OnboardingAISetupModel.Candidate(
+                brandId: nil,
+                icon: nil,
+                website: nil,
                 kind: "provider-auto:other-choice",
                 label: "LM Studio",
                 detail: "available locally",
@@ -1135,6 +1479,9 @@ struct OnboardingAISetupTests {
                 modelTarget: nil
             ),
             OnboardingAISetupModel.Candidate(
+                brandId: nil,
+                icon: nil,
+                website: nil,
                 kind: "provider-auto:vendor%2Flocal%3Av1%25beta%3Fx%23y",
                 label: "Vendor Local",
                 detail: "available locally",
@@ -1143,6 +1490,9 @@ struct OnboardingAISetupTests {
                 modelTarget: nil
             ),
             OnboardingAISetupModel.Candidate(
+                brandId: nil,
+                icon: nil,
+                website: nil,
                 kind: "provider-auto:llama-cpp",
                 label: "Local model (llama.cpp)",
                 detail: "credentials required",
@@ -1390,7 +1740,7 @@ struct OnboardingAISetupTests {
             model.resetForGatewayChange()
             activation.cancel()
         }
-        await waitForAISetupState { model.authStep != nil }
+        try await TestWait.observed("provider auth step") { model.authStep != nil }
         #expect(model.authStep?.title == "Plugin capabilities")
         #expect(model.activeAuthOption?.label == (manual ? "OpenAI API key" : "Codex CLI"))
         #expect(model.activeAuthOption?.brandId == "openai")
@@ -1398,15 +1748,11 @@ struct OnboardingAISetupTests {
         if inspectSheet {
             let reviewSheet = await inspectAISetupSheet(model)
             #expect(reviewSheet.labels.contains(reviewMessage))
-            #expect(reviewSheet.size.height <= 500)
-            if manual {
-                #expect(reviewSheet.size.height > 260)
-            }
             #expect(reviewSheet.actions["Continue"] == true)
         }
         #expect(!model.connected)
         model.continueProviderAuth()
-        await waitForAISetupState { model.authStep?.id == "consent" }
+        try await TestWait.observed("provider consent step") { model.authStep?.id == "consent" }
         #expect(model.authStep.map(wizardStepType) == "confirm")
         #expect(!model.authConfirmation)
         let originalOwner = try #require(storedActivationOwner(defaults))
@@ -1421,16 +1767,16 @@ struct OnboardingAISetupTests {
         if inspectSheet {
             let consentSheet = await inspectAISetupSheet(model)
             #expect(consentSheet.labels.contains("Confirm"))
-            #expect(consentSheet.actions["Submit"] == true)
+            #expect(consentSheet.actions["Continue"] == true)
         }
         if decision == "retry-cancel" {
             model.cancelProviderAuth()
-            await waitForAISetupState { model.authError != nil }
+            try await TestWait.observed("provider auth error") { model.authError != nil }
             #expect(model.authError != nil)
             #expect(model.authBusy)
             let retrySheet = await inspectAISetupSheet(model)
             #expect(retrySheet.actions["Cancel"] == true)
-            #expect(!retrySheet.labels.contains("Requesting cancellation…"))
+            #expect(!retrySheet.labels.contains("Canceling…"))
             #expect(retrySheet.labels.contains("Cancellation not confirmed"))
             cancellationFails.setValue(false)
             model.cancelProviderAuth()
@@ -1477,6 +1823,8 @@ struct OnboardingAISetupTests {
             } else if let rejectionStatus {
                 let label = manual ? "OpenAI API key" : "Codex CLI"
                 let summary = switch rejectionStatus {
+                case "auth" where manual:
+                    "The provider rejected this API key. Check that you pasted the full key, then try again."
                 case "auth": "\(label) is installed, but the login didn’t work. Sign in again, then retry."
                 case "billing": "\(label) responded, but the account has a billing problem."
                 case "rate_limit": "\(label) is temporarily rate-limited. Try again in a moment."
@@ -1510,7 +1858,7 @@ struct OnboardingAISetupTests {
             #expect(pendingState(defaults) == .none)
             #expect(storedActivationOwner(defaults) == nil)
             if manual {
-                #expect(model.selectedManualProvider?.id == "openai-api-key")
+                #expect(model.manualProvider()?.id == "openai-api-key")
                 #expect(model.manualKey == "fixture-key")
                 #expect(!model.manualTesting)
             } else {
@@ -1543,7 +1891,7 @@ struct OnboardingAISetupTests {
         } else {
             model.userSelect(kind: rejectionStatus == "billing" ? "claude-cli" : "codex-cli")
         }
-        await waitForAISetupState { model.connected }
+        try await TestWait.observed("connected AI setup") { model.connected }
         #expect(model.connected)
         #expect(handoffs == 1)
         #expect(pendingState(defaults) == .completed)
@@ -1635,52 +1983,62 @@ struct OnboardingAISetupTests {
         if !terminalReply, !confirmedCancellation {
             await cancellation.waitUntilStarted()
             let pendingSheet = await inspectAISetupSheet(model)
-            #expect(pendingSheet.labels.contains("Requesting cancellation…"))
+            #expect(pendingSheet.labels.contains("Canceling…"))
             #expect(pendingSheet.actions["Cancel"] == false)
-            #expect(pendingSheet.actions["Submit"] == nil)
+            #expect(pendingSheet.actions["Continue"] == nil)
             #expect(model.activeAuthOption != nil)
         }
-        _ = await waitForAISetupRequests(recorder, count: 5)
-        await settleQueuedAISetupTasks()
-        if confirmedCancellation {
-            for _ in 0 ..< 400 where model.activeAuthOption != nil {
-                try await Task.sleep(nanoseconds: 5_000_000)
+        do {
+            _ = try await waitForAISetupRequests(recorder, count: 5)
+            await settleQueuedAISetupTasks()
+            if confirmedCancellation {
+                try await TestWait.observed("settled provider auth") {
+                    model.activeAuthOption == nil
+                }
+                try #require(model.activeAuthOption == nil)
+                await activation.value
+            }
+            // A running step captured before cancellation can arrive after its acknowledgement.
+            await terminal.release()
+            if !terminalReply, !confirmedCancellation {
+                try await TestWait.observed("repeated provider review") {
+                    model.authStep?.id == "review-again"
+                }
+                try #require(model.authStep?.id == "review-again")
+                await cancellation.release()
+            }
+            try await TestWait.observed("settled provider auth") {
+                model.activeAuthOption == nil
             }
             try #require(model.activeAuthOption == nil)
             await activation.value
-        }
-        // A running step captured before cancellation can arrive after its acknowledgement.
-        await terminal.release()
-        if !terminalReply, !confirmedCancellation {
-            for _ in 0 ..< 400 where model.authStep?.id != "review-again" {
-                try await Task.sleep(nanoseconds: 5_000_000)
-            }
-            try #require(model.authStep?.id == "review-again")
-            await cancellation.release()
-        }
-        for _ in 0 ..< 400 where model.activeAuthOption != nil {
-            try await Task.sleep(nanoseconds: 5_000_000)
-        }
-        try #require(model.activeAuthOption == nil)
-        await activation.value
-        await settleQueuedAISetupTasks()
+            await settleQueuedAISetupTasks()
 
-        #expect(model.connected == terminalReply)
-        #expect(model.pendingActivationVerification == (!terminalReply && !confirmedCancellation))
-        if confirmedCancellation {
-            #expect(model.authStep == nil)
-            #expect(pendingState(defaults) == .none)
+            #expect(model.connected == terminalReply)
+            #expect(model.pendingActivationVerification == (!terminalReply && !confirmedCancellation))
+            if confirmedCancellation {
+                #expect(model.authStep == nil)
+                #expect(pendingState(defaults) == .none)
+            }
+            if terminalReply {
+                #expect(pendingState(defaults) == .completed)
+            }
+            #expect(await recorder.snapshot().methods == [
+                "openclaw.setup.detect",
+                "openclaw.setup.activate.start",
+                "wizard.next",
+                "wizard.next",
+                "wizard.cancel",
+            ])
+        } catch {
+            await terminal.release()
+            await cancellation.release()
+            model.resetForGatewayChange()
+            activation.cancel()
+            await activation.value
+            await gateway.shutdown()
+            throw error
         }
-        if terminalReply {
-            #expect(pendingState(defaults) == .completed)
-        }
-        #expect(await recorder.snapshot().methods == [
-            "openclaw.setup.detect",
-            "openclaw.setup.activate.start",
-            "wizard.next",
-            "wizard.next",
-            "wizard.cancel",
-        ])
     }
 
     @Test(arguments: ["unresolved", "absent", "cancelled"])
@@ -1766,8 +2124,8 @@ struct OnboardingAISetupTests {
             model.resetForGatewayChange()
             activation.cancel()
         }
-        for _ in 0 ..< 400 where model.authStep == nil {
-            try await Task.sleep(for: .milliseconds(5))
+        try await TestWait.observed("provider auth step") {
+            model.authStep != nil
         }
         try #require(model.authStep?.id == "consent")
         let sessionID = try #require(model._test_authSessionID)
@@ -1783,8 +2141,8 @@ struct OnboardingAISetupTests {
         endpointUnavailable.setValue(true)
         model.authConfirmation = true
         model.continueProviderAuth()
-        for _ in 0 ..< 400 where model.activeAuthOption != nil {
-            try await Task.sleep(for: .milliseconds(5))
+        try await TestWait.observed("settled provider auth") {
+            model.activeAuthOption == nil
         }
         try #require(model.activeAuthOption == nil)
         await activation.value
@@ -1905,22 +2263,31 @@ struct OnboardingAISetupTests {
         }
 
         await startGate.waitUntilStarted()
-        model.cancelProviderAuth()
+        let cancellation = try #require(model.cancelProviderAuth())
         try #require(model.activeAuthOption != nil)
-        _ = await waitForAISetupRequests(harness.recorder, count: 3)
-        await startGate.release()
-        await waitForAISetupState { model.activeAuthOption == nil }
-        try #require(model.activeAuthOption == nil)
-        await activation.value
-        if commitLocked {
-            await waitForAISetupState { model.connected }
-        }
+        do {
+            await cancellation.value
+            await startGate.release()
+            try await TestWait.observed("settled provider auth") { model.activeAuthOption == nil }
+            try #require(model.activeAuthOption == nil)
+            await activation.value
+            if commitLocked {
+                try await TestWait.observed("connected AI setup") { model.connected }
+            }
 
-        #expect(model.connected == commitLocked)
-        #expect(model.activeAuthOption == nil)
-        let requests = await harness.recorder.snapshot().methods
-        #expect(requests.filter { $0 == "wizard.cancel" }.count == (commitLocked ? 3 : 2))
-        #expect(requests.filter { $0 == "wizard.next" }.count == (commitLocked ? 1 : 0))
+            #expect(model.connected == commitLocked)
+            #expect(model.activeAuthOption == nil)
+            let requests = await harness.recorder.snapshot().methods
+            #expect(requests.filter { $0 == "wizard.cancel" }.count == (commitLocked ? 3 : 2))
+            #expect(requests.filter { $0 == "wizard.next" }.count == (commitLocked ? 1 : 0))
+        } catch {
+            await startGate.release()
+            model.resetForGatewayChange()
+            activation.cancel()
+            await activation.value
+            await harness.gateway.shutdown()
+            throw error
+        }
     }
 
     @Test func `active activation wizard retains candidate ownership`() async throws {
@@ -1973,14 +2340,336 @@ struct OnboardingAISetupTests {
         #expect(model.activeAuthOption?.label == "Codex CLI")
         let startingSheet = await inspectAISetupSheet(model)
         #expect(startingSheet.labels.contains("Preparing your AI connection…"))
-        #expect(startingSheet.actions["Submit"] == nil)
-        #expect(startingSheet.size.width == 500)
-        #expect((220 ... 260).contains(startingSheet.size.height))
+        #expect(startingSheet.actions["Continue"] == nil)
         await startGate.release()
         await activation.value
         #expect(await harness.recorder.snapshot().methods.filter {
             $0 == "openclaw.setup.activate.start"
         }.count == 1)
+    }
+
+    @Test func `Llama requires an explicit current action and preserves API key confirmation`() async throws {
+        let defaults = try #require(isolatedAISetupDefaults(prefix: "LlamaPrepareActions"))
+        let url = try #require(URL(string: "ws://example.invalid"))
+        let frames = AISetupSocketGeneration()
+        let harness = AISetupHarness(url: url) { _, request, _ in
+            switch request.method {
+            case "openclaw.setup.detect":
+                return detectedSetupResponse(id: request.id)
+            case "openclaw.setup.prepare.start":
+                let session = try #require(request.params["sessionId"] as? String)
+                return Data("""
+                {"type":"res","id":"\(request.id)","ok":true,"payload":{"sessionId":"\(session)","done":false,
+                "status":"running","step":{"id":"key","type":"confirm","executor":"client","initialValue":false}}}
+                """.utf8)
+            case "wizard.next":
+                let answer = try #require(request.params["answer"] as? [String: Any])
+                let index = frames.claim()
+                switch index {
+                case 0:
+                    #expect(answer["stepId"] as? String == "key")
+                    #expect(answer["value"] as? Bool == false)
+                case 1:
+                    #expect(answer["stepId"] as? String == "empty")
+                    #expect(answer["value"] as? String == "retry")
+                default:
+                    #expect(index == 2)
+                    #expect(answer["stepId"] as? String == "ready")
+                    #expect(answer["value"] as? String == "use")
+                    return Data("""
+                    {"type":"res","id":"\(request.id)","ok":true,"payload":{"done":true,"status":"error",
+                    "reason":"network","error":"HTTP 503 at localhost"}}
+                    """.utf8)
+                }
+                let id = index == 0 ? "empty" : "ready"
+                let value = index == 0 ? "retry" : "use"
+                let title = index == 0 ? "Modèles disponibles" : "Utiliser Gemma"
+                return Data("""
+                {"type":"res","id":"\(request.id)","ok":true,"payload":{"done":false,"status":"running",
+                "step":{"id":"\(id)","type":"select","executor":"client","initialValue":"cancel","options":[
+                {"value":"cancel","label":"Annuler"},{"value":"\(value)","label":"\(title)"}]}}}
+                """.utf8)
+            default:
+                Issue.record("Unexpected setup request: \(request.method)")
+                return successfulEmptyResponse(id: request.id)
+            }
+        }
+        let model = harness.model(defaults: defaults)
+        await model.detectConnections()
+        let option = OnboardingAISetupModel.AuthOption(
+            id: "llama-app", brandId: nil, label: "Llama", hint: nil, groupLabel: nil,
+            icon: nil, website: nil, kind: "prepare", featured: false, modelTarget: nil)
+        await model.startProviderWizard(option, kind: .prepare)?.value
+        let key = await inspectAISetupSheet(model)
+        #expect(key.labels.contains("Confirm"))
+        #expect(key.actions["Continue"] == true)
+        await model.continueProviderAuth()?.value
+        let check = try #require(model.llamaSetupActions)
+        let empty = await inspectAISetupSurface(OnboardingProviderSetupSteps(model: model))
+        #expect(empty.actions["Modèles disponibles"] == true)
+        #expect(empty.actions["Annuler"] == true)
+        #expect(empty.actions["Cancel"] == nil)
+        #expect(empty.actions["Continue"] == nil)
+        #expect(model.failedLlamaAttempt == nil)
+        let request = try #require(model.answerLlamaSetup(check))
+        #expect(model.answerLlamaSetup(check) == nil)
+        await request.value
+        let use = try #require(model.llamaSetupActions)
+        let ready = await inspectAISetupSurface(OnboardingProviderSetupSteps(model: model))
+        #expect(ready.actions["Utiliser Gemma"] == true)
+        #expect(ready.actions["Annuler"] == true)
+        #expect(ready.actions["Continue"] == nil)
+        #expect(!ready.labels.contains("Confirm"))
+        #expect(model.answerLlamaSetup(check) == nil)
+        #expect(model.continueProviderAuth() == nil)
+        #expect(model.authStep?.id == "ready")
+        await model.answerLlamaSetup(use)?.value
+        #expect(model.authError?.summary == "Check that Llama is open and the Gateway can reach it, then try again.")
+        #expect(model.authError?.detail == "HTTP 503 at localhost")
+        #expect(model.answerLlamaSetup(use) == nil)
+        await harness.gateway.shutdown()
+    }
+
+    @Test(arguments: [false, true])
+    func `Llama recovery masks sensitive input and waits for retirement`(_ unresolved: Bool) async throws {
+        let defaults = try #require(isolatedAISetupDefaults(prefix: "LlamaPrepareRecovery"))
+        let url = try #require(URL(string: "ws://example.invalid"))
+        let canCancel = LockIsolated(false)
+        let harness = AISetupHarness(url: url) { _, request, _ in
+            switch request.method {
+            case "openclaw.setup.detect":
+                return detectedSetupResponse(id: request.id)
+            case "openclaw.setup.prepare.start":
+                let session = try #require(request.params["sessionId"] as? String)
+                return Data("""
+                {"type":"res","id":"\(request.id)","ok":true,"payload":{"sessionId":"\(session)","done":false,
+                "status":"running","step":{"id":"input","type":"text","executor":"client","sensitive":true}}}
+                """.utf8)
+            case "wizard.next":
+                if unresolved {
+                    return unavailableGatewayResponse(id: request.id)
+                }
+                return Data("""
+                {"type":"res","id":"\(request.id)","ok":true,"payload":{"done":true,"status":"error",
+                "reason":"grant_rejected","error":"Rejected fixture-input at localhost"}}
+                """.utf8)
+            case "wizard.cancel":
+                let status = canCancel.value ? "cancelled" : "running"
+                return Data("""
+                {"type":"res","id":"\(request.id)","ok":true,"payload":{"status":"\(status)"}}
+                """.utf8)
+            default:
+                Issue.record("Unexpected setup request: \(request.method)")
+                return successfulEmptyResponse(id: request.id)
+            }
+        }
+        let model = harness.model(defaults: defaults)
+        await model.detectConnections()
+        let option = OnboardingAISetupModel.AuthOption(
+            id: "llama-app", brandId: nil, label: "Llama", hint: nil, groupLabel: nil,
+            icon: nil, website: nil, kind: "prepare", featured: false, modelTarget: nil)
+        await model.startProviderWizard(option, kind: .prepare)?.value
+        model.authText = "fixture-input"
+        await model.continueProviderAuth()?.value
+        if unresolved {
+            #expect(model.failedLlamaAttempt == nil)
+            #expect(model.providerAuthCancellation == .unconfirmed)
+            let sheet = await inspectAISetupSheet(model)
+            #expect(sheet.actions["Try again"] == nil)
+            #expect(sheet.actions["Continue"] == nil)
+            #expect(sheet.actions["Cancel"] == true)
+        } else {
+            let screen = await inspectAISetupSurface(OnboardingProviderSetupSteps(model: model))
+            #expect(screen.labels.contains("Check your API key and access to the Llama server, then try again."))
+            #expect(screen.actions["Show details"] == true)
+            #expect(!screen.labels.contains("Rejected [redacted] at localhost"))
+            #expect(model.authError?.detail == "Rejected [redacted] at localhost")
+            #expect(model.failedLlamaAttempt != nil)
+        }
+        canCancel.setValue(true)
+        await model.cancelProviderAuth()?.value
+        #expect(model.activeAuthOption == nil)
+        #expect(model.authError == nil)
+        await harness.gateway.shutdown()
+    }
+
+    @Test(arguments: ["retry", "route-change", "superseded", "unavailable"])
+    func `Llama retry refreshes the retired socket only on the same route`(_ scenario: String) async throws {
+        let defaults = try #require(isolatedAISetupDefaults(prefix: "LlamaRetryLease"))
+        let url = try #require(URL(string: "ws://example.invalid"))
+        let config = AISetupGatewayConfig(url: url, token: "route-a-token")
+        let refreshing = LockIsolated(false)
+        let gate = AISetupRequestGate()
+        let starts = LockIsolated<[String]>([])
+        let cancellations = LockIsolated<[String]>([])
+        let session = makeAISetupRequestSession(handler: { task, request in
+            switch request.method {
+            case "openclaw.setup.detect":
+                task.emitReceiveSuccess(.data(detectedSetupResponse(id: request.id)))
+            case "openclaw.setup.prepare.start":
+                let id = try #require(request.params["sessionId"] as? String)
+                starts.withValue { $0.append(id) }
+                task.emitReceiveSuccess(.data(Data("""
+                {"type":"res","id":"\(request.id)","ok":true,"payload":{"sessionId":"\(id)","done":false,
+                "status":"running","step":{"id":"input","type":"text","executor":"client"}}}
+                """.utf8)))
+            case "wizard.next":
+                task.emitReceiveFailure(URLError(.networkConnectionLost))
+            case "wizard.cancel":
+                let id = try #require(request.params["sessionId"] as? String)
+                cancellations.withValue { $0.append(id) }
+                task.emitReceiveSuccess(.data(Data("""
+                {"type":"res","id":"\(request.id)","ok":true,"payload":{"status":"cancelled"}}
+                """.utf8)))
+            default:
+                Issue.record("Unexpected setup request: \(request.method)")
+            }
+        })
+        let gateway = GatewayConnection(
+            configProvider: {
+                if refreshing.value {
+                    if scenario == "superseded" { await gate.wait() }
+                    if scenario == "unavailable" { throw URLError(.cannotConnectToHost) }
+                }
+                return config.snapshot()
+            },
+            sessionBox: WebSocketSessionBox(session: session))
+        let model = makeAISetupModel(gateway: gateway, defaults: defaults)
+        let option = OnboardingAISetupModel.AuthOption(
+            id: "llama-app",
+            brandId: nil,
+            label: "Llama",
+            hint: nil,
+            groupLabel: nil,
+            icon: nil,
+            website: nil,
+            kind: "prepare",
+            featured: false,
+            modelTarget: nil)
+        await model.detectConnections()
+        await model.startProviderWizard(option, kind: .prepare)?.value
+        let original = try #require(model._test_authSessionID)
+        model.authText = "answer"
+        await model.continueProviderAuth()?.value
+        let failed = try #require(model.failedLlamaAttempt)
+        #expect(cancellations.value == [original])
+        #expect(session.snapshotMakeCount() == 2)
+        #expect(model._test_authSessionID == nil)
+        if scenario == "route-change" { config.setToken("route-b-token") }
+        refreshing.setValue(true)
+        let retry = try #require(model.retryLlamaSetup(failed))
+        #expect(model.retryLlamaSetup(failed) == nil)
+        if scenario == "superseded" {
+            await gate.waitUntilStarted()
+            model.cancelProviderAuth()
+            await gate.release()
+        }
+        await retry.value
+        refreshing.setValue(false)
+        #expect(!model.authBusy)
+        #expect(model.retryLlamaSetup(failed) == nil)
+        #expect(cancellations.value == [original])
+        if scenario == "retry" {
+            let replacement = try #require(model._test_authSessionID)
+            #expect(replacement != original)
+            #expect(starts.value == [original, replacement])
+            #expect(session.snapshotMakeCount() == 2)
+            #expect(model.authStep?.id == "input")
+            #expect(model.authError == nil)
+        } else {
+            #expect(starts.value == [original])
+            #expect(model._test_authSessionID == nil)
+            if scenario == "superseded" {
+                #expect(model.activeAuthOption == nil)
+                #expect(model.authError == nil)
+            } else {
+                #expect(model.failedLlamaAttempt != nil)
+                #expect(model.authError != nil)
+            }
+        }
+        await gateway.shutdown()
+    }
+
+    @Test(arguments: ["select", "confirm"])
+    func `cancelled setup clears the wizard and preserves retry errors`(_ stepType: String) async throws {
+        let defaults = try #require(isolatedAISetupDefaults(prefix: "PrepareCancellation"))
+        let url = try #require(URL(string: "ws://example.invalid"))
+        let starts = AISetupSocketGeneration()
+        let harness = AISetupHarness(url: url) { _, request, _ in
+            switch request.method {
+            case "openclaw.setup.detect":
+                return detectedSetupResponse(id: request.id)
+            case "openclaw.setup.prepare.start":
+                let session = try #require(request.params["sessionId"] as? String)
+                if starts.claim() > 0 {
+                    return Data("""
+                    {"type":"res","id":"\(request.id)","ok":true,"payload":{"sessionId":"\(session)",
+                    "done":true,"status":"error","error":"Model download failed"}}
+                    """.utf8)
+                }
+                let options = stepType == "select"
+                    ? #","options":[{"value":"retry","label":"Check again"},{"value":"cancel","label":"Cancel setup"}]"#
+                    : ""
+                return Data("""
+                {"type":"res","id":"\(request.id)","ok":true,"payload":{"sessionId":"\(session)","done":false,
+                "status":"running","step":{"id":"model","type":"\(stepType)","executor":"client"\(options)}}}
+                """.utf8)
+            case "wizard.next":
+                let answer = try #require(request.params["answer"] as? [String: Any])
+                if stepType == "select" {
+                    #expect(answer["value"] as? String == "cancel")
+                } else {
+                    #expect(answer["value"] as? Bool == false)
+                }
+                return Data("""
+                {"type":"res","id":"\(request.id)","ok":true,"payload":{
+                "done":true,"status":"cancelled","error":"wizard cancelled"}}
+                """.utf8)
+            default:
+                Issue.record("Unexpected setup request: \(request.method)")
+                return successfulEmptyResponse(id: request.id)
+            }
+        }
+        let model = harness.model(defaults: defaults)
+        await model.detectConnections()
+        let option = OnboardingAISetupModel.AuthOption(
+            id: "llama-app", brandId: "llama-app", label: "Llama", hint: nil, groupLabel: nil,
+            icon: nil, website: nil, kind: "prepare", featured: false, modelTarget: nil)
+        await model.startProviderWizard(option, kind: .prepare)?.value
+        try #require(model.authStep?.id == "model")
+        if stepType == "select" {
+            let actions = try #require(model.llamaSetupActions)
+            await model.answerLlamaSetup(actions, cancel: true)?.value
+        } else {
+            model.authConfirmation = false
+            await model.continueProviderAuth()?.value
+        }
+        #expect(model.authError == nil)
+        #expect(model.activeAuthOption == nil)
+        #expect(model.providerWizardKind == nil)
+        #expect(model.authStep == nil)
+        #expect(model._test_authSessionID == nil)
+        #expect(!model.isBusy)
+        #expect(!model.connected)
+
+        await model.startProviderWizard(option, kind: .prepare)?.value
+        #expect(model.authError?.detail == "Model download failed")
+        #expect(model.activeAuthOption == option)
+        #expect(model._test_authSessionID == nil)
+        #expect(!model.isBusy)
+        let failed = try #require(model.failedLlamaAttempt)
+        let screen = await inspectAISetupSurface(OnboardingProviderSetupSteps(model: model))
+        #expect(screen.actions["Try again"] == true)
+        #expect(screen.actions["Back to options"] == true)
+        #expect(screen.actions["Show details"] == true)
+        #expect(!screen.labels.contains("Model download failed"))
+        #expect(!screen.labels.contains("Model setup didn’t complete"))
+        let retry = try #require(model.retryLlamaSetup(failed))
+        #expect(model.retryLlamaSetup(failed) == nil)
+        await retry.value
+        #expect(model.failedLlamaAttempt != nil)
+        #expect(model.retryLlamaSetup(failed) == nil)
+        await harness.gateway.shutdown()
     }
 
     @Test(arguments: [ColorScheme.light, .dark])
@@ -2061,47 +2750,175 @@ struct OnboardingAISetupTests {
         await model.detectConnections()
         let option = try #require(model.prepareOptions.first { $0.id == "llama-cpp" })
         model.startProviderPrepare(option)
-        // Bounded wait, not `completion.waitUntilStarted()`: a client that stops
-        // polling never reaches the gated frame, and this must fail rather than
-        // hang. Once five requests are recorded the third `wizard.next` is held
-        // at the gate, so the sheet deterministically shows the second frame.
-        let requests = await waitForAISetupRequests(recorder, count: 5)
+        // Once five requests are recorded the third `wizard.next` is held at the
+        // gate, so the sheet deterministically shows the second frame.
+        do {
+            let requests = try await waitForAISetupRequests(recorder, count: 5)
 
-        #expect(Array(requests.methods.prefix(5)) == [
-            "openclaw.setup.detect",
-            "openclaw.setup.prepare.start",
-            "wizard.next",
-            "wizard.next",
-            "wizard.next",
-        ])
-        #expect(requests.authChoices == ["llama-cpp"])
-        #expect(model.isPreparingModel)
-        #expect(model.authStep.map(wizardStepType) == "progress")
-        #expect(model.authStep?.message == "Downloading model: 80%")
-        let progressSheet = await inspectAISetupSheet(model, colorScheme: colorScheme)
-        #expect(progressSheet.labels.contains("Downloading model: 80%"))
-        #expect(progressSheet.labels.contains(option.label))
-        #expect(progressSheet.actions["Submit"] == nil)
-        #expect(progressSheet.actions["Continue"] == nil)
-        #expect(progressSheet.actions["Cancel"] == true)
-        model.continueProviderAuth()
-        await settleQueuedAISetupTasks()
-        #expect(await recorder.snapshot().methods.count == requests.methods.count)
+            #expect(Array(requests.methods.prefix(5)) == [
+                "openclaw.setup.detect",
+                "openclaw.setup.prepare.start",
+                "wizard.next",
+                "wizard.next",
+                "wizard.next",
+            ])
+            #expect(requests.authChoices == ["llama-cpp"])
+            #expect(model.isPreparingModel)
+            #expect(model.authStep.map(wizardStepType) == "progress")
+            #expect(model.authStep?.message == "Downloading model: 80%")
+            let progressSheet = await inspectAISetupSheet(model, colorScheme: colorScheme)
+            #expect(progressSheet.labels.contains("Downloading model: 80%"))
+            #expect(progressSheet.actions["Continue"] == nil)
+            #expect(progressSheet.actions["Cancel"] == true)
+            model.continueProviderAuth()
+            await settleQueuedAISetupTasks()
+            #expect(await recorder.snapshot().methods.count == requests.methods.count)
 
-        await completion.release()
-        for _ in 0 ..< 400 where !model.connected {
-            try? await Task.sleep(nanoseconds: 5_000_000)
+            await completion.release()
+            try await TestWait.observed("connected AI setup") {
+                model.connected
+            }
+            #expect(model.activeAuthOption == nil)
+            #expect(model.authError == nil)
+            #expect(model.connected)
+            #expect(model.selectedKind == "provider-auto:llama-cpp")
+            let completedRequests = await recorder.snapshot()
+            #expect(completedRequests.methods.suffix(2) == [
+                "wizard.next",
+                "openclaw.setup.activate",
+            ])
+            #expect(completedRequests.methods.filter { $0 == "openclaw.setup.detect" }.count == 1)
+        } catch {
+            await completion.release()
+            model.resetForGatewayChange()
+            await gateway.shutdown()
+            throw error
         }
-        #expect(model.activeAuthOption == nil)
-        #expect(model.authError == nil)
-        #expect(model.connected)
-        #expect(model.selectedKind == "provider-auto:llama-cpp")
-        let completedRequests = await recorder.snapshot()
-        #expect(completedRequests.methods.suffix(2) == [
-            "wizard.next",
-            "openclaw.setup.activate",
-        ])
-        #expect(completedRequests.methods.filter { $0 == "openclaw.setup.detect" }.count == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func `late discovery updates downloads without replacing sign-in`(_ offerLlamaDownload: Bool) async throws {
+        let recorder = AISetupRequestRecorder()
+        let discovery = AISetupRequestGate()
+        let session = makeAISetupRequestSession(
+            recorder: recorder,
+            handler: { task, request in
+                switch request.method {
+                case "openclaw.setup.options":
+                    task.emitReceiveSuccess(.data(knownSetupOptionsResponse(id: request.id)))
+                case "openclaw.setup.detect":
+                    // Slow local discovery answers only after the person has chosen.
+                    await discovery.wait()
+                    task.emitReceiveSuccess(.data(localAppDetectionResponse(
+                        id: request.id,
+                        offerLlamaDownload: offerLlamaDownload)))
+                case "openclaw.setup.auth.start":
+                    let sessionID = request.params["sessionId"] as? String ?? "auth-session"
+                    task.emitReceiveSuccess(.data(wizardStartResponse(id: request.id, sessionID: sessionID)))
+                default:
+                    break
+                }
+            },
+            receiveHook: { task, receiveIndex in
+                if receiveIndex == 0 {
+                    return .data(GatewayWebSocketTestSupport.connectChallengeData())
+                }
+                let id = task.snapshotConnectRequestID() ?? "connect"
+                return .data(GatewayWebSocketTestSupport.connectOkData(
+                    id: id,
+                    methods: ["openclaw.setup.options", "openclaw.setup.auth.start", "openclaw.setup.prepare.start"]
+                ))
+            }
+        )
+        let url = try #require(URL(string: "ws://example.invalid"))
+        let gateway = makeAISetupGateway(url: url, session: session)
+        let model = makeAISetupModel(gateway: gateway)
+
+        let detection = Task { await model.detectConnections() }
+        do {
+            try await TestWait.observed("known setup choices") { model.discovering }
+            #expect(model.phase == .ready)
+            #expect(!model.isBusy)
+            #expect(model.candidates.isEmpty)
+            #expect(model.manualProviderID == "openai-api-key")
+            #expect(model.prepareOptions.first?.website == "https://llama.app/")
+            let option = try #require(model.authOptions.first)
+            model.startProviderWizard(option, kind: .auth)
+            try await recorder.waitForMethod("openclaw.setup.auth.start")
+            #expect(model.activeAuthOption?.id == option.id)
+
+            await discovery.release()
+            await detection.value
+            #expect(!model.discovering)
+            #expect(model.candidates.map(\.kind) == ["claude-cli"])
+            #expect(model.activeAuthOption?.id == option.id)
+            #expect(model.phase == .ready)
+            #expect(model.manualProviderID == "openai-api-key")
+            let picker = OnboardingAIPicker(
+                candidates: model.candidates,
+                unavailableCandidates: model.unavailableCandidates,
+                authOptions: model.authOptions,
+                manualProviders: model.manualProviders,
+                prepareOptions: model.prepareOptions,
+                recommendedInstalls: model.recommendedInstalls)
+            #expect(picker.localPrepareOptions.compactMap(\.actionLabel) == ["Connect Llama"])
+            let expected = offerLlamaDownload ? ["llama-app", "lmstudio"] : ["lmstudio"]
+            #expect(picker.localInstalls.map(\.id) == expected)
+            let methods = await recorder.snapshot().methods
+            #expect(methods.filter { $0 == "openclaw.setup.auth.start" }.count == 1)
+            #expect(!methods.contains("wizard.cancel"))
+        } catch {
+            await discovery.release()
+            model.resetForGatewayChange()
+            await gateway.shutdown()
+            throw error
+        }
+        model.resetForGatewayChange()
+        await gateway.shutdown()
+    }
+
+    @Test func `older detection cannot restore a website withdrawn by refresh`() async throws {
+        let started = AsyncTestGate()
+        let release = AsyncTestGate()
+        let detections = AISetupSocketGeneration()
+        let session = makeAISetupRequestSession(
+            handler: { task, request in
+                guard request.method == "openclaw.setup.detect" else { return }
+                let old = detections.claim() == 0
+                if old {
+                    started.open()
+                    await release.wait()
+                }
+                task.emitReceiveSuccess(.data(localAppDetectionResponse(id: request.id, offerLlamaDownload: old)))
+            },
+            receiveHook: { task, index in
+                if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+                return .data(GatewayWebSocketTestSupport.connectOkData(
+                    id: task.snapshotConnectRequestID() ?? "connect",
+                    methods: ["openclaw.setup.prepare.start"]
+                ))
+            }
+        )
+        let gateway = makeAISetupGateway(url: try #require(URL(string: "ws://example.invalid")), session: session)
+        let defaults = try #require(isolatedAISetupDefaults(prefix: "OnboardingSupersededDiscoveryTests"))
+        let model = makeAISetupModel(gateway: gateway, defaults: defaults)
+        let old = Task { await model.detectConnections() }
+        do {
+            try await started.wait("first detection request")
+            model.retryFromScratch()
+            try await TestWait.observed("replacement discovery") { model.phase == .ready }
+            release.open()
+            try await TestWait.value(of: old, "superseded detection reply")
+            #expect(model.prepareOptions.map(\.id) == ["llama-app"])
+            #expect(model.prepareOptions.first?.website == nil)
+            #expect(model.recommendedInstalls.map(\.id) == ["lmstudio"])
+        } catch {
+            release.open()
+            model.resetForGatewayChange()
+            await gateway.shutdown()
+            throw error
+        }
+        await gateway.shutdown()
     }
 
     @Test func `prepare without a model handoff falls back to detection`() async throws {
@@ -2165,8 +2982,8 @@ struct OnboardingAISetupTests {
         await model.detectConnections()
         let option = try #require(model.prepareOptions.first { $0.id == "llama-cpp" })
         model.startProviderPrepare(option)
-        for _ in 0 ..< 400 where !model.connected {
-            try? await Task.sleep(nanoseconds: 5_000_000)
+        try await TestWait.observed("connected AI setup") {
+            model.connected
         }
 
         #expect(model.connected)
@@ -2184,6 +3001,94 @@ struct OnboardingAISetupTests {
             choiceID: "vendor/local:v1%beta?x#y"
         ) ==
             "provider-auto:vendor%2Flocal%3Av1%25beta%3Fx%23y")
+    }
+
+    @Test(arguments: ["callback", "paste", "cancel"])
+    func browserSignInWaitsForConsentAndAcceptsEitherReturn(_ outcome: String) async throws {
+        let defaults = try #require(isolatedAISetupDefaults(prefix: "BrowserSignInReturn"))
+        let detects = AISetupSocketGeneration()
+        let read = AISetupRequestGate()
+        let url = try #require(URL(string: "ws://example.invalid"))
+        let signInURL = "https://provider.example/sign-in"
+        let harness = AISetupHarness(url: url) { _, request, _ in
+            switch request.method {
+            case "openclaw.setup.detect":
+                if detects.claim() > 0 { return persistedDetectedSetupResponse(id: request.id) }
+                return actionableDetectedSetupResponse(id: request.id)
+            case "openclaw.setup.auth.start":
+                let session = try #require(request.params["sessionId"] as? String)
+                return Data("""
+                {"type":"res","id":"\(request.id)","ok":true,"payload":{"sessionId":"\(session)","done":false,
+                "status":"running","step":{"id":"consent","type":"confirm","executor":"client","externalUrl":"\(signInURL)"}}}
+                """.utf8)
+            case "wizard.next":
+                if let answer = request.params["answer"] as? [String: Any] {
+                    if answer["stepId"] as? String == "consent" {
+                        #expect(answer["value"] as? Bool == true)
+                        return Data("""
+                        {"type":"res","id":"\(request.id)","ok":true,"payload":{"done":false,"status":"running",
+                        "step":{"id":"info","type":"note","executor":"client","externalUrl":"\(signInURL)"}}}
+                        """.utf8)
+                    }
+                    if answer["stepId"] as? String == "paste" {
+                        #expect(outcome == "paste")
+                        #expect(answer["value"] as? String == "fixture-return")
+                        return wizardDoneResponse(id: request.id, sessionID: "fixture")
+                    }
+                    #expect(answer["stepId"] as? String == "info")
+                    #expect(answer["value"] == nil)
+                    return Data("""
+                    {"type":"res","id":"\(request.id)","ok":true,"payload":{"done":false,"status":"running",
+                    "step":{"id":"paste","type":"text","executor":"client","externalUrl":"\(signInURL)"}}}
+                    """.utf8)
+                }
+                await read.wait()
+                if outcome == "callback" { return wizardDoneResponse(id: request.id, sessionID: "fixture") }
+                return Data("""
+                {"type":"res","id":"\(request.id)","ok":true,"payload":{"done":false,"status":"running",
+                "step":{"id":"paste","type":"text","executor":"client","externalUrl":"\(signInURL)"}}}
+                """.utf8)
+            case "wizard.cancel":
+                #expect(outcome == "cancel")
+                return Data(#"{"type":"res","id":"\#(request.id)","ok":true,"payload":{"status":"cancelled"}}"#.utf8)
+            default:
+                Issue.record("Unexpected setup request: \(request.method)")
+                return successfulEmptyResponse(id: request.id)
+            }
+        }
+        let model = harness.model(defaults: defaults)
+        await model.detectConnections()
+        let option = OnboardingAISetupModel.AuthOption(
+            id: "openai-token-sharing", brandId: "openai", label: "ChatGPT", hint: nil, groupLabel: nil,
+            icon: nil, website: nil, kind: "oauth", featured: true, modelTarget: nil)
+        await model.startProviderWizard(option, kind: .auth)?.value
+        await model.followBrowserSignInStep(try #require(model.authStep))
+        #expect(model.authStep?.id == "consent")
+        model.authConfirmation = true
+        await model.continueProviderAuth()?.value
+        await model.followBrowserSignInStep(try #require(model.authStep))
+        let paste = try #require(model.authStep)
+        #expect(wizardStepType(paste) == "text")
+        let observer = Task { await model.followBrowserSignInStep(paste) }
+        await read.waitUntilStarted()
+        #expect(!model.authBusy)
+        model.authText = "fixture-return"
+        let submission = switch outcome {
+        case "paste": model.continueProviderAuth()
+        case "cancel": model.cancelProviderAuth()
+        default: nil as Task<Void, Never>?
+        }
+        await read.release()
+        await submission?.value
+        await observer.value
+        if outcome == "cancel" {
+            #expect(model.activeAuthOption == nil)
+            #expect(!model.connected)
+        } else {
+            try await TestWait.observed("native sign-in completion") { model.connected }
+        }
+        #expect(model.authError == nil)
+        await harness.gateway.shutdown()
     }
 
     @Test func `provider auth opens only safe external links`() {
@@ -2263,9 +3168,9 @@ struct OnboardingAISetupTests {
         let option = try #require(model.authOptions.first { $0.id == choice.choiceID })
         #expect(option.label == choice.label)
         #expect(!option.featured)
-        model.startProviderAuth(option)
-        for _ in 0 ..< 200 where model.authStep == nil {
-            try await Task.sleep(for: .milliseconds(5))
+        model.startProviderWizard(option, kind: .auth)
+        try await TestWait.observed("provider auth step") {
+            model.authStep != nil
         }
         let sessionID = try #require(model._test_authSessionID)
         #expect(model.activeAuthOption == option)
@@ -2274,15 +3179,14 @@ struct OnboardingAISetupTests {
         let firstSocket = try #require(harness.session.latestTask())
 
         firstSocket.emitReceiveFailure()
-        for _ in 0 ..< 200 {
-            guard await harness.gateway.isCurrentServerLease(staleLease) else { break }
-            try await Task.sleep(for: .milliseconds(5))
+        try await TestWait.state("retired provider server lease") {
+            await !harness.gateway.isCurrentServerLease(staleLease)
         }
         #expect(await !harness.gateway.isCurrentServerLease(staleLease))
         model.authText = "callback-value"
         model.continueProviderAuth()
-        for _ in 0 ..< 400 where !model.connected && model.authError == nil {
-            try await Task.sleep(for: .milliseconds(5))
+        try await TestWait.observed("provider auth result") {
+            model.connected || model.authError != nil
         }
 
         #expect(answeredSessions.value == [sessionID])
@@ -2373,7 +3277,7 @@ struct OnboardingAISetupTests {
 
         await model.detectConnections()
         model.startProviderWizard(option, kind: kind)
-        await waitForAISetupState { model.authStep != nil }
+        try await TestWait.observed("provider auth step") { model.authStep != nil }
         #expect(model.authStep?.id == "login")
         #expect(!model.authBusy)
         let sessionID = try #require(model._test_authSessionID)
@@ -2386,17 +3290,17 @@ struct OnboardingAISetupTests {
         #expect(model.providerAuthCancellation == .requesting)
         #expect(!model.connected)
 
-        await waitForAISetupState { model.providerAuthCancellation != .requesting }
+        try await TestWait.observed("provider cancellation response") { model.providerAuthCancellation != .requesting }
         #expect(model.providerAuthCancellation == .unconfirmed)
         #expect(model.activeAuthOption == option)
         #expect(model.authError == OnboardingAISetupModel.providerAuthCancellationUnconfirmed())
         let sheet = await inspectAISetupSheet(model)
         #expect(sheet.labels.contains("Cancellation not confirmed"))
         #expect(sheet.actions["Cancel"] == true)
-        #expect(sheet.actions["Submit"] == nil)
+        #expect(sheet.actions["Continue"] == nil)
         cancellationFails.setValue(false)
         model.cancelProviderAuth()
-        await waitForAISetupState { model.activeAuthOption == nil }
+        try await TestWait.observed("settled provider auth") { model.activeAuthOption == nil }
         #expect(model.authError == nil)
         #expect(model._test_authSessionID == nil)
         #expect(!model.authBusy)
@@ -2425,158 +3329,158 @@ struct OnboardingAISetupTests {
     func `provider cancellation preserves the pending terminal reply`(
         kind: OnboardingAISetupModel.ProviderWizardKind, scenario: (outcome: String, terminalFirst: Bool)
     ) async throws {
-        try await withMainSerialExecutor {
-            let outcome = scenario.outcome
-            let terminalFailure = outcome.hasPrefix("failed") || outcome == "request-failed"
-            let defaults = try #require(isolatedAISetupDefaults(prefix: "OnboardingLockedAuthCancellationTests"))
-            let nextGate = AISetupRequestGate()
-            let cancellationGate = AISetupRequestGate()
-            let cancellationRequests = AISetupSocketGeneration()
-            let detections = AISetupSocketGeneration()
-            let cancelledSessions = LockIsolated<[String]>([])
-            let session = makeAISetupRequestSession(handler: { task, request in
-                switch request.method {
-                case "openclaw.setup.detect":
-                    let response = detections.claim() == 0
-                        ? detectedSetupResponse(id: request.id)
-                        : persistedDetectedSetupResponse(id: request.id)
-                    task.emitReceiveSuccess(.data(response))
-                case kind.startMethod:
-                    let sessionID = try #require(request.params["sessionId"] as? String)
-                    task.emitReceiveSuccess(.data(Data(
-                        """
-                        {"type":"res","id":"\(request.id)","ok":true,"payload":{
-                          "sessionId":"\(sessionID)","done":false,"status":"running",
-                          "step":{"id":"login","type":"text","executor":"client",
-                            "message":"Enter the sign-in response"}}}
-                        """.utf8
-                    )))
-                case "wizard.next":
-                    let sessionID = try #require(request.params["sessionId"] as? String)
-                    await nextGate.wait()
-                    if outcome == "request-failed" {
-                        task.emitReceiveSuccess(.data(Data(
-                            #"{"type":"res","id":"\#(request.id)","ok":false,"error":{"code":"UNAVAILABLE","message":"Provider declined sign-in"}}"#
-                                .utf8
-                        )))
-                    } else if terminalFailure {
-                        task.emitReceiveSuccess(.data(Data(
-                            #"{"type":"res","id":"\#(request.id)","ok":true,"payload":{"done":true,"status":"error","error":"Provider declined sign-in"}}"#
-                                .utf8
-                        )))
-                    } else {
-                        task.emitReceiveSuccess(.data(wizardDoneResponse(
-                            id: request.id, sessionID: sessionID,
-                            preparedModelRef: kind == .prepare ? "openai/gpt-5.5" : nil
-                        )))
-                    }
-                case "openclaw.setup.activate":
-                    #expect(kind == .prepare)
-                    #expect(request.params["kind"] as? String == "provider-auto:test-provider-login")
-                    task.emitReceiveSuccess(.data(successfulActivationResponse(
-                        id: request.id, modelRef: "openai/gpt-5.5", latencyMs: 1
-                    )))
-                case "wizard.cancel":
-                    let sessionID = try #require(request.params["sessionId"] as? String)
-                    cancelledSessions.withValue { $0.append(sessionID) }
-                    let cancellation = cancellationRequests.claim()
-                    if scenario.terminalFirst, cancellation == 0 {
-                        await cancellationGate.wait()
-                    }
-                    let status: String? = if outcome == "failed-cancelled" ||
-                        (outcome == "request-failed" && cancellation == 1)
-                    {
-                        "cancelled"
-                    } else if ["commit-locked", "failed-unresolved", "request-failed"].contains(outcome) {
-                        "running"
-                    } else {
-                        nil
-                    }
-                    let response = if let status {
-                        #"{"type":"res","id":"\#(request.id)","ok":true,"payload":{"status":"\#(status)"}}"#
-                    } else {
-                        #"{"type":"res","id":"\#(request.id)","ok":false,"error":{"code":"INVALID_REQUEST","message":"wizard not found"}}"#
-                    }
-                    task.emitReceiveSuccess(.data(Data(response.utf8)))
-                default:
-                    Issue.record("Unexpected setup request: \(request.method)")
-                }
-            })
-            let url = try #require(URL(string: "ws://example.invalid"))
-            let gateway = makeAISetupGateway(url: url, session: session)
-            let model = makeAISetupModel(gateway: gateway, defaults: defaults)
-            let option = OnboardingAISetupModel.AuthOption(
-                id: "test-provider-login", brandId: nil, label: "Test provider", hint: nil,
-                groupLabel: nil, icon: nil, website: nil, kind: "oauth", featured: false, modelTarget: nil
-            )
-
-            await model.detectConnections()
-            model.startProviderWizard(option, kind: kind)
-            await waitForAISetupState { model.authStep != nil }
-            let sessionID = try #require(model._test_authSessionID)
-            model.authText = "callback-value"
-            model.continueProviderAuth()
-            await nextGate.waitUntilStarted()
-
-            model.cancelProviderAuth()
-            try #require(model.activeAuthOption == option)
-            #expect(model._test_authSessionID == sessionID)
-            #expect(model.authBusy)
-            var terminalError: OnboardingAISetupModel.Failure?
-            if scenario.terminalFirst {
-                await cancellationGate.waitUntilStarted()
-                await nextGate.release()
-                await waitForAISetupState {
-                    model.connected || model.authError?.copyText.contains("Provider declined sign-in") == true
-                }
-                terminalError = model.authError
-                await cancellationGate.release()
-                await Task.megaYield()
-                #expect(model.authError == terminalError)
-            } else {
-                await waitForAISetupState { model.providerAuthCancellation != .requesting }
-                #expect(model.providerAuthCancellation == .unconfirmed)
-                await nextGate.release()
-                await waitForAISetupState {
-                    model.connected || model.authError?.copyText.contains("Provider declined sign-in") == true
-                }
-                terminalError = model.authError
-            }
-
-            #expect(!cancelledSessions.value.isEmpty)
-            #expect(cancelledSessions.value.allSatisfy { $0 == sessionID })
-            if terminalFailure {
-                #expect(!model.connected)
-                #expect(model.activeAuthOption == option)
-                #expect(model._test_authSessionID == nil)
-                #expect(model.authStep == nil)
+        let outcome = scenario.outcome
+        let terminalFailure = outcome.hasPrefix("failed") || outcome == "request-failed"
+        let defaults = try #require(isolatedAISetupDefaults(prefix: "OnboardingLockedAuthCancellationTests"))
+        let nextGate = AISetupRequestGate()
+        let cancellationGate = AISetupRequestGate()
+        let cancellationRequests = AISetupSocketGeneration()
+        let detections = AISetupSocketGeneration()
+        let cancelledSessions = LockIsolated<[String]>([])
+        let session = makeAISetupRequestSession(handler: { task, request in
+            switch request.method {
+            case "openclaw.setup.detect":
+                let response = detections.claim() == 0
+                    ? detectedSetupResponse(id: request.id)
+                    : persistedDetectedSetupResponse(id: request.id)
+                task.emitReceiveSuccess(.data(response))
+            case kind.startMethod:
+                let sessionID = try #require(request.params["sessionId"] as? String)
+                task.emitReceiveSuccess(.data(Data(
+                    """
+                    {"type":"res","id":"\(request.id)","ok":true,"payload":{
+                      "sessionId":"\(sessionID)","done":false,"status":"running",
+                      "step":{"id":"login","type":"text","executor":"client",
+                        "message":"Enter the sign-in response"}}}
+                    """.utf8
+                )))
+            case "wizard.next":
+                let sessionID = try #require(request.params["sessionId"] as? String)
+                await nextGate.wait()
                 if outcome == "request-failed" {
-                    #expect(model.authError?.copyText.contains("Provider declined sign-in") == true)
+                    task.emitReceiveSuccess(.data(Data(
+                        #"{"type":"res","id":"\#(request.id)","ok":false,"error":{"code":"UNAVAILABLE","message":"Provider declined sign-in"}}"#
+                            .utf8
+                    )))
+                } else if terminalFailure {
+                    task.emitReceiveSuccess(.data(Data(
+                        #"{"type":"res","id":"\#(request.id)","ok":true,"payload":{"done":true,"status":"error","error":"Provider declined sign-in"}}"#
+                            .utf8
+                    )))
                 } else {
-                    #expect(model.authError?.copyText == "Provider declined sign-in")
+                    task.emitReceiveSuccess(.data(wizardDoneResponse(
+                        id: request.id, sessionID: sessionID,
+                        preparedModelRef: kind == .prepare ? "openai/gpt-5.5" : nil
+                    )))
                 }
-                #expect(model.providerAuthCancellation == nil)
-                #expect(!model.authBusy)
-                let sheet = await inspectAISetupSheet(model)
-                if let terminalError {
-                    #expect(sheet.labels.contains(terminalError.summary))
-                    #expect(
-                        sheet.actions[terminalError.detail == nil ? "Copy error" : "Show details"] == true,
-                        "Named actions: \(sheet.actions)"
-                    )
+            case "openclaw.setup.activate":
+                #expect(kind == .prepare)
+                #expect(request.params["kind"] as? String == "provider-auto:test-provider-login")
+                task.emitReceiveSuccess(.data(successfulActivationResponse(
+                    id: request.id, modelRef: "openai/gpt-5.5", latencyMs: 1
+                )))
+            case "wizard.cancel":
+                let sessionID = try #require(request.params["sessionId"] as? String)
+                cancelledSessions.withValue { $0.append(sessionID) }
+                let cancellation = cancellationRequests.claim()
+                if scenario.terminalFirst, cancellation == 0 {
+                    await cancellationGate.wait()
                 }
-                #expect(sheet.actions["Submit"] == nil)
-                #expect(sheet.actions["Cancel"] == true)
-                model.cancelProviderAuth()
-                #expect(model.activeAuthOption == nil)
-                #expect(model.authError == nil)
-            } else {
-                await waitForAISetupState { model.connected }
-                #expect(model.connected)
-                #expect(model.authError == nil)
+                let status: String? = if outcome == "failed-cancelled" ||
+                    (outcome == "request-failed" && cancellation == 1)
+                {
+                    "cancelled"
+                } else if ["commit-locked", "failed-unresolved", "request-failed"].contains(outcome) {
+                    "running"
+                } else {
+                    nil
+                }
+                let response = if let status {
+                    #"{"type":"res","id":"\#(request.id)","ok":true,"payload":{"status":"\#(status)"}}"#
+                } else {
+                    #"{"type":"res","id":"\#(request.id)","ok":false,"error":{"code":"INVALID_REQUEST","message":"wizard not found"}}"#
+                }
+                task.emitReceiveSuccess(.data(Data(response.utf8)))
+            default:
+                Issue.record("Unexpected setup request: \(request.method)")
             }
-            await gateway.shutdown()
+        })
+        let url = try #require(URL(string: "ws://example.invalid"))
+        let gateway = makeAISetupGateway(url: url, session: session)
+        let model = makeAISetupModel(gateway: gateway, defaults: defaults)
+        let option = OnboardingAISetupModel.AuthOption(
+            id: "test-provider-login", brandId: nil, label: "Test provider", hint: nil,
+            groupLabel: nil, icon: nil, website: nil, kind: "oauth", featured: false, modelTarget: nil
+        )
+
+        await model.detectConnections()
+        model.startProviderWizard(option, kind: kind)
+        try await TestWait.observed("provider auth step") { model.authStep != nil }
+        let sessionID = try #require(model._test_authSessionID)
+        model.authText = "callback-value"
+        model.continueProviderAuth()
+        await nextGate.waitUntilStarted()
+
+        let cancellation = model.cancelProviderAuth()
+        try #require(model.activeAuthOption == option)
+        #expect(model._test_authSessionID == sessionID)
+        #expect(model.authBusy)
+        var terminalError: OnboardingAISetupModel.Failure?
+        if scenario.terminalFirst {
+            await cancellationGate.waitUntilStarted()
+            await nextGate.release()
+            try await TestWait.observed("provider terminal response") {
+                model.connected || model.authError?.copyText.contains("Provider declined sign-in") == true
+            }
+            terminalError = model.authError
+            await cancellationGate.release()
+            await cancellation?.value
+            #expect(model.authError == terminalError)
+        } else {
+            try await TestWait.observed("provider cancellation response") {
+                model.providerAuthCancellation != .requesting
+            }
+            #expect(model.providerAuthCancellation == .unconfirmed)
+            await nextGate.release()
+            try await TestWait.observed("provider terminal response") {
+                model.connected || model.authError?.copyText.contains("Provider declined sign-in") == true
+            }
+            terminalError = model.authError
         }
+
+        #expect(!cancelledSessions.value.isEmpty)
+        #expect(cancelledSessions.value.allSatisfy { $0 == sessionID })
+        if terminalFailure {
+            #expect(!model.connected)
+            #expect(model.activeAuthOption == option)
+            #expect(model._test_authSessionID == nil)
+            #expect(model.authStep == nil)
+            if outcome == "request-failed" {
+                #expect(model.authError?.copyText.contains("Provider declined sign-in") == true)
+            } else {
+                #expect(model.authError?.copyText == "Provider declined sign-in")
+            }
+            #expect(model.providerAuthCancellation == nil)
+            #expect(!model.authBusy)
+            let sheet = await inspectAISetupSheet(model)
+            if let terminalError {
+                #expect(sheet.labels.contains(terminalError.summary))
+                #expect(
+                    sheet.actions[terminalError.detail == nil ? "Copy error" : "Show details"] == true,
+                    "Named actions: \(sheet.actions)"
+                )
+            }
+            #expect(sheet.actions["Continue"] == nil)
+            #expect(sheet.actions["Cancel"] == true)
+            model.cancelProviderAuth()
+            #expect(model.activeAuthOption == nil)
+            #expect(model.authError == nil)
+        } else {
+            try await TestWait.observed("connected AI setup") { model.connected }
+            #expect(model.connected)
+            #expect(model.authError == nil)
+        }
+        await gateway.shutdown()
     }
 
     @Test(
@@ -2586,94 +3490,92 @@ struct OnboardingAISetupTests {
     func `retired reconciliation cannot change a replacement wizard`(
         kind: OnboardingAISetupModel.ProviderWizardKind, failureAt: String
     ) async throws {
-        try await withMainSerialExecutor {
-            let defaults = try #require(isolatedAISetupDefaults(prefix: "OnboardingRetiredAuthReconciliationTests"))
-            let reconciliationGate = AISetupRequestGate()
-            let detections = AISetupSocketGeneration()
-            let starts = AISetupSocketGeneration()
-            let startedSessions = LockIsolated<[String]>([])
-            let session = makeAISetupRequestSession(handler: { task, request in
-                switch request.method {
-                case "openclaw.setup.detect":
-                    if detections.claim() == 1 {
-                        await reconciliationGate.wait()
-                    }
-                    task.emitReceiveSuccess(.data(detectedSetupResponse(id: request.id)))
-                case kind.startMethod:
-                    let sessionID = try #require(request.params["sessionId"] as? String)
-                    startedSessions.withValue { $0.append(sessionID) }
-                    if starts.claim() == 0, failureAt == "start" {
-                        task.emitReceiveSuccess(.data(Data(
-                            #"{"type":"res","id":"\#(request.id)","ok":false,"error":{"code":"UNAVAILABLE","message":"Sign-in reply unavailable"}}"#
-                                .utf8
-                        )))
-                    } else {
-                        task.emitReceiveSuccess(.data(Data(
-                            """
-                            {"type":"res","id":"\(request.id)","ok":true,"payload":{
-                              "sessionId":"\(sessionID)","done":false,"status":"running",
-                              "step":{"id":"login","type":"text","executor":"client",
-                                "message":"Enter the sign-in response"}}}
-                            """.utf8
-                        )))
-                    }
-                case "wizard.next":
+        let defaults = try #require(isolatedAISetupDefaults(prefix: "OnboardingRetiredAuthReconciliationTests"))
+        let reconciliationGate = AISetupRequestGate()
+        let detections = AISetupSocketGeneration()
+        let starts = AISetupSocketGeneration()
+        let startedSessions = LockIsolated<[String]>([])
+        let session = makeAISetupRequestSession(handler: { task, request in
+            switch request.method {
+            case "openclaw.setup.detect":
+                if detections.claim() == 1 {
+                    await reconciliationGate.wait()
+                }
+                task.emitReceiveSuccess(.data(detectedSetupResponse(id: request.id)))
+            case kind.startMethod:
+                let sessionID = try #require(request.params["sessionId"] as? String)
+                startedSessions.withValue { $0.append(sessionID) }
+                if starts.claim() == 0, failureAt == "start" {
                     task.emitReceiveSuccess(.data(Data(
                         #"{"type":"res","id":"\#(request.id)","ok":false,"error":{"code":"UNAVAILABLE","message":"Sign-in reply unavailable"}}"#
                             .utf8
                     )))
-                case "wizard.cancel":
-                    task.emitReceiveSuccess(.data(Data(
-                        #"{"type":"res","id":"\#(request.id)","ok":false,"error":{"code":"INVALID_REQUEST","message":"wizard not found"}}"#
-                            .utf8
-                    )))
-                default:
-                    Issue.record("Unexpected setup request: \(request.method)")
-                }
-            })
-            let url = try #require(URL(string: "ws://example.invalid"))
-            let gateway = makeAISetupGateway(url: url, session: session)
-            let model = makeAISetupModel(gateway: gateway, defaults: defaults)
-            let option = OnboardingAISetupModel.AuthOption(
-                id: "test-provider-login", brandId: nil, label: "Test provider", hint: nil,
-                groupLabel: nil, icon: nil, website: nil, kind: "oauth", featured: false, modelTarget: nil
-            )
-
-            await model.detectConnections()
-            model.startProviderWizard(option, kind: kind)
-            let firstSessionID = try #require(model._test_authSessionID)
-            if failureAt != "start" {
-                await waitForAISetupState { model.authStep != nil }
-                if failureAt == "cancel" {
-                    model.cancelProviderAuth()
                 } else {
-                    model.authText = "first-response"
-                    model.continueProviderAuth()
+                    task.emitReceiveSuccess(.data(Data(
+                        """
+                        {"type":"res","id":"\(request.id)","ok":true,"payload":{
+                          "sessionId":"\(sessionID)","done":false,"status":"running",
+                          "step":{"id":"login","type":"text","executor":"client",
+                            "message":"Enter the sign-in response"}}}
+                        """.utf8
+                    )))
                 }
+            case "wizard.next":
+                task.emitReceiveSuccess(.data(Data(
+                    #"{"type":"res","id":"\#(request.id)","ok":false,"error":{"code":"UNAVAILABLE","message":"Sign-in reply unavailable"}}"#
+                        .utf8
+                )))
+            case "wizard.cancel":
+                task.emitReceiveSuccess(.data(Data(
+                    #"{"type":"res","id":"\#(request.id)","ok":false,"error":{"code":"INVALID_REQUEST","message":"wizard not found"}}"#
+                        .utf8
+                )))
+            default:
+                Issue.record("Unexpected setup request: \(request.method)")
             }
-            await reconciliationGate.waitUntilStarted()
-            model.resetForGatewayChange()
-            await model.detectConnections()
-            model.startProviderWizard(option, kind: kind)
-            await waitForAISetupState { model.authStep != nil }
-            let replacementSessionID = try #require(model._test_authSessionID)
-            #expect(replacementSessionID != firstSessionID)
-            model.authText = "replacement-response"
+        })
+        let url = try #require(URL(string: "ws://example.invalid"))
+        let gateway = makeAISetupGateway(url: url, session: session)
+        let model = makeAISetupModel(gateway: gateway, defaults: defaults)
+        let option = OnboardingAISetupModel.AuthOption(
+            id: "test-provider-login", brandId: nil, label: "Test provider", hint: nil,
+            groupLabel: nil, icon: nil, website: nil, kind: "oauth", featured: false, modelTarget: nil
+        )
 
-            await reconciliationGate.release()
-            await Task.megaYield()
-
-            #expect(startedSessions.value == [firstSessionID, replacementSessionID])
-            #expect(model.activeAuthOption == option)
-            #expect(model._test_authSessionID == replacementSessionID)
-            #expect(model.authStep?.id == "login")
-            #expect(model.authText == "replacement-response")
-            #expect(model.authError == nil)
-            #expect(!model.authBusy)
-            #expect(model.providerAuthCancellation == nil)
-            #expect(!model.connected)
-            await gateway.shutdown()
+        await model.detectConnections()
+        var retiredWork = model.startProviderWizard(option, kind: kind)
+        let firstSessionID = try #require(model._test_authSessionID)
+        if failureAt != "start" {
+            try await TestWait.observed("provider auth step") { model.authStep != nil }
+            if failureAt == "cancel" {
+                retiredWork = model.cancelProviderAuth()
+            } else {
+                model.authText = "first-response"
+                retiredWork = model.continueProviderAuth()
+            }
         }
+        await reconciliationGate.waitUntilStarted()
+        model.resetForGatewayChange()
+        await model.detectConnections()
+        model.startProviderWizard(option, kind: kind)
+        try await TestWait.observed("provider auth step") { model.authStep != nil }
+        let replacementSessionID = try #require(model._test_authSessionID)
+        #expect(replacementSessionID != firstSessionID)
+        model.authText = "replacement-response"
+
+        await reconciliationGate.release()
+        await retiredWork?.value
+
+        #expect(startedSessions.value == [firstSessionID, replacementSessionID])
+        #expect(model.activeAuthOption == option)
+        #expect(model._test_authSessionID == replacementSessionID)
+        #expect(model.authStep?.id == "login")
+        #expect(model.authText == "replacement-response")
+        #expect(model.authError == nil)
+        #expect(!model.authBusy)
+        #expect(model.providerAuthCancellation == nil)
+        #expect(!model.connected)
+        await gateway.shutdown()
     }
 
     @Test func `provider auth mismatch cancels returned server session id`() {
@@ -2729,8 +3631,8 @@ struct OnboardingAISetupTests {
         await model.detectConnections()
         let option = try #require(model.authOptions.first)
         #expect(option.modelTarget == .utility)
-        model.startProviderAuth(option)
-        try await waitForOnboardingEntry("utility provider authentication settled") {
+        model.startProviderWizard(option, kind: .auth)
+        try await TestWait.state("utility provider result") {
             model.connected || (refreshed.value && model.phase == .ready && model.activeAuthOption == nil)
         }
 
@@ -2929,10 +3831,9 @@ struct OnboardingAISetupTests {
         }
 
         #expect(model.connected)
-        let expected: OnboardingDashboardHandoff = utility || kind != "existing-model"
-            ? .custodianOnboarding : .dashboard
+        let expected: OnboardingDashboardHandoff = utility
+            ? .custodianOnboarding : kind == "existing-model" ? .dashboard : .chat
         #expect(model.phase == .connected(expected))
-        #expect(model.verifiedExistingInference == (expected == .dashboard))
         #expect(handedOff)
         #expect(pendingState(defaults) == .completed)
         let receipt = OnboardingSystemAgentResumeStore.activationModel(
@@ -3014,7 +3915,7 @@ struct OnboardingAISetupTests {
         #expect(storedActivationOwner(defaults) == activationOwner)
         #expect(pendingState(defaults) == .completed)
         #expect(view.finish())
-        #expect(handoffs == [.custodianOnboarding])
+        #expect(handoffs == [.chat])
     }
 
     @Test func `managed Gateway restart rejects mismatched persisted transition`() async throws {
@@ -3036,7 +3937,7 @@ struct OnboardingAISetupTests {
 
         await model.detectConnections()
         let activation = Task { await model.activate(kind: "codex-cli") }
-        let reconciledRequests = await waitForAISetupRequests(recorder, count: 3)
+        let reconciledRequests = try await waitForAISetupRequests(recorder, count: 3)
         activation.cancel()
         await activation.value
 
@@ -3193,7 +4094,6 @@ struct OnboardingAISetupTests {
         await configGate.waitUntilBlocked()
         model.resetForGatewayChange(clearPendingHandoff: false)
         model.manualKey = "replacement-input"
-        model.showManualEntry = true
         markPending(defaults, owner: replacementOwner)
         let replacementState = pendingState(defaults)
         if scenario.retireSocket {
@@ -3206,7 +4106,6 @@ struct OnboardingAISetupTests {
         #expect(model.phase == .idle)
         #expect(model.detectError == nil)
         #expect(model.manualKey == "replacement-input")
-        #expect(model.showManualEntry)
         #expect(handoffCount == 0)
         #expect(storedActivationOwner(defaults) == replacementOwner)
         #expect(pendingState(defaults) == replacementState)
@@ -3217,14 +4116,158 @@ struct OnboardingAISetupTests {
         let model = OnboardingAISetupModel()
         model.manualProviderID = "openai"
         model.manualKey = "temporary-key"
-        model.showManualEntry = true
 
         model.resetForGatewayChange()
 
         #expect(model.phase == .idle)
         #expect(model.manualProviderID.isEmpty)
         #expect(model.manualKey.isEmpty)
-        #expect(!model.showManualEntry)
+    }
+
+    @Test func `Gemini form submits to Gemini after changing gateways`() async throws {
+        try await TestIsolation.withIsolatedState {
+            let defaults = try #require(isolatedAISetupDefaults(prefix: "OnboardingGeminiGatewayTests"))
+            let route = AISetupRouteIdentity("remote:id:gateway-a")
+            let url = try #require(URL(string: "ws://example.invalid"))
+            let config = AISetupGatewayConfig(url: url, token: "route-a-token")
+            let recorder = AISetupRequestRecorder()
+            let session = makeAISetupRequestSession(recorder: recorder) { task, request in
+                switch request.method {
+                case "openclaw.setup.detect":
+                    task.emitReceiveSuccess(.data(Data("""
+                    {"type":"res","id":"\(request.id)","ok":true,"payload":{
+                      "candidates":[],"manualProviders":[
+                        {"id":"openai-api-key","brandId":"openai","label":"OpenAI API key"},
+                        {"id":"gemini-api-key","brandId":"google","label":"Gemini API key"}
+                      ],"workspace":"/tmp/openclaw-workspace","setupComplete":false}}
+                    """.utf8)))
+                case "openclaw.setup.activate":
+                    task.emitReceiveSuccess(.data(failedActivationResponse(id: request.id)))
+                default:
+                    break
+                }
+            }
+            let gateway = GatewayConnection(
+                configProvider: { config.snapshot() },
+                sessionBox: WebSocketSessionBox(session: session)
+            )
+            let model = makeAISetupModel(gateway: gateway, defaults: defaults, routeIdentityProvider: { route.snapshot() })
+            await model.detectConnections()
+            _ = AppKitTestSupport.application
+            let hosting = NSHostingView(rootView: OnboardingAISetupView(
+                model: model, returnToGatewayAuthentication: {}, retryConfiguredGatewayProbe: { _ in }
+            ))
+            hosting.frame = NSRect(x: 0, y: 0, width: 550, height: 450)
+            let window = NSWindow(contentRect: hosting.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = hosting
+            defer {
+                window.orderOut(nil)
+                window.contentView = nil
+                window.close()
+            }
+            window.orderFront(nil)
+            hosting.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            try await pressOnboardingEntryButton("onboarding-ai-row-gemini", in: hosting)
+
+            // The AI page is kept mounted while onboarding resets and rediscovers the selected Gateway.
+            model.resetForGatewayChange(clearPendingHandoff: false)
+            config.setToken("route-b-token")
+            route.set("remote:id:gateway-b")
+            await model.detectConnections()
+            model.manualKey = "gemini-fixture-key"
+            try await TestWait.state("Gemini key form after rediscovery") {
+                let surface = try await inspectAISetupAccessibility(hosting)
+                return surface.labels.contains("Gemini") && surface.actions["Connect"] == true
+            }
+            try await pressOnboardingEntryButton("Connect", in: hosting)
+            try await recorder.waitForMethod("openclaw.setup.activate")
+            let requests = await recorder.snapshot()
+            #expect(requests.authChoices == ["gemini-api-key"])
+            #expect(requests.apiKeys == ["gemini-fixture-key"])
+            try await TestWait.observed("Gemini submission settled") { !model.manualTesting }
+            await gateway.shutdown()
+        }
+    }
+
+    @Test func `provider wizard keeps outer navigation locked until canceled`() async throws {
+        try await TestIsolation.withIsolatedState {
+            let defaults = try #require(isolatedAISetupDefaults(prefix: "OnboardingWizardNavigationTests"))
+            let url = try #require(URL(string: "ws://example.invalid"))
+            let harness = AISetupHarness(url: url) { _, request, _ in
+                switch request.method {
+                case "agents.list":
+                    return missingConfiguredModelResponse(id: request.id)
+                case "openclaw.setup.detect":
+                    return Data("""
+                    {"type":"res","id":"\(request.id)","ok":true,"payload":{
+                      "candidates":[],"manualProviders":[],"authOptions":[{
+                        "id":"openai","label":"Fixture sign-in","brandId":"openai","kind":"oauth","featured":true}],
+                      "setupComplete":false}}
+                    """.utf8)
+                case "openclaw.setup.auth.start":
+                    let sessionID = try #require(request.params["sessionId"] as? String)
+                    return Data("""
+                    {"type":"res","id":"\(request.id)","ok":true,"payload":{
+                      "sessionId":"\(sessionID)","done":false,"status":"running",
+                      "step":{"id":"login","type":"text","executor":"client","message":"Enter the sign-in response"}}}
+                    """.utf8)
+                case "wizard.cancel":
+                    return Data(
+                        #"{"type":"res","id":"\#(request.id)","ok":true,"payload":{"status":"cancelled"}}"#.utf8)
+                default:
+                    return nil
+                }
+            }
+            let state = AppState(preview: true)
+            state.connectionMode = .remote
+            let view = OnboardingView(
+                initialPage: .aiSetup,
+                state: state,
+                aiSetupGateway: harness.gateway,
+                systemAgentDefaults: defaults,
+                aiSetupRouteIdentityProvider: { "remote:id:fixture" },
+                gatewaySelectionPersister: { true }
+            )
+            _ = AppKitTestSupport.application
+            let hosting = NSHostingView(rootView: view)
+            hosting.frame = NSRect(x: 0, y: 0, width: view.pageWidth, height: 650)
+            let window = NSWindow(contentRect: hosting.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = hosting
+            defer {
+                window.orderOut(nil)
+                window.contentView = nil
+                window.close()
+            }
+            window.orderFront(nil)
+            hosting.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+
+            try await harness.recorder.waitForMethod("openclaw.setup.detect")
+            let welcomePageTitle = "Welcome to OpenClaw"
+            try await TestWait.state("picker navigation is available") {
+                let actions = try await inspectAISetupAccessibility(hosting).actions
+                return actions["Back"] == true && actions[welcomePageTitle] == true
+            }
+            try await pressOnboardingEntryButton("onboarding-ai-row-chatgpt", in: hosting)
+            try await TestWait.state("provider wizard accepts input") {
+                try await inspectAISetupAccessibility(hosting).actions["Continue"] == true
+            }
+            let wizard = try await inspectAISetupAccessibility(hosting).actions
+            #expect(wizard["Back"] == false)
+            #expect(wizard[welcomePageTitle] == false)
+            #expect(wizard["Choose another AI"] == true)
+
+            try await pressOnboardingEntryButton("Cancel", in: hosting)
+            try await harness.recorder.waitForMethod("wizard.cancel")
+            try await TestWait.state("navigation is available after cancellation") {
+                let actions = try await inspectAISetupAccessibility(hosting).actions
+                return actions["Back"] == true && actions[welcomePageTitle] == true
+            }
+            await harness.gateway.shutdown()
+        }
     }
 
     @Test func `configured model label stays pending until live verification`() async throws {
@@ -3256,7 +4299,7 @@ struct OnboardingAISetupTests {
         #expect(OnboardingController.shared.busyReason == nil)
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: [
+    @Test(arguments: [
         "attach-only", "external-service", "unreadable",
     ])
     func `first mounted AI entry respects local installation ownership`(_ scenario: String) async throws {
@@ -3388,7 +4431,7 @@ struct OnboardingAISetupTests {
                 window.contentView = nil
                 window.close()
                 do {
-                    try await waitForOnboardingEntry("mounted view disappeared") { !appeared || disappeared }
+                    try await TestWait.state("unmounted onboarding view") { !appeared || disappeared }
                 } catch {
                     Issue.record(error)
                 }
@@ -3400,7 +4443,7 @@ struct OnboardingAISetupTests {
                 await snapshotTask.value
             }
             do {
-                try await waitForOnboardingEntry("connected physical hello") {
+                try await events.changed.wait("physical hello and health") {
                     events.healthFinished && events.sawSnapshot
                 }
                 try await warmup.value
@@ -3412,7 +4455,7 @@ struct OnboardingAISetupTests {
                 window.orderFront(nil)
                 hosting.layoutSubtreeIfNeeded()
                 window.displayIfNeeded()
-                try await waitForOnboardingEntry("appearance and initial snapshot invoked, missing reply emitted") {
+                try await events.changed.wait("initial onboarding snapshot") {
                     events.persistenceCalls == 2 && events.missingReplies >= 1
                 }
                 try #require(appeared)
@@ -3427,35 +4470,33 @@ struct OnboardingAISetupTests {
                 try #require(await harness.recorder.snapshot().methods.allSatisfy { $0 == "agents.list" })
                 try #require(!isPending(defaults))
                 try #require(!model.connected && model.phase == .idle)
-                try await pressOnboardingEntryButton("Next", in: hosting)
-                try await waitForOnboardingEntry("connection page navigation committed") {
-                    let ax = try await inspectAISetupAccessibility(hosting)
-                    return ax.actions["Back"] == true && ax.actions["Next"] == true
-                }
-                try #require(events.persistenceCalls == 3)
-                try #require(await harness.recorder.snapshot().methods.allSatisfy { $0 == "agents.list" })
+                // The welcome page's one action leaves the choice for setup.
                 try await pressOnboardingEntryButton("Next", in: hosting)
                 if blocked {
-                    try await waitForOnboardingEntry("unreadable ownership retains CLI gate") {
+                    func preparationFailureShown() async throws -> Bool {
                         let ax = try await inspectAISetupAccessibility(hosting)
-                        return ax.actions["Next"] == false && ax.actions["Finish"] == nil &&
+                        return ax.actions["Next"] == false && ax.actions["Try again"] == true &&
                             ax.labels.contains(GatewayProcessManager.Installation.ownershipFailure)
                     }
+                    try await TestWait.state("unreadable ownership CLI gate") { try await preparationFailureShown() }
+                    // Retry runs the preparation step again in place.
+                    try await pressOnboardingEntryButton("Try again", in: hosting)
+                    try await TestWait.state("retried CLI gate") { try await preparationFailureShown() }
                     #expect(events.persistenceCalls == 3)
                 } else {
-                    try await waitForOnboardingEntry("first AI entry emits openclaw.setup.detect") {
-                        await harness.recorder.snapshot().methods.contains("openclaw.setup.detect")
-                    }
-                    try await waitForOnboardingEntry("AI entry renders enabled manual setup with Finish gated") {
+                    try await harness.recorder.waitForMethod("openclaw.setup.detect")
+                    // AI setup is the last page, but a verified test finishes onboarding itself,
+                    // so its blocked button never promises a "Finish" click.
+                    try await TestWait.state("manual AI setup controls") {
                         let ax = try await inspectAISetupAccessibility(hosting)
-                        return ax.actions["Finish"] == false &&
-                            ax.actions.contains { $0.key.contains("API Keys") && $0.value }
+                        return ax.actions["Next"] == false && ax.actions["Finish"] == nil &&
+                            ax.actions.contains { $0.key.hasPrefix("API key") && $0.value }
                     }
-                    try await pressOnboardingEntryButton("API Keys", in: hosting)
-                    try await waitForOnboardingEntry("API key provider form is actionable") {
+                    try await pressOnboardingEntryButton("API key", in: hosting)
+                    try await TestWait.state("API key provider form") {
                         let ax = try await inspectAISetupAccessibility(hosting)
-                        return model.showManualEntry && ax.labels.contains("OpenAI API key") &&
-                            ax.actions["Finish"] == false
+                        return ax.labels.contains("OpenAI API key") &&
+                            ax.actions["Next"] == false
                     }
                     #expect(events.persistenceCalls == 4)
                 }
@@ -3466,6 +4507,78 @@ struct OnboardingAISetupTests {
                 #expect(!model.connected)
                 #expect(!finishState.didFinish)
                 #expect(!isPending(defaults))
+            } catch {
+                await cleanup()
+                throw error
+            }
+            await cleanup()
+        }
+    }
+
+    @Test func `first mounted remote choice opens the finder without starting local setup`() async throws {
+        try #require(!AppProfile.current.isActive, "Run this fixture in an unprofiled disposable test process")
+        let root = try makeTempDirForTests().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await TestIsolation.withIsolatedState(launchAgentHomeDirectory: root, env: [
+            "OPENCLAW_STATE_DIR": root.appendingPathComponent("state").path,
+            "OPENCLAW_CONFIG_PATH": root.appendingPathComponent("openclaw.json").path,
+        ]) {
+            let defaults = try #require(isolatedAISetupDefaults(prefix: "OnboardingRemoteEntry"))
+            GatewayLaunchAgentManager.clearTestingDaemonCommandCalls()
+            GatewayLaunchAgentManager.setTestingInterceptDaemonCommands(true)
+            defer {
+                GatewayLaunchAgentManager.setTestingInterceptDaemonCommands(false)
+                GatewayLaunchAgentManager.clearTestingDaemonCommandCalls()
+            }
+            let url = try #require(URL(string: "ws://127.0.0.1:49152"))
+            let harness = AISetupHarness(url: url) { _, request, _ in
+                request.method == "agents.list"
+                    ? missingConfiguredModelResponse(id: request.id)
+                    : unavailableGatewayResponse(id: request.id)
+            }
+            let state = AppState(preview: true)
+            state.onboardingSeen = false
+            state.connectionMode = .unconfigured
+            let view = harness.view(
+                state: state, defaults: defaults, routeIdentityProvider: { nil }, gatewaySelectionPersister: { true })
+            let model = view.aiSetup
+            let probe = view.configuredGatewayProbe
+            let discovery = view.gatewayDiscovery
+            _ = AppKitTestSupport.application
+            let hosting = NSHostingView(rootView: view)
+            hosting.frame = NSRect(x: 0, y: 0, width: 630, height: 900)
+            let window = NSWindow(contentRect: hosting.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            @MainActor
+            func cleanup() async {
+                probe.invalidate()
+                model.resetForGatewayChange(clearPendingHandoff: false)
+                window.orderOut(nil)
+                window.contentView = nil
+                window.close()
+                discovery.stop()
+                await harness.gateway.shutdown()
+            }
+            do {
+                window.contentView = hosting
+                window.orderFront(nil)
+                hosting.layoutSubtreeIfNeeded()
+                try await TestWait.state("welcome hosting choice") {
+                    try await inspectAISetupAccessibility(hosting).actions["Next"] == true
+                }
+                try await pressOnboardingEntryButton("On another computer", in: hosting)
+                try await pressOnboardingEntryButton("Next", in: hosting)
+                // The finder needs a verified remote Gateway before Next unlocks.
+                try await TestWait.state("remote finder") {
+                    let ax = try await inspectAISetupAccessibility(hosting)
+                    return ax.actions["Back"] == true && ax.actions["Next"] == false &&
+                        ax.labels.contains("Find your OpenClaw")
+                }
+                #expect(state.connectionMode == .unconfigured)
+                #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().allSatisfy {
+                    $0.first == "status"
+                })
+                #expect(!view.finishState.didFinish)
             } catch {
                 await cleanup()
                 throw error
@@ -3510,7 +4623,7 @@ struct OnboardingAISetupTests {
             knownAISetupPage: true
         ))
         await probe.value
-        try await waitForOnboardingEntry("implicit route choices loaded") { view.aiSetup.phase == .ready }
+        try await TestWait.observed("implicit route choices") { view.aiSetup.phase == .ready }
 
         #expect(!view.aiSetup.connected)
         #expect(view.aiSetup.selectedKind == nil)
@@ -3582,7 +4695,7 @@ struct OnboardingAISetupTests {
         ))
         await probe.value
         try #require(!view.aiSetup.connected)
-        try await waitForOnboardingEntry("configured route choices loaded") { view.aiSetup.phase == .ready }
+        try await TestWait.observed("configured route choices") { view.aiSetup.phase == .ready }
         #expect(!view.aiSetup.connected)
         #expect(!view.finishState.didFinish)
         #expect(handoffs.isEmpty)
@@ -3599,11 +4712,11 @@ struct OnboardingAISetupTests {
             "agents.list", "openclaw.setup.detect", "agents.list",
         ])
         view.aiSetup.userSelect(kind: "existing-model")
-        try await waitForOnboardingEntry("selected existing route completed") { view.aiSetup.connected }
+        try await TestWait.observed("connected existing route") { view.aiSetup.connected }
         #expect(await recorder.snapshot().methods == [
             "agents.list", "openclaw.setup.detect", "agents.list", "openclaw.setup.activate",
         ])
-        #expect(view.aiSetup.verifiedExistingInference)
+        try await TestWait.observed("verified route finishes onboarding") { view.finishState.didFinish }
         #expect(handoffs == [.dashboard])
     }
 
@@ -3736,7 +4849,7 @@ struct OnboardingAISetupTests {
 
         await retryGate.waitUntilStarted()
         await retryGate.release()
-        await waitForAISetupState { model.phase != .detecting }
+        try await TestWait.observed("finished AI detection") { model.phase != .detecting }
 
         #expect(model.phase == .ready)
         #expect(model.detectError?.detail == "expired login")
@@ -3789,7 +4902,7 @@ struct OnboardingAISetupTests {
 
         await retryGate.waitUntilStarted()
         await retryGate.release()
-        await waitForAISetupState { model.phase != .detecting }
+        try await TestWait.observed("finished AI detection") { model.phase != .detecting }
         let requests = await recorder.snapshot()
 
         #expect(model.connected)
@@ -4121,7 +5234,8 @@ struct OnboardingAISetupTests {
 
         let initialProbe = try #require(view.onboardingDidAppear())
         await initialProbe.value
-        _ = await waitForAISetupRequests(harness.recorder, count: 2)
+        _ = try await waitForAISetupRequests(harness.recorder, count: 2)
+        try await TestWait.observed("restored AI setup choices") { view.aiSetup.phase == .ready }
         await settleQueuedAISetupTasks()
         let requests = await harness.recorder.snapshot()
 
@@ -4304,10 +5418,10 @@ struct OnboardingAISetupTests {
             connectionMode: appState.connectionMode,
             authIssue: view.aiSetup.configuredGatewayAuthIssue,
             pageOrder: view.pageOrder,
-            connectionPageIndex: view.connectionPageIndex,
+            connectionPageIndex: view.findPageIndex,
             probeInput: view.remoteGatewayProbeInput
         ))
-        #expect(decision.connectionPage == view.pageOrder.firstIndex(of: view.connectionPageIndex))
+        #expect(decision.connectionPage == view.pageOrder.firstIndex(of: view.findPageIndex))
         #expect(decision.authIssue == .tokenRequired)
         #expect(decision.probeState == .failed(
             view.remoteGatewayProbeInput,
@@ -4338,7 +5452,6 @@ struct OnboardingAISetupTests {
         #expect(!model.configuredGatewayProbeUnavailable)
         #expect(model.detectError == nil)
         #expect(model.candidates.isEmpty)
-        #expect(!model.showManualEntry)
         #expect(harness.session.latestTask()?.snapshotSendCount() == 1)
     }
 
@@ -4390,7 +5503,8 @@ struct OnboardingAISetupTests {
 
         let retry = try #require(view.retryConfiguredGatewayProbe())
         await retry.value
-        let requests = await waitForAISetupRequests(harness.recorder, count: 2)
+        let requests = try await waitForAISetupRequests(harness.recorder, count: 2)
+        try await TestWait.observed("retried AI setup choices") { view.aiSetup.phase == .ready }
         await settleQueuedAISetupTasks()
 
         #expect(persistAttempts == 3)
@@ -4505,11 +5619,12 @@ struct OnboardingAISetupTests {
         let activationMethods = ["openclaw.setup.detect", "openclaw.setup.activate"]
         if previouslyStarted {
             view.aiSetup.startIfNeeded()
-            _ = await waitForAISetupRequests(harness.recorder, count: 1)
-            await waitForAISetupState { view.aiSetup.phase == .ready }
+            _ = try await waitForAISetupRequests(harness.recorder, count: 1)
+            try await TestWait.observed("ready AI setup") { view.aiSetup.phase == .ready }
             #expect(await harness.recorder.snapshot().methods == ["openclaw.setup.detect"])
             view.aiSetup.userSelect(kind: "claude-cli")
-            _ = await waitForAISetupRequests(harness.recorder, count: 2)
+            _ = try await waitForAISetupRequests(harness.recorder, count: 2)
+            try await TestWait.observed("finished AI activation") { view.aiSetup.phase == .ready }
             await settleQueuedAISetupTasks()
             #expect(await harness.recorder.snapshot().methods == activationMethods)
             #expect(view.aiSetup.phase == .ready)
@@ -4542,7 +5657,8 @@ struct OnboardingAISetupTests {
         let before = previouslyStarted ? activationMethods : []
         let after = action == "inspect" ? [] : ["openclaw.setup.detect"]
         let expectedMethods = before + ["agents.list", "agents.list"] + after
-        _ = await waitForAISetupRequests(harness.recorder, count: expectedMethods.count)
+        _ = try await waitForAISetupRequests(harness.recorder, count: expectedMethods.count)
+        try await TestWait.observed("recovered AI setup choices") { view.aiSetup.phase == .ready }
         await settleQueuedAISetupTasks()
         #expect(await harness.recorder.snapshot().methods == expectedMethods)
         #expect(view.aiSetup.phase == .ready)
@@ -4676,11 +5792,15 @@ struct OnboardingAISetupTests {
     }
 
     @Test(arguments: ["recheck", "invalidate", "cancel", "replace"])
-    func `deadline wakeup survives rechecks but not lifecycle retirement`(action: String) async {
+    func `deadline wakeup survives rechecks but not lifecycle retirement`(action: String) async throws {
         let probe = OnboardingConfiguredGatewayProbe()
         let elapsedDeadline = Date(timeIntervalSinceNow: -1)
         var wakeups: [String] = []
-        probe.schedulePendingActivationRecheck(deadline: elapsedDeadline) { wakeups.append("original") }
+        let recorded = AsyncTestSignal()
+        probe.schedulePendingActivationRecheck(deadline: elapsedDeadline) {
+            wakeups.append("original")
+            recorded.notify()
+        }
         // The queued deadline has not run yet. A new read-only probe must not
         // retire it; route/window invalidation and explicit replacement must.
         switch action {
@@ -4688,9 +5808,16 @@ struct OnboardingAISetupTests {
         case "invalidate": probe.invalidate()
         case "cancel": probe.cancelPendingActivationRecheck()
         default:
-            probe.schedulePendingActivationRecheck(deadline: elapsedDeadline) { wakeups.append("replacement") }
+            probe.schedulePendingActivationRecheck(deadline: elapsedDeadline) {
+                wakeups.append("replacement")
+                recorded.notify()
+            }
         }
-        await settleQueuedAISetupTasks()
+        if action == "recheck" || action == "replace" {
+            try await recorded.wait("activation deadline wakeup") { !wakeups.isEmpty }
+        } else {
+            await settleQueuedAISetupTasks()
+        }
         #expect(wakeups == (action == "recheck" ? ["original"] : action == "replace" ? ["replacement"] : []))
         probe.invalidate()
     }
@@ -4725,11 +5852,9 @@ struct OnboardingAISetupTests {
             view.probeConfiguredGatewayForDashboard(knownVisible: true)
         )
         await configuredProbe.value
-        for _ in 0 ..< 200 {
-            if case .verified = pendingState(defaults) {
-                break
-            }
-            try? await Task.sleep(nanoseconds: 5_000_000)
+        try await TestWait.state("verified activation marker") {
+            if case .verified = pendingState(defaults) { return true }
+            return false
         }
 
         let methods = await harness.recorder.snapshot().methods
@@ -4887,7 +6012,7 @@ struct OnboardingAISetupTests {
             model.resumeSetup(ifCurrent: context)
         }
         if action == "resume" {
-            _ = await waitForAISetupRequests(recorder, count: 2)
+            _ = try await waitForAISetupRequests(recorder, count: 2)
         }
         await settleQueuedAISetupTasks()
 
@@ -4944,7 +6069,7 @@ struct OnboardingAISetupTests {
         }
         #expect(await recorder.snapshot().methods.isEmpty)
         relaunched.resumeSetup(ifCurrent: context)
-        let requests = await waitForAISetupRequests(recorder, count: 1)
+        let requests = try await waitForAISetupRequests(recorder, count: 1)
 
         #expect(!relaunched.connected)
         #expect(requests.methods == ["openclaw.setup.detect"])
@@ -5045,7 +6170,7 @@ struct OnboardingAISetupTests {
             }
             #expect(await recorder.snapshot().methods.isEmpty)
             relaunched.resumeSetup(ifCurrent: context)
-            let requests = await waitForAISetupRequests(recorder, count: 1)
+            let requests = try await waitForAISetupRequests(recorder, count: 1)
 
             #expect(!relaunched.connected)
             #expect(requests.methods == ["openclaw.setup.detect"])
@@ -5105,7 +6230,7 @@ struct OnboardingAISetupTests {
 
         relaunched.resumeConfiguredInference(modelRef: "openai/gpt-5.5")
         let outcome = await relaunched.verifyPendingConfiguredInference()
-        let requests = await waitForAISetupRequests(recorder, count: 1)
+        let requests = try await waitForAISetupRequests(recorder, count: 1)
 
         #expect(outcome == .notConnected)
         #expect(!relaunched.connected)
@@ -5382,8 +6507,8 @@ struct OnboardingAISetupTests {
         model.onConnected = { handoffs += 1 }
         await model.detectConnections()
         model.startProviderWizard(option, kind: kind)
-        for _ in 0 ..< 200 where model.authBusy {
-            try await Task.sleep(for: .milliseconds(5))
+        try await TestWait.observed("settled provider request") {
+            !model.authBusy
         }
 
         #expect(!model.authBusy)
@@ -5475,28 +6600,37 @@ struct OnboardingAISetupTests {
         #expect(model.selectedKind == "claude-cli")
         #expect(model.statuses["codex-cli"] == .untried)
         #expect(model.statuses["claude-cli"] == .testing)
-        _ = await waitForAISetupRequests(harness.recorder, count: 3)
-        await firstActivation.release()
-        await firstAttempt.value
-        for _ in 0 ..< 400 where !model.connected && !model.waitingForPendingActivationDeadline {
-            try? await Task.sleep(nanoseconds: 5_000_000)
-        }
+        do {
+            _ = try await waitForAISetupRequests(harness.recorder, count: 3)
+            await firstActivation.release()
+            await firstAttempt.value
+            try await TestWait.observed("activation result") {
+                model.connected || model.waitingForPendingActivationDeadline
+            }
 
-        #expect(model.connected == confirmedBusy)
-        if confirmedBusy {
-            #expect(pendingState(defaults) == .completed)
-        } else {
-            #expect(isPending(defaults))
+            #expect(model.connected == confirmedBusy)
+            if confirmedBusy {
+                #expect(pendingState(defaults) == .completed)
+            } else {
+                #expect(isPending(defaults))
+            }
+            #expect(model.waitingForPendingActivationDeadline == !confirmedBusy)
+            #expect(model.selectedKind == "claude-cli")
+            #expect(handoffCount == (confirmedBusy ? 1 : 0))
+            #expect(await (harness.recorder.snapshot()).methods == [
+                "openclaw.setup.detect",
+                "openclaw.setup.activate",
+                "openclaw.setup.activate",
+            ] + (confirmedBusy ? ["openclaw.setup.activate"] : []))
+            await harness.gateway.shutdown()
+        } catch {
+            await firstActivation.release()
+            model.resetForGatewayChange()
+            firstAttempt.cancel()
+            await firstAttempt.value
+            await harness.gateway.shutdown()
+            throw error
         }
-        #expect(model.waitingForPendingActivationDeadline == !confirmedBusy)
-        #expect(model.selectedKind == "claude-cli")
-        #expect(handoffCount == (confirmedBusy ? 1 : 0))
-        #expect(await (harness.recorder.snapshot()).methods == [
-            "openclaw.setup.detect",
-            "openclaw.setup.activate",
-            "openclaw.setup.activate",
-        ] + (confirmedBusy ? ["openclaw.setup.activate"] : []))
-        await harness.gateway.shutdown()
     }
 
     @Test func `same candidate click during testing is a no-op`() async throws {
@@ -5567,8 +6701,8 @@ struct OnboardingAISetupTests {
         #expect(model.statuses["claude-cli"] == .untried)
 
         model.userSelect(kind: "codex-cli")
-        for _ in 0 ..< 400 where !model.connected {
-            try? await Task.sleep(nanoseconds: 5_000_000)
+        try await TestWait.observed("connected AI setup") {
+            model.connected
         }
         #expect(model.connected)
         #expect(model.selectedKind == "codex-cli")
@@ -5595,7 +6729,7 @@ struct OnboardingAISetupTests {
 
         await model.detectConnections()
         model.userSelect(kind: "codex-cli")
-        await waitForAISetupState { model.connected }
+        try await TestWait.observed("connected AI setup") { model.connected }
         model.userSelect(kind: "claude-cli")
         await settleQueuedAISetupTasks()
 
@@ -5655,8 +6789,8 @@ struct OnboardingAISetupTests {
         await firstActivation.release()
         await secondActivation.release()
         await firstAttempt.value
-        for _ in 0 ..< 200 where isPending(defaults) {
-            try? await Task.sleep(nanoseconds: 5_000_000)
+        try await TestWait.state("cleared activation marker") {
+            !isPending(defaults)
         }
 
         #expect(pendingState(defaults) == .none)
@@ -5686,7 +6820,8 @@ struct OnboardingAISetupTests {
         routeIdentity.set("remote:id:gateway-b")
         model.startIfNeeded()
 
-        let requests = await waitForAISetupRequests(recorder, count: 1)
+        let requests = try await waitForAISetupRequests(recorder, count: 1)
+        try await TestWait.observed("replacement AI detection") { model.phase == .ready }
         await settleQueuedAISetupTasks()
         #expect(requests.methods == ["openclaw.setup.detect"])
         #expect(requests.apiKeys.isEmpty)
@@ -6026,7 +7161,7 @@ struct OnboardingAISetupTests {
             knownAISetupPage: true
         ))
         await initialRecheck.value
-        let requests = await waitForAISetupRequests(recorder, count: 4)
+        let requests = try await waitForAISetupRequests(recorder, count: 4)
         await settleQueuedAISetupTasks()
 
         #expect(requests.methods == [
@@ -6052,7 +7187,8 @@ struct OnboardingAISetupTests {
             knownAISetupPage: true
         ))
         await deadlineRecheck.value
-        let completedRequests = await waitForAISetupRequests(recorder, count: 7)
+        let completedRequests = try await waitForAISetupRequests(recorder, count: 7)
+        try await TestWait.observed("AI choices after deadline") { view.aiSetup.phase == .ready }
         await settleQueuedAISetupTasks()
 
         #expect(completedRequests.methods == [
@@ -6127,7 +7263,8 @@ struct OnboardingAISetupTests {
         await view.aiSetup.detectConnections()
         await view.aiSetup.activate(kind: "claude-cli")
         await recheckTask?.value
-        let requests = await waitForAISetupRequests(recorder, count: 4)
+        let requests = try await waitForAISetupRequests(recorder, count: 4)
+        try await TestWait.observed("AI choices after lease expiry") { view.aiSetup.phase == .ready }
         await settleQueuedAISetupTasks()
 
         #expect(recheckRoute == "local")
@@ -6272,7 +7409,10 @@ struct OnboardingAISetupTests {
                 window.orderFront(nil)
                 hosting.layoutSubtreeIfNeeded()
                 window.displayIfNeeded()
-                _ = await waitForAISetupRequests(harness.recorder, count: 4)
+                _ = try await waitForAISetupRequests(harness.recorder, count: 4)
+                try await TestWait.observed("installed activation deadline callback") {
+                    model.onPendingActivationDeadline != nil
+                }
                 await settleQueuedAISetupTasks()
                 hosting.layoutSubtreeIfNeeded()
                 try #require(model.onPendingActivationDeadline != nil)
@@ -6305,16 +7445,13 @@ struct OnboardingAISetupTests {
                 await recovery.release()
 
                 // Wait for refreshed choices, not verification's intermediate ready state.
-                // Also recognize the unfixed new owner/full lease so baseline failure is bounded.
-                for _ in 0 ..< 200 {
+                // Recognize a repeated lease so its assertions report the ownership regression.
+                try await TestWait.state("refreshed choices and dismissed sheet") {
                     let ready = model.phase == .ready && !model.isBusy && model.detectError != nil &&
                         !model.candidates.isEmpty
                     let repeated = model.waitingForPendingActivationDeadline &&
                         storedActivationOwner(defaults, for: routeIdentity) != originalOwner
-                    if ready || repeated, window.attachedSheet == nil {
-                        break
-                    }
-                    try await Task.sleep(nanoseconds: 5_000_000)
+                    return (ready || repeated) && window.attachedSheet == nil
                 }
                 let requests = await harness.recorder.snapshot()
                 let recoveryMethods = Array(requests.methods.dropFirst(beforeExpiry.methods.count))
@@ -6340,16 +7477,16 @@ struct OnboardingAISetupTests {
                 hosting.layoutSubtreeIfNeeded()
                 window.displayIfNeeded()
                 let surface = try await inspectAISetupAccessibility(hosting)
-                #expect(surface.actions.contains { $0.key.contains("Test AI") && $0.value })
-                #expect(surface.actions.contains { $0.key.contains("API Keys") && $0.value })
+                #expect(surface.actions.contains { $0.key.hasPrefix("Claude") && $0.value })
+                #expect(surface.actions.contains { $0.key.hasPrefix("API key") && $0.value })
                 #expect(surface.actions["Show details"] == true)
 
                 // Repairing credentials alone grants no retry; the operator selects the row.
                 try #require(model.phase == .ready && !model.isBusy)
                 credentialsRepaired.setValue(true)
                 model.userSelect(kind: "claude-cli")
-                for _ in 0 ..< 200 where !model.connected {
-                    try await Task.sleep(nanoseconds: 5_000_000)
+                try await TestWait.observed("connected AI setup") {
+                    model.connected
                 }
                 #expect(model.connected)
                 #expect(handoffs == 1)
@@ -6446,7 +7583,6 @@ struct OnboardingAISetupTests {
         let model = OnboardingAISetupModel()
         model.manualProviderID = "openai"
         model.manualKey = "temporary-key"
-        model.showManualEntry = true
         let failure = OnboardingAISetupModel.transportFailure("connection dropped")
 
         model.requireFreshDetection(after: failure)
@@ -6457,6 +7593,5 @@ struct OnboardingAISetupTests {
         #expect(model.manualProviders.isEmpty)
         #expect(model.manualProviderID.isEmpty)
         #expect(model.manualKey.isEmpty)
-        #expect(!model.showManualEntry)
     }
 }

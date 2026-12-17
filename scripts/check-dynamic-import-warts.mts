@@ -1,44 +1,21 @@
 #!/usr/bin/env node
 
-// Advises on ineffective or suspicious dynamic import patterns.
-import { promises as fs } from "node:fs";
 import path from "node:path";
-import * as ts from "typescript/unstable/ast";
-import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
+import * as ts from "typescript/ast";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
-import { collectTypeScriptFilesFromRoots, runAsScript, toLine } from "./lib/ts-guard-utils.mts";
+import {
+  collectFileViolations,
+  runAsScript,
+  toLine,
+  visitModuleSpecifiers,
+} from "./lib/ts-guard-utils.mts";
+import { isTypeOnlyModuleReference } from "./lib/type-only-module-reference.mts";
 
 const repoRoot = resolveRepoRoot(import.meta.url);
 const defaultRoots = [path.join(repoRoot, "src"), path.join(repoRoot, "extensions")];
 
 type DynamicImportAdvisory = { line: number; reason: string };
 type ImportLines = Map<string, [number, ...number[]]>;
-
-function isTypeOnlyImportDeclaration(node: ts.ImportDeclaration) {
-  const clause = node.importClause;
-  return Boolean(
-    clause &&
-    (clause.phaseModifier === ts.SyntaxKind.TypeKeyword ||
-      (!clause.name &&
-        clause.namedBindings &&
-        ts.isNamedImports(clause.namedBindings) &&
-        clause.namedBindings.elements.length > 0 &&
-        clause.namedBindings.elements.every((element) => element.isTypeOnly))),
-  );
-}
-
-function isTypeOnlyExportDeclaration(node: ts.ExportDeclaration) {
-  const clause = node.exportClause;
-  return (
-    node.isTypeOnly ||
-    Boolean(
-      clause &&
-      ts.isNamedExports(clause) &&
-      clause.elements.length > 0 &&
-      clause.elements.every((element) => element.isTypeOnly),
-    )
-  );
-}
 
 function isExecuteDeclaration(node: ts.Node) {
   if (
@@ -72,9 +49,6 @@ function isIgnoredTestHelperPath(filePath: string) {
   );
 }
 
-/**
- * Finds dynamic import advisories in a single source file.
- */
 export function findDynamicImportAdvisories(
   _content: string,
   _fileName: string,
@@ -93,51 +67,26 @@ export function findDynamicImportAdvisories(
     }
   };
 
-  const visit = (node: ts.Node) => {
-    if (
-      ts.isImportDeclaration(node) &&
-      ts.isStringLiteral(node.moduleSpecifier) &&
-      !isTypeOnlyImportDeclaration(node)
-    ) {
-      addLine(staticRuntimeImports, node.moduleSpecifier.text, toLine(sourceFile, node));
+  visitModuleSpecifiers(sourceFile, ({ kind, node, specifier }) => {
+    if ((kind === "import" || kind === "export") && !isTypeOnlyModuleReference(node)) {
+      addLine(staticRuntimeImports, specifier, toLine(sourceFile, node));
     }
 
-    if (
-      ts.isExportDeclaration(node) &&
-      node.moduleSpecifier &&
-      ts.isStringLiteral(node.moduleSpecifier) &&
-      !isTypeOnlyExportDeclaration(node)
-    ) {
-      addLine(staticRuntimeImports, node.moduleSpecifier.text, toLine(sourceFile, node));
-    }
-
-    if (
-      ts.isCallExpression(node) &&
-      node.expression.kind === ts.SyntaxKind.ImportKeyword &&
-      node.arguments.length > 0
-    ) {
-      const argument = node.arguments[0];
-      const specifier = argument && ts.isStringLiteralLikeNode(argument) ? argument.text : null;
-      if (specifier) {
-        const line = toLine(sourceFile, node);
-        addLine(dynamicImports, specifier, line);
-        let ancestor: ts.Node | undefined = node;
-        while (ancestor && !isExecuteDeclaration(ancestor)) {
-          ancestor = ancestor.parent;
-        }
-        if (ancestor) {
-          directExecuteImports.push({
-            line,
-            reason: `direct dynamic import of "${specifier}" inside execute path; move it behind a cached loader`,
-          });
-        }
+    if (kind === "dynamic-import" && specifier) {
+      const line = toLine(sourceFile, node);
+      addLine(dynamicImports, specifier, line);
+      let ancestor: ts.Node | undefined = node;
+      while (ancestor && !isExecuteDeclaration(ancestor)) {
+        ancestor = ancestor.parent;
+      }
+      if (ancestor) {
+        directExecuteImports.push({
+          line,
+          reason: `direct dynamic import of "${specifier}" inside execute path; move it behind a cached loader`,
+        });
       }
     }
-
-    node.forEachChild(visit);
-  };
-
-  visit(sourceFile);
+  });
 
   const advisories = [...directExecuteImports];
   for (const [specifier, dynamicLines] of dynamicImports) {
@@ -158,45 +107,19 @@ export function findDynamicImportAdvisories(
   return advisories;
 }
 
-/**
- * Collects dynamic import advisories across configured source roots.
- */
-async function collectDynamicImportAdvisories(options: { roots?: string[] } = {}) {
-  using parser = createNativeTypeScriptParser({ cwd: repoRoot });
-  const roots = options.roots ?? defaultRoots;
-  const files = await collectTypeScriptFilesFromRoots(roots, {
-    extraTestSuffixes: [".suite.ts"],
-  });
-  const advisories: Array<DynamicImportAdvisory & { path: string }> = [];
-  for (const filePath of files) {
-    if (isIgnoredTestHelperPath(filePath)) {
-      continue;
-    }
-    const content = await fs.readFile(filePath, "utf8");
-    if (isIgnoredTestHelperContent(content)) {
-      continue;
-    }
-    for (const advisory of findDynamicImportAdvisories(
-      content,
-      filePath,
-      parser.parseSourceFile(filePath, content),
-    )) {
-      advisories.push({
-        path: path.relative(repoRoot, filePath),
-        ...advisory,
-      });
-    }
-  }
-  return advisories;
-}
-
-/**
- * Runs the dynamic import advisory check.
- */
 export async function main(argv = process.argv.slice(2)) {
   const fail = argv.includes("--fail");
   const json = argv.includes("--json");
-  const advisories = await collectDynamicImportAdvisories();
+  const advisories = await collectFileViolations({
+    repoRoot,
+    sourceRoots: defaultRoots,
+    extraTestSuffixes: [".suite.ts"],
+    skipFile: isIgnoredTestHelperPath,
+    findViolations: (content, filePath, sourceFile) =>
+      isIgnoredTestHelperContent(content)
+        ? []
+        : findDynamicImportAdvisories(content, filePath, sourceFile),
+  });
 
   if (json) {
     console.log(JSON.stringify({ advisories }, null, 2));

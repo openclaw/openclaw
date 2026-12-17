@@ -1,89 +1,82 @@
-import type { HumanMention } from "../../lib/chat/chat-types.ts";
-import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  readSessionMessageIdentity,
+  sameTranscriptIdentity,
+} from "../../../../packages/gateway-client/src/session-projection-message-identity.js";
+import type { ChatInputDraft, HumanMention } from "../../lib/chat/chat-types.ts";
+import { nativeHistoryMessageSourceId } from "../../lib/chat/history-message-identity.ts";
+import { readHumanMentions, updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 
-const CHAT_INPUT_HISTORY_LIMIT = 100;
+export const CHAT_INPUT_HISTORY_LIMIT = 100;
 
 type ChatLocalInputHistoryEntry = {
   text: string;
   ts: number;
 };
 
-export type ChatInputHistoryState = {
+export function captureChatInputDraft(
+  chatMessage: string,
+  chatMentions?: readonly HumanMention[],
+): ChatInputDraft {
+  return { chatMessage, chatMentions: readHumanMentions(chatMessage, chatMentions) };
+}
+
+export type ChatInputRecall = {
+  firstMessage?: unknown;
   sessionKey: string;
+  sessionId?: string | null;
+  items: Array<string | { messageId: string | null }>;
+  index: number;
+  draft: ChatInputDraft;
+  pending?: { controller: AbortController; result: Promise<boolean>; current(): boolean };
+};
+
+export function recallPrefixEnd(state: ChatInputHistoryState, round: ChatInputRecall): number {
+  const { chatMessages: rows, currentSessionId } = state;
+  const reference = rows.indexOf(round.firstMessage);
+  if (reference >= 0 || !currentSessionId?.trim()) {
+    return reference;
+  }
+  const source = readSessionMessageIdentity(round.firstMessage);
+  // A separately hydrated row needs a durable identity, never just a sequence number.
+  return (source?.isImported ? source.externalSource : source?.id)
+    ? rows.findIndex((row) => sameTranscriptIdentity(source, readSessionMessageIdentity(row)))
+    : -1;
+}
+
+type HistoryItem = ChatInputRecall["items"][number];
+
+export type ChatDraftWithRecall = ChatInputDraft & {
+  sessionKey: string;
+  chatInputRecall?: ChatInputRecall;
+};
+
+export type ChatInputHistoryState = ChatDraftWithRecall & {
+  connected: boolean;
+  connectionEpoch?: number;
+  currentSessionId?: string | null;
   chatLoading: boolean;
-  chatMessage: string;
-  chatMentions?: readonly HumanMention[];
   chatMessages: unknown[];
   chatLocalInputHistoryBySession: Record<string, ChatLocalInputHistoryEntry[]>;
-  chatInputHistorySessionKey: string | null;
-  chatInputHistoryItems: string[] | null;
-  chatInputHistoryIndex: number;
-  chatDraftBeforeHistory: string | null;
-  chatMentionsBeforeHistory?: readonly HumanMention[];
 };
+
+export function activeChatInputRecall(state: ChatDraftWithRecall) {
+  const recall = state.chatInputRecall;
+  const text = recall?.index === -1 ? recall.draft.chatMessage : recall?.items[recall.index];
+  return recall?.sessionKey === state.sessionKey && text === state.chatMessage ? recall : undefined;
+}
+
+export function chatDraftForPersistence(state: ChatDraftWithRecall): ChatInputDraft {
+  return activeChatInputRecall(state)?.draft ?? state;
+}
 
 export type ChatInputHistoryKeyInput = {
   key: "ArrowUp" | "ArrowDown";
   selectionStart: number;
   selectionEnd: number;
-  valueLength: number;
-  altKey: boolean;
-  ctrlKey: boolean;
-  metaKey: boolean;
-  shiftKey: boolean;
-  isComposing: boolean;
-  keyCode: number;
+  modified?: boolean;
 };
-
-export type ChatInputHistoryKeyResult = {
-  handled: boolean;
-  preventDefault: boolean;
-  restoreCaret: "up" | "down" | null;
-  decision:
-    | "blocked:history-loading"
-    | "blocked:modifier-or-composition"
-    | "blocked:selection-range"
-    | "blocked:arrowup-not-at-start"
-    | "blocked:arrowdown-editing-mode"
-    | "blocked:history-boundary"
-    | "handled:enter-history-up"
-    | "handled:history-up"
-    | "handled:history-down";
-  historyNavigationActiveBefore: boolean;
-  historyNavigationActiveAfter: boolean;
-  selectionStart: number;
-  selectionEnd: number;
-  valueLength: number;
-};
-
-function collectUserInputHistory(
-  messages: unknown[],
-  localEntries: ChatLocalInputHistoryEntry[],
-): string[] {
-  // Bound input recall independently from the transcript's loaded rendering depth.
-  const start = Math.max(0, messages.length - CHAT_INPUT_HISTORY_LIMIT);
-  const candidates: Array<{ text: string; ts: number }> = [...localEntries];
-  for (let i = messages.length - 1; i >= start; i--) {
-    const message = messages[i];
-    if (!message || typeof message !== "object") {
-      continue;
-    }
-    const entry = message as { role?: unknown; timestamp?: unknown };
-    const role = typeof entry.role === "string" ? entry.role.toLowerCase() : "";
-    if (role !== "user") {
-      continue;
-    }
-    const text = extractText(message);
-    if (!text || !text.trim()) {
-      continue;
-    }
-    candidates.push({ text, ts: typeof entry.timestamp === "number" ? entry.timestamp : 0 });
-  }
-
-  candidates.sort((a, b) => b.ts - a.ts);
-  return [...new Set(candidates.map(({ text }) => text))];
-}
 
 export function recordNonTranscriptInputHistory(state: ChatInputHistoryState, text: string) {
   const trimmed = text.trim();
@@ -100,12 +93,9 @@ export function recordNonTranscriptInputHistory(state: ChatInputHistoryState, te
   ].slice(0, CHAT_INPUT_HISTORY_LIMIT);
 }
 
-export function resetChatInputHistoryNavigation(state: ChatInputHistoryState) {
-  state.chatInputHistorySessionKey = null;
-  state.chatInputHistoryItems = null;
-  state.chatInputHistoryIndex = -1;
-  state.chatDraftBeforeHistory = null;
-  state.chatMentionsBeforeHistory = undefined;
+export function resetChatInputHistoryNavigation(state: ChatDraftWithRecall) {
+  state.chatInputRecall?.pending?.controller.abort();
+  state.chatInputRecall = undefined;
 }
 
 export function handleChatDraftChange(
@@ -118,118 +108,138 @@ export function handleChatDraftChange(
   resetChatInputHistoryNavigation(state);
 }
 
-function hasStaleActiveHistorySelection(state: ChatInputHistoryState): boolean {
-  if (state.chatInputHistoryIndex === -1) {
-    return false;
+export function userInput(message: unknown): HistoryItem | undefined {
+  const entry = asOptionalRecord(message);
+  if (typeof entry?.role !== "string" || entry.role.toLowerCase() !== "user") {
+    return undefined;
   }
-  return (
-    state.chatInputHistorySessionKey !== state.sessionKey ||
-    state.chatInputHistoryItems?.[state.chatInputHistoryIndex] !== state.chatMessage
-  );
+  const text = extractText(message);
+  if (!text?.trim()) {
+    return undefined;
+  }
+  return asOptionalRecord(entry["__openclaw"])?.truncated === true
+    ? { messageId: nativeHistoryMessageSourceId(message) }
+    : text.replace(/\r\n?/g, "\n");
 }
 
-function ensureChatInputHistorySnapshot(state: ChatInputHistoryState): string[] {
-  if (
-    state.chatInputHistoryItems !== null &&
-    state.chatInputHistorySessionKey === state.sessionKey
-  ) {
-    return state.chatInputHistoryItems;
-  }
-  // Snapshot once per navigation round so incoming chat events don't shift arrow-key traversal order.
-  const items = collectUserInputHistory(
-    state.chatMessages,
-    state.chatLocalInputHistoryBySession[state.sessionKey] ?? [],
-  );
-  state.chatInputHistoryItems = items;
-  state.chatInputHistorySessionKey = state.sessionKey;
-  state.chatInputHistoryIndex = -1;
-  state.chatDraftBeforeHistory = state.chatMessage;
-  state.chatMentionsBeforeHistory = state.chatMentions;
-  return items;
+export function inputIdentity(item: HistoryItem) {
+  return typeof item === "string" ? "text:" + item : "id:" + item.messageId;
 }
 
-function navigateChatInputHistory(state: ChatInputHistoryState, direction: "up" | "down"): boolean {
-  const items = ensureChatInputHistorySnapshot(state);
-  if (items.length === 0) {
-    return false;
+function collectChatInputHistory(state: ChatInputHistoryState): HistoryItem[] {
+  const candidates: { input: HistoryItem; ts: number }[] = (
+    state.chatLocalInputHistoryBySession[state.sessionKey] ?? []
+  ).map(({ text, ts }) => ({ input: text.replace(/\r\n?/g, "\n"), ts }));
+  const seen = new Set<string>();
+  const distinct = (input: HistoryItem) => {
+    const id = inputIdentity(input);
+    if (seen.has(id)) {
+      return false;
+    }
+    seen.add(id);
+    return true;
+  };
+  let complete = 0;
+  for (let i = state.chatMessages.length - 1; i >= 0 && complete < CHAT_INPUT_HISTORY_LIMIT; i--) {
+    const msg = asOptionalRecord(state.chatMessages[i]);
+    const input = userInput(msg);
+    if (input !== undefined && distinct(input)) {
+      if (typeof input === "string") {
+        complete++;
+      }
+      candidates.push({ input, ts: typeof msg?.timestamp === "number" ? msg.timestamp : 0 });
+    }
   }
+  seen.clear();
+  return candidates
+    .toSorted((a, b) => b.ts - a.ts)
+    .map(({ input }) => input)
+    .filter(distinct);
+}
 
-  const nextIndex = state.chatInputHistoryIndex + (direction === "up" ? 1 : -1);
-  if (nextIndex < -1 || nextIndex >= items.length) {
-    return false;
-  }
-  state.chatInputHistoryIndex = nextIndex;
-  state.chatMessage =
-    nextIndex === -1
-      ? (state.chatDraftBeforeHistory ?? "")
-      : (items[nextIndex] ?? state.chatMessage);
-  state.chatMentions = nextIndex === -1 ? state.chatMentionsBeforeHistory : [];
+export function selectChatInput(
+  state: ChatInputHistoryState,
+  round: ChatInputRecall,
+  index: number,
+  text: string,
+) {
+  round.items[index] = text;
+  round.index = index;
+  state.chatInputRecall = round;
+  state.chatMessage = text;
+  state.chatMentions = [];
   return true;
 }
 
 export function handleChatInputHistoryKey(
   state: ChatInputHistoryState,
   input: ChatInputHistoryKeyInput,
-): ChatInputHistoryKeyResult {
-  // Programmatic draft updates can bypass handleChatDraftChange(); if the current
-  // draft no longer matches the active recalled item, drop back to editing mode.
-  if (hasStaleActiveHistorySelection(state)) {
+  read?: (round: ChatInputRecall, index: number) => Promise<boolean> | null,
+): boolean | Promise<boolean> {
+  const recall = activeChatInputRecall(state);
+  if (recall !== state.chatInputRecall) {
     resetChatInputHistoryNavigation(state);
   }
-  const historyNavigationActiveBefore = state.chatInputHistoryIndex !== -1;
-  const baseResult = {
-    handled: false,
-    preventDefault: false,
-    restoreCaret: null,
-    historyNavigationActiveBefore,
-    historyNavigationActiveAfter: historyNavigationActiveBefore,
-    selectionStart: input.selectionStart,
-    selectionEnd: input.selectionEnd,
-    valueLength: input.valueLength,
-  };
-
-  if (state.chatLoading) {
-    return { ...baseResult, decision: "blocked:history-loading" };
+  const up = input.key === "ArrowUp";
+  const pending = recall?.pending;
+  if (!up && pending) {
+    pending.controller.abort();
+    recall.pending = undefined;
   }
-
   if (
-    input.altKey ||
-    input.ctrlKey ||
-    input.metaKey ||
-    input.shiftKey ||
-    input.isComposing ||
-    input.keyCode === 229
+    state.chatLoading ||
+    input.modified ||
+    input.selectionStart !== input.selectionEnd ||
+    (input.selectionStart !== 0 && (up || input.selectionEnd !== state.chatMessage.length)) ||
+    (!up && !recall)
   ) {
-    return { ...baseResult, decision: "blocked:modifier-or-composition" };
+    return false;
   }
-
-  if (input.selectionStart !== input.selectionEnd) {
-    return { ...baseResult, decision: "blocked:selection-range" };
-  }
-
-  if (!historyNavigationActiveBefore) {
-    if (input.key === "ArrowDown") {
-      return { ...baseResult, decision: "blocked:arrowdown-editing-mode" };
+  if (up && pending) {
+    if (pending.current()) {
+      return pending.result;
     }
-    if (input.selectionStart !== 0) {
-      return { ...baseResult, decision: "blocked:arrowup-not-at-start" };
-    }
+    pending.controller.abort();
   }
-
-  const direction = input.key === "ArrowUp" ? "up" : "down";
-  const navigated = navigateChatInputHistory(state, direction);
-  return {
-    ...baseResult,
-    handled: navigated,
-    preventDefault: navigated,
-    restoreCaret: navigated ? direction : null,
-    decision: !navigated
-      ? "blocked:history-boundary"
-      : !historyNavigationActiveBefore
-        ? "handled:enter-history-up"
-        : direction === "up"
-          ? "handled:history-up"
-          : "handled:history-down",
-    historyNavigationActiveAfter: state.chatInputHistoryIndex !== -1,
+  const round = recall ?? {
+    sessionKey: state.sessionKey,
+    sessionId: state.currentSessionId,
+    firstMessage: state.chatMessages[0],
+    items: collectChatInputHistory(state),
+    index: -1,
+    draft: captureChatInputDraft(state.chatMessage, state.chatMentions),
   };
+  let index = round.index + (up ? 1 : -1);
+  if (!up || !state.connected) {
+    while (typeof round.items[index] === "object") {
+      index += up ? 1 : -1;
+    }
+  }
+  if (index < 0) {
+    Object.assign(state, round.draft);
+    resetChatInputHistoryNavigation(state);
+    return true;
+  }
+  // An offline pass may have skipped references without selecting a full prompt.
+  if (
+    up &&
+    index >= CHAT_INPUT_HISTORY_LIMIT &&
+    round.items.slice(0, index).filter((item) => typeof item === "string").length >=
+      CHAT_INPUT_HISTORY_LIMIT
+  ) {
+    return false;
+  }
+  const item = round.items[index];
+  if (typeof item === "string") {
+    return selectChatInput(state, round, index, item);
+  }
+  if (!read) {
+    return false;
+  }
+  state.chatInputRecall = round;
+  const result = read(round, index);
+  if (!result && round.index === -1) {
+    resetChatInputHistoryNavigation(state);
+  }
+  return result ?? false;
 }

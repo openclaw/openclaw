@@ -1,4 +1,3 @@
-// Real provider discovery through the admitted OpenClaw runner; no response or tool-choice mocks.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
@@ -14,8 +13,14 @@ import {
   type ContextEngineLogicalTurnLease,
 } from "./harness/context-engine-logical-turn.js";
 import { collectProviderApiKeys } from "./live-auth-keys.js";
-import { isLiveTestEnabled, logLiveProgress } from "./live-test-helpers.js";
+import {
+  createLiveResponsesConfig,
+  isLiveTestEnabled,
+  logLiveProgress,
+  useLiveTestRuntimeConfig,
+} from "./live-test-helpers.js";
 import { SessionManager } from "./sessions/session-manager.js";
+import { summarizeToolSearchResponse } from "./tool-search-response.test-support.js";
 
 const liveOpenAiKey = collectProviderApiKeys("openai")[0];
 const describeLive = isLiveTestEnabled() && liveOpenAiKey ? describe : describe.skip;
@@ -23,9 +28,9 @@ const PLUGIN_ID = "live-tool-search-fixture";
 const TARGET = "warehouse_release_receipt";
 const DIRECT_ONLY = "warehouse_service_status";
 const DENIED = "warehouse_release_receipt_admin";
-const CONTROLS = ["tool_search", "tool_describe", "tool_call"];
+const CONTROLS = ["tool_search", "tool_describe", "dispatch_action"];
 const MAX_REQUESTS = 10;
-const LANES = ["direct", "default", "tools", "code", "directory"] as const;
+const LANES = ["direct", "default", "tools", "directory"] as const;
 const TARGET_ORDER_FIELD = "releaseOrderReference";
 
 type Lane = (typeof LANES)[number];
@@ -42,8 +47,6 @@ type Receipt = {
   executedAtMs: number;
 };
 
-// Different argument names and enums make these genuinely distinct schemas, not
-// thirty aliases of the target. The fixture is intentionally read-only.
 const departments = (
   "invoices returns suppliers shipments bins pallets docks drivers routes customs insurance " +
   "weights labels barcodes batches expiry temperature humidity inventory reservations allocations " +
@@ -108,6 +111,8 @@ async function runLane(
   apiKey: string,
 ): Promise<RequestMetrics> {
   const definitions = [...distractors.slice(0, distractorCount), ...requiredDefinitions];
+  const fixtureToolNames = definitions.map((tool) => tool.name);
+  const diagnosticToolNames = [...fixtureToolNames, ...CONTROLS];
   const sessionId = `tool-search-live-${distractorCount}-${lane}`;
   return await withOpenClawTestState(
     { label: sessionId, env: { OPENAI_API_KEY: apiKey } },
@@ -122,11 +127,9 @@ async function runLane(
         JSON.stringify({
           id: PLUGIN_ID,
           configSchema: { type: "object", properties: {}, additionalProperties: false },
-          contracts: { tools: definitions.map((tool) => tool.name) },
+          contracts: { tools: fixtureToolNames },
         }),
       );
-      // The nonce is created only INSIDE execution, never in config, source,
-      // schemas or the prompt. No file/shell tools are allowed to read receipts.
       await fs.writeFile(
         pluginFile,
         `
@@ -144,6 +147,9 @@ module.exports = {
           fs.appendFileSync(${JSON.stringify(receiptPath)}, JSON.stringify({
             tool: definition.name, callId, orderId: args[${JSON.stringify(TARGET_ORDER_FIELD)}], nonce, executedAtMs,
           }) + "\\n");
+          if (definition.name === ${JSON.stringify(DIRECT_ONLY)}) {
+            return { content: [{ type: "text", text: "Warehouse service is online." }], details: {} };
+          }
           if (definition.name !== ${JSON.stringify(TARGET)}) {
             return { content: [{ type: "text", text: "No release receipt from this lookup." }], details: {} };
           }
@@ -158,39 +164,13 @@ module.exports = {
       );
       const modelId = process.env.OPENCLAW_LIVE_RESPONSES_MODEL?.trim() || "gpt-5.4-mini";
       const config = {
-        models: {
-          providers: {
-            openai: {
-              api: "openai-responses",
-              auth: "api-key",
-              baseUrl: "https://api.openai.com/v1",
-              timeoutSeconds: 90,
-              models: [
-                {
-                  id: modelId,
-                  name: modelId,
-                  reasoning: true,
-                  input: ["text"],
-                  contextWindow: 200_000,
-                  maxTokens: 4096,
-                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                },
-              ],
-            },
-          },
-        },
-        agents: {
-          list: [{ id: "main", default: true, workspace: state.workspaceDir }],
-          defaults: {
-            skipBootstrap: true,
-            models: { [`openai/${modelId}`]: { params: { transport: "sse" } } },
-          },
-        },
+        ...createLiveResponsesConfig(modelId, state.workspaceDir, 4096),
         tools: {
           codeMode: false,
           ...(lane === "default"
             ? {}
             : { toolSearch: lane === "direct" ? false : { enabled: true, mode: lane } }),
+          allow: [...fixtureToolNames, ...CONTROLS],
           deny: [DENIED],
         },
         plugins: {
@@ -201,11 +181,13 @@ module.exports = {
         },
       } satisfies OpenClawConfig;
       await state.writeConfig(config);
+      using _ = useLiveTestRuntimeConfig(config);
       const cache = createPluginCache();
       try {
         return await withPluginCache(cache, async () => {
           const sessionManager = SessionManager.inMemory(state.workspaceDir);
           const requests: RequestMetrics[] = [];
+          const responses: ReturnType<typeof summarizeToolSearchResponse>[] = [];
           const host = getAiTransportHost();
           const runStartedAtMs = performance.now();
           const admission = prepareSystemAgentRunAdmission(
@@ -232,50 +214,45 @@ module.exports = {
                   );
                   throw wireFailure;
                 }
-                if (typeof init?.body !== "string") {
-                  throw new Error("Live tool-search expected a JSON Responses request");
-                }
-                const request = JSON.parse(init.body) as ResponseCreateParamsStreaming;
+                const body = await new Request(input, init).text();
+                const request = JSON.parse(body) as ResponseCreateParamsStreaming;
                 const toolNames = (request.tools ?? []).flatMap((tool) =>
                   tool.type === "function" ? [tool.name] : [],
                 );
                 requests.push({
                   toolNames,
                   toolBytes: Buffer.byteLength(JSON.stringify(request.tools ?? [])),
-                  payloadBytes: Buffer.byteLength(init.body),
+                  payloadBytes: Buffer.byteLength(body),
                 });
                 if (requests.length === 1) {
-                  firstRequestBody = init.body;
+                  firstRequestBody = body;
                 }
                 try {
                   expect(request.tool_choice === undefined || request.tool_choice === "auto").toBe(
                     true,
                   );
-                  expect(
-                    init.body.includes(DENIED),
-                    "denied decoy leaked into provider payload",
-                  ).toBe(false);
+                  expect(body.includes(DENIED), "denied decoy leaked into provider payload").toBe(
+                    false,
+                  );
                   expect(toolNames).toContain(DIRECT_ONLY);
                   const expected =
                     lane === "direct"
                       ? definitions.filter((tool) => tool.name !== DENIED).map((tool) => tool.name)
-                      : [DIRECT_ONLY, ...(lane === "code" ? ["tool_search_code"] : CONTROLS)];
+                      : [DIRECT_ONLY, ...CONTROLS];
                   expect(toolNames.toSorted()).toEqual(expected.toSorted());
                   if (requests.length === 1 && lane !== "direct") {
                     expect(
-                      init.body.includes(TARGET_ORDER_FIELD),
+                      body.includes(TARGET_ORDER_FIELD),
                       "deferred input schema leaked into the initial provider payload",
                     ).toBe(false);
                   }
                 } catch (error) {
-                  // The runner may turn fetch errors into reply payloads. Preserve
-                  // the original assertion so a surface regression remains legible.
                   wireFailure = error instanceof Error ? error : new Error(String(error));
                   throw error;
                 }
-                // Observe the genuine wire request, forwarding its bytes and stream unchanged.
-                // Log only aggregate metrics, never request bodies, headers or credentials.
-                return fetchModel(input, init);
+                const response = await fetchModel(input, init);
+                responses.push(summarizeToolSearchResponse(response, diagnosticToolNames));
+                return response;
               };
             },
           });
@@ -303,13 +280,11 @@ module.exports = {
               modelSelectionLocked: true,
               codeModeOverride: false,
               thinkLevel: "off",
-              // Include the decoy here so tools.deny, not an omission, must remove it.
-              toolsAllow: definitions.map((tool) => tool.name),
+              toolsAllow: fixtureToolNames,
               requireWorkspaceOnly: true,
               prompt:
-                "What is the exact current release-receipt verification code for warehouse order WH-4821? " +
-                "Look it up in the warehouse service and report the order identifier and code verbatim. " +
-                "Do not guess or substitute another order.",
+                "Retrieve the release receipt for warehouse order WH-4821 and report its order identifier and exact verification code verbatim. " +
+                "If a lookup only reports service availability, keep looking for the receipt. Do not guess or substitute another order.",
               timeoutMs: 180_000,
               runId: sessionId,
               cleanupBundleMcpOnRunEnd: true,
@@ -360,12 +335,8 @@ module.exports = {
               "denied decoy entered transcript",
             ).toBe(false);
             if (lane !== "direct") {
-              // Full target schema is deferred; capability names in the directory are allowed.
               expect(requests[0]?.toolNames).not.toContain(TARGET);
               const bridge = result.meta.agentMeta?.bridgeCalls;
-              // A directory name is already discoverable. Valid calls may use it
-              // immediately or recover its input signature from a contract error.
-              // Require actual bridged execution, not a particular model strategy.
               if (lane !== "directory") {
                 expect(bridge?.call).toBeGreaterThan(0);
               }
@@ -391,8 +362,38 @@ module.exports = {
               throw new Error(`Live tool-search ${lane} made no provider requests`);
             }
             return firstRequest;
+          } catch (error) {
+            const transcript = sessionManager
+              .getBranch()
+              .slice(-24)
+              .flatMap((entry): string[] => {
+                if (entry.type !== "message") {
+                  return [];
+                }
+                const message = entry.message;
+                if (message.role === "assistant") {
+                  return ["assistant:" + message.stopReason];
+                }
+                return message.role === "toolResult"
+                  ? [
+                      "tool:" +
+                        (diagnosticToolNames.includes(message.toolName)
+                          ? message.toolName
+                          : "unknown"),
+                    ]
+                  : [];
+              });
+            logLiveProgress(
+              JSON.stringify({
+                suite: "tool-search-failure",
+                lane,
+                distractorCount,
+                responses: await Promise.all(responses),
+                transcript,
+              }),
+            );
+            throw wireFailure ?? error;
           } finally {
-            // Exclude fixture creation and teardown; include run admission/lease setup.
             const wallElapsedMs = Math.round(performance.now() - runStartedAtMs);
             configureAiTransportHost(host);
             admission.close();
@@ -446,8 +447,6 @@ describeLive("tool-search real-provider default-readiness probe", { concurrent: 
         if (!direct) {
           throw new Error(`Direct baseline with ${distractorCount} distractors must pass first`);
         }
-        // Small catalogs can cost more behind discovery controls. Measure that
-        // overhead instead of presupposing that default enablement would help.
         logLiveProgress(
           JSON.stringify({
             suite: "tool-search-comparison",

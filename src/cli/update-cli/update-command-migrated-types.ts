@@ -1,5 +1,5 @@
-import type { TriageFailureContext } from "../../commands/triage-prompt.js";
 import type { UpdateDatabaseGenerations } from "../../infra/update-database-generations.js";
+import type { UpdateRecoveryBaselineRef } from "../../infra/update-recovery-baseline-capture.js";
 import type {
   UpdateRequester,
   UpdateRequesterAuthority,
@@ -8,20 +8,52 @@ import type { UpdateRunStep } from "../../infra/update-run-record.js";
 import type { UpdateRecoveryHandoff } from "../../infra/update-run-recovery.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import type { UpdateTimeoutHandoff } from "../../infra/update-timeout-provenance.js";
+import type { UpdateCommandOptions } from "./shared.js";
 import type { UpdateCommandChildGrant } from "./update-command-executor.js";
 import type { FinishUpdateParams } from "./update-command-finish-types.js";
 
-export type UpdateDoctorInput = {
+export type UpdatePostCoreInput = {
   executor: UpdateCommandChildGrant;
   runId: string;
   root: string;
-  configInputHash: string;
   requester?: UpdateRequester;
+  originalRecoveryCapture?: UpdateRecoveryBaselineRef;
+  busyTimeoutMs?: number;
+  opts: Pick<
+    UpdateCommandOptions,
+    "json" | "restart" | "yes" | "acceptCapabilities" | "fullIntegrityCheck" | "timeout"
+  >;
+};
+
+export type UpdateDoctorInput = Omit<UpdatePostCoreInput, "opts"> & {
+  configInputHash: string;
   repair: boolean;
+  retirementOnly?: true;
+  fullIntegrityCheck?: boolean;
   yes?: boolean;
   workspaceSuggestions?: boolean;
   postCoreSchemaRepair?: true;
   databaseGenerations?: UpdateDatabaseGenerations;
+  databasePluginOwners?: import("../../infra/database-engine/port-descriptor.js").DatabasePortPluginOwners;
+  serviceInspectionDeadlineAtMs?: number;
+};
+
+export type UpdatePluginCohortSettlementInput = {
+  executor: UpdateCommandChildGrant;
+  runId: string;
+  transactionId: string;
+};
+
+export type UpdatePluginCohortCommitInput = {
+  runId: string;
+  transactionId: string;
+  installKey: string;
+};
+
+export type UpdatePluginCohortSettlementResult = {
+  runId: string;
+  transactionId: string;
+  configPaths: string[];
 };
 
 export type MigratedUpdateFinalizationInput = Partial<UpdateTimeoutHandoff> & {
@@ -29,10 +61,10 @@ export type MigratedUpdateFinalizationInput = Partial<UpdateTimeoutHandoff> & {
     FinishUpdateParams,
     "packageTransaction" | "databaseBackup" | "preManagedServiceStop" | "opts"
   > & {
-    opts: Omit<FinishUpdateParams["opts"], "run" | "recovery"> & {
+    opts: Omit<FinishUpdateParams["opts"], "run" | "recovery" | "onResult"> & {
       run?: Omit<
         NonNullable<FinishUpdateParams["opts"]["run"]>,
-        "requesterAuthority" | "executorFence" | "sourceArtifactLock"
+        "requesterAuthority" | "executorFence" | "deadline"
       > & {
         requesterAuthority?: Pick<UpdateRequesterAuthority, "requester">;
       };
@@ -52,10 +84,8 @@ export type MigratedUpdateFinalizationInput = Partial<UpdateTimeoutHandoff> & {
 export type MigratedUpdateFinalizationResult = {
   result: UpdateRunResult;
   exitCode: number;
-  /** Missing on older workers; only explicit false permits pre-start database restoration. */
   candidateStartAttempted?: boolean;
   executorDelegation?: "pid-start-v1";
-  automaticTriage?: TriageFailureContext;
 } & (
   | { terminalRunId: string; restartRunId?: never }
   | { restartRunId: string; terminalRunId?: never }

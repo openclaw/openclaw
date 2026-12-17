@@ -1,3 +1,4 @@
+import "../test-utils/prepare-compiled-subprocesses.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -44,7 +45,6 @@ it("retains the coordinator and outer namespace claim when boundary cleanup is u
     expect(fs.existsSync(bootstrap)).toBe(true);
     expect(() => owner.assertReleased()).toThrow("Unreleased Vitest resource claim");
   } finally {
-    // This control created no actors; its deliberately retained synthetic receipt is disposable.
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

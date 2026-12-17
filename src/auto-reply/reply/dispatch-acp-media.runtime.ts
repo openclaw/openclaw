@@ -1,6 +1,5 @@
-/** Runtime media-understanding dependencies used by ACP reply dispatch. */
 export { applyMediaUnderstanding } from "../../media-understanding/apply.js";
-export { MediaAttachmentCache } from "../../media-understanding/attachments.js";
+export { MediaAttachmentCache } from "../../media-understanding/attachments.cache.js";
 export {
   isImageAttachment,
   normalizeAttachments,

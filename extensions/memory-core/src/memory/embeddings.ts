@@ -6,7 +6,6 @@ import {
   type MemoryEmbeddingProviderRuntime,
 } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import { formatErrorMessage } from "../dreaming-shared.js";
-import type { MemoryCoreAcquireLocalService } from "./embedding-local-service.js";
 import { MemoryManagerReloadError } from "./lifecycle.js";
 import {
   MISSING_LOCAL_MEMORY_EMBEDDING_PROVIDER_MESSAGE,
@@ -14,24 +13,19 @@ import {
 } from "./local-embedding-provider.js";
 import type { MemoryManagerProviderFactory } from "./manager-registry.js";
 
-export type EmbeddingProvider = MemoryEmbeddingProvider;
-export type EmbeddingProviderId = string;
-export type EmbeddingProviderRuntime = MemoryEmbeddingProviderRuntime;
-
 export type EmbeddingProviderResult = {
-  provider: EmbeddingProvider | null;
+  provider: MemoryEmbeddingProvider | null;
   requestedProvider: string;
   fallbackFrom?: string;
   fallbackReason?: string;
   providerUnavailableReason?: string;
-  runtime?: EmbeddingProviderRuntime;
+  runtime?: MemoryEmbeddingProviderRuntime;
 };
 
 type CreateEmbeddingProviderOptions = Omit<MemoryEmbeddingProviderCreateOptions, "dimensions"> & {
   provider: string;
   fallback: string;
   outputDimensionality?: number;
-  acquireLocalService?: MemoryCoreAcquireLocalService;
   createProvider?: MemoryManagerProviderFactory;
 };
 
@@ -87,7 +81,6 @@ export function resolveEmbeddingProviderFallbackRemote(
   if (!remote) {
     return undefined;
   }
-  // Endpoint and auth belong to the primary provider; batch settings are safe to reuse.
   const { baseUrl: _baseUrl, apiKey: _apiKey, headers: _headers, ...sharedRemote } = remote;
   return Object.keys(sharedRemote).length > 0 ? sharedRemote : undefined;
 }
@@ -105,13 +98,21 @@ export function resolveEmbeddingProviderAdapterTransport(
 
 export function resolveEmbeddingProviderIndexIdentity(options: CreateEmbeddingProviderOptions) {
   const provider =
-    options.provider === "auto" ? DEFAULT_MEMORY_EMBEDDING_PROVIDER : options.provider;
+    options.provider.toLowerCase() === "auto"
+      ? DEFAULT_MEMORY_EMBEDDING_PROVIDER
+      : options.provider;
   try {
     const adapter = getAdapter(provider, options.config);
     const createOptions = resolveAdapterCreateOptions(adapter, { ...options, provider });
     const identity = adapter.resolveIndexIdentity?.(createOptions);
+    // A routing prefix can also be a model namespace. Project it once for a
+    // cold comparison only, leaving the original selection for create().
+    const model =
+      identity?.model ??
+      adapter.resolveIndexModel?.(createOptions.model, provider) ??
+      createOptions.model;
     return {
-      provider: { id: adapter.id, model: identity?.model ?? createOptions.model },
+      provider: { id: adapter.id, model },
       cacheKeyData: identity?.cacheKeyData,
       aliases: identity?.aliases,
     };
@@ -140,7 +141,9 @@ export async function createEmbeddingProvider(
   options: CreateEmbeddingProviderOptions,
 ): Promise<EmbeddingProviderResult> {
   const provider =
-    options.provider === "auto" ? DEFAULT_MEMORY_EMBEDDING_PROVIDER : options.provider;
+    options.provider.toLowerCase() === "auto"
+      ? DEFAULT_MEMORY_EMBEDDING_PROVIDER
+      : options.provider;
   const primaryAdapter = getAdapter(provider, options.config);
   try {
     return await createWithAdapter(primaryAdapter, {
@@ -151,14 +154,17 @@ export async function createEmbeddingProvider(
     if (primaryErr instanceof MemoryManagerReloadError) {
       throw primaryErr;
     }
-    const reason = formatProviderError(primaryAdapter, primaryErr);
-    if (options.fallback && options.fallback !== "none" && options.fallback !== provider) {
+    let reason = formatProviderError(primaryAdapter, primaryErr);
+    if (
+      options.fallback &&
+      options.fallback.toLowerCase() !== "none" &&
+      options.fallback !== provider
+    ) {
       const fallbackAdapter = getAdapter(options.fallback, options.config);
       try {
         const fallbackResult = await createWithAdapter(fallbackAdapter, {
           ...options,
           provider: options.fallback,
-          // The configured model names the primary provider; the fallback serves its own.
           model: resolveEmbeddingProviderFallbackModel(
             options.fallback,
             options.model,
@@ -177,11 +183,7 @@ export async function createEmbeddingProvider(
           throw fallbackErr;
         }
         const fallbackReason = formatProviderError(fallbackAdapter, fallbackErr);
-        const wrapped = new Error(
-          `${reason}\n\nFallback to ${options.fallback} failed: ${fallbackReason}`,
-        );
-        wrapped.cause = primaryErr;
-        throw wrapped;
+        reason = `${reason}\n\nFallback to ${options.fallback} failed: ${fallbackReason}`;
       }
     }
     const wrapped = new Error(reason);

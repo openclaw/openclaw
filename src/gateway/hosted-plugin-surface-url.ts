@@ -1,10 +1,8 @@
-// Hosted plugin surface URL resolver for gateway-advertised plugin node endpoints.
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { isLoopbackHost } from "./net.js";
 
 type HostSource = string | null | undefined;
 
-/** Inputs used to infer the externally reachable plugin surface URL. */
 export type HostedPluginSurfaceUrlParams = {
   port?: number;
   hostOverride?: HostSource;
@@ -16,14 +14,8 @@ export type HostedPluginSurfaceUrlParams = {
 };
 
 const normalizeHost = (value: HostSource, rejectLoopback: boolean) => {
-  if (!value) {
-    return "";
-  }
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return "";
-  }
-  if (rejectLoopback && isLoopbackHost(trimmed)) {
+  const trimmed = value?.trim();
+  if (!trimmed || (rejectLoopback && isLoopbackHost(trimmed))) {
     return "";
   }
   return trimmed;
@@ -38,24 +30,17 @@ const parseHostHeader = (value: HostSource): ParsedHostHeader => {
   if (!value) {
     return { host: "" };
   }
-  try {
-    const parsed = new URL(`http://${value.trim()}`);
-    const portRaw = parsed.port.trim();
-    const port = parseStrictPositiveInteger(portRaw);
-    return {
-      host: parsed.hostname,
-      port: Number.isFinite(port) ? port : undefined,
-    };
-  } catch {
-    return { host: "" };
-  }
+  const parsed = URL.parse(`http://${value.trim()}`);
+  return parsed
+    ? {
+        host: parsed.hostname,
+        port: parseStrictPositiveInteger(parsed.port),
+      }
+    : { host: "" };
 };
 
 const parseForwardedProto = (value: HostSource | HostSource[]) => {
-  if (Array.isArray(value)) {
-    return value[0];
-  }
-  return value;
+  return Array.isArray(value) ? value[0] : value;
 };
 
 const parseForwardedHost = (value: HostSource | HostSource[]) => {
@@ -63,7 +48,6 @@ const parseForwardedHost = (value: HostSource | HostSource[]) => {
   return raw?.split(",")[0]?.trim();
 };
 
-/** Resolve the URL that plugins should advertise for hosted node surfaces. */
 export function resolveHostedPluginSurfaceUrl(params: HostedPluginSurfaceUrlParams) {
   const port = params.port;
   if (!port) {
@@ -92,9 +76,6 @@ export function resolveHostedPluginSurfaceUrl(params: HostedPluginSurfaceUrlPara
 
   let exposedPort = port;
   if (!override && (forwardedHost || requestHost)) {
-    // Advertise the port the browser used, not the Gateway listener port. This
-    // keeps plugin surfaces reachable when any custom Gateway port sits behind
-    // a TLS terminator or tunnel on the protocol's default public port.
     if (advertisedHost.port && advertisedHost.port > 0) {
       exposedPort = advertisedHost.port;
     } else if (scheme === "https") {

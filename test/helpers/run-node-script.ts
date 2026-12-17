@@ -1,10 +1,14 @@
 import type { ChildProcess } from "node:child_process";
 import { runManagedCommand } from "../../scripts/lib/managed-child-process.mts";
+import {
+  resolveRuntimeWorkerArgv,
+  resolveRuntimeWorkerUrl,
+} from "../../src/infra/runtime-worker-url.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { createBoundedChildOutput } from "./bounded-child-output.js";
 
 export async function runNodeScript(
-  scriptPathOrArgs: string | string[],
+  scriptPathOrArgs: string | string[] | ((workerArgv: (url: URL) => string[]) => string[]),
   env: NodeJS.ProcessEnv,
   timeoutMs: number | undefined,
   {
@@ -20,7 +24,6 @@ export async function runNodeScript(
     maxBuffer?: number;
     requireProcessTreeExit?: boolean;
     onReady?: (child: ChildProcess, readOutput: () => { stdout: string; stderr: string }) => void;
-    /** Override only for a test that must exercise its current Node-compatible runtime. */
     executable?: string;
   } = {},
 ) {
@@ -31,9 +34,16 @@ export async function runNodeScript(
   let status: number | null = null;
   let error: unknown;
   try {
+    const execPath = executable ?? resolveTestNodeExecPath();
+    const args =
+      typeof scriptPathOrArgs === "function"
+        ? scriptPathOrArgs((url) => resolveRuntimeWorkerArgv(url, execPath))
+        : typeof scriptPathOrArgs === "string"
+          ? [scriptPathOrArgs]
+          : scriptPathOrArgs;
     status = await runManagedCommand({
-      bin: executable ?? resolveTestNodeExecPath(),
-      args: typeof scriptPathOrArgs === "string" ? [scriptPathOrArgs] : scriptPathOrArgs,
+      bin: execPath,
+      args,
       cwd,
       env,
       timeoutMs,
@@ -62,8 +72,6 @@ export async function runNodeScript(
       },
     });
   } catch (cause) {
-    // Overflow is a failure, not silent tail capture. Keep cleanup uncertainty
-    // alongside it so fixture lifetime cannot mistake failed joining for safety.
     if (!error) {
       error = cause;
     } else if (!(cause instanceof Error && "code" in cause && cause.code === "ABORT_ERR")) {
@@ -71,4 +79,22 @@ export async function runNodeScript(
     }
   }
   return { error, status, stderr: stderr.text(), stdout: stdout.text() };
+}
+
+export function runRetentionNodeScript(
+  entrypoint: Parameters<typeof resolveRuntimeWorkerUrl>[0],
+  { cwd, signal }: { cwd: string; signal: AbortSignal },
+  args: readonly string[] = [],
+) {
+  return runNodeScript(
+    (workerArgv) => ["--expose-gc", ...workerArgv(resolveRuntimeWorkerUrl(entrypoint)), ...args],
+    { ...process.env, NODE_OPTIONS: "", TSX_DISABLE_CACHE: "1" },
+    15_000,
+    {
+      cwd,
+      signal,
+      maxBuffer: 64 * 1024,
+      requireProcessTreeExit: process.platform !== "win32",
+    },
+  );
 }

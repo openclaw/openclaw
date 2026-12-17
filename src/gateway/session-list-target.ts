@@ -1,43 +1,70 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
-import { isCronRunSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
-import type { readSessionRowModelFacts } from "./session-row-model-facts.js";
-import type { materializeSessionRow } from "./session-utils-row.js";
+import { isPinnableSessionEntry } from "../config/sessions/session-pin-policy.js";
+import type { SessionEntry } from "../config/sessions/types.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
+import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
+import {
+  isCronSessionDisplayKey,
+  isSubagentSessionRow,
+  isSystemCreatedSessionRow,
+} from "../shared/session-list-visibility.js";
+import { isGitHubPublicationTaskSession } from "./session-classification.js";
+import type { SessionRowSearchModelFacts } from "./session-row-model-facts.js";
 
 export function readSessionListSelectionFacts(
   key: string,
-  entry?: { sessionId?: string; updatedAt?: number | null; spawnedBy?: string; category?: string },
+  entry?: {
+    sessionId?: string;
+    updatedAt?: number | null;
+    spawnedBy?: string;
+    category?: string;
+    heartbeatIsolatedBaseSessionKey?: string;
+    createdSurface?: SessionEntry["createdSurface"];
+    parentSessionKey?: string;
+    pinnedAt?: number;
+    sidebarRoot?: boolean;
+  } & Omit<Parameters<typeof isSystemCreatedSessionRow>[0], "key" | "classification">,
 ) {
-  const parsed = parseAgentSessionKey(key);
+  const parsedKey = parseAgentSessionKey(key);
   return {
-    agentId: parsed ? normalizeAgentId(parsed.agentId) : undefined,
+    parsedKey,
+    pinnedAt:
+      entry?.pinnedAt !== undefined && isPinnableSessionEntry(key, entry, parsedKey)
+        ? entry.pinnedAt
+        : undefined,
     isCronRun: isCronRunSessionKey(key),
-    isSubagent:
-      isSubagentSessionKey(key) ||
-      // Visible spawned conversations use dashboard keys even without a sidebar group.
-      // Lineage alone must not hide the session where the human follows the work.
-      Boolean(
-        entry?.spawnedBy &&
-        !parsed?.rest.toLowerCase().startsWith("dashboard:") &&
-        !normalizeOptionalString(entry.category),
-      ),
+    isCron: isCronSessionDisplayKey(key),
+    isDock: entry?.createdSurface === "plugin-dock",
+    isSystem: isSystemCreatedSessionRow({
+      key,
+      createdActor: entry?.createdActor,
+      createdVia: entry?.createdVia,
+      createdSurface: entry?.createdSurface,
+      label: entry?.label,
+      displayName: entry?.displayName,
+      subject: entry?.subject,
+      classification: entry?.heartbeatIsolatedBaseSessionKey
+        ? "heartbeat"
+        : isGitHubPublicationTaskSession(key, entry)
+          ? "github-publication"
+          : undefined,
+    }),
+    isSubagent: isSubagentSessionRow(key, entry),
     isPhantom:
       entry?.updatedAt == null &&
       !normalizeOptionalString(entry?.sessionId) &&
-      parsed?.rest === "sessions",
+      parsedKey?.rest === "sessions",
   };
 }
 
-/** Cold rows prepare only the model facts needed by search. */
 export type SessionListTargetLookup = (key: string) =>
   | {
       agentId: string;
+      entry: SessionEntry;
       selection: ReturnType<typeof readSessionListSelectionFacts>;
       storeKey?: string;
-      materialized?: Pick<ReturnType<typeof materializeSessionRow>, "source">;
-      getModelFacts?: () => Pick<
-        ReturnType<typeof readSessionRowModelFacts>,
-        "selectedModel" | "rowModelIdentity" | "thinkingProjection"
-      >;
+      hasBoard?: boolean;
     }
   | undefined;
+
+export type SessionListModelFactsLookup = (key: string) => SessionRowSearchModelFacts;

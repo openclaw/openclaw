@@ -1,15 +1,22 @@
-/** Host callback used to read an already-authorized outbound media file. */
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { SsrFPolicy } from "../infra/net/ssrf.js";
+
 export type OutboundMediaReadFile = (filePath: string) => Promise<Buffer>;
 
-/** Host-provided file access used when a runtime can read outbound media from local disk. */
 export type OutboundMediaAccess = {
   localRoots?: readonly string[];
   readFile?: OutboundMediaReadFile;
-  /** Agent workspace directory for resolving relative media paths. */
   workspaceDir?: string;
+  blockedHostnames?: readonly string[];
 };
 
-/** Legacy and current knobs accepted by outbound media loaders before normalization. */
+export function resolveOutboundMediaAccessForConfig(
+  cfg: OpenClawConfig | undefined,
+): OutboundMediaAccess | undefined {
+  const blockedHostnames = cfg?.tools?.web?.fetch?.ssrfPolicy?.blockedHostnames;
+  return blockedHostnames?.length ? { blockedHostnames } : undefined;
+}
+
 type OutboundMediaLoadParams = {
   maxBytes?: number;
   mediaAccess?: OutboundMediaAccess;
@@ -20,26 +27,19 @@ type OutboundMediaLoadParams = {
   requestInit?: RequestInit;
   trustExplicitProxyDns?: boolean;
   optimizeImages?: boolean;
-  /** Agent workspace directory for resolving relative media paths. */
   workspaceDir?: string;
 };
 
-/** Normalized outbound media loader options consumed by fetch/local media helpers. */
-type OutboundMediaLoadOptions = {
-  maxBytes?: number;
+type OutboundMediaLoadOptions = Omit<
+  OutboundMediaLoadParams,
+  "mediaAccess" | "mediaLocalRoots" | "mediaReadFile"
+> & {
   localRoots?: readonly string[] | "any";
-  readFile?: (filePath: string) => Promise<Buffer>;
-  proxyUrl?: string;
-  fetchImpl?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
-  requestInit?: RequestInit;
-  trustExplicitProxyDns?: boolean;
+  readFile?: OutboundMediaReadFile;
   hostReadCapability?: boolean;
-  optimizeImages?: boolean;
-  /** Agent workspace directory for resolving relative media paths. */
-  workspaceDir?: string;
+  ssrfPolicy?: SsrFPolicy;
 };
 
-/** Normalizes empty root lists while preserving the explicit all-roots opt-in sentinel. */
 export function resolveOutboundMediaLocalRoots(
   mediaLocalRoots?: readonly string[] | "any",
 ): readonly string[] | "any" | undefined {
@@ -49,7 +49,6 @@ export function resolveOutboundMediaLocalRoots(
   return mediaLocalRoots && mediaLocalRoots.length > 0 ? mediaLocalRoots : undefined;
 }
 
-/** Collapses legacy read/root parameters into the current host media access shape. */
 export function resolveOutboundMediaAccess(
   params: {
     mediaAccess?: OutboundMediaAccess;
@@ -63,17 +62,20 @@ export function resolveOutboundMediaAccess(
   const localRoots = resolvedLocalRoots === "any" ? undefined : resolvedLocalRoots;
   const readFile = params.mediaAccess?.readFile ?? params.mediaReadFile;
   const workspaceDir = params.mediaAccess?.workspaceDir;
-  if (!localRoots && !readFile && !workspaceDir) {
+  const blockedHostnames = params.mediaAccess?.blockedHostnames?.length
+    ? params.mediaAccess.blockedHostnames
+    : undefined;
+  if (!localRoots && !readFile && !workspaceDir && !blockedHostnames) {
     return undefined;
   }
   return {
     ...(localRoots ? { localRoots } : {}),
     ...(readFile ? { readFile } : {}),
     ...(workspaceDir ? { workspaceDir } : {}),
+    ...(blockedHostnames ? { blockedHostnames } : {}),
   };
 }
 
-/** Builds the canonical media load options shared by outbound attachment paths. */
 export function buildOutboundMediaLoadOptions(
   params: OutboundMediaLoadParams = {},
 ): OutboundMediaLoadOptions {
@@ -86,7 +88,7 @@ export function buildOutboundMediaLoadOptions(
   const workspaceDir = mediaAccess?.workspaceDir ?? params.workspaceDir;
   const readFile = mediaAccess?.readFile ?? params.mediaReadFile;
   const localRoots = mediaAccess?.localRoots ?? explicitLocalRoots;
-  // Host reads must declare a root boundary so local file access cannot silently widen.
+  const blockedHostnames = mediaAccess?.blockedHostnames;
   if (readFile && !localRoots) {
     throw new Error(
       'Host media read requires explicit localRoots. Pass mediaAccess.localRoots or opt in with localRoots: "any".',
@@ -104,5 +106,6 @@ export function buildOutboundMediaLoadOptions(
       : {}),
     ...(params.optimizeImages !== undefined ? { optimizeImages: params.optimizeImages } : {}),
     ...(workspaceDir ? { workspaceDir } : {}),
+    ...(blockedHostnames ? { ssrfPolicy: { blockedHostnames: [...blockedHostnames] } } : {}),
   };
 }

@@ -1,31 +1,103 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { runGitWorkerOperation } from "../../infra/git-worker.js";
 import { inspectManagedWorktreeCheckout } from "./checkout-inspection.js";
-import type { createWorktreeLockPrefilter } from "./git-lock.js";
-import type { ManagedWorktreeRecord, ManagedWorktreeOwnerKind } from "./types.js";
+import { deferWorktreeGcRecord } from "./gc-removal.js";
+import type { createWorktreeGcPrefilter } from "./git-lock.js";
+import { worktreeGcRevision } from "./registry-read.kernel.js";
+import { deferFailedWorktreeRemoval, worktreeCleanupProtection } from "./registry-retirement.js";
+import type { ManagedWorktreeRecord, WorktreeCleanupOwnerPolicy } from "./types.js";
+
+export type WorktreeCleanupDeferrals = Map<
+  string,
+  { revision: string; fingerprint: string | null }
+>;
 
 export async function autoRemovalProtectionReason(
   record: ManagedWorktreeRecord,
-  isLocked: ReturnType<typeof createWorktreeLockPrefilter>,
+  prefilter: ReturnType<typeof createWorktreeGcPrefilter>,
   hasLiveLease: (id: string) => boolean,
-  context: { env: NodeJS.ProcessEnv; getConfig: () => OpenClawConfig },
-  shouldProtectOwner?: (ownerKind: ManagedWorktreeOwnerKind, ownerId: string) => boolean,
+  context: {
+    env: NodeJS.ProcessEnv;
+    getConfig: () => OpenClawConfig;
+    signal?: AbortSignal;
+    beforeRun?: () => void;
+    now: number;
+    deferrals: WorktreeCleanupDeferrals;
+  },
+  policy: WorktreeCleanupOwnerPolicy = {},
 ): Promise<string | undefined> {
   if (
     record.ownerId !== undefined &&
-    shouldProtectOwner?.(record.ownerKind, record.ownerId) === true
+    policy.readOwnerState?.(record.ownerKind, record.ownerId) === "active"
   ) {
     return "owner is active";
   }
   if (hasLiveLease(record.id)) {
     return "run lease is active";
   }
+  const recheckNested = record.gcRetry?.stage === "nested-repository";
+  if (record.gcRetry && !recheckNested) {
+    const protection = worktreeCleanupProtection(record, context.now, policy.retryDeferred);
+    if (protection) {
+      return protection;
+    }
+    if (policy.retryDeferred) {
+      await deferWorktreeGcRecord(context.env, record, null, context.beforeRun);
+    }
+  } else {
+    const revision = worktreeGcRevision(record);
+    const previous = context.deferrals.get(record.id);
+    const fingerprint =
+      record.gcProtection || !previous
+        ? await runGitWorkerOperation(
+            { type: "worktree.cleanup-fingerprint", input: { checkoutPath: record.path } },
+            { signal: context.signal, assertCurrent: context.beforeRun },
+          )
+        : previous.fingerprint;
+    context.deferrals.set(record.id, { revision, fingerprint });
+    if (record.gcProtection) {
+      if (
+        !policy.retryDeferred &&
+        ((!recheckNested && (!previous || previous.revision !== revision)) ||
+          (previous?.revision === revision && previous.fingerprint === fingerprint))
+      ) {
+        return record.gcProtection;
+      }
+      if (!recheckNested) {
+        await deferWorktreeGcRecord(context.env, record, null, context.beforeRun);
+      }
+    }
+  }
+  const protection = await prefilter(record);
+  if (protection !== undefined) {
+    return protection;
+  }
   const provisioned = await inspectManagedWorktreeCheckout(record, "provisioned", context);
   if (provisioned.retainedReason !== undefined) {
     return `provisioned checkout state is ${provisioned.retainedReason}`;
   }
-  if (await isLocked(record)) {
-    return "worktree has a live or foreign lock";
-  }
   const nested = await inspectManagedWorktreeCheckout(record, "nested-repository", context);
-  return nested.retainedReason === undefined ? undefined : "worktree contains a nested repository";
+  if (nested.retainedReason !== undefined) {
+    if (recheckNested && !policy.retryDeferred) {
+      return record.gcProtection;
+    }
+    const reason =
+      "Checkout preserved: nested-repository; automatic retries stopped; inspect the inner repository, then run openclaw worktrees gc --retry-deferred";
+    await deferFailedWorktreeRemoval({
+      env: context.env,
+      id: record.id,
+      stage: "nested-repository",
+      reason,
+      elapsedMs: 0,
+      now: context.now,
+      previousAttempts: record.gcRetry?.attempts ?? 0,
+      observed: record,
+      assertCurrent: () => context.beforeRun?.(),
+    });
+    return reason;
+  }
+  if (recheckNested) {
+    await deferWorktreeGcRecord(context.env, record, null, context.beforeRun);
+  }
+  return undefined;
 }

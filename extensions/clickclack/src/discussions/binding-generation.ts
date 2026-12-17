@@ -1,9 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { createAsyncLock } from "openclaw/plugin-sdk/async-lock-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/core";
-import type {
-  PluginStateKeyedStore,
-  PluginStateSyncKeyedStore,
-} from "openclaw/plugin-sdk/plugin-state-runtime";
+import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 
 type DiscussionBindingGeneration = {
   accountId?: string;
@@ -28,14 +26,12 @@ export type PendingDiscussionOpen = NonNullable<DiscussionBindingGeneration["pen
 const GENERATION_STORE_OPTIONS = {
   namespace: "discussion-binding-generations",
   maxEntries: 10_000,
-  // Pending records may be the only evidence of remotely committed channels.
   overflowPolicy: "reject-new",
 } as const;
 
 type GenerationStore = {
-  store: PluginStateKeyedStore<DiscussionBindingGeneration>;
-  native?: PluginStateSyncKeyedStore<DiscussionBindingGeneration>;
-  tail: Promise<void>;
+  store: PluginStateKeyedStore<DiscussionBindingGeneration, 2>;
+  withLock: ReturnType<typeof createAsyncLock>;
 };
 const storesByRuntime = new WeakMap<PluginRuntime, GenerationStore>();
 
@@ -46,31 +42,15 @@ function withGenerationStore<T>(
   let owner = storesByRuntime.get(runtime);
   if (!owner) {
     const store =
-      runtime.state.openKeyedStore<DiscussionBindingGeneration>(GENERATION_STORE_OPTIONS);
+      runtime.state.openKeyedStoreV2<DiscussionBindingGeneration>(GENERATION_STORE_OPTIONS);
     owner = {
       store,
-      // The declared 2026.9.4 host floor predates comparison methods. Select its
-      // uninterrupted native path before execution, never after a worker failure.
-      // Remove it when the minimum host guarantees both comparison methods.
-      ...(!store.observe || !store.compareAndApply
-        ? {
-            native:
-              runtime.state.openSyncKeyedStore<DiscussionBindingGeneration>(
-                GENERATION_STORE_OPTIONS,
-              ),
-          }
-        : {}),
-      tail: Promise.resolve(),
+      withLock: createAsyncLock(),
     };
     storesByRuntime.set(runtime, owner);
   }
   const currentOwner = owner;
-  const current = owner.tail.then(() => run(currentOwner));
-  owner.tail = current.then(
-    () => undefined,
-    () => undefined,
-  );
-  return current;
+  return currentOwner.withLock(() => run(currentOwner));
 }
 
 function mutateGeneration<T>(
@@ -81,23 +61,8 @@ function mutateGeneration<T>(
     result: T;
   },
 ): Promise<T> {
-  return withGenerationStore(runtime, async ({ store, native }) => {
-    if (native) {
-      const current = native.lookup(sessionKey);
-      const next = decide(current);
-      if (next.value !== current) {
-        if (next.value) {
-          native.register(sessionKey, next.value);
-        } else {
-          native.delete(sessionKey);
-        }
-      }
-      return next.result;
-    }
+  return withGenerationStore(runtime, async ({ store }) => {
     const { observe, compareAndApply } = store;
-    if (!observe || !compareAndApply) {
-      throw new Error("ClickClack generation comparison capabilities changed");
-    }
     let observed = await observe(sessionKey);
     for (;;) {
       const next = decide(observed.value);
@@ -118,14 +83,12 @@ function mutateGeneration<T>(
   });
 }
 
-/** Reserves a generation so an interrupted channel create can be adopted on retry. */
 export function reserveDiscussionBindingGeneration(params: {
   runtime: PluginRuntime;
   sessionKey: string;
   accountId: string;
   credentialFingerprint: string;
   destinationIdentity: string;
-  createGeneration?: () => string;
 }): Promise<string> {
   let generation: string | undefined;
   return mutateGeneration(params.runtime, params.sessionKey, (existing) => {
@@ -149,7 +112,7 @@ export function reserveDiscussionBindingGeneration(params: {
         result: existing.generation,
       };
     }
-    generation ??= (params.createGeneration ?? randomUUID)();
+    generation ??= randomUUID();
     return {
       value: {
         accountId: params.accountId,
@@ -162,7 +125,6 @@ export function reserveDiscussionBindingGeneration(params: {
   });
 }
 
-/** Clears only the completed reservation; future opens must mint a new ownership ref. */
 export function clearDiscussionBindingGeneration(params: {
   runtime: PluginRuntime;
   sessionKey: string;
@@ -177,7 +139,6 @@ export function clearDiscussionBindingGeneration(params: {
   }));
 }
 
-/** Quarantines a destination before the first fallible channel create. */
 export function recordPendingDiscussionOpen(params: {
   runtime: PluginRuntime;
   sessionKey: string;
@@ -198,6 +159,18 @@ export function recordPendingDiscussionOpen(params: {
   });
 }
 
+export function getPendingDiscussionOpen(
+  runtime: PluginRuntime,
+  sessionKey: string,
+): Promise<PendingDiscussionOpen | undefined> {
+  return withGenerationStore(runtime, async ({ store }) => {
+    const entry = await store.lookup(sessionKey);
+    return entry?.pending
+      ? { sessionKey, generation: entry.generation, ...entry.pending }
+      : undefined;
+  });
+}
+
 export function listPendingDiscussionOpens(
   runtime: PluginRuntime,
 ): Promise<PendingDiscussionOpen[]> {
@@ -210,7 +183,6 @@ export function listPendingDiscussionOpens(
   );
 }
 
-/** Stops destination-wide quarantine after the exact remote channel is known. */
 export function clearPendingDiscussionOpen(params: {
   runtime: PluginRuntime;
   sessionKey: string;

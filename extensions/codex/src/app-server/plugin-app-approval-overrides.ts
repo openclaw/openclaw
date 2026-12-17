@@ -1,7 +1,6 @@
 import type { CodexPluginOwnedApp } from "./plugin-inventory.js";
 import { isJsonObject, type JsonObject } from "./protocol.js";
 
-/** Projects ask approvals into the native session layer without changing saved settings. */
 export function buildCodexAppApprovalOverrides(
   config: Record<string, unknown>,
   app: Pick<CodexPluginOwnedApp, "id" | "approvalOverrideToolConfigKeys">,
@@ -13,8 +12,6 @@ export function buildCodexAppApprovalOverrides(
   }
   const overrides: JsonObject = {};
   const keys = app.approvalOverrideToolConfigKeys;
-  // Link and tool policy outrank app defaults. Session overlays survive native
-  // user-config reloads; durable writes cannot acknowledge every loaded thread.
   for (const [section, fields] of [
     ["tools", { approval_mode: "auto" }],
     ["links", { approvals_reviewer: "user", default_tools_approval_mode: "auto" }],
@@ -23,20 +20,15 @@ export function buildCodexAppApprovalOverrides(
     if (!isJsonObject(entries)) {
       continue;
     }
-    const projected: Array<[string, JsonObject]> = [];
-    for (const [name, value] of Object.entries(entries).toSorted(([left], [right]) =>
-      left.localeCompare(right),
-    )) {
-      if (!isJsonObject(value) || (section === "tools" && keys && !keys.includes(name))) {
-        continue;
-      }
-      if (
-        Object.keys(fields).some((field) => value[field] !== undefined && value[field] !== null)
-      ) {
-        // Merge only approval fields, preserving native disabled tools and other settings.
-        projected.push([name, fields]);
-      }
-    }
+    const projected = Object.entries(entries)
+      .toSorted(([left], [right]) => left.localeCompare(right))
+      .filter(
+        ([name, value]) =>
+          isJsonObject(value) &&
+          (section !== "tools" || !keys || keys.includes(name)) &&
+          Object.keys(fields).some((field) => value[field] !== undefined && value[field] !== null),
+      )
+      .map(([name]): [string, JsonObject] => [name, fields]);
     if (projected.length > 0) {
       overrides[section] = Object.fromEntries(projected);
     }

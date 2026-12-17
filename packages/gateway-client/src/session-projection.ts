@@ -1,6 +1,5 @@
-/** Browser-safe identity and replay rules shared by Gateway conversation clients. */
-
 import { asNullableRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeNullableString as readNonemptyString } from "@openclaw/normalization-core/string-coerce";
 import {
   canRecoverSessionProjectionFinal,
   hasSessionProjectionAcceptedFinal,
@@ -22,11 +21,11 @@ import {
   normalizeSessionProjectionRunId,
   readAssistantStreamSegmentIdentity,
   sameAssistantPersistenceReceipt,
-  readSessionProjectionString as readNonemptyString,
   type SessionMessageEnvelope,
   type SessionMessageIdentity,
   type SessionProjectionEntry,
 } from "./session-projection-message-identity.js";
+import { insertSessionProjectionEntry as insertEntry } from "./session-projection-order.js";
 import { retainSessionProjectionRuns } from "./session-projection-run-retention.js";
 export {
   hasSessionProjectionAcceptedFinal,
@@ -78,6 +77,7 @@ export type SessionProjectionRunStatus =
 export type SessionProjectionRun = {
   runId: string;
   seq?: number;
+  eventSeq?: number;
   status: SessionProjectionRunStatus;
   message?: unknown;
   acceptedFinalMessageIdentities?: readonly string[];
@@ -88,6 +88,7 @@ export type SessionProjectionRun = {
   stopReason?: string;
   errorKind?: string;
   errorMessage?: string;
+  suppressErrorNotice?: boolean;
 };
 
 export type SessionProjectionState = {
@@ -129,7 +130,7 @@ export type SessionProjectionEvent = ScopedSessionProjectionEvent &
         previousRunId?: string;
       }
     | { type: "sendFailed"; runId: string }
-    | { type: "runDelta"; runId: string; seq?: number; message?: unknown }
+    | { type: "runDelta"; runId: string; seq?: number; eventSeq?: number; message?: unknown }
     | (Omit<SessionProjectionRun, "acceptedFinalMessageIdentities"> & {
         type: "runTerminal";
         status: Exclude<SessionProjectionRunStatus, "streaming">;
@@ -199,7 +200,6 @@ function entryMatches(
 ): boolean {
   const leftSegment = readAssistantStreamSegmentIdentity(left.message);
   const rightSegment = readAssistantStreamSegmentIdentity(right.message);
-  // One transcript row can contain separate commentary and tool display parts.
   if (leftSegment?.itemId !== rightSegment?.itemId) {
     return false;
   }
@@ -207,6 +207,19 @@ function entryMatches(
     return true;
   }
   if (sameAssistantPersistenceReceipt(left.identity, right.identity)) {
+    return true;
+  }
+  if (
+    left.identity?.role === "user" &&
+    right.identity?.role === "user" &&
+    !left.identity.isImported &&
+    !right.identity.isImported &&
+    left.identity.idempotencyKey &&
+    right.identity.idempotencyKey &&
+    left.identity.sendId === right.identity.sendId &&
+    ((!left.identity.id && left.identity.sequence === null) ||
+      (!right.identity.id && right.identity.sequence === null))
+  ) {
     return true;
   }
   if (
@@ -230,8 +243,6 @@ function entryMatches(
   ) {
     const durableSegment = durableEntry === left ? leftSegment : rightSegment;
     const provisionalSegment = durableEntry === left ? rightSegment : leftSegment;
-    // Terminal cleanup can materialize commentary before cursor history catches up.
-    // Adopt its exact item/run without joining distinct durable rows or equal prose.
     if (
       provisionalEntry.identity.sequence === null &&
       durableSegment?.runId &&
@@ -240,17 +251,10 @@ function entryMatches(
     ) {
       return true;
     }
-    // Commentary and tool continuations cannot own an unkeyed final answer.
     if (
       provisionalEntry.live &&
       !durableSegment &&
       !isSessionProjectionToolContinuation(durableEntry.message) &&
-      // Admitting a text-only toolUse-persisted final must not let it merge
-      // with a *different* same-run answer in either direction: the kept side
-      // suppresses or replaces the other without any content comparison
-      // downstream. Scope the content requirement to that newly admitted
-      // class only; pre-existing matches (identity promotions, non-toolUse
-      // rows) keep their established semantics.
       (!isToolUsePersistedFinalRow(durableEntry.message) ||
         readFinalContentIdentity(durableEntry.message) ===
           readFinalContentIdentity(provisionalEntry.message)) &&
@@ -282,7 +286,6 @@ function entryMatches(
     persisted.sequence !== null &&
     persisted.sequence === observed.sequence
   ) {
-    // Only current-scope history can promote an observed native sequence.
     return true;
   }
   if (left.pending && right.pending) {
@@ -317,48 +320,6 @@ function withEntries(
   return { ...state, entries, messages: entries.map((entry) => entry.message) };
 }
 
-function insertEntry(
-  entries: readonly SessionProjectionEntry[],
-  incoming: SessionProjectionEntry,
-  runs?: Readonly<Record<string, SessionProjectionRun>>,
-): SessionProjectionEntry[] {
-  const sequence = incoming.identity?.sequence;
-  let nextIndex =
-    sequence === undefined || sequence === null
-      ? -1
-      : entries.findIndex((entry) => {
-          const candidate = entry.identity?.sequence;
-          return candidate !== undefined && candidate !== null && candidate > sequence;
-        });
-  if (sequence !== undefined && sequence !== null && nextIndex < 0) {
-    nextIndex = entries.length;
-  }
-  if (incoming.identity?.role === "user" && incoming.identity.runId) {
-    const runId = incoming.identity.runId;
-    const terminalMessage = runs?.[runId]?.message;
-    const belongsToRun = (entry: SessionProjectionEntry) =>
-      entry.identity?.role === "assistant" &&
-      (entry.identity.runId === runId || entry.message === terminalMessage);
-    if (sequence !== undefined && sequence !== null) {
-      // A run can deliver several replies before its prompt. Move every early
-      // unsequenced reply together; durable sequence always wins over run ownership.
-      const before: SessionProjectionEntry[] = [];
-      const replies: SessionProjectionEntry[] = [];
-      for (const entry of entries.slice(0, nextIndex)) {
-        (entry.identity?.sequence === null && belongsToRun(entry) ? replies : before).push(entry);
-      }
-      return [...before, incoming, ...replies, ...entries.slice(nextIndex)];
-    }
-    const terminalIndex = entries.findIndex(belongsToRun);
-    if (terminalIndex >= 0 && (nextIndex < 0 || terminalIndex < nextIndex)) {
-      nextIndex = terminalIndex;
-    }
-  }
-  return nextIndex < 0
-    ? [...entries, incoming]
-    : [...entries.slice(0, nextIndex), incoming, ...entries.slice(nextIndex)];
-}
-
 export function projectLiveSessionMessage(
   initialState: SessionProjectionState,
   message: unknown,
@@ -385,10 +346,6 @@ export function projectLiveSessionMessage(
     const durable = existing.identity?.id ? existing : incoming.identity.id ? incoming : null;
     const provisional = durable === existing ? incoming : existing;
     if (durable && isToolUsePersistedFinalRow(durable.message)) {
-      // Exact durable identities and persistence receipts never need inference.
-      // For provisional adoption,
-      // use the snapshot owner in both arrival orders, excluding the live copy
-      // itself from the history that can contradict the terminal position.
       const history = state.entries.filter((entry) => entry !== provisional);
       const snapshot = durable === incoming ? insertEntry(history, durable) : history;
       const runId = provisional.identity?.runId;
@@ -398,8 +355,6 @@ export function projectLiveSessionMessage(
         return withEntries(state, insertEntry(state.entries, incoming, state.runs));
       }
       if (terminalMatch.inferred && durable.identity && runId && run) {
-        // Keep the original live entry until authoritative history confirms
-        // the inference or restores it after revealing a later assistant row.
         const inferredSnapshotTerminal = { entry: provisional, matchedIdentity: durable.identity };
         state = {
           ...state,
@@ -416,8 +371,6 @@ export function projectLiveSessionMessage(
     return state;
   }
   if (!existing.pending && existing.identity?.id && !incoming.identity.id) {
-    // A terminal projection carries no transcript identity; adopting it over the
-    // durable row would lose the ID every later snapshot reconciles against.
     return state;
   }
   if (
@@ -444,7 +397,6 @@ export function projectLiveSessionMessage(
   return withEntries(state, state.entries.toSpliced(existingIndex, 1, incoming));
 }
 
-/** Only observed live events and this client's pending turns may survive an older snapshot. */
 export function reconcileSessionProjectionSnapshot(
   state: SessionProjectionState,
   messages: readonly unknown[],
@@ -482,7 +434,6 @@ export function reconcileSessionProjectionSnapshot(
         current.identity?.runId &&
         run
       ) {
-        // Tentative history matches retain their original live ordering until confirmed.
         runs[current.identity.runId] = {
           ...run,
           inferredSnapshotTerminal: {
@@ -500,7 +451,6 @@ export function reconcileSessionProjectionSnapshot(
     if (!inferred) {
       continue;
     }
-    // Removal and visibility policy retire a candidate; neither contradicts its identity.
     const candidateRemains = entries.some((entry) =>
       sameTranscriptIdentity(entry.identity, inferred.matchedIdentity),
     );
@@ -528,7 +478,9 @@ function updateRun(
   state: SessionProjectionState,
   incoming: SessionProjectionRun,
 ): SessionProjectionState {
-  const incomingErrorMessage = readNonemptyString(incoming.errorMessage);
+  const incomingErrorMessage = incoming.suppressErrorNotice
+    ? null
+    : readNonemptyString(incoming.errorMessage);
   const incomingSeq =
     typeof incoming.seq === "number" && Number.isSafeInteger(incoming.seq) && incoming.seq >= 0
       ? incoming.seq
@@ -536,11 +488,12 @@ function updateRun(
   const normalizedIncoming = { ...incoming, seq: incomingSeq };
   if (incomingErrorMessage) {
     normalizedIncoming.errorMessage = incomingErrorMessage;
+  } else if (incoming.suppressErrorNotice) {
+    normalizedIncoming.errorMessage = undefined;
   } else {
     delete normalizedIncoming.errorMessage;
   }
   const current = state.runs[incoming.runId];
-  // Only newer run-event order can distinguish resumed output from buffered stale deltas.
   const resumesErrorProjection =
     current?.status === "error" &&
     incoming.status === "streaming" &&
@@ -561,16 +514,18 @@ function updateRun(
       canAcceptFinal &&
       incomingFinalIdentity !== null &&
       !hasSessionProjectionAcceptedFinal(current, incoming.message);
-    // Distinct valid finals are remembered; the first delivered reply remains immutable.
     const recoverMessage = acceptFinal && !currentHasDisplayableMessage;
     const recoverError =
-      readNonemptyString(current.errorMessage) === null && incomingErrorMessage !== null;
+      !current.suppressErrorNotice &&
+      readNonemptyString(current.errorMessage) === null &&
+      incomingErrorMessage !== null;
     const updateTerminalSequence =
       incoming.status !== "streaming" &&
       (incomingSeq === undefined
         ? current.seq !== undefined
         : current.seq === undefined || incomingSeq > current.seq);
-    if (!acceptFinal && !recoverError && !updateTerminalSequence) {
+    const suppressError = incoming.suppressErrorNotice === true && !current.suppressErrorNotice;
+    if (!acceptFinal && !recoverError && !updateTerminalSequence && !suppressError) {
       return state;
     }
     const firstFinalIdentity = readSessionProjectionFinalMessageIdentity(current.message);
@@ -582,6 +537,7 @@ function updateRun(
         ...state.runs,
         [incoming.runId]: {
           ...current,
+          ...(suppressError ? { suppressErrorNotice: true, errorMessage: undefined } : {}),
           ...(updateTerminalSequence ? { seq: incomingSeq } : {}),
           ...(recoverMessage ? { message: incoming.message } : {}),
           ...(acceptFinal && incomingFinalIdentity
@@ -616,7 +572,6 @@ function updateRun(
         ),
       )
     : state;
-  // Completing a previously active run moves it behind older completed diagnostics.
   const previousRuns =
     current && current.status === "streaming" && incoming.status !== "streaming"
       ? Object.fromEntries(Object.entries(state.runs).filter(([runId]) => runId !== incoming.runId))
@@ -625,34 +580,31 @@ function updateRun(
     incoming.status === "completed" || incoming.status === "yielded"
       ? readSessionProjectionFinalMessageIdentity(incoming.message)
       : null;
+  const runs = {
+    ...previousRuns,
+    [incoming.runId]: {
+      ...(resumesErrorProjection ? {} : current),
+      ...normalizedIncoming,
+      ...(acceptedFinalIdentity ? { acceptedFinalMessageIdentities: [acceptedFinalIdentity] } : {}),
+      ...(!resumesErrorProjection &&
+      incoming.message === undefined &&
+      current?.message !== undefined
+        ? { message: current.message }
+        : {}),
+    },
+  };
   return {
     ...resumedState,
-    runs: retainSessionProjectionRuns({
-      ...previousRuns,
-      [incoming.runId]: {
-        ...(resumesErrorProjection ? {} : current),
-        ...normalizedIncoming,
-        ...(acceptedFinalIdentity
-          ? { acceptedFinalMessageIdentities: [acceptedFinalIdentity] }
-          : {}),
-        ...(!resumesErrorProjection &&
-        incoming.message === undefined &&
-        current?.message !== undefined
-          ? { message: current.message }
-          : {}),
-      },
-    }),
+    runs: current?.status === incoming.status ? runs : retainSessionProjectionRuns(runs),
   };
 }
 
-/** Reduces durable events, snapshots, and transport lifecycle without client-specific policy. */
 export function reduceSessionProjection(
   state: SessionProjectionState,
   event: SessionProjectionEvent,
 ): SessionProjectionState {
   const scope = readEventScope(event);
   if (event.type === "snapshotLoaded") {
-    // A delayed response cannot switch this reducer back into a reset or abandoned epoch.
     return scopesMatch(state.scope, scope)
       ? reconcileSessionProjectionSnapshot(state, event.messages, scope, event.options)
       : state;
@@ -676,8 +628,6 @@ export function reduceSessionProjection(
         return state;
       }
       const seed = state.entries.find((entry) => entry.message === event.message);
-      // Explicit send ownership may promote its same native seed. Durable and
-      // imported rows stay authoritative so send failure cannot remove them.
       if (
         seed &&
         !seed.pending &&
@@ -700,7 +650,6 @@ export function reduceSessionProjection(
       const runId = normalizeSessionProjectionRunId(event.idempotencyKey ?? event.runId);
       const previousRunId = normalizeSessionProjectionRunId(event.previousRunId);
       if (!runId || !previousRunId || previousRunId === runId) {
-        // An acknowledgement is not transcript evidence; retain pending until persistence.
         return state;
       }
       let changed = false;
@@ -730,7 +679,9 @@ export function reduceSessionProjection(
         runId: event.runId,
         seq: event.seq,
         status: "streaming",
-        ...(event.message === undefined ? {} : { message: event.message }),
+        ...(event.message === undefined
+          ? {}
+          : { message: event.message, eventSeq: event.eventSeq }),
       });
     case "runTerminal":
       return updateRun(state, {
@@ -740,12 +691,14 @@ export function reduceSessionProjection(
         ...(event.message === undefined ? {} : { message: event.message }),
         ...(event.stopReason === undefined ? {} : { stopReason: event.stopReason }),
         ...(event.errorKind === undefined ? {} : { errorKind: event.errorKind }),
+        ...(event.suppressErrorNotice === undefined
+          ? {}
+          : { suppressErrorNotice: event.suppressErrorNotice }),
         ...(event.errorMessage === undefined ? {} : { errorMessage: event.errorMessage }),
       });
     case "transportGap":
       return state.hasTransportGap ? state : { ...state, hasTransportGap: true };
     case "reconnected":
-      // A successful reconnect cannot clear a known gap before authoritative history arrives.
       return state;
     default:
       return state;

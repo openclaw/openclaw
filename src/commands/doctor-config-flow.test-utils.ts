@@ -1,4 +1,3 @@
-// Doctor config-flow test utilities share mock input symbols and config fixtures across repair suites.
 import type { ConfigIncludeOwnership } from "../config/includes.js";
 
 const DOCTOR_CONFIG_TEST_INPUT = Symbol.for("openclaw.doctorConfigFlow.testInput");
@@ -44,9 +43,6 @@ function shouldUseCompatPreflight(path: ReadonlyArray<string>, value: unknown): 
     joined === "gateway.bind" ||
     joined === "hooks.internal.handlers"
   ) {
-    return true;
-  }
-  if (joined === "channels.telegram.groupMentionsOnly") {
     return true;
   }
   if (

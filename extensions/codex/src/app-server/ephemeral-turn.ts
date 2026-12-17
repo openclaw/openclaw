@@ -4,13 +4,11 @@ import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce
 import { isTerminalTurnStatus, readCodexNotificationItem } from "./attempt-notifications.js";
 import type { CodexAppServerClient } from "./client.js";
 import { CodexUsageProjection } from "./event-projector-usage.js";
-import { readCodexTurnCompletedNotification } from "./protocol-validators.js";
 import { isJsonObject, type CodexThreadItem, type CodexTurn, type JsonObject } from "./protocol.js";
 import { getCodexAppServerTurnRouter, type CodexThreadRouteReservation } from "./turn-router.js";
 
 type RouteHandlers = Parameters<CodexThreadRouteReservation["activate"]>[0];
 
-/** One ephemeral turn; the client router owns correlation, buffering and request lifetime. */
 export class CodexEphemeralTurn {
   readonly route: CodexThreadRouteReservation;
   private readonly completion = createDeferred<void>();
@@ -56,10 +54,11 @@ export class CodexEphemeralTurn {
             }
           } else if (notification.method === "rawResponse/completed") {
             this.usage.record(params);
+          } else if (notification.method === "thread/tokenUsage/updated") {
+            this.usage.recordThread(params);
           } else if (notification.method === "turn/completed") {
-            const completed = readCodexTurnCompletedNotification(params);
-            if (completed) {
-              this.turn = completed.turn;
+            if (notification.completedTurn) {
+              this.turn = notification.completedTurn;
               this.completion.resolve();
             }
           } else if (notification.method === "error") {
@@ -73,7 +72,6 @@ export class CodexEphemeralTurn {
         await options.onNotification?.(notification, scope);
       },
     });
-    // Reserve and arm synchronously before turn/start can emit requests or notifications.
     this.route.armTurn();
   }
 
@@ -93,8 +91,6 @@ export class CodexEphemeralTurn {
       this.turn = turn;
       this.completion.resolve();
     }
-    // Binding drains early notifications, including async progress callbacks;
-    // its wait belongs to the same deadline and cancellation owner as completion.
     const completion = this.route
       .bindTurn(turn.id, { completed: isTerminalTurnStatus(turn.status) })
       .then(() => this.completion.promise);
@@ -112,8 +108,6 @@ export class CodexEphemeralTurn {
               reject(abortError());
             }
           };
-          // A completed route may close before projection finishes. Keep the caller's
-          // later abort observable instead of consuming it through an already-fired any().
           for (const signal of signals) {
             signal.addEventListener("abort", abort, { once: true });
             if (signal.aborted) {
@@ -137,7 +131,6 @@ export class CodexEphemeralTurn {
     for (const item of this.turn?.items ?? []) {
       items.set(item.id, item);
     }
-    // /btw has shipped last-answer semantics; bounded media/finalizer turns join all answers.
     const messages = (
       this.options.textMode === "last" ? (this.turn?.items ?? []) : [...items.values()]
     )

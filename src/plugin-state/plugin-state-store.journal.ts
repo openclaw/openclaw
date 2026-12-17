@@ -55,7 +55,6 @@ function serializeJournalValue(value: unknown): string {
   });
 }
 
-/** Capture caller data before worker admission; allocation owns the sequence field. */
 export function preparePluginStateJournalValue(value: Record<string, unknown>): string {
   if (!isRecord(value) || Object.hasOwn(value, "sequence")) {
     throw journalValueErrors.invalid(
@@ -79,50 +78,27 @@ function readCursorSequence(valueJson: string): number | undefined {
   }
 }
 
-function prepareSequencedEntry(params: PluginStateSequencedJournalParams, sequence: number) {
-  const fields: unknown = JSON.parse(params.journalValueJson);
-  if (!isRecord(fields)) {
-    throw journalValueErrors.invalid(
-      "Plugin state journal value must be an object without a sequence field.",
-    );
-  }
-  const journalKey = validatePluginStoreKey({
-    value: `${params.journalKeyPrefix}${sequence.toString().padStart(16, "0")}`,
-    label: "plugin state",
-    errors: { invalid: journalValueErrors.invalid, limit: journalValueErrors.invalid },
-  });
-  return {
-    cursorValueJson: serializeJournalValue({ kind: "cursor", lastSequence: sequence }),
-    journalKey,
-    journalValueJson: serializeJournalValue({ ...fields, sequence }),
-  };
-}
-
-/** The worker owns the transaction containing allocation, both writes, and retention. */
 export function registerPluginStateSequencedJournalEntryInDatabase(
   store: PluginStateDatabase,
   params: PluginStateSequencedJournalParams,
 ): number {
   const now = Date.now();
-  deleteExpiredPluginStateEntries(store.db, now, {
+  const cursorScope = {
     pluginId: params.pluginId,
     namespace: params.cursorNamespace,
-  });
-  deleteExpiredPluginStateEntries(store.db, now, {
+    maxEntries: params.cursorMaxEntries,
+  };
+  const journalScope = {
     pluginId: params.pluginId,
     namespace: params.journalNamespace,
-  });
-  const cursor = selectPluginStateEntry(store.db, {
-    pluginId: params.pluginId,
-    namespace: params.cursorNamespace,
-    key: params.cursorKey,
-    now,
-  });
+    maxEntries: params.journalMaxEntries,
+  };
+  deleteExpiredPluginStateEntries(store.db, now, cursorScope);
+  deleteExpiredPluginStateEntries(store.db, now, journalScope);
+  const cursor = selectPluginStateEntry(store.db, { ...cursorScope, key: params.cursorKey, now });
   const cursorSequence = cursor ? readCursorSequence(cursor.value_json) : undefined;
-  // Cursor eviction must not let an admitted append reuse a retained sequence.
   const tail = selectPluginStateEntriesInKeyRange(store.db, {
-    pluginId: params.pluginId,
-    namespace: params.journalNamespace,
+    ...journalScope,
     ...params.journalKeyRange,
     limit: 1,
     order: "desc",
@@ -154,10 +130,22 @@ export function registerPluginStateSequencedJournalEntryInDatabase(
   if (!Number.isSafeInteger(sequence)) {
     throw new RangeError("Plugin state journal sequence exhausted safe integer range");
   }
-  const prepared = prepareSequencedEntry(params, sequence);
+  const fields: unknown = JSON.parse(params.journalValueJson);
+  if (!isRecord(fields)) {
+    throw journalValueErrors.invalid(
+      "Plugin state journal value must be an object without a sequence field.",
+    );
+  }
+  const journalKey = validatePluginStoreKey({
+    value: `${params.journalKeyPrefix}${sequence.toString().padStart(16, "0")}`,
+    label: "plugin state",
+    invalid: journalValueErrors.invalid,
+  });
+  const cursorValueJson = serializeJournalValue({ kind: "cursor", lastSequence: sequence });
+  const journalValueJson = serializeJournalValue({ ...fields, sequence });
   if (
-    prepared.journalKey < params.journalKeyRange.keyStartInclusive ||
-    prepared.journalKey >= params.journalKeyRange.keyEndExclusive
+    journalKey < params.journalKeyRange.keyStartInclusive ||
+    journalKey >= params.journalKeyRange.keyEndExclusive
   ) {
     throw createPluginStateError({
       code: "PLUGIN_STATE_INVALID_INPUT",
@@ -166,9 +154,8 @@ export function registerPluginStateSequencedJournalEntryInDatabase(
     });
   }
   const existingJournalEntry = hasPluginStateEntry(store.db, {
-    pluginId: params.pluginId,
-    namespace: params.journalNamespace,
-    key: prepared.journalKey,
+    ...journalScope,
+    key: journalKey,
     now,
   });
   if (existingJournalEntry) {
@@ -182,19 +169,16 @@ export function registerPluginStateSequencedJournalEntryInDatabase(
   upsertPluginStateEntry(
     store.db,
     bindPluginStateEntry({
-      pluginId: params.pluginId,
-      namespace: params.cursorNamespace,
+      ...cursorScope,
       key: params.cursorKey,
-      valueJson: prepared.cursorValueJson,
+      valueJson: cursorValueJson,
       createdAt: now,
       expiresAt: null,
     }),
   );
   enforcePostRegisterLimits({
     store,
-    pluginId: params.pluginId,
-    namespace: params.cursorNamespace,
-    maxEntries: params.cursorMaxEntries,
+    ...cursorScope,
     overflowPolicy: "evict-oldest",
     now,
     protectedKey: params.cursorKey,
@@ -202,13 +186,11 @@ export function registerPluginStateSequencedJournalEntryInDatabase(
   upsertPluginStateEntry(
     store.db,
     bindPluginStateEntry({
-      pluginId: params.pluginId,
-      namespace: params.journalNamespace,
-      key: prepared.journalKey,
-      valueJson: prepared.journalValueJson,
+      ...journalScope,
+      key: journalKey,
+      valueJson: journalValueJson,
       createdAt: allocatePluginStateNamespaceCreatedAt(store.db, {
-        pluginId: params.pluginId,
-        namespace: params.journalNamespace,
+        ...journalScope,
         now,
       }),
       expiresAt: null,
@@ -216,12 +198,10 @@ export function registerPluginStateSequencedJournalEntryInDatabase(
   );
   enforcePostRegisterLimits({
     store,
-    pluginId: params.pluginId,
-    namespace: params.journalNamespace,
-    maxEntries: params.journalMaxEntries,
+    ...journalScope,
     overflowPolicy: "evict-oldest",
     now,
-    protectedKey: prepared.journalKey,
+    protectedKey: journalKey,
   });
   return sequence;
 }

@@ -99,9 +99,7 @@ try {
   supportsBareOnResolve =
     ((await import(bareOnResolveProbe)) as { supported?: boolean }).supported === true &&
     sawBareOnResolve;
-} catch {
-  // Remove this capability gate after oven-sh/bun#42939 ships in Bun.
-}
+} catch {}
 
 try {
   const previousJsx = process.env.JITI_JSX;
@@ -118,8 +116,10 @@ try {
       });
       const instance = createInstance(directory, false, entry);
       const loaded = instance.loadModule(path.join(directory, entry)) as { value: string[][] };
+      assert.ok(Array.isArray(loaded.value), extension);
+      assert.ok(loaded.value.every(Array.isArray), extension);
       assert.deepEqual(
-        loaded.value,
+        Array.from(loaded.value, (row) => Array.from(row)),
         [
           ["demo", "ready"],
           ["helper", "ready"],
@@ -153,7 +153,6 @@ try {
   assert.throws(() => first.instance.loadModule(path.join(root, "hardlinked.ts")), /hardlinked/);
   retained = first.instance.retainConsumer();
 
-  // Reload prepares the replacement before retiring the existing instance.
   write("after");
   const second = load();
   assert.equal(second.entry.value, "after", "reload must evaluate the edited entry");

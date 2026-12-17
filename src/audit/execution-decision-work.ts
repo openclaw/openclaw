@@ -1,5 +1,4 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-/** Private, bounded decision work projected by the canonical audit writer. */
 import { validateDecisionReceiptV1 } from "../../packages/gateway-protocol/src/audit-run-validators.js";
 import type { DecisionReceiptV1 } from "../../packages/gateway-protocol/src/schema/audit-run.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -67,11 +66,13 @@ function parseRawRef<TNamespace extends string>(params: {
 function buildReceipt(params: {
   token: ExecutionIdentityAdmissionToken;
   receipt: ExecutionDecisionReceiptFacts;
+  representedSubject?: DecisionReceiptV1["representedSubject"];
   resourceRef?: string;
   targetRef?: string;
 }): DecisionReceiptV1 {
   return {
     ...params.receipt,
+    ...(params.representedSubject ? { representedSubject: params.representedSubject } : {}),
     contextId: params.token.contextId,
     executionId: params.token.executionId,
     runId: params.token.runId,
@@ -83,7 +84,6 @@ function buildReceipt(params: {
   };
 }
 
-/** Revalidate closed work before queue cloning, key access, or database access. */
 export function parseExecutionDecisionWork(value: unknown): ExecutionDecisionWork {
   if (
     !isClosedPayloadRecord(value) ||
@@ -110,10 +110,34 @@ export function parseExecutionDecisionWork(value: unknown): ExecutionDecisionWor
   const token = parseExecutionIdentityAdmissionToken(value.token);
   let refs: ExecutionDecisionWork["refs"];
   if (value.refs !== undefined) {
-    if (!isClosedPayloadRecord(value.refs) || !hasOnlyKeys(value.refs, ["resource", "target"])) {
+    if (
+      !isClosedPayloadRecord(value.refs) ||
+      !hasOnlyKeys(value.refs, ["resource", "target", "representedSubject"])
+    ) {
       throw new Error("execution decision work violates its bounded ref contract");
     }
+    const subject = value.refs.representedSubject;
+    let representedSubject: NonNullable<ExecutionDecisionWork["refs"]>["representedSubject"];
+    if (subject !== undefined) {
+      if (
+        !isClosedPayloadRecord(subject) ||
+        !hasOnlyKeys(subject, ["state", "kind", "rawPrincipalRef"]) ||
+        subject.state !== "present" ||
+        subject.kind !== "person" ||
+        typeof subject.rawPrincipalRef !== "string" ||
+        subject.rawPrincipalRef.length < 1 ||
+        subject.rawPrincipalRef.length > EXECUTION_DECISION_RAW_REF_MAX_LENGTH
+      ) {
+        throw new Error("execution decision work violates its represented subject contract");
+      }
+      representedSubject = {
+        state: "present",
+        kind: "person",
+        rawPrincipalRef: subject.rawPrincipalRef,
+      };
+    }
     refs = {
+      ...(representedSubject ? { representedSubject } : {}),
       ...(value.refs.resource !== undefined
         ? {
             resource: parseRawRef({
@@ -155,7 +179,6 @@ export function parseExecutionDecisionWork(value: unknown): ExecutionDecisionWor
   };
 }
 
-/** Project raw private refs at the audit owner, then persist only the bounded receipt. */
 export function processExecutionDecisionWorkInDatabase(
   value: unknown,
   options: OpenClawStateDatabaseOptions & { database: OpenClawStateDatabase },
@@ -178,8 +201,34 @@ export function processExecutionDecisionWorkInDatabase(
         value: work.refs.target.value,
       })
     : undefined;
+  const representedSubject = work.refs?.representedSubject;
+  const domainRef = representedSubject
+    ? pseudonymizeExecutionIdentityRef({
+        db,
+        kind: "domain",
+        scope: "gateway-cell",
+        value: "gateway-cell",
+      })
+    : undefined;
   const receipt = buildReceipt({
     token: work.token,
+    ...(representedSubject && domainRef
+      ? {
+          representedSubject: {
+            state: "present",
+            principal: {
+              kind: "person",
+              domainRef,
+              principalRef: pseudonymizeExecutionIdentityRef({
+                db,
+                kind: "principal",
+                scope: `${domainRef}:person`,
+                value: representedSubject.rawPrincipalRef,
+              }),
+            },
+          },
+        }
+      : {}),
     receipt: work.receipt,
     ...(resourceRef ? { resourceRef } : {}),
     ...(targetRef ? { targetRef } : {}),
@@ -190,7 +239,6 @@ export function processExecutionDecisionWorkInDatabase(
   return recordExecutionDecisionFactInDatabase(receipt, options);
 }
 
-/** Install the current process writer sink; callers never create a second writer. */
 export function configureExecutionDecisionWorkSink(sink: ExecutionDecisionWorkSink): () => void {
   state.sink = sink;
   return () => {
@@ -200,7 +248,6 @@ export function configureExecutionDecisionWorkSink(sink: ExecutionDecisionWorkSi
   };
 }
 
-/** Offer one private work item to the lifecycle-owned FIFO. */
 export function recordExecutionDecisionWork(work: ExecutionDecisionWork): boolean {
   return state.sink?.(work) ?? false;
 }

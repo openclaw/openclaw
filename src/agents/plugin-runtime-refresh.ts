@@ -1,19 +1,20 @@
-import { AsyncLocalStorage } from "node:async_hooks";
-import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { AsyncContext } from "../shared/async-context.js";
+
+export type PluginRuntimeRefreshSource = "tool" | "reload";
 
 type Refresh = {
   active: boolean;
   holds: number;
   consumer?: () => boolean;
   requested: boolean;
+  source?: PluginRuntimeRefreshSource;
+  stillWanted?: () => boolean;
+  stopped?: boolean;
+  getSupersededRuntimeRetries?: () => number;
 };
 
-const refreshScope = resolveGlobalSingleton(
-  Symbol.for("openclaw.agentPluginRuntimeRefresh"),
-  () => new AsyncLocalStorage<Refresh>(),
-);
+const refreshScope = new AsyncContext<Refresh>(Symbol.for("openclaw.agentPluginRuntimeRefresh"));
 
-/** Captured host control survives plugin callbacks without becoming run authority. */
 export function captureAgentPluginRuntimeRefresh() {
   const owner = refreshScope.getStore();
   return {
@@ -22,14 +23,41 @@ export function captureAgentPluginRuntimeRefresh() {
         owner.consumer = isCurrent;
       }
     },
-    request: (): boolean => {
+    request: (
+      source: PluginRuntimeRefreshSource = "tool",
+      stillWanted?: () => boolean,
+    ): boolean => {
       if (!owner?.active || owner.consumer?.() !== true) {
         return false;
       }
       owner.requested = true;
+      owner.source = owner.source === "tool" ? "tool" : source;
+      owner.stillWanted = owner.source === "tool" ? undefined : stillWanted;
       return true;
     },
+    stopAtStep: (): boolean => {
+      if (!owner?.active || !owner.requested || owner.holds !== 0) {
+        return false;
+      }
+      if (owner.stillWanted && !owner.stillWanted()) {
+        owner.requested = false;
+        owner.source = undefined;
+        owner.stillWanted = undefined;
+        return false;
+      }
+      owner.stopped = true;
+      return true;
+    },
+    continuesAfterAttempt: (): boolean =>
+      owner?.active === true &&
+      owner.requested &&
+      owner.holds === 0 &&
+      (owner.source === "tool" || owner.stopped === true),
+    requestSource: () => (owner?.active ? owner.source : undefined),
     isRequested: () => owner?.active === true && owner.requested,
+    isOwned: () => owner?.active === true,
+    supersededRuntimeRetries: () =>
+      owner?.active === true ? (owner.getSupersededRuntimeRetries?.() ?? 0) : undefined,
     isPending: () => owner?.active === true && owner.requested && owner.holds === 0,
     hold: () => {
       if (!owner?.active) {
@@ -50,7 +78,7 @@ export function captureAgentPluginRuntimeRefresh() {
       }
     },
     assertCurrent: () => {
-      if (owner && (!owner.active || owner.requested)) {
+      if (owner && (!owner.active || (owner.requested && owner.source === "tool"))) {
         throw new Error(
           "Plugin runtime changed. Continue with the refreshed tool catalog; do not repeat completed actions.",
         );
@@ -59,20 +87,30 @@ export function captureAgentPluginRuntimeRefresh() {
   };
 }
 
-/** One visible run owns refresh requests across all of its prepared runtime generations. */
-export function createAgentPluginRuntimeRefresh() {
+export function createAgentPluginRuntimeRefresh(options?: {
+  getSupersededRuntimeRetries?: () => number;
+}) {
   let owner: Refresh | undefined;
   const close = () => {
     if (owner) {
       owner.active = false;
       owner.consumer = undefined;
       owner.requested = false;
+      owner.source = undefined;
+      owner.stillWanted = undefined;
+      owner.stopped = undefined;
+      owner.getSupersededRuntimeRetries = undefined;
     }
   };
   return {
     run: <T>(run: () => T): T => {
       close();
-      owner = { active: true, holds: 0, requested: false };
+      owner = {
+        active: true,
+        holds: 0,
+        requested: false,
+        getSupersededRuntimeRetries: options?.getSupersededRuntimeRetries,
+      };
       return refreshScope.run(owner, run);
     },
     close,

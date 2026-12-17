@@ -42,6 +42,7 @@ function resolveBundledPluginConfigEnablement(params: {
 
 export async function installBundledPluginSource(params: {
   snapshot: ConfigSnapshotForInstallPersist;
+  env?: NodeJS.ProcessEnv;
   rawSpec: string;
   bundledSource: BundledPluginSource;
   warning?: string;
@@ -52,7 +53,6 @@ export async function installBundledPluginSource(params: {
   applyRuntime?: Parameters<typeof persistPluginInstall>[0]["applyRuntime"];
   beforePersistentEffect?: Parameters<typeof persistPluginInstall>[0]["beforePersistentEffect"];
 }): Promise<{ pluginId: string; warnings: string[]; config: OpenClawConfig }> {
-  // Bundled plugins with required config are recorded but not enabled until config validates.
   const existingEntry = params.snapshot.config.plugins?.entries?.[params.bundledSource.pluginId];
   const configEnablement = resolveBundledPluginConfigEnablement({
     bundledSource: params.bundledSource,

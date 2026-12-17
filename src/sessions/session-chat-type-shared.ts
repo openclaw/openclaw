@@ -1,4 +1,3 @@
-// Shared session chat type helpers expose cross-module chat type classification.
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { parseAgentSessionKey } from "./session-key-utils.js";
 
@@ -43,7 +42,6 @@ export function parseCanonicalSessionPeerShape(
   scopedSessionKey: string,
 ): CanonicalSessionPeerShape | undefined {
   const parts = scopedSessionKey.split(":");
-  // A second agent wrapper is opaque plugin identity, never a channel route.
   if (parts[0] === "agent" || hasAmbiguousCanonicalSessionPeerShape(scopedSessionKey)) {
     return undefined;
   }
@@ -62,17 +60,11 @@ export function parseCanonicalSessionPeerShape(
     peerKind = parts[2];
     peerIdStart = 3;
   }
-  // Peer ids are opaque tails and may contain empty colon-delimited segments.
-  // Only the structural prefix and first peer-id segment must be present.
   if (!peerKind || !parts[peerIdStart]) {
     return undefined;
   }
   const chatType = peerKind === "direct" || peerKind === "dm" ? "direct" : peerKind;
   return { ...(channel ? { channel } : {}), chatType };
-}
-
-function deriveCanonicalSessionChatType(scopedSessionKey: string): SessionKeyChatType | undefined {
-  return parseCanonicalSessionPeerShape(scopedSessionKey)?.chatType;
 }
 
 function deriveBuiltInLegacySessionChatType(
@@ -93,13 +85,20 @@ function deriveBuiltInLegacySessionChatType(
   return undefined;
 }
 
-function deriveSessionChatTypeFromScopedKey(
-  scopedSessionKey: string,
+export function deriveSessionChatTypeFromKey(
+  sessionKey: string | undefined | null,
   deriveLegacySessionChatTypes: Array<
     (scopedSessionKey: string) => SessionKeyChatType | undefined
   > = [],
+  agentKeyRest?: string | null,
 ): SessionKeyChatType {
-  const canonical = deriveCanonicalSessionChatType(scopedSessionKey);
+  const raw = agentKeyRest?.toLowerCase() ?? normalizeLowercaseStringOrEmpty(sessionKey);
+  if (!raw) {
+    return "unknown";
+  }
+  const scopedSessionKey =
+    agentKeyRest === undefined ? (parseAgentSessionKey(raw)?.rest ?? raw) : raw;
+  const canonical = parseCanonicalSessionPeerShape(scopedSessionKey)?.chatType;
   if (canonical) {
     return canonical;
   }
@@ -114,21 +113,4 @@ function deriveSessionChatTypeFromScopedKey(
     }
   }
   return "unknown";
-}
-
-/**
- * Best-effort chat-type extraction from session keys across canonical and legacy formats.
- */
-export function deriveSessionChatTypeFromKey(
-  sessionKey: string | undefined | null,
-  deriveLegacySessionChatTypes: Array<
-    (scopedSessionKey: string) => SessionKeyChatType | undefined
-  > = [],
-): SessionKeyChatType {
-  const raw = normalizeLowercaseStringOrEmpty(sessionKey);
-  if (!raw) {
-    return "unknown";
-  }
-  const scoped = parseAgentSessionKey(raw)?.rest ?? raw;
-  return deriveSessionChatTypeFromScopedKey(scoped, deriveLegacySessionChatTypes);
 }

@@ -1,17 +1,17 @@
-// Openai tests cover tts plugin behavior.
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import {
-  finalizeDebugProxyCapture,
-  getDebugProxyCaptureStore,
-  initializeDebugProxyCapture,
+  createDebugProxyCaptureReaderAsync,
+  finalizeDebugProxyCaptureAsync,
+  initializeDebugProxyCaptureAsync,
 } from "openclaw/plugin-sdk/proxy-capture";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installDebugProxyTestResetHooks } from "../test-support/debug-proxy-env-test-helpers.js";
-import { createStreamingErrorResponse } from "../test-support/streaming-error-response.js";
-import { openaiTTS } from "./tts.js";
+import { createStreamingResponse } from "../test-support/streaming-error-response.js";
+import { buildOpenAISpeechProvider } from "./speech-provider.js";
 
-vi.mock("openclaw/plugin-sdk/ssrf-runtime", () => ({
+vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>()),
   fetchWithSsrFGuard: async ({
     url,
     init,
@@ -22,20 +22,28 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", () => ({
     response: await globalThis.fetch(url, init),
     release: vi.fn(async () => {}),
   }),
-  ssrfPolicyFromHttpBaseUrlAllowedHostname: () => undefined,
 }));
 
-function synthesize(overrides: Partial<Parameters<typeof openaiTTS>[0]> = {}) {
-  return openaiTTS({
+const speech = buildOpenAISpeechProvider();
+
+async function synthesize(
+  providerConfig: Parameters<typeof speech.synthesize>[0]["providerConfig"] = {},
+) {
+  const result = await speech.synthesize({
     text: "hello",
-    apiKey: "test-key",
-    baseUrl: "https://api.openai.com/v1",
-    model: "gpt-4o-mini-tts",
-    voice: "alloy",
-    responseFormat: "mp3",
+    cfg: {},
+    providerConfig: {
+      apiKey: "test-key",
+      baseUrl: "https://api.openai.com/v1",
+      model: "gpt-4o-mini-tts",
+      voice: "alloy",
+      responseFormat: "mp3",
+      ...providerConfig,
+    },
+    target: "audio-file",
     timeoutMs: 5_000,
-    ...overrides,
   });
+  return result.audioBuffer;
 }
 
 describe("openai tts", () => {
@@ -56,11 +64,9 @@ describe("openai tts", () => {
     await openClawState.cleanup();
   });
 
-  // Install after local teardown so the proxy snapshot is restored before the
-  // state helper removes its directory and restores the outer environment.
   const proxyReset = installDebugProxyTestResetHooks();
 
-  describe("openaiTTS diagnostics", () => {
+  describe("speech provider diagnostics", () => {
     it("adds OpenClaw attribution headers to native OpenAI speech requests", async () => {
       vi.stubEnv("OPENCLAW_VERSION", "2026.3.22");
       const fetchMock = vi.fn<typeof fetch>(
@@ -210,7 +216,7 @@ describe("openai tts", () => {
     });
 
     it("caps streamed audio responses instead of buffering oversized TTS output", async () => {
-      const streamed = createStreamingErrorResponse({
+      const streamed = createStreamingResponse({
         status: 200,
         chunkCount: 20,
         chunkSize: 1024,
@@ -219,15 +225,21 @@ describe("openai tts", () => {
       const fetchMock = vi.fn<typeof fetch>(async () => streamed.response);
       globalThis.fetch = fetchMock;
 
-      await expect(synthesize({ maxBytes: 2048 })).rejects.toThrow(
-        "OpenAI TTS audio response exceeds 2048 bytes",
-      );
+      await expect(
+        speech.synthesize({
+          text: "hello",
+          cfg: { agents: { defaults: { mediaMaxMb: 2048 / (1024 * 1024) } } },
+          providerConfig: { apiKey: "test-key" },
+          target: "audio-file",
+          timeoutMs: 5_000,
+        }),
+      ).rejects.toThrow("OpenAI TTS audio response exceeds 2048 bytes");
 
       expect(streamed.getReadCount()).toBeLessThan(20);
     });
 
     it("caps streamed non-JSON error reads instead of consuming full response bodies", async () => {
-      const streamed = createStreamingErrorResponse({
+      const streamed = createStreamingResponse({
         status: 503,
         chunkCount: 200,
         chunkSize: 1024,
@@ -250,26 +262,17 @@ describe("openai tts", () => {
         .fn<typeof fetch>()
         .mockResolvedValue(new Response(Buffer.from("audio-bytes"), { status: 200 }));
 
-      const store = getDebugProxyCaptureStore();
-      store.upsertSession({
-        id: "tts-session",
-        startedAt: Date.now(),
-        mode: "test",
-        sourceScope: "openclaw",
-        sourceProcess: "openclaw",
-      });
-
       await synthesize();
 
-      await vi.waitFor(() => {
-        const events = store.getSessionEvents("tts-session", 10);
-        expect(
-          events.some((event) => event.kind === "request" && event.host === "api.openai.com"),
-        ).toBe(true);
-        expect(
-          events.some((event) => event.kind === "response" && event.host === "api.openai.com"),
-        ).toBe(true);
-      });
+      await finalizeDebugProxyCaptureAsync();
+      const reader = createDebugProxyCaptureReaderAsync({ env: process.env });
+      const events = await reader.getSessionEvents("tts-session", 10);
+      expect(
+        events.some((event) => event.kind === "request" && event.host === "api.openai.com"),
+      ).toBe(true);
+      expect(
+        events.some((event) => event.kind === "response" && event.host === "api.openai.com"),
+      ).toBe(true);
     });
 
     it("does not double-capture TTS exchanges when the global fetch patch is installed", async () => {
@@ -281,23 +284,21 @@ describe("openai tts", () => {
         .fn<typeof fetch>()
         .mockResolvedValue(new Response(Buffer.from("audio-bytes"), { status: 200 }));
 
-      initializeDebugProxyCapture("test");
+      await initializeDebugProxyCaptureAsync("test");
 
       await synthesize();
 
-      const store = getDebugProxyCaptureStore();
-      let events: Array<Record<string, unknown>> = [];
       try {
-        await vi.waitFor(() => {
-          events = store
-            .getSessionEvents("tts-patched-session", 10)
-            .filter((event) => event.host === "api.openai.com");
-          expect(events).toHaveLength(2);
-        });
+        await finalizeDebugProxyCaptureAsync();
+        const reader = createDebugProxyCaptureReaderAsync({ env: process.env });
+        const events = (await reader.getSessionEvents("tts-patched-session", 10)).filter(
+          (event) => event.host === "api.openai.com",
+        );
+        expect(events).toHaveLength(2);
         const kinds = events.map((event) => String(event.kind)).toSorted();
         expect(kinds).toEqual(["request", "response"]);
       } finally {
-        finalizeDebugProxyCapture();
+        await finalizeDebugProxyCaptureAsync();
       }
     });
   });

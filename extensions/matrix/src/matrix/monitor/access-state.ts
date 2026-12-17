@@ -25,16 +25,14 @@ function normalizeMatrixEntry(raw?: string | null): string | null {
 
 const matrixIngressIdentity = defineStableChannelIngressIdentity({
   key: "sender-id",
+  authentication: "verified",
   normalize: normalizeMatrixEntry,
   matchEntry({ subject, entry }) {
     const senderId = subject.identifiers[0]?.value;
-    return (
-      entry.value === "*" ||
-      resolveMatrixAllowListMatch({
-        allowList: [entry.value],
-        userId: senderId ?? "",
-      }).allowed
-    );
+    return resolveMatrixAllowListMatch({
+      allowList: [entry.value],
+      userId: senderId ?? "",
+    }).allowed;
   },
 });
 
@@ -49,7 +47,7 @@ function resolveMatrixGroupIngress(params: {
   if (params.effectiveRoomUsers.length > 0) {
     return { groupPolicy: "allowlist", groupAllowFrom: params.effectiveRoomUsers };
   }
-  if (params.groupPolicy === "allowlist" && params.effectiveGroupAllowFrom.length > 0) {
+  if (params.groupPolicy === "allowlist") {
     return { groupPolicy: "allowlist", groupAllowFrom: params.effectiveGroupAllowFrom };
   }
   return { groupPolicy: "open", groupAllowFrom: [] };
@@ -123,7 +121,6 @@ export async function resolveMatrixMonitorAccessState(params: {
 export async function resolveMatrixMonitorCommandAccess(
   state: MatrixMonitorAccessState,
   params: {
-    useAccessGroups: boolean;
     allowTextCommands: boolean;
     hasControlCommand: boolean;
   },
@@ -149,7 +146,7 @@ export async function resolveMatrixMonitorCommandAccess(
       allowFrom: commandAllowFrom,
       groupAllowFrom: commandGroupAllowFrom,
       command: {
-        useAccessGroups: params.useAccessGroups,
+        useAccessGroups: true,
         allowTextCommands: params.allowTextCommands,
         hasControlCommand: params.hasControlCommand,
         groupOwnerAllowFrom: "none",

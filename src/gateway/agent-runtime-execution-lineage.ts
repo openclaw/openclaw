@@ -4,6 +4,7 @@ import {
   validateAgentRunDelegatedAuthority,
   type AgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
+import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
 import type { AgentRuntimeSessionSpawnContext } from "./agent-runtime-session-spawn-context.js";
 
@@ -72,18 +73,9 @@ function pruneExecutionLineageHandoffs(nowMs: number): void {
       executionLineageHandoffs.delete(id);
     }
   }
-  // A lost local connection must not leave an unbounded process-lifetime registry.
-  // Oldest insertion wins because Map preserves insertion order.
-  while (executionLineageHandoffs.size >= MAX_EXECUTION_LINEAGE_HANDOFFS) {
-    const oldest = executionLineageHandoffs.keys().next().value;
-    if (typeof oldest !== "string") {
-      break;
-    }
-    executionLineageHandoffs.delete(oldest);
-  }
+  pruneMapToMaxSize(executionLineageHandoffs, MAX_EXECUTION_LINEAGE_HANDOFFS - 1);
 }
 
-/** Add process-local lineage without expanding or serializing the spawn context. */
 export function withAgentRuntimeExecutionLineage<T extends AgentRuntimeSessionSpawnContext>(
   context: T,
   lineage: AgentRuntimeExecutionLineage,
@@ -97,7 +89,6 @@ export function readAgentRuntimeExecutionLineage(
   return context?.[AGENT_RUNTIME_EXECUTION_LINEAGE];
 }
 
-/** Register a local one-shot handoff; its opaque id is correlation, never authority. */
 export function createAgentRuntimeExecutionLineageHandoff(params: {
   agentId: string;
   sessionKey: string;
@@ -143,7 +134,6 @@ export function createAgentRuntimeExecutionLineageHandoff(params: {
   });
 }
 
-/** Redeem the host-owned handoff while binding it to the exact signed parent owner. */
 export function redeemAgentRuntimeExecutionLineageHandoff(params: {
   id: string;
   agentId: string;
@@ -195,7 +185,6 @@ export function withAgentRuntimeExecutionLineageRedemption<T extends object>(
   return { ...identity, [AGENT_RUNTIME_EXECUTION_LINEAGE_REDEMPTION]: redemption };
 }
 
-/** Direct in-process lineage needs no redemption; handed-off lineage is one-shot. */
 export function consumeAgentRuntimeExecutionLineage(identity: object): boolean {
   return hasAgentRuntimeExecutionLineageRedemption(identity)
     ? identity[AGENT_RUNTIME_EXECUTION_LINEAGE_REDEMPTION].consume()

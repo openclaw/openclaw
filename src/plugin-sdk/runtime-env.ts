@@ -1,7 +1,11 @@
-// Shared process/runtime utilities for plugins. This is the public boundary for
-// logger wiring, runtime env shims, and global verbose console helpers.
-
 export type { RuntimeEnv } from "../runtime.js";
+export {
+  annotateRuntimeExecutionError,
+  noteRuntimeDynamicExecution,
+  type RuntimeDynamicExecutionFeature,
+  getRuntimeExecutionProfile,
+  type RuntimeExecutionProfile,
+} from "../infra/runtime-profile.js";
 export { createNonExitingRuntime, defaultRuntime } from "../runtime.js";
 export {
   danger,

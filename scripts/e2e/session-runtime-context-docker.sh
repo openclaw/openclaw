@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
-# Verifies hidden runtime context transcript persistence in Docker using the
-# package-installed functional E2E image.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -22,7 +20,7 @@ trap 'docker_e2e_cleanup_container_run "$CONTAINER_NAME" "$RUN_LOG"' EXIT
 docker_e2e_build_or_reuse "$IMAGE_NAME" session-runtime-context
 
 echo "Running session runtime context Docker E2E..."
-# Harness files are mounted read-only; the app under test comes from /app/dist.
+
 set +e
 docker_e2e_run_with_harness \
   --name "$CONTAINER_NAME" \

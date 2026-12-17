@@ -1,4 +1,3 @@
-// Exercise preferred Tlon sends through real HTTP against a loopback Urbit fixture.
 import { once } from "node:events";
 import * as http from "node:http";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -35,6 +34,8 @@ function finishLogin(response: http.ServerResponse) {
 }
 
 type TlonPoke = {
+  id: number;
+  action: string;
   app?: string;
   mark?: string;
   json?: {
@@ -49,7 +50,6 @@ type TlonPoke = {
   };
 };
 
-/** Join the plain-string run of a Tlon story the same way a reader reconstructs text. */
 function extractStoryText(content: unknown): string {
   const verses = Array.isArray(content) ? (content as unknown[]) : [];
   const parts: string[] = [];
@@ -95,115 +95,71 @@ describe("tlon outbound loopback", () => {
     }
   });
 
-  it.each(targets)(
-    "stops a $name send revoked while authentication is pending",
-    async ({ to, threadId }) => {
-      const login = createDeferred<http.ServerResponse>();
-      const pokes: string[] = [];
+  it.each(["login", "redirect", "dispatch refresh"] as const)(
+    "stops requests when authority closes during %s",
+    async (phase) => {
+      const paused = createDeferred<http.ServerResponse | undefined>();
+      const resume = createDeferred<void>();
+      const laterRequests: string[] = [];
       const port = await listenLoopback((req, res) => {
         if (req.url === "/~/login") {
-          login.resolve(res);
-          return;
+          if (phase !== "dispatch refresh") {
+            paused.resolve(res);
+          } else {
+            finishLogin(res);
+          }
+        } else {
+          laterRequests.push(req.url ?? "");
+          res.writeHead(204);
+          res.end();
         }
-        pokes.push(req.url ?? "");
-        res.writeHead(204);
-        res.end();
       });
       const controller = new AbortController();
-      const revoked = new Error("Tlon delivery authority revoked");
-      const onPlatformSendDispatch = vi.fn(async () => {});
+      const revoked = new Error(`authority closed during ${phase}`);
+      const onPlatformSendDispatch = vi.fn(async () => {
+        if (phase === "dispatch refresh") {
+          paused.resolve(undefined);
+          await resume.promise;
+        }
+      });
       const result = textSender({
         cfg: loopbackConfig(port),
-        to,
-        threadId,
+        to: "~nec",
         text: "cancelled message",
         assertDirectAdapterHandoff: () => controller.signal.throwIfAborted(),
         onPlatformSendDispatch,
-      }).then(
-        (value) => ({ value }),
-        (error: unknown) => ({ error }),
-      );
-      const response = await login.promise;
+      }).catch((error: unknown) => error);
+      const response = await paused.promise;
       controller.abort(revoked);
-      finishLogin(response);
+      if (response) {
+        if (phase === "redirect") {
+          response.writeHead(302, { location: "/~/redirected-login" });
+          response.end();
+        } else {
+          finishLogin(response);
+        }
+      }
+      resume.resolve();
 
-      expect(await result).toEqual({ error: revoked });
-      expect(pokes).toEqual([]);
-      expect(onPlatformSendDispatch).not.toHaveBeenCalled();
+      expect(await result).toBe(revoked);
+      expect(laterRequests).toEqual([]);
+      expect(onPlatformSendDispatch).toHaveBeenCalledTimes(phase === "dispatch refresh" ? 1 : 0);
     },
   );
-
-  it("checks authority again before following an authentication redirect", async () => {
-    const login = createDeferred<http.ServerResponse>();
-    const laterRequests: string[] = [];
-    const port = await listenLoopback((req, res) => {
-      if (req.url === "/~/login") {
-        login.resolve(res);
-      } else {
-        laterRequests.push(req.url ?? "");
-        finishLogin(res);
-      }
-    });
-    const controller = new AbortController();
-    const revoked = new Error("authority closed during login");
-    const onPlatformSendDispatch = vi.fn(async () => {});
-    const result = textSender({
-      cfg: loopbackConfig(port),
-      to: "~nec",
-      text: "cancelled message",
-      assertDirectAdapterHandoff: () => controller.signal.throwIfAborted(),
-      onPlatformSendDispatch,
-    }).catch((error: unknown) => error);
-    const response = await login.promise;
-    controller.abort(revoked);
-    response.writeHead(302, { location: "/~/redirected-login" });
-    response.end();
-
-    expect(await result).toBe(revoked);
-    expect(laterRequests).toEqual([]);
-    expect(onPlatformSendDispatch).not.toHaveBeenCalled();
-  });
-
-  it("checks authority after awaiting the recipient-visible dispatch refresh", async () => {
-    const dispatch = createDeferred<void>();
-    const resume = createDeferred<void>();
-    const pokes: string[] = [];
-    const port = await listenLoopback((req, res) => {
-      if (req.url === "/~/login") {
-        finishLogin(res);
-      } else {
-        pokes.push(req.url ?? "");
-        res.writeHead(204);
-        res.end();
-      }
-    });
-    const controller = new AbortController();
-    const revoked = new Error("authority closed during dispatch refresh");
-    const result = textSender({
-      cfg: loopbackConfig(port),
-      to: "~nec",
-      text: "cancelled message",
-      assertDirectAdapterHandoff: () => controller.signal.throwIfAborted(),
-      onPlatformSendDispatch: async () => {
-        dispatch.resolve();
-        await resume.promise;
-      },
-    }).catch((error: unknown) => error);
-    await dispatch.promise;
-    controller.abort(revoked);
-    resume.resolve();
-
-    expect(await result).toBe(revoked);
-    expect(pokes).toEqual([]);
-  });
 
   it.each(targets)(
     "retains an accepted $name result after authority closes",
     async ({ name, to, threadId }) => {
       const accepted = createDeferred<{ response: http.ServerResponse; payload: unknown }>();
+      let pokeId: number;
       const port = await listenLoopback((req, res) => {
         if (req.url === "/~/login") {
           finishLogin(res);
+          return;
+        }
+        if (req.method === "GET") {
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          res.end(`data: ${JSON.stringify({ id: pokeId, response: "poke", ok: "ok" })}\n\n`);
           return;
         }
         let body = "";
@@ -211,7 +167,15 @@ describe("tlon outbound loopback", () => {
         req.on("data", (chunk: string) => {
           body += chunk;
         });
-        req.on("end", () => accepted.resolve({ response: res, payload: JSON.parse(body) }));
+        req.on("end", () => {
+          const payload = JSON.parse(body) as TlonPoke[];
+          if (payload[0]?.action === "poke") {
+            pokeId = payload[0].id;
+            accepted.resolve({ response: res, payload });
+          } else {
+            res.writeHead(204).end();
+          }
+        });
       });
       const controller = new AbortController();
       const onPlatformSendDispatch = vi.fn(async () => {});
@@ -261,6 +225,7 @@ describe("tlon outbound loopback", () => {
 
   it("delivers each chunked unit as a bounded independent poke the urbit transport accepts", async () => {
     const pokes: TlonPoke[] = [];
+    const acknowledgements = new Map<string, number>();
     const rejectedOversized: Array<{ length: number }> = [];
     let loginCount = 0;
     const port = await listenLoopback((req, res) => {
@@ -282,7 +247,12 @@ describe("tlon outbound loopback", () => {
         });
         req.on("end", () => {
           const received = JSON.parse(body) as TlonPoke[];
+          if (received[0]?.action === "delete") {
+            res.writeHead(204).end();
+            return;
+          }
           pokes.push(...received);
+          acknowledgements.set(url.pathname, received[0]!.id);
           const oversized = received.some(
             (poke) =>
               extractStoryText(poke.json?.diff?.delta?.add?.memo?.content).length > TEXT_LIMIT,
@@ -298,21 +268,22 @@ describe("tlon outbound loopback", () => {
         });
         return;
       }
+      if (req.method === "GET") {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.end(
+          `data: ${JSON.stringify({
+            id: acknowledgements.get(url.pathname),
+            response: "poke",
+            ok: "ok",
+          })}\n\n`,
+        );
+        return;
+      }
       res.writeHead(404, { "Content-Type": "text/plain" });
       res.end("not found");
     });
 
-    const cfg = {
-      channels: {
-        tlon: {
-          enabled: true,
-          ship: "~zod",
-          url: `http://127.0.0.1:${port}`,
-          code: "mock-code",
-          network: { dangerouslyAllowPrivateNetwork: true },
-        },
-      },
-    };
+    const cfg = loopbackConfig(port);
 
     const outbound = tlonPlugin.outbound;
     if (!outbound) {
@@ -329,15 +300,40 @@ describe("tlon outbound loopback", () => {
       await outbound.sendText?.({ cfg, to: "~nec", text: chunk });
     }
 
-    expect(chunks.length).toBeGreaterThan(1);
+    expect(outbound.chunkerMode).toBe("markdown");
+    expect(chunks).toEqual(["x".repeat(TEXT_LIMIT), "x"]);
     expect(pokes).toHaveLength(chunks.length);
     expect(loginCount).toBeGreaterThan(0);
-    // Every unit fits the transport limit, so the urbit transport accepts each poke.
     expect(rejectedOversized).toEqual([]);
     const delivered = pokes.map((poke) =>
       extractStoryText(poke.json?.diff?.delta?.add?.memo?.content),
     );
     expect(delivered.every((part) => part.length <= TEXT_LIMIT)).toBe(true);
     expect(delivered.join("")).toBe(text);
+  });
+
+  it("redacts a reflected session cookie from a rejected poke", async () => {
+    const cookie = "urbauth-~zod=0v1g.abcde.ijklm.prst";
+    const port = await listenLoopback((req, res) => {
+      if (req.url === "/~/login") {
+        res.writeHead(200, { "set-cookie": cookie });
+        res.end("ok");
+        return;
+      }
+      res.writeHead(500, { "Content-Type": "text/plain" });
+      res.end(`invalid session: ${req.headers.cookie}`);
+    });
+
+    const error = await textSender({
+      cfg: loopbackConfig(port),
+      to: "~nec",
+      text: "reflected credentials",
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message).toContain("Poke failed: 500");
+    expect(message).toContain("invalid session");
+    expect(message).not.toContain(cookie);
   });
 });

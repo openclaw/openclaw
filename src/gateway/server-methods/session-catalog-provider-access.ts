@@ -39,50 +39,24 @@ export function allowProcessHomeFallback(logGateway?: {
   return allowed;
 }
 
-// Catalog adapters may scan local databases or invoke external CLIs. Bound the
-// executing work globally with headroom for independent providers. Each provider
-// owns one active step and its own bounded queue of waiting callers.
 const sessionCatalogListAdmission = new SessionCatalogListAdmission(
   MAX_CONCURRENT_SESSION_CATALOG_LISTS,
   MAX_QUEUED_SESSION_CATALOG_LISTS,
 );
 
-// Publication tails must not retain the source operation's entry snapshot or node hook.
-function createCatalogListCompletionOwner(
-  registerCompletion: SessionCatalogListProviderParams["waitUntil"],
-) {
-  let registrationOpen = true;
-  const completions = new Set<Promise<void>>();
-  return {
-    waitUntil: (completion: Promise<void>) => {
-      if (!registrationOpen) {
-        throw new Error("Session catalog completion registration is closed");
-      }
-      const settled = completion.then(
-        () => undefined,
-        () => undefined,
-      );
-      completions.add(settled);
-      void settled.then(() => completions.delete(settled));
-      registerCompletion?.(completion);
-    },
-    finishRegistration() {
-      registrationOpen = false;
-    },
-    async release(consumer: PluginInstanceConsumer | undefined) {
-      if (!consumer) {
-        return;
-      }
-      // Keep admitted publication callbacks live without delaying the filled result.
-      const released = Promise.all(completions).then(() => consumer.release());
-      try {
-        registerCompletion?.(released);
-      } catch (error) {
-        await released;
-        throw error;
-      }
-    },
-  };
+async function registerCatalogListCompletion(
+  completion: Promise<void>,
+  waitUntil: SessionCatalogListProviderParams["waitUntil"],
+): Promise<void> {
+  if (!waitUntil) {
+    return completion;
+  }
+  try {
+    waitUntil(completion);
+  } catch (error) {
+    await completion;
+    throw error;
+  }
 }
 
 async function runSessionCatalogListSteps(
@@ -96,19 +70,17 @@ async function runSessionCatalogListSteps(
   const registry = resolveSessionCatalogRegistry() ?? undefined;
   let consumer: PluginInstanceConsumer | undefined;
   let operation: ReturnType<typeof createListOperation> | undefined;
-  const completionOwner = createCatalogListCompletionOwner(params.waitUntil);
+  const completions: Promise<void>[] = [];
   const run = <T>(work: () => T): T => (consumer ? consumer.run(work) : work());
   const assertCurrent = () => {
     params.signal?.throwIfAborted();
     assertOwnerCurrent?.();
-    // Custody permits teardown after quiesce, never another source step.
     if (instance && (!instance.acceptingCalls || instance.owner?.revoked)) {
       throw new PluginInstanceUnavailableError(instance.pluginId);
     }
   };
   try {
     return await sessionCatalogListAdmission.runSteps(
-      provider.id,
       async () => {
         assertCurrent();
         if (!operation) {
@@ -117,31 +89,33 @@ async function runSessionCatalogListSteps(
           operation = run(() =>
             createListOperation.call(provider, {
               ...params,
-              waitUntil: completionOwner.waitUntil,
+              waitUntil: (completion) => {
+                completions.push(completion.catch(() => {}));
+                params.waitUntil?.(completion);
+              },
             }),
           );
         }
         assertCurrent();
         const current = operation;
         const step = await run(() => current.next());
-        assertCurrent();
         return step.done ? { done: true, value: step.hosts } : step;
       },
       params.signal,
       diagnostics?.timing,
     );
   } finally {
-    completionOwner.finishRegistration();
     try {
       const closing = operation;
       if (closing) {
         run(() => closing.close());
       }
     } finally {
-      operation = undefined;
-      const retained = consumer;
-      consumer = undefined;
-      await completionOwner.release(retained);
+      if (consumer) {
+        const retained = consumer;
+        const released = Promise.allSettled(completions).then(() => retained.release());
+        await registerCatalogListCompletion(released, params.waitUntil);
+      }
     }
   }
 }
@@ -162,7 +136,6 @@ export function listSessionCatalogProvider(
         assertOwnerCurrent,
       )
     : sessionCatalogListAdmission.run(
-        provider.id,
         () => {
           params.signal?.throwIfAborted();
           diagnostics?.providerStarted();
@@ -228,9 +201,6 @@ export function catalogRegistrationSnapshot(): CatalogRegistrationSnapshot {
       .filter(({ route }) => routeCounts.get(route.routeSegment) === 1)
       .map(({ provider, route }) => [provider, route] as const),
   );
-  // Plugin registration arrays are process-stable until the active registry seam changes. Hoisting
-  // this sort avoids rebuilding identical order every poll; registry/list identity invalidates it.
-  // A stale snapshot would route requests to retired plugin instances, so callers share this owner.
   cachedCatalogRegistrations = {
     registry,
     source,
@@ -248,8 +218,6 @@ export function createSessionCatalogRequestNodeSnapshot(): NonNullable<
   const nodes = registry ? getPluginRegistryRuntime(registry)?.nodes : undefined;
   let request: ReturnType<NonNullable<SessionCatalogListProviderParams["listNodes"]>> | undefined;
   return () => {
-    // Every provider sees the same promise so one catalog request cannot multiply the
-    // pairing-store scans performed by the Gateway node.list runtime.
     request ??=
       nodes?.list() ??
       Promise.reject(new Error("Plugin node runtime is only available inside the Gateway."));
@@ -266,10 +234,11 @@ const providerCreateTargetsByConfig = new WeakMap<
   WeakMap<SessionCatalogProvider, Map<string, ProviderCreateTargetResolution>>
 >();
 
-function providerCreateTargetCache(
-  config: OpenClawConfig,
+export function resolveProviderCreateTarget(
   provider: SessionCatalogProvider,
-): Map<string, ProviderCreateTargetResolution> {
+  agentId: string,
+  config: OpenClawConfig,
+): ProviderCreateTargetResolution {
   let byProvider = providerCreateTargetsByConfig.get(config);
   if (!byProvider) {
     byProvider = new WeakMap();
@@ -280,19 +249,8 @@ function providerCreateTargetCache(
     byAgent = new Map();
     byProvider.set(provider, byAgent);
   }
-  return byAgent;
-}
-
-export function resolveProviderCreateTarget(
-  provider: SessionCatalogProvider,
-  agentId: string,
-  config: OpenClawConfig,
-): ProviderCreateTargetResolution {
-  const cache = providerCreateTargetCache(config, provider);
-  const cached = cache.get(agentId);
+  const cached = byAgent.get(agentId);
   if (cached) {
-    // The provider contract makes create targets config-derived. A reload changes config identity;
-    // retaining the old target would advertise a model no longer allowed.
     return cached;
   }
   let resolution: ProviderCreateTargetResolution;
@@ -305,10 +263,8 @@ export function resolveProviderCreateTarget(
         ? { ok: true, target: { model, agentRuntime } }
         : { ok: false, message: `session catalog ${provider.id} cannot create sessions` };
   } catch (error) {
-    // Resolver exceptions are not config state. Retry them on the next request so a transient
-    // provider initialization failure cannot suppress session creation until config reload.
     return { ok: false, message: catalogError(error).message };
   }
-  cache.set(agentId, resolution);
+  byAgent.set(agentId, resolution);
   return resolution;
 }

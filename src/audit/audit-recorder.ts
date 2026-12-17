@@ -1,6 +1,6 @@
-/** Gateway-owned recorder joining trusted run, tool, and message lifecycle streams. */
 import { randomUUID } from "node:crypto";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   createAgentEventAuditRecorder,
@@ -11,11 +11,15 @@ import {
   isExecutionIdentityCollectionEnabled,
   resolveAuditMessageMode,
 } from "./audit-config.js";
-import { createAuditEventWriter, type AuditEventWriter } from "./audit-event-writer.js";
+import {
+  createAuditEventWriter,
+  type AuditEventWriter,
+  type AuditWriterWarningKind,
+} from "./audit-event-writer.js";
 import type { TrustedMessageAuditEvent } from "./message-audit-events.js";
 
 const log = createSubsystemLogger("audit/events");
-let persistenceFailureWarned = false;
+const warnedFailureKinds = new Set<AuditWriterWarningKind>();
 
 type AuditEventRecorder = AgentEventAuditRecorder & {
   recordMessage: (event: TrustedMessageAuditEvent) => void;
@@ -25,6 +29,7 @@ type AuditEventRecorder = AgentEventAuditRecorder & {
 };
 
 export function createAuditEventRecorder(options: {
+  scheduler: GatewayScheduler;
   getConfig: () => OpenClawConfig;
   writer?: AuditEventWriter;
   stateDir?: string;
@@ -34,11 +39,12 @@ export function createAuditEventRecorder(options: {
   const writer =
     options.writer ??
     createAuditEventWriter({
+      scheduler: options.scheduler,
       ...(options.stateDir ? { stateDir: options.stateDir } : {}),
       onContention: (message) => log.warn(message),
-      onError: (error) => {
-        if (!persistenceFailureWarned) {
-          persistenceFailureWarned = true;
+      onError: (error, kind) => {
+        if (!warnedFailureKinds.has(kind)) {
+          warnedFailureKinds.add(kind);
           log.warn(`audit event persistence failed: ${error}`);
         }
       },

@@ -1,4 +1,3 @@
-// Vitest config config wires the config test shard.
 import { defineConfig } from "vitest/config";
 import { agentVitestProjectConfigs } from "./vitest.agents-paths.mjs";
 import { nonIsolatedRunnerPath, sharedVitestConfig } from "./vitest.shared.config.ts";
@@ -32,6 +31,7 @@ const rootVitestProjects = [
   ...agentVitestProjectConfigs,
   "test/vitest/vitest.daemon.config.ts",
   "test/vitest/vitest.media.config.ts",
+  "test/vitest/vitest.markdown.config.ts",
   "test/vitest/vitest.unit-fast-root.config.ts",
   "test/vitest/vitest.unit-fast-isolated.config.ts",
   "test/vitest/vitest.unit-fast-fake-timers.config.ts",
@@ -43,7 +43,6 @@ const rootVitestProjects = [
   "test/vitest/vitest.cron.config.ts",
   "test/vitest/vitest.media-understanding.config.ts",
   "test/vitest/vitest.shared-core.config.ts",
-  "test/vitest/vitest.tasks.config.ts",
   "test/vitest/vitest.tooling-docker.config.ts",
   "test/vitest/vitest.tooling-isolated.config.ts",
   "test/vitest/vitest.tooling.config.ts",

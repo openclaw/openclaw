@@ -1,17 +1,8 @@
 import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import type { ConversationTurnReply } from "../../packages/gateway-protocol/src/schema/agent.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-
-type ConversationTurnReply = {
-  conversationRef: string;
-  messageId: string;
-  replyToId?: string;
-  threadId?: string;
-  text: string;
-  timestamp: number;
-  transcriptArtifactId?: string;
-  transcriptMessageId?: string;
-};
 
 type PendingConversationTurn = {
   key: string;
@@ -28,24 +19,6 @@ type PendingConversationTurn = {
   settle: (reply: ConversationTurnReply | undefined) => void;
 };
 
-type PendingConversationTurnHandle = {
-  id: string;
-  setOutboundMessageId: (messageId: string | undefined) => void;
-  markReady: () => void;
-  wait: () => Promise<ConversationTurnReply | undefined>;
-  cancel: () => void;
-};
-
-type ConversationTurnReplyClaim = {
-  turnId: string;
-  sessionId: string;
-  assertCurrent: () => void;
-  complete: (params?: { transcriptArtifactId?: string; transcriptMessageId?: string }) => void;
-  release: () => void;
-};
-
-// Gateway RPC execution and inbound dispatch can live in different bundled chunks.
-// Keep one process-wide registry so either chunk observes the same pending turn.
 const pendingTurns = resolveGlobalSingleton(
   Symbol.for("openclaw.pendingConversationTurns"),
   () => new Map<string, PendingConversationTurn>(),
@@ -64,15 +37,11 @@ function pendingTurnKey(agentId: string, id: string): string {
   return JSON.stringify([agentId, id]);
 }
 
-function outboundMessageKey(agentId: string, outboundMessageId: string): string {
-  return JSON.stringify([agentId, outboundMessageId]);
-}
-
 function removePendingOutboundMembership(pending: PendingConversationTurn): void {
   if (!pending.outboundMessageId) {
     return;
   }
-  const key = outboundMessageKey(pending.agentId, pending.outboundMessageId);
+  const key = pendingTurnKey(pending.agentId, pending.outboundMessageId);
   const bucket = pendingTurnsByOutboundId.get(key);
   bucket?.delete(pending);
   if (bucket?.size === 0) {
@@ -80,7 +49,6 @@ function removePendingOutboundMembership(pending: PendingConversationTurn): void
   }
 }
 
-/** Registers one process-local waiter; transcript correlation remains durable after completion. */
 export function registerPendingConversationTurn(params: {
   agentId: string;
   id?: string;
@@ -89,7 +57,7 @@ export function registerPendingConversationTurn(params: {
   threadId?: string;
   timeoutMs: number;
   signal?: AbortSignal;
-}): PendingConversationTurnHandle {
+}) {
   const agentId = normalizeOptionalString(params.agentId);
   if (!agentId) {
     throw new Error("conversation turn requires an agent id");
@@ -102,28 +70,14 @@ export function registerPendingConversationTurn(params: {
   const createdAt = Date.now();
   const timeoutMs = Math.max(0, params.timeoutMs);
   let settled = false;
-  let resolvePromise: (reply: ConversationTurnReply | undefined) => void = () => undefined;
-  const promise = new Promise<ConversationTurnReply | undefined>((resolve) => {
-    resolvePromise = resolve;
-  });
-  let resolveCorrelationReady: () => void = () => undefined;
-  const correlationReady = new Promise<void>((resolve) => {
-    resolveCorrelationReady = resolve;
-  });
-  let correlationReadySettled = false;
-  const markCorrelationReady = () => {
-    if (correlationReadySettled) {
-      return;
-    }
-    correlationReadySettled = true;
-    resolveCorrelationReady();
-  };
+  const { promise, resolve: resolvePromise } = createDeferredCore<
+    ConversationTurnReply | undefined
+  >();
+  const { promise: correlationReady, resolve: markCorrelationReady } = createDeferredCore();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const stopTimeout = () => {
-    if (timer) {
-      clearTimeout(timer);
-      timer = undefined;
-    }
+    clearTimeout(timer);
+    timer = undefined;
   };
   const settle = (reply: ConversationTurnReply | undefined) => {
     if (settled) {
@@ -162,7 +116,7 @@ export function registerPendingConversationTurn(params: {
   }
   return {
     id,
-    setOutboundMessageId: (messageId) => {
+    setOutboundMessageId: (messageId: string | undefined) => {
       if (pendingTurns.get(key) !== pending) {
         return;
       }
@@ -172,7 +126,7 @@ export function registerPendingConversationTurn(params: {
         pending.settle(undefined);
         return;
       }
-      const outboundKey = outboundMessageKey(pending.agentId, pending.outboundMessageId);
+      const outboundKey = pendingTurnKey(pending.agentId, pending.outboundMessageId);
       const bucket = pendingTurnsByOutboundId.get(outboundKey) ?? new Set();
       bucket.add(pending);
       pendingTurnsByOutboundId.set(outboundKey, bucket);
@@ -192,7 +146,6 @@ export function registerPendingConversationTurn(params: {
   };
 }
 
-/** Cancels one Gateway-owned turn so a late reply follows ordinary inbound dispatch. */
 export function cancelPendingConversationTurn(params: { agentId: string; id: string }): boolean {
   const agentId = normalizeOptionalString(params.agentId);
   const id = normalizeOptionalString(params.id);
@@ -204,7 +157,6 @@ export function cancelPendingConversationTurn(params: { agentId: string; id: str
   return true;
 }
 
-/** Claims a correlated inbound reply so the waiting turn can consume it without a second agent run. */
 export async function claimPendingConversationTurnReply(params: {
   agentId: string;
   conversationRef: string;
@@ -215,7 +167,7 @@ export async function claimPendingConversationTurnReply(params: {
   threadId?: string;
   text: string;
   timestamp?: number;
-}): Promise<ConversationTurnReplyClaim | undefined> {
+}) {
   const replyToId = normalizeOptionalString(params.replyToId);
   if (!replyToId) {
     return undefined;
@@ -227,16 +179,13 @@ export async function claimPendingConversationTurnReply(params: {
     return undefined;
   }
   let pending: PendingConversationTurn | undefined;
-  const candidates = pendingTurnsByOutboundId.get(outboundMessageKey(agentId, replyToId));
+  const candidates = pendingTurnsByOutboundId.get(pendingTurnKey(agentId, replyToId));
   for (const candidate of candidates ?? []) {
     if (
       candidate.claimed ||
       candidate.agentId !== agentId ||
       candidate.outboundMessageId !== replyToId ||
       (candidate.conversationRef !== params.conversationRef &&
-        // Some transports promote an unthreaded message into a thread whose
-        // id is that message id. Require the attested parent conversation too;
-        // shared-main sessions can contain unrelated peers.
         (candidate.threadId ||
           threadId !== replyToId ||
           parentConversationRef !== candidate.conversationRef)) ||
@@ -253,20 +202,16 @@ export async function claimPendingConversationTurnReply(params: {
     return undefined;
   }
   pending.claimed = true;
-  // Only an exact transport match can wait for outbound transcript durability.
-  // Cancellation/deadline also releases this gate, so inbound dispatch stays bounded.
   await pending.correlationReady;
   if (pendingTurns.get(pending.key) !== pending) {
     return undefined;
   }
-  // Admission may wait while the timer stays armed. Released handles cannot
-  // regain authority when another reply claims the same pending turn.
   let active = true;
   const isCurrent = () => active && pendingTurns.get(pending.key) === pending && pending.claimed;
   const reply: ConversationTurnReply = {
     conversationRef: params.conversationRef,
     messageId: params.messageId,
-    ...(replyToId ? { replyToId } : {}),
+    replyToId,
     ...(threadId ? { threadId } : {}),
     text: params.text,
     timestamp: params.timestamp ?? Date.now(),
@@ -279,7 +224,9 @@ export async function claimPendingConversationTurnReply(params: {
         throw new Error("conversation turn reply claim is no longer active");
       }
     },
-    complete: (completion = {}) => {
+    complete: (
+      completion: Pick<ConversationTurnReply, "transcriptArtifactId" | "transcriptMessageId"> = {},
+    ) => {
       if (!isCurrent()) {
         return;
       }
@@ -299,7 +246,6 @@ export async function claimPendingConversationTurnReply(params: {
         return;
       }
       active = false;
-      // Persistence failure permits retry, but an old release cannot clear its claim.
       pending.claimed = false;
     },
   };

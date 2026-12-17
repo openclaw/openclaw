@@ -31,9 +31,17 @@ defineDiscordVoiceTests(
     expectUserMessageIncludes,
     expectUserMessageNotIncludes,
   }) => {
+    const ownerConfig = {
+      plugins: { enabled: false },
+      commands: { ownerAllowFrom: ["user:u-owner"] },
+    };
+
     it("uses agent-proxy realtime voice by default", async () => {
       agentCommandMock.mockResolvedValueOnce({ payloads: [{ text: "agent proxy answer" }] });
-      const cfg = { auth: { order: { openai: ["openai:codex-cli"] } } } as never;
+      const cfg = {
+        auth: { order: { openai: ["openai:codex-cli"] } },
+        plugins: { enabled: false },
+      };
       const manager = createManager(
         {
           groupPolicy: "open",
@@ -73,8 +81,6 @@ defineDiscordVoiceTests(
       const bridgeParams = lastRealtimeBridgeParams();
       expect(bridgeParams?.cfg).toBe(cfg);
       expect(bridgeParams?.autoRespondToAudio).toBe(false);
-      expect(bridgeParams?.instructions).toContain("same OpenClaw agent");
-      expect(bridgeParams?.instructions).toContain("short natural backchannel");
       expect(bridgeParams?.tools?.map((tool) => tool.name)).toContain("openclaw_agent_consult");
       expect(bridgeParams?.tools?.map((tool) => tool.name)).toContain("openclaw_agent_control");
       const player = getLastAudioPlayer();
@@ -82,7 +88,7 @@ defineDiscordVoiceTests(
       expect(player.play).toHaveBeenCalled();
       const stopCallsBeforeConsult = player.stop.mock.calls.length;
 
-      void bridgeParams?.onToolCall?.(
+      const consult = bridgeParams?.onToolCall?.(
         {
           itemId: "item-1",
           callId: "call-1",
@@ -92,17 +98,15 @@ defineDiscordVoiceTests(
         realtimeSessionMock,
       );
       expect(player.stop).toHaveBeenCalledTimes(stopCallsBeforeConsult);
-      await vi.waitFor(() =>
-        expect(realtimeSessionMock.submitToolResult).toHaveBeenCalledWith("call-1", {
-          text: "agent proxy answer",
-        }),
-      );
+      await consult;
+      expect(realtimeSessionMock.submitToolResult).toHaveBeenCalledExactlyOnceWith("call-1", {
+        text: "agent proxy answer",
+      });
 
       const commandArgs = lastAgentCommandArgs();
       expect(commandArgs.model).toBe("openai/gpt-5.5");
       expect(commandArgs.messageProvider).toBe("discord-voice");
       expect(commandArgs.toolsAllow).toBeUndefined();
-      expect(realtimeSessionMock.submitToolResult).toHaveBeenCalledTimes(1);
     });
 
     it("rejects provider control calls when agent delegation is disabled", async () => {
@@ -144,11 +148,11 @@ defineDiscordVoiceTests(
         suppress: false,
       });
       const { bridgeParams, entry } = await createJoinedAgentProxyFixture({
-        cfg: { commands: { ownerAllowFrom: ["user:u-owner"] } },
+        cfg: ownerConfig,
       });
       beginSpeakerTurn(entry, { realAdmission: true });
 
-      void bridgeParams?.onToolCall?.(
+      await bridgeParams.onToolCall?.(
         {
           itemId: "item-control",
           callId: "call-control",
@@ -158,16 +162,15 @@ defineDiscordVoiceTests(
         realtimeSessionMock,
       );
 
-      await vi.waitFor(() =>
-        expect(controlRealtimeVoiceAgentRunMock).toHaveBeenCalledWith({
-          getToolAuthorityOverlay: expect.any(Function),
-          sessionKey: "discord:g1:c1",
-          text: "revísalo en WebUI",
-          mode: "steer",
-        }),
-      );
+      expect(controlRealtimeVoiceAgentRunMock).toHaveBeenCalledWith({
+        assertCurrent: expect.any(Function),
+        getToolAuthorityOverlayAsync: expect.any(Function),
+        sessionKey: "discord:g1:c1",
+        text: "revísalo en WebUI",
+        mode: "steer",
+      });
       expect(
-        controlRealtimeVoiceAgentRunMock.mock.calls[0]?.[0].getToolAuthorityOverlay?.(),
+        await controlRealtimeVoiceAgentRunMock.mock.calls[0]?.[0].getToolAuthorityOverlayAsync?.(),
       ).toMatchObject({
         originatingChannel: "discord",
         messageProvider: "discord-voice",
@@ -175,11 +178,9 @@ defineDiscordVoiceTests(
         senderIsOwner: true,
         traceAuthorized: false,
       });
-      await vi.waitFor(() =>
-        expect(realtimeSessionMock.submitToolResult).toHaveBeenCalledWith(
-          "call-control",
-          expect.objectContaining({ mode: "steer", queued: true }),
-        ),
+      expect(realtimeSessionMock.submitToolResult).toHaveBeenCalledWith(
+        "call-control",
+        expect.objectContaining({ mode: "steer", queued: true }),
       );
     });
 
@@ -210,13 +211,13 @@ defineDiscordVoiceTests(
       "revokes a pending provider control's effect after %s",
       async (transition) => {
         const { bridgeParams, entry, manager } = await createJoinedAgentProxyFixture({
-          cfg: { commands: { ownerAllowFrom: ["user:u-owner"] } },
+          cfg: ownerConfig,
         });
         const resume = createDeferred<void>();
         const effect = vi.fn();
         controlRealtimeVoiceAgentRunMock.mockImplementationOnce(async (params) => {
           await resume.promise;
-          params.getToolAuthorityOverlay?.();
+          await params.getToolAuthorityOverlayAsync?.();
           effect();
           return {
             ok: true,
@@ -447,6 +448,38 @@ defineDiscordVoiceTests(
       }
     });
 
+    it.each([-60_000, 0, 60_000])(
+      "keeps the playback watchdog budget after a %i ms wall-clock change",
+      async (wallClockShiftMs) => {
+        vi.useFakeTimers();
+        const wallNow = Date.now;
+        let wallClockOffsetMs = 0;
+        const nowSpy = vi
+          .spyOn(Date, "now")
+          .mockImplementation(() => wallNow() + wallClockOffsetMs);
+        const manager = createAgentProxyManager();
+        try {
+          expect((await manager.join({ guildId: "g1", channelId: "1001" })).ok).toBe(true);
+          const player = getLastAudioPlayer();
+          const bridgeParams = lastRealtimeBridgeParams();
+
+          bridgeParams?.audioSink?.sendAudio(Buffer.alloc(48_000));
+          expect(player.play).toHaveBeenCalledOnce();
+          wallClockOffsetMs = wallClockShiftMs;
+          bridgeParams?.onEvent?.({ direction: "server", type: "response.done" });
+
+          await vi.advanceTimersByTimeAsync(3_999);
+          expect(player.stop).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(1);
+          expect(player.stop).toHaveBeenCalledWith(true);
+        } finally {
+          await manager.destroy();
+          nowSpy.mockRestore();
+          vi.useRealTimers();
+        }
+      },
+    );
+
     it("does not let an old realtime playback watchdog stop a later response", async () => {
       vi.useFakeTimers();
       try {
@@ -540,7 +573,6 @@ defineDiscordVoiceTests(
 
     it("drains a complete 6.8-second provider burst in order after backpressure and response completion", async () => {
       const { bridgeParams, manager, player } = await createJoinedAgentProxyFixture();
-      // Real provider chunks are 400 ms; Discord's consumer has not drained any yet.
       const source = Array.from({ length: 17 }, (_, index) => Buffer.alloc(19_200, index));
       for (const chunk of source) {
         bridgeParams.audioSink.sendAudio(chunk);

@@ -17,7 +17,7 @@ The simplest rescue-bot setup:
 - Run the rescue bot on `--profile rescue`, with its own Telegram bot token.
 - Put the rescue bot on a different base port, e.g. `19789`.
 
-This keeps the rescue bot able to debug or apply config changes if the primary bot is down. Leave at least 120 ports between base ports so derived browser/CDP ports never collide. Each instance reaches base + 110: its browser control port is base + 2, and that port's CDP range runs to base + 110.
+This keeps the rescue bot able to debug or apply config changes if the primary bot is down. Leave at least 120 ports between base ports so derived sandbox/browser/CDP ports never collide. Each instance reaches base + 110: its browser control port is base + 2, and that port's CDP range runs to base + 110.
 
 ```bash
 # Rescue bot (separate Telegram bot, separate profile, port 19789)
@@ -46,6 +46,20 @@ During `openclaw --profile rescue onboard`:
 - Telegram bot token
 
 Prompts are otherwise identical to normal onboarding.
+
+### Updating with a rescue bot
+
+Both profiles run from the same installation. On releases that update in place (the 2026.11 stable line and earlier), if an update stops with `runtime-artifact-publication` and says that another Gateway, such as `"rescue"`, still uses this installation, the rescue bot is still running from files the update would replace. The updater does not stop or restart another profile's Gateway. Stop the rescue bot, update, run Doctor for the rescue profile, then start it again:
+
+```bash
+openclaw --profile rescue gateway stop --force
+openclaw update
+openclaw --profile rescue doctor --fix
+openclaw --profile rescue gateway status
+openclaw --profile rescue gateway start
+```
+
+`--force` is needed when the shell is not interactive, for example over SSH without a terminal. Doctor migrates the rescue profile's own state if the new version needs it, and it may start the rescue service itself, so check the status before you start it. [How updates run](/cli/update/how-updates-run) describes Gateways that share an installation.
 
 ## General multi-gateway setup
 
@@ -86,17 +100,17 @@ Use the rescue-bot quickstart for a fallback operator lane. Use the general prof
 
 Keep these unique per Gateway instance:
 
-| Setting                      | Purpose                              |
-| ---------------------------- | ------------------------------------ |
-| `OPENCLAW_CONFIG_PATH`       | Per-instance config file             |
-| `OPENCLAW_STATE_DIR`         | Per-instance sessions, creds, caches |
-| `agents.defaults.workspace`  | Per-instance workspace root          |
-| `gateway.port` (or `--port`) | Unique per instance                  |
-| Derived browser/CDP ports    | See below                            |
+| Setting                           | Purpose                              |
+| --------------------------------- | ------------------------------------ |
+| `OPENCLAW_CONFIG_PATH`            | Per-instance config file             |
+| `OPENCLAW_STATE_DIR`              | Per-instance sessions, creds, caches |
+| `agents.defaults.workspace`       | Per-instance workspace root          |
+| `gateway.port` (or `--port`)      | Unique per instance                  |
+| Derived sandbox/browser/CDP ports | See below                            |
 
 Sharing any of these causes config, state, or port conflicts. Gateway startup
-enforces unique state-directory ownership even when
-`OPENCLAW_ALLOW_MULTI_GATEWAY=1` skips the per-config singleton.
+enforces unique state-directory ownership, including when
+`OPENCLAW_ALLOW_MULTI_GATEWAY=1` is set.
 
 <Warning>
 `OPENCLAW_STATE_DIR` alone does not isolate a managed Gateway service. Service names follow the profile, not the state directory. For onboarding or service-install tests, use a dedicated named profile and unique ports, or an isolated machine. Do not install or restart the default service against a temporary state directory.
@@ -106,8 +120,9 @@ enforces unique state-directory ownership even when
 
 Base port = `gateway.port` (or `OPENCLAW_GATEWAY_PORT` / `--port`).
 
+- Sandbox host listener port = base + 1 when the isolated widget/MCP App host is active (unless `mcp.apps.sandboxPort` overrides it).
 - Browser control service port = base + 2 (loopback only).
-- Hosted widget documents and A2UI renderer assets are served on the Gateway HTTP server itself (same port as `gateway.port`).
+- Hosted widget documents are served on the Gateway HTTP server itself (same port as `gateway.port`).
 - Browser profile CDP ports auto-allocate from `browser control port + 9` through `+ 108`.
 
 Override any of these in config or env and you must keep them unique per instance.
@@ -143,7 +158,8 @@ openclaw --profile rescue browser status
 ```
 
 - `gateway status --deep` catches stale launchd/systemd/schtasks services from older installs.
-- `gateway probe` warning text such as `multiple reachable gateway identities detected` is expected in two cases. You intentionally run more than one isolated gateway, or OpenClaw cannot prove that reachable probe targets are the same gateway. An SSH tunnel, proxy URL, or configured remote URL to the same gateway is one gateway with multiple transports, even when transport ports differ.
+- `doctor --deep` also reports when a recognizable service definition or native service manager could not be inspected. Restore inspection access and rerun Doctor; an incomplete scan does not prove that no other service exists. Inspection warnings never authorize service cleanup.
+- `gateway probe` warning text such as `multiple reachable gateway identities detected` is expected in two cases. You intentionally run more than one isolated gateway, or OpenClaw cannot prove that reachable check targets are the same gateway. An SSH tunnel, proxy URL, or configured remote URL to the same gateway is one gateway with multiple transports, even when transport ports differ.
 
 ## Related
 

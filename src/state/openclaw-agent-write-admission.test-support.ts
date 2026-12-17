@@ -1,6 +1,5 @@
-import { SQLITE_SESSION_WRITER_QUEUES } from "./openclaw-agent-write-admission.js";
+import { SQLITE_SESSION_WRITER_QUEUES } from "./openclaw-agent-write-admission-state.js";
 
-/** Joins accepted writes without cancelling queued followers. Stop their producers first. */
 export async function drainOpenClawAgentWriteQueuesForTest(
   ownsPath: (storePath: string) => boolean = () => true,
 ): Promise<void> {
@@ -12,6 +11,5 @@ export async function drainOpenClawAgentWriteQueuesForTest(
       return;
     }
     await Promise.all(drains);
-    // A settling writer can enqueue another store or a fresh drain generation.
   }
 }

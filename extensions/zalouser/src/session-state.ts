@@ -100,23 +100,24 @@ export function isZaloCredentialRevocation(
   );
 }
 
-export function captureZalouserCredentialsEnv(
-  env: NodeJS.ProcessEnv = process.env,
-): NodeJS.ProcessEnv {
+export function captureZalouserCredentialsEnv(): NodeJS.ProcessEnv {
   return {
-    ...env,
-    OPENCLAW_STATE_DIR: resolveStateDir(env),
-    OPENCLAW_SUPERVISOR_MODE: env.OPENCLAW_SUPERVISOR_MODE,
+    ...process.env,
+    OPENCLAW_STATE_DIR: resolveStateDir(process.env),
+    OPENCLAW_SUPERVISOR_MODE: process.env.OPENCLAW_SUPERVISOR_MODE,
   };
 }
 
-function openZalouserCredentialsStore(env: NodeJS.ProcessEnv) {
-  return getZalouserRuntime().state.openKeyedStore<ZaloCredentialStateRecord>({
-    namespace: ZALOUSER_CREDENTIALS_NAMESPACE,
-    maxEntries: ZALOUSER_CREDENTIALS_MAX_ENTRIES,
-    overflowPolicy: "reject-new",
-    env,
-  });
+function openZalouserCredentialsStore(env: NodeJS.ProcessEnv, assertCurrent?: () => void) {
+  return getZalouserRuntime().state.openKeyedStoreV2<ZaloCredentialStateRecord>(
+    {
+      namespace: ZALOUSER_CREDENTIALS_NAMESPACE,
+      maxEntries: ZALOUSER_CREDENTIALS_MAX_ENTRIES,
+      overflowPolicy: "reject-new",
+      env,
+    },
+    assertCurrent ? { assertCurrent } : undefined,
+  );
 }
 
 export async function loadStoredZaloCredentials(
@@ -138,10 +139,9 @@ export async function saveStoredZaloCredentials(
   assertCurrent?: () => void,
 ): Promise<void> {
   const normalizedProfile = normalizeZalouserCredentialProfile(profile);
-  await openZalouserCredentialsStore(env).register(
+  await openZalouserCredentialsStore(env, assertCurrent).register(
     zalouserCredentialStoreKey(normalizedProfile),
     { profile: normalizedProfile, ...credentials },
-    { assertCurrent },
   );
 }
 
@@ -169,21 +169,8 @@ export async function refreshStoredZaloCredentials(
       lastUsedAt: now,
     };
   };
-  if (!store.observe || !store.compareAndApply) {
-    // The plugin still supports released hosts predating atomic worker comparisons.
-    if (!store.update) {
-      throw new Error("Zalo credential refresh requires atomic plugin-state updates");
-    }
-    let saved: StoredZaloCredentials | null = null;
-    await store.update(key, (current) => {
-      saved = prepare(current);
-      return saved ?? undefined;
-    });
-    return isCurrent() ? saved : null;
-  }
   let observed = await store.observe(key);
   while (isCurrent()) {
-    // Logout's durable marker also fences a refresh already dispatched to the worker.
     const next = prepare(observed.value);
     if (!next) {
       return null;
@@ -207,33 +194,17 @@ export async function clearStoredZaloCredentials(
   assertCurrent?: () => void,
 ): Promise<boolean> {
   const normalizedProfile = normalizeZalouserCredentialProfile(profile);
-  const opened = openZalouserCredentialsStore(env);
-  const store =
-    assertCurrent && opened.withCurrent ? opened.withCurrent({ assertCurrent }) : opened;
+  const store = openZalouserCredentialsStore(env, assertCurrent);
   const key = zalouserCredentialStoreKey(normalizedProfile);
   const revoked: ZaloCredentialRevocationRecord = {
     kind: "revoked",
     profile: normalizedProfile,
     revokedAt: new Date().toISOString(),
   };
-  if (!store.observe || !store.compareAndApply || (assertCurrent && !opened.withCurrent)) {
-    // Released hosts before worker comparisons retain their atomic update contract.
-    if (!opened.update) {
-      throw new Error("Zalo credential logout requires atomic plugin-state updates");
-    }
-    let hadCredentials = false;
-    await opened.update(key, (current) => {
-      assertCurrent?.();
-      hadCredentials = normalizeStoredZaloCredentials(current, normalizedProfile) !== null;
-      return revoked;
-    });
-    return hadCredentials;
-  }
   let observed = await store.observe(key);
   for (;;) {
     const hadCredentials =
       normalizeStoredZaloCredentials(observed.value, normalizedProfile) !== null;
-    // Revocation and the returned presence flag describe the same committed row.
     const result = await store.compareAndApply(key, observed.comparison, {
       operation: "update",
       action: "set",

@@ -1,4 +1,6 @@
 import { asOptionalRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { buildPluginToolMetadataKey } from "../plugins/tool-metadata.js";
 import {
   consumeTrackedToolExecutionStarted,
   peekAdjustedParamsForToolCall,
@@ -6,11 +8,19 @@ import {
 } from "./agent-tools.before-tool-call.state.js";
 import { projectPluginMessageDeliveryFact } from "./embedded-agent-message-delivery.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
-import { buildToolEffectReceipt, readToolEffectReceipt } from "./tool-effect-receipt.js";
-import { createToolErrorState } from "./tool-error-state.js";
+import { extractToolErrorMessage } from "./embedded-agent-tool-results.js";
+import { isToolCallDispatcherName, unwrapToolCallForDisplay } from "./tool-display-call.js";
+import {
+  buildToolEffectReceipt,
+  consumeToolReadReceipt,
+  readToolEffectReceipt,
+} from "./tool-effect-receipt.js";
 import type { ToolErrorSummary } from "./tool-error-summary.js";
-import { buildToolMutationState } from "./tool-mutation.js";
+import { buildToolMutationState, isReplaySafeToolCall } from "./tool-mutation.js";
+import { normalizeToolPolicyName } from "./tool-policy-shared.js";
 import { readToolResultDetails } from "./tool-result-error.js";
+
+const knowledgeRememberOwner = buildPluginToolMetadataKey("knowledge", "knowledge_remember");
 
 function readTimeoutDiagnostic(result: unknown): ToolErrorSummary["terminalDiagnostic"] {
   const details = readToolResultDetails(result);
@@ -32,11 +42,12 @@ function readTimeoutDiagnostic(result: unknown): ToolErrorSummary["terminalDiagn
   };
 }
 
-/** Build one attempt-scoped facts-in/state-out terminal observer for every harness. */
 export function createToolTerminalObserver(
   runId: string,
 ): NonNullable<EmbeddedRunAttemptParams["observeToolTerminal"]> {
-  const errors = createToolErrorState();
+  let lastToolError: ToolErrorSummary | undefined;
+  let failedDispatchTarget: string | undefined;
+  const unresolvedPublications = new Map<string, ToolErrorSummary>();
 
   return (observation) => {
     const effectReceipt = readToolEffectReceipt(observation.result);
@@ -60,34 +71,105 @@ export function createToolTerminalObserver(
         })
       : (observation.nativeMutation ??
         buildToolMutationState(observation.toolName, executedArguments));
-    const replaySafe = observation.replaySafe ?? mutation.replaySafe;
-    let lastToolError: ToolErrorSummary | undefined;
-    if (observation.outcome === "failure") {
+    const readCompleted =
+      observation.toolCallId !== undefined &&
+      consumeToolReadReceipt(observation.result, {
+        runId,
+        toolName: observation.toolName,
+        toolCallId: observation.toolCallId,
+        arguments: executedArguments,
+      }) &&
+      executionStarted &&
+      observation.outcome === "success" &&
+      !mutation.mutatingAction;
+    const replaySafe = readCompleted || (observation.replaySafe ?? mutation.replaySafe);
+    const details = readToolResultDetails(observation.result);
+    const preservesFailure =
+      (!executionStarted && details?.status === "skipped" && details.deniedReason === "steering") ||
+      (observation.outcome !== "failure" &&
+        observation.toolName === "message" &&
+        projectPluginMessageDeliveryFact(observation.result)?.status === "suppressed");
+    const isDispatch = isToolCallDispatcherName(observation.toolName);
+    const dispatchedTool = isDispatch ? asRecord(details?.tool) : undefined;
+    const dispatchedToolId = dispatchedTool?.id;
+    const isKnowledgeRemember = isDispatch
+      ? details?.sideEffectPluginId === "knowledge" &&
+        typeof dispatchedTool?.name === "string" &&
+        normalizeToolPolicyName(dispatchedTool.name) === "knowledge_remember"
+      : observation.ownerMutation?.ownerKey === knowledgeRememberOwner;
+    const targetResult = isDispatch ? asRecord(details?.result) : observation.result;
+    const receipt = isKnowledgeRemember
+      ? asRecord(readToolResultDetails(targetResult)?.receipt)
+      : undefined;
+    const requestId = typeof receipt?.requestId === "string" ? receipt.requestId : undefined;
+    if (
+      !preservesFailure &&
+      observation.outcome === "success" &&
+      executionStarted &&
+      requestId &&
+      (receipt?.state === undefined || receipt.state === "published")
+    ) {
+      unresolvedPublications.delete(requestId);
+    }
+    if (!preservesFailure && observation.outcome === "failure") {
       const mutatingAction = executionStarted && mutation.mutatingAction;
       const terminalDiagnostic =
         observation.failure?.terminalDiagnostic ??
         (executionStarted ? readTimeoutDiagnostic(observation.result) : undefined);
+      const dispatchedToolName = isDispatch
+        ? unwrapToolCallForDisplay({ name: observation.toolName, args: executedArguments }).name
+        : undefined;
+      const conflicted = executionStarted && receipt?.state === "conflict" ? requestId : undefined;
+      const conflictMessage =
+        isDispatch && conflicted
+          ? extractToolErrorMessage({ content: asRecord(targetResult)?.content })
+          : undefined;
       const failure: ToolErrorSummary = {
         toolName: observation.toolName,
+        ...(dispatchedToolName && dispatchedToolName !== observation.toolName
+          ? { dispatchedToolName }
+          : {}),
         ...(observation.meta ? { meta: observation.meta } : {}),
         ...observation.failure,
+        ...(conflictMessage ? { error: conflictMessage } : {}),
+        ...(conflicted
+          ? {
+              errorCode: "knowledge_publication_conflict",
+              meta: conflicted,
+              ...(isDispatch ? { dispatchedToolName: "knowledge_remember" } : {}),
+            }
+          : {}),
         ...(terminalDiagnostic ? { terminalDiagnostic } : {}),
         executionStarted,
         mutatingAction,
       };
-      lastToolError = errors.recordFailure(failure).lastToolError;
+      if (conflicted) {
+        unresolvedPublications.set(conflicted, failure);
+      } else {
+        lastToolError = failure;
+        failedDispatchTarget = typeof dispatchedToolId === "string" ? dispatchedToolId : undefined;
+      }
     } else if (
-      observation.toolName === "message" &&
-      projectPluginMessageDeliveryFact(observation.result)?.status === "suppressed"
+      !preservesFailure &&
+      lastToolError &&
+      (lastToolError.unknownTool
+        ? executionStarted
+        : isToolCallDispatcherName(lastToolError.toolName)
+          ? isDispatch &&
+            (failedDispatchTarget === undefined || dispatchedToolId === failedDispatchTarget)
+          : lastToolError.executionStarted &&
+              !lastToolError.mutatingAction &&
+              isReplaySafeToolCall(lastToolError.toolName, {})
+            ? executionStarted
+            : normalizeLowercaseStringOrEmpty(lastToolError.toolName) ===
+              normalizeLowercaseStringOrEmpty(observation.toolName))
     ) {
-      // A handled omission does not recover an earlier failed delivery.
-      lastToolError = errors.read().lastToolError;
-    } else {
-      lastToolError = errors.recordSuccess(observation.toolName).lastToolError;
+      lastToolError = undefined;
     }
 
+    const unresolved = unresolvedPublications.values().next().value ?? lastToolError;
     return {
-      ...(lastToolError ? { lastToolError } : {}),
+      ...(unresolved ? { lastToolError: unresolved } : {}),
       executionStarted,
       ...(executedArguments ? { executedArguments } : {}),
       sideEffectEvidence: executionStarted && !replaySafe,

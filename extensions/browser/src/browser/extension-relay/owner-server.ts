@@ -9,9 +9,7 @@ import {
   relayOwnerRequest,
 } from "./owner-protocol.js";
 import type { ExtensionRelayBridge } from "./relay-bridge.js";
-import { parseExtensionMessage } from "./relay-protocol.js";
 
-/** All references and streams belong to this authenticated connection, never to a token holder. */
 export function attachRelayOwner(params: {
   ws: WebSocket;
   bridge: ExtensionRelayBridge;
@@ -55,7 +53,7 @@ export function attachRelayOwner(params: {
   const captureFor = (ref: string) => {
     assertCurrent();
     const capture = captures.get(ref);
-    if (!capture || capture.expires <= Date.now()) {
+    if (!capture || capture.expires <= performance.now()) {
       captures.delete(ref);
       return undefined;
     }
@@ -66,7 +64,6 @@ export function attachRelayOwner(params: {
     if (!stream) {
       return;
     }
-    // Keep cleanup debt until the real logical/native owner acknowledges it.
     await (stream.closing ??= stream.close());
     if (streams.get(id) === stream) {
       streams.delete(id);
@@ -94,7 +91,6 @@ export function attachRelayOwner(params: {
         if (!stream || stream.closing || (stream.ref && !captureFor(stream.ref))) {
           throw new Error("Relay operation reference is no longer current");
         }
-        // Command admission runs at the real bridge, immediately before its session fences.
         stream.onMessage(streamFrame.data.frame);
       } catch {
         void closeStream(streamFrame.data.stream).catch(() =>
@@ -112,8 +108,6 @@ export function attachRelayOwner(params: {
     const requestId = request.data.id;
     void (async (): Promise<unknown> => {
       const req = request.data;
-      // Revocation stops admission, not acknowledgement of this connection's
-      // existing cleanup debt. These operations cannot acquire a grant or stream.
       if (req.op !== "close" && req.op !== "stream.close" && req.op !== "release") {
         assertCurrent();
       }
@@ -144,12 +138,11 @@ export function attachRelayOwner(params: {
                 void closeStream(id).catch(() => ws.close(1011, "relay cleanup failed"));
               }
             }
-          }, RELAY_OPERATION_TTL_MS);
-          timer.unref?.();
+          }, RELAY_OPERATION_TTL_MS).unref();
           captures.set(ref, {
             resolve: captured,
             isCurrent: captured.isCurrent,
-            expires: Date.now() + RELAY_OPERATION_TTL_MS,
+            expires: performance.now() + RELAY_OPERATION_TTL_MS,
             timer,
           });
           return ref;
@@ -179,6 +172,9 @@ export function attachRelayOwner(params: {
           }
           const id = ++nextStream;
           const socket = {
+            get bufferedAmount() {
+              return ws.bufferedAmount;
+            },
             send: (frame: string) => send({ stream: id, frame }),
             close: () => {
               void closeStream(id).catch(() => ws.close(1011, "relay cleanup failed"));
@@ -192,20 +188,10 @@ export function attachRelayOwner(params: {
               ref: req.ref,
             });
           } else {
-            const handlers = bridge.attachExtensionSocket(socket);
-            const timer = setTimeout(() => socket.close(), 10_000);
-            timer.unref?.();
+            const handlers = bridge.attachExtensionSocket(socket, () => socket.close());
             streams.set(id, {
-              onMessage: (frame) => {
-                if (parseExtensionMessage(frame)?.type === "hello") {
-                  clearTimeout(timer);
-                }
-                handlers.onMessage(frame);
-              },
-              close: async () => {
-                clearTimeout(timer);
-                handlers.onClose();
-              },
+              onMessage: handlers.onMessage,
+              close: async () => handlers.onClose(),
             });
           }
           return id;
@@ -230,8 +216,6 @@ export function attachRelayOwner(params: {
   return async () => {
     await close();
     if (ws.readyState === 1) {
-      // Cleanup is acknowledged before this notice. A departing peer may reject
-      // its delivery; wait for the write without turning that loss into failed cleanup.
       await new Promise<void>((resolve) => {
         ws.send(JSON.stringify({ retired: true }), () => resolve());
       });

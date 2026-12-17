@@ -1,8 +1,7 @@
-// Managed service identity, shutdown, and recovery shared by update and Doctor.
-import { Writable } from "node:stream";
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { GATEWAY_SERVICE_RUNTIME_PID_ENV, isGatewayServiceEnv } from "../../daemon/constants.js";
+import { ScheduledTaskInspectionError } from "../../daemon/schtasks-state-probe.js";
 import { ScheduledTaskAutoStartRecoveryError } from "../../daemon/schtasks-update-recovery.js";
 import {
   ServiceInspectionError,
@@ -14,21 +13,23 @@ import {
   resolveManagedGatewayServiceCommand,
   type GatewayServiceState,
 } from "../../daemon/service-types.js";
-import { readGatewayServiceState, resolveGatewayService } from "../../daemon/service.js";
+import { resolveGatewayService } from "../../daemon/service.js";
 import { readSystemdServiceExecStart } from "../../daemon/systemd-service-files.js";
 import { captureSystemdServiceIdentity } from "../../daemon/systemd-service-identity.js";
+import { hasErrnoCode } from "../../infra/errno.js";
 import { inspectSelfAndAncestorPidsSync } from "../../infra/restart-stale-pids.js";
 import { parseTcpPortFromArgs } from "../../infra/tcp-port.js";
 import { UPDATE_RUN_ID_ENV } from "../../infra/update-control-plane-sentinel.js";
+import { isCurrentManagedServiceUpdateHandoffProcess } from "../../infra/update-managed-service-handoff-current.js";
 import { admitSystemdUpdate } from "../../infra/update-managed-service-handoff-service.js";
-import { isCurrentManagedServiceUpdateHandoffProcess } from "../../infra/update-managed-service-handoff.js";
 import { createUpdatePreflightFailure } from "../../infra/update-preflight-details.js";
-import { recordUpdateRunPhase, recordUpdateRunStep } from "../../infra/update-run-ledger.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
 import { defaultRuntime } from "../../runtime.js";
+import { createNullWriter } from "../../shared/null-writer.js";
 import { isPidAlive } from "../../shared/pid-alive.js";
 import { UpdatePreMutationError, type UpdateCommandOptions } from "./shared.js";
+import { formatForeignServiceSkip } from "./update-command-foreign-service.js";
 import {
   gatewayServiceMembershipBlock,
   gatewayMaintenanceBlock,
@@ -36,48 +37,54 @@ import {
 import { UpdateCommandRecoveryPendingError } from "./update-command-recovery-error.js";
 import type {
   ManagedGatewayUpdateVerdict,
+  ManagedGatewayServiceObservation,
+  ManagedServiceStopParams,
   PreManagedServiceStop,
 } from "./update-command-service-context-types.js";
+import { createGatewayMaintenanceHistory } from "./update-command-service-maintenance-history.js";
 import {
   assertGatewayServiceAdmissionUnchanged,
-  assertGatewayServiceManagementAllowedForUpdate,
-  GATEWAY_SERVICE_INSPECTION_WARNING,
+  serviceInspectionWarningMessage,
   GatewayServiceUpdateOwnershipError,
+  inspectedUpdateUserUnit,
+  isUpdateServiceManagerAvailable,
   observedSystemdManagerUid,
   readGatewayServiceStateForUpdate,
   resolveGatewayServiceManagementBlockMessageForUpdate,
 } from "./update-command-service-plan.js";
 import { isManagedGatewayServiceOffline } from "./update-command-service-publication.js";
-import { revalidateManagedGatewayServiceAfterUpdate } from "./update-command-service-revalidation.js";
 import {
+  assertGatewayServiceProcessUnchanged,
+  drainGatewayServiceBeforeStop,
+} from "./update-command-service-resident-restart.js";
+import { revalidateManagedGatewayServiceAfterUpdate } from "./update-command-service-revalidation.js";
+import { windowsUpdateManualGuidance } from "./update-command-windows-preflight.js";
+import {
+  abortWindowsTaskUpdateIfInterrupted,
   createWindowsTaskAutoStartRecovery,
+  restoreAndCompleteWindowsTask,
   UpdateCommandAbort,
   type WindowsTaskAutoStartRecovery,
 } from "./update-command-windows-task.js";
 
 export { withGatewayRuntimeArtifactPublication } from "./update-command-service-publication.js";
-// Doctor primes this module before package replacement and reuses it during restoration.
 export { revalidateManagedGatewayServiceAfterUpdate } from "./update-command-service-revalidation.js";
 export type { PreManagedServiceStop } from "./update-command-service-context-types.js";
 export { UpdateCommandAbort } from "./update-command-windows-task.js";
 
-const JSON_MODE_SERVICE_STDOUT = new Writable({
-  write(_chunk, _encoding, callback) {
-    callback();
-  },
-});
+const JSON_MODE_SERVICE_STDOUT = createNullWriter();
+const UNINSPECTED = { stopped: false, inspected: false, runtimeInspected: false, running: false };
 
 export type UpdateCommandRecoveryState = {
   windowsTaskAutoStartRecovery?: WindowsTaskAutoStartRecovery;
   ledgerHandoffOwned?: boolean;
-  /** Local completion evidence only; never grants access to migrated canonical state. */
   ledgerHandoffCompleted?: boolean;
   triageTarget: import("./update-command-triage.js").UpdateTriageTarget;
 };
 
 export function createWindowsTaskAutoStartGuard(params: {
   root: string;
-  before: Pick<PreManagedServiceStop, "serviceEnv" | "serviceUpdateVerdict" | "serviceManagerUid">;
+  before: ManagedGatewayServiceObservation;
   timeoutMs?: number;
 }): () => Promise<void> {
   const before = params.before;
@@ -107,7 +114,7 @@ export function createWindowsTaskAutoStartGuard(params: {
 async function maybeSuspendWindowsTaskAutoStartForUpdate(params: {
   serviceEnv: NodeJS.ProcessEnv | undefined;
   assertCurrentService?: () => Promise<void>;
-  assertCurrent?: () => void;
+  assertCurrent?: (phase?: "restore") => void;
   updateRun?: UpdateCommandOptions["run"];
 }): Promise<WindowsTaskAutoStartRecovery | undefined> {
   if (process.platform !== "win32" || !params.serviceEnv) {
@@ -123,81 +130,30 @@ async function maybeSuspendWindowsTaskAutoStartForUpdate(params: {
   } catch (err) {
     await recovery.restore().catch(() => undefined);
     await recovery.complete(!(err instanceof ScheduledTaskAutoStartRecoveryError));
-    throw err;
+    throw hasErrnoCode(err, "EACCES")
+      ? new GatewayServiceUpdateOwnershipError(
+          createUpdatePreflightFailure(
+            "windows-task-elevation-required",
+            windowsUpdateManualGuidance(),
+            "managed-service",
+          ),
+          err,
+        )
+      : err;
   }
   await abortWindowsTaskUpdateIfInterrupted(recovery);
   if (!suspended) {
-    try {
-      await recovery.restore();
-    } finally {
-      await recovery.complete();
-    }
+    await restoreAndCompleteWindowsTask(recovery);
     return undefined;
   }
   return recovery;
 }
 
-async function abortWindowsTaskUpdateIfInterrupted(
-  recovery: WindowsTaskAutoStartRecovery,
-): Promise<void> {
-  if (!recovery.interrupted()) {
-    return;
-  }
-  try {
-    await recovery.restore();
-  } finally {
-    await recovery.complete();
-  }
-  throw new UpdateCommandAbort();
-}
-
-export async function maybeResumeWindowsTaskAutoStartAfterPackageUpdate(
-  stopState: PreManagedServiceStop | undefined,
-  restartSafe?: boolean,
-  guard?: () => Promise<void>,
-  assertCurrent?: () => void,
-): Promise<void> {
-  if (!stopState?.windowsTaskAutoStartRecovery) {
-    return;
-  }
-  // Activation needs an enabled task; retain its owner until verification can
-  // commit that restoration or compensate a failed update.
-  await stopState.windowsTaskAutoStartRecovery.restore(restartSafe, guard, assertCurrent);
-}
-
-type ManagedServiceStopParams = {
-  recovery?: unknown;
-  updateRun?: UpdateCommandOptions["run"];
-  updateInstallKind: "git" | "package";
-  root: string;
-  shouldRestart: boolean;
-  jsonMode: boolean;
-  phase?: "inspect" | "prepare" | "refresh";
-  /** Package/helper root can differ from the inspected service during a rebind. */
-  handoffRoot?: string;
-  handoffFromGateway?: (state: GatewayServiceState) => Promise<boolean>;
-  expectedService?: Pick<
-    PreManagedServiceStop,
-    "serviceEnv" | "serviceUpdateVerdict" | "serviceManagerUid"
-  >;
-  allowInstallRootChange?: boolean;
-  onStopped?: (state: PreManagedServiceStop) => void;
-  /** Doctor restores this same native instance after its offline repair. */
-  retainNativeIdentity?: boolean;
-  assertCurrent?: () => void;
-  timeoutMs?: number;
-  warn?: (message: string) => void;
-};
-
 function unavailableServiceState(
   verdict: Extract<ManagedGatewayUpdateVerdict, { kind: "unavailable" }>,
 ): PreManagedServiceStop {
-  // Unverified records supply diagnostics, never selectors or later native authority.
   return {
-    stopped: false,
-    inspected: false,
-    runtimeInspected: false,
-    running: false,
+    ...UNINSPECTED,
     serviceMutationAllowed: false,
     serviceUpdateVerdict: verdict,
     serviceMutationSkipMessage: verdict.message,
@@ -212,18 +168,16 @@ export async function maybeStopManagedServiceBeforeMutableUpdate(
       "Full-state checkpoint recovery is deferred; retained state was left unchanged.",
     );
   }
-  const expected = params.expectedService?.serviceUpdateVerdict;
-  if (expected?.kind === "unavailable") {
-    return unavailableServiceState(expected);
+  if (params.expectedService?.serviceUpdateVerdict?.kind === "unavailable") {
+    return unavailableServiceState(params.expectedService.serviceUpdateVerdict);
   }
   try {
-    if (params.phase === "inspect") {
-      return await stopManagedServiceBeforeMutableUpdate(params);
-    }
-    return await withGatewayServiceOperationLock(
-      params.expectedService?.serviceEnv ?? process.env,
-      (assertNative) => stopManagedServiceBeforeMutableUpdate(params, assertNative),
-    );
+    return params.phase === "inspect"
+      ? await stopManagedServiceBeforeMutableUpdate(params)
+      : await withGatewayServiceOperationLock(
+          params.expectedService?.serviceEnv ?? process.env,
+          (assertNative) => stopManagedServiceBeforeMutableUpdate(params, assertNative),
+        );
   } catch (error) {
     if (
       error instanceof ServiceInspectionError &&
@@ -244,8 +198,7 @@ async function stopManagedServiceBeforeMutableUpdate(
   params: ManagedServiceStopParams,
   assertNative?: () => void,
 ): Promise<PreManagedServiceStop> {
-  // Retain the original live owner across daemon awaits; history is not authority.
-  const updateRun = params.updateRun;
+  const { updateRun, recordPhase } = params;
   const executorFence = updateRun?.executorFence;
   const assertExecutor = () => {
     if (params.updateRun !== updateRun || updateRun?.executorFence !== executorFence) {
@@ -253,44 +206,36 @@ async function stopManagedServiceBeforeMutableUpdate(
     }
     executorFence?.assertCurrent();
   };
-  const assertCurrent = () => {
-    params.assertCurrent?.();
+  const assertCurrent = (phase?: "restore") => {
+    params.assertCurrent?.(phase);
     assertNative?.();
     assertExecutor();
   };
-  let warningIndex = 0;
-  const warn = (message: string) => {
-    assertCurrent();
-    (params.warn ?? defaultRuntime.error)(message);
-    const runId = updateRun?.runId ?? process.env[UPDATE_RUN_ID_ENV];
-    if (runId) {
-      try {
-        recordUpdateRunStep(
-          runId,
-          {
-            step: `warning:gateway-maintenance:${Date.now()}:${warningIndex++}`,
-            status: "completed",
-            endedAtMs: Date.now(),
-            detail: message,
-          },
-          { env: updateRun?.env },
-        );
-      } catch {
-        (params.warn ?? defaultRuntime.error)(
-          "Could not record the Gateway maintenance warning in update history.",
-        );
-      }
-    }
+  const { warn, recordStop: recordUpdateGatewayStop } = createGatewayMaintenanceHistory(
+    params,
+    assertCurrent,
+  );
+  const prepareSystemdMaintenance = async (state: GatewayServiceState, stopping: boolean) => {
+    const { prepareSystemdGatewayMaintenance } =
+      await import("../../daemon/systemd-maintenance.js");
+    return await prepareSystemdGatewayMaintenance({
+      state,
+      root: params.root,
+      stopping,
+      assertCurrent,
+      warn,
+    });
   };
-  // Detached helpers can retain Gateway ancestry or inherited service metadata.
-  // Reprove their current handoff lease at every boundary that can stop the Gateway.
   const resolveAncestryBlock = async (state: GatewayServiceState) => {
-    const block = gatewayMaintenanceBlock(state, params.root);
+    delete inspected.serviceMembershipSourceAbsent;
+    const block = gatewayMaintenanceBlock(state, params.root, "stop", () => {
+      inspected.serviceMembershipSourceAbsent = true;
+    });
     if (
       !block ||
       (await isCurrentManagedServiceUpdateHandoffProcess({
         root: params.handoffRoot ?? params.root,
-        runId: params.updateRun?.runId,
+        runId: params.updateRun?.runId ?? process.env[UPDATE_RUN_ID_ENV],
       }))
     ) {
       return undefined;
@@ -298,38 +243,54 @@ async function stopManagedServiceBeforeMutableUpdate(
     return { blockMessage: block.message, blockFailureFacts: block.failureFacts };
   };
   assertCurrent();
-  const uninspected = { stopped: false, inspected: false, runtimeInspected: false, running: false };
-  // Preparation must keep using the manager route admitted during inspection.
-  // Re-reading through process.env can select a different raw systemd route
-  // (for example after the service snapshot fills in an explicit unit/profile),
-  // which invalidates the retained native binding before activation.
   const serviceEnv = params.expectedService?.serviceEnv ?? process.env;
   const serviceMutationSkipMessage =
     resolveGatewayServiceManagementBlockMessageForUpdate(serviceEnv);
   if (serviceMutationSkipMessage) {
-    return { ...uninspected, serviceMutationAllowed: false, serviceMutationSkipMessage };
+    return { ...UNINSPECTED, serviceMutationAllowed: false, serviceMutationSkipMessage };
   }
   let service: ReturnType<typeof resolveGatewayService> | undefined;
   let serviceState: GatewayServiceState;
   try {
     const inspectedService = resolveGatewayService();
     service = inspectedService;
-    serviceState = await withCommandProcessScope(() =>
-      readGatewayServiceStateForUpdate(inspectedService, serviceEnv, params.timeoutMs),
-    );
-    if (
-      process.platform === "win32" &&
-      serviceState.runtime?.inspectionFailure?.timeoutMs !== undefined
-    ) {
-      // Re-read the definition too: a timed-out snapshot cannot grant service ownership.
-      serviceState = await withCommandProcessScope(() =>
-        readGatewayServiceState(inspectedService, {
-          env: serviceEnv,
-          requireEffective: true,
-          validateEnvBeforeStatusRead: assertGatewayServiceManagementAllowedForUpdate,
-          timeoutMs: params.timeoutMs,
-        }),
-      );
+    const legacyStoppedManagerUid =
+      process.platform === "linux" &&
+      params.expectedService?.stopped === true &&
+      params.expectedService.serviceManagerUid === undefined &&
+      params.expectedService.serviceEnv &&
+      typeof process.geteuid === "function"
+        ? process.geteuid()
+        : undefined;
+    for (let attempt = 0; ; attempt++) {
+      const retryTimeout = process.platform === "win32" && attempt === 0;
+      try {
+        serviceState = await withCommandProcessScope(() =>
+          readGatewayServiceStateForUpdate(
+            inspectedService,
+            serviceEnv,
+            params.timeoutMs,
+            params.phase === "inspect" && !params.assertCurrent
+              ? undefined
+              : {
+                  managerUid: params.expectedService?.serviceManagerUid ?? legacyStoppedManagerUid,
+                  assertCurrent,
+                },
+          ),
+        );
+      } catch (error) {
+        if (
+          retryTimeout &&
+          error instanceof ScheduledTaskInspectionError &&
+          error.timeoutMs !== undefined
+        ) {
+          continue;
+        }
+        throw error;
+      }
+      if (!retryTimeout || serviceState.runtime?.inspectionFailure?.timeoutMs === undefined) {
+        break;
+      }
     }
   } catch (err) {
     if (hasCommandProcessCleanupError(err)) {
@@ -338,44 +299,42 @@ async function stopManagedServiceBeforeMutableUpdate(
     assertCurrent();
     if (err instanceof GatewayServiceUpdateOwnershipError && service) {
       const inspectedService = service;
-      const available = await withCommandProcessScope(() =>
-        inspectedService.isLoaded({ env: serviceEnv, timeoutMs: params.timeoutMs }),
-      ).then(
-        () => true,
-        (error: unknown) => {
-          if (hasCommandProcessCleanupError(error)) {
-            throw error;
-          }
-          return false;
-        },
+      const available = await isUpdateServiceManagerAvailable(
+        withCommandProcessScope(() =>
+          inspectedService.isLoaded({ env: serviceEnv, timeoutMs: params.timeoutMs }),
+        ),
       );
       assertCurrent();
       if (available) {
         return {
-          ...uninspected,
+          ...UNINSPECTED,
           serviceMutationAllowed: false,
           blockMessage: err.message,
           blockFailureFacts: err.failureFacts,
         };
       }
     }
-    return unavailableServiceState({
+    const warning = await serviceInspectionWarningMessage(undefined, serviceEnv);
+    const verdict: Extract<ManagedGatewayUpdateVerdict, { kind: "unavailable" }> = {
       kind: "unavailable",
       message:
         err instanceof ServiceInspectionError && err.reason === "windows-task-inspection-failed"
-          ? `${err.message} ${GATEWAY_SERVICE_INSPECTION_WARNING}`
+          ? `${err.message} ${warning}`
           : err instanceof ServiceInspectionError ||
               err instanceof GatewayServiceUpdateOwnershipError
-            ? `${GATEWAY_SERVICE_INSPECTION_WARNING} ${err.message}`
-            : GATEWAY_SERVICE_INSPECTION_WARNING,
+            ? `${err.message}\n${warning}`
+            : warning,
       ...(err instanceof ServiceInspectionError ? { inspectionReason: err.reason } : {}),
-    });
+    };
+    assertGatewayServiceAdmissionUnchanged(params.expectedService, verdict);
+    return unavailableServiceState(verdict);
   }
   assertCurrent();
   const serviceUpdateVerdict = await withCommandProcessScope(() =>
     revalidateManagedGatewayServiceAfterUpdate({
       root: params.root,
       state: serviceState,
+      updateInstallKind: params.updateInstallKind,
       preManagedServiceStop: params.expectedService,
       allowInstallRootChange:
         params.allowInstallRootChange ?? params.updateInstallKind === "package",
@@ -383,7 +342,6 @@ async function stopManagedServiceBeforeMutableUpdate(
   );
   assertCurrent();
   if (params.phase) {
-    // Admission pins the definition; post-update ownership permits authorized refresh.
     assertGatewayServiceAdmissionUnchanged(params.expectedService, serviceUpdateVerdict);
   }
   if (serviceUpdateVerdict.kind === "unavailable") {
@@ -416,7 +374,7 @@ async function stopManagedServiceBeforeMutableUpdate(
       serviceMutationAllowed: false,
       serviceMutationSkipMessage:
         serviceUpdateVerdict.kind === "foreign"
-          ? "Gateway service management skipped: the service belongs to a different OpenClaw installation and was left untouched."
+          ? formatForeignServiceSkip(serviceState.command, serviceState.env)
           : "Gateway restart skipped: no Gateway service or listener is running.",
     };
   }
@@ -429,8 +387,6 @@ async function stopManagedServiceBeforeMutableUpdate(
         )
       : undefined;
   assertCurrent();
-  // Pure inventory inspection supplies no handoff callback. Execution supplies it
-  // only after complete target admission, before online candidate validation.
   if (params.shouldRestart && serviceState.running && params.handoffFromGateway) {
     const block = gatewayMaintenanceBlock(serviceState, params.root, "handoff");
     if (block) {
@@ -451,8 +407,8 @@ async function stopManagedServiceBeforeMutableUpdate(
     const block = params.handoffFromGateway ? await resolveAncestryBlock(serviceState) : undefined;
     return { ...inspected, ...block };
   }
-  const suspendTask = async () => {
-    return await maybeSuspendWindowsTaskAutoStartForUpdate({
+  const suspendTask = () =>
+    maybeSuspendWindowsTaskAutoStartForUpdate({
       serviceEnv: serviceState.env,
       updateRun,
       assertCurrentService: createWindowsTaskAutoStartGuard({
@@ -460,21 +416,22 @@ async function stopManagedServiceBeforeMutableUpdate(
         before: inspected,
         timeoutMs: params.timeoutMs,
       }),
-      assertCurrent: () => {
-        // Recovery can hand off after Doctor migrates canonical state. Retain live
-        // executor authority without reopening that state through the old runtime.
-        params.assertCurrent?.();
+      assertCurrent: (phase) => {
+        params.assertCurrent?.(phase);
         assertExecutor();
       },
     });
-  };
-  // A loaded LaunchAgent can be between KeepAlive respawns. Other supervisors
-  // need the handoff marker to distinguish that transition from operator-stopped state.
+  const retainIdleRegistration =
+    params.retainNativeIdentity &&
+    serviceUpdateVerdict.kind === "owned" &&
+    !serviceUpdateVerdict.requiresInstallRootRefresh &&
+    serviceState.runtime?.subState === "idle";
   const supervisorMayRespawn =
     params.shouldRestart &&
     serviceState.loadState.status === "loaded" &&
     (process.platform === "darwin"
-      ? (await service.isEnabled?.({ env: serviceState.env, timeoutMs: params.timeoutMs })) === true
+      ? !retainIdleRegistration &&
+        (await service.isEnabled?.({ env: serviceState.env, timeoutMs: params.timeoutMs })) === true
       : process.env.OPENCLAW_UPDATE_RUN_HANDOFF === "1");
   assertCurrent();
   if (
@@ -483,29 +440,21 @@ async function stopManagedServiceBeforeMutableUpdate(
     (!serviceState.running && !supervisorMayRespawn)
   ) {
     if (process.platform === "linux" && serviceUpdateVerdict.kind === "owned") {
-      const { prepareSystemdGatewayMaintenance } =
-        await import("../../daemon/systemd-maintenance.js");
-      await prepareSystemdGatewayMaintenance({
-        state: serviceState,
-        root: params.root,
-        stopping: false,
-        assertCurrent,
-        warn,
-      });
+      await prepareSystemdMaintenance(serviceState, false);
     }
     if (params.phase === "refresh") {
       return inspected;
     }
-    if (!params.shouldRestart && !params.jsonMode && serviceState.running) {
-      const warning = `--no-restart is set while the managed gateway service is running; the ${params.updateInstallKind} update will not stop or restart that process.`;
-      defaultRuntime.log(theme.warn(warning));
+    if (!params.shouldRestart && serviceState.running) {
+      warn(
+        params.updateInstallKind === "package"
+          ? "--no-restart skips only the updater's managed restart; the running Gateway will restart itself when it detects the replaced package installation."
+          : "--no-restart is set while the managed gateway service is running; the git update will not stop or restart that process.",
+      );
     }
     const windowsTaskAutoStartRecovery =
       !params.shouldRestart && isGatewayServiceEnv(process.env) ? undefined : await suspendTask();
-    return {
-      ...inspected,
-      ...(windowsTaskAutoStartRecovery ? { windowsTaskAutoStartRecovery } : {}),
-    };
+    return { ...inspected, windowsTaskAutoStartRecovery };
   }
   const block = await resolveAncestryBlock(serviceState);
   if (block) {
@@ -519,13 +468,15 @@ async function stopManagedServiceBeforeMutableUpdate(
   const windowsTaskAutoStartRecovery = await suspendTask();
   let stoppedAtMs: number | undefined;
   try {
-    // Ownership inspection and native preparation await work. Recheck the exact
-    // launcher before stopping so a replacement service cannot inherit authority.
     const readCurrentService = async (env: NodeJS.ProcessEnv) => {
-      const state = await readGatewayServiceStateForUpdate(service, env, params.timeoutMs);
+      const state = await readGatewayServiceStateForUpdate(service, env, params.timeoutMs, {
+        managerUid: inspected.serviceManagerUid,
+        assertCurrent,
+      });
       const verdict = await revalidateManagedGatewayServiceAfterUpdate({
         state,
         root: params.root,
+        updateInstallKind: params.updateInstallKind,
         preManagedServiceStop: inspected,
         allowInstallRootChange: params.allowInstallRootChange,
       });
@@ -533,25 +484,37 @@ async function stopManagedServiceBeforeMutableUpdate(
       assertCurrent();
       return state;
     };
+    const assertAncestry = async (state: GatewayServiceState) => {
+      const ancestry = await resolveAncestryBlock(state);
+      if (ancestry) {
+        throw new UpdatePreMutationError("managed-service-preflight", ancestry.blockMessage, {
+          failureFacts: ancestry.blockFailureFacts,
+        });
+      }
+    };
     let currentState = await readCurrentService(serviceState.env);
-    const currentBlock = await resolveAncestryBlock(currentState);
-    if (currentBlock) {
-      throw new UpdatePreMutationError("managed-service-preflight", currentBlock.blockMessage, {
-        failureFacts: currentBlock.blockFailureFacts,
-      });
-    }
+    await assertAncestry(currentState);
     if (process.platform === "linux") {
-      const { prepareSystemdGatewayMaintenance } =
-        await import("../../daemon/systemd-maintenance.js");
-      const refreshed = await prepareSystemdGatewayMaintenance({
-        state: currentState,
-        root: params.root,
-        stopping: true,
-        assertCurrent,
-        warn,
-      });
-      if (refreshed) {
-        // Policy refresh preserves the launcher; retain admitted installation drift.
+      const { assertSystemdServiceActionAllowed } =
+        await import("../../daemon/systemd-lifecycle.js");
+      assertCurrent();
+      try {
+        assertSystemdServiceActionAllowed(
+          currentState.systemdInstallation?.kind === "system"
+            ? currentState.systemdInstallation.system
+            : undefined,
+          "stop",
+        );
+      } catch (error) {
+        const message = `Gateway stop phase blocked: ${String(error)}`;
+        return {
+          ...inspected,
+          blockMessage: message,
+          blockFailureFacts: [{ check: "gateway-stop", code: "service-mutation-refused", message }],
+        };
+      }
+      const refreshed = await prepareSystemdMaintenance(currentState, true);
+      if (refreshed.kind === "refreshed") {
         currentState = await readCurrentService(currentState.env);
       }
     }
@@ -593,59 +556,87 @@ async function stopManagedServiceBeforeMutableUpdate(
       assertCurrent();
     }
     const stop = async () => {
+      await params.waitForCurrent?.();
       assertCurrent();
       if (process.platform === "linux") {
         const beforeStop = await readCurrentService(currentState.env);
-        if (beforeStop.runtime?.pid !== currentState.runtime?.pid) {
-          throw new GatewayServiceUpdateOwnershipError(
-            "Gateway process changed during maintenance drain; inspect its service before retrying.",
-            undefined,
-            undefined,
-            "service-process-changed",
-          );
-        }
+        assertGatewayServiceProcessUnchanged(currentState, beforeStop);
+        await assertAncestry(beforeStop);
       }
       assertCurrent();
-      stoppedAtMs = Date.now();
-      if (params.updateRun) {
-        recordUpdateRunPhase(params.updateRun.runId, "activating", undefined, {
-          env: params.updateRun.env,
-        });
+      if (updateRun) {
+        if (!recordPhase) {
+          throw new Error("Update service preparation has no phase persistence owner.");
+        }
+        await recordPhase("activating");
+        assertCurrent();
       }
+      params.assertDeadline?.();
+      if (params.retainNativeIdentity && process.platform !== "win32") {
+        if (!service.isEnabled) {
+          throw new Error("Gateway native autostart policy could not be verified before stopping.");
+        }
+        inspected.serviceAutoStartEnabled = await service.isEnabled({
+          env: currentState.env,
+          timeoutMs: params.timeoutMs,
+        });
+        assertCurrent();
+        params.assertDeadline?.();
+      }
+      stoppedAtMs = Date.now();
       await service.stop({
         env: currentState.env,
+        updateUserUnit: inspectedUpdateUserUnit(currentState),
+        ...(inspected.serviceSystemdIdentity
+          ? { systemdIdentity: inspected.serviceSystemdIdentity }
+          : {}),
         stdout: params.jsonMode ? JSON_MODE_SERVICE_STDOUT : process.stdout,
         assertCurrent,
+        beforeEffect: params.assertDeadline,
+        warn,
         ...(updateRun
           ? { updateHandoff: { root: params.handoffRoot ?? params.root, runId: updateRun.runId } }
           : {}),
-        // Native stop may unload the service before a later port check fails.
-        onMutation: () => params.onStopped?.({ ...inspected, stopped: true, stoppedAtMs }),
+        onMutation: () => {
+          recordUpdateGatewayStop(stoppedAtMs);
+          params.onStopped?.({ ...inspected, stopped: true, stoppedAtMs });
+        },
       });
     };
     if (process.platform === "linux") {
-      const { withGatewayMaintenanceDrain } = await import("./update-command-service-drain.js");
-      await withGatewayMaintenanceDrain(
-        {
-          state: currentState,
-          timeoutMs: params.timeoutMs ?? updateRun?.defaultStepTimeoutMs,
-          assertCurrent,
-          warn,
-        },
+      await drainGatewayServiceBeforeStop({
+        state: currentState,
+        timeoutMs: params.timeoutMs ?? updateRun?.defaultStepTimeoutMs,
+        assertCurrent,
+        warn,
         stop,
-      );
+        reinspect: async () => {
+          currentState = await readCurrentService(currentState.env);
+          await assertAncestry(currentState);
+          inspected.servicePid = currentState.runtime?.pid;
+          inspected.serviceControlGroup = currentState.runtime?.systemd?.controlGroup;
+          return currentState;
+        },
+      });
     } else {
       await stop();
     }
+    await params.waitForCurrent?.();
     assertCurrent();
     if (windowsTaskAutoStartRecovery) {
       await abortWindowsTaskUpdateIfInterrupted(windowsTaskAutoStartRecovery);
     }
   } catch (err) {
     try {
-      assertCurrent();
+      assertCurrent("restore");
     } catch (cause) {
-      throw new AggregateError([err, cause], "Update executor was lost during native preparation", {
+      const failures = [err, cause];
+      try {
+        await windowsTaskAutoStartRecovery?.complete(false);
+      } catch (settlementError) {
+        failures.push(settlementError);
+      }
+      throw new AggregateError(failures, "Update executor was lost during native preparation", {
         cause,
       });
     }
@@ -672,12 +663,7 @@ async function stopManagedServiceBeforeMutableUpdate(
     }
     throw err;
   }
-  return {
-    ...inspected,
-    stopped: true,
-    stoppedAtMs,
-    ...(windowsTaskAutoStartRecovery ? { windowsTaskAutoStartRecovery } : {}),
-  };
+  return { ...inspected, stopped: true, stoppedAtMs, windowsTaskAutoStartRecovery };
 }
 
 export async function mutableUpdateGatewayServiceBlock(params: {
@@ -690,7 +676,6 @@ export async function mutableUpdateGatewayServiceBlock(params: {
   const inheritedPid = isGatewayServiceEnv(process.env)
     ? parseStrictPositiveInteger(process.env[GATEWAY_SERVICE_RUNTIME_PID_ENV] ?? "")
     : undefined;
-  // Another service's stopped state cannot authorize replacing the caller's Gateway.
   const block =
     (inheritedPid && (ancestry.pids.has(inheritedPid) || isPidAlive(inheritedPid))
       ? gatewayServiceMembershipBlock(

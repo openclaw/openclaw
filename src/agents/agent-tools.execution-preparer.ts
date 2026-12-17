@@ -1,36 +1,21 @@
+import type { InternalToolExecutionPreparer } from "../../packages/agent-core/src/internal-hooks.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import type { AgentToolResult } from "./runtime/index.js";
-import type { InternalToolExecutionPreparer } from "./runtime/internal-hooks.js";
 
 const INTERNAL_EXECUTION_CONTROL = Symbol("openclawInternalExecutionControl");
 
+type Paused = { args: unknown; hookAdjustment?: { input: unknown; output: unknown } };
+
 type InternalExecutionControl = {
   [INTERNAL_EXECUTION_CONTROL]: true;
-  ready: Promise<unknown>;
-  pause: (args: unknown) => Promise<{ launch: boolean; start?: () => void }>;
+  ready: Promise<Paused>;
+  pause: (
+    args: unknown,
+    hookAdjustment?: Paused["hookAdjustment"],
+  ) => Promise<{ launch: boolean; start?: () => void }>;
   launch: (start?: () => void) => void;
   dispose: () => void;
 };
-
-function createControl(): InternalExecutionControl {
-  let markReady!: (args: unknown) => void;
-  let decide!: (value: { launch: boolean; start?: () => void }) => void;
-  const ready = new Promise<unknown>((resolve) => {
-    markReady = resolve;
-  });
-  const decision = new Promise<{ launch: boolean; start?: () => void }>((resolve) => {
-    decide = resolve;
-  });
-  return {
-    [INTERNAL_EXECUTION_CONTROL]: true,
-    ready,
-    pause: (args) => {
-      markReady(args);
-      return decision;
-    },
-    launch: (start) => decide({ launch: true, start }),
-    dispose: () => decide({ launch: false }),
-  };
-}
 
 export function readInternalExecutionControl(value: unknown): InternalExecutionControl | undefined {
   return value &&
@@ -47,10 +32,21 @@ export function createInternalExecutionPreparer(
   ) => Promise<AgentToolResult<unknown>>,
 ): InternalToolExecutionPreparer {
   return async (params) => {
-    const control = createControl();
+    const ready = createDeferredCore<Paused>();
+    const decision = createDeferredCore<{ launch: boolean; start?: () => void }>();
+    const control: InternalExecutionControl = {
+      [INTERNAL_EXECUTION_CONTROL]: true,
+      ready: ready.promise,
+      pause: (args, hookAdjustment) => {
+        ready.resolve(hookAdjustment ? { args, hookAdjustment } : { args });
+        return decision.promise;
+      },
+      launch: (start) => decision.resolve({ launch: true, start }),
+      dispose: () => decision.resolve({ launch: false }),
+    };
     const execution = startExecution(params, control);
     const settled = await Promise.race([
-      control.ready.then((args) => ({ kind: "ready" as const, args })),
+      control.ready.then((paused) => ({ kind: "ready" as const, ...paused })),
       execution.then(
         (result) => ({ kind: "result" as const, result }),
         (error: unknown) => ({ kind: "error" as const, error }),
@@ -70,6 +66,7 @@ export function createInternalExecutionPreparer(
     return {
       kind: "ready",
       args: settled.args,
+      ...(settled.hookAdjustment ? { hookAdjustment: settled.hookAdjustment } : {}),
       execute(start) {
         if (!disposed) {
           control.launch(start);

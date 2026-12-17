@@ -2,23 +2,22 @@ import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import type { WorkerCredentialRecord } from "./credential.js";
 import type { WorkerEnvironmentRecord } from "./environment-record.js";
 import type { WorkerEnvironmentAttachmentRecord } from "./session-attachment.js";
-import type {
-  WorkerEnvironmentCommitAdmission,
-  WorkerEnvironmentFacts,
-} from "./store-worker-contract.js";
+import type { WorkerEnvironmentCommitAdmission, WorkerEnvironmentFacts } from "./store.types.js";
 
-export function digestWorkerEnvironmentRecordAuthority(
+export function digestWorkerEnvironmentAuthority(
   environment: WorkerEnvironmentRecord | undefined,
-  credential: WorkerCredentialRecord | undefined,
 ): string {
-  // Diagnostics cannot revoke a live reader; every other environment and credential field can.
-  return sha256StableValue([
+  return sha256StableValue(
     environment ? { ...environment, updatedAtMs: undefined, lastError: undefined } : null,
-    credential ?? null,
-  ]).digest;
+  ).digest;
 }
 
-/** Equality facts only; transfer admission still checks the current owner and capability. */
+export function digestWorkerCredentialAuthority(
+  credential: WorkerCredentialRecord | undefined,
+): string {
+  return sha256StableValue(credential ?? null).digest;
+}
+
 export function encodeWorkerEnvironmentTransferAuthority(
   environment:
     | Pick<
@@ -28,7 +27,6 @@ export function encodeWorkerEnvironmentTransferAuthority(
     | undefined,
   credential: Pick<WorkerCredentialRecord, "ownerEpoch" | "sessionId"> | undefined,
 ): string {
-  // Workspace capabilities retain their own TTL across RPC credential rotation and expiry.
   return JSON.stringify([
     environment
       ? [
@@ -45,7 +43,6 @@ export function encodeWorkerEnvironmentTransferAuthority(
 export function digestWorkerEnvironmentAttachmentAuthority(
   attachment: WorkerEnvironmentAttachmentRecord | undefined,
 ): string {
-  // Activity timestamps also participate in idle-cleanup guards.
   return sha256StableValue(attachment ?? null).digest;
 }
 
@@ -58,10 +55,8 @@ export function createWorkerEnvironmentCommitAdmission(
   return facts.ids.map((environmentId) => ({
     environmentId,
     attachmentAuthority: digestWorkerEnvironmentAttachmentAuthority(attachments.get(environmentId)),
-    recordAuthority: digestWorkerEnvironmentRecordAuthority(
-      environments.get(environmentId),
-      credentials.get(environmentId),
-    ),
+    environmentAuthority: digestWorkerEnvironmentAuthority(environments.get(environmentId)),
+    credentialAuthority: digestWorkerCredentialAuthority(credentials.get(environmentId)),
     transferAuthority: encodeWorkerEnvironmentTransferAuthority(
       environments.get(environmentId),
       credentials.get(environmentId),

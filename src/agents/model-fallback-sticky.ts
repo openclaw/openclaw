@@ -1,0 +1,127 @@
+import { pruneMapToMaxSize } from "../infra/map-size.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
+import { resolveGlobalMap } from "../shared/global-singleton.js";
+import {
+  isProviderRefusalFailoverCode,
+  MODEL_FALLBACK_SKIPPED_CODE,
+  PROVIDER_REFUSAL_FAILOVER_LABEL,
+  type FallbackAttempt,
+  type ModelCandidate,
+  type ModelFallbackCandidate,
+} from "./model-fallback.types.js";
+import { modelKey } from "./model-ref-shared.js";
+
+const IDLE_WINDOW_MS = 10 * 60_000;
+const HARD_CAP_MS = 30 * 60_000;
+const MAX_STICKY_SESSIONS = 1024;
+const log = createSubsystemLogger("model-fallback");
+
+type StickyRoute = ModelCandidate & { configuredFallbackProfileId?: string };
+
+type StickyEntry = {
+  cause: "rate_limit" | "refusal";
+  requested: ModelCandidate;
+  fallback: StickyRoute;
+  stuckAtMs: number;
+  lastUsedAtMs: number;
+};
+
+/** A configured route: the same model under another named profile is a different route. */
+function routeKey(route: StickyRoute): string {
+  return JSON.stringify([route.provider, route.model, route.configuredFallbackProfileId ?? null]);
+}
+
+const stickyFallbacks = resolveGlobalMap<string, StickyEntry>(
+  Symbol.for("openclaw.stickySessionFallbacks"),
+  "close-and-restart",
+);
+
+export function forgetStickyRefusalFallback(sessionId: string | undefined): void {
+  if (sessionId && stickyFallbacks.get(sessionId)?.cause === "refusal") {
+    stickyFallbacks.delete(sessionId);
+  }
+}
+
+export function takeStickySessionFallback(
+  params: { sessionId?: string; stickySessionFallback?: boolean; stickyRefusalFallback?: boolean },
+  candidates: ModelFallbackCandidate[],
+) {
+  const sessionId = params.sessionId;
+  if (params.stickySessionFallback !== true || !sessionId) {
+    return undefined;
+  }
+  const entry = stickyFallbacks.get(sessionId);
+  stickyFallbacks.delete(sessionId);
+  const requested = candidates.find((candidate) => candidate.routeOrigin === "requested");
+  const requestedKey = requested ? modelKey(requested.provider, requested.model) : undefined;
+  const now = Date.now();
+  const stickyIndex =
+    entry &&
+    requestedKey === modelKey(entry.requested.provider, entry.requested.model) &&
+    (entry.cause === "refusal"
+      ? params.stickyRefusalFallback === true
+      : now - entry.lastUsedAtMs <= IDLE_WINDOW_MS && now - entry.stuckAtMs <= HARD_CAP_MS)
+      ? candidates.findIndex((candidate) => routeKey(candidate) === routeKey(entry.fallback))
+      : -1;
+  const stickyCandidate = stickyIndex > 0 ? candidates[stickyIndex] : undefined;
+  let orderedCandidates = candidates;
+  let skippedAttempt: FallbackAttempt | undefined;
+  if (stickyCandidate && requested && entry) {
+    const refusal = entry.cause === "refusal";
+    skippedAttempt = {
+      provider: requested.provider,
+      model: requested.model,
+      error: `Trying ${modelKey(stickyCandidate.provider, stickyCandidate.model)} first after ${refusal ? `the ${PROVIDER_REFUSAL_FAILOVER_LABEL} this session` : "a recent rate limit in this session"}`,
+      reason: refusal ? "unknown" : "rate_limit",
+      code: MODEL_FALLBACK_SKIPPED_CODE,
+    };
+    orderedCandidates = [
+      stickyCandidate,
+      ...candidates.slice(0, stickyIndex),
+      ...candidates.slice(stickyIndex + 1),
+    ];
+    log.info(
+      `Session ${sessionId}: trying sticky ${entry.cause} fallback ${modelKey(stickyCandidate.provider, stickyCandidate.model)} before ${requestedKey}`,
+    );
+  }
+  return {
+    candidates: orderedCandidates,
+    attempts: skippedAttempt ? [skippedAttempt] : [],
+    record(winner: ModelFallbackCandidate, attempts: readonly FallbackAttempt[]) {
+      if (!requested || routeKey(winner) === routeKey(requested)) {
+        return;
+      }
+      const reuseSticky = stickyCandidate && routeKey(winner) === routeKey(stickyCandidate);
+      const requestedFailures = attempts.filter(
+        (attempt) =>
+          attempt !== skippedAttempt && modelKey(attempt.provider, attempt.model) === requestedKey,
+      );
+      const cause = requestedFailures.some((attempt) => isProviderRefusalFailoverCode(attempt.code))
+        ? "refusal"
+        : requestedFailures.some((attempt) => attempt.reason === "rate_limit")
+          ? "rate_limit"
+          : reuseSticky
+            ? entry?.cause
+            : undefined;
+      if (!cause) {
+        return;
+      }
+      const usedAtMs = Date.now();
+      stickyFallbacks.delete(sessionId);
+      stickyFallbacks.set(sessionId, {
+        cause,
+        requested: { provider: requested.provider, model: requested.model },
+        fallback: {
+          provider: winner.provider,
+          model: winner.model,
+          ...(winner.configuredFallbackProfileId
+            ? { configuredFallbackProfileId: winner.configuredFallbackProfileId }
+            : {}),
+        },
+        stuckAtMs: reuseSticky && entry ? entry.stuckAtMs : usedAtMs,
+        lastUsedAtMs: usedAtMs,
+      });
+      pruneMapToMaxSize(stickyFallbacks, MAX_STICKY_SESSIONS);
+    },
+  };
+}

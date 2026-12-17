@@ -1,5 +1,7 @@
+import { setTimeout as delay } from "node:timers/promises";
 import {
   isDeadProcessState,
+  ProcessInspectionError,
   readCodexAppServerProcess,
   readCodexAppServerProcessSnapshot,
   type PosixProcess,
@@ -17,14 +19,42 @@ export type CodexAppServerProcessIdentity = Pick<PosixProcess, "pid" | "pgid" | 
 const MAX_CONTAINED_PROCESSES = 512;
 const MAX_PROCESS_CONTAINMENT_MS = 2_000;
 const MAX_PROCESS_QUIESCE_PASSES = 16;
+const heldStoppedRoots = new Map<
+  PosixProcess,
+  { child: ContainableTransport; stoppedDescendants: ReadonlyMap<string, PosixProcess> }
+>();
 
-/** Discharges the registered root obligation, including an already-obsolete PID. */
+function releaseHeldProcessesOnExit(): void {
+  for (const [root, { child, stoppedDescendants }] of heldStoppedRoots) {
+    for (const descendant of stoppedDescendants.values()) {
+      signalProcess(descendant.pid, "SIGCONT");
+    }
+    if (child.exitCode == null && child.signalCode == null) {
+      signalProcess(root.pgid === root.pid ? -root.pid : root.pid, "SIGKILL");
+    }
+  }
+}
+
+function holdStoppedRoot(
+  root: PosixProcess,
+  child: ContainableTransport,
+  stoppedDescendants: ReadonlyMap<string, PosixProcess>,
+): () => void {
+  if (heldStoppedRoots.size === 0) {
+    process.on("exit", releaseHeldProcessesOnExit);
+  }
+  heldStoppedRoots.set(root, { child, stoppedDescendants });
+  return () => {
+    if (heldStoppedRoots.delete(root) && heldStoppedRoots.size === 0) {
+      process.off("exit", releaseHeldProcessesOnExit);
+    }
+  };
+}
+
 export async function terminateCodexAppServerOrphan(
   expected: CodexAppServerProcessIdentity,
 ): Promise<boolean> {
-  const deadline = Date.now() + MAX_PROCESS_CONTAINMENT_MS;
-  // A retired root needs only identity evidence; unrelated processes cannot
-  // make its durable registration live again or restore its former ancestry.
+  const deadline = performance.now() + MAX_PROCESS_CONTAINMENT_MS;
   const initial = (await readCodexAppServerProcessSnapshot(deadline, [expected.pid])).find(
     (row) => row.pid === expected.pid,
   );
@@ -33,8 +63,7 @@ export async function terminateCodexAppServerOrphan(
   }
   const result = await terminateCodexAppServerDescendants(
     { pid: expected.pid, kill: (signal) => signalProcess(expected.pid, signal ?? "SIGTERM") },
-    expected,
-    deadline,
+    { expected, deadline },
   );
   const contained = result === "exited" ? undefined : result;
   let gone = false;
@@ -44,22 +73,19 @@ export async function terminateCodexAppServerOrphan(
         () => undefined,
       );
       if (current && isSameLiveRoot(current, contained.root, true)) {
-        // Keep the verified leader stopped until its whole group is killed;
-        // a QA-owned child may share its parent's group and must use its PID.
         signalProcess(current.pgid === current.pid ? -current.pid : current.pid, "SIGKILL");
       }
     }
-    while (Date.now() < deadline) {
+    while (performance.now() < deadline) {
       const snapshot = await readCodexAppServerProcessSnapshot(deadline, [expected.pid]).catch(
         () => undefined,
       );
-      if (!snapshot?.some((row) => row.pid === process.pid)) {
-        return false;
-      }
-      const current = snapshot.find((row) => row.pid === expected.pid);
-      if (!current || !hasSameIdentity(current, expected) || isDeadProcessState(current.state)) {
-        gone = true;
-        return true;
+      if (snapshot?.some((row) => row.pid === process.pid)) {
+        const current = snapshot.find((row) => row.pid === expected.pid);
+        if (!current || !hasSameIdentity(current, expected) || isDeadProcessState(current.state)) {
+          gone = true;
+          return true;
+        }
       }
       if (!contained) {
         return false;
@@ -71,31 +97,82 @@ export async function terminateCodexAppServerOrphan(
     return false;
   } finally {
     if (contained && !gone) {
-      await signalSameRoot(contained.root, "SIGCONT", Date.now() + MAX_PROCESS_CONTAINMENT_MS);
+      await signalSameProcess(
+        contained.root,
+        "SIGCONT",
+        { deadline: performance.now() + MAX_PROCESS_CONTAINMENT_MS },
+        "root",
+      );
     }
+  }
+}
+
+type InspectionBudget = { deadline: number; startRecovery?: () => number };
+
+function extendInspection(budget: InspectionBudget): boolean {
+  if (!budget.startRecovery) {
+    return false;
+  }
+  budget.deadline = Math.min(
+    budget.startRecovery(),
+    performance.now() + MAX_PROCESS_CONTAINMENT_MS,
+  );
+  budget.startRecovery = undefined;
+  return performance.now() < budget.deadline;
+}
+
+function hasInspectionTime(budget: InspectionBudget): boolean {
+  return performance.now() < budget.deadline || extendInspection(budget);
+}
+
+async function inspectDuringContainment<T>(
+  budget: InspectionBudget,
+  read: (deadline: number) => Promise<T>,
+): Promise<T | undefined> {
+  try {
+    return await read(budget.deadline);
+  } catch (error) {
+    if (
+      !(error instanceof ProcessInspectionError) ||
+      error.reason !== "deadline" ||
+      !extendInspection(budget)
+    ) {
+      return undefined;
+    }
+    return await read(budget.deadline).catch(() => undefined);
   }
 }
 
 export async function terminateCodexAppServerDescendants(
   child: ContainableTransport,
-  expected?: CodexAppServerProcessIdentity,
-  deadline = Date.now() + MAX_PROCESS_CONTAINMENT_MS,
+  {
+    expected,
+    deadline: initialDeadline,
+    startRecovery,
+  }: {
+    expected?: CodexAppServerProcessIdentity;
+    deadline?: number;
+    startRecovery?: () => number;
+  } = {},
 ): Promise<{ root: PosixProcess; resume: () => void } | "exited" | undefined> {
   const rootPid = child.pid;
-  if (hasExited(child)) {
+  if (child.exitCode != null || child.signalCode != null) {
     return "exited";
   }
   if (process.platform === "win32" || !rootPid || !child.kill) {
     return undefined;
   }
-  // Inspection failures never grant containment or signal authority.
-  const snapshot = await readCodexAppServerProcessSnapshot(deadline).catch(() => undefined);
-  if (!snapshot || Date.now() >= deadline) {
+  const budget = {
+    deadline: initialDeadline ?? performance.now() + MAX_PROCESS_CONTAINMENT_MS,
+    startRecovery: process.platform === "linux" && !expected ? startRecovery : undefined,
+  };
+  const snapshot = await inspectDuringContainment(budget, (deadline) =>
+    readCodexAppServerProcessSnapshot(deadline, undefined, [rootPid]),
+  );
+  if (!snapshot || !hasInspectionTime(budget)) {
     return undefined;
   }
   const root = snapshot.find((row) => row.pid === rootPid);
-  // A retained direct child cannot have its PID reused before Node reaps it.
-  // Preserve an OS-observed exit even when Node's exit callback is still queued.
   if (!expected && (!root || isDeadProcessState(root.state))) {
     return "exited";
   }
@@ -112,43 +189,60 @@ export async function terminateCodexAppServerDescendants(
     return undefined;
   }
   const stoppedDescendants = new Map<string, PosixProcess>();
-  if (!(await signalSameRoot(root, "SIGSTOP", deadline))) {
+  const release = expected ? undefined : holdStoppedRoot(root, child, stoppedDescendants);
+  if (!(await signalSameProcess(root, "SIGSTOP", budget, "root"))) {
+    release?.();
     return undefined;
   }
   let resumeRootOnUnwind = true;
   try {
+    if (process.platform === "linux") {
+      for (const descendant of initialDescendants) {
+        if (
+          !isStoppedState(descendant.state) &&
+          (await signalSameProcess(descendant, "SIGSTOP", budget))
+        ) {
+          stoppedDescendants.set(identityKey(descendant), descendant);
+        }
+      }
+    }
     const descendants = await quiesceDescendants(
       root,
       initialDescendants,
       stoppedDescendants,
-      deadline,
+      budget,
     );
     if (!descendants) {
       return undefined;
     }
 
-    // Parents are last: every destructive signal revalidates the exact live PID
-    // while the stopped ancestry still prevents new descendants.
     for (const descendant of descendants.toReversed()) {
-      if (Date.now() >= deadline) {
+      if (!hasInspectionTime(budget)) {
         return undefined;
       }
-      if (!isDeadProcessState(descendant.state)) {
-        if (!(await signalSameProcess(descendant, "SIGKILL", deadline)) || Date.now() >= deadline) {
-          return undefined;
-        }
+      const killed =
+        isDeadProcessState(descendant.state) ||
+        (await signalSameProcess(descendant, "SIGKILL", budget));
+      if (killed) {
+        stoppedDescendants.delete(identityKey(descendant));
+      }
+      if (!killed || !hasInspectionTime(budget)) {
+        return undefined;
       }
     }
-    // SIGKILL can remain pending for an uninterruptible process. Keep the root
-    // stopped until every retained identity is observed gone, replaced or dead.
     const remaining = new Map(descendants.map((row) => [row.pid, row]));
     while (remaining.size > 0) {
-      const terminationSnapshot = await readCodexAppServerProcessSnapshot(deadline, [
-        root.pid,
-        ...remaining.keys(),
-      ]).catch(() => undefined);
-      if (!terminationSnapshot || Date.now() >= deadline) {
+      const terminationSnapshot = await inspectDuringContainment(budget, (deadline) =>
+        readCodexAppServerProcessSnapshot(deadline, [root.pid, ...remaining.keys()]),
+      );
+      if (!hasInspectionTime(budget)) {
         return undefined;
+      }
+      if (!terminationSnapshot) {
+        await new Promise((resolve) => {
+          setTimeout(resolve, 20);
+        });
+        continue;
       }
       const currentRoot = terminationSnapshot.find((row) => row.pid === root.pid);
       if (!currentRoot || !isSameLiveRoot(currentRoot, root, true)) {
@@ -177,25 +271,24 @@ export async function terminateCodexAppServerDescendants(
         }
         resumed = true;
         resumeTransportRoot(child, root, false);
+        release?.();
       },
     };
   } finally {
     if (resumeRootOnUnwind) {
       if (expected) {
-        // Orphans have no retained child handle. Failed inspection leaves the
-        // registration intact; never release a reused PID while unwinding.
-        const releaseDeadline = Date.now() + MAX_PROCESS_CONTAINMENT_MS;
+        const releaseBudget = { deadline: performance.now() + MAX_PROCESS_CONTAINMENT_MS };
         for (const descendant of stoppedDescendants.values()) {
-          await signalSameProcess(descendant, "SIGCONT", releaseDeadline);
+          await signalSameProcess(descendant, "SIGCONT", releaseBudget);
         }
-        await signalSameRoot(root, "SIGCONT", releaseDeadline);
+        await signalSameProcess(root, "SIGCONT", releaseBudget, "root");
       } else {
-        // A live parent still owns these stopped children when inspection fails.
         for (const descendant of stoppedDescendants.values()) {
           signalProcess(descendant.pid, "SIGCONT");
         }
         resumeTransportRoot(child, root, true);
       }
+      release?.();
     }
   }
 }
@@ -204,16 +297,35 @@ async function quiesceDescendants(
   root: PosixProcess,
   initialDescendants: PosixProcess[],
   stopped: Map<string, PosixProcess>,
-  deadline: number,
+  budget: InspectionBudget,
 ): Promise<PosixProcess[] | undefined> {
   const provenByPid = new Map(initialDescendants.map((descendant) => [descendant.pid, descendant]));
   const stopFailures = new Map<string, number>();
-  for (let pass = 0; pass < MAX_PROCESS_QUIESCE_PASSES; pass += 1) {
-    if (Date.now() >= deadline) {
+  let scans = 0;
+  while (scans < MAX_PROCESS_QUIESCE_PASSES) {
+    if (!hasInspectionTime(budget)) {
       return undefined;
     }
-    const snapshot = await readCodexAppServerProcessSnapshot(deadline).catch(() => undefined);
-    if (!snapshot || Date.now() >= deadline) {
+    if (process.platform === "linux") {
+      const current = await inspectDuringContainment(budget, (deadline) =>
+        readCodexAppServerProcess(root.pid, deadline),
+      );
+      if (!current || !isSameLiveRoot(current, root)) {
+        return undefined;
+      }
+      if (!isQuiescedState(current.state)) {
+        if (!signalProcess(current.pid, "SIGSTOP")) {
+          return undefined;
+        }
+        await delay(20);
+        continue;
+      }
+    }
+    scans += 1;
+    const snapshot = await inspectDuringContainment(budget, (deadline) =>
+      readCodexAppServerProcessSnapshot(deadline, undefined, [root.pid, ...provenByPid.keys()]),
+    );
+    if (!snapshot || !hasInspectionTime(budget)) {
       return undefined;
     }
     const currentRoot = snapshot.find((row) => row.pid === root.pid);
@@ -221,13 +333,15 @@ async function quiesceDescendants(
       return undefined;
     }
     if (!isSameLiveRoot(currentRoot, root, true)) {
-      if (!(await signalSameRoot(root, "SIGSTOP", deadline)) || Date.now() >= deadline) {
+      if (
+        !(await signalSameProcess(root, "SIGSTOP", budget, "root")) ||
+        !hasInspectionTime(budget)
+      ) {
         return undefined;
       }
       continue;
     }
     const snapshotByPid = new Map(snapshot.map((process) => [process.pid, process]));
-    const liveProven: PosixProcess[] = [];
     for (const proven of provenByPid.values()) {
       const current = snapshotByPid.get(proven.pid);
       if (!current) {
@@ -243,12 +357,8 @@ async function quiesceDescendants(
       if (stopped.has(key)) {
         stopped.set(key, current);
       }
-      liveProven.push(current);
     }
-    const descendants = collectDescendants(snapshot, [
-      root.pid,
-      ...liveProven.map(({ pid }) => pid),
-    ]);
+    const descendants = collectDescendants(snapshot, [root.pid, ...provenByPid.keys()]);
     for (const descendant of descendants) {
       const proven = provenByPid.get(descendant.pid);
       if (proven && !hasSameIdentity(proven, descendant)) {
@@ -259,20 +369,16 @@ async function quiesceDescendants(
     if (provenByPid.size > MAX_CONTAINED_PROCESSES) {
       return undefined;
     }
-    const quiescenceTargets = new Map(liveProven.map((process) => [process.pid, process]));
-    for (const descendant of descendants) {
-      quiescenceTargets.set(descendant.pid, descendant);
-    }
     let allStopped = true;
-    for (const descendant of quiescenceTargets.values()) {
-      if (Date.now() >= deadline) {
+    for (const descendant of provenByPid.values()) {
+      if (!hasInspectionTime(budget)) {
         return undefined;
       }
       if (isStoppedState(descendant.state)) {
         continue;
       }
-      const stopQueued = await signalSameProcess(descendant, "SIGSTOP", deadline);
-      if (Date.now() >= deadline) {
+      const stopQueued = await signalSameProcess(descendant, "SIGSTOP", budget);
+      if (!hasInspectionTime(budget)) {
         return undefined;
       }
       if (stopQueued) {
@@ -355,15 +461,6 @@ function isSameLiveRoot(
   );
 }
 
-async function signalSameRoot(
-  root: PosixProcess,
-  signal: NodeJS.Signals,
-  deadline: number,
-): Promise<boolean> {
-  const current = await readCodexAppServerProcess(root.pid, deadline).catch(() => undefined);
-  return Boolean(current && isSameLiveRoot(current, root) && signalProcess(current.pid, signal));
-}
-
 function resumeTransportRoot(
   child: ContainableTransport,
   root: PosixProcess,
@@ -380,8 +477,6 @@ function resumeTransportRoot(
     }
   }
   if (allowSynchronousPidFallback) {
-    // Failure unwind has not crossed an asynchronous boundary, so the saved
-    // PID is still bounded to this synchronous stopped-root custody window.
     signalProcess(root.pid, "SIGCONT");
   }
 }
@@ -389,14 +484,14 @@ function resumeTransportRoot(
 async function signalSameProcess(
   expected: PosixProcess,
   signal: NodeJS.Signals,
-  deadline: number,
+  budget: InspectionBudget,
+  identity: "root" | "descendant" = "descendant",
 ): Promise<boolean> {
-  // Portable Node POSIX signals are PID-based, so never retain numeric authority:
-  // take this final identity snapshot synchronously immediately before every signal.
-  const current = await readCodexAppServerProcess(expected.pid, deadline).catch(() => undefined);
-  return Boolean(
-    current && isSameLiveProcess(current, expected) && signalProcess(current.pid, signal),
+  const current = await inspectDuringContainment(budget, (deadline) =>
+    readCodexAppServerProcess(expected.pid, deadline),
   );
+  const matches = identity === "root" ? isSameLiveRoot : isSameLiveProcess;
+  return Boolean(current && matches(current, expected) && signalProcess(current.pid, signal));
 }
 
 function hasSameIdentity(
@@ -408,10 +503,6 @@ function hasSameIdentity(
 
 function identityKey(row: CodexAppServerProcessIdentity): string {
   return `${row.pid}\0${row.startedAt}`;
-}
-
-function hasExited(child: ContainableTransport): boolean {
-  return child.exitCode != null || child.signalCode != null;
 }
 
 function signalProcess(pid: number, signal: NodeJS.Signals): boolean {

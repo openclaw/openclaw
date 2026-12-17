@@ -8,14 +8,8 @@ import {
 } from "openclaw/plugin-sdk/text-chunking";
 import { extractMarkdownFormatRuns } from "../markdown-format.js";
 
-/**
- * Patterns that indicate assistant-internal metadata leaked into text.
- * These must never reach a user-facing channel.
- */
 const INTERNAL_SEPARATOR_RE = /(?:#\+){2,}#?/g;
 const ASSISTANT_ROLE_MARKER_RE = /\bassistant\s+to\s*=\s*\w+/gi;
-// Blockquote prefixes are stripped by the iMessage Markdown formatter, so a
-// quoted standalone role marker is just as unsafe as an unquoted turn boundary.
 const ROLE_TURN_MARKER_RE = /^[ \t]*(?:>[ \t]*)*(?:user|system|assistant)[ \t]*:[ \t]*(?=\r?$)/gim;
 const FENCED_ROLE_MARKER_RE = /^[ \t]*(user|system|assistant)[ \t]*:[ \t]*(?=\r?$)/gim;
 const FINAL_PRIVATE_MARKER_RE =
@@ -23,7 +17,6 @@ const FINAL_PRIVATE_MARKER_RE =
 const PRIVATE_USE_START = 0xe000;
 const PRIVATE_USE_END = 0xf8ff;
 const MAX_PRIVATE_MARKDOWN_UNWRAP_PASSES = 32;
-// Mirror the private shared plain-text HTML grammar to inspect every destructive removal stage.
 const PLAIN_TEXT_HTML_TAG_RE = /<\/?[a-z][a-z0-9_.:-]*(?=[\s/>])[^>]*>/gi;
 const PRIVATE_PROVIDER_TAG_NAMES = [
   "think",
@@ -54,7 +47,6 @@ const PRIVATE_PROVIDER_TAG_NAMES = [
   "parameter",
 ] as const;
 const PRIVATE_PROVIDER_TAG_NAME_SET = new Set<string>(PRIVATE_PROVIDER_TAG_NAMES);
-// The canonical private runtime context block can erase an inline hidden-tag name fragment.
 const OPAQUE_PRIVATE_RUNTIME_CONTEXT_BLOCK_RE =
   /^<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>(?:(?!<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>)[\s\S])*<<<END_OPENCLAW_INTERNAL_CONTEXT>>>/;
 const PRIVATE_RUNTIME_CONTEXT_BLOCK_RE =
@@ -66,7 +58,6 @@ const OPAQUE_PRIVATE_MARKUP_BLOCK_RE =
   /^<\s*(system-reminder|previous_response|details|summary)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/i;
 const REMOVABLE_PRIVATE_MARKUP_TAG_RE = /^<\s*\/?\s*[a-z][a-z0-9_.:-]*(?=\s|\/?>)[^>]*>/i;
 const PRIVATE_PROVIDER_TAG_FRAGMENT_RE = /^[a-z0-9_.:-]*/i;
-// Classify the private producer's names before lexing quoted HTML attributes safely.
 const PRIVATE_RUNTIME_SCAFFOLDING_TAG_TOKEN_RE =
   /<\s*(\/?)\s*(system-reminder|previous_response)\b/gi;
 
@@ -90,7 +81,6 @@ function assertSafeIMessageOutboundMarkup(text: string): void {
     let cursor = nestedStart;
     for (let depth = 0; depth < MAX_PRIVATE_MARKDOWN_UNWRAP_PASSES; depth += 1) {
       const remaining = text.slice(cursor);
-      // Runtime scaffolding erases whole blocks; ordinary HTML erases just its tag.
       const removed =
         OPAQUE_PRIVATE_RUNTIME_CONTEXT_BLOCK_RE.exec(remaining)?.[0] ??
         OPAQUE_PRIVATE_MARKUP_BLOCK_RE.exec(remaining)?.[0] ??
@@ -114,10 +104,43 @@ function assertSafeIMessageOutboundMarkup(text: string): void {
         (OPAQUE_PRIVATE_RUNTIME_CONTEXT_BLOCK_RE.test(text.slice(cursor)) ||
           REMOVABLE_PRIVATE_MARKUP_TAG_RE.test(text.slice(cursor)))
       ) {
-        throw new Error("iMessage outbound runtime scaffolding exceeded its limit");
+        throw new Error("iMessage outbound runtime markup exceeded its limit");
       }
     }
   }
+}
+
+function findIMessageMarkupEnd(
+  text: string,
+  start: number,
+  kind: "instruction" | "declaration" | "private",
+  contentOffset = 2,
+): number {
+  const terminator = kind === "instruction" ? "?>" : ">";
+  let quote: "'" | '"' | undefined;
+  let bracketDepth = 0;
+  for (let index = start + contentOffset; index <= text.length - terminator.length; index += 1) {
+    if (kind === "private" && index - start > MAX_PRIVATE_MARKDOWN_UNWRAP_PASSES ** 2) {
+      throw new Error("iMessage outbound runtime markup exceeded its limit");
+    }
+    const character = text[index];
+    if (quote) {
+      if (character === quote) {
+        quote = undefined;
+      }
+    } else if (character === "'" || character === '"') {
+      quote = character;
+    } else if (kind === "declaration" && character === "[") {
+      bracketDepth += 1;
+    } else if (kind === "declaration" && character === "]" && bracketDepth > 0) {
+      bracketDepth -= 1;
+    } else if (kind === "private" && character === "<") {
+      throw new Error("iMessage outbound runtime markup is malformed");
+    } else if (bracketDepth === 0 && text.startsWith(terminator, index)) {
+      return index + terminator.length;
+    }
+  }
+  return -1;
 }
 
 function stripIMessageBalancedPrivateRuntimeBlocks(
@@ -170,7 +193,7 @@ function stripIMessageBalancedPrivateRuntimeBlocks(
       terminated: Boolean(closing),
     });
     if (rawTextHtml.length > MAX_PRIVATE_MARKDOWN_UNWRAP_PASSES ** 2) {
-      throw new Error("iMessage outbound runtime scaffolding exceeded its limit");
+      throw new Error("iMessage outbound runtime markup exceeded its limit");
     }
   }
   const opaqueHtml: HtmlRegion[] = [];
@@ -185,7 +208,7 @@ function stripIMessageBalancedPrivateRuntimeBlocks(
       continue;
     }
 
-    let end = -1;
+    let end: number;
     let delimiterLength = 0;
     if (text.startsWith("<!--", start)) {
       end = text.indexOf("-->", start + 4);
@@ -194,49 +217,15 @@ function stripIMessageBalancedPrivateRuntimeBlocks(
       end = text.indexOf("]]>", start + 9);
       delimiterLength = 3;
     } else if (text.startsWith("<?", start)) {
-      let quote: "'" | '"' | undefined;
-      for (let index = start + 2; index < text.length - 1; index += 1) {
-        const character = text[index];
-        if (quote) {
-          if (character === quote) {
-            quote = undefined;
-          }
-        } else if (character === "'" || character === '"') {
-          quote = character;
-        } else if (character === "?" && text[index + 1] === ">") {
-          end = index;
-          delimiterLength = 2;
-          break;
-        }
-      }
+      end = findIMessageMarkupEnd(text, start, "instruction");
     } else if (/^<![a-z][a-z0-9_.:-]*\b/i.test(text.slice(start))) {
-      let quote: "'" | '"' | undefined;
-      let bracketDepth = 0;
-      for (let index = start + 2; index < text.length; index += 1) {
-        const character = text[index];
-        if (quote) {
-          if (character === quote) {
-            quote = undefined;
-          }
-        } else if (character === "'" || character === '"') {
-          quote = character;
-        } else if (character === "[") {
-          bracketDepth += 1;
-        } else if (character === "]" && bracketDepth > 0) {
-          bracketDepth -= 1;
-        } else if (character === ">" && bracketDepth === 0) {
-          end = index;
-          delimiterLength = 1;
-          break;
-        }
-      }
+      end = findIMessageMarkupEnd(text, start, "declaration");
     } else if (
       text.startsWith("<!", start) ||
       (text.startsWith("</", start) &&
         start + 2 < text.length &&
         !/[A-Za-z>]/.test(text[start + 2] ?? ""))
     ) {
-      // HTML's bogus-comment state consumes malformed declarations through their first `>`.
       end = text.indexOf(">", start + 2);
       delimiterLength = 1;
     } else {
@@ -244,7 +233,7 @@ function stripIMessageBalancedPrivateRuntimeBlocks(
       continue;
     }
     if (opaqueHtml.length >= MAX_PRIVATE_MARKDOWN_UNWRAP_PASSES ** 2) {
-      throw new Error("iMessage outbound runtime scaffolding exceeded its limit");
+      throw new Error("iMessage outbound runtime markup exceeded its limit");
     }
     const terminated = end >= 0;
     const regionEnd = terminated ? end + delimiterLength : text.length;
@@ -283,51 +272,31 @@ function stripIMessageBalancedPrivateRuntimeBlocks(
       continue;
     }
     if (enclosingBlock?.codeRegion && enclosingBlock.codeRegion !== codeRegion) {
-      throw new Error("iMessage outbound runtime scaffolding is malformed");
+      throw new Error("iMessage outbound runtime markup is malformed");
     }
     if (++scannedTags > MAX_PRIVATE_MARKDOWN_UNWRAP_PASSES ** 2) {
-      throw new Error("iMessage outbound runtime scaffolding exceeded its limit");
+      throw new Error("iMessage outbound runtime markup exceeded its limit");
     }
 
-    let quote: "'" | '"' | undefined;
-    let end = start + token[0].length;
-    for (; end < text.length; end += 1) {
-      if (end - start > MAX_PRIVATE_MARKDOWN_UNWRAP_PASSES ** 2) {
-        throw new Error("iMessage outbound runtime scaffolding exceeded its limit");
-      }
-      const character = text[end];
-      if (quote) {
-        if (character === quote) {
-          quote = undefined;
-        }
-      } else if (character === "'" || character === '"') {
-        quote = character;
-      } else if (character === "<") {
-        throw new Error("iMessage outbound runtime scaffolding is malformed");
-      } else if (character === ">") {
-        break;
-      }
+    const end = findIMessageMarkupEnd(text, start, "private", token[0].length);
+    if (end < 0) {
+      throw new Error("iMessage outbound runtime markup is malformed");
     }
-    if (end >= text.length || quote) {
-      throw new Error("iMessage outbound runtime scaffolding is malformed");
-    }
-    end += 1;
 
     if (enclosingBlock?.codeRegion && enclosingBlock.codeRegion === codeRegion) {
       if (!enclosingBlock.nestedCodeRegions) {
         const nestedCodeLength = codeRegion.end - enclosingBlock.end;
         if (nestedCodeLength > MAX_PRIVATE_MARKDOWN_UNWRAP_PASSES ** 3) {
-          throw new Error("iMessage outbound runtime scaffolding exceeded its limit");
+          throw new Error("iMessage outbound runtime markup exceeded its limit");
         }
         enclosingBlock.nestedCodeRegions = findCodeRegions(
           text.slice(enclosingBlock.end, codeRegion.end),
         );
         if (enclosingBlock.nestedCodeRegions.length > MAX_PRIVATE_MARKDOWN_UNWRAP_PASSES ** 2) {
-          throw new Error("iMessage outbound runtime scaffolding exceeded its limit");
+          throw new Error("iMessage outbound runtime markup exceeded its limit");
         }
       }
 
-      // Reparse only the owning wrapper's contents so a nested literal tag cannot close it.
       if (isInsideCode(start - enclosingBlock.end, enclosingBlock.nestedCodeRegions)) {
         enclosingBlock.sawNested = true;
         continue;
@@ -349,7 +318,7 @@ function stripIMessageBalancedPrivateRuntimeBlocks(
     const name = (token[2] ?? "").toLowerCase();
     if (!closing) {
       if (openBlocks.length >= MAX_PRIVATE_MARKDOWN_UNWRAP_PASSES) {
-        throw new Error("iMessage outbound runtime scaffolding exceeded its limit");
+        throw new Error("iMessage outbound runtime markup exceeded its limit");
       }
       const parent = openBlocks.at(-1);
       if (parent) {
@@ -365,7 +334,7 @@ function stripIMessageBalancedPrivateRuntimeBlocks(
       continue;
     }
     if (opening.name !== name) {
-      throw new Error("iMessage outbound runtime scaffolding is malformed");
+      throw new Error("iMessage outbound runtime markup is malformed");
     }
     openBlocks.pop();
     completedBlocks.push({ start: opening.start, end });
@@ -378,7 +347,7 @@ function stripIMessageBalancedPrivateRuntimeBlocks(
         (region) => !region.terminated && openBlocks[0]!.start < region.start,
       ))
   ) {
-    throw new Error("iMessage outbound runtime scaffolding is malformed");
+    throw new Error("iMessage outbound runtime markup is malformed");
   }
   const orphan = openBlocks[0];
   if (orphan) {
@@ -429,11 +398,9 @@ function stripIMessagePrivateRuntimeScaffolding(
       return current;
     }
   }
-  throw new Error("iMessage outbound runtime scaffolding exceeded its limit");
+  throw new Error("iMessage outbound runtime markup exceeded its limit");
 }
 
-// Delivery owns the complete assistant-scaffolding policy, but its final trim is not a raw
-// iMessage wire contract. Restore only the original outer whitespace around surviving prose.
 function sanitizeIMessageAssistantVisibleText(
   text: string,
   verifyProtectedRoles?: (visible: string) => void,
@@ -452,8 +419,6 @@ function sanitizeIMessageAssistantVisibleText(
   return visible ? `${leadingWhitespace}${visible}${trailingWhitespace}` : "";
 }
 
-// SDK regions merge fenced, inline, indented, and unterminated code. Only a
-// closed fence on its own physical lines may preserve YAML role mapping keys.
 function isClosedFencedCodeRegion(text: string, region: CodeRegion): boolean {
   const lineStart = text.lastIndexOf("\n", region.start - 1) + 1;
   if (!/^ {0,3}$/.test(text.slice(lineStart, region.start))) {
@@ -478,17 +443,9 @@ function isClosedFencedCodeRegion(text: string, region: CodeRegion): boolean {
 
 type OutboundFormattingRange = { start: number; length: number };
 
-type ProtectedOutboundText = {
-  text: string;
-  verifyProtectedRoles: (visible: string) => void;
-  sanitizeFormatted: <T extends OutboundFormattingRange>(formatted: {
-    text: string;
-    ranges: T[];
-  }) => { text: string; ranges: T[] };
-};
+type ProtectedOutboundText = ReturnType<typeof protectIMessageFencedRoleMarkers>;
 
-/** Preserve authenticated fenced role mappings through the final native-render scrub. */
-export function protectIMessageFencedRoleMarkers(text: string): ProtectedOutboundText {
+export function protectIMessageFencedRoleMarkers(text: string) {
   const source = stripIMessagePrivateRuntimeScaffolding(text);
   const closedFencedRegions = findCodeRegions(source).filter((region) =>
     isClosedFencedCodeRegion(source, region),
@@ -552,7 +509,6 @@ export function protectIMessageFencedRoleMarkers(text: string): ProtectedOutboun
         );
         const assistantTextChanged = assistantVisible !== visible;
         if (assistantTextChanged) {
-          // SDK cleanup can insert separators, so stale attributed offsets must never reach imsg.
           visible = assistantVisible;
           ranges = [];
           verifyProtectedRoles(visible);
@@ -580,8 +536,6 @@ export function protectIMessageFencedRoleMarkers(text: string): ProtectedOutboun
         }
 
         if (removed.length === 0) {
-          // Nested fences can reveal one protected layer per render. Never mutate the raw wire
-          // payload; recursively inspect bounded projections until no hidden layer remains.
           let projection = visible;
           for (let depth = 0; ; depth += 1) {
             verifyProtectedRoles(projection);
@@ -640,7 +594,6 @@ export function protectIMessageFencedRoleMarkers(text: string): ProtectedOutboun
   };
 }
 
-/** Keep each transport's existing rendered or raw wire contract behind one final security gate. */
 export function sanitizeIMessageFinalOutboundText(
   text: string,
   options: { formatMarkdown?: boolean; protection?: ProtectedOutboundText } = {},
@@ -660,11 +613,6 @@ export function sanitizeIMessageFinalOutboundText(
   return protection.sanitizeFormatted(formatted);
 }
 
-/**
- * Strip all assistant-internal scaffolding from outbound text before delivery.
- * Applies reasoning/thinking tag removal, memory tag removal, and
- * model-specific internal separator stripping.
- */
 export function sanitizeOutboundText(text: string): string {
   if (!text) {
     return text;
@@ -682,7 +630,6 @@ export function sanitizeOutboundText(text: string): string {
     isInsideCode(offset, closedFencedRegions) ? marker : "",
   );
 
-  // Collapse excessive blank lines left after stripping.
   cleaned = cleaned.replace(/\n{3,}/g, "\n\n").trim();
 
   return cleaned;

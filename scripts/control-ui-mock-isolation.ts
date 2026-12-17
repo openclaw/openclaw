@@ -1,7 +1,22 @@
 import type { Plugin } from "vite";
 
-/** Runs before preview and app modules; the preview owns Gateway selection. */
-function installStandaloneNetworkBoundary(): void {
+type StandaloneMockIsolationOptions = {
+  sandboxUrl?: string;
+  allowDesktopPopup?: boolean;
+};
+
+function installStandaloneNetworkBoundary(options: StandaloneMockIsolationOptions): void {
+  const nativeOpen = window.open.bind(window);
+  const isDesktopPath = (pathname: string) =>
+    /^\/focus\/desktop(?:\/control)?(?:\/(?:source|session)\/[^/]+)?$/.test(pathname);
+  const isDesktopPopup = (url: URL) =>
+    options.allowDesktopPopup &&
+    url.origin === window.location.origin &&
+    !url.username &&
+    !url.password &&
+    !url.search &&
+    !url.hash &&
+    isDesktopPath(url.pathname);
   const nativeFetch = window.fetch.bind(window);
   const localOrigin = window.location.origin;
   const isLocalResource = (url: URL) =>
@@ -18,15 +33,12 @@ function installStandaloneNetworkBoundary(): void {
     if (!isLocalResource(url)) {
       throw blocked(`fetch to ${url.origin}`);
     }
-    // A local resource must not redirect an authenticated request off the fixture server.
     return nativeFetch(request, { redirect: "error" });
   };
 
-  // Full Chromium preconnects iframe destinations before checking frame-src.
-  // Reject URL writes before navigation starts; CSP still guards frame contents.
   const checkFrameUrl = (value: string) => {
     const url = new URL(value, window.location.href);
-    if (!isLocalResource(url) && url.href !== "about:blank") {
+    if (!isLocalResource(url) && url.href !== "about:blank" && url.href !== options.sandboxUrl) {
       throw blocked(`iframe to ${url.origin}`);
     }
   };
@@ -55,15 +67,19 @@ function installStandaloneNetworkBoundary(): void {
     Element.prototype.setAttributeNS.call(this, namespace, name, value);
   };
 
-  // CSP covers resource loads, not native RTC or top-level navigation. Keep
-  // these side effects out of standalone demos, including deferred blank popups.
   for (const capability of ["RTCPeerConnection", "webkitRTCPeerConnection", "WebTransport"]) {
     function blockedTransport(): never {
       throw blocked(capability);
     }
     Object.defineProperty(window, capability, { value: blockedTransport });
   }
-  window.open = () => {
+  window.open = (url, target) => {
+    if (url && (!target || target === "_blank")) {
+      const destination = new URL(String(url), window.location.href);
+      if (isDesktopPopup(destination)) {
+        return nativeOpen(destination.href, "_blank", "noopener,noreferrer");
+      }
+    }
     console.warn(blocked("popup").message);
     return null;
   };
@@ -74,58 +90,78 @@ function installStandaloneNetworkBoundary(): void {
     }
   });
   for (const eventName of ["click", "auxclick"]) {
-    window.addEventListener(
-      eventName,
-      (event) => {
-        const anchor = event.composedPath().find((node) => node instanceof HTMLAnchorElement);
-        const url = anchor ? new URL(anchor.href) : null;
-        const localDownload =
-          anchor?.download && (url?.protocol === "blob:" || url?.protocol === "data:");
-        if (url && url.origin !== localOrigin && !localDownload) {
-          event.preventDefault();
-          console.warn(blocked("external link").message);
-        }
-      },
-      true,
-    );
+    window.addEventListener(eventName, (event) => {
+      if (event.defaultPrevented) {
+        return;
+      }
+      const anchor = event.composedPath().find((node) => node instanceof HTMLAnchorElement);
+      const url = anchor ? new URL(anchor.href) : null;
+      const localDownload =
+        anchor?.download && (url?.protocol === "blob:" || url?.protocol === "data:");
+      const newContext =
+        anchor &&
+        ((anchor.target && !["_self", "_top", "_parent"].includes(anchor.target)) ||
+          event.type === "auxclick" ||
+          (event instanceof MouseEvent && (event.ctrlKey || event.metaKey || event.shiftKey)));
+      if (
+        url &&
+        !localDownload &&
+        (url.origin !== localOrigin || (newContext && !isDesktopPopup(url)))
+      ) {
+        event.preventDefault();
+        console.warn(blocked("external link").message);
+      }
+    });
   }
 }
 
-export function createStandaloneMockIsolationPlugins(): Plugin[] {
-  // tsx can emit __name calls in serialized functions; keep that helper local
-  // to the injected script, just like the shared Gateway mock initializer.
-  const script = `(() => { const __name = (target) => target; (${installStandaloneNetworkBoundary.toString()})(); })();`;
+export function createStandaloneMockIsolationPlugins(
+  options: StandaloneMockIsolationOptions = {},
+): Plugin[] {
+  const sandbox = options.sandboxUrl ? new URL(options.sandboxUrl) : undefined;
+  const contentSecurityPolicy = (host: string | undefined, guardedUi: boolean) => {
+    const origin = new URL(`http://${host}`).origin;
+    const frameSource = guardedUi && sandbox ? ` ${sandbox.origin}${sandbox.pathname}` : "";
+    const popupPermission = guardedUi && options.allowDesktopPopup ? " allow-popups" : "";
+    return [
+      "default-src 'self'",
+      `connect-src 'self' ${origin.replace(/^http:/, "ws:")} blob: data:`,
+      "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
+      "style-src 'self' 'unsafe-inline'",
+      "img-src 'self' blob: data:",
+      "media-src 'self' blob: data:",
+      "font-src 'self' data:",
+      `frame-src 'self' blob: data:${frameSource}`,
+      "worker-src 'self'",
+      "object-src 'none'",
+      "base-uri 'none'",
+      "form-action 'none'",
+      `sandbox allow-scripts allow-same-origin allow-downloads allow-forms${popupPermission}`,
+    ].join("; ");
+  };
+  const script = `(() => { const __name = (target) => target; (${installStandaloneNetworkBoundary.toString()})(${JSON.stringify(options)}); })();`;
   return [
     {
       name: "openclaw-control-ui-mock-isolation",
       enforce: "pre",
       configureServer(server) {
-        // Install before *all* custom fixture handlers, not only Vite's HTML
-        // handler: frame/attachment documents need the same native boundary.
         server.middlewares.use((req, res, next) => {
-          const origin = new URL(`http://${req.headers.host}`).origin;
-          res.setHeader(
-            "Content-Security-Policy",
-            [
-              "default-src 'self'",
-              `connect-src 'self' ${origin.replace(/^http:/, "ws:")} blob: data:`,
-              // The bundled terminal compiles local Wasm; JavaScript eval stays disabled.
-              "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
-              "style-src 'self' 'unsafe-inline'",
-              "img-src 'self' blob: data:",
-              "media-src 'self' blob: data:",
-              "font-src 'self' data:",
-              "frame-src 'self' blob: data:",
-              "worker-src 'self'",
-              "object-src 'none'",
-              "base-uri 'none'",
-              "form-action 'none'",
-              "sandbox allow-scripts allow-same-origin allow-downloads allow-forms",
-            ].join("; "),
-          );
+          res.setHeader("Content-Security-Policy", contentSecurityPolicy(req.headers.host, false));
           res.setHeader("X-DNS-Prefetch-Control", "off");
           next();
         });
+        return () => {
+          server.middlewares.use((req, res, next) => {
+            const pathname = req.url?.split(/[?#]/, 1)[0];
+            if (pathname === "/index.html" && req.headers["sec-fetch-dest"] !== "script") {
+              res.setHeader(
+                "Content-Security-Policy",
+                contentSecurityPolicy(req.headers.host, true),
+              );
+            }
+            next();
+          });
+        };
       },
       transformIndexHtml: {
         order: "pre",
@@ -136,7 +172,6 @@ export function createStandaloneMockIsolationPlugins(): Plugin[] {
       name: "openclaw-control-ui-mock-http-misses",
       enforce: "post",
       configureServer(server) {
-        // Registered after fixture handlers but before Vite's SPA fallback.
         server.middlewares.use((req, res, next) => {
           const pathname = new URL(req.url ?? "/", "http://mock.invalid").pathname;
           if (!/^\/(?:api|avatar|__openclaw__|__fixtures)\//.test(pathname)) {

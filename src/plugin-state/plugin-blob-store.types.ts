@@ -1,4 +1,3 @@
-// Public plugin blob-store contracts. Stores are scoped by plugin id and namespace.
 export type PluginBlobEntryInfo<TMetadata> = {
   key: string;
   metadata: TMetadata;
@@ -30,6 +29,20 @@ export type PluginBlobStore<TMetadata> = {
   deleteExpiredKey(key: string): Promise<PluginBlobEntryInfo<TMetadata> | undefined>;
   deleteExpired(): Promise<PluginBlobEntryInfo<TMetadata>[]>;
   clear(): Promise<void>;
+};
+
+export type PluginBlobRegistrationReceipt = {
+  createdAt: number;
+  expiresAt?: number;
+};
+
+export type PluginBlobStoreWithReceipts<TMetadata> = PluginBlobStore<TMetadata> & {
+  registerIfAbsentWithReceipt(
+    key: string,
+    bytes: Uint8Array,
+    metadata: TMetadata,
+    opts?: { ttlMs?: number },
+  ): Promise<PluginBlobRegistrationReceipt | undefined>;
 };
 
 export type PluginBlobOverflowPolicy = "evict-oldest" | "reject-new";

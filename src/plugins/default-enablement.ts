@@ -1,10 +1,10 @@
-/** Manifest fields that control default plugin enablement. */
+export const DEFAULT_PLUGINS_ENABLED = true;
+
 type PluginDefaultEnablement = {
   enabledByDefault?: boolean;
   enabledByDefaultOnPlatforms?: readonly string[];
 };
 
-/** True when a plugin should be enabled by default for a platform. */
 export function isPluginEnabledByDefaultForPlatform(
   plugin: PluginDefaultEnablement,
   platform: NodeJS.Platform = process.platform,

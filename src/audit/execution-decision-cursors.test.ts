@@ -1,22 +1,32 @@
-import type { DatabaseSync } from "node:sqlite";
+import { renameSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { claimCronRunReceiptInDatabase } from "../cron/store/run-receipt-store.js";
+import type { EngineConnection } from "../infra/sql-connection.js";
+import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import {
   closeOpenClawStateDatabaseAsync,
+  closeOpenClawStateDatabaseByPathAsync,
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { recordAuditEventInDatabase } from "./audit-event-store.js";
 import { recordExecutionDecisionFactInDatabase } from "./execution-decision-facts.js";
-import { receipt } from "./execution-decision-facts.test-support.js";
-import { ExecutionDecisionCursorError } from "./execution-decision-receipts.js";
+import { receipt, seedExecutionContext } from "./execution-decision-facts.test-support.js";
+import {
+  ExecutionDecisionCursorError,
+  isExecutionDecisionCursor,
+} from "./execution-decision-receipts.js";
 import { createExecutionIdentityAdmissionToken } from "./execution-identity-admission.js";
 import { inspectExecutionIdentityRun } from "./execution-identity-context.js";
 import {
   prepareExecutionIdentityContextAtAdmission,
   recordDeniedApprovalForRun,
 } from "./execution-identity.test-support.js";
-import { bindExecutionOwnerLifecycleMetadata } from "./execution-owner-lifecycle-binding-store.js";
+import {
+  bindExecutionOwnerLifecycleMetadata,
+  ensureExecutionOwnerLifecycleBindingSchema,
+} from "./execution-owner-lifecycle-binding-store.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterAll);
 const now = 200;
@@ -25,12 +35,10 @@ const stages = [
   { prefix: "m", owner: "audit_events" },
   { prefix: "g", owner: "tool-policy" },
   { prefix: "c", owner: "cron_run_receipts" },
-  { prefix: "t", owner: "task_runs" },
-  { prefix: "f", owner: "flow_runs" },
 ] as const;
 type Stage = (typeof stages)[number]["prefix"];
 let options: { env: { OPENCLAW_STATE_DIR: string } };
-let db: DatabaseSync;
+let db: EngineConnection;
 
 function inspect(decisionCursor: string, executionId = "execution-local") {
   return inspectExecutionIdentityRun(
@@ -39,11 +47,20 @@ function inspect(decisionCursor: string, executionId = "execution-local") {
   );
 }
 
+async function expectUnretained(decisionCursor: string, executionId?: string) {
+  const result = inspect(decisionCursor, executionId);
+  await expect(result).rejects.toBeInstanceOf(ExecutionDecisionCursorError);
+  await expect(result).rejects.toThrow(
+    "decision cursor is no longer retained; restart inspection without --cursor",
+  );
+}
+
 beforeAll(async () => {
   vi.spyOn(Date, "now").mockReturnValue(now);
   options = { env: { OPENCLAW_STATE_DIR: tempDirs.make("decision-cursors-") } };
   const database = openOpenClawStateDatabase(options);
   db = database.db;
+  ensureExecutionOwnerLifecycleBindingSchema(db);
   for (const scope of ["local", "foreign", "sibling"]) {
     const context = prepareExecutionIdentityContextAtAdmission(
       {
@@ -104,36 +121,22 @@ beforeAll(async () => {
       ).toBe("inserted");
       db.prepare(`INSERT INTO cron_run_receipts (
         receipt_id, store_key, job_id, config_revision, agent_id, request_run_id,
-        status, owner_pid, started_at_ms, finished_at_ms
-      ) VALUES (?, 'default', ?, 'revision-1', 'main', ?, 'ok', 1, ?, ?)`).run(
+        status, owner_pid, started_at_ms, finished_at_ms, cursor_id
+      ) VALUES (?, 'default', ?, 'revision-1', 'main', ?, 'ok', 1, ?, ?, (SELECT COALESCE(MAX(cursor_id), 0) + 1 FROM cron_run_receipts))`).run(
         `cron-${id}`,
         `job-${id}`,
         context.runId,
         now,
         now,
       );
-      db.prepare(`INSERT INTO task_runs (
-        task_id, runtime, owner_key, scope_kind, task, status, delivery_status,
-        notify_policy, created_at
-      ) VALUES (?, 'cron', 'fixture-owner', 'system', 'fixture task', 'succeeded',
-        'not_applicable', 'silent', ?)`).run(`task-${id}`, now);
-      db.prepare(`INSERT INTO flow_runs (
-        flow_id, owner_key, status, notify_policy, goal, created_at, updated_at
-      ) VALUES (?, 'fixture-owner', 'succeeded', 'silent', 'fixture goal', ?, ?)`).run(
-        `flow-${id}`,
-        now,
-        now,
-      );
-      for (const ownerKind of ["cron", "task", "flow"] as const) {
-        expect(
-          bindExecutionOwnerLifecycleMetadata({
-            db,
-            ownerKind,
-            ownerId: `${ownerKind}-${id}`,
-            binding: context,
-          }),
-        ).toBe("bound");
-      }
+      expect(
+        bindExecutionOwnerLifecycleMetadata({
+          db,
+          ownerKind: "cron",
+          ownerId: "cron-" + id,
+          binding: context,
+        }),
+      ).toBe("bound");
     }
   }
 });
@@ -159,15 +162,109 @@ const removeAnchor: Record<Stage, () => void> = {
   c: () => {
     db.prepare("DELETE FROM cron_run_receipts WHERE receipt_id = ?").run("cron-local-1");
   },
-  t: () => {
-    db.prepare("DELETE FROM task_runs WHERE task_id = ?").run("task-local-1");
-  },
-  f: () => {
-    db.prepare("DELETE FROM flow_runs WHERE flow_id = ?").run("flow-local-1");
-  },
 };
 
 describe("inspection decision cursor rejection matrix", () => {
+  it.each([false, true])(
+    "rejects a generic bookmark after restoring a snapshot without its table (cron receipt: %s)",
+    async (hasCron) => {
+      const fixture = { env: { OPENCLAW_STATE_DIR: tempDirs.make("decision-restore-") } };
+      const context = seedExecutionContext(fixture);
+      const database = openOpenClawStateDatabase(fixture);
+      if (hasCron) {
+        const handle = {
+          receiptId: "prior-cron",
+          storeKey: "default",
+          jobId: "prior-job",
+          agentId: "main",
+          configRevision: "revision-1",
+          ownerPid: 1,
+          ownerStartTime: null,
+          startedAtMs: now,
+        };
+        expect(
+          claimCronRunReceiptInDatabase({
+            database: database.db,
+            handle,
+            requestRunId: context.runId,
+          }),
+        ).toBeDefined();
+        ensureExecutionOwnerLifecycleBindingSchema(database.db);
+        expect(
+          bindExecutionOwnerLifecycleMetadata({
+            db: database.db,
+            ownerKind: "cron",
+            ownerId: handle.receiptId,
+            binding: context,
+          }),
+        ).toBe("bound");
+      }
+      const snapshot = database.path + ".before-decisions";
+      database.db.prepare("VACUUM INTO ?").run(snapshot);
+      for (const id of ["first", "second"]) {
+        expect(
+          recordExecutionDecisionFactInDatabase(receipt(id, now), { ...fixture, database, now }),
+        ).toBe("inserted");
+      }
+      const page = (decisionCursor?: string) =>
+        inspectExecutionIdentityRun(
+          { executionId: context.executionId, decisionLimit: 1, decisionCursor },
+          { ...fixture, now },
+        );
+      const first = await page("g:0:0");
+      const cursor = first.nextDecisionCursor;
+      expect(first.decisions.map((row) => row.receiptId)).toEqual(["first"]);
+      expect(cursor).toMatch(/^g:200:[1-9]\d*$/);
+      expect((await page(cursor)).decisions.map((row) => row.receiptId)).toEqual(["second"]);
+
+      await closeOpenClawStateDatabaseByPathAsync(database.path);
+      renameSync(snapshot, database.path);
+      expect(tableExists(openOpenClawStateDatabase(fixture).db, "execution_decision_facts")).toBe(
+        false,
+      );
+      const restarted = await page();
+      expect(restarted.identity).toEqual({ state: "present", context });
+      expect(restarted.decisions.map((row) => row.receiptId)).toEqual([
+        `${context.contextId}:admission`,
+      ]);
+      expect((await page("g:0:0")).decisions.map((row) => row.receiptId)).toEqual(
+        hasCron ? ["cron:prior-cron"] : [],
+      );
+      await expect(page(cursor)).rejects.toThrow(
+        "decision cursor is no longer retained; restart inspection without --cursor",
+      );
+    },
+  );
+
+  it.each(["t", "f"])(
+    "reports well-formed retired %s cursors as no longer retained",
+    async (prefix) => {
+      for (const suffix of ["0:0", "1:1", "200:1", "9007199254740991:9007199254740991"]) {
+        const cursor = prefix + ":" + suffix;
+        expect(isExecutionDecisionCursor(cursor)).toBe(true);
+        await expect(inspect(cursor)).rejects.toThrow(
+          "decision cursor is no longer retained; restart inspection without --cursor",
+        );
+      }
+      for (const suffix of [
+        "-1:1",
+        "1:-1",
+        "1.5:1",
+        "1:1.5",
+        "01:1",
+        "1:01",
+        "9007199254740992:1",
+        "1:9007199254740992",
+        "1",
+        "1:1:extra",
+      ]) {
+        const cursor = prefix + ":" + suffix;
+        expect(isExecutionDecisionCursor(cursor)).toBe(false);
+        await expect(inspect(cursor)).rejects.toThrow("invalid execution decision cursor");
+      }
+    },
+  );
+
   it.each(stages)(
     "rejects malformed and unretained $prefix anchors through inspection",
     async ({ prefix, owner }) => {
@@ -184,40 +281,33 @@ describe("inspection decision cursor rejection matrix", () => {
       expect(second.decisions[0]?.source.owner).toBe(owner);
       expect(second.decisions[0]?.receiptId).not.toBe(first.decisions[0]?.receiptId);
 
-      for (const suffix of [
-        "-1:1",
-        "1:-1",
-        "1.5:1",
-        "1:1.5",
-        "01:1",
-        "1:01",
-        "9007199254740992:1",
-        "1:9007199254740992",
-        "1",
-        "1:1:extra",
-      ]) {
-        await expect(inspect(`${prefix}:${suffix}`)).rejects.toThrow(
-          "invalid execution decision cursor",
-        );
+      if (prefix === "a") {
+        for (const suffix of [
+          "-1:1",
+          "1:-1",
+          "1.5:1",
+          "1:1.5",
+          "01:1",
+          "1:01",
+          "9007199254740992:1",
+          "1:9007199254740992",
+          "1",
+          "1:1:extra",
+        ]) {
+          await expect(inspect(`${prefix}:${suffix}`)).rejects.toThrow(
+            "invalid execution decision cursor",
+          );
+        }
       }
       const rowId = cursor.split(":")[2];
       for (const invalid of [
         `${prefix}:${now + 1}:${rowId}`,
         `${prefix}:${now}:9007199254740991`,
       ]) {
-        await expect(inspect(invalid)).rejects.toThrow(
-          "decision cursor is no longer retained; restart inspection without --cursor",
-        );
+        await expectUnretained(invalid);
       }
-      await expect(inspect(cursor, "execution-foreign")).rejects.toBeInstanceOf(
-        ExecutionDecisionCursorError,
-      );
-      await expect(inspect(cursor, "execution-foreign")).rejects.toThrow(
-        "decision cursor is no longer retained; restart inspection without --cursor",
-      );
+      await expectUnretained(cursor, "execution-foreign");
       if (prefix === "a") {
-        // Approvals page the run correlation and expose a mismatched execution
-        // only as unknown evidence; the other owners scope their cursor itself.
         const sibling = await inspect(cursor, "execution-sibling");
         expect(sibling.decisions).toHaveLength(1);
         expect(sibling.decisions[0]).toMatchObject({
@@ -232,14 +322,10 @@ describe("inspection decision cursor rejection matrix", () => {
           missingEvidence: ["decision.execution_link"],
         });
       } else {
-        await expect(inspect(cursor, "execution-sibling")).rejects.toThrow(
-          "decision cursor is no longer retained; restart inspection without --cursor",
-        );
+        await expectUnretained(cursor, "execution-sibling");
       }
       removeAnchor[prefix]();
-      await expect(inspect(cursor)).rejects.toThrow(
-        "decision cursor is no longer retained; restart inspection without --cursor",
-      );
+      await expectUnretained(cursor);
       expect((await inspect(`${prefix}:0:0`)).decisions[0]?.receiptId).toBe(
         second.decisions[0]?.receiptId,
       );

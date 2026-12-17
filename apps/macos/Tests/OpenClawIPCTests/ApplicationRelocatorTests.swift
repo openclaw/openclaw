@@ -28,6 +28,39 @@ struct ApplicationRelocatorTests {
     }
 
     @Test
+    func `scratch locations deny persistent integration without relocating`() {
+        for temporaryPath in ["/var/folders/ab/cd/T", "/private/var/folders/ab/cd/T"] {
+            let temporaryDirectory = URL(fileURLWithPath: temporaryPath)
+            for path in [
+                "/tmp/OpenClaw.app",
+                "/private/tmp/run/OpenClaw.app",
+                "/var/folders/ab/cd/T/x/OpenClaw.app",
+                "/private/var/folders/ab/cd/T/x/OpenClaw.app",
+                "/Users/tester/Downloads/OpenClaw.app",
+            ] {
+                #expect(!ApplicationRelocator.allowsPersistentIntegration(
+                    URL(fileURLWithPath: path),
+                    homeDirectory: home,
+                    temporaryDirectory: temporaryDirectory,
+                    isReadOnlyVolume: false))
+            }
+            for path in [
+                "/Applications/OpenClaw.app",
+                "/Users/tester/Applications/OpenClaw.app",
+                "/Users/tester/Tools/OpenClaw.app",
+            ] {
+                #expect(ApplicationRelocator.allowsPersistentIntegration(
+                    URL(fileURLWithPath: path),
+                    homeDirectory: home,
+                    temporaryDirectory: temporaryDirectory,
+                    isReadOnlyVolume: false))
+            }
+        }
+        #expect(ApplicationRelocator.recommendation(
+            for: environment(path: "/private/tmp/run/OpenClaw.app")) == .continueLaunch)
+    }
+
+    @Test
     func `debug and test builds never relocate`() {
         let recommendation = ApplicationRelocator.recommendation(
             for: environment(
@@ -206,6 +239,37 @@ struct ApplicationRelocatorTests {
         #expect(action == .unchanged)
     }
 
+    @Test(.testWaitLimit)
+    func `an incomplete installation releases recovery until the next bundle change`() async {
+        let snapshot = ApplicationRelocator.BundleReplacementSnapshot(
+            bundleURL: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).app"),
+            bundleIdentifier: self.current.bundleIdentifier,
+            codeDirectoryHash: Data([10]),
+            requirementData: Data())
+        await ApplicationRelocator.reconcileInstalledBundle(snapshot)
+        #expect(!Task.isCancelled)
+    }
+
+    @Test(.testWaitLimit)
+    func `publishing a staged bundle wakes its watcher using the volume's filename rules`() async throws {
+        let directory = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let installed = directory.appendingPathComponent("OpenClaw.app")
+        let staged = directory.appendingPathComponent("Staged.app")
+        try FileManager.default.createDirectory(at: staged, withIntermediateDirectories: false)
+        let volume = try directory.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+        let published = volume.volumeSupportsCaseSensitiveNames == false
+            ? directory.appendingPathComponent("openclaw.app")
+            : installed
+
+        let changed = AsyncTestGate()
+        let watcher = try #require(ApplicationRelocator.installedBundleWatcher(at: installed) { changed.open() })
+        try #require(watcher.start())
+        defer { watcher.stop() }
+        try FileManager.default.moveItem(at: staged, to: published)
+        try await changed.wait("staged app published at the installed bundle path")
+    }
+
     @Test
     func `missing or untrusted replacement waits`() {
         let launched = Data([10])
@@ -248,7 +312,7 @@ struct ApplicationRelocatorTests {
 
     @Test
     func `replacement handoff retries back off and stop after three attempts`() {
-        let policy = ApplicationRelocator.replacementHandoffPolicy
+        let policy = ApplicationRelocator.ReplacementHandoffPolicy.self
 
         #expect(policy.maximumAttempts == 3)
         #expect(policy.failureAction(
@@ -271,7 +335,7 @@ struct ApplicationRelocatorTests {
 
     @Test
     func `replacement handoff timeout scales with system load`() {
-        let policy = ApplicationRelocator.replacementHandoffPolicy
+        let policy = ApplicationRelocator.ReplacementHandoffPolicy.self
 
         #expect(policy.timeoutMilliseconds(loadAverage: nil, activeProcessorCount: 12) == 15000)
         #expect(policy.timeoutMilliseconds(loadAverage: 12, activeProcessorCount: 12) == 15000)
@@ -283,26 +347,24 @@ struct ApplicationRelocatorTests {
     @Test
     func `replacement arriving during final handoff gets a fresh recovery pass`() {
         let failedTarget = Data([10])
+        let reference = ApplicationRelocator.BundleFileReference(
+            deviceIdentifier: 1, fileIdentifier: 2, executableRelativePath: "Contents/MacOS/OpenClaw")
 
         #expect(!ApplicationRelocator.shouldContinueReplacementRecovery(
             afterFailedTarget: failedTarget,
-            latestAction: .relaunch,
-            latestTargetHash: failedTarget
+            latestEvaluation: .relaunch(reference, failedTarget)
         ))
         #expect(ApplicationRelocator.shouldContinueReplacementRecovery(
             afterFailedTarget: failedTarget,
-            latestAction: .relaunch,
-            latestTargetHash: Data([11])
+            latestEvaluation: .relaunch(reference, Data([11]))
         ))
         #expect(ApplicationRelocator.shouldContinueReplacementRecovery(
             afterFailedTarget: failedTarget,
-            latestAction: .waitForTrustedReplacement,
-            latestTargetHash: nil
+            latestEvaluation: .waitForTrustedReplacement
         ))
         #expect(ApplicationRelocator.shouldContinueReplacementRecovery(
             afterFailedTarget: failedTarget,
-            latestAction: .unchanged,
-            latestTargetHash: nil
+            latestEvaluation: .unchanged
         ))
     }
 
@@ -415,11 +477,11 @@ struct ApplicationRelocatorTests {
             executable: executable.path,
             keepAlive: true
         )
-        #expect(ApplicationRelocator.relaunchStrategy(
+        #expect(ApplicationRelocator.verifiedKeepAliveSupervisor(
             xpcServiceName: serviceName,
             executableURL: executable,
             homeDirectory: home
-        ) == .externalSupervisor)
+        ) != nil)
 
         try writeLaunchAgentPlist(
             at: launchAgentURL,
@@ -427,21 +489,21 @@ struct ApplicationRelocatorTests {
             executable: executable.path,
             keepAlive: false
         )
-        #expect(ApplicationRelocator.relaunchStrategy(
+        #expect(ApplicationRelocator.verifiedKeepAliveSupervisor(
             xpcServiceName: serviceName,
             executableURL: executable,
             homeDirectory: home
-        ) == .openAfterTermination)
-        #expect(ApplicationRelocator.relaunchStrategy(
+        ) == nil)
+        #expect(ApplicationRelocator.verifiedKeepAliveSupervisor(
             xpcServiceName: "application.ai.openclaw.mac.123",
             executableURL: executable,
             homeDirectory: home
-        ) == .openAfterTermination)
-        #expect(ApplicationRelocator.relaunchStrategy(
+        ) == nil)
+        #expect(ApplicationRelocator.verifiedKeepAliveSupervisor(
             xpcServiceName: nil,
             executableURL: executable,
             homeDirectory: home
-        ) == .openAfterTermination)
+        ) == nil)
     }
 
     @Test

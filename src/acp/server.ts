@@ -1,12 +1,13 @@
 #!/usr/bin/env node
-/** ACP stdio server that bridges Agent Client Protocol clients to the OpenClaw Gateway. */
 import { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
   AGENT_METHODS,
-  AgentSideConnection,
   PROTOCOL_VERSION,
+  agent as createAgentApp,
+  methods,
   ndJsonStream,
+  type AgentConnection,
   type AnyMessage,
 } from "@agentclientprotocol/sdk";
 import { createInMemorySessionStore } from "@openclaw/acp-core/session";
@@ -22,9 +23,12 @@ import {
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveGatewayClientBootstrap } from "../gateway/client-bootstrap.js";
 import { GatewayClient } from "../gateway/client.js";
+import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isMainModule } from "../infra/is-main.js";
 import { routeLogsToStderr } from "../logging/console.js";
+import { finalizeActiveDebugProxyCaptures } from "../proxy-capture/runtime-cleanup.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { createSqliteAcpEventLedger } from "./event-ledger.js";
 import { readSecretFromFile } from "./secret-file.js";
@@ -64,8 +68,6 @@ function createStartupInputMonitor(input: ReadableStream<Uint8Array>): {
         if (done) {
           return;
         }
-        // Drain raw stdin so EOF remains observable before Gateway hello. The
-        // other branch retains the same bytes for the eventual SDK reader.
         bufferedBytes += value.byteLength;
         if (bufferedBytes > MAX_STARTUP_ACP_BUFFER_BYTES) {
           const error = new Error("ACP startup input exceeded the 1 MiB buffer limit");
@@ -93,7 +95,6 @@ function createStartupInputMonitor(input: ReadableStream<Uint8Array>): {
   };
 }
 
-/** Starts the ACP Gateway bridge and serves AgentSideConnection over stdio. */
 export async function serveAcpGateway(opts: AcpServerOptions = {}): Promise<void> {
   routeLogsToStderr();
   const cfg = getRuntimeConfig();
@@ -109,49 +110,39 @@ export async function serveAcpGateway(opts: AcpServerOptions = {}): Promise<void
 
   let agent: AcpGatewayAgent | null = null;
   let sessionStore: ReturnType<typeof createInMemorySessionStore> | null = null;
-  let onClosed!: () => void;
-  let onCloseFailed!: (error: unknown) => void;
-  const closed = new Promise<void>((resolve, reject) => {
-    onClosed = resolve;
-    onCloseFailed = reject;
-  });
-  // Startup can still be awaiting Gateway readiness when shutdown fails.
+  const { promise: closed, resolve: onClosed, reject: onCloseFailed } = createDeferredCore();
   void closed.catch(() => {});
   const startupAbortController = new AbortController();
   let stopped = false;
   let gatewayConnected = false;
-  let onGatewayReadyResolve!: () => void;
-  let onGatewayReadyReject!: (err: Error) => void;
-  let gatewayReadySettled = false;
-  const gatewayReady = new Promise<void>((resolve, reject) => {
-    onGatewayReadyResolve = resolve;
-    onGatewayReadyReject = reject;
-  });
-  const resolveGatewayReady = () => {
-    if (gatewayReadySettled) {
-      return;
-    }
-    gatewayReadySettled = true;
-    onGatewayReadyResolve();
-  };
+  const {
+    promise: gatewayReady,
+    resolve: resolveGatewayReady,
+    reject: rejectReady,
+  } = createDeferredCore();
   const rejectGatewayReady = (err: unknown) => {
-    if (gatewayReadySettled) {
-      return;
-    }
-    gatewayReadySettled = true;
-    onGatewayReadyReject(err instanceof Error ? err : new Error(String(err)));
+    rejectReady(err instanceof Error ? err : new Error(String(err)));
   };
   const closeStateDatabase = async () => {
+    const errors: unknown[] = [];
+    try {
+      await finalizeActiveDebugProxyCaptures();
+    } catch (error) {
+      errors.push(error);
+    }
     try {
       await closeOpenClawStateDatabaseAsync();
     } catch (err) {
       console.warn(`acp: state database close failed during shutdown: ${formatErrorMessage(err)}`);
-      throw err;
+      errors.push(err);
     }
+    throwCollectedErrors(errors, "ACP capture and state database shutdown failed.");
   };
 
   const gateway = new GatewayClient({
     url: bootstrap.url,
+    deviceAuthScope: bootstrap.deviceAuthScope,
+    ...(bootstrap.sshTunnel ? { sshTunnel: bootstrap.sshTunnel } : {}),
     token: bootstrap.auth.token,
     password: bootstrap.auth.password,
     preauthHandshakeTimeoutMs: bootstrap.preauthHandshakeTimeoutMs,
@@ -160,13 +151,17 @@ export async function serveAcpGateway(opts: AcpServerOptions = {}): Promise<void
     clientDisplayName: "ACP",
     clientVersion: "acp",
     mode: GATEWAY_CLIENT_MODES.CLI,
-    caps: [GATEWAY_CLIENT_CAPS.EXEC_APPROVALS, GATEWAY_CLIENT_CAPS.TOOL_EVENTS],
+    caps: [
+      GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT,
+      GATEWAY_CLIENT_CAPS.EXEC_APPROVALS,
+      GATEWAY_CLIENT_CAPS.TOOL_EVENTS,
+      GATEWAY_CLIENT_CAPS.NO_QUESTION_INPUT,
+      GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS,
+    ],
     onEvent: (evt) => {
       if (stopped) {
         return;
       }
-      // Gateway delivery stays non-blocking, but translator failures must not
-      // escape this callback as unhandled process rejections.
       void agent?.handleGatewayEvent(evt).catch((err: unknown) => {
         process.stderr.write(`openclaw acp: gateway event ${evt.event} failed\n`);
         if (opts.verbose) {
@@ -192,12 +187,15 @@ export async function serveAcpGateway(opts: AcpServerOptions = {}): Promise<void
       agent?.handleGatewayDisconnect(`${code}: ${reason}`);
     },
   });
-  // Construct the sole stdin reader before waiting for Gateway hello. The raw
-  // monitor branch actively detects EOF while the bounded replay branch retains
-  // every byte until the SDK is ready to consume it.
   const rawInput = Readable.toWeb(process.stdin) as unknown as ReadableStream<Uint8Array>;
   const startupInput = createStartupInputMonitor(rawInput);
 
+  const inputLifetime = new AbortController();
+  let inputClosed: Promise<void> | undefined;
+  let connection: AgentConnection | undefined;
+  const onSignal = () => {
+    void shutdown();
+  };
   let shuttingDown: Promise<void> | undefined;
   let stoppingAgent: AcpGatewayAgent | null = null;
   const shutdown = () => {
@@ -211,14 +209,14 @@ export async function serveAcpGateway(opts: AcpServerOptions = {}): Promise<void
         startupInput.dispose();
         process.stdin.pause();
         resolveGatewayReady();
-        // Revoke ledger access before transport teardown. Retain its cleanup
-        // owner until shutdown succeeds, including across a failed drain.
         stoppingAgent = agent;
         agent = null;
       }
       await stoppingAgent?.shutdown();
+      inputLifetime.abort();
+      await inputClosed;
+      await connection?.closed;
       stoppingAgent = null;
-      // This injected store remains caller-owned through failed shutdown retries.
       sessionStore?.dispose();
       sessionStore = null;
       const gatewayStop = gateway.stopAndWait().catch((err: unknown) => {
@@ -243,87 +241,134 @@ export async function serveAcpGateway(opts: AcpServerOptions = {}): Promise<void
     }, shutdown)
     .catch(onCloseFailed);
 
-  process.once("SIGINT", () => {
-    void shutdown();
-  });
-  process.once("SIGTERM", () => {
-    void shutdown();
-  });
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
 
-  // Wait for Gateway hello before dispatching buffered ACP requests.
-  const readiness = await startGatewayClientWhenEventLoopReady(gateway, {
-    clientOptions: { preauthHandshakeTimeoutMs: bootstrap.preauthHandshakeTimeoutMs },
-    signal: startupAbortController.signal,
-  });
-  if (!readiness.ready) {
-    rejectGatewayReady(new Error("gateway event loop readiness timeout"));
-  }
-  await gatewayReady.catch(async (err: unknown) => {
-    await shutdown();
-    throw err;
-  });
-  if (stopped) {
-    return closed;
-  }
+  try {
+    const readiness = await startGatewayClientWhenEventLoopReady(gateway, {
+      clientOptions: { preauthHandshakeTimeoutMs: bootstrap.preauthHandshakeTimeoutMs },
+      signal: startupAbortController.signal,
+    });
+    if (!readiness.ready) {
+      rejectGatewayReady(new Error("gateway event loop readiness timeout"));
+    }
+    await gatewayReady.catch(async (err: unknown) => {
+      await shutdown();
+      throw err;
+    });
+    if (stopped) {
+      return await closed;
+    }
 
-  const bufferedInput = startupInput.takeReadable();
-  startupInput.dispose();
-  const output = Writable.toWeb(process.stdout);
-  const stream = ndJsonStream(output, bufferedInput);
-  const sessionNewOrdering = new AcpSessionNewOrdering();
-  // The ordering boundary mirrors session identity so it can tell an established
-  // session from a pending one. Idle reaping and capacity eviction remove sessions
-  // without any ACP request the boundary could observe, so the store reports every
-  // removal back to it; the boundary stays in step with the store's own lifecycle
-  // rather than only with the close requests a client chooses to send.
-  sessionStore = createInMemorySessionStore({
-    onSessionRemoved: (sessionId) => sessionNewOrdering.forget(sessionId),
-  });
-  const readable = stream.readable.pipeThrough(
-    new TransformStream<AnyMessage, AnyMessage>({
+    const bufferedInput = startupInput.takeReadable();
+    startupInput.dispose();
+    const output = Writable.toWeb(process.stdout);
+    const stream = ndJsonStream(output, bufferedInput);
+    const sessionNewOrdering = new AcpSessionNewOrdering();
+    sessionStore = createInMemorySessionStore({
+      onSessionRemoved: (sessionId) => {
+        sessionNewOrdering.forget(sessionId);
+        void agent?.releaseSessionMessages(sessionId);
+      },
+    });
+    const inbound = new TransformStream<AnyMessage, AnyMessage>({
       transform(message, controller) {
+        if (stopped) {
+          return;
+        }
         sessionNewOrdering.observeInbound(message);
         controller.enqueue(normalizeAcpInitializeProtocolVersion(message));
       },
-    }),
-  );
-  const orderedOutbound = new TransformStream<AnyMessage, AnyMessage>({
-    transform(message, controller) {
-      sessionNewOrdering.transformOutbound(message, controller);
-    },
-  });
-  // pipeTo rejects when the NDJSON writer or stdout fails. Discarding that promise
-  // would strand the bridge: the ACP client is already unreachable, but the Gateway
-  // connection and shared state database would stay open. Route it through the same
-  // idempotent shutdown owner as EOF and SIGTERM.
-  void orderedOutbound.readable
-    .pipeTo(stream.writable)
-    .catch(async (err: unknown) => {
-      if (opts.verbose) {
-        process.stderr.write(`openclaw acp: outbound stream failed: ${formatErrorMessage(err)}\n`);
-      }
-      await shutdown();
-    })
-    .catch(onCloseFailed);
-  const eventLedger = createSqliteAcpEventLedger();
-
-  const connection = new AgentSideConnection(
-    (conn: AgentSideConnection) => {
-      agent = new AcpGatewayAgent(conn, gateway, {
-        ...opts,
-        eventLedger,
-        sessionStore: sessionStore ?? undefined,
+    });
+    inputClosed = stream.readable
+      .pipeTo(inbound.writable, { signal: inputLifetime.signal })
+      .catch((error: unknown) => {
+        if (!inputLifetime.signal.aborted) {
+          void shutdown();
+          if (opts.verbose) {
+            process.stderr.write(
+              `openclaw acp: inbound stream failed: ${formatErrorMessage(error)}\n`,
+            );
+          }
+        }
       });
-      agent.start();
-      return agent;
-    },
-    { writable: orderedOutbound.writable, readable },
-  );
-  // The SDK closes the connection when stdin reaches EOF. Reuse the normal
-  // shutdown path so the Gateway and shared database cannot keep the bridge alive.
-  void connection.closed.then(shutdown, shutdown).catch(onCloseFailed);
+    const readable = inbound.readable;
+    const orderedOutbound = new TransformStream<AnyMessage, AnyMessage>({
+      transform(message, controller) {
+        sessionNewOrdering.transformOutbound(message, controller);
+      },
+    });
+    void orderedOutbound.readable
+      .pipeTo(stream.writable)
+      .catch(async (err: unknown) => {
+        if (opts.verbose) {
+          process.stderr.write(
+            `openclaw acp: outbound stream failed: ${formatErrorMessage(err)}\n`,
+          );
+        }
+        await shutdown();
+      })
+      .catch(onCloseFailed);
+    const eventLedger = createSqliteAcpEventLedger();
 
-  return closed;
+    let translator: AcpGatewayAgent | undefined;
+    const connectedTranslator = () => {
+      if (!translator) {
+        throw new Error("ACP translator is not connected");
+      }
+      return translator;
+    };
+    connection = createAgentApp()
+      .onConnect(({ client }) => {
+        agent = translator = new AcpGatewayAgent(client, gateway, {
+          ...opts,
+          eventLedger,
+          sessionStore: sessionStore ?? undefined,
+        });
+        agent.start();
+      })
+      .onRequest(methods.agent.initialize, ({ params }) => connectedTranslator().initialize(params))
+      .onRequest(methods.agent.authenticate, ({ params }) =>
+        connectedTranslator().authenticate(params),
+      )
+      .onRequest(methods.agent.session.new, ({ params }) =>
+        connectedTranslator().newSession(params),
+      )
+      .onRequest(methods.agent.session.load, ({ params }) =>
+        connectedTranslator().loadSession(params),
+      )
+      .onRequest(methods.agent.session.list, ({ params }) =>
+        connectedTranslator().listSessions(params),
+      )
+      .onRequest(methods.agent.session.resume, ({ params }) =>
+        connectedTranslator().resumeSession(params),
+      )
+      .onRequest(methods.agent.session.close, ({ params }) =>
+        connectedTranslator().closeSession(params),
+      )
+      .onRequest(methods.agent.session.setMode, ({ params }) =>
+        connectedTranslator().setSessionMode(params),
+      )
+      .onRequest(methods.agent.session.setConfigOption, ({ params }) =>
+        connectedTranslator().setSessionConfigOption(params),
+      )
+      .onRequest(methods.agent.session.prompt, ({ params }) => connectedTranslator().prompt(params))
+      .onNotification(methods.agent.session.cancel, ({ params }) =>
+        connectedTranslator().cancel(params),
+      )
+      .connect({ writable: orderedOutbound.writable, readable });
+    void connection.closed.then(shutdown, shutdown).catch(onCloseFailed);
+
+    return await closed;
+  } catch (error) {
+    if (!stopped) {
+      await shutdown();
+    }
+    throw error;
+  } finally {
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+  }
 }
 
 function normalizeAcpInitializeProtocolVersion(message: AnyMessage): AnyMessage {
@@ -339,8 +384,6 @@ function normalizeAcpInitializeProtocolVersion(message: AnyMessage): AnyMessage 
     return message;
   }
 
-  // ACP SDK 0.22 validates this uint16 before the agent handler runs; some
-  // editors send MCP date strings here, so normalize only this handshake field.
   return {
     ...message,
     params: {
@@ -354,19 +397,35 @@ function isUint16Integer(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 0xffff;
 }
 
-function parseArgs(args: string[]): AcpServerOptions {
+function parseArgs(args: string[]): AcpServerOptions | undefined {
   const opts: AcpServerOptions = {};
   let tokenFile: string | undefined;
   let passwordFile: string | undefined;
+  const stringOptions = new Map<
+    string,
+    keyof Pick<
+      AcpServerOptions,
+      | "gatewayUrl"
+      | "gatewayToken"
+      | "gatewayPassword"
+      | "defaultSessionKey"
+      | "defaultSessionLabel"
+    >
+  >([
+    ["--url", "gatewayUrl"],
+    ["--gateway-url", "gatewayUrl"],
+    ["--token", "gatewayToken"],
+    ["--gateway-token", "gatewayToken"],
+    ["--password", "gatewayPassword"],
+    ["--gateway-password", "gatewayPassword"],
+    ["--session", "defaultSessionKey"],
+    ["--session-label", "defaultSessionLabel"],
+  ]);
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
-    if (arg === "--url" || arg === "--gateway-url") {
-      opts.gatewayUrl = args[i + 1];
-      i += 1;
-      continue;
-    }
-    if (arg === "--token" || arg === "--gateway-token") {
-      opts.gatewayToken = args[i + 1];
+    const field = arg === undefined ? undefined : stringOptions.get(arg);
+    if (field) {
+      opts[field] = args[i + 1];
       i += 1;
       continue;
     }
@@ -375,23 +434,8 @@ function parseArgs(args: string[]): AcpServerOptions {
       i += 1;
       continue;
     }
-    if (arg === "--password" || arg === "--gateway-password") {
-      opts.gatewayPassword = args[i + 1];
-      i += 1;
-      continue;
-    }
     if (arg === "--password-file" || arg === "--gateway-password-file") {
       passwordFile = args[i + 1];
-      i += 1;
-      continue;
-    }
-    if (arg === "--session") {
-      opts.defaultSessionKey = args[i + 1];
-      i += 1;
-      continue;
-    }
-    if (arg === "--session-label") {
-      opts.defaultSessionLabel = args[i + 1];
       i += 1;
       continue;
     }
@@ -422,7 +466,7 @@ function parseArgs(args: string[]): AcpServerOptions {
     }
     if (arg === "--help" || arg === "-h") {
       printHelp();
-      process.exit(0);
+      return undefined;
     }
   }
   const gatewayToken = normalizeOptionalString(opts.gatewayToken);
@@ -479,8 +523,10 @@ if (isMainModule({ currentFile: fileURLToPath(import.meta.url) })) {
     );
   }
   const opts = parseArgs(argv);
-  serveAcpGateway(opts).catch((err: unknown) => {
-    console.error(formatErrorMessage(err));
-    process.exit(1);
-  });
+  if (opts) {
+    serveAcpGateway(opts).catch((err: unknown) => {
+      console.error(formatErrorMessage(err));
+      process.exitCode = 1;
+    });
+  }
 }

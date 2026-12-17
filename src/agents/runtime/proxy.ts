@@ -1,19 +1,13 @@
-/**
- * Proxy stream function for apps that route LLM calls through a server.
- * The server manages auth and proxies requests to LLM providers.
- */
-
 import {
   createToolArgumentPreviewSchedule,
-  createSseByteGuard,
   parseStreamingJson,
   parseTerminalToolCallArguments,
-  type SseByteGuard,
   type ToolArgumentPreviewSchedule,
 } from "@openclaw/ai/internal/runtime";
+import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import { resolvePositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { readResponseWithLimit } from "../../infra/http-body.js";
-// Internal import for JSON parsing utility
+import { withResponseBodyTimeout } from "../../infra/http-response-body-timeout.js";
 import type {
   AssistantMessage,
   AssistantMessageEvent,
@@ -23,38 +17,13 @@ import type {
   StopReason,
   ToolCall,
 } from "../../llm/types.js";
-import { EventStream } from "../../llm/utils/event-stream.js";
+import { AssistantMessageEventStream } from "../../llm/utils/event-stream.js";
+import { makeZeroUsageSnapshot } from "../usage.js";
 
 const PROXY_ERROR_BODY_MAX_BYTES = 16 * 1024 * 1024;
-const PROXY_SSE_STREAM_MAX_BYTES = 16 * 1024 * 1024;
-const PROXY_SSE_PENDING_BUFFER_MAX_BYTES = PROXY_SSE_STREAM_MAX_BYTES;
+const PROXY_SSE_PENDING_BUFFER_MAX_BYTES = 16 * 1024 * 1024;
 const PROXY_SSE_READ_IDLE_TIMEOUT_MS = 120_000;
 
-type StreamingToolCall = ToolCall & {
-  partialJson: string;
-};
-
-// Create stream class matching ProxyMessageEventStream
-class ProxyMessageEventStream extends EventStream<AssistantMessageEvent, AssistantMessage> {
-  constructor() {
-    super(
-      (event) => event.type === "done" || event.type === "error",
-      (event) => {
-        if (event.type === "done") {
-          return event.message;
-        }
-        if (event.type === "error") {
-          return event.error;
-        }
-        throw new Error("Unexpected event type");
-      },
-    );
-  }
-}
-
-/**
- * Proxy event types - server sends these with partial field stripped to reduce bandwidth.
- */
 export type ProxyAssistantMessageEvent =
   | { type: "start" }
   | { type: "text_start"; contentIndex: number; contentSignature?: string }
@@ -84,6 +53,7 @@ type ProxySerializableStreamOptions = Pick<
   | "maxTokens"
   | "reasoning"
   | "cacheRetention"
+  | "promptCacheTtl"
   | "sessionId"
   | "promptCacheKey"
   | "metadata"
@@ -94,39 +64,18 @@ type ProxySerializableStreamOptions = Pick<
 >;
 
 export interface ProxyStreamOptions extends ProxySerializableStreamOptions {
-  /** Local abort signal for the proxy request */
   signal?: AbortSignal;
-  /** Auth token for the proxy server */
   authToken: string;
-  /** Proxy server URL (e.g., "https://genai.example.com") */
   proxyUrl: string;
 }
 
-/**
- * Stream function that proxies through a server instead of calling LLM providers directly.
- * The server strips the partial field from delta events to reduce bandwidth.
- * We reconstruct the partial message client-side.
- *
- * Use this as the `streamFn` option when creating an Agent that needs to go through a proxy.
- *
- * @example
- * ```typescript
- * const agent = new Agent({
- *   streamFn: (model, context, options) =>
- *     streamProxy(model, context, {
- *       ...options,
- *       authToken: await getAuthToken(),
- *       proxyUrl: "https://genai.example.com",
- *     }),
- * });
- * ```
- */
 function buildProxyRequestOptions(options: ProxyStreamOptions): ProxySerializableStreamOptions {
   return {
     temperature: options.temperature,
     maxTokens: options.maxTokens,
     reasoning: options.reasoning,
     cacheRetention: options.cacheRetention,
+    promptCacheTtl: options.promptCacheTtl,
     sessionId: options.sessionId,
     promptCacheKey: options.promptCacheKey,
     metadata: options.metadata,
@@ -139,17 +88,8 @@ function buildProxyRequestOptions(options: ProxyStreamOptions): ProxySerializabl
 
 function sanitizeProxyModel(model: Model): Model {
   const { headers: _headers, ...safeModel } = model;
-  return safeModel as Model;
+  return safeModel;
 }
-
-function resolveProxyReadIdleTimeoutMs(timeoutMs: ProxyStreamOptions["timeoutMs"]): number {
-  return resolvePositiveTimerTimeoutMs(timeoutMs, PROXY_SSE_READ_IDLE_TIMEOUT_MS);
-}
-
-type ProxyRequestAbort = {
-  signal: AbortSignal;
-  clear: () => void;
-};
 
 function createProxyRequestTimeoutError(timeoutMs: number): Error {
   const error = new Error(`Proxy request timed out after ${timeoutMs}ms`);
@@ -157,10 +97,7 @@ function createProxyRequestTimeoutError(timeoutMs: number): Error {
   return error;
 }
 
-function buildProxyRequestAbort(
-  callerSignal: AbortSignal | undefined,
-  timeoutMs: number,
-): ProxyRequestAbort {
+function buildProxyRequestAbort(callerSignal: AbortSignal | undefined, timeoutMs: number) {
   const timeoutController = new AbortController();
   const timeoutId = setTimeout(() => {
     timeoutController.abort(createProxyRequestTimeoutError(timeoutMs));
@@ -175,86 +112,14 @@ function buildProxyRequestAbort(
   };
 }
 
-function isProxyRequestTimeoutError(params: {
-  error: unknown;
-  callerSignal: AbortSignal | undefined;
-  requestSignal: AbortSignal;
-}): boolean {
-  if (params.callerSignal?.aborted || !params.requestSignal.aborted) {
-    return false;
-  }
-  if (!(params.error instanceof Error)) {
-    return false;
-  }
-  return (
-    params.error.name === "AbortError" ||
-    params.error.name === "TimeoutError" ||
-    params.error.message === "Request was aborted"
-  );
-}
-
-async function readProxyErrorData(
-  response: Response,
-  readIdleTimeoutMs: number,
-): Promise<{ error?: string } | undefined> {
-  const bytes = await readResponseWithLimit(response, PROXY_ERROR_BODY_MAX_BYTES, {
-    onOverflow: ({ maxBytes }) => new Error(`Proxy error body exceeded ${maxBytes} bytes`),
-    chunkTimeoutMs: readIdleTimeoutMs,
-    onIdleTimeout: ({ chunkTimeoutMs }) =>
-      new Error(`Proxy error body stalled: no data received for ${chunkTimeoutMs}ms`),
-  });
-  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as { error?: string };
-}
-
-async function readProxySseChunk(
-  reader: Pick<SseByteGuard, "read">,
-  readIdleTimeoutMs: number,
-  cancel: (reason?: unknown) => Promise<void>,
-): Promise<ReadableStreamReadResult<Uint8Array>> {
-  let timedOut = false;
-  return await new Promise((resolve, reject) => {
-    const timeoutError = new Error(
-      `Proxy SSE stream stalled: no data received for ${readIdleTimeoutMs}ms`,
-    );
-    const timeoutId = setTimeout(() => {
-      timedOut = true;
-      void cancel(timeoutError);
-      reject(timeoutError);
-    }, readIdleTimeoutMs);
-    void reader.read().then(
-      (result) => {
-        clearTimeout(timeoutId);
-        if (!timedOut) {
-          resolve(result);
-        }
-      },
-      (error: unknown) => {
-        clearTimeout(timeoutId);
-        if (!timedOut) {
-          reject(error instanceof Error ? error : new Error(String(error)));
-        }
-      },
-    );
-  });
-}
-
-function assertProxySsePendingBufferWithinLimit(buffer: string): void {
-  const size = new TextEncoder().encode(buffer).byteLength;
-  if (size <= PROXY_SSE_PENDING_BUFFER_MAX_BYTES) {
-    return;
-  }
-  throw new Error(`Proxy SSE pending buffer exceeded ${PROXY_SSE_PENDING_BUFFER_MAX_BYTES} bytes`);
-}
-
 export function streamProxy(
   model: Model,
   context: Context,
   options: ProxyStreamOptions,
-): ProxyMessageEventStream {
-  const stream = new ProxyMessageEventStream();
+): AssistantMessageEventStream {
+  const stream = new AssistantMessageEventStream();
 
   void (async () => {
-    // Initialize the partial message that we'll build up from events
     const partial: AssistantMessage = {
       role: "assistant",
       stopReason: "stop",
@@ -262,14 +127,7 @@ export function streamProxy(
       api: model.api,
       provider: model.provider,
       model: model.id,
-      usage: {
-        input: 0,
-        output: 0,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 0,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-      },
+      usage: makeZeroUsageSnapshot(),
       timestamp: Date.now(),
     };
 
@@ -277,7 +135,10 @@ export function streamProxy(
     let readerReachedEof = false;
     let cancellation: Promise<void> | undefined;
     let cleanupReason: unknown;
-    const readIdleTimeoutMs = resolveProxyReadIdleTimeoutMs(options.timeoutMs);
+    const readIdleTimeoutMs = resolvePositiveTimerTimeoutMs(
+      options.timeoutMs,
+      PROXY_SSE_READ_IDLE_TIMEOUT_MS,
+    );
     const cancelReader = (reason?: unknown) =>
       reader ? (cancellation ??= reader.cancel(reason).catch(() => undefined)) : Promise.resolve();
     const abortHandler = () => void cancelReader("Request aborted by user");
@@ -300,14 +161,15 @@ export function streamProxy(
       })
         .catch((error: unknown) => {
           if (
-            isProxyRequestTimeoutError({
-              error,
-              callerSignal: options.signal,
-              requestSignal: requestAbort.signal,
-            })
+            !options.signal?.aborted &&
+            requestAbort.signal.aborted &&
+            error instanceof Error &&
+            (error.name === "AbortError" ||
+              error.name === "TimeoutError" ||
+              error.message === "Request was aborted")
           ) {
             throw new Error(`Proxy request timed out after ${readIdleTimeoutMs}ms`, {
-              cause: error instanceof Error ? error : undefined,
+              cause: error,
             });
           }
           throw error;
@@ -319,7 +181,15 @@ export function streamProxy(
       if (!response.ok) {
         let errorMessage = `Proxy error: ${response.status} ${response.statusText}`;
         try {
-          const errorData = await readProxyErrorData(response, readIdleTimeoutMs);
+          const bytes = await readResponseWithLimit(response, PROXY_ERROR_BODY_MAX_BYTES, {
+            onOverflow: ({ maxBytes }) => new Error(`Proxy error body exceeded ${maxBytes} bytes`),
+            chunkTimeoutMs: readIdleTimeoutMs,
+            onIdleTimeout: ({ chunkTimeoutMs }) =>
+              new Error(`Proxy error body stalled: no data received for ${chunkTimeoutMs}ms`),
+          });
+          const errorData = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as {
+            error?: string;
+          };
           if (errorData?.error) {
             errorMessage = `Proxy error: ${errorData.error}`;
           }
@@ -332,18 +202,13 @@ export function streamProxy(
       }
 
       reader = response.body!.getReader();
-      const sseReader = createSseByteGuard(reader, {
-        maxBytes: PROXY_SSE_STREAM_MAX_BYTES,
-        onOverflow: ({ maxBytes }) => new Error(`Proxy SSE stream exceeded ${maxBytes} bytes`),
-      });
       const decoder = new TextDecoder();
       let buffer = "";
+      let pendingBytes = 0;
       let terminalEventSeen = false;
       const toolArgumentPreviewSchedules = new Map<number, ToolArgumentPreviewSchedule>();
 
       const processSseLine = (line: string): boolean => {
-        // The SSE spec makes the space after "data:" optional; accept both
-        // `data:{...}` and `data: {...}`, mirroring provider-transport-fetch.
         if (!line.startsWith("data:")) {
           return false;
         }
@@ -361,7 +226,16 @@ export function streamProxy(
       };
 
       while (!terminalEventSeen) {
-        const { done, value } = await readProxySseChunk(sseReader, readIdleTimeoutMs, cancelReader);
+        const { done, value } = await withResponseBodyTimeout({
+          timeoutMs: readIdleTimeoutMs,
+          onTimeout: () =>
+            new Error(`Proxy SSE stream stalled: no data received for ${readIdleTimeoutMs}ms`),
+          cancel: cancelReader,
+          read: () =>
+            reader!.read().catch((error: unknown) => {
+              throw toStringifiedError(error);
+            }),
+        });
         if (done) {
           readerReachedEof = cancellation === undefined;
           break;
@@ -371,16 +245,25 @@ export function streamProxy(
           throw new Error("Request aborted by user");
         }
 
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split("\n");
-        buffer = lines.pop() || "";
-        assertProxySsePendingBufferWithinLimit(buffer);
-
-        for (const line of lines) {
-          terminalEventSeen = processSseLine(line);
-          if (terminalEventSeen) {
+        for (let offset = 0; offset < value.byteLength && !terminalEventSeen;) {
+          const newline = value.indexOf(10, offset);
+          const end = newline === -1 ? value.byteLength : newline;
+          pendingBytes += end - offset;
+          if (pendingBytes > PROXY_SSE_PENDING_BUFFER_MAX_BYTES) {
+            throw new Error(
+              `Proxy SSE pending buffer exceeded ${PROXY_SSE_PENDING_BUFFER_MAX_BYTES} bytes`,
+            );
+          }
+          buffer += decoder.decode(value.subarray(offset, newline === -1 ? end : end + 1), {
+            stream: true,
+          });
+          if (newline === -1) {
             break;
           }
+          terminalEventSeen = processSseLine(buffer.slice(0, -1));
+          buffer = "";
+          pendingBytes = 0;
+          offset = end + 1;
         }
       }
 
@@ -413,14 +296,10 @@ export function streamProxy(
     } finally {
       try {
         if (reader && !readerReachedEof) {
-          // Upstream cancellation may never settle; it must not prevent reader release.
           void cancelReader(cleanupReason);
         }
         reader?.releaseLock();
-      } catch {
-        // Stream handling above already pushed the terminal proxy event;
-        // cleanup failures must not replace it with a secondary release error.
-      }
+      } catch {}
       options.signal?.removeEventListener("abort", abortHandler);
     }
   })();
@@ -428,9 +307,6 @@ export function streamProxy(
   return stream;
 }
 
-/**
- * Process a proxy event and update the partial message.
- */
 function processProxyEvent(
   proxyEvent: ProxyAssistantMessageEvent,
   partial: AssistantMessage,
@@ -450,67 +326,68 @@ function processProxyEvent(
       };
       return { type: "text_start", contentIndex: proxyEvent.contentIndex, partial };
 
-    case "text_delta": {
+    case "text_delta":
+    case "thinking_delta":
+    case "toolcall_delta": {
       const content = partial.content[proxyEvent.contentIndex];
-      if (content?.type === "text") {
-        content.text += proxyEvent.delta;
-        return {
-          type: "text_delta",
-          contentIndex: proxyEvent.contentIndex,
-          delta: proxyEvent.delta,
-          partial,
-        };
+      const expectedType =
+        proxyEvent.type === "text_delta"
+          ? "text"
+          : proxyEvent.type === "thinking_delta"
+            ? "thinking"
+            : "toolCall";
+      if (content?.type !== expectedType) {
+        throw new Error(`Received ${proxyEvent.type} for non-${expectedType} content`);
       }
-      throw new Error("Received text_delta for non-text content");
+      if (content.type === "text") {
+        content.text += proxyEvent.delta;
+      } else if (content.type === "thinking") {
+        content.thinking += proxyEvent.delta;
+      } else {
+        const partialJson = (content.partialJson ?? "") + proxyEvent.delta;
+        content.partialJson = partialJson;
+        const previewSchedule = toolArgumentPreviewSchedules.get(proxyEvent.contentIndex);
+        if (!previewSchedule) {
+          throw new Error("Received toolcall_delta without a preview schedule");
+        }
+        if (previewSchedule(partialJson.length)) {
+          content.arguments = parseStreamingJson(partialJson);
+        }
+        partial.content[proxyEvent.contentIndex] = { ...content };
+      }
+      return {
+        type: proxyEvent.type,
+        contentIndex: proxyEvent.contentIndex,
+        delta: proxyEvent.delta,
+        partial,
+      };
     }
 
-    case "text_end": {
+    case "text_end":
+    case "thinking_end": {
       const content = partial.content[proxyEvent.contentIndex];
-      if (content?.type === "text") {
+      const expectedType = proxyEvent.type === "text_end" ? "text" : "thinking";
+      if (content?.type !== expectedType) {
+        throw new Error(`Received ${proxyEvent.type} for non-${expectedType} content`);
+      }
+      if (content.type === "text") {
         if (proxyEvent.contentSignature !== undefined) {
           content.textSignature = proxyEvent.contentSignature;
         }
-        return {
-          type: "text_end",
-          contentIndex: proxyEvent.contentIndex,
-          content: content.text,
-          partial,
-        };
+      } else {
+        content.thinkingSignature = proxyEvent.contentSignature;
       }
-      throw new Error("Received text_end for non-text content");
+      return {
+        type: proxyEvent.type,
+        contentIndex: proxyEvent.contentIndex,
+        content: content.type === "text" ? content.text : content.thinking,
+        partial,
+      };
     }
 
     case "thinking_start":
       partial.content[proxyEvent.contentIndex] = { type: "thinking", thinking: "" };
       return { type: "thinking_start", contentIndex: proxyEvent.contentIndex, partial };
-
-    case "thinking_delta": {
-      const content = partial.content[proxyEvent.contentIndex];
-      if (content?.type === "thinking") {
-        content.thinking += proxyEvent.delta;
-        return {
-          type: "thinking_delta",
-          contentIndex: proxyEvent.contentIndex,
-          delta: proxyEvent.delta,
-          partial,
-        };
-      }
-      throw new Error("Received thinking_delta for non-thinking content");
-    }
-
-    case "thinking_end": {
-      const content = partial.content[proxyEvent.contentIndex];
-      if (content?.type === "thinking") {
-        content.thinkingSignature = proxyEvent.contentSignature;
-        return {
-          type: "thinking_end",
-          contentIndex: proxyEvent.contentIndex,
-          content: content.thinking,
-          partial,
-        };
-      }
-      throw new Error("Received thinking_end for non-thinking content");
-    }
 
     case "toolcall_start": {
       const content = {
@@ -519,7 +396,7 @@ function processProxyEvent(
         name: proxyEvent.toolName,
         arguments: {},
         partialJson: "",
-      } satisfies StreamingToolCall;
+      } satisfies ToolCall;
       partial.content[proxyEvent.contentIndex] = content;
       toolArgumentPreviewSchedules.set(
         proxyEvent.contentIndex,
@@ -528,38 +405,14 @@ function processProxyEvent(
       return { type: "toolcall_start", contentIndex: proxyEvent.contentIndex, partial };
     }
 
-    case "toolcall_delta": {
-      const content = partial.content[proxyEvent.contentIndex];
-      if (content?.type === "toolCall") {
-        const streamingContent = content as StreamingToolCall;
-        streamingContent.partialJson += proxyEvent.delta;
-        const previewSchedule = toolArgumentPreviewSchedules.get(proxyEvent.contentIndex);
-        if (!previewSchedule) {
-          throw new Error("Received toolcall_delta without a preview schedule");
-        }
-        if (previewSchedule(streamingContent.partialJson.length)) {
-          content.arguments = parseStreamingJson(streamingContent.partialJson);
-        }
-        partial.content[proxyEvent.contentIndex] = { ...content }; // Trigger reactivity
-        return {
-          type: "toolcall_delta",
-          contentIndex: proxyEvent.contentIndex,
-          delta: proxyEvent.delta,
-          partial,
-        };
-      }
-      throw new Error("Received toolcall_delta for non-toolCall content");
-    }
-
     case "toolcall_end": {
       const content = partial.content[proxyEvent.contentIndex];
       if (content?.type === "toolCall") {
-        const streamingContent = content as StreamingToolCall;
-        content.arguments = streamingContent.partialJson
-          ? parseTerminalToolCallArguments(streamingContent.partialJson)
+        content.arguments = content.partialJson
+          ? parseTerminalToolCallArguments(content.partialJson)
           : {};
         toolArgumentPreviewSchedules.delete(proxyEvent.contentIndex);
-        delete (content as Partial<StreamingToolCall>).partialJson;
+        delete content.partialJson;
         return {
           type: "toolcall_end",
           contentIndex: proxyEvent.contentIndex,

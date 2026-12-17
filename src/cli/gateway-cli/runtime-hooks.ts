@@ -1,6 +1,8 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 
 export type GatewayRunRuntimeHooks = {
+  startDebugProxyCapture?: () => Promise<void>;
+  onProcessResourcesSettled?: (outcome: "drained" | "retained") => void;
   releaseManagedProxy?: () => Promise<void> | void;
   refreshManagedProxy?: (config: OpenClawConfig["proxy"]) => Promise<void> | void;
 };

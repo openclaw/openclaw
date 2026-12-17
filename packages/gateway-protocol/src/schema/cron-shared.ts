@@ -1,15 +1,12 @@
 import { Type, type TSchema } from "typebox";
 import { closedObject } from "./closed-object.js";
 
-// ECMAScript Date's inclusive timestamp limit. Keep public schedule numbers
-// inside the range the scheduler can represent and serialize.
 export const MAX_DATE_TIMESTAMP_MS = 8_640_000_000_000_000;
 export const CronDateTimestampMsSchema = Type.Integer({
   minimum: 0,
   maximum: MAX_DATE_TIMESTAMP_MS,
 });
 
-/** Builds create/patch payload variants while preserving per-call field optionality. */
 export function cronAgentTurnPayloadSchema<
   TMessage extends TSchema,
   TModel extends TSchema,
@@ -34,14 +31,13 @@ export function cronAgentTurnPayloadSchema<
     timeoutSeconds: Type.Optional(params.timeoutSeconds),
     allowUnsafeExternalContent: Type.Optional(Type.Boolean()),
     lightContext: Type.Optional(Type.Boolean()),
+    skipIfScratchEmpty: Type.Optional(Type.Boolean()),
+    includeReasoning: Type.Optional(Type.Boolean()),
     toolsAllow: Type.Optional(params.toolsAllow),
-    // Server-managed marker for auto-stamped defaults; persisted so CLI cron
-    // runs can drop only the cap that was never user-explicit.
     toolsAllowIsDefault: Type.Optional(Type.Boolean()),
   });
 }
 
-/** Builds command payload variants while preserving create/patch argv optionality. */
 export function cronCommandPayloadSchema<
   TArgv extends TSchema,
   TToolsAllow extends TSchema,

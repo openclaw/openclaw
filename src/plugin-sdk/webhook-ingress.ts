@@ -1,10 +1,18 @@
-/**
- * Public SDK subpath for webhook ingress guards, targets, and request helpers.
- */
+import { randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
+import type { GatewayAuthRateLimitConfig } from "../config/types.gateway.js";
+import {
+  createGatewayAuthRateLimiter,
+  type AuthRateLimiter,
+  type RateLimitConfig,
+} from "../gateway/auth-rate-limit.js";
 import { resolveRequestClientIpFromHeaders } from "../gateway/net.js";
-import { getWebhookLegacyListener } from "../plugins/http-legacy-listener.js";
-import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import {
+  getPluginHttpRequestClientIp,
+  getWebhookLegacyListener,
+} from "../plugins/http-legacy-listener.js";
+import { getBoundLegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource-host.js";
 
 export { getWebhookLegacyListener };
 
@@ -57,14 +65,29 @@ export function resolveRequestClientIp(
   trustedProxies?: string[],
   allowRealIpFallback = false,
 ): string | undefined {
-  // Legacy ports keep the channel's proxy policy; the Gateway port uses validated attribution.
   return (
-    (!req || !getWebhookLegacyListener(req)
-      ? getPluginRuntimeGatewayRequestScope()?.client?.clientIp
-      : undefined) ?? resolveRequestClientIpFromHeaders(req, trustedProxies, allowRealIpFallback)
+    (req && !getWebhookLegacyListener(req) ? getPluginHttpRequestClientIp(req) : undefined) ??
+    resolveRequestClientIpFromHeaders(req, trustedProxies, allowRealIpFallback)
   );
 }
-export { createGatewayAuthRateLimiter as createAuthRateLimiter } from "../gateway/auth-rate-limit.js";
+export function createAuthRateLimiter(config?: RateLimitConfig): AuthRateLimiter & {
+  updateConfig: (config?: GatewayAuthRateLimitConfig) => void;
+} {
+  const host = getBoundLegacyPluginSdkResourceHost();
+  const scheduler = host?.scheduler ?? new GatewayScheduler();
+  const limiter = createGatewayAuthRateLimiter(config, {
+    scheduler,
+    id: host ? `auth/sdk:${randomUUID()}` : "auth:standalone",
+  });
+  if (!host) {
+    const dispose = limiter.dispose.bind(limiter);
+    limiter.dispose = () => {
+      dispose();
+      void scheduler.stop();
+    };
+  }
+  return limiter;
+}
 export type { AuthRateLimiter, RateLimitConfig } from "../gateway/auth-rate-limit.js";
 export { rawDataToString } from "../infra/ws.js";
 export { normalizePluginHttpPath } from "../plugins/http-path.js";

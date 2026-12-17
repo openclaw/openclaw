@@ -1,12 +1,14 @@
-// Approval shared helpers normalize pending exec/plugin approval lookups,
-// decision payloads, turn-source routing, and gateway error responses.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
-import type { ApprovalChannelReviewer } from "../../../packages/gateway-protocol/src/index.js";
+import type {
+  ApprovalChannelReviewer,
+  PluginApprovalResolveParams,
+} from "../../../packages/gateway-protocol/src/index.js";
+import { assertAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasApprovalTurnSourceRoute } from "../../infra/approval-turn-source.js";
-import type { ChannelApprovalKind } from "../../infra/approval-types.js";
+import { isPluginApprovalRequest, type ChannelApprovalKind } from "../../infra/approval-types.js";
 import type {
   ExecApprovalDecision,
   ExecApprovalRequestPayload,
@@ -15,23 +17,40 @@ import type { PluginApprovalRequestPayload } from "../../infra/plugin-approvals.
 import { createDeferredCore } from "../../shared/deferred.js";
 import { prepareApprovalChannelCustody } from "../approval-channel-custody.js";
 import type { ExecApprovalManager, ExecApprovalRecord } from "../exec-approval-manager.js";
+import { withParticipantSessionGrant } from "../exec-approval-participation-detail.js";
+import {
+  canResolveParticipationExecApproval,
+  participationApprovalTurnActor,
+} from "../exec-approval-participation.js";
+import type { OperatorApprovalTerminalReason } from "../operator-approval-store.js";
 import type { OperatorApprovalStoreGuard } from "../operator-approval-store.types.js";
 import {
   type ApprovalRecordLookupResult,
+  approvalReaderSessionPolicy,
+  listVisiblePendingApprovalRequests,
   isApprovalRecordVisibleToClient,
+  prepareApprovalSessionAccess,
+  readApprovalRequestSource,
   resolvePendingApprovalRecord,
   resolveResolvedApprovalRecord,
   respondPendingApprovalLookupError,
   respondUnknownOrExpiredApproval,
 } from "./approval-record-lookup.js";
-import type { ApprovalRequestAuthority } from "./approval-request-authority.js";
-import { buildWaitResponse, type WaitReasonResolver } from "./approval-wait-response.js";
-import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
+import {
+  approvalReviewer,
+  createApprovalRequestAuthority,
+  type ApprovalRequestAuthority,
+} from "./approval-request-authority.js";
+import type {
+  GatewayClient,
+  GatewayRequestContext,
+  GatewayRequestHandler,
+  RespondFn,
+} from "./types.js";
 import { assertValidParams, type Validator } from "./validation.js";
 
 export {
-  isApprovalRecordVisibleToClient,
-  listVisiblePendingApprovalRequests,
+  bindApprovalReviewerDeviceIds,
   resolvePendingApprovalRecord,
   respondPendingApprovalLookupError,
 } from "./approval-record-lookup.js";
@@ -51,6 +70,7 @@ type RequestedApprovalEvent<
 > = {
   approvalKind?: TKind;
   id: string;
+  canDecide?: boolean;
   request: TPayload;
   createdAtMs: number;
   expiresAtMs: number;
@@ -66,35 +86,33 @@ type ResolvedApprovalEvent<TPayload> = {
 
 type ApprovalRequestDeliveryRoute = "approval-client" | "forwarder" | "turn-source" | "none";
 
-type ApprovalResolveParams = {
-  id: string;
-  decision: string;
-  reviewer?: ApprovalChannelReviewer;
-};
-
 function isApprovalDecision(value: string): value is ExecApprovalDecision {
   return value === "allow-once" || value === "allow-always" || value === "deny";
 }
 
-/** Binds the current gateway client identity onto a newly-created approval record. */
 export function bindApprovalRequesterMetadata<TPayload>(params: {
   record: ExecApprovalRecord<TPayload>;
   client?: GatewayClient | null;
+  caller?: ReturnType<typeof getGatewayToolCallerIdentity>;
 }): void {
+  const caller = params.caller ?? (!params.client ? getGatewayToolCallerIdentity() : undefined);
+  const authority = params.client?.internal?.operatorRunAuthority ?? caller?.operatorAuthority;
+  if (authority) {
+    assertAdmittedRunOperatorAuthority(authority);
+  }
+  const runtime = params.client?.internal?.agentRuntimeIdentity;
+  params.record.requestedByProfileId =
+    authority?.profileId ??
+    runtime?.approvalRequesterProfileId ??
+    runtime?.gatewayUiCommandTarget?.profileId ??
+    runtime?.sessionSpawnContext?.requesterProfileId ??
+    caller?.gatewayUiCommandTarget?.profileId ??
+    (!runtime ? params.client?.authenticatedUserProfile?.profileId : undefined) ??
+    null;
   params.record.requestedByConnId = params.client?.connId ?? null;
   params.record.requestedByDeviceId = params.client?.connect?.device?.id ?? null;
   params.record.requestedByClientId = params.client?.connect?.client?.id ?? null;
   params.record.requestedByDeviceTokenAuth = params.client?.isDeviceTokenAuth === true;
-}
-
-export function bindApprovalReviewerDeviceIds<TPayload>(params: {
-  record: ExecApprovalRecord<TPayload>;
-  deviceIds?: readonly string[] | null;
-}): void {
-  const deviceIds = normalizeUniqueTrimmedStringList(params.deviceIds);
-  if (deviceIds.length > 0) {
-    params.record.approvalReviewerDeviceIds = deviceIds;
-  }
 }
 
 export function respondApprovalStorageUnavailable(params: {
@@ -113,23 +131,6 @@ export function respondApprovalStorageUnavailable(params: {
   );
 }
 
-/** Registers an approval record and converts manager registration errors to gateway errors. */
-export async function registerPendingApprovalRecord<TPayload>(params: {
-  manager: ExecApprovalManager<TPayload>;
-  record: ExecApprovalRecord<TPayload>;
-  timeoutMs: number;
-  respond: RespondFn;
-  context: GatewayRequestContext;
-}): Promise<{ decision: Promise<ExecApprovalDecision | null> } | undefined> {
-  try {
-    return await params.manager.register(params.record, params.timeoutMs);
-  } catch (err) {
-    respondApprovalStorageUnavailable({ ...params, operation: "request", error: err });
-    return undefined;
-  }
-}
-
-/** Builds the gateway event payload broadcast when an approval starts waiting. */
 export function buildRequestedApprovalEvent<
   TPayload extends ApprovalTurnSourceFields,
   TKind extends ChannelApprovalKind,
@@ -137,17 +138,18 @@ export function buildRequestedApprovalEvent<
   record: ExecApprovalRecord<TPayload>,
   approvalKind?: TKind,
 ): RequestedApprovalEvent<TPayload, TKind> {
+  const turnActor = participationApprovalTurnActor(record);
   return {
     ...(approvalKind ? { approvalKind } : {}),
     id: record.id,
-    request: record.request,
+    ...(record.participation ? { canDecide: true } : {}),
+    request: turnActor ? { ...record.request, turnActor } : record.request,
     createdAtMs: record.createdAtMs,
     expiresAtMs: record.expiresAtMs,
   };
 }
 
-/** Validates approval resolve params and narrows the decision to the supported enum. */
-export function resolveApprovalDecisionParams<TParams extends ApprovalResolveParams>(params: {
+export function resolveApprovalDecisionParams<TParams extends PluginApprovalResolveParams>(params: {
   rawParams: unknown;
   validate: Validator<TParams>;
   methodName: string;
@@ -172,7 +174,6 @@ export function resolveApprovalDecisionParams<TParams extends ApprovalResolvePar
   };
 }
 
-/** Resolves the approval clients that should receive request or resolution events. */
 function resolveApprovalRequestRecipientConnIds<TPayload>(params: {
   approvalKind: "exec" | "plugin" | "system-agent";
   context: GatewayRequestContext;
@@ -185,15 +186,15 @@ function resolveApprovalRequestRecipientConnIds<TPayload>(params: {
       excludeConnId: params.excludeConnId,
       record: params.record,
       filter: (client) =>
+        canResolveParticipationExecApproval(params.record, client) ??
         isApprovalRecordVisibleToClient({
           record: params.record,
           client,
         }),
-    }) ?? null
+    }) ?? (params.record.participation ? new Set<string>() : null)
   );
 }
 
-/** Sends a resolved approval only to clients authorized for its live binding. */
 export function broadcastApprovalResolvedEvent<TPayload>(params: {
   approvalKind: "exec" | "plugin" | "system-agent";
   context: GatewayRequestContext;
@@ -204,11 +205,7 @@ export function broadcastApprovalResolvedEvent<TPayload>(params: {
     params.approvalKind === "system-agent"
       ? "openclaw.approval.resolved"
       : `${params.approvalKind}.approval.resolved`;
-  const recipientConnIds = resolveApprovalRequestRecipientConnIds({
-    approvalKind: params.approvalKind,
-    context: params.context,
-    record: params.record,
-  });
+  const recipientConnIds = resolveApprovalRequestRecipientConnIds(params);
   if (recipientConnIds) {
     params.context.broadcastToConnIds(eventName, params.event, recipientConnIds, {
       dropIfSlow: true,
@@ -218,7 +215,51 @@ export function broadcastApprovalResolvedEvent<TPayload>(params: {
   params.context.broadcast(eventName, params.event, { dropIfSlow: true });
 }
 
-export async function handleApprovalWaitDecision<TPayload>(params: {
+export function createApprovalReadHandlers<
+  T extends ExecApprovalRequestPayload | PluginApprovalRequestPayload,
+>(
+  kind: "exec" | "plugin",
+  manager: ExecApprovalManager<T>,
+): { list: GatewayRequestHandler; waitDecision: GatewayRequestHandler } {
+  return {
+    list: async (options) => {
+      using authority = createApprovalRequestAuthority(options);
+      const { client, context, respond } = options;
+      const approvals = await listVisiblePendingApprovalRequests({
+        authority,
+        manager,
+        client,
+        approvalKind: kind,
+        ...approvalReaderSessionPolicy(client, context.getRuntimeConfig),
+      });
+      authority.assertCurrent();
+      respond(true, approvals, undefined);
+    },
+    waitDecision: async (options) => {
+      using authority = createApprovalRequestAuthority(options);
+      const { client, context, respond } = options;
+      await handleApprovalWaitDecision({
+        authority,
+        manager,
+        client,
+        inputId: options.params.id,
+        respond,
+        ...approvalReaderSessionPolicy(client, context.getRuntimeConfig),
+        resolveTerminalReason:
+          kind === "exec"
+            ? ({ request }) => {
+                const runId = normalizeOptionalString(request.runId);
+                return runId && context.chatRunState.hasAbortMarker(runId)
+                  ? "run-aborted"
+                  : undefined;
+              }
+            : undefined,
+      });
+    },
+  };
+}
+
+async function handleApprovalWaitDecision<TPayload>(params: {
   manager: ExecApprovalManager<TPayload>;
   authority?: ApprovalRequestAuthority;
   inputId: unknown;
@@ -226,7 +267,9 @@ export async function handleApprovalWaitDecision<TPayload>(params: {
   cfg?: OpenClawConfig;
   getCfg?: () => OpenClawConfig;
   respond: RespondFn;
-  resolveTerminalReason?: WaitReasonResolver<TPayload>;
+  resolveTerminalReason?: (
+    snapshot: ExecApprovalRecord<TPayload>,
+  ) => OperatorApprovalTerminalReason | null | undefined;
 }): Promise<void> {
   const id = normalizeOptionalString(params.inputId) ?? "";
   if (!id) {
@@ -234,6 +277,12 @@ export async function handleApprovalWaitDecision<TPayload>(params: {
     return;
   }
   const snapshot = await params.manager.getSnapshot(id, params.authority);
+  params.authority?.assertCurrent();
+  using sessionAccess = await prepareApprovalSessionAccess({
+    ...params,
+    client: params.client ?? null,
+    sources: snapshot ? [readApprovalRequestSource(snapshot)] : [],
+  });
   params.authority?.assertCurrent();
   const visible = (record: ExecApprovalRecord<TPayload>) => {
     const cfg = params.getCfg?.() ?? params.cfg;
@@ -243,6 +292,7 @@ export async function handleApprovalWaitDecision<TPayload>(params: {
         record,
         client: params.client ?? null,
         ...(cfg ? { cfg } : {}),
+        sessionAccess,
       })
     );
   };
@@ -275,12 +325,18 @@ export async function handleApprovalWaitDecision<TPayload>(params: {
   const terminalReason = params.resolveTerminalReason?.(terminalSnapshot);
   params.respond(
     true,
-    buildWaitResponse(id, decision, terminalSnapshot, terminalReason),
+    {
+      id,
+      decision,
+      ...(decision && terminalSnapshot.decisionNote ? { note: terminalSnapshot.decisionNote } : {}),
+      createdAtMs: terminalSnapshot.createdAtMs,
+      expiresAtMs: terminalSnapshot.expiresAtMs,
+      terminalReason: terminalReason ?? terminalSnapshot.terminalReason,
+    },
     undefined,
   );
 }
 
-/** Broadcasts or routes a pending approval request, then responds after acceptance/decision. */
 export async function handlePendingApprovalRequest<
   TPayload extends ApprovalTurnSourceFields,
 >(params: {
@@ -299,6 +355,7 @@ export async function handlePendingApprovalRequest<
     requestEvent: RequestedApprovalEvent<TPayload>,
   ) => Promise<void> | void;
   afterDecisionErrorLabel?: string;
+  afterNoRoute?: () => Promise<void> | void;
   keepPendingWithoutRoute?: boolean;
   requireDeliveryRoute?: boolean;
   suppressDelivery?: boolean;
@@ -311,14 +368,16 @@ export async function handlePendingApprovalRequest<
       return;
     }
     let projectedDecision = params.manager.projectDecisionIfActive(params.record.id, decision);
-    if (!noRouteWon && params.afterDecision) {
-      try {
-        await params.afterDecision(projectedDecision, params.requestEvent);
-      } catch (err) {
-        params.context.logGateway?.error?.(
-          `${params.afterDecisionErrorLabel ?? "approval follow-up failed"}: ${String(err)}`,
-        );
+    try {
+      if (noRouteWon) {
+        await params.afterNoRoute?.();
+      } else {
+        await params.afterDecision?.(projectedDecision, params.requestEvent);
       }
+    } catch (err) {
+      params.context.logGateway?.error?.(
+        `${params.afterDecisionErrorLabel ?? "approval follow-up failed"}: ${String(err)}`,
+      );
     }
     projectedDecision = params.manager.projectDecisionIfActive(params.record.id, projectedDecision);
     params.respond(
@@ -326,21 +385,18 @@ export async function handlePendingApprovalRequest<
       {
         id: params.record.id,
         decision: projectedDecision,
+        ...(projectedDecision && params.record.decisionNote
+          ? { note: params.record.decisionNote }
+          : {}),
         createdAtMs: params.record.createdAtMs,
         expiresAtMs: params.record.expiresAtMs,
       },
       undefined,
     );
   });
-  // Observation can close while delivery is preparing; the registered genuine
-  // handoff remains manager-owned and is joined independently of this observer.
   void handoff.observation.catch(() => {});
   try {
     const suppressDelivery = params.suppressDelivery === true;
-    // Cron/automation cards go only to connected approval surfaces (Control
-    // UI, TUI): chat runtimes and turn-source routes would recreate the
-    // per-occurrence spam #128031 removed, while an approval client can end
-    // the recurrence with one allow-always (standing grant).
     const approvalClientsOnly = !suppressDelivery && params.deliverToApprovalClientsOnly === true;
     const approvalClientConnIds = suppressDelivery
       ? null
@@ -351,28 +407,41 @@ export async function handlePendingApprovalRequest<
           excludeConnId: params.clientConnId,
         });
     if (!suppressDelivery) {
+      const reviewerEvent = {
+        ...params.requestEvent,
+        request: withParticipantSessionGrant(params.requestEvent.request, params.record),
+      };
       if (approvalClientConnIds) {
         params.context.broadcastToConnIds(
           params.requestEventName,
-          params.requestEvent,
+          reviewerEvent,
           approvalClientConnIds,
           {
             dropIfSlow: true,
           },
         );
       } else {
-        params.context.broadcast(params.requestEventName, params.requestEvent, {
+        params.context.broadcast(params.requestEventName, reviewerEvent, {
           dropIfSlow: true,
         });
       }
     }
-    const internalApprovalSubscriberCount =
-      suppressDelivery || approvalClientsOnly
-        ? 0
-        : (params.context.approvalEvents?.publishRequested(
+    const approvalEvents = params.context.approvalEvents;
+    let internalApprovalSubscriberCount = 0;
+    if (!suppressDelivery && !approvalClientsOnly && approvalEvents) {
+      internalApprovalSubscriberCount = approvalEvents.publishRequestedAsync
+        ? await approvalEvents.publishRequestedAsync(
             params.approvalKind ?? "exec",
             params.requestEvent,
-          ) ?? 0);
+          )
+        : approvalEvents.publishRequested(params.approvalKind ?? "exec", params.requestEvent);
+    }
+
+    if (!params.manager.isPendingDeliveryCurrent(params.record)) {
+      deliveryReady.resolve(true);
+      await handoff.observation;
+      return;
+    }
 
     const hasApprovalClients = suppressDelivery
       ? false
@@ -384,18 +453,27 @@ export async function handlePendingApprovalRequest<
       suppressDelivery || approvalClientsOnly
         ? false
         : await params.manager.trackActiveWork(params.deliverRequest);
-    // A turn-source route can approve without an active approval client, so keep
-    // the record alive when the originating channel/account can still receive it.
+    const pluginRequest =
+      params.approvalKind === "plugin" && isPluginApprovalRequest(params.requestEvent)
+        ? params.requestEvent
+        : undefined;
     const hasTurnSourceRoute =
       !suppressDelivery &&
       !approvalClientsOnly &&
       !hasApprovalClients &&
       !delivered &&
-      hasApprovalTurnSourceRoute({
+      (params.approvalKind !== "plugin" || pluginRequest !== undefined) &&
+      (await hasApprovalTurnSourceRoute({
         turnSourceChannel: params.record.request.turnSourceChannel,
         turnSourceAccountId: params.record.request.turnSourceAccountId,
         approvalKind: params.approvalKind ?? "exec",
-      });
+        ...(pluginRequest ? { request: pluginRequest } : {}),
+      }));
+    if (!params.manager.isPendingDeliveryCurrent(params.record)) {
+      deliveryReady.resolve(true);
+      await handoff.observation;
+      return;
+    }
     const deliveryRoute: ApprovalRequestDeliveryRoute = delivered
       ? "forwarder"
       : hasApprovalClients
@@ -407,9 +485,7 @@ export async function handlePendingApprovalRequest<
     if (
       params.requireDeliveryRoute !== false &&
       !params.keepPendingWithoutRoute &&
-      !hasApprovalClients &&
-      !hasTurnSourceRoute &&
-      !delivered
+      deliveryRoute === "none"
     ) {
       try {
         noRouteWon = await params.manager.expire(params.record.id, "no-approval-route");
@@ -425,8 +501,6 @@ export async function handlePendingApprovalRequest<
         {
           status: "accepted",
           id: params.record.id,
-          // Agent-side timeouts use this to distinguish delivered prompts from
-          // requests kept pending only because manual /approve routing may work.
           deliveryRoute,
           createdAtMs: params.record.createdAtMs,
           expiresAtMs: params.record.expiresAtMs,
@@ -448,8 +522,6 @@ function respondRepeatedApprovalResolution<TPayload>(
   decision: ExecApprovalDecision,
   respond: RespondFn,
 ): void {
-  // Identical retries are idempotent; a conflicting retry must never replace
-  // or obscure the first durable operator decision.
   if ((record.decision ?? record.consumedDecision) === decision) {
     respond(true, { ok: true }, undefined);
     return;
@@ -463,7 +535,6 @@ function respondRepeatedApprovalResolution<TPayload>(
   );
 }
 
-/** Resolves a pending approval and broadcasts the final decision exactly once. */
 export async function handleApprovalResolve<
   TPayload extends ExecApprovalRequestPayload | PluginApprovalRequestPayload,
 >(params: {
@@ -484,14 +555,12 @@ export async function handleApprovalResolve<
       }
     | null
     | undefined;
-  resolveRecord?: (params: {
-    approvalId: string;
-    decision: ExecApprovalDecision;
-    resolvedBy: string | null;
-    snapshot: ExecApprovalRecord<TPayload>;
-    resolver?: { kind: "channel"; id: string };
-    guard: OperatorApprovalStoreGuard;
-  }) => Promise<boolean>;
+  grantExpiresAtMs?: number;
+  resolveAutoReview?: (
+    id: string,
+    resolvedBy: string | null,
+    guard: OperatorApprovalStoreGuard,
+  ) => Promise<boolean> | undefined;
   forwardResolved?: (event: ResolvedApprovalEvent<TPayload>) => Promise<void> | void;
   forwardResolvedErrorLabel?: string;
   extraResolvedHandlers?: Array<{
@@ -510,9 +579,11 @@ export async function handleApprovalResolve<
       respondApprovalStorageUnavailable({ ...params, operation: "resolve", error });
     }
   };
-  const custody = params.reviewer
+  using custody = params.reviewer
     ? prepareApprovalChannelCustody({
         cfg: params.context.getRuntimeConfig(),
+        getCfg: params.context.getRuntimeConfig,
+        assertCurrent: () => params.authority.assertCurrent(),
         approvalKind: params.approvalKind,
         reviewer: params.reviewer,
       })
@@ -524,17 +595,19 @@ export async function handleApprovalResolve<
   const recordFilter = custody
     ? (record: ExecApprovalRecord<TPayload>) => custody.authorizes(record)
     : undefined;
+  const lookup = {
+    manager: params.manager,
+    authority: params.authority,
+    getCfg: params.context.getRuntimeConfig,
+    inputId: params.inputId,
+    client: params.client,
+    exposeAmbiguousPrefixError: params.exposeAmbiguousPrefixError,
+    recordFilter,
+    resolving: true,
+  };
   let resolved: ApprovalRecordLookupResult<TPayload>;
   try {
-    resolved = await resolvePendingApprovalRecord({
-      manager: params.manager,
-      authority: params.authority,
-      getCfg: params.context.getRuntimeConfig,
-      inputId: params.inputId,
-      client: params.client,
-      exposeAmbiguousPrefixError: params.exposeAmbiguousPrefixError,
-      recordFilter,
-    });
+    resolved = await resolvePendingApprovalRecord(lookup);
   } catch (err) {
     respondFailure(err);
     return;
@@ -546,15 +619,7 @@ export async function handleApprovalResolve<
   if (!resolved.ok) {
     let resolvedRepeat: ApprovalRecordLookupResult<TPayload>;
     try {
-      resolvedRepeat = await resolveResolvedApprovalRecord({
-        manager: params.manager,
-        authority: params.authority,
-        getCfg: params.context.getRuntimeConfig,
-        inputId: params.inputId,
-        client: params.client,
-        exposeAmbiguousPrefixError: params.exposeAmbiguousPrefixError,
-        recordFilter,
-      });
+      resolvedRepeat = await resolveResolvedApprovalRecord(lookup);
     } catch (err) {
       respondFailure(err);
       return;
@@ -571,6 +636,28 @@ export async function handleApprovalResolve<
     return;
   }
 
+  let sessionAccess: Awaited<ReturnType<typeof prepareApprovalSessionAccess>>;
+  try {
+    sessionAccess = await prepareApprovalSessionAccess({
+      client: params.client,
+      getCfg: params.context.getRuntimeConfig,
+      sources: [readApprovalRequestSource(resolved.snapshot)],
+    });
+  } catch (error) {
+    respondFailure(error);
+    return;
+  }
+  using retainedSessionAccess = sessionAccess;
+  if (
+    !params.authority.isCurrent() ||
+    !(
+      canResolveParticipationExecApproval(resolved.snapshot, params.client) ??
+      retainedSessionAccess.canAccessInvited(readApprovalRequestSource(resolved.snapshot))
+    )
+  ) {
+    respondUnknownOrExpiredApproval(params.respond);
+    return;
+  }
   const validationError = params.validateDecision?.(resolved.snapshot);
   if (validationError) {
     params.respond(
@@ -588,48 +675,35 @@ export async function handleApprovalResolve<
   const resolvedBy =
     params.client?.connect?.client?.displayName ?? params.client?.connect?.client?.id ?? null;
   const resolver = custody ? ({ kind: "channel", id: custody.resolverId } as const) : undefined;
+  const operatorReview = approvalReviewer(params.client, Boolean(custody));
   const sourceSessionKey = resolved.snapshot.request.sessionKey;
   const sourceAgentId = resolved.snapshot.request.agentId;
   const guard: OperatorApprovalStoreGuard = {
     family: params.authority.guard.family,
     assertCurrent: () => {
       params.authority.assertCommitCurrent();
-      const currentCustody = params.reviewer
-        ? prepareApprovalChannelCustody({
-            cfg: params.context.getRuntimeConfig(),
-            approvalKind: params.approvalKind,
-            reviewer: params.reviewer,
-          })
-        : null;
       if (
         params.manager.getLocalSnapshot(resolved.approvalId) !== resolved.snapshot ||
         resolved.snapshot.request.sessionKey !== sourceSessionKey ||
         resolved.snapshot.request.agentId !== sourceAgentId ||
-        params.client?.invalidated ||
-        !isApprovalRecordVisibleToClient({
-          record: resolved.snapshot,
-          client: params.client,
-          ...(params.authority.guard.family === "native-compatibility"
-            ? { cfg: params.context.getRuntimeConfig() }
-            : {}),
-        }) ||
-        (params.reviewer && !currentCustody?.authorizes(resolved.snapshot))
+        (params.reviewer && !custody?.isCurrent(resolved.snapshot))
       ) {
-        throw new Error("approval resolver authority is no longer active");
+        throw new Error("The approval record changed. Look up the approval again.");
       }
     },
   };
   let ok: boolean;
   try {
-    ok = params.resolveRecord
-      ? await params.resolveRecord({
-          approvalId: resolved.approvalId,
-          decision: params.decision,
-          resolvedBy,
-          snapshot: resolved.snapshot,
-          resolver,
-          guard,
-        })
+    const options = {
+      guard,
+      operatorReview,
+      ...(params.grantExpiresAtMs !== undefined
+        ? { grantExpiresAtMs: params.grantExpiresAtMs }
+        : {}),
+    };
+    const reviewed = params.resolveAutoReview?.(resolved.approvalId, resolvedBy, guard);
+    ok = reviewed
+      ? await reviewed
       : resolver
         ? (
             await params.manager.resolveDetailed(
@@ -638,19 +712,15 @@ export async function handleApprovalResolve<
               resolver,
               resolvedBy,
               "operator",
-              { guard },
+              options,
             )
           ).outcome === "resolved"
-        : await params.manager.resolve(resolved.approvalId, params.decision, resolvedBy, {
-            guard,
-          });
+        : await params.manager.resolve(resolved.approvalId, params.decision, resolvedBy, options);
   } catch (err) {
     respondFailure(err);
     return;
   }
   if (!ok) {
-    // A concurrent surface can win between the pending lookup and this
-    // resolve; report the recorded conflict, not a missing approval.
     const raced = await params.manager.getSnapshot(resolved.approvalId, params.authority);
     params.authority.assertCurrent();
     if (raced && raced.resolvedAtMs !== undefined) {
@@ -660,6 +730,8 @@ export async function handleApprovalResolve<
     respondUnknownOrExpiredApproval(params.respond);
     return;
   }
+
+  params.respond(true, { ok: true }, undefined);
 
   const resolvedEvent: ResolvedApprovalEvent<TPayload> = {
     id: resolved.approvalId,
@@ -674,6 +746,9 @@ export async function handleApprovalResolve<
     record: resolved.snapshot,
     event: resolvedEvent,
   });
+  if (resolved.snapshot.participation?.creatorOnly) {
+    return;
+  }
   if (params.approvalKind !== "system-agent") {
     params.context.approvalEvents?.publishResolved(params.approvalKind, resolvedEvent as never);
   }
@@ -692,28 +767,13 @@ export async function handleApprovalResolve<
           errorLabel: `${params.approvalKind} approvals: Web Push resolve failed`,
         }
       : null,
-  ].filter(
-    (
-      entry,
-    ): entry is {
-      run: (event: ResolvedApprovalEvent<TPayload>) => Promise<void> | void;
-      errorLabel: string;
-    } => Boolean(entry),
-  );
+  ].filter((entry) => entry !== null);
 
-  // Resolution has already been recorded and broadcast; follow-up hooks are
-  // best-effort so a plugin/channel forwarding failure cannot reopen it.
   for (const followUp of followUps) {
     try {
       await followUp.run(resolvedEvent);
     } catch (err) {
       params.context.logGateway?.error?.(`${followUp.errorLabel}: ${String(err)}`);
     }
-  }
-
-  if (params.authority.isCurrent()) {
-    params.respond(true, { ok: true }, undefined);
-  } else {
-    respondUnknownOrExpiredApproval(params.respond);
   }
 }

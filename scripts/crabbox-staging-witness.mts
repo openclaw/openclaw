@@ -22,7 +22,9 @@ const sourceModes = new Set(["100644", "100755", "120000"]);
 const maxEntries = 100_000;
 const maxMetadataBytes = 64 * 1024 * 1024;
 const maxSourceBytes = 8 * 1024 * 1024 * 1024;
-const verificationBudgetMs = 120_000;
+const baseBudgetMs = 120_000;
+const budgetPerGiBMs = 30_000;
+const maxBudgetMs = 30 * 60_000;
 
 function gitEnvironment(): NodeJS.ProcessEnv {
   return {
@@ -53,10 +55,16 @@ const gitOptions = [
   "core.multiPackIndex=false",
 ];
 
+function workBudgetExceeded() {
+  return new Error(
+    "source witness verification exceeded its work budget; retry later, repack the witness repository, or choose another --witness-repo/--witness-ref",
+  );
+}
+
 function remainingTime(deadline: number) {
   const remaining = deadline - Date.now();
   if (remaining <= 0) {
-    throw new Error("source witness verification exceeded its work budget");
+    throw workBudgetExceeded();
   }
   return remaining;
 }
@@ -65,17 +73,26 @@ function gitRead(
   location: string[],
   args: string[],
   deadline: number,
-  options: { absent?: boolean; quiet?: boolean } = {},
+  options: {
+    absent?: boolean;
+    indexPath?: string;
+  } = {},
 ): Buffer | undefined {
   const result = spawnSync("git", [...gitOptions, ...location, ...args], {
-    env: gitEnvironment(),
-    stdio: ["ignore", options.quiet ? "ignore" : "pipe", "pipe"],
+    env: {
+      ...gitEnvironment(),
+      ...(options.indexPath ? { GIT_INDEX_FILE: options.indexPath } : {}),
+    },
+    stdio: ["ignore", "pipe", "pipe"],
     timeout: remainingTime(deadline),
     killSignal: "SIGKILL",
-    maxBuffer: options.quiet ? 1024 * 1024 : maxMetadataBytes,
+    maxBuffer: maxMetadataBytes,
   });
   if (!result.error && options.absent && result.status === 1) {
     return undefined;
+  }
+  if (result.error && "code" in result.error && result.error.code === "ETIMEDOUT") {
+    throw workBudgetExceeded();
   }
   if (result.error || result.status !== 0) {
     throw new Error(`source witness Git ${args[0]} could not verify local objects`);
@@ -89,6 +106,28 @@ function gitText(location: string[], args: string[], deadline: number) {
     throw new Error("source witness Git metadata is not UTF-8");
   }
   return value.toString("utf8").trim();
+}
+
+export function verifyCapsuleIndex(
+  gitDir: string,
+  indexPath: string,
+  files: FrozenSource["files"],
+) {
+  const expected = Buffer.from(
+    files
+      .toSorted((left, right) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path)))
+      .map(({ mode, blob, path }) => `${mode} ${blob} 0\t${path}\0`)
+      .join(""),
+  );
+  const actual = gitRead(
+    ["--git-dir", gitDir],
+    ["ls-files", "--stage", "--full-name", "-z"],
+    Date.now() + 5_000,
+    { indexPath },
+  );
+  if (!actual?.equals(expected)) {
+    throw new Error("staging transport index no longer matches the sealed source and bundle");
+  }
 }
 
 function retainedRef(ref: string) {
@@ -131,7 +170,6 @@ function resolveRef(location: string[], ref: string, deadline: number) {
   return { oid, commit };
 }
 
-/** Capture only an existing branch or exact ref, without searching commit history. */
 export function captureSourceWitness(
   repoRoot: string,
   sourceSha: string,
@@ -170,13 +208,10 @@ export function captureSourceWitness(
         return { gitDir, ref, commit: sourceSha };
       }
     }
-  } catch {
-    // A missing or ambiguous retained ref is a preservation hold, never a new ref.
-  }
+  } catch {}
   return undefined;
 }
 
-/** Select an operator-owned retained ref without creating refs or copying source. */
 export function selectSourceWitness(repository: string, ref: string): SourceWitness {
   if (!retainedRef(ref)) {
     throw new Error(
@@ -243,10 +278,10 @@ function validateSource(source: FrozenSource) {
   }
 }
 
-/** First eligibility tier: an ordinary self-contained local object store. */
 function storageIdentity(gitDir: string, payloadRoot: string, ref: string, deadline: number) {
   const digest = createHash("sha256");
   let count = 0;
+  let objectBytes = 0n;
   const record = (path: string) => {
     remainingTime(deadline);
     const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
@@ -284,7 +319,6 @@ function storageIdentity(gitDir: string, payloadRoot: string, ref: string, deadl
     "info/grafts",
     ref,
   ]) {
-    // Loose refs and metadata must not route back into the payload through an ancestor link.
     const parts = name.split("/");
     for (let end = 1; end < parts.length; end += 1) {
       const parent = record(join(gitDir, ...parts.slice(0, end)));
@@ -313,21 +347,18 @@ function storageIdentity(gitDir: string, payloadRoot: string, ref: string, deadl
       if (!stat) {
         throw new Error("source witness object storage changed during inspection");
       }
-      if (name.endsWith(".promisor")) {
-        throw new Error(
-          "source witness has promised objects; choose an independent complete store",
-        );
-      }
       if ((name === "alternates" || name === "http-alternates") && stat.size > 0n) {
         throw new Error("source witness borrows objects; choose an independent complete store");
       }
       if (stat.isDirectory()) {
         walk(path, depth + 1);
+      } else if (stat.isFile()) {
+        objectBytes += stat.size > 4096n ? stat.size : 4096n;
       }
     }
   };
   walk(join(gitDir, "objects"), 0);
-  return digest.digest("hex");
+  return { identity: digest.digest("hex"), objectBytes };
 }
 
 async function verifyBlobs(
@@ -412,16 +443,33 @@ async function verifyBlobs(
     }
   } catch (error) {
     if (failure && failure !== error) {
-      // A parser-triggered abort can also fail to settle the Git child tree.
       throw new AggregateError([failure, error], failure.message, { cause: error });
     }
     throw error;
   }
 }
 
-/** Read-only proof of another retained copy; the stage owner still owns disposal. */
+function fsckFailure(status: number): string | undefined {
+  if (status < 128 && (status & 0o7) !== 0) {
+    return "source witness Git fsck found missing, corrupt, or unconnected objects; choose a complete --witness-repo/--witness-ref";
+  }
+  if (status === 0o10) {
+    return "source witness Git reference database has errors; repair its refs or choose another --witness-repo/--witness-ref";
+  }
+  return undefined;
+}
+
+function supportsNoReferences(location: string[], deadline: number) {
+  const version = /^git version (\d+)\.(\d+)/u.exec(gitText(location, ["version"], deadline));
+  return (
+    version !== null &&
+    (Number(version[1]) > 2 || (Number(version[1]) === 2 && Number(version[2]) >= 50))
+  );
+}
+
 export async function verifySourceWitness(params: {
   source: FrozenSource;
+  directories?: string[];
   witness: SourceWitness;
   payloadRoot: string;
   signal?: AbortSignal;
@@ -433,18 +481,24 @@ export async function verifySourceWitness(params: {
     if (!objectId.test(commit) || !retainedRef(refName)) {
       throw new Error("source witness needs an exact commit and named non-staging ref");
     }
-    const deadline = Date.now() + verificationBudgetMs;
+    const started = Date.now();
     const payloadRoot = realpathSync(params.payloadRoot);
     const gitDir = realpathSync(params.witness.gitDir);
     const location = [`--git-dir=${gitDir}`];
-    const before = storageIdentity(gitDir, payloadRoot, refName, deadline);
+    const before = storageIdentity(gitDir, payloadRoot, refName, started + baseBudgetMs);
+    const deadline =
+      started +
+      Math.min(
+        maxBudgetMs,
+        baseBudgetMs + Math.ceil((Number(before.objectBytes) / 1024 ** 3) * budgetPerGiBMs),
+      );
     const unsupported = gitRead(
       location,
       [
         "config",
         "--no-includes",
         "--get-regexp",
-        "^(include\\.|includeif\\.|extensions\\.(partialclone|refstorage)|remote\\..*\\.promisor$|fsck\\.)",
+        "^(include\\.|includeif\\.|extensions\\.refstorage|fsck\\.)",
       ],
       deadline,
       { absent: true },
@@ -459,13 +513,40 @@ export async function verifySourceWitness(params: {
     }
     const ref = resolveRef(location, refName, deadline);
     gitRead(location, ["merge-base", "--is-ancestor", commit, ref.commit], deadline);
-    // No history object-ID list is buffered. Promisor/alternate routing was rejected above.
-    gitRead(
-      location,
-      ["fsck", "--connectivity-only", "--no-dangling", "--no-reflogs", "--no-progress", ref.oid],
-      deadline,
-      { quiet: true },
-    );
+    const noReferences = supportsNoReferences(location, deadline);
+    let fsckStatus: number;
+    try {
+      fsckStatus = await runManagedCommand({
+        bin: "git",
+        args: [
+          ...gitOptions,
+          ...location,
+          "fsck",
+          "--connectivity-only",
+          "--no-dangling",
+          "--no-reflogs",
+          "--no-progress",
+          ...(noReferences ? ["--no-references"] : []),
+          ref.oid,
+        ],
+        env: gitEnvironment(),
+        stdio: "ignore",
+        timeoutMs: remainingTime(deadline),
+        signal: params.signal,
+        requireProcessTreeExit: true,
+      });
+    } catch (error) {
+      if (!hasUnjoinedWork(error) && (error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
+        throw workBudgetExceeded();
+      }
+      throw error;
+    }
+    params.signal?.throwIfAborted();
+    if (fsckStatus !== 0) {
+      throw new Error(
+        fsckFailure(fsckStatus) ?? "source witness Git fsck could not verify local objects",
+      );
+    }
     const listing = gitRead(
       location,
       ["ls-tree", "-r", "-t", "-z", "--full-tree", commit],
@@ -491,6 +572,11 @@ export async function verifySourceWitness(params: {
         throw new Error(`source witness does not preserve ${JSON.stringify(entry.path)}`);
       }
     }
+    for (const path of params.directories ?? []) {
+      if (entries.get(sourcePath(path))?.mode !== "040000") {
+        throw new Error(`source witness does not preserve directory ${JSON.stringify(path)}`);
+      }
+    }
     for (const path of params.source.deleted) {
       if (entries.has(path)) {
         throw new Error(`source witness does not preserve deletion of ${JSON.stringify(path)}`);
@@ -504,14 +590,18 @@ export async function verifySourceWitness(params: {
     );
     const revalidate = () => {
       params.signal?.throwIfAborted();
-      const currentStorage = storageIdentity(gitDir, payloadRoot, refName, deadline);
-      const after = resolveRef(location, refName, deadline);
-      if (currentStorage !== before || after.oid !== ref.oid || after.commit !== ref.commit) {
+      const revalidationDeadline = Date.now() + baseBudgetMs;
+      const currentStorage = storageIdentity(gitDir, payloadRoot, refName, revalidationDeadline);
+      const after = resolveRef(location, refName, revalidationDeadline);
+      if (
+        currentStorage.identity !== before.identity ||
+        after.oid !== ref.oid ||
+        after.commit !== ref.commit
+      ) {
         throw new Error("source witness changed while preservation was being verified");
       }
     };
     revalidate();
-    // The owner must repeat this check after its final payload pass, immediately before disposal.
     return { ok: true, witness: { gitDir, ref: refName, commit }, revalidate };
   } catch (error) {
     return {

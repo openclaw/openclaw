@@ -36,20 +36,18 @@ var translateRetryDelay = func(attempt int) time.Duration {
 }
 
 type CodexTranslator struct {
-	systemPrompt          string
-	exactGlossaryMappings map[string]string
-	model                 string
-	thinking              string
-	runPrompt             codexPromptRunner
+	systemPrompt string
+	model        string
+	thinking     string
+	runPrompt    codexPromptRunner
 }
 
 type docsTranslator interface {
 	Translate(context.Context, string, string, string) (string, error)
 	TranslateRaw(context.Context, string, string, string) (string, error)
-	Close()
 }
 
-type docsTranslatorFactory func(string, string, []GlossaryEntry, string) (docsTranslator, error)
+type docsTranslatorFactory func(string, string, string) docsTranslator
 
 type codexPromptRunner func(context.Context, codexPromptRequest) (string, error)
 
@@ -60,13 +58,12 @@ type codexPromptRequest struct {
 	Thinking     string
 }
 
-func NewCodexTranslator(srcLang, tgtLang string, glossary []GlossaryEntry, thinking string) (*CodexTranslator, error) {
+func NewCodexTranslator(srcLang, tgtLang, thinking string) *CodexTranslator {
 	return &CodexTranslator{
-		systemPrompt:          translationPrompt(srcLang, tgtLang, glossary),
-		exactGlossaryMappings: exactGlossaryMappings(glossary),
-		thinking:              normalizeThinking(thinking),
-		runPrompt:             runCodexExecPrompt,
-	}, nil
+		systemPrompt: translationPrompt(srcLang, tgtLang),
+		thinking:     normalizeThinking(thinking),
+		runPrompt:    runCodexExecPrompt,
+	}
 }
 
 func (t *CodexTranslator) Translate(ctx context.Context, text, srcLang, tgtLang string) (string, error) {
@@ -82,37 +79,11 @@ func (t *CodexTranslator) translate(ctx context.Context, text string, run func(c
 	if core == "" {
 		return text, nil
 	}
-	if translated, ok := t.exactGlossaryMappings[core]; ok {
-		return prefix + translated + suffix, nil
-	}
-	translated, err := t.translateWithRetry(ctx, func(ctx context.Context) (string, error) {
-		return run(ctx, core)
-	})
-	if err != nil {
-		return "", err
-	}
-	return prefix + translated + suffix, nil
-}
-
-func exactGlossaryMappings(glossary []GlossaryEntry) map[string]string {
-	mappings := map[string]string{}
-	for _, entry := range glossary {
-		source := strings.TrimSpace(entry.Source)
-		target := strings.TrimSpace(entry.Target)
-		if source == "" || target == "" {
-			continue
-		}
-		mappings[source] = target
-	}
-	return mappings
-}
-
-func (t *CodexTranslator) translateWithRetry(ctx context.Context, run func(context.Context) (string, error)) (string, error) {
 	var lastErr error
 	for attempt := 0; attempt < translateMaxAttempts; attempt++ {
-		translated, err := run(ctx)
+		translated, err := run(ctx, core)
 		if err == nil {
-			return translated, nil
+			return prefix + translated + suffix, nil
 		}
 		if !isRetryableTranslateError(err) {
 			return "", err
@@ -130,21 +101,15 @@ func (t *CodexTranslator) translateWithRetry(ctx context.Context, run func(conte
 
 func (t *CodexTranslator) translateMasked(ctx context.Context, core string) (string, error) {
 	state := NewPlaceholderState(core)
-	placeholders := make([]string, 0, 8)
-	mapping := map[string]string{}
-	masked := maskMarkdown(core, state.Next, &placeholders, mapping)
-	resText, err := t.prompt(ctx, masked)
+	masked := maskMarkdown(core, state)
+	translated, err := t.translateRaw(ctx, masked)
 	if err != nil {
 		return "", err
 	}
-	translated := stripCodexI18nInputWrappers(strings.TrimSpace(resText))
-	if translated == "" {
-		return "", errEmptyTranslation
-	}
-	if err := validatePlaceholders(translated, placeholders); err != nil {
+	if err := validatePlaceholders(translated, state.placeholders); err != nil {
 		return "", err
 	}
-	return unmaskMarkdown(translated, placeholders, mapping), nil
+	return unmaskMarkdown(translated, state.placeholders, state.mapping), nil
 }
 
 func (t *CodexTranslator) translateRaw(ctx context.Context, core string) (string, error) {
@@ -185,7 +150,7 @@ func (t *CodexTranslator) prompt(ctx context.Context, message string) (string, e
 	translated, err := t.runPrompt(promptCtx, req)
 	fallback := strings.TrimSpace(os.Getenv(envDocsI18nFallbackModel))
 	if errors.Is(err, errModelUnavailable) && fallback != "" && fallback != t.model && promptCtx.Err() == nil {
-		// Each worker keeps the replacement after the provider rejects its primary.
+
 		t.model = fallback
 		req.Model = fallback
 		log.Print("docs-i18n: configured model unavailable; using configured fallback")
@@ -202,10 +167,7 @@ func (t *CodexTranslator) prompt(ctx context.Context, message string) (string, e
 }
 
 func isRetryableTranslateError(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+	if err == nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return false
 	}
 	if errors.Is(err, errEmptyTranslation) {
@@ -260,7 +222,7 @@ func runCodexExecPrompt(ctx context.Context, req codexPromptRequest) (string, er
 		"--model", req.Model,
 		"-c", fmt.Sprintf("model_reasoning_effort=%q", normalizeThinking(req.Thinking)),
 		"-c", `service_tier="fast"`,
-		// Translation rules are developer instructions, not repo-guided user prose.
+
 		"-c", fmt.Sprintf("developer_instructions=%q", req.SystemPrompt),
 		"-c", "project_doc_max_bytes=0",
 		"--sandbox", "read-only",
@@ -347,8 +309,8 @@ func buildCodexTranslationPrompt(message string) string {
 }
 
 func codexExecFailure(output, model string) error {
-	// Exec JSON exposes provider failures as messages; banners and stderr can
-	// contain model routing details and must never become public diagnostics.
+
+
 	message := ""
 	for _, line := range strings.Split(output, "\n") {
 		var event struct {
@@ -370,7 +332,7 @@ func codexExecFailure(output, model string) error {
 	}
 	normalized := strings.ToLower(strings.NewReplacer("`", "", "'", "", "\"", "").Replace(message))
 	requested := strings.ToLower(model)
-	// Codex flattens HTTP errors to their message, dropping provider code/param.
+
 	unavailable := regexp.MustCompile(`(?:model not found ` + regexp.QuoteMeta(requested) + `(?:[\s,.;:]|$)|model ` + regexp.QuoteMeta(requested) + ` (?:does not exist|is not available)|(?:^|[\s])` + regexp.QuoteMeta(requested) + ` model is not supported)`)
 	if strings.Contains(normalized, "model_not_found") || (requested != "" && unavailable.MatchString(normalized)) {
 		return errModelUnavailable
@@ -398,40 +360,28 @@ func sleepWithContext(ctx context.Context, delay time.Duration) error {
 	}
 }
 
-func (t *CodexTranslator) Close() {}
-
 func normalizeThinking(value string) string {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "low", "medium", "high", "xhigh":
-		return strings.ToLower(strings.TrimSpace(value))
-	case "max":
-		// Preserve an explicit maximum effort while leaving the default unchanged.
-		return "max"
+	value = strings.ToLower(strings.TrimSpace(value))
+	switch value {
+	case "low", "medium", "high", "xhigh", "max":
+		return value
 	default:
 		return "xhigh"
 	}
 }
 
 func docsI18nPromptTimeout() time.Duration {
-	value := strings.TrimSpace(os.Getenv(envDocsI18nPromptTimeout))
-	if value == "" {
-		return defaultPromptTimeout
-	}
-	parsed, err := time.ParseDuration(value)
-	if err != nil || parsed <= 0 {
-		return defaultPromptTimeout
-	}
-	return parsed
+	return docsI18nDuration(envDocsI18nPromptTimeout, defaultPromptTimeout)
 }
 
 func docsI18nCommandWaitDelay() time.Duration {
-	value := strings.TrimSpace(os.Getenv(envDocsI18nCommandWaitDelay))
-	if value == "" {
-		return defaultCommandWaitDelay
-	}
-	parsed, err := time.ParseDuration(value)
+	return docsI18nDuration(envDocsI18nCommandWaitDelay, defaultCommandWaitDelay)
+}
+
+func docsI18nDuration(name string, fallback time.Duration) time.Duration {
+	parsed, err := time.ParseDuration(strings.TrimSpace(os.Getenv(name)))
 	if err != nil || parsed <= 0 {
-		return defaultCommandWaitDelay
+		return fallback
 	}
 	return parsed
 }

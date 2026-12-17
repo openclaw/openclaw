@@ -69,8 +69,9 @@ output_channels="$(printf '%s' "$output_channels" | tr '[:upper:]' '[:lower:]')"
 [[ "$output_width" == "$input_width" && "$output_height" == "$input_height" ]] ||
   fail "converted output dimensions changed"
 [[ "$output_colorspace" == "srgb" ]] || fail "converted output is not sRGB"
-# Calculated image type describes pixel colors, not the JPEG's encoded channels.
-[[ "$output_channels" == "srgb" && "$output_depth" == "8" ]] ||
+
+
+[[ "$output_channels" =~ ^srgb([[:blank:]]+3\.0)?$ && "$output_depth" == "8" ]] ||
   fail "converted output is not 8-bit RGB"
 [[ "$output_quality" =~ ^[0-9]+$ && "$output_quality" -ge 90 ]] ||
   fail "converted output quality is too low"

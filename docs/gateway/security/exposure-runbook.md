@@ -169,7 +169,7 @@ After each exposure change:
 1. Re-run `openclaw security audit --deep`.
 2. Confirm a successful authorized connection succeeds.
 3. Confirm an unauthorized sender or browser session is denied.
-4. Confirm logs redact secrets.
+4. Confirm log tails, console output, and exports redact secrets; keep raw log files private.
 5. Confirm DM/group routing reaches only the intended agent.
 6. Confirm high-impact tools ask for approval or are denied.
 7. Document the accepted residual warnings.
@@ -203,10 +203,11 @@ Then:
 
 1. Stop public forwarding, Tailscale Funnel, or reverse proxy routes.
 2. Rotate Gateway tokens/passwords and affected integration credentials.
-3. Remove `"*"` and unexpected senders from allowlists.
-4. Review recent audit logs, run history, tool calls, and config changes.
-5. Re-run `openclaw security audit --deep`.
-6. Re-enable access with the narrowest pattern that satisfies the workflow.
+3. Review [`openclaw devices list`](/cli/devices) and [`openclaw nodes list`](/cli/nodes#status). Independently paired CLI and node tokens survive shared-secret rotation by design; browser device tokens derived from the old shared secret are revoked. Remove unrecognized devices with [`openclaw devices remove <deviceId>`](/cli/devices). To revoke only a node role, use [`openclaw nodes remove --node <id>`](/cli/nodes#pairing). Use [`openclaw devices clear --yes`](/cli/devices) only for a bulk reset, which also removes trusted pairings.
+4. Remove `"*"` and unexpected senders from allowlists.
+5. Review recent audit logs, run history, tool calls, and config changes.
+6. Re-run `openclaw security audit --deep`.
+7. Re-enable access with the narrowest pattern that satisfies the workflow.
 
 ## Review checklist
 
@@ -218,6 +219,6 @@ Then:
 - Shared channels do not reach personal credentials.
 - Non-main sessions run in sandbox mode.
 - Host exec and elevated tools are denied or approval-gated.
-- Logs redact secrets.
+- Log tails, console output, and exports redact secrets; raw log files stay private.
 - Critical audit findings are resolved.
 - Rollback steps are tested and documented.

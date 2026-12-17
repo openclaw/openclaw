@@ -1,5 +1,7 @@
 package ai.openclaw.app.voice
 
+import ai.openclaw.app.asJsonStringOrNull
+import ai.openclaw.app.node.parseJsonParamsObject
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -9,7 +11,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -20,9 +21,19 @@ internal data class RealtimeAgentSession(
   val sessionKey: String,
 )
 
+internal interface RealtimeAgentConsult {
+  val callId: String
+  val session: RealtimeAgentSession
+}
+
+internal enum class RealtimeAgentConsultPhase {
+  Opened,
+  AnswerSubmitting,
+  Closed,
+}
+
 private data class RealtimeAgentRun(
-  val callId: String,
-  val session: RealtimeAgentSession,
+  val call: RealtimeAgentPendingCall,
   val agentSessionKey: String,
 )
 
@@ -41,11 +52,13 @@ internal data class RealtimeAgentUnhandledCompletion(
 )
 
 private class RealtimeAgentPendingCall(
-  val callId: String,
-  val session: RealtimeAgentSession,
-) {
+  override val callId: String,
+  override val session: RealtimeAgentSession,
+) : RealtimeAgentConsult {
   var job: Job? = null
   var failed = false
+  var resultPending = false
+  var closed = false
 }
 
 private data class RealtimeAgentCacheOverflow(
@@ -77,13 +90,12 @@ internal class RealtimeAgentCoordinator(
     Log.w(TAG, message)
   },
   private val onUnhandledCompletion: (RealtimeAgentUnhandledCompletion) -> Unit = {},
+  private val onConsult: (RealtimeAgentConsult, RealtimeAgentConsultPhase) -> Unit = { _, _ -> },
   private val maxCachedCompletions: Int = MAX_CACHED_COMPLETIONS,
 ) {
-  private val json = Json { ignoreUnknownKeys = true }
   private val lock = Any()
   private val parentContext = parentScope.coroutineContext
   private val parentJob = parentContext[Job]
-  private var transportGeneration = Any()
   private var activeSession: RealtimeAgentSession? = null
   private var sessionScope: CoroutineScope? = null
   private val correlationJobs = LinkedHashSet<Job>()
@@ -127,7 +139,6 @@ internal class RealtimeAgentCoordinator(
     val staleJobs =
       synchronized(lock) {
         clearSessionLocked()
-        transportGeneration = Any()
         val jobs = correlationJobs.toList()
         correlationJobs.clear()
         pendingCalls.clear()
@@ -147,9 +158,9 @@ internal class RealtimeAgentCoordinator(
       synchronized(lock) {
         val session = activeSession ?: return false
         val resultScope = sessionScope ?: return false
-        Triple(session, resultScope, transportGeneration)
+        session to resultScope
       }
-    val (session, resultScope, generation) = sessionAndScopes
+    val (session, resultScope) = sessionAndScopes
     when (name) {
       AGENT_CONSULT_TOOL -> {
         val pendingCall = RealtimeAgentPendingCall(callId = callId, session = session)
@@ -160,6 +171,7 @@ internal class RealtimeAgentCoordinator(
               pendingCalls.add(pendingCall)
           }
         if (accepted) {
+          onConsult(pendingCall, RealtimeAgentConsultPhase.Opened)
           val supervisor = SupervisorJob(parentJob)
           val job =
             CoroutineScope(parentContext + supervisor).launch(start = CoroutineStart.LAZY) {
@@ -168,15 +180,12 @@ internal class RealtimeAgentCoordinator(
           job.invokeOnCompletion {
             supervisor.cancel()
             synchronized(lock) { correlationJobs.remove(job) }
-            finishPending(pendingCall).unhandled.forEach(onUnhandledCompletion)
+            finishPending(pendingCall)
+            closeConsult(pendingCall, resultSubmitted = false)
           }
           val shouldStart =
             synchronized(lock) {
-              if (
-                activeSession == session &&
-                transportGeneration === generation &&
-                isPendingLocked(pendingCall)
-              ) {
+              if (activeSession == session && isPendingLocked(pendingCall)) {
                 pendingCall.job = job
                 correlationJobs += job
                 true
@@ -218,7 +227,7 @@ internal class RealtimeAgentCoordinator(
         if (run != null && (sessionKey == null || sessionKey == run.agentSessionKey)) {
           runs.remove(runId)
           retireRunLocked(runId)
-          if (run.session == activeSession) {
+          if (run.call.session == activeSession) {
             dispatch = run to completion
           }
           true
@@ -258,17 +267,15 @@ internal class RealtimeAgentCoordinator(
           if (args != null) put("args", args)
         }
       val response = requestGateway("talk.client.toolCall", params.toString(), TOOL_CALL_TIMEOUT_MILLIS)
-      val ack = runCatching { json.parseToJsonElement(response) as? JsonObject }.getOrNull()
-      val runId = ack?.get("runId").asStringOrNull()
+      val ack = parseJsonParamsObject(response)
+      val runId = ack?.get("runId").asJsonStringOrNull()
       if (runId.isNullOrBlank()) {
-        val finish = finishPending(pendingCall)
-        finish.unhandled.forEach(onUnhandledCompletion)
-        if (finish.canSubmitError) submitError(session, callId, "tool call returned no run id")
+        if (finishPending(pendingCall)) submitError(session, callId, "tool call returned no run id")
         return
       }
       // Stable v2026.8.1 Gateways omit the target; newer ACKs own chat correlation
       // while the original session key continues to identify the voice relay.
-      val run = RealtimeAgentRun(callId, session, ack?.get("agentSessionKey").asStringOrNull() ?: session.sessionKey)
+      val run = RealtimeAgentRun(pendingCall, ack?.get("agentSessionKey").asJsonStringOrNull() ?: session.sessionKey)
       if (!isPending(pendingCall)) {
         synchronized(lock) { retireRunLocked(runId) }
         return
@@ -312,6 +319,7 @@ internal class RealtimeAgentCoordinator(
                 null
               }
             }
+          pendingCall.resultPending = errorMessage == null
           RealtimeAgentRunRegistration(
             completion = cached.takeIf { activeSession == session && !duplicate },
             errorMessage = errorMessage,
@@ -325,16 +333,12 @@ internal class RealtimeAgentCoordinator(
         dispatchCompletion(run, registration.completion)
       }
     } catch (err: TimeoutCancellationException) {
-      val finish = finishPending(pendingCall)
-      finish.unhandled.forEach(onUnhandledCompletion)
-      if (finish.canSubmitError) submitError(session, callId, "tool call timed out")
+      if (finishPending(pendingCall)) submitError(session, callId, "tool call timed out")
     } catch (err: CancellationException) {
       throw err
     } catch (err: Throwable) {
       val message = err.message ?: "tool call failed"
-      val finish = finishPending(pendingCall)
-      finish.unhandled.forEach(onUnhandledCompletion)
-      if (finish.canSubmitError) {
+      if (finishPending(pendingCall)) {
         onError(session, "realtime toolCall failed: $message")
         submitError(session, callId, message)
       }
@@ -351,13 +355,13 @@ internal class RealtimeAgentCoordinator(
       val text =
         argsObject
           ?.get("text")
-          .asStringOrNull()
+          .asJsonStringOrNull()
           ?.trim()
           .orEmpty()
       val mode =
         argsObject
           ?.get("mode")
-          .asStringOrNull()
+          .asJsonStringOrNull()
           ?.trim()
           ?.takeIf(String::isNotEmpty)
       val params =
@@ -368,7 +372,7 @@ internal class RealtimeAgentCoordinator(
           if (mode != null) put("mode", JsonPrimitive(mode))
         }
       val response = requestGateway("talk.session.steer", params.toString(), TOOL_CALL_TIMEOUT_MILLIS)
-      val result = runCatching { json.parseToJsonElement(response) as? JsonObject }.getOrNull()
+      val result = parseJsonParamsObject(response)
       if (result == null) {
         submitError(session, callId, "control call returned no result")
       } else {
@@ -389,30 +393,35 @@ internal class RealtimeAgentCoordinator(
     run: RealtimeAgentRun,
     completion: RealtimeAgentCompletion,
   ) {
-    val scope = synchronized(lock) { sessionScope.takeIf { activeSession == run.session } } ?: return
-    scope.launch {
-      when (completion.state) {
-        "final" -> {
-          val text = ChatEventText.assistantTextFromMessage(completion.message).orEmpty()
-          submitResult(
-            run.session,
-            run.callId,
-            buildJsonObject { put("text", JsonPrimitive(text)) },
-          )
-        }
+    val call = run.call
+    val scope = synchronized(lock) { sessionScope.takeIf { activeSession == call.session } } ?: return
+    scope
+      .launch {
+        when (completion.state) {
+          "final" -> {
+            val text = ChatEventText.assistantTextFromMessage(completion.message).orEmpty()
+            if (text.isNotBlank()) onConsult(call, RealtimeAgentConsultPhase.AnswerSubmitting)
+            submitResult(
+              call.session,
+              call.callId,
+              buildJsonObject { put("text", JsonPrimitive(text)) },
+            )
+          }
 
-        "aborted", "error" -> {
-          submitError(run.session, run.callId, completion.state)
+          "aborted", "error" -> {
+            submitError(call.session, call.callId, completion.state)
+          }
         }
-      }
-    }
+      }.invokeOnCompletion { closeConsult(call, resultSubmitted = true) }
   }
 
   private fun failOverflowedCalls(calls: List<RealtimeAgentPendingCall>) {
     calls.forEach { it.job?.cancel() }
     calls.forEach { call ->
       val scope = synchronized(lock) { sessionScope.takeIf { activeSession == call.session } } ?: return@forEach
-      scope.launch { submitError(call.session, call.callId, "tool completion correlation buffer overflow") }
+      scope
+        .launch { submitError(call.session, call.callId, "tool completion correlation buffer overflow") }
+        .invokeOnCompletion { closeConsult(call, resultSubmitted = true) }
     }
   }
 
@@ -475,6 +484,19 @@ internal class RealtimeAgentCoordinator(
     }
   }
 
+  private fun closeConsult(
+    call: RealtimeAgentPendingCall,
+    resultSubmitted: Boolean,
+  ) {
+    val closing =
+      synchronized(lock) {
+        val closing = (resultSubmitted || !call.resultPending) && !call.closed && activeSession == call.session
+        if (closing) call.closed = true
+        closing
+      }
+    if (closing) onConsult(call, RealtimeAgentConsultPhase.Closed)
+  }
+
   private fun isActive(session: RealtimeAgentSession): Boolean = synchronized(lock) { activeSession == session }
 
   private fun isPending(call: RealtimeAgentPendingCall): Boolean = synchronized(lock) { isPendingLocked(call) }
@@ -490,14 +512,18 @@ internal class RealtimeAgentCoordinator(
     return drainUnclaimedCompletionsLocked()
   }
 
-  private fun finishPending(call: RealtimeAgentPendingCall): RealtimeAgentPendingFinish =
-    synchronized(lock) {
-      val removed = pendingCalls.remove(call)
-      RealtimeAgentPendingFinish(
-        canSubmitError = removed && !call.failed && activeSession == call.session,
-        unhandled = if (removed) drainUnclaimedCompletionsLocked() else emptyList(),
-      )
-    }
+  private fun finishPending(call: RealtimeAgentPendingCall): Boolean {
+    val finish =
+      synchronized(lock) {
+        val removed = pendingCalls.remove(call)
+        RealtimeAgentPendingFinish(
+          canSubmitError = removed && !call.failed && activeSession == call.session,
+          unhandled = if (removed) drainUnclaimedCompletionsLocked() else emptyList(),
+        )
+      }
+    finish.unhandled.forEach(onUnhandledCompletion)
+    return finish.canSubmitError
+  }
 
   private fun drainUnclaimedCompletionsLocked(): List<RealtimeAgentUnhandledCompletion> {
     val ready = earlyCompletions.filterValues { completion -> completion.pendingCalls.none(::isPendingLocked) }
@@ -515,7 +541,10 @@ internal class RealtimeAgentCoordinator(
     if (earlyCompletions.size <= maxCachedCompletions) return null
     val unhandled = earlyCompletions.map { (key, cached) -> cached.toUnhandled(key.first) }
     val failedCalls = pendingCalls.filterNot { it.failed }
-    failedCalls.forEach { it.failed = true }
+    failedCalls.forEach {
+      it.failed = true
+      it.resultPending = true
+    }
     earlyCompletions.clear()
     return RealtimeAgentCacheOverflow(unhandled = unhandled, failedCalls = failedCalls)
   }
@@ -544,5 +573,3 @@ private fun RealtimeAgentCompletion.toUnhandled(runId: String) =
     state = state,
     message = message,
   )
-
-private fun JsonElement?.asStringOrNull(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.content

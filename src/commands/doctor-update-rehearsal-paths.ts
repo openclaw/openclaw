@@ -21,7 +21,6 @@ export function isWithinRehearsal(root: string, target: string): boolean {
   );
 }
 
-/** Strict data inspection; only the terminal entry in a code walk may be an owned link. */
 export function createRehearsalPathInspector(
   stateDir: string,
   facts: readonly UpdateCandidatePluginCodeLink[],
@@ -42,7 +41,7 @@ export function createRehearsalPathInspector(
     allowCodeLink = false,
   ): Stats | undefined {
     if (path.normalize(filename) !== filename) {
-      refuseRehearsal(`migration data is not a canonical path: ${filename}`);
+      refuseRehearsal(`migration data path is not fully resolved: ${filename}`);
     }
     if (!path.isAbsolute(filename) || !isWithinRehearsal(stateDir, filename)) {
       refuseRehearsal(`migration data escapes the copied state: ${filename}`);

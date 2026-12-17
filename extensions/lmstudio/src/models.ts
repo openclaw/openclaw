@@ -1,11 +1,12 @@
-import type {
-  ModelDefinitionConfig,
-  ModelProviderConfig,
+import {
+  resolveDefaultModelMaxTokens,
+  type ModelDefinitionConfig,
+  type ModelProviderConfig,
+  type ProviderPlugin,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
   SELF_HOSTED_DEFAULT_COST,
-  SELF_HOSTED_DEFAULT_MAX_TOKENS,
 } from "openclaw/plugin-sdk/provider-setup";
 import {
   asPositiveSafeInteger,
@@ -14,18 +15,22 @@ import {
   normalizeUniqueTrimmedStringList,
   uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { LMSTUDIO_DEFAULT_BASE_URL, LMSTUDIO_DEFAULT_LOAD_CONTEXT_LENGTH } from "./defaults.js";
+import {
+  LMSTUDIO_DEFAULT_BASE_URL,
+  LMSTUDIO_DEFAULT_LOAD_CONTEXT_LENGTH,
+  LMSTUDIO_PROVIDER_ID,
+} from "./defaults.js";
 import {
   buildLmstudioReasoningEffortMap,
   LMSTUDIO_OPENAI_COMPAT_ENABLED_REASONING_EFFORTS,
   LMSTUDIO_OPENAI_COMPAT_REASONING_EFFORTS,
-  normalizeLmstudioTransportReasoningCompat,
 } from "./model-reasoning.js";
 
 export type LmstudioModelWire = {
   type?: "llm" | "embedding";
   key?: string;
   display_name?: string;
+  params_string?: string | null;
   max_context_length?: number;
   format?: "gguf" | "mlx" | null;
   variants?: unknown;
@@ -47,47 +52,6 @@ type LmstudioReasoningCapabilityWire = {
   allowed_options?: unknown;
   default?: unknown;
 };
-
-type LmstudioConfiguredCatalogEntry = {
-  id: string;
-  name?: string;
-  contextWindow?: number;
-  contextTokens?: number;
-  reasoning?: boolean;
-  input?: ("text" | "image" | "document")[];
-  compat?: ModelDefinitionConfig["compat"];
-};
-
-const LMSTUDIO_CONFIGURED_BOOLEAN_COMPAT_FIELDS = [
-  "supportsStore",
-  "supportsPromptCacheKey",
-  "supportsDeveloperRole",
-  "supportsReasoningEffort",
-  "supportsTemperature",
-  "supportsUsageInStreaming",
-  "supportsTools",
-  "supportsStrictMode",
-  "supportsJsonSchemaResponseFormat",
-  "requiresStringContent",
-  "strictMessageKeys",
-  "requiresToolResultName",
-  "requiresAssistantAfterToolResult",
-  "requiresThinkingAsText",
-  "requiresReasoningContentOnAssistantMessages",
-  "requiresOpenAiAnthropicToolPayload",
-] as const satisfies readonly (keyof NonNullable<ModelDefinitionConfig["compat"]>)[];
-
-const LMSTUDIO_CONFIGURED_THINKING_FORMATS = [
-  "openai",
-  "openrouter",
-  "deepseek",
-  "together",
-  "qwen",
-  "qwen-chat-template",
-  "zai",
-] as const satisfies readonly NonNullable<
-  NonNullable<ModelDefinitionConfig["compat"]>["thinkingFormat"]
->[];
 
 function normalizeReasoningOptions(value: unknown): string[] {
   return uniqueStrings(normalizeTrimmedStringList(value).map((option) => option.toLowerCase()));
@@ -144,17 +108,12 @@ export function resolveLmstudioReasoningCapability(
   return defaultOption !== undefined && defaultOption !== "off";
 }
 
-/**
- * Reads loaded LM Studio instances and returns the largest valid context window.
- * Returns null when no usable loaded context is present.
- */
 export function resolveLoadedContextWindow(
   entry: Pick<LmstudioModelWire, "loaded_instances">,
 ): number | null {
   const loadedInstances = Array.isArray(entry.loaded_instances) ? entry.loaded_instances : [];
   let contextWindow: number | null = null;
   for (const instance of loadedInstances) {
-    // Discovery payload is external JSON, so tolerate malformed entries.
     const normalized = asPositiveSafeInteger(instance?.config?.context_length);
     if (normalized === undefined) {
       continue;
@@ -164,188 +123,129 @@ export function resolveLoadedContextWindow(
   return contextWindow;
 }
 
-/**
- * Resolves LM Studio variant ids back to their loadable model key.
- *
- * LM Studio exposes quantized variants separately from the canonical `key`, but
- * `/api/v1/models/load` expects the key. Exact key matches still win so unusual
- * servers that expose a suffix as the real key are preserved.
- */
-export function resolveLmstudioCanonicalModelKey(params: {
+// Resolve identity and instance metadata from the same task. A shared quantization
+// variant must never borrow a loaded instance or context window from another task.
+export function resolveLmstudioListedModel(params: {
   modelKey: string;
   models: LmstudioModelWire[];
-}): string {
+  modelType?: LmstudioModelWire["type"];
+}): LmstudioModelWire | undefined {
   const modelKey = params.modelKey.trim();
   if (!modelKey) {
-    return modelKey;
+    return undefined;
   }
-  const normalizedModelKey = modelKey.toLowerCase();
-  for (const entry of params.models) {
-    if (entry.key?.trim() === modelKey) {
-      return modelKey;
-    }
-  }
+  const normalized = modelKey.toLowerCase();
+  let variant: LmstudioModelWire | undefined;
+  let incompatible = false;
   for (const entry of params.models) {
     const key = entry.key?.trim();
     if (!key) {
       continue;
     }
-    const selectedVariant =
-      typeof entry.selected_variant === "string" ? entry.selected_variant.trim() : "";
-    const variants = normalizeUniqueTrimmedStringList(entry.variants);
-    if (
-      selectedVariant.toLowerCase() === normalizedModelKey ||
-      variants.some((variant) => variant.toLowerCase() === normalizedModelKey)
-    ) {
-      return key;
+    const exact = key === modelKey;
+    if (!exact && (variant || !matchesLmstudioVariant(entry, normalized))) {
+      continue;
     }
+    if (params.modelType && entry.type && entry.type !== params.modelType) {
+      incompatible = true;
+      continue;
+    }
+    if (exact) {
+      return entry;
+    }
+    variant = entry;
   }
-  return modelKey;
+  // Preserve unlisted keys for JIT loading, but skip preload for known mismatches.
+  if (!variant && incompatible) {
+    throw new Error(`LM Studio model does not support ${params.modelType} inference`);
+  }
+  return variant;
+}
+
+function matchesLmstudioVariant(entry: LmstudioModelWire, normalized: string): boolean {
+  return (
+    (typeof entry.selected_variant === "string" &&
+      entry.selected_variant.trim().toLowerCase() === normalized) ||
+    normalizeUniqueTrimmedStringList(entry.variants).some(
+      (value) => value.toLowerCase() === normalized,
+    )
+  );
 }
 
 function normalizeUrlPath(pathname: string): string {
-  const trimmed = pathname.replace(/\/+$/, "");
-  if (!trimmed) {
-    return "";
-  }
-  return trimmed.replace(/\/api\/v1$/i, "").replace(/\/v1$/i, "");
+  return pathname
+    .replace(/\/+$/, "")
+    .replace(/\/api\/v1$/i, "")
+    .replace(/\/v1$/i, "");
 }
 
-function hasExplicitHttpScheme(value: string): boolean {
-  return /^https?:\/\//i.test(value);
-}
-
-function isLikelyHostBaseUrl(value: string): boolean {
-  return (
-    /^(?:localhost|(?:\d{1,3}\.){3}\d{1,3}|[a-z0-9.-]+\.[a-z]{2,}|[^/\s?#]+:\d+)(?:[/?#].*)?$/i.test(
-      value,
-    ) && !value.startsWith("/")
-  );
-}
-
-function normalizeConfiguredReasoningEffortMap(value: unknown): Record<string, string> | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
+function normalizeConfiguredReasoningEffortMap(
+  value: Record<string, string> | undefined,
+): Record<string, string> | undefined {
+  if (!value) {
     return undefined;
   }
-  const entries: Array<[string, string]> = [];
-  for (const [key, mapped] of Object.entries(value)) {
-    const normalizedKey = key.trim();
-    const normalizedValue = typeof mapped === "string" ? mapped.trim() : "";
-    if (normalizedKey && normalizedValue) {
-      entries.push([normalizedKey, normalizedValue]);
-    }
-  }
-  const normalized = Object.fromEntries(entries);
+  const normalized = Object.fromEntries(
+    Object.entries(value).flatMap(([key, mapped]) => {
+      const normalizedKey = key.trim();
+      const normalizedValue = mapped.trim();
+      return normalizedKey && normalizedValue ? [[normalizedKey, normalizedValue] as const] : [];
+    }),
+  );
   return Object.keys(normalized).length > 0 ? normalized : undefined;
 }
 
-function normalizeConfiguredCompatStringList(value: unknown): string[] | undefined {
+function normalizeLmstudioConfiguredCompat(
+  value: ModelDefinitionConfig["compat"],
+): ModelDefinitionConfig["compat"] {
+  if (!value) {
+    return undefined;
+  }
+  const { supportedReasoningEfforts, reasoningEffortMap, ...compat } = value;
+  const normalizedEfforts = normalizeReasoningOptions(supportedReasoningEfforts);
+  const normalizedMap = normalizeConfiguredReasoningEffortMap(reasoningEffortMap);
+  return {
+    ...compat,
+    ...(normalizedEfforts.length > 0 ? { supportedReasoningEfforts: normalizedEfforts } : {}),
+    ...(normalizedMap ? { reasoningEffortMap: normalizedMap } : {}),
+  };
+}
+
+export function toFetchableLmstudioBaseUrl(value: string): string {
   if (
-    !Array.isArray(value) ||
-    !value.every((entry): entry is string => typeof entry === "string" && entry.length > 0)
+    /^https?:\/\//i.test(value) ||
+    !(
+      /^(?:localhost|(?:\d{1,3}\.){3}\d{1,3}|[a-z0-9.-]+\.[a-z]{2,}|[^/\s?#]+:\d+)(?:[/?#].*)?$/i.test(
+        value,
+      ) && !value.startsWith("/")
+    )
   ) {
-    return undefined;
-  }
-  return [...value];
-}
-
-function isLmstudioConfiguredThinkingFormat(
-  value: unknown,
-): value is (typeof LMSTUDIO_CONFIGURED_THINKING_FORMATS)[number] {
-  return (
-    typeof value === "string" &&
-    LMSTUDIO_CONFIGURED_THINKING_FORMATS.some((format) => format === value)
-  );
-}
-
-function normalizeLmstudioConfiguredCompat(value: unknown): ModelDefinitionConfig["compat"] {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return undefined;
-  }
-  const record = value as Record<string, unknown>;
-  const supportedReasoningEfforts = normalizeReasoningOptions(record.supportedReasoningEfforts);
-  const reasoningEffortMap = normalizeConfiguredReasoningEffortMap(record.reasoningEffortMap);
-  const compat: NonNullable<ModelDefinitionConfig["compat"]> = {};
-  for (const key of LMSTUDIO_CONFIGURED_BOOLEAN_COMPAT_FIELDS) {
-    const configuredValue = record[key];
-    if (typeof configuredValue === "boolean") {
-      compat[key] = configuredValue;
-    }
-  }
-  if (record.codeMode === "preferred" || record.codeMode === "capable") {
-    compat.codeMode = record.codeMode;
-  }
-  const visibleReasoningDetailTypes = normalizeConfiguredCompatStringList(
-    record.visibleReasoningDetailTypes,
-  );
-  if (visibleReasoningDetailTypes) {
-    compat.visibleReasoningDetailTypes = visibleReasoningDetailTypes;
-  }
-  const unsupportedToolSchemaKeywords = normalizeConfiguredCompatStringList(
-    record.unsupportedToolSchemaKeywords,
-  );
-  if (unsupportedToolSchemaKeywords) {
-    compat.unsupportedToolSchemaKeywords = unsupportedToolSchemaKeywords;
-  }
-  if (record.maxTokensField === "max_completion_tokens" || record.maxTokensField === "max_tokens") {
-    compat.maxTokensField = record.maxTokensField;
-  }
-  if (isLmstudioConfiguredThinkingFormat(record.thinkingFormat)) {
-    compat.thinkingFormat = record.thinkingFormat;
-  }
-  if (typeof record.toolSchemaProfile === "string") {
-    compat.toolSchemaProfile = record.toolSchemaProfile;
-  }
-  if (typeof record.toolCallArgumentsEncoding === "string") {
-    compat.toolCallArgumentsEncoding = record.toolCallArgumentsEncoding;
-  }
-  if (supportedReasoningEfforts.length > 0) {
-    compat.supportedReasoningEfforts = supportedReasoningEfforts;
-  }
-  if (reasoningEffortMap) {
-    compat.reasoningEffortMap = reasoningEffortMap;
-  }
-  return Object.keys(compat).length > 0
-    ? normalizeLmstudioTransportReasoningCompat(compat)
-    : undefined;
-}
-
-function toFetchableLmstudioBaseUrl(value: string): string {
-  if (hasExplicitHttpScheme(value) || !isLikelyHostBaseUrl(value)) {
     return value;
   }
   return `http://${value}`;
 }
 
-/** Resolves LM Studio server base URL (without /v1 or /api/v1). */
 export function resolveLmstudioServerBase(configuredBaseUrl?: string): string {
   const configured = configuredBaseUrl?.trim();
   const resolved = configured || LMSTUDIO_DEFAULT_BASE_URL;
   const fetchableBaseUrl = toFetchableLmstudioBaseUrl(resolved);
-  try {
-    const parsed = new URL(fetchableBaseUrl);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      throw new TypeError(`Unsupported LM Studio protocol: ${parsed.protocol}`);
-    }
+  const parsed = URL.parse(fetchableBaseUrl);
+  if (parsed && (parsed.protocol === "http:" || parsed.protocol === "https:")) {
     const pathname = normalizeUrlPath(parsed.pathname);
     parsed.pathname = pathname.length > 0 ? pathname : "/";
     parsed.search = "";
     parsed.hash = "";
     return parsed.toString().replace(/\/$/, "");
-  } catch {
-    const trimmed = resolved.replace(/\/+$/, "");
-    const normalized = normalizeUrlPath(trimmed);
-    return normalized.length > 0 ? normalized : LMSTUDIO_DEFAULT_BASE_URL;
   }
+  const normalized = normalizeUrlPath(resolved.replace(/\/+$/, ""));
+  return normalized.length > 0 ? normalized : LMSTUDIO_DEFAULT_BASE_URL;
 }
 
-/** Resolves LM Studio inference base URL and always appends /v1. */
 export function resolveLmstudioInferenceBase(configuredBaseUrl?: string): string {
   const serverBase = resolveLmstudioServerBase(configuredBaseUrl);
   return `${serverBase}/v1`;
 }
 
-/** Canonicalizes persisted LM Studio provider config to the inference base URL form. */
 export function normalizeLmstudioProviderConfig(
   provider: ModelProviderConfig,
 ): ModelProviderConfig {
@@ -378,48 +278,33 @@ export function normalizeLmstudioProviderConfig(
   };
 }
 
-export function normalizeLmstudioConfiguredCatalogEntry(
-  entry: unknown,
-): LmstudioConfiguredCatalogEntry | null {
-  if (!entry || typeof entry !== "object") {
-    return null;
-  }
-  const record = entry as Record<string, unknown>;
-  if (typeof record.id !== "string" || record.id.trim().length === 0) {
-    return null;
-  }
-  const id = record.id.trim();
-  const name = typeof record.name === "string" && record.name.trim().length > 0 ? record.name : id;
-  const contextWindow = asPositiveSafeInteger(record.contextWindow);
-  const contextTokens = asPositiveSafeInteger(record.contextTokens);
-  const reasoning = typeof record.reasoning === "boolean" ? record.reasoning : undefined;
-  const input = Array.isArray(record.input)
-    ? record.input.filter(
-        (item): item is "text" | "image" | "document" =>
-          item === "text" || item === "image" || item === "document",
-      )
-    : undefined;
-  const compat = normalizeLmstudioConfiguredCompat(record.compat);
-  return {
-    id,
-    name,
-    contextWindow,
-    contextTokens,
-    reasoning,
-    input: input && input.length > 0 ? input : undefined,
-    compat,
-  };
-}
-
 export function normalizeLmstudioConfiguredCatalogEntries(
-  models: unknown,
-): LmstudioConfiguredCatalogEntry[] {
-  if (!Array.isArray(models)) {
-    return [];
-  }
-  return models
-    .map((entry) => normalizeLmstudioConfiguredCatalogEntry(entry))
-    .filter((entry): entry is LmstudioConfiguredCatalogEntry => entry !== null);
+  models: readonly ModelDefinitionConfig[] = [],
+) {
+  return models.flatMap((entry) => {
+    const id = entry.id.trim();
+    if (!id) {
+      return [];
+    }
+    const parameterCount = asPositiveSafeInteger(entry.parameterCount);
+    const input = entry.input?.filter((item) => item === "text" || item === "image");
+    return [
+      {
+        provider: LMSTUDIO_PROVIDER_ID,
+        id,
+        name: entry.name?.trim() ? entry.name : id,
+        ...(parameterCount !== undefined ? { parameterCount } : {}),
+        contextWindow: asPositiveSafeInteger(entry.contextWindow),
+        contextTokens: asPositiveSafeInteger(entry.contextTokens),
+        reasoning: entry.reasoning,
+        input: input && input.length > 0 ? input : undefined,
+        compat: {
+          ...normalizeLmstudioConfiguredCompat(entry.compat),
+          supportsUsageInStreaming: true,
+        },
+      },
+    ];
+  });
 }
 
 export function buildLmstudioModelName(model: {
@@ -450,11 +335,6 @@ export function buildLmstudioModelName(model: {
   return `${model.displayName} (${tags.join(", ")})`;
 }
 
-/**
- * Base model fields extracted from a single LM Studio wire entry.
- * Shared by the setup layer (persists simple names to config) and the runtime
- * discovery path (which enriches the name with format/state tags).
- */
 export type LmstudioModelBase = {
   id: string;
   displayName: string;
@@ -471,14 +351,6 @@ export type LmstudioModelBase = {
   maxTokens: number;
 };
 
-/**
- * Maps a single LM Studio wire entry to its base model fields.
- * Returns null for non-LLM entries or entries with no usable key.
- *
- * Shared by both the setup layer (persists simple names to config) and the
- * runtime discovery path (which enriches the name with format/state tags via
- * buildLmstudioModelName).
- */
 export function mapLmstudioWireEntry(entry: LmstudioModelWire): LmstudioModelBase | null {
   if (entry.type !== "llm") {
     return null;
@@ -490,19 +362,11 @@ export function mapLmstudioWireEntry(entry: LmstudioModelWire): LmstudioModelBas
   const loadedContextWindow = resolveLoadedContextWindow(entry);
   const advertisedContextWindow = asPositiveSafeInteger(entry.max_context_length) ?? null;
   const contextWindow = advertisedContextWindow ?? SELF_HOSTED_DEFAULT_CONTEXT_WINDOW;
-  // ModelDefinitionConfig keeps the native maximum in contextWindow. Runtime
-  // budgeting reads contextTokens, so it must reflect what the server actually
-  // serves: a loaded instance is authoritative for its own context, while an
-  // unloaded model is budgeted at the length JIT loading will request — the
-  // same clamp ensureLmstudioModelLoaded applies when it triggers the load.
-  const effectiveContextWindow = loadedContextWindow ?? contextWindow;
   const contextTokens =
     loadedContextWindow ?? Math.min(contextWindow, LMSTUDIO_DEFAULT_LOAD_CONTEXT_LENGTH);
   const rawDisplayName = entry.display_name?.trim();
   const reasoningCompat = resolveLmstudioReasoningCompat(entry);
   const trainedForToolUse = entry.capabilities?.trained_for_tool_use;
-  // Native tool training is a positive capability, not proof that LM Studio's
-  // OpenAI-compatible fallback cannot call tools.
   const compat =
     trainedForToolUse === true
       ? { ...reasoningCompat, supportsTools: trainedForToolUse }
@@ -513,8 +377,6 @@ export function mapLmstudioWireEntry(entry: LmstudioModelWire): LmstudioModelBas
     format: entry.format ?? null,
     vision: entry.capabilities?.vision === true,
     trainedForToolUse: entry.capabilities?.trained_for_tool_use === true,
-    // Use the same validity check as resolveLoadedContextWindow so malformed entries
-    // like [null, {}] don't produce a false positive "loaded" tag.
     loaded: loadedContextWindow !== null,
     reasoning: resolveLmstudioReasoningCapability(entry),
     input: entry.capabilities?.vision ? ["text", "image"] : ["text"],
@@ -522,7 +384,7 @@ export function mapLmstudioWireEntry(entry: LmstudioModelWire): LmstudioModelBas
     compat,
     contextWindow,
     contextTokens,
-    maxTokens: Math.max(1, Math.min(effectiveContextWindow, SELF_HOSTED_DEFAULT_MAX_TOKENS)),
+    maxTokens: resolveDefaultModelMaxTokens(contextTokens),
   };
 }
 
@@ -532,7 +394,30 @@ export function mapLmstudioWireModelsToConfig(
   return mapLmstudioWireModels(models, "config");
 }
 
-/** Config persistence keeps plain names; runtime discovery adds state tags and usage compat. */
+function parseLmstudioParameterCount(value: unknown): number | undefined {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  // The v1 list reports total size first. In "26B-A4B", 4B is only the
+  // active subset. A model key or a file size cannot supply this value.
+  const match = /^(\d+(?:\.\d+)?) *([KMBT])(?:-A(\d+(?:\.\d+)?)([KMBT]))?$/i.exec(value.trim());
+  if (!match?.[1] || !match[2]) {
+    return undefined;
+  }
+  const count = (size: string, unit: string) =>
+    asPositiveSafeInteger(
+      Math.round(Number(size) * 1000 ** ("KMBT".indexOf(unit.toUpperCase()) + 1)),
+    );
+  const total = count(match[1], match[2]);
+  if (total !== undefined && match[3] && match[4]) {
+    const active = count(match[3], match[4]);
+    if (active === undefined || active > total) {
+      return undefined;
+    }
+  }
+  return total;
+}
+
 export function mapLmstudioWireModels(
   models: LmstudioModelWire[],
   mode: "config" | "runtime",
@@ -543,8 +428,11 @@ export function mapLmstudioWireModels(
       if (!base) {
         return null;
       }
+      const parameterCount =
+        mode === "runtime" ? parseLmstudioParameterCount(entry.params_string) : undefined;
       return {
         id: base.id,
+        ...(parameterCount !== undefined ? { parameterCount } : {}),
         name: mode === "runtime" ? buildLmstudioModelName(base) : base.displayName,
         reasoning: base.reasoning,
         input: base.input,
@@ -561,3 +449,31 @@ export function mapLmstudioWireModels(
     })
     .filter((entry): entry is ModelDefinitionConfig => entry !== null);
 }
+
+export function normalizeLmstudioModelKey(modelId: string): string {
+  const trimmed = modelId.trim();
+  if (trimmed.toLowerCase().startsWith("lmstudio/")) {
+    return trimmed.slice("lmstudio/".length).trim();
+  }
+  return trimmed;
+}
+
+export const getUnlistedLmstudioConfiguredModelIds: NonNullable<
+  NonNullable<ProviderPlugin["catalog"]>["getUnlistedConfiguredModelIds"]
+> = (catalog, configuredModels) => {
+  const modelIds = new Set(catalog.modelIds);
+  const aliases = new Set(catalog.aliases?.map((alias) => alias.toLowerCase()));
+  return configuredModels
+    .filter((model) => {
+      if (
+        model.provider !== "lmstudio" ||
+        (model.baseUrl &&
+          resolveLmstudioServerBase(model.baseUrl) !== resolveLmstudioServerBase(catalog.baseUrl))
+      ) {
+        return false;
+      }
+      const modelKey = normalizeLmstudioModelKey(model.modelId);
+      return !modelIds.has(modelKey) && !aliases.has(modelKey.toLowerCase());
+    })
+    .map((model) => model.modelId);
+};

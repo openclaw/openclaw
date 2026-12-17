@@ -4,13 +4,12 @@ import path from "node:path";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { isMissingPathError } from "../infra/errno.js";
-import {
-  hasCompletedLegacyAgentDirMigration,
-  resolveLegacyStandaloneAgentDir,
-} from "../infra/state-migrations.agent-dir-receipt.js";
+import { resolveRequiredOsHomeDir } from "../infra/home-dir.js";
+import { hasCompletedLegacyAgentDirMigration } from "../infra/state-migrations.agent-dir-receipt.js";
+import { resolveLegacyProfileMigrationExceptions } from "../infra/state-migrations.profile-scope.js";
 import { isUpdateRehearsalReadOnlyPath } from "../infra/update-rehearsal-paths.js";
 import { LEGACY_IMPLICIT_AGENT_ID } from "../routing/session-key.js";
-import { inspectOpenClawAgentDatabaseOwner } from "../state/openclaw-agent-db-lifecycle.js";
+import { inspectOpenClawAgentDatabaseOwner } from "../state/openclaw-agent-db-owner-read.js";
 import {
   listAgentIds,
   resolveEffectiveAgentDir,
@@ -24,9 +23,6 @@ type InstallAgentDirectory = {
   migrationState: "legacy" | "current" | "explicit";
 };
 
-// Shipped 2026.9.x SDK directories retain their recorded database owner until Doctor migrates them.
-// Explicit directory lookup precedes config inspection; the configured migration target is not ownership.
-// Remove the legacy read after the migration ships in a release.
 export function resolveInstallAgentDir(
   cfg:
     | OpenClawConfig
@@ -40,7 +36,9 @@ export function resolveInstallAgentDir(
     (loaded ??= typeof cfg === "function" ? cfg(baseEnv) : { config: cfg, env: baseEnv });
   const overrideDir = () =>
     deps?.agentDir ??
-    ((loaded?.env ?? baseEnv).OPENCLAW_AGENT_DIR?.replace(/^~(?=\/|$)/, () => homedir()) ||
+    ((loaded?.env ?? baseEnv).OPENCLAW_AGENT_DIR?.replace(/^~(?=\/|$)/, () =>
+      resolveRequiredOsHomeDir(loaded?.env ?? baseEnv, homedir),
+    ) ||
       undefined);
   const agentId = () => {
     const { config } = read();
@@ -94,9 +92,14 @@ export function resolveInstallAgentDir(
     if (explicit !== undefined) {
       return select(explicit, "explicit");
     }
-    const legacyDir = resolveLegacyStandaloneAgentDir(homedir);
+    const { standaloneAgent: legacyDir } = resolveLegacyProfileMigrationExceptions({
+      env: read().env,
+      homedir,
+      configuredAgentDir: target,
+    });
     try {
       if (
+        legacyDir &&
         !isUpdateRehearsalReadOnlyPath(legacyDir, read().env) &&
         fs.readdirSync(legacyDir).length > 0 &&
         (!target || !hasCompletedLegacyAgentDirMigration(legacyDir, target))
@@ -119,7 +122,6 @@ export function resolveInstallAgentDir(
     },
     get migrationTarget() {
       const { config } = read();
-      // Retained provenance can target migration without selecting a runtime directory.
       const candidate =
         tryResolveAmbientOwnerAgentId(config) ?? tryResolveLegacyDataOwnerAgentId(config);
       const owner = candidate && listAgentIds(config).includes(candidate) ? candidate : undefined;

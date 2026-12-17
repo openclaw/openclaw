@@ -1,14 +1,9 @@
-/**
- * Presentation limit adapters for channel outbound payloads.
- *
- * Splits text and reshapes portable controls to match per-channel limits.
- */
+import { truncateCodePoints } from "@openclaw/normalization-core/code-points";
+import { asPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
-  renderMessagePresentationChartFallbackText,
   renderMessagePresentationControlFallbackLabel,
-  renderMessagePresentationTableFallbackText,
   resolveMessagePresentationActionValue,
   resolveMessagePresentationButtonAction,
   resolveMessagePresentationOptionAction,
@@ -19,6 +14,11 @@ import type {
   MessagePresentationButton,
   MessagePresentationOption,
 } from "../../../interactive/payload.js";
+import {
+  renderMessagePresentationChartFallbackText,
+  renderMessagePresentationTableFallbackText,
+} from "../../../interactive/presentation-data-fallback.js";
+import { chunkItems } from "../../../utils/chunk-items.js";
 import type { ChannelPresentationCapabilities } from "../outbound.types.js";
 
 type ActionLimits = NonNullable<NonNullable<ChannelPresentationCapabilities["limits"]>["actions"]>;
@@ -44,26 +44,16 @@ const PRESENTATION_FALLBACK_CONTINUATION = Symbol.for(
   "openclaw.presentation.fallback-continuation",
 );
 
-function positiveInteger(value: number | undefined): number | undefined {
-  return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : undefined;
-}
-
 function truncateText(value: string, maxLength: number | undefined): string {
-  const limit = positiveInteger(maxLength);
-  if (!limit || value.length <= limit) {
-    return value;
-  }
-  // A code point uses at most two UTF-16 units; later units cannot affect this prefix.
-  return Array.from(value.slice(0, limit * 2))
-    .slice(0, limit)
-    .join("");
+  const limit = asPositiveInteger(maxLength);
+  return limit ? truncateCodePoints(value, limit) : value;
 }
 
 function truncateUtf8Bytes(value: string, limit: number): string {
   let bytes = 0;
   let result = "";
   for (const char of value) {
-    const nextBytes = utf8ByteLength(char);
+    const nextBytes = Buffer.byteLength(char, "utf8");
     if (bytes + nextBytes > limit) {
       break;
     }
@@ -74,7 +64,7 @@ function truncateUtf8Bytes(value: string, limit: number): string {
 }
 
 function truncatePresentationText(value: string, limits: TextLimits | undefined): string {
-  const limit = positiveInteger(limits?.maxLength);
+  const limit = asPositiveInteger(limits?.maxLength);
   if (!limit) {
     return value;
   }
@@ -88,7 +78,7 @@ function truncatePresentationText(value: string, limits: TextLimits | undefined)
 }
 
 function splitPresentationText(value: string, limits: TextLimits | undefined): string[] {
-  const limit = positiveInteger(limits?.maxLength);
+  const limit = asPositiveInteger(limits?.maxLength);
   if (!limit || truncatePresentationText(value, limits) === value) {
     return [value];
   }
@@ -100,8 +90,6 @@ function splitPresentationText(value: string, limits: TextLimits | undefined): s
       chunks.push(remaining);
       break;
     }
-    // Keep complete fallback lines together when possible. Retain the newline
-    // itself so concatenating the blocks reconstructs every authored character.
     const newlineIndex = prefix.lastIndexOf("\n");
     const splitIndex = newlineIndex > 0 ? newlineIndex + 1 : prefix.length;
     chunks.push(remaining.slice(0, splitIndex));
@@ -119,20 +107,15 @@ function presentationTextBlocks(params: {
   return splitPresentationText(params.text, params.limits).map((text, index) => {
     const block = { type: params.blockType, text };
     if (index > 0 || params.continuation) {
-      // Native fallback renderers must reassemble split fragments without inserting paragraph breaks.
       Object.defineProperty(block, PRESENTATION_FALLBACK_CONTINUATION, { value: true });
     }
     return block;
   });
 }
 
-function utf8ByteLength(value: string): number {
-  return Buffer.byteLength(value, "utf8");
-}
-
 function fitsByteLimit(value: string | undefined, maxBytes: number | undefined): boolean {
-  const limit = positiveInteger(maxBytes);
-  return !value || !limit || utf8ByteLength(value) <= limit;
+  const limit = asPositiveInteger(maxBytes);
+  return !value || !limit || Buffer.byteLength(value, "utf8") <= limit;
 }
 
 function fallbackListBlocks(params: {
@@ -145,7 +128,6 @@ function fallbackListBlocks(params: {
   if (labels.length === 0) {
     return [];
   }
-  // Action labels are operator-visible content; split like chart/table fallbacks instead of dropping them.
   return presentationTextBlocks({
     blockType: params.blockType,
     text: `${params.heading}:\n${labels.map((label) => `- ${label}`).join("\n")}`,
@@ -155,9 +137,9 @@ function fallbackListBlocks(params: {
 
 function createActionBudget(limits: ActionLimits | undefined): ActionBudget {
   return {
-    remainingActions: positiveInteger(limits?.maxActions),
-    remainingRows: positiveInteger(limits?.maxRows),
-    maxActionsPerRow: positiveInteger(limits?.maxActionsPerRow),
+    remainingActions: asPositiveInteger(limits?.maxActions),
+    remainingRows: asPositiveInteger(limits?.maxRows),
+    maxActionsPerRow: asPositiveInteger(limits?.maxActionsPerRow),
   };
 }
 
@@ -175,7 +157,7 @@ function buttonCapacity(budget: ActionBudget): number | undefined {
   return budget.remainingActions ?? rowCapacity;
 }
 
-function consumeButtonBudget(budget: ActionBudget, count: number): void {
+function consumeActionBudget(budget: ActionBudget, count = 1, actionsPerRow = 1): void {
   if (count <= 0) {
     return;
   }
@@ -183,63 +165,44 @@ function consumeButtonBudget(budget: ActionBudget, count: number): void {
     budget.remainingActions = Math.max(0, budget.remainingActions - count);
   }
   if (budget.remainingRows !== undefined) {
-    const perRow = budget.maxActionsPerRow ?? count;
-    budget.remainingRows = Math.max(0, budget.remainingRows - Math.ceil(count / perRow));
+    budget.remainingRows = Math.max(0, budget.remainingRows - Math.ceil(count / actionsPerRow));
   }
-}
-
-function chunkButtons(
-  buttons: readonly MessagePresentationButton[],
-  maxActionsPerRow: number | undefined,
-): MessagePresentationButton[][] {
-  const rowSize = positiveInteger(maxActionsPerRow);
-  if (!rowSize) {
-    return buttons.length > 0 ? [[...buttons]] : [];
-  }
-  const rows: MessagePresentationButton[][] = [];
-  for (let index = 0; index < buttons.length; index += rowSize) {
-    rows.push(buttons.slice(index, index + rowSize));
-  }
-  return rows;
 }
 
 function hasActionSlotBudget(budget: ActionBudget): boolean {
   return budget.remainingActions !== 0 && budget.remainingRows !== 0;
 }
 
-function consumeSelectBudget(budget: ActionBudget, count = 1): void {
-  if (budget.remainingActions !== undefined) {
-    budget.remainingActions = Math.max(0, budget.remainingActions - count);
+function adaptControl<Control extends MessagePresentationButton | MessagePresentationOption>(
+  control: Control,
+  action: ReturnType<typeof resolveMessagePresentationButtonAction>,
+  limits: SelectLimits | undefined,
+): Control | undefined {
+  if (!action) {
+    return undefined;
   }
-  if (budget.remainingRows !== undefined) {
-    budget.remainingRows = Math.max(0, budget.remainingRows - count);
+  const legacyValueFits = fitsByteLimit(control.value, limits?.maxValueBytes);
+  if (
+    control.action !== undefined
+      ? !fitsByteLimit(resolveMessagePresentationActionValue(action), limits?.maxValueBytes)
+      : action.type === "callback" && !legacyValueFits
+  ) {
+    return undefined;
   }
+  const adapted = { ...control, label: truncateText(control.label, limits?.maxLabelLength) };
+  if (!legacyValueFits) {
+    delete adapted.value;
+  }
+  return adapted;
 }
 
 function adaptButton(
   button: MessagePresentationButton,
   limits: ActionLimits | undefined,
 ): MessagePresentationButton | undefined {
-  const hasExplicitAction = button.action !== undefined;
-  const action = resolveMessagePresentationButtonAction(button);
-  if (!action) {
+  const adapted = adaptControl(button, resolveMessagePresentationButtonAction(button), limits);
+  if (!adapted || (button.disabled === true && limits?.supportsDisabled !== true)) {
     return undefined;
-  }
-  const actionValue = resolveMessagePresentationActionValue(action);
-  const actionFits = actionValue === undefined || fitsByteLimit(actionValue, limits?.maxValueBytes);
-  const legacyValueFits = fitsByteLimit(button.value, limits?.maxValueBytes);
-  if (
-    (hasExplicitAction ? !actionFits : action.type === "callback" && !legacyValueFits) ||
-    (button.disabled === true && limits?.supportsDisabled !== true)
-  ) {
-    return undefined;
-  }
-  const adapted: MessagePresentationButton = {
-    ...button,
-    label: truncateText(button.label, limits?.maxLabelLength),
-  };
-  if (!legacyValueFits) {
-    delete adapted.value;
   }
   if (limits?.supportsStyles === false) {
     delete adapted.style;
@@ -275,7 +238,7 @@ function adaptButtonsBlock(
   const droppedLabels = candidates
     .filter((candidate) => !candidate.adapted || !selected.has(candidate))
     .map((candidate) => renderMessagePresentationControlFallbackLabel(candidate.original));
-  consumeButtonBudget(budget, buttons.length);
+  consumeActionBudget(budget, buttons.length, budget.maxActionsPerRow ?? buttons.length);
   const fallback = fallbackListBlocks({
     blockType: fallbackBlockType,
     heading: "Actions",
@@ -285,87 +248,19 @@ function adaptButtonsBlock(
   if (buttons.length === 0) {
     return fallback;
   }
-  const blocks: MessagePresentationBlock[] = chunkButtons(buttons, limits?.maxActionsPerRow).map(
-    (row) => ({
-      type: "buttons",
-      buttons: row,
-    }),
-  );
-  blocks.push(...fallback);
-  return blocks;
+  return [
+    ...chunkItems(buttons, asPositiveInteger(limits?.maxActionsPerRow) ?? buttons.length).map(
+      (row): MessagePresentationBlock => ({ type: "buttons", buttons: row }),
+    ),
+    ...fallback,
+  ];
 }
 
 function adaptOption(
   option: MessagePresentationOption,
   limits: SelectLimits | undefined,
 ): MessagePresentationOption | undefined {
-  const hasExplicitAction = option.action !== undefined;
-  const action = resolveMessagePresentationOptionAction(option);
-  if (!action) {
-    return undefined;
-  }
-  const actionValue = resolveMessagePresentationActionValue(action);
-  const actionFits = actionValue === undefined || fitsByteLimit(actionValue, limits?.maxValueBytes);
-  const legacyValueFits = fitsByteLimit(option.value, limits?.maxValueBytes);
-  if (hasExplicitAction ? !actionFits : !legacyValueFits) {
-    return undefined;
-  }
-  const adapted: MessagePresentationOption = {
-    ...option,
-    label: truncateText(option.label, limits?.maxLabelLength),
-  };
-  if (!legacyValueFits) {
-    delete adapted.value;
-  }
-  return adapted;
-}
-
-function adaptSelectBlock(
-  block: Extract<MessagePresentationBlock, { type: "select" }>,
-  limits: SelectLimits | undefined,
-  budget: ActionBudget,
-  fallbackBlockType: "context" | "text",
-  textLimits?: TextLimits,
-): MessagePresentationBlock[] {
-  const candidates: SelectCandidate[] = block.options.map((option) => ({
-    original: option,
-    adapted: adaptOption(option, limits),
-  }));
-  const renderableCandidates = candidates.filter(
-    (candidate): candidate is SelectCandidate & { adapted: MessagePresentationOption } =>
-      Boolean(candidate.adapted),
-  );
-  const maxOptions = positiveInteger(limits?.maxOptions);
-  const selectedCandidates = maxOptions
-    ? renderableCandidates.slice(0, maxOptions)
-    : renderableCandidates;
-  const selected = new Set<SelectCandidate>(selectedCandidates);
-  const options = selectedCandidates.map((candidate) => candidate.adapted);
-  const canRenderSelect = options.length > 0 && hasActionSlotBudget(budget);
-  const fallback = fallbackListBlocks({
-    blockType: fallbackBlockType,
-    heading: block.placeholder ?? "Options",
-    labels: (canRenderSelect
-      ? candidates.filter((candidate) => !candidate.adapted || !selected.has(candidate))
-      : candidates
-    ).map((candidate) => renderMessagePresentationControlFallbackLabel(candidate.original)),
-    limits: textLimits,
-  });
-  if (!canRenderSelect) {
-    return fallback;
-  }
-  consumeSelectBudget(budget);
-  const blocks: MessagePresentationBlock[] = [
-    {
-      type: "select",
-      ...(block.placeholder
-        ? { placeholder: truncateText(block.placeholder, limits?.maxLabelLength) }
-        : {}),
-      options,
-    },
-  ];
-  blocks.push(...fallback);
-  return blocks;
+  return adaptControl(option, resolveMessagePresentationOptionAction(option), limits);
 }
 
 function countRenderableSelectBlocks(
@@ -378,7 +273,6 @@ function countRenderableSelectBlocks(
   }
   let count = 0;
   for (const block of blocks) {
-    // A valid maxOptions is at least one, so one accepted option reserves the slot.
     if (block.type === "select" && block.options.some((option) => adaptOption(option, limits))) {
       count += 1;
     }
@@ -396,7 +290,7 @@ function createGlobalButtonSelection(params: {
     return undefined;
   }
   const reservationBudget = createActionBudget(params.limits);
-  consumeSelectBudget(
+  consumeActionBudget(
     reservationBudget,
     countRenderableSelectBlocks(
       params.presentation.blocks,
@@ -404,7 +298,6 @@ function createGlobalButtonSelection(params: {
       params.selectLimits,
     ),
   );
-  // Without a per-row size, row-only limits follow authored block order rather than preselecting buttons.
   const capacity =
     reservationBudget.remainingRows === 0 && reservationBudget.maxActionsPerRow === undefined
       ? reservationBudget.remainingActions
@@ -412,7 +305,6 @@ function createGlobalButtonSelection(params: {
   if (capacity === undefined) {
     return undefined;
   }
-  // Adaptation can only remove buttons, so authored occurrences bound the selection size.
   let rawButtonCount = 0;
   for (const block of params.presentation.blocks) {
     if (block.type === "buttons") {
@@ -448,18 +340,11 @@ function selectButtonsByPriority(
   candidates: RenderableButtonCandidate[],
   capacity: number,
 ): RenderableButtonCandidate[] {
-  // Stable sorting retains authored order for equal priorities.
   return candidates
     .toSorted((left, right) => (right.adapted.priority ?? 0) - (left.adapted.priority ?? 0))
     .slice(0, capacity);
 }
 
-/**
- * Adapt a portable presentation to the target channel's advertised capabilities.
- *
- * Unsupported controls are downgraded to text/context fallback blocks where possible, and
- * controls honor channel limits while authored and fallback text retain every character.
- */
 export function adaptMessagePresentationForChannel(params: {
   presentation: MessagePresentation;
   capabilities?: ChannelPresentationCapabilities;
@@ -481,95 +366,110 @@ export function adaptMessagePresentationForChannel(params: {
         limits: limits?.text,
       })
     : [];
-  const blocks: MessagePresentationBlock[] = titleBlocks.slice(1);
-  for (const block of params.presentation.blocks) {
+  const blocks = params.presentation.blocks.flatMap((block): MessagePresentationBlock[] => {
     if (block.type === "text" || block.type === "context") {
-      blocks.push(
-        ...presentationTextBlocks({
-          blockType: block.type === "context" ? fallbackBlockType : "text",
-          text: block.text,
-          limits: limits?.text,
-          continuation:
-            Object.getOwnPropertyDescriptor(block, PRESENTATION_FALLBACK_CONTINUATION)?.value ===
-            true,
-        }),
-      );
-      continue;
+      return presentationTextBlocks({
+        blockType: block.type === "context" ? fallbackBlockType : "text",
+        text: block.text,
+        limits: limits?.text,
+        continuation:
+          Object.getOwnPropertyDescriptor(block, PRESENTATION_FALLBACK_CONTINUATION)?.value ===
+          true,
+      });
     }
-    if (block.type === "chart" && capabilities?.charts !== true) {
-      blocks.push(
-        ...presentationTextBlocks({
-          blockType: fallbackBlockType,
-          text: renderMessagePresentationChartFallbackText(block),
-          limits: limits?.text,
-        }),
-      );
-      continue;
+    if (
+      (block.type === "chart" && capabilities?.charts !== true) ||
+      (block.type === "table" && capabilities?.tables !== true)
+    ) {
+      return presentationTextBlocks({
+        blockType: fallbackBlockType,
+        text:
+          block.type === "chart"
+            ? renderMessagePresentationChartFallbackText(block)
+            : renderMessagePresentationTableFallbackText(block),
+        limits: limits?.text,
+      });
     }
-    if (block.type === "table" && capabilities?.tables !== true) {
-      blocks.push(
-        ...presentationTextBlocks({
-          blockType: fallbackBlockType,
-          text: renderMessagePresentationTableFallbackText(block),
-          limits: limits?.text,
-        }),
-      );
-      continue;
+    if (
+      (block.type === "buttons" && capabilities?.buttons === false) ||
+      (block.type === "select" && capabilities?.selects === false)
+    ) {
+      return fallbackListBlocks({
+        blockType: fallbackBlockType,
+        heading: block.type === "buttons" ? "Actions" : (block.placeholder ?? "Options"),
+        labels: (block.type === "buttons" ? block.buttons : block.options).map(
+          renderMessagePresentationControlFallbackLabel,
+        ),
+        limits: limits?.text,
+      });
     }
     if (block.type === "buttons") {
-      if (capabilities?.buttons === false) {
-        blocks.push(
-          ...fallbackListBlocks({
-            blockType: fallbackBlockType,
-            heading: "Actions",
-            labels: block.buttons.map(renderMessagePresentationControlFallbackLabel),
-            limits: limits?.text,
-          }),
-        );
-        continue;
-      }
-      blocks.push(
-        ...adaptButtonsBlock(
-          block,
-          limits?.actions,
-          actionBudget,
-          fallbackBlockType,
-          buttonSelection,
-          limits?.text,
-        ),
+      return adaptButtonsBlock(
+        block,
+        limits?.actions,
+        actionBudget,
+        fallbackBlockType,
+        buttonSelection,
+        limits?.text,
       );
-      continue;
     }
     if (block.type === "select") {
-      if (capabilities?.selects === false) {
-        blocks.push(
-          ...fallbackListBlocks({
-            blockType: fallbackBlockType,
-            heading: block.placeholder ?? "Options",
-            labels: block.options.map(renderMessagePresentationControlFallbackLabel),
-            limits: limits?.text,
-          }),
-        );
-        continue;
-      }
-      blocks.push(
-        ...adaptSelectBlock(block, limits?.selects, actionBudget, fallbackBlockType, limits?.text),
+      const selectLimits = limits?.selects;
+      const textLimits = limits?.text;
+      const candidates: SelectCandidate[] = block.options.map((option) => ({
+        original: option,
+        adapted: adaptOption(option, selectLimits),
+      }));
+      const renderableCandidates = candidates.filter(
+        (candidate): candidate is SelectCandidate & { adapted: MessagePresentationOption } =>
+          Boolean(candidate.adapted),
       );
-      continue;
+      const maxOptions = asPositiveInteger(selectLimits?.maxOptions);
+      const selectedCandidates = maxOptions
+        ? renderableCandidates.slice(0, maxOptions)
+        : renderableCandidates;
+      const selected = new Set<SelectCandidate>(selectedCandidates);
+      const options = selectedCandidates.map((candidate) => candidate.adapted);
+      const canRenderSelect = options.length > 0 && hasActionSlotBudget(actionBudget);
+      const fallback = fallbackListBlocks({
+        blockType: fallbackBlockType,
+        heading: block.placeholder ?? "Options",
+        labels: (canRenderSelect
+          ? candidates.filter((candidate) => !candidate.adapted || !selected.has(candidate))
+          : candidates
+        ).map((candidate) => renderMessagePresentationControlFallbackLabel(candidate.original)),
+        limits: textLimits,
+      });
+      if (!canRenderSelect) {
+        return fallback;
+      }
+      consumeActionBudget(actionBudget);
+      return [
+        {
+          type: "select",
+          ...(block.placeholder
+            ? { placeholder: truncateText(block.placeholder, selectLimits?.maxLabelLength) }
+            : {}),
+          options,
+        },
+        ...fallback,
+      ];
     }
-    if (block.type === "divider" && capabilities?.divider === false) {
-      continue;
-    }
-    blocks.push(block);
-  }
+    return block.type === "divider" && capabilities?.divider === false ? [] : [block];
+  });
+  const { titleUrl, ...presentation } = params.presentation;
+  const linkFallback =
+    titleUrl && capabilities?.titleLinks !== true
+      ? [{ type: "text" as const, text: titleUrl }]
+      : [];
   return {
-    ...params.presentation,
-    ...(params.presentation.title ? { title: titleBlocks[0]?.text } : {}),
-    blocks,
+    ...presentation,
+    ...(presentation.title ? { title: titleBlocks[0]?.text } : {}),
+    ...(titleUrl && linkFallback.length === 0 ? { titleUrl } : {}),
+    blocks: [...titleBlocks.slice(1), ...blocks, ...linkFallback],
   };
 }
 
-/** Return the subset of buttons that can still be rendered under action limits. */
 export function applyPresentationActionLimits(
   buttons: readonly MessagePresentationButton[],
   capabilities?: ChannelPresentationCapabilities,
@@ -585,7 +485,6 @@ export function applyPresentationActionLimits(
   return block.flatMap((entry) => (entry.type === "buttons" ? entry.buttons : []));
 }
 
-/** Resolve an action page size that leaves room for reserved actions on the target channel. */
 export function presentationPageSize(
   capabilities?: ChannelPresentationCapabilities,
   reservedActions = 0,

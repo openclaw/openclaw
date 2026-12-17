@@ -4,5 +4,6 @@ import type {
 } from "../plugins/gateway-access-policy.types.js";
 
 export type GatewayOperatorAccessAuthority = PluginGatewayAccessAuthority & {
-  readonly gatewayAccessGrant?: GatewayAccessGrantRef;
+  readonly requiredPolicyPlugin?: string;
+  readonly gatewayAccessGrant?: GatewayAccessGrantRef | null;
 };

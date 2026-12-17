@@ -7,6 +7,7 @@ import {
   BACKUP_MODEL,
   BACKUP_RESPONSES_PATH,
   MARKER,
+  ORDINARY_RATE_LIMIT_RETRY_AFTER_MS,
   UTILITY_MODEL_ID,
   createQuotaResetFixture,
   installQuotaStateWriteFault,
@@ -221,12 +222,17 @@ describe.each([
               if (cooldownUntil === undefined) {
                 throw new Error("Companion failure did not persist its retry deadline");
               }
+              expect(cooldownUntil - Date.now() - clock.offset, evidence()).toBeLessThanOrEqual(
+                ORDINARY_RATE_LIMIT_RETRY_AFTER_MS,
+              );
               await advanceClock(Math.max(1, cooldownUntil - Date.now() - clock.offset + 1));
             }
           }
           provider.setPhase("restored");
           await advanceClock();
-          expect(stats()?.cooldownUntil, evidence()).toBeGreaterThan(Date.now() + clock.offset);
+          expect(stats()?.cooldownUntil ?? 0, evidence()).toBeLessThanOrEqual(
+            Date.now() + clock.offset,
+          );
           expect(await turn(), evidence()).toEqual({ status: "ok", output: [MARKER] });
           expect(stats()?.blockedUntil, evidence()).toBeUndefined();
           expect(provider.errors, evidence()).toEqual([]);
@@ -236,7 +242,7 @@ describe.each([
         if (source === "codex_rate_limits") {
           const originalGeneration = stats();
           expect(originalGeneration?.lastFailureAt, evidence()).toEqual(expect.any(Number));
-          expect(originalGeneration?.failureCounts?.rate_limit, evidence()).toBeGreaterThan(0);
+          expect(originalGeneration?.lastRateLimitAt, evidence()).toEqual(expect.any(Number));
           for (const phase of [
             "additional-exhaustion",
             "workspace-exhaustion",
@@ -252,7 +258,7 @@ describe.each([
             expect(retained?.blockedReason, evidence()).toBe("subscription_limit");
             expect(retained?.blockedUntil, evidence()).toBeGreaterThan(Date.now() + clock.offset);
             expect(retained?.lastFailureAt, evidence()).toBe(originalGeneration?.lastFailureAt);
-            expect(retained?.failureCounts, evidence()).toEqual(originalGeneration?.failureCounts);
+            expect(retained?.lastRateLimitAt, evidence()).toBe(originalGeneration?.lastRateLimitAt);
             const additionalLimitRequests = provider.requests.filter(
               (request) => request.phase === phase,
             );
@@ -260,7 +266,6 @@ describe.each([
               additionalLimitRequests.filter((request) => request.path === "/core-wham/usage"),
               evidence(),
             ).not.toHaveLength(0);
-            // A fresh exhausted bucket must not become another failed inference attempt.
             expect(
               additionalLimitRequests.filter(
                 (request) =>
@@ -326,7 +331,6 @@ describe.each([
         )) {
           const refreshed =
             expiresDuringBlock && (request.phase === "restored" || request.phase === "revoked");
-          // The native process retains its real clock and may reuse the bound session's token.
           if (refreshed && request.path.endsWith("/responses")) {
             expect([`Bearer ${access}`, `Bearer ${syntheticAccessToken()}`], evidence()).toContain(
               request.authorization,
@@ -394,8 +398,6 @@ describe.each([
         ).toEqual({ status: "ok", output: [BACKUP_MARKER] });
         const beforeFault = provider.requests.length;
         const prompt = `Ordinary chat during the quota ${write} write ${failure} failure.`;
-        // A new ordinary session uses configured primary/fallback order instead
-        // of a previous turn's automatic model preference.
         const fallback = await turn(`agent:main:quota-storage-fallback-${randomUUID()}`, prompt);
         const backupAfterFault = await turn(
           directBackupSession,

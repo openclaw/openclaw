@@ -1,4 +1,6 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { PluginStateStoreError } from "../plugin-state/plugin-state-store.types.js";
 import type {
   MeetingParticipationAttempt,
@@ -26,9 +28,7 @@ function fingerprint(value: unknown): string {
     }
     return input;
   };
-  return createHash("sha256")
-    .update(JSON.stringify(canonical(value)))
-    .digest("hex");
+  return sha256Hex(JSON.stringify(canonical(value)));
 }
 
 type LiveSource = MeetingParticipationSource & {
@@ -39,7 +39,6 @@ type LiveSource = MeetingParticipationSource & {
   assertOwnerCurrent: () => void;
 };
 
-/** The live session owns authority; persisted claims only prevent replay of that authority. */
 export class MeetingParticipation<TSession> {
   readonly #closed = new Set<string>();
   readonly #orders = new Map<string, number>();
@@ -96,7 +95,6 @@ export class MeetingParticipation<TSession> {
     } else {
       epochs.set(kind, { current: observedEpoch, seen: new Set([observedEpoch]) });
     }
-    // A new document invalidates old observations, including already issued references.
     const sources = this.#sources.get(sessionId);
     for (const [key, source] of sources ?? []) {
       if (source.kind === kind && source.epoch !== observedEpoch) {
@@ -183,7 +181,6 @@ export class MeetingParticipation<TSession> {
     }
     let evictionKey: string | undefined;
     if (!previous && sources.size >= MAX_SOURCES) {
-      // Replayed history must not displace newer live sources or invalidate their guards.
       let oldestOrder = identity.order;
       for (const [liveKey, liveSource] of sources) {
         if (liveSource.order < oldestOrder) {
@@ -260,14 +257,11 @@ export class MeetingParticipation<TSession> {
     sessionId: string,
     input: MeetingParticipationRequest,
   ): Promise<MeetingParticipationResult> {
-    // Snapshot caller-owned arguments before any await; no later mutation can change the claim.
     const request = structuredClone(input);
     const result = (
       status: MeetingParticipationResult["status"],
       message: string,
     ): MeetingParticipationResult => ({ requestId: request.requestId, status, message });
-    // Claims store only these bounded scalar fields plus a hash. A store LIMIT_EXCEEDED
-    // can therefore mean row capacity here, never an oversized/deep claim payload.
     const validToken = (value: unknown): value is string =>
       typeof value === "string" &&
       value.trim().length > 0 &&
@@ -421,9 +415,7 @@ export class MeetingParticipation<TSession> {
       }
       assertCurrent();
     } catch (error) {
-      return await finish(
-        result("rejected", error instanceof Error ? error.message : String(error)),
-      );
+      return await finish(result("rejected", coerceErrorMessage(error)));
     }
     let outcome: MeetingParticipationResult;
     try {
@@ -446,7 +438,7 @@ export class MeetingParticipation<TSession> {
     } catch (error) {
       outcome = result(
         "uncertain",
-        `The action outcome is unknown: ${error instanceof Error ? error.message : String(error)}. Do not retry it.`,
+        `The action outcome is unknown: ${coerceErrorMessage(error)}. Do not retry it.`,
       );
     }
     return await finish(outcome);
@@ -456,7 +448,6 @@ export class MeetingParticipation<TSession> {
     try {
       return await this.options.store.registerIfAbsent(key, attempt);
     } catch (error) {
-      // A known capacity rejection precedes any insertion. Never retry uncertain writes.
       if (
         !(error instanceof PluginStateStoreError) ||
         error.code !== "PLUGIN_STATE_LIMIT_EXCEEDED"
@@ -495,8 +486,6 @@ export class MeetingParticipation<TSession> {
           break;
         }
       }
-      // Another claimant may have reclaimed the same rows. Atomic admission, not
-      // this sweep's deletion count, decides whether capacity is still exhausted.
       return await this.options.store.registerIfAbsent(key, attempt);
     }
   }

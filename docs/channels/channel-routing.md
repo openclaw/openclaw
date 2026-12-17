@@ -8,7 +8,7 @@ title: "Channel routing"
 # Channels & routing
 
 OpenClaw routes replies **back to the channel where a message came from**. The
-model does not choose a channel; routing is deterministic and controlled by the
+model does not choose a channel; routing follows fixed rules controlled by the
 host configuration. Under the default DM scope, direct messages from every
 channel converge on the agent's [main session](/concepts/main-session).
 
@@ -32,6 +32,10 @@ Plugin send receipts that report failure, suppression, or dry run leave the
 conversation's stored route and delivery transcript unchanged. Confirmed partial
 sends can establish a route, but requested content is not mirrored as fully
 delivered.
+
+Conversation recency tracks inbound initialization, observed routes, and address changes. Session-only
+bookkeeping, such as usage or delivery-custody updates, preserves the existing
+conversation association and does not refresh its `lastSeenAt` timestamp.
 
 ## Session key shapes (examples)
 
@@ -75,12 +79,20 @@ When `session.dmScope` is `main`, direct messages may share one main session.
 To prevent the session's `lastRoute` from being overwritten by non-owner DMs,
 OpenClaw infers a pinned owner from `allowFrom` when all of these are true:
 
-- `allowFrom` has exactly one non-wildcard entry.
+- `allowFrom` has exactly one non-wildcard entry. Senders approved through
+  pairing are not counted.
 - The entry can be normalized to a concrete sender ID for that channel.
 - The inbound DM sender does not match that pinned owner.
 
-In that mismatch case, OpenClaw still records inbound session metadata, but it
-skips updating the main session `lastRoute`.
+In that mismatch case, OpenClaw still replies to the sender and, on channels
+whose reply setup carries the pin, keeps the main session's current `lastRoute`.
+Main-session reminders keep going wherever that route already points.
+
+The pin preserves the current route; it does not create or repair one. If the
+owner has not messaged yet, or the route already points at another sender, the
+owner sends a new DM to set it. Some channels, such as WhatsApp and IRC, do not
+yet carry the pin into reply setup, so a non-owner DM there can still move the
+route.
 
 ## Guarded inbound recording
 
@@ -103,7 +115,7 @@ Ordinary routing picks **one agent** for each inbound message:
 8. **Channel match** (any account on that channel, `accountId: "*"`).
 9. **Fallback owner**: an owner supplied by the caller, otherwise the sole configured agent or a retained legacy owner. Multiple agents without an owner require a matching binding; routing does not pick the first roster entry.
 
-Raw legacy default markers and the `main` fallback for raw configurations without an agent roster remain supported for compatibility.
+Run `openclaw doctor --fix` to migrate legacy default markers before startup. Fresh configurations without an agent roster receive the single `main` agent.
 
 When a binding includes multiple match fields (`peer`, `guildId`, `teamId`, `roles`), **all provided fields must match** for that binding to apply.
 
@@ -157,7 +169,6 @@ Example:
   agents: {
     entries: {
       support: {
-        default: true,
         name: "Support",
         workspace: "~/.openclaw/workspace-support",
       },
@@ -210,6 +221,18 @@ session entries.
 WebChat attaches to the **selected agent** and defaults to the agent's main
 session. Because of this, WebChat lets you see cross-channel context for that
 agent in one place.
+
+A WebChat turn and its background completions stay in WebChat unless an external
+route is explicitly selected. The session's saved external route is retained for
+callers that intentionally use it; it does not override the current turn's origin.
+Internally triggered media tasks can use a WebChat channel sentinel without an
+interactive WebChat origin; their media admission still pins the saved external
+route.
+
+An outbound `send` request can set `sessionKey` to mirror delivered output into
+a different transcript. This does not rebind that transcript's delivery route:
+the resolved destination conversation owns the saved route, including when
+channel routing intentionally selects a shared main session.
 
 ## Reply context
 

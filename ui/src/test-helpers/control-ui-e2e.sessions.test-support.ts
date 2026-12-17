@@ -14,6 +14,8 @@ type Controls = {
   rejectDeferred: (method: string) => void;
   setMethodResponse: (method: string, payload: unknown) => void;
   setSessionsListResponse: ControlUiMockGateway["setSessionsListResponse"];
+  setHistoryMessages: ControlUiMockGateway["setHistoryMessages"];
+  setSessionRow: ControlUiMockGateway["setSessionRow"];
 };
 
 export const sessionGatewayTest = mockGatewayTest.extend<{
@@ -28,6 +30,8 @@ export const sessionGatewayTest = mockGatewayTest.extend<{
   connect: async ({ gatewayPage }, use) => {
     await use(async (scenario = {}) => {
       const { window, execute } = gatewayPage;
+      const sampledAt = Date.now();
+      window.Date.now = () => sampledAt;
       execute(createControlUiMockGatewayInitScript(scenario));
       const socket = new window.WebSocket("ws://mock-gateway");
       const frames: Frame[] = [];

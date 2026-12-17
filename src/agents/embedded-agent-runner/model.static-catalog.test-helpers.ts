@@ -1,4 +1,12 @@
+import type { Mock } from "vitest";
 import type { PluginManifestRecord } from "../../plugins/manifest-registry.js";
+
+export function setManifestPlugins(
+  mocks: { loadBundledPluginManifestRegistry: Mock },
+  plugins: Array<{ id: string; origin?: string }>,
+) {
+  mocks.loadBundledPluginManifestRegistry.mockReturnValue({ plugins });
+}
 
 export function createManifestRecord(
   id: string,

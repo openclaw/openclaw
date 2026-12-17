@@ -1,0 +1,131 @@
+title: Group progress then empty final answer
+
+scenario:
+  id: group-progress-then-empty-finalization
+  surface: channel
+  coverage:
+    primary: [agent-runtime.failure-recovery-empty-response-recovery]
+    secondary: [channels.outbound-group-reply]
+  objective: Verify a group turn that ends empty after sending progress posts a distinct final answer without repeating the send. A write with no prior reply also gets one final answer.
+  gatewayConfigPatch:
+    messages:
+      groupChat:
+        visibleReplies: message_tool
+  successCriteria:
+    - The room gets one progress post and one distinct final answer, in order, with one successful message-tool call.
+    - The write-then-empty turn still runs finalization and posts the recovered marker once.
+  docsRefs:
+    - docs/channels/groups.md
+  codeRefs:
+    - src/agents/embedded-agent-runner/run/incomplete-turn-recovery.ts
+    - src/agents/embedded-agent-runner/run/settled-turn-finalization.ts
+  execution:
+    kind: flow
+    summary: Check delivered replies and tool-free finalization after a progress send or a write.
+    config:
+      progressConversationId: qa-progress-empty-room
+      progressSnippet: qa group progress then empty check
+      progressText: Checking. QA-GROUP-PROGRESS-OK
+      finalReply: Sent one progress message. QA-GROUP-FINAL-OK
+      writeConversationId: qa-write-empty-room
+      writeSnippet: Empty response after write recovery QA check
+      writePrompt: "@openclaw Empty response after write recovery QA check: write qa-empty-response-side-effect.txt with the text side effect completed once, then reply with exact marker: `QA-GROUP-WRITE-FINALIZED-OK`."
+      writeMarker: QA-GROUP-WRITE-FINALIZED-OK
+      finalizationNeedle: Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.
+
+flow:
+  steps:
+    - name: progress is followed by a distinct final answer
+      actions:
+        - call: waitForGatewayHealthy
+          args:
+            - ref: env
+            - 60000
+        - call: waitForQaChannelReady
+          args:
+            - ref: env
+            - 60000
+        - call: reset
+        - set: delivery
+          value:
+            expr: "transport.buildAgentDelivery({ target: `group:${config.progressConversationId}` })"
+        - set: sessionKey
+          value:
+            expr: "buildAgentSessionKey({ agentId: 'qa', channel: delivery.channel, accountId: transport.accountId, peer: { kind: 'group', id: delivery.replyTo }, dmScope: env.cfg.session?.dmScope, identityLinks: env.cfg.session?.identityLinks })"
+        - set: requestCursorBefore
+          value:
+            expr: "env.mock ? (await fetchJson(`${env.mock.baseUrl}/debug/request-cursor`)).cursor : 0"
+        - sendInbound:
+            conversation:
+              id:
+                expr: config.progressConversationId
+              kind: group
+              title: QA Progress Room
+            senderId: alice
+            senderName: Alice
+            text:
+              expr: '`@openclaw ${config.progressSnippet}. Send progress "${config.progressText}", then reply exactly \`${config.finalReply}\`.`'
+          saveAs: progressInbound
+        - call: waitForQaInboundCompletion
+          args:
+            [{ ref: state }, { ref: progressInbound }, { expr: "liveTurnTimeoutMs(env, 180000)" }]
+        - set: progressRequests
+          value:
+            expr: "env.mock ? (await fetchJson(`${env.mock.baseUrl}/debug/requests?after=${requestCursorBefore}`)).filter((request) => String(request.allInputText ?? '').includes(config.progressSnippet)) : []"
+        - set: progressPosts
+          value:
+            expr: "state.getSnapshot().messages.filter((message) => message.direction === 'outbound' && message.conversation.id === config.progressConversationId)"
+        - call: readSessionTranscriptSummary
+          saveAs: transcript
+          args: [{ ref: env }, { ref: sessionKey }]
+        - assert:
+            expr: "progressPosts.length === 2 && progressPosts[0].text === config.progressText && progressPosts[1].text === config.finalReply"
+            message:
+              expr: "`expected one progress post then one final answer, saw ${JSON.stringify(progressPosts.map((message) => message.text))}; transcript final=${JSON.stringify(transcript.finalText)}`"
+        - assert:
+            expr: "transcript.assistantToolCallCounts.message === 1 && transcript.successfulToolCallCounts.message === 1"
+            message: expected exactly one message-tool call and one successful send
+        - set: finalizations
+          value:
+            expr: "progressRequests.filter((request) => request.prompt.includes(config.finalizationNeedle))"
+        - assert:
+            expr: >-
+              !env.mock || (finalizations.length === 1 && finalizations.every(({ body, plannedToolName }) =>
+              !plannedToolName && (body.tool_choice === 'none' || !body.tools?.length)))
+            message: expected one finalization with no tools enabled or called
+      detailsExpr: "JSON.stringify({ posts: progressPosts.map((message) => message.text), messageCalls: transcript.assistantToolCallCounts.message, finalizations: finalizations.length })"
+    - name: a turn that sent nothing still gets its finalization
+      actions:
+        - set: requestCursorBefore
+          value:
+            expr: "env.mock ? (await fetchJson(`${env.mock.baseUrl}/debug/request-cursor`)).cursor : 0"
+        - sendInbound:
+            conversation:
+              id:
+                expr: config.writeConversationId
+              kind: group
+              title: QA Write Room
+            senderId: alice
+            senderName: Alice
+            text:
+              expr: config.writePrompt
+          saveAs: writeInbound
+        - call: waitForQaInboundCompletion
+          args: [{ ref: state }, { ref: writeInbound }, { expr: "liveTurnTimeoutMs(env, 180000)" }]
+        - set: writeRequests
+          value:
+            expr: "env.mock ? (await fetchJson(`${env.mock.baseUrl}/debug/requests?after=${requestCursorBefore}`)).filter((request) => String(request.allInputText ?? '').includes(config.writeSnippet)) : []"
+        - assert:
+            expr: >-
+              !env.mock || (writeRequests.filter((request) => request.plannedToolName === 'write').length === 1 &&
+              writeRequests.some(({ prompt, body, plannedToolName }) => prompt.includes(config.finalizationNeedle) &&
+              !plannedToolName && (body.tool_choice === 'none' || !body.tools?.length)))
+            message: expected one write followed by tool-free finalization
+        - set: writePosts
+          value:
+            expr: "state.getSnapshot().messages.filter((message) => message.direction === 'outbound' && message.conversation.id === config.writeConversationId)"
+        - assert:
+            expr: "writePosts.length === 1 && writePosts[0].text.includes(config.writeMarker)"
+            message:
+              expr: "`expected one group post after write then empty, saw ${JSON.stringify(writePosts.map((message) => message.text))}`"
+      detailsExpr: "JSON.stringify({ posts: writePosts.map((message) => message.text), modelRequests: writeRequests.length })"

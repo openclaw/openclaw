@@ -1,4 +1,3 @@
-// Separate crash-test processes share one invocation's compiled runtime graph.
 const currentModuleUrl = import.meta.url;
 
 export const workerBackgroundExecEntrypoints = {
@@ -11,6 +10,26 @@ export const workerBackgroundExecEntrypoints = {
     currentModuleUrl,
     sourceWorkerName: "../node-host/node-worker-supervisor",
     distWorkerPath: "node-host/node-worker-supervisor.js",
+  },
+  turnStore: {
+    currentModuleUrl,
+    sourceWorkerName: "../node-host/node-worker-turn-store",
+    distWorkerPath: "node-host/node-worker-turn-store.js",
+  },
+  launchStore: {
+    currentModuleUrl,
+    sourceWorkerName: "../node-host/node-worker-launch-store",
+    distWorkerPath: "node-host/node-worker-launch-store.js",
+  },
+  journalWorker: {
+    currentModuleUrl,
+    sourceWorkerName: "../node-host/node-worker-journal-worker",
+    distWorkerPath: "node-host/node-worker-journal-worker.js",
+  },
+  processIdentity: {
+    currentModuleUrl,
+    sourceWorkerName: "../node-host/node-worker-process-identity",
+    distWorkerPath: "node-host/node-worker-process-identity.js",
   },
   providerModelMetadata: {
     currentModuleUrl,
@@ -26,5 +45,10 @@ export const workerBackgroundExecEntrypoints = {
     currentModuleUrl,
     sourceWorkerName: "../plugins/plugin-module-loader-cache",
     distWorkerPath: "plugins/plugin-module-loader-cache.js",
+  },
+  thinking: {
+    currentModuleUrl,
+    sourceWorkerName: "../auto-reply/thinking",
+    distWorkerPath: "auto-reply/thinking.js",
   },
 } as const;

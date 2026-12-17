@@ -1,39 +1,10 @@
 import type { DatabaseSync } from "node:sqlite";
 import { assertSqliteSchemaContains } from "../infra/sqlite-schema-contract.js";
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
+import { DEPLOYED_FTS_ROWS_SCHEMA } from "./openclaw-agent-transcript-fts-schema-source.js";
 
-// Deployed by 00caa84ce72c0b4edd584cfa225bd262cd10ba49; NULL counts mean unknown ownership.
-const DEPLOYED_FTS_ROWS_SCHEMA = `CREATE TABLE IF NOT EXISTS session_transcript_fts_rows (
-  session_id TEXT NOT NULL,
-  fts_rowid INTEGER NOT NULL PRIMARY KEY
-) STRICT;
-
-CREATE INDEX IF NOT EXISTS idx_agent_transcript_fts_rows_session
-  ON session_transcript_fts_rows(session_id);
-`;
 const RETIRED_FTS_ROWS = "session_transcript_fts_rows_legacy22";
 
-/** Describe the deployed schema-22 predecessor, independently of the new row-map layout. */
-export function withDeployedTranscriptFtsRowSchema(legacyStorageSchema: string): string {
-  const indexState = extractSqliteTableSchema(
-    legacyStorageSchema,
-    "session_transcript_index_state",
-  );
-  return legacyStorageSchema
-    .replace(
-      indexState,
-      indexState.replace(
-        "  updated_at INTEGER NOT NULL,",
-        "  fts_row_count INTEGER,\n  updated_at INTEGER NOT NULL,",
-      ),
-    )
-    .replace(
-      "CREATE VIRTUAL TABLE IF NOT EXISTS session_transcript_fts USING fts5(",
-      `${DEPLOYED_FTS_ROWS_SCHEMA}\nCREATE VIRTUAL TABLE IF NOT EXISTS session_transcript_fts USING fts5(`,
-    );
-}
-
-/** Preserve the FTS content; replace only its old, possibly incomplete ownership projection. */
 export function migrateDeployedTranscriptFtsRowsInTransaction(
   db: DatabaseSync,
   schemaSql: string,
@@ -75,11 +46,8 @@ export function migrateDeployedTranscriptFtsRowsInTransaction(
       includeEndMarker: false,
     }),
   );
-  // Copy in SQL: rowids may be negative or exceed JavaScript's exact integer range.
   db.exec(`INSERT INTO session_transcript_fts_rows (id, session_id, message_id)
     SELECT rowid, session_id, message_id FROM session_transcript_fts`);
-  // The old lazy migration and interrupted claims can leave unknown or incomplete ownership.
-  // Mark that work pending without changing its claim, cursor, or active-path facts.
   db.exec(`UPDATE session_transcript_index_state AS state SET needs_rebuild = 1
     WHERE needs_rebuild = 0 AND (
       fts_row_count IS NULL

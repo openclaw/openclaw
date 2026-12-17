@@ -17,10 +17,9 @@ export function findMessageDisclosureLine(
   const ordered = rects
     .filter((rect) => rect.width > 0 && rect.bottom > rect.top)
     .toSorted((a, b) => a.top - b.top);
-  let line: MessageTextRect | undefined;
   const lines: MessageTextRect[] = [];
   for (const rect of ordered) {
-    // Tight line heights can make glyph boxes overlap consecutive text rows.
+    const line = lines.at(-1);
     if (
       !line ||
       rect.top >= Math.min(line.bottom, line.top + line.lineHeight) - LINE_POSITION_TOLERANCE
@@ -28,8 +27,7 @@ export function findMessageDisclosureLine(
       if (lines.length > lineNumber) {
         break;
       }
-      line = { ...rect };
-      lines.push(line);
+      lines.push({ ...rect });
     } else {
       line.bottom = Math.max(line.bottom, rect.bottom);
       line.glyphTop = Math.min(line.glyphTop, rect.glyphTop);
@@ -42,7 +40,6 @@ export function findMessageDisclosureLine(
   for (let index = lineNumber - 1; index >= 0; index--) {
     const candidate = lines[index]!;
     const next = lines[index + 1];
-    // Overhanging glyphs must not leave a sliver of the following line visible.
     const clamp = Math.min(
       candidate.top + candidate.lineHeight * LAST_LINE_VISIBLE_FRACTION,
       next?.glyphTop ?? Infinity,

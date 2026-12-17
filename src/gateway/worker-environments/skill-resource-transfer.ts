@@ -4,8 +4,11 @@ import {
   prepareSkillBundle,
   SKILL_LIBRARY_MAX_PATH_COMPONENTS,
 } from "../../skills/library/bundle.js";
-import { formatSkillsForPromptBounded } from "../../skills/loading/skill-prompt-limits.js";
+import { createSyntheticSourceInfo } from "../../skills/loading/skill-contract.js";
+import { projectSkillsPromptCatalog } from "../../skills/loading/skill-prompt-catalog.js";
 import { prepareSkillResourceDelivery } from "../../skills/runtime/resources.js";
+import { prepareSkillReadIndex } from "../../skills/runtime/skill-read-index.js";
+import { clearSkillFileHost } from "../../skills/skill-file-host.js";
 import type { SkillSnapshot } from "../../skills/types.js";
 import { NODE_WORKER_WORKSPACE_STDIN_MAX_BYTES } from "../../worker/node-workspace-protocol.js";
 import type { WorkerWorkspaceTunnelHandle } from "./tunnel-contract.js";
@@ -29,8 +32,6 @@ type ResourceOperation =
   | ({ op: "cleanup" } & ResourceLocation)
   | ({ op: "write"; files: ResourceChunk[] } & ResourceLocation);
 
-// Only the canonical workspace crosses argv validation; resource-relative names stay in stdin.
-// The next admitted turn reclaims uncertain copies; generation retention owns unused workspaces.
 const RESOURCE_SCRIPT = String.raw`
 const fs=require('node:fs'), crypto=require('node:crypto');
 const workspace=process.argv[1];
@@ -102,13 +103,11 @@ try {
 }catch(e){process.stderr.write(String(e.message));process.exitCode=1;}
 `;
 
-/** Stages private turn inputs in the workspace generation, excluded from Git and reconciliation. */
 export async function transferSkillResources(params: {
   snapshot?: SkillSnapshot;
   workspaceDir?: string;
   tunnel: Pick<WorkerWorkspaceTunnelHandle, "runWorkspaceCommand">;
   remoteWorkspaceDir: string;
-  // Placement ownership authorizes cleanup even after the run closes.
   assertCurrent: () => void;
   assertRunCurrent?: () => void;
   signal?: AbortSignal;
@@ -137,8 +136,6 @@ export async function transferSkillResources(params: {
       signal: cleanup ? undefined : params.signal,
       timeoutMs: cleanup ? 5000 : 60000,
     });
-    // Accept the returned identity before observing cancellation; cleanup still requires
-    // exact placement authority. The next turn or generation retirement reclaims lost replies.
     if (operation.op !== "init") {
       assertDispatchCurrent();
     }
@@ -149,8 +146,6 @@ export async function transferSkillResources(params: {
     }
     return result.stdout;
   };
-  // Recheck the claim after read-only discovery, then delete only that captured identity.
-  // A delayed old request cannot enumerate and delete a newer turn's private inputs.
   const locationPattern = new RegExp(`^(${WORKER_ATTACHMENT_DIRECTORY_PATTERN}) (\\d+:\\d+)$`);
   for (;;) {
     const candidate = await execute({ op: "discover" });
@@ -198,7 +193,7 @@ export async function transferSkillResources(params: {
         .map((skill) => skill.sourcePath)
         .filter((sourcePath): sourcePath is string => sourcePath !== undefined),
     );
-    const resolvedSkills = structuredClone(params.snapshot.resolvedSkills ?? []).filter(
+    const resolvedSkills = (params.snapshot.resolvedSkills ?? []).filter(
       (skill) => skill.filePath.startsWith("node://") || deliveredSourcePaths.has(skill.filePath),
     );
     const skippedSkillNames = new Set(
@@ -213,9 +208,10 @@ export async function transferSkillResources(params: {
       ...resolvedSkills.map((skill) => skill.name),
       ...delivery.skills.map((skill) => skill.name),
     ]);
-    const skills = structuredClone(params.snapshot.skills).filter(
+    const skills = params.snapshot.skills.filter(
       (skill) => !skippedSkillNames.has(skill.name) || retainedSkillNames.has(skill.name),
     );
+    const deliveredSkills: NonNullable<SkillSnapshot["resolvedSkills"]> = [];
     const mounts: Array<{ hostPath: string; containerPath: string }> = [];
     for (const [index, skill] of delivery.skills.entries()) {
       const bundle = prepareSkillBundle(skill.files);
@@ -244,13 +240,15 @@ export async function transferSkillResources(params: {
           const bytes = file.bytes.subarray(offset, offset + chunkBytes);
           chunk.data = bytes.toString("base64");
           offset += bytes.length;
-          // Fill the transport budget across files; only a continuing large file needs an early flush.
           if (offset < file.bytes.length) {
             await flush();
           }
         } while (offset < file.bytes.length);
       }
-      const selected = resolvedSkills.find((candidate) => candidate.filePath === skill.sourcePath);
+      const selectedIndex = resolvedSkills.findIndex(
+        (candidate) => candidate.filePath === skill.sourcePath,
+      );
+      const selected = resolvedSkills[selectedIndex];
       const sourceBase =
         selected?.baseDir ?? (skill.sourcePath ? path.dirname(skill.sourcePath) : undefined);
       if (!sourceBase) {
@@ -258,26 +256,52 @@ export async function transferSkillResources(params: {
       }
       const remoteBase = `${params.remoteWorkspaceDir.replaceAll("\\", "/")}/${directory}/${index}`;
       mounts.push({ hostPath: sourceBase, containerPath: remoteBase });
+      const filePath = `${remoteBase}/SKILL.md`;
+      const sourceSkill =
+        selected ??
+        params.snapshot.discoverySkills?.find((candidate) => candidate.name === skill.name);
+      const delivered = clearSkillFileHost({
+        ...sourceSkill,
+        name: skill.name,
+        description: skill.description,
+        disableModelInvocation: sourceSkill?.disableModelInvocation ?? skill.modelVisible === false,
+        filePath,
+        baseDir: remoteBase,
+        source: sourceSkill?.source ?? "openclaw-resources",
+        sourceInfo:
+          sourceSkill?.sourceInfo ??
+          createSyntheticSourceInfo(filePath, {
+            source: "openclaw-resources",
+            baseDir: remoteBase,
+          }),
+        contentHash: bundle.revision,
+        readContent: bundle.files.find((file) => file.path === "SKILL.md")!.bytes.toString("utf8"),
+      });
+      delete delivered.locationNote;
+      deliveredSkills.push(delivered);
       if (selected) {
-        selected.filePath = `${remoteBase}/SKILL.md`;
-        selected.baseDir = remoteBase;
-        // Code Mode reads the same verified instructions even when the node has no filesystem bridge.
-        selected.readContent = bundle.files
-          .find((file) => file.path === "SKILL.md")!
-          .bytes.toString("utf8");
-        delete selected.locationNote;
+        resolvedSkills[selectedIndex] = delivered;
       }
     }
     await flush();
     check();
+    const prompt = projectSkillsPromptCatalog(params.snapshot.prompt, resolvedSkills);
+    const snapshot = {
+      ...params.snapshot,
+      skills,
+      resolvedSkills,
+      discoverySkills: [
+        ...deliveredSkills.filter((skill) => !skill.disableModelInvocation),
+        ...(params.snapshot.discoverySkills ?? resolvedSkills).filter(
+          (skill) => skill.filePath.startsWith("node://") && !skill.disableModelInvocation,
+        ),
+      ],
+      prompt,
+    };
+    prepareSkillReadIndex(snapshot);
     return {
       source: params.snapshot,
-      snapshot: {
-        ...params.snapshot,
-        skills,
-        resolvedSkills,
-        prompt: formatSkillsForPromptBounded({ skills: resolvedSkills, preserveOrder: true }),
-      },
+      snapshot,
       mounts,
       assertCurrent: check,
       cleanup,

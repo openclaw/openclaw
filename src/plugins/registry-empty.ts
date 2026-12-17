@@ -1,6 +1,5 @@
 import type { PluginRegistry } from "./registry-types.js";
 
-// Array and Map contributions share one inventory for initialization and projection.
 export const pluginArrays = [
   "tools",
   "hooks",
@@ -11,7 +10,6 @@ export const pluginArrays = [
   "modelCatalogProviders",
   "sessionCatalogs",
   "cliBackends",
-  "textTransforms",
   "decisionProviders",
   "embeddingProviders",
   "speechProviders",
@@ -25,17 +23,15 @@ export const pluginArrays = [
   "webFetchProviders",
   "webSearchProviders",
   "migrationProviders",
-  "codexAppServerExtensionFactories",
-  "agentToolResultMiddlewareOwners",
   "agentToolResultMiddlewares",
   "agentHarnesses",
-  "detachedTaskRuntimes",
   "legacyInternalHooks",
   "memoryCapabilities",
+  "memoryBackends",
   "memoryCorpusSupplements",
   "memoryPromptPreparations",
   "memoryPromptSupplements",
-  "hostedMediaResolvers",
+  "learnContributions",
   "widgetPresenters",
   "mcpServerConnectionResolvers",
   "cliRegistrars",
@@ -43,10 +39,12 @@ export const pluginArrays = [
   "nodeHostCommands",
   "nodeInvokePolicies",
   "gatewayAccessPolicies",
+  "repositoryIntegrations",
   "securityAuditCollectors",
   "services",
   "gatewayDiscoveryServices",
   "commands",
+  "subagentProfiles",
   "interactiveHandlers",
   "sessionExtensions",
   "trustedToolPolicies",
@@ -60,10 +58,10 @@ export const pluginArrays = [
 ] as const satisfies ReadonlyArray<keyof PluginRegistry>;
 export const pluginMaps = [
   "workerProviders",
+  "storageProviders",
   "sessionDiscussionProviders",
   "dashboardDataBindings",
   "dashboardActionVerbs",
-  "boardWidgetContentKinds",
 ] as const satisfies ReadonlyArray<keyof PluginRegistry>;
 
 export function createEmptyPluginRegistry(): PluginRegistry {
@@ -80,7 +78,6 @@ export function createEmptyPluginRegistry(): PluginRegistry {
     httpRoutes: [],
     plugins: [],
     pluginRuntimeArtifacts: new Map(),
-    compactionProviders: [],
     contextEngines: new Map(),
     gatewayHandlers: {},
     gatewayMethodDescriptors: [],

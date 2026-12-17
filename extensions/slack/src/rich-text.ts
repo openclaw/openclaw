@@ -36,8 +36,6 @@ export function renderSlackRichText(
         return "";
       }
 
-      // Legacy tables traverse any element container; message fallback accepts only
-      // Slack's named containers. Keep that historical trust boundary mode-owned.
       if (
         Array.isArray(element.elements) &&
         (table || RICH_TEXT_CONTAINER_TYPES.has(element.type))
@@ -49,11 +47,10 @@ export function renderSlackRichText(
         );
       }
 
-      // Table cells preserve authored whitespace and display text on unknown leaf shapes.
+      if (element.type === "text" && typeof element.text === "string") {
+        return literal(element.text);
+      }
       if (table) {
-        if (element.type === "text" && typeof element.text === "string") {
-          return element.text;
-        }
         const text = readNonBlankString(element.text);
         if (text) {
           return text;
@@ -61,8 +58,6 @@ export function renderSlackRichText(
       }
 
       switch (element.type) {
-        case "text":
-          return typeof element.text === "string" ? literal(element.text) : "";
         case "link":
           return literal(read(element.text) ?? read(element.url) ?? "");
         case "user":
@@ -77,8 +72,17 @@ export function renderSlackRichText(
           const name = read(element.name);
           return name ? `:${name}:` : "";
         }
-        case "date":
-          return literal(read(element.fallback) ?? "");
+        case "date": {
+          const fallback = read(element.fallback);
+          if (fallback) {
+            return literal(fallback);
+          }
+          if (typeof element.timestamp !== "number") {
+            return "";
+          }
+          const date = new Date(element.timestamp * 1000);
+          return Number.isNaN(date.getTime()) ? "" : date.toISOString();
+        }
         default:
           return "";
       }

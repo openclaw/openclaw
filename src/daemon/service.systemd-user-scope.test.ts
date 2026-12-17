@@ -34,15 +34,11 @@ vi.mock("./systemd-peer-native.js", () => ({
 
 import { withGatewayServiceOperationLock } from "./service-operation-lock.js";
 import { readGatewayServiceState, resolveGatewayService } from "./service.js";
+import { nativeExit } from "./systemd-exec.test-support.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
-const success = (stdout: string): ExecResult => ({
-  code: 0,
-  termination: "exit",
-  stdout,
-  stderr: "",
-});
+const success = (stdout: string): ExecResult => nativeExit(stdout);
 
 it("keeps strict legacy-user inspection on one admitted unit until its operation closes", async () => {
   mockProcessPlatform("linux");
@@ -70,6 +66,9 @@ it("keeps strict legacy-user inspection on one admitted unit until its operation
   vi.spyOn(temporaryState, "resolvePreferredOpenClawTmpDir").mockReturnValue(control);
   const access = fs.access.bind(fs);
   vi.spyOn(fs, "access").mockImplementation(async (...args) => {
+    if (args[0] === "/etc/systemd/system/openclaw-gateway-lisa@gateway.service") {
+      throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+    }
     if (
       ["/etc/systemd/system/", "/usr/lib/systemd/system/", "/lib/systemd/system/"].some((prefix) =>
         String(args[0]).startsWith(prefix),
@@ -82,6 +81,9 @@ it("keeps strict legacy-user inspection on one admitted unit until its operation
   exec.mockImplementation(async (command, args) => {
     if (command === "systemctl") {
       return success(args.includes("is-enabled") ? "enabled\n" : "");
+    }
+    if (command === "busctl" && args.includes("LoadUnit")) {
+      return nativeExit("", `Call failed: Unit ${args.at(-1)} not found.`, 1);
     }
     return await systemdManagerVersionProbe(command, args);
   });
@@ -104,16 +106,15 @@ it("keeps strict legacy-user inspection on one admitted unit until its operation
     ActiveState: "active",
     SubState: "running",
     StartLimitBurst: 5,
-    ActiveEnterTimestampMonotonic: 100,
-    InactiveEnterTimestampMonotonic: 0,
+    UnitFileState: "enabled",
+    RefuseManualStart: false,
+    CanStart: true,
     Result: "success",
     NRestarts: 0,
     MainPID: 5678,
     ExecMainStatus: 0,
     ExecMainCode: 0,
     KillMode: "control-group",
-    TasksCurrent: 1,
-    MemoryCurrent: 1024,
     ControlGroup: `/user.slice/${unitName}`,
   };
   const query = vi.fn(async (args: string[]) => {

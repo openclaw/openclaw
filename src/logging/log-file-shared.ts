@@ -1,17 +1,10 @@
 export const LOG_PREFIX = "openclaw";
 export const LOG_SUFFIX = ".log";
+export const ROLLING_LOG_FILE_RE = /^(openclaw(?:-[a-z0-9-]+)?)-(\d{4}-\d{2}-\d{2})\.log$/u;
 
 export function canUseNodeFs(): boolean {
-  const getBuiltinModule = (
-    process as NodeJS.Process & {
-      getBuiltinModule?: (id: string) => unknown;
-    }
-  ).getBuiltinModule;
-  if (typeof getBuiltinModule !== "function") {
-    return false;
-  }
   try {
-    return getBuiltinModule("fs") !== undefined;
+    return process.getBuiltinModule?.("fs") !== undefined;
   } catch {
     return false;
   }

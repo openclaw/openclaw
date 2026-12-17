@@ -25,8 +25,12 @@ sees through the dedicated QA user account.
 
 - [Basic turns](./basic-turns.md): real-user group, DM, and native-command entry points.
 - [Delivery lifecycle](./delivery-lifecycle.md): messages, edits, typing, and finalization.
+- [Private yielded reply policy](./private-yield-reply-policy.md): real private-child settlement with tool-only and automatic delivery controls.
+- [Restart attribution](./restart-attribution.md): visible baseline, process replacement, and a distinct fresh reply.
 - [Reaction lifecycle](./reaction-lifecycle.md): acknowledgement and status reactions on the user's message.
-- Photo and album turns: pass `--photo PATH` to the canonical runner; repeat it for one Telegram media album and inspect `messagePhoto` events plus provider evidence.
+- [DM topics](./dm-topics.md): leased BotFather Threaded Mode, native DM topic creation, in-topic replies, and mode restoration.
+- Photo and album turns: pass `--photo PATH` to the canonical runner; repeat it for one Telegram media album and inspect `messagePhoto` events plus provider evidence. That album goes out when recording starts, before the Gateway's poller is long-polling, so Telegram hands every member back in one `getUpdates` response. For album delivery timing, send it from a scenario instead: `{ "type": "send", "atMs": 25000, "photos": ["/abs/a.png", "/abs/b.png"] }` (2–10 paths, one `sendMessageAlbum` call; `text` is the optional first caption). The action row carries every member in `messageIds`. Use distinct, small (tens of KB) photo files per album: reused files let TDLib resend cached uploads, and multi-MB photos uploaded too slowly to the Test DC for the 30 s send confirmation. Judge with `getUpdates` `updates` counts in `scenario.telegramApiRequestLog`, spool-to-spool gaps from the Gateway's `isolated polling update spooled` diagnostics, and one agent turn whose newest user message holds every image.
+- Forwarded bursts: use scenario action `{ "type": "forwardBurst", "text": "...", "photo": "/abs/path.png" }` with `--dm` (required). The SUT bot posts both into the DM via the direct Test Bot API, then the QA user forwards them back in one `forwardMessages` call so each carries `forward_origin` (the QA user's own Saved Messages posts lose it, verified live). Source messages appear as SUT rows before the action row; exclude them when judging replies. The summary/recording action row carries `messageIds` (forwarded) and `sourceMessageIds`. Count only `/v1/responses` requests whose latest user content contains the burst text and an image; recaps/embeddings do not count. Inspect `getUpdates` `updates` counts plus `getFile`/`file` latency (`doneAt - at`) in `scenario.telegramApiRequestLog`.
 
 ## Other branches
 
@@ -41,9 +45,9 @@ The audit lane exercises config the default path never uses:
 | `E2E_TELEGRAM_CONFIG_PATCH` | anything under `channels.telegram` (streaming, replyToMode, richMessages)                                                       |
 | `E2E_ROOT_CONFIG_PATCH`     | the config root — `messages.*` for ack/status reactions and reply visibility; `null` removes a seeded key                       |
 | `E2E_REQUIRE_MENTION=true`  | makes the test group mention-required; ack scope treats `group-mentions` as mention-_required_ groups, so reaction rows need it |
-| `E2E_TELEGRAM_PROVIDER_API` | `openai-completions` for commentary and preamble scenarios                                                                      |
+| `E2E_TELEGRAM_PROVIDER_API` | `openai-responses` for explicitly phased commentary and preamble scenarios                                                      |
 | `E2E_MOCK_SERVER_PATH`      | an alternate mock server for provider-shape controls                                                                            |
-| `--source-gateway`          | the exact TypeScript checkout without a build step                                                                              |
+| `--source-gateway`          | core and the Telegram plugin from TypeScript source; other plugins use built output when present                                |
 | `--pre-send '<text>'`       | posts as the QA user before the driven turn, for history-scoped rows                                                            |
 
 Scenario action `command` runs argv without an implicit shell in the leased
@@ -103,14 +107,25 @@ list means the fault did not fire and cannot support a failure claim.
 }
 ```
 
+OpenClaw's Telegram sender treats a generic 400 as ambiguous (`unknown_after_send`),
+because other 400s can follow partial album acceptance. To prove the permanent
+no-send path, set `description` to a Bot API error the sender classifies as
+rejected, for example
+`"description": "Bad Request: group chat was upgraded to a supergroup chat"`.
+`description` replaces the 400 text only; it does not apply with `retryAfter` or `reset`.
+
 For flood control, add `retryAfter` (seconds): the proxy answers with Bot API
 429 `Too Many Requests` and `parameters.retry_after`. `times` (default 1)
 rejects that many consecutive matching requests before the control disarms.
 `retryAfter: 0` returns a bare 429 without `parameters.retry_after`. The summary's
-`scenario.telegramApiRequestLog` lists every proxied Bot API call except
-`getUpdates` as `{ method, at, status, chat }`, where `chat` is only
-`private` or `group` (never an id), so a run can show that no call reached Telegram
-inside a flood window.
+`scenario.telegramApiRequestLog` lists proxied Bot API calls as
+`{ method, at, doneAt, status, chat }`, where `doneAt` marks response completion
+and `chat` is only `private` or `group` (never an id). Nonempty `getUpdates`
+responses use `{ method, at, doneAt, status, updates }` with only the update count;
+empty long-poll responses stay unlogged. Every row also carries `family`
+(`ipv4` or `ipv6`). File downloads appear as `file` rows without paths; hold
+controls do not match them, but `telegramApiReject` with `"method": "file"`
+does. The log can show that no call reached Telegram inside a flood window.
 
 ```json
 {
@@ -119,6 +134,55 @@ inside a flood window.
   "bodyIncludes": "FINAL_MARKER",
   "times": 3,
   "retryAfter": 5
+}
+```
+
+For an ambiguous network failure, add `reset`. `"before-forward"` resets the
+Gateway's connection without forwarding the request, so Telegram never sees it.
+`"after-forward"` forwards the request, waits for Telegram's response, then
+resets the connection, so Telegram accepted the send but the Gateway sees
+`read ECONNRESET`. The rejection event records `reset: true` and
+`upstreamForwarded`. `reset` cannot be combined with `retryAfter`.
+
+```json
+{
+  "type": "telegramApiReject",
+  "method": "sendMessage",
+  "bodyIncludes": "FINAL_MARKER",
+  "reset": "after-forward"
+}
+```
+
+For a server that accepts a request and never answers, use `reset: "hang"`. The
+proxy keeps the connection open without forwarding until the Gateway's own
+timeout gives up; `times` hangs that many consecutive matching requests, so a
+call that retries keeps hanging. The rejection event records `hang: true`.
+
+```json
+{ "type": "telegramApiReject", "method": "getFile", "reset": "hang", "times": 12 }
+```
+
+For a download that drops mid-file, use `reset: "mid-body"` with
+`"method": "file"`: the proxy forwards the download, sends the headers and half
+the body, then resets the connection.
+
+To fault one route of the Gateway's transport ladder (IPv6 resets while IPv4
+works, as on some NAT or carrier paths), run with `--dual-stack-api` and add
+`"family": "ipv6"`. The adapter then serves `localhost` on `::1` and
+`127.0.0.1`; the Gateway's default route connects over IPv6 and its IPv4-only
+fallback over IPv4. Only requests from the named family match and consume
+`times`, so a large `times` keeps that route broken for the whole run. This
+applies to Bot API calls such as `getFile`: file downloads go through the SSRF
+guard, which prefers IPv4 on every route, so fault downloads by count instead
+(for example `"method": "file", "reset": "mid-body", "times": 3`).
+
+```json
+{
+  "type": "telegramApiReject",
+  "method": "getFile",
+  "family": "ipv6",
+  "reset": "before-forward",
+  "times": 50
 }
 ```
 

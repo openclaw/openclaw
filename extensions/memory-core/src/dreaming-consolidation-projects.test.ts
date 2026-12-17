@@ -1,51 +1,45 @@
-// Memory Core tests cover project isolation across consolidation passes.
+import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { applyMemoryConsolidationPlan } from "./dreaming-consolidation.js";
+import { consolidationCandidate } from "./dreaming-consolidation.test-support.js";
 import type { PromotionCandidate } from "./short-term-promotion.js";
 import { consolidateMemoryForTests as consolidateMemory } from "./test-helpers.js";
 
 const logger = { info: vi.fn(), warn: vi.fn() };
+const planDefaults = {
+  nowMs: Date.parse("2026-07-02T10:00:00.000Z"),
+  maxPriorEntryLossFraction: 0.25,
+};
+const consolidationDefaults = { ...planDefaults, logger };
+const addDecisions = (prompt: ConsolidationPrompt) => ({
+  operations: prompt.candidates.map((item) => ({
+    candidateKey: item.key,
+    action: "added" as const,
+    priorEntries: [],
+  })),
+});
 
 type ConsolidationPrompt = {
-  currentMemory: string;
   candidates: Array<{ key: string; resultEntry: string; projectKey: string | null }>;
 };
 
 function projectCandidate(key: string, snippet: string, projectKey?: string): PromotionCandidate {
-  return {
-    key,
-    path: "memory/2026-07-01.md",
-    startLine: 1,
-    endLine: 1,
-    source: "memory",
-    snippet,
-    recallCount: 3,
-    signalCount: 3,
-    avgScore: 0.9,
-    maxScore: 0.9,
-    uniqueQueries: 2,
-    firstRecalledAt: "2026-07-01T10:00:00.000Z",
-    lastRecalledAt: "2026-07-01T10:00:00.000Z",
-    ageDays: 0,
-    score: 0.9,
-    recallDays: ["2026-07-01", "2026-07-02"],
-    conceptTags: ["preference"],
-    components: {
-      frequency: 1,
-      relevance: 0.9,
-      diversity: 0.5,
-      recency: 1,
-      consolidation: 0.5,
-      conceptual: 0.2,
-    },
-    ...(projectKey ? { projectKey } : {}),
-    provenance: {
-      originClass: "agent",
-      sessionKind: "interactive",
-      observedAt: Date.parse("2026-07-01T10:00:00.000Z"),
-    },
-  };
+  return consolidationCandidate("agent", { key, snippet, ...(projectKey ? { projectKey } : {}) });
 }
+
+const globalAndAlpha = (alphaSnippet = "Alpha deployment uses green.") => [
+  projectCandidate("global", "Use metric units globally."),
+  projectCandidate("alpha", alphaSnippet, "github.com/acme/alpha"),
+];
+const projectCandidates = (alphaSnippet?: string) => [
+  projectCandidate("beta", "Beta deployment uses blue.", "github.com/acme/beta"),
+  ...globalAndAlpha(alphaSnippet),
+];
+
+const applyPlan = (
+  existingMemory: string,
+  plan: Parameters<typeof applyMemoryConsolidationPlan>[0]["plan"],
+) => applyMemoryConsolidationPlan({ existingMemory, plan, ...planDefaults });
 
 function createPromptResponder(
   respond: (prompt: ConsolidationPrompt) => {
@@ -63,34 +57,28 @@ function createPromptResponder(
   };
 }
 
+function consolidate(
+  candidates: PromotionCandidate[],
+  existingMemory: string,
+  subagent = createPromptResponder(addDecisions),
+  memoryFileMaxChars?: number,
+) {
+  return consolidateMemory({
+    candidates,
+    existingMemory,
+    subagent,
+    memoryFileMaxChars,
+    ...consolidationDefaults,
+  });
+}
+
 describe("memory consolidation project groups", () => {
   it("consolidates global and project candidates in deterministic isolated passes", async () => {
     const existingMemory = "# Memory\n\n- Existing global fact.\n";
-    const candidates = [
-      projectCandidate("beta", "Beta deployment uses blue.", "github.com/acme/beta"),
-      projectCandidate("global", "Use metric units globally."),
-      projectCandidate("alpha", "Alpha deployment uses green.", "github.com/acme/alpha"),
-    ];
-    const subagent = createPromptResponder((prompt) => ({
-      operations: prompt.candidates.map((item) => ({
-        candidateKey: item.key,
-        action: "added",
-        priorEntries: [],
-      })),
-    }));
+    const candidates = projectCandidates();
+    const subagent = createPromptResponder(addDecisions);
 
-    const plan = await consolidateMemory({
-      subagent,
-      existingMemory,
-      candidates,
-      maxPriorEntryLossFraction: 0.25,
-      nowMs: Date.parse("2026-07-02T10:00:00.000Z"),
-      logger,
-    });
-    expect(plan).not.toBeNull();
-    if (!plan) {
-      return;
-    }
+    const plan = await consolidate(candidates, existingMemory, subagent);
 
     const promptedGroups = subagent.complete.mock.calls.map(([options]) => {
       const prompt = JSON.parse((options as { message: string }).message) as ConsolidationPrompt;
@@ -98,12 +86,7 @@ describe("memory consolidation project groups", () => {
     });
     expect(promptedGroups).toEqual([[null], ["github.com/acme/alpha"], ["github.com/acme/beta"]]);
 
-    const result = applyMemoryConsolidationPlan({
-      existingMemory,
-      plan,
-      nowMs: Date.parse("2026-07-02T10:00:00.000Z"),
-      maxPriorEntryLossFraction: 0.25,
-    });
+    const result = applyPlan(existingMemory, expectDefined(plan, "consolidation plan"));
     expect(result?.content).toContain(
       "Alpha deployment uses green. Source: memory/2026-07-01.md#L1-L1 <!-- trigger: preference --> <!-- importance: 9 --> <!-- project: github.com/acme/alpha -->",
     );
@@ -120,11 +103,7 @@ describe("memory consolidation project groups", () => {
   it("rejects a cross-project merge after completing the isolated group passes", async () => {
     const betaPrior = "- Shared deployment uses blue. <!-- project: github.com/acme/beta -->";
     const existingMemory = `# Memory\n\n${betaPrior}\n- Two.\n- Three.\n- Four.\n`;
-    const candidates = [
-      projectCandidate("beta", "Beta deployment uses blue.", "github.com/acme/beta"),
-      projectCandidate("global", "Use metric units globally."),
-      projectCandidate("alpha", "Shared deployment uses blue.", "github.com/acme/alpha"),
-    ];
+    const candidates = projectCandidates("Shared deployment uses blue.");
     const subagent = createPromptResponder((prompt) => {
       const item = prompt.candidates[0]!;
       const crossProject = item.projectKey === "github.com/acme/alpha";
@@ -139,16 +118,7 @@ describe("memory consolidation project groups", () => {
       };
     });
 
-    await expect(
-      consolidateMemory({
-        subagent,
-        existingMemory,
-        candidates,
-        maxPriorEntryLossFraction: 0.25,
-        nowMs: Date.parse("2026-07-02T10:00:00.000Z"),
-        logger,
-      }),
-    ).resolves.toBeNull();
+    await expect(consolidate(candidates, existingMemory, subagent)).resolves.toBeNull();
     expect(subagent.complete).toHaveBeenCalledTimes(3);
     expect(logger.warn).toHaveBeenCalledWith(
       expect.stringContaining("output crosses project groups for candidate alpha"),
@@ -157,54 +127,20 @@ describe("memory consolidation project groups", () => {
 
   it("rejects groups whose code-applied aggregate exceeds the memory budget", async () => {
     const existingMemory = "# Memory\n";
-    const candidates = [
-      projectCandidate("global", "Use metric units globally."),
-      projectCandidate("alpha", "Alpha deployment uses green.", "github.com/acme/alpha"),
-    ];
-    const createBudgetSubagent = () =>
-      createPromptResponder((prompt) => ({
-        operations: prompt.candidates.map((item) => ({
-          candidateKey: item.key,
-          action: "added",
-          priorEntries: [],
-        })),
-      }));
+    const candidates = globalAndAlpha();
 
-    const fullPlan = await consolidateMemory({
-      subagent: createBudgetSubagent(),
-      existingMemory,
-      candidates,
-      maxPriorEntryLossFraction: 0.25,
-      nowMs: Date.parse("2026-07-02T10:00:00.000Z"),
-      logger,
-    });
-    expect(fullPlan).not.toBeNull();
-    if (!fullPlan) {
-      return;
-    }
+    const fullPlan = await consolidate(candidates, existingMemory);
+
     const perGroupBudget = Math.max(
-      ...fullPlan.operations.map((operation) => {
-        const result = applyMemoryConsolidationPlan({
-          existingMemory,
-          plan: { operations: [operation] },
-          nowMs: Date.parse("2026-07-02T10:00:00.000Z"),
-          maxPriorEntryLossFraction: 0.25,
-        });
+      ...expectDefined(fullPlan, "full consolidation plan").operations.map((operation) => {
+        const result = applyPlan(existingMemory, { operations: [operation] });
         expect(result).not.toBeNull();
         return result!.content.length;
       }),
     );
 
     await expect(
-      consolidateMemory({
-        subagent: createBudgetSubagent(),
-        existingMemory,
-        candidates,
-        maxPriorEntryLossFraction: 0.25,
-        memoryFileMaxChars: perGroupBudget,
-        nowMs: Date.parse("2026-07-02T10:00:00.000Z"),
-        logger,
-      }),
+      consolidate(candidates, existingMemory, undefined, perGroupBudget),
     ).resolves.toBeNull();
     expect(logger.warn).toHaveBeenCalledWith(
       "memory-core: combined consolidation plan is invalid; using append-only fallback.",

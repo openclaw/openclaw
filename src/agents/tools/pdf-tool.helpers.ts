@@ -1,28 +1,12 @@
-/**
- * PDF tool parsing and response helpers.
- *
- * Normalizes PDF inputs, page ranges, provider native support, model config, and assistant text output.
- */
 import {
   filterStringEntries,
   normalizeUniqueTrimmedStringList,
 } from "@openclaw/normalization-core/string-normalization";
-import {
-  resolveAgentModelFallbackValues,
-  resolveAgentModelPrimaryValue,
-} from "../../config/model-input.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { AssistantMessage, Context } from "../../llm/types.js";
-import { providerSupportsNativePdfDocument } from "../../media-understanding/defaults.js";
+import type { Context } from "../../llm/types.js";
 import { renderDocumentTruncationNotice } from "../../media/document-extraction-metadata.js";
 import type { PdfExtractedContent } from "../../media/pdf-extract.js";
 import { wrapExternalContent } from "../../security/external-content.js";
-import { extractEmbeddedAssistantText } from "../embedded-agent-utils.js";
 
-/** Normalized PDF model preference used by tool registration and execution. */
-type PdfModelConfig = { primary?: string; fallbacks?: string[] };
-
-/** Reads `pdf` and `pdfs` tool arguments into a trimmed, de-duplicated PDF input list. */
 export function resolvePdfInputs(record: Record<string, unknown>): string[] {
   const pdfInputs = normalizeUniqueTrimmedStringList([
     record.pdf,
@@ -34,11 +18,6 @@ export function resolvePdfInputs(record: Record<string, unknown>): string[] {
   return pdfInputs;
 }
 
-/** Checks whether a provider supports native PDF document input. */
-export function providerSupportsNativePdf(provider: string): boolean {
-  return providerSupportsNativePdfDocument({ providerId: provider });
-}
-
 function readPageNumber(value: string, errorLabel: string): number {
   const parsed = Number(value);
   if (!Number.isSafeInteger(parsed) || parsed < 1) {
@@ -47,7 +26,6 @@ function readPageNumber(value: string, errorLabel: string): number {
   return parsed;
 }
 
-/** Parses a page range into at most `maxPages` sorted, unique, 1-based page numbers. */
 export function parsePageRange(
   range: string,
   maxPages: number,
@@ -90,62 +68,6 @@ export function parsePageRange(
   return { pages, truncated: false };
 }
 
-/** Converts a provider assistant message into PDF text or throws a model-labelled failure. */
-export function coercePdfAssistantText(params: {
-  message: AssistantMessage;
-  provider: string;
-  model: string;
-}): string {
-  const label = `${params.provider}/${params.model}`;
-  const errorMessage = params.message.errorMessage?.trim();
-  const fail = (message?: string) => {
-    throw new Error(
-      message ? `PDF model failed (${label}): ${message}` : `PDF model failed (${label})`,
-    );
-  };
-  if (params.message.stopReason === "error" || params.message.stopReason === "aborted") {
-    fail(errorMessage);
-  }
-  if (errorMessage) {
-    fail(errorMessage);
-  }
-  const text = extractEmbeddedAssistantText(params.message);
-  const trimmed = text.trim();
-  if (trimmed) {
-    return trimmed;
-  }
-  throw new Error(`PDF model returned no text (${label}).`);
-}
-
-/** Reads configured PDF primary/fallback models from agent defaults. */
-export function coercePdfModelConfig(cfg?: OpenClawConfig): PdfModelConfig {
-  const primary = resolveAgentModelPrimaryValue(cfg?.agents?.defaults?.pdfModel);
-  const fallbacks = resolveAgentModelFallbackValues(cfg?.agents?.defaults?.pdfModel);
-  const modelConfig: PdfModelConfig = {};
-  if (primary?.trim()) {
-    modelConfig.primary = primary.trim();
-  }
-  if (fallbacks.length > 0) {
-    modelConfig.fallbacks = fallbacks;
-  }
-  return modelConfig;
-}
-
-/** Caps requested PDF response tokens to the selected model's advertised maximum. */
-export function resolvePdfToolMaxTokens(
-  modelMaxTokens: number | undefined,
-  requestedMaxTokens = 4096,
-) {
-  if (
-    typeof modelMaxTokens !== "number" ||
-    !Number.isFinite(modelMaxTokens) ||
-    modelMaxTokens <= 0
-  ) {
-    return requestedMaxTokens;
-  }
-  return Math.min(requestedMaxTokens, modelMaxTokens);
-}
-
 const CODEX_PDF_INSTRUCTIONS =
   "Analyze the provided PDF content and answer the user's request accurately.";
 
@@ -154,19 +76,25 @@ export function buildPdfExtractionContext(
   extractions: PdfExtractedContent[],
   explicitSelectionLimit?: number,
   model?: { api?: string },
-): Context {
+  downloaded = false,
+): { context: Context; truncationNotices: string[] } {
   const content: Array<
     { type: "text"; text: string } | { type: "image"; data: string; mimeType: string }
   > = [];
+  const truncationNotices: string[] = [];
 
-  // Add extracted text and images
   for (const [i, extraction] of extractions.entries()) {
     const notice = renderDocumentTruncationNotice(extraction.metadata, explicitSelectionLimit);
+    if (notice) {
+      truncationNotices.push(extractions.length > 1 ? `PDF ${i + 1}: ${notice}` : notice);
+    }
     if (extraction.text.trim() || notice) {
       const label = extractions.length > 1 ? `[PDF ${i + 1} text]\n` : "[PDF text]\n";
-      const text = extraction.text.trim()
-        ? wrapExternalContent(extraction.text, { source: "unknown", includeWarning: false })
-        : undefined;
+      const text = !extraction.text.trim()
+        ? undefined
+        : downloaded
+          ? wrapExternalContent(extraction.text, { source: "web_fetch", includeWarning: false })
+          : extraction.text;
       content.push({
         type: "text",
         text: label + [notice, text].filter(Boolean).join("\n"),
@@ -177,14 +105,16 @@ export function buildPdfExtractionContext(
     }
   }
 
-  // Add the user prompt
   content.push({ type: "text", text: prompt });
 
   const systemPrompt =
     model?.api === "openai-chatgpt-responses" ? CODEX_PDF_INSTRUCTIONS : undefined;
 
   return {
-    ...(systemPrompt ? { systemPrompt } : {}),
-    messages: [{ role: "user", content, timestamp: Date.now() }],
+    context: {
+      ...(systemPrompt ? { systemPrompt } : {}),
+      messages: [{ role: "user", content, timestamp: Date.now() }],
+    },
+    truncationNotices,
   };
 }

@@ -22,7 +22,7 @@ const handoffs = resolveGlobalMap<string, SubagentCompletionToolHandoffEntry>(
 );
 
 function normalizeRegistration(
-  params: SubagentCompletionToolHandoffRegistration,
+  params: Partial<SubagentCompletionToolHandoffRegistration>,
 ): SubagentCompletionToolHandoffRegistration | undefined {
   const sourceSessionKey = normalizeOptionalString(params.sourceSessionKey);
   const sourceSessionId = normalizeOptionalString(params.sourceSessionId);
@@ -32,12 +32,25 @@ function normalizeRegistration(
   if (!sourceSessionKey || !targetSessionKey || !targetSessionId || !idempotencyKey) {
     return undefined;
   }
+  const settleBatch = params.settleBatch;
+  if (
+    settleBatch &&
+    (!settleBatch.isCurrent() ||
+      settleBatch.sourceSessionKeys[0] !== sourceSessionKey ||
+      settleBatch.sourceSessionKeys.some((key) => !key.trim()))
+  ) {
+    return undefined;
+  }
   return {
     sourceSessionKey,
     ...(sourceSessionId ? { sourceSessionId } : {}),
+    oneShotSourceRevision: params.oneShotSourceRevision,
     targetSessionKey,
     targetSessionId,
     idempotencyKey,
+    ...(settleBatch
+      ? { settleBatch: { ...settleBatch, sourceSessionKeys: [...settleBatch.sourceSessionKeys] } }
+      : {}),
   };
 }
 
@@ -49,7 +62,6 @@ function pruneExpired(nowMs: number): void {
   }
 }
 
-/** Register one short-lived capability for the exact completion delivery request. */
 export function registerSubagentCompletionToolHandoff(
   params: SubagentCompletionToolHandoffRegistration & { nowMs?: number },
 ): string | undefined {
@@ -70,18 +82,14 @@ export function registerSubagentCompletionToolHandoff(
   return handoffId;
 }
 
-/** Remove an unconsumed capability after its in-process dispatch finishes or fails. */
 export function cancelSubagentCompletionToolHandoff(handoffId: string | undefined): boolean {
   const normalized = normalizeOptionalString(handoffId);
   return normalized ? handoffs.delete(normalized) : false;
 }
 
-/**
- * Consume the capability once and bind it to the model route admitted for this run.
- * Mismatches do not burn the capability; only the exact request may consume it.
- */
 export function consumeSubagentCompletionToolHandoff(params: {
   handoffId?: string;
+  sourceTool: string | undefined;
   sourceSessionKey?: string;
   sourceSessionId?: string;
   targetSessionKey?: string;
@@ -89,33 +97,26 @@ export function consumeSubagentCompletionToolHandoff(params: {
   idempotencyKey?: string;
   provider?: string;
   model?: string;
-  nowMs?: number;
 }): TrustedSubagentCompletionHandoff | undefined {
   const handoffId = normalizeOptionalString(params.handoffId);
-  const sourceSessionKey = normalizeOptionalString(params.sourceSessionKey);
-  const sourceSessionId = normalizeOptionalString(params.sourceSessionId);
-  const targetSessionKey = normalizeOptionalString(params.targetSessionKey);
-  const targetSessionId = normalizeOptionalString(params.targetSessionId);
-  const idempotencyKey = normalizeOptionalString(params.idempotencyKey);
+  const registration = normalizeRegistration(params);
   const provider = normalizeOptionalString(params.provider)?.toLowerCase();
   const model = normalizeOptionalString(params.model);
-  if (
-    !handoffId ||
-    !sourceSessionKey ||
-    !targetSessionKey ||
-    !targetSessionId ||
-    !idempotencyKey ||
-    !provider ||
-    !model
-  ) {
+  if (!handoffId || !registration || !provider || !model) {
     return undefined;
   }
-  const nowMs = params.nowMs ?? Date.now();
+  const { sourceSessionKey, sourceSessionId, targetSessionKey, targetSessionId, idempotencyKey } =
+    registration;
+  const nowMs = Date.now();
   pruneExpired(nowMs);
   const entry = handoffs.get(handoffId);
   if (
     !entry ||
-    entry.sourceSessionKey !== sourceSessionKey ||
+    params.sourceTool !== (entry.settleBatch ? "subagent_settle" : "subagent_announce") ||
+    entry.settleBatch?.isCurrent() === false ||
+    (entry.settleBatch
+      ? !entry.settleBatch.sourceSessionKeys.includes(sourceSessionKey)
+      : entry.sourceSessionKey !== sourceSessionKey) ||
     entry.sourceSessionId !== sourceSessionId ||
     entry.targetSessionKey !== targetSessionKey ||
     entry.targetSessionId !== targetSessionId ||
@@ -128,9 +129,11 @@ export function consumeSubagentCompletionToolHandoff(params: {
     kind: "subagent-completion",
     sourceSessionKey,
     ...(sourceSessionId ? { sourceSessionId } : {}),
+    ...(entry.oneShotSourceRevision ? { oneShotSourceRevision: entry.oneShotSourceRevision } : {}),
     targetSessionKey,
     targetSessionId,
     provider,
     model,
+    ...(entry.settleBatch ? { settleBatch: entry.settleBatch } : {}),
   };
 }

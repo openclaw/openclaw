@@ -1,4 +1,3 @@
-// Resolves runtime safe-bin policy and trust warnings.
 import { resolveSafeBins } from "./exec-approvals-allowlist.js";
 import {
   normalizeSafeBinProfileFixtures,
@@ -12,7 +11,6 @@ import {
   getTrustedSafeBinDirs,
   listWritableExplicitTrustedSafeBinDirs,
   normalizeTrustedSafeBinDirs,
-  type WritableTrustedSafeBinDir,
 } from "./exec-safe-bin-trust.js";
 
 type ExecSafeBinConfigScope = {
@@ -59,15 +57,8 @@ const INTERPRETER_LIKE_SAFE_BINS = new Set([
   "zsh",
 ]);
 
-const INTERPRETER_LIKE_PATTERNS = [
-  /^python\d+(?:\.\d+)?$/,
-  /^ruby\d+(?:\.\d+)?$/,
-  /^perl\d+(?:\.\d+)?$/,
-  /^php\d+(?:\.\d+)?$/,
-  /^node\d+(?:\.\d+)?$/,
-];
+const VERSIONED_INTERPRETER_PATTERN = /^(?:python|ruby|perl|php|node)\d+(?:\.\d+)?$/;
 
-/** Returns true for safeBins that can interpret scripts or execute broad embedded programs. */
 export function isInterpreterLikeSafeBin(raw: string): boolean {
   const normalized = normalizeSafeBinName(raw);
   if (!normalized) {
@@ -76,10 +67,9 @@ export function isInterpreterLikeSafeBin(raw: string): boolean {
   if (INTERPRETER_LIKE_SAFE_BINS.has(normalized)) {
     return true;
   }
-  return INTERPRETER_LIKE_PATTERNS.some((pattern) => pattern.test(normalized));
+  return VERSIONED_INTERPRETER_PATTERN.test(normalized);
 }
 
-/** Lists normalized interpreter-like safeBins from a configured entry set. */
 export function listInterpreterLikeSafeBins(entries: Iterable<string>): string[] {
   return Array.from(entries)
     .map((entry) => normalizeSafeBinName(entry))
@@ -87,7 +77,6 @@ export function listInterpreterLikeSafeBins(entries: Iterable<string>): string[]
     .toSorted();
 }
 
-/** Merges global and local safe-bin profile fixtures, with local definitions winning. */
 export function resolveMergedSafeBinProfileFixtures(params: {
   global?: ExecSafeBinConfigScope | null;
   local?: ExecSafeBinConfigScope | null;
@@ -103,26 +92,19 @@ export function resolveMergedSafeBinProfileFixtures(params: {
   };
 }
 
-/** Resolves safe-bin names, profiles, trusted dirs, and warning metadata for exec evaluation. */
-export function resolveExecSafeBinRuntimePolicy(params: {
+export async function resolveExecSafeBinRuntimePolicy(params: {
   global?: ExecSafeBinConfigScope | null;
   local?: ExecSafeBinConfigScope | null;
   onWarning?: (message: string) => void;
-}): {
+}): Promise<{
   safeBins: Set<string>;
   safeBinProfiles: Readonly<Record<string, SafeBinProfile>>;
   trustedSafeBinDirs: ReadonlySet<string>;
   unprofiledSafeBins: string[];
   unprofiledInterpreterSafeBins: string[];
-  writableTrustedSafeBinDirs: ReadonlyArray<WritableTrustedSafeBinDir>;
-} {
+}> {
   const safeBins = resolveSafeBins(params.local?.safeBins ?? params.global?.safeBins);
-  const safeBinProfiles = resolveSafeBinProfiles(
-    resolveMergedSafeBinProfileFixtures({
-      global: params.global,
-      local: params.local,
-    }),
-  );
+  const safeBinProfiles = resolveSafeBinProfiles(resolveMergedSafeBinProfileFixtures(params));
   const unprofiledSafeBins = Array.from(safeBins)
     .filter((entry) => !safeBinProfiles[entry])
     .toSorted();
@@ -130,21 +112,16 @@ export function resolveExecSafeBinRuntimePolicy(params: {
     ...normalizeTrustedSafeBinDirs(params.global?.safeBinTrustedDirs),
     ...normalizeTrustedSafeBinDirs(params.local?.safeBinTrustedDirs),
   ];
-  const trustedSafeBinDirs = getTrustedSafeBinDirs({
-    extraDirs: explicitTrustedSafeBinDirs,
-    safeBins: Array.from(safeBins),
-  });
-  const writableTrustedSafeBinDirs = listWritableExplicitTrustedSafeBinDirs(
-    explicitTrustedSafeBinDirs,
-  );
+  const trustedSafeBinDirs =
+    safeBins.size === 0
+      ? new Set<string>()
+      : await getTrustedSafeBinDirs({
+          extraDirs: explicitTrustedSafeBinDirs,
+          safeBins: Array.from(safeBins),
+        });
   if (params.onWarning) {
-    for (const hit of writableTrustedSafeBinDirs) {
-      const scope =
-        hit.worldWritable || hit.groupWritable
-          ? hit.worldWritable
-            ? "world-writable"
-            : "group-writable"
-          : "writable";
+    for (const hit of await listWritableExplicitTrustedSafeBinDirs(explicitTrustedSafeBinDirs)) {
+      const scope = hit.worldWritable ? "world-writable" : "group-writable";
       params.onWarning(
         `exec: safeBinTrustedDirs includes ${scope} directory '${hit.dir}'; remove trust or tighten permissions (for example chmod 755).`,
       );
@@ -156,6 +133,5 @@ export function resolveExecSafeBinRuntimePolicy(params: {
     trustedSafeBinDirs,
     unprofiledSafeBins,
     unprofiledInterpreterSafeBins: listInterpreterLikeSafeBins(unprofiledSafeBins),
-    writableTrustedSafeBinDirs,
   };
 }

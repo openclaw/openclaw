@@ -1,7 +1,9 @@
 import type { Bot } from "grammy";
 import type { Message } from "grammy/types";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import type { SavedRemoteMedia } from "openclaw/plugin-sdk/media-runtime";
+import type * as MediaRuntime from "openclaw/plugin-sdk/media-runtime";
+import type * as ModelsRuntime from "openclaw/plugin-sdk/models-provider-runtime";
 import {
   createChannelIngressQueueForTests,
   resetPluginStateStoreForTests,
@@ -16,15 +18,11 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import type * as SkillRuntime from "openclaw/plugin-sdk/skill-commands-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { afterEach, beforeEach, vi } from "vitest";
+import { afterEach, beforeEach, vi, type Mock } from "vitest";
 import { getOrCreateAccountThrottler } from "./account-throttler.js";
 import { resolveTelegramAccount } from "./accounts.js";
-import { defaultTelegramBotDeps } from "./bot-deps.js";
-import {
-  enqueueTelegramMenuSync,
-  resolveTelegramMenuRemoteOwner,
-} from "./bot-native-command-menu-state.js";
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
 import { createTelegramBot } from "./bot.js";
 import { apiThrottler } from "./bot.runtime.js";
@@ -37,31 +35,55 @@ import {
 } from "./runtime.test-support.js";
 import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
 import { createTelegramTransportIngressMonitor } from "./telegram-ingress-drain-factory.js";
-import { resolveTelegramIngressSpoolDir } from "./telegram-ingress-spool.js";
 import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
 
-const saveRemoteMedia = vi.fn();
-const transcribeFirstAudio = vi.fn<
-  typeof import("openclaw/plugin-sdk/media-runtime").transcribeFirstAudio
->(async (...args) => {
-  const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/media-runtime")>(
-    "openclaw/plugin-sdk/media-runtime",
-  );
-  return await actual.transcribeFirstAudio(...args);
-});
+const {
+  saveRemoteMedia,
+  transcribeFirstAudio,
+  buildModelsProviderData,
+  prepareSkillCommandsForAgents,
+} = vi.hoisted(() => ({
+  saveRemoteMedia: vi.fn<typeof MediaRuntime.saveRemoteMedia>(),
+  transcribeFirstAudio: vi.fn<typeof MediaRuntime.transcribeFirstAudio>(),
+  buildModelsProviderData: vi.fn<typeof ModelsRuntime.buildPreparedModelsProviderData>(),
+  prepareSkillCommandsForAgents: vi.fn<typeof SkillRuntime.prepareSkillCommandsForAgents>(),
+}));
 vi.mock("openclaw/plugin-sdk/media-runtime", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("openclaw/plugin-sdk/media-runtime")>()),
-  saveRemoteMedia: (...args: unknown[]) => saveRemoteMedia(...args),
-  transcribeFirstAudio: (...args: Parameters<typeof transcribeFirstAudio>) =>
-    transcribeFirstAudio(...args),
+  ...(await importOriginal<typeof MediaRuntime>()),
+  saveRemoteMedia,
+  transcribeFirstAudio,
 }));
 const http = useTelegramHttpFixture();
 
 type ReplyResolver = NonNullable<Parameters<typeof dispatchInboundMessage>[0]["replyResolver"]>;
 const replySpy = vi.fn<ReplyResolver>();
-const buildModelsProviderData = vi.fn(defaultTelegramBotDeps.buildModelsProviderData);
-const listSkillCommandsForAgents = vi.fn(defaultTelegramBotDeps.listSkillCommandsForAgents);
 const pendingUpdates = new Set<Promise<void>>();
+const pendingMenuSyncs = new Set<Promise<void>>();
+
+vi.mock("openclaw/plugin-sdk/models-provider-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof ModelsRuntime>()),
+  buildPreparedModelsProviderData: buildModelsProviderData,
+}));
+vi.mock("openclaw/plugin-sdk/skill-commands-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof SkillRuntime>()),
+  prepareSkillCommandsForAgents,
+}));
+vi.mock("./bot-native-command-menu.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./bot-native-command-menu.js")>();
+  return {
+    ...actual,
+    syncTelegramMenuCommands: (params: Parameters<typeof actual.syncTelegramMenuCommands>[0]) => {
+      const pending = actual.syncTelegramMenuCommands(params);
+      pendingMenuSyncs.add(pending);
+      return pending;
+    },
+  };
+});
+
+export async function settleMenuSyncs(): Promise<void> {
+  await Promise.all(pendingMenuSyncs);
+  pendingMenuSyncs.clear();
+}
 
 async function settleUpdates(): Promise<void> {
   while (pendingUpdates.size > 0) {
@@ -69,22 +91,24 @@ async function settleUpdates(): Promise<void> {
   }
 }
 
-export const harness = {
+export const harness: {
+  readonly state: OpenClawTestState;
+  replySpy: Mock<ReplyResolver>;
+  transcribeFirstAudio: typeof transcribeFirstAudio;
+  settleUpdates: typeof settleUpdates;
+  prepareSkillCommandsForAgents: typeof prepareSkillCommandsForAgents;
+  buildModelsProviderData: typeof buildModelsProviderData;
+} = {
   get state() {
     return state;
   },
   replySpy,
   transcribeFirstAudio,
   settleUpdates,
-  listSkillCommandsForAgents,
-  telegramBotDepsForTest: {
-    ...defaultTelegramBotDeps,
-    buildModelsProviderData,
-    listSkillCommandsForAgents,
-  },
+  prepareSkillCommandsForAgents,
+  buildModelsProviderData,
 };
 const bots: Array<{ bot: Bot; abort: AbortController }> = [];
-const menuOwnerIds = new Set<number>();
 export const chat = { id: 42001, type: "private", first_name: "Alice" } as const;
 export const from = { id: 42001, is_bot: false, first_name: "Alice" } as const;
 export const groupChat = {
@@ -142,14 +166,12 @@ export async function createBot(
     commands: { native, text },
     channels: { telegram: { dmPolicy: "open", allowFrom: ["*"], streaming: { mode: "off" } } },
   };
-  // These fixtures admit discrete messages; batching cases retain their authored windows.
   const messages = (cfg.messages ??= {});
   const inbound = (messages.inbound ??= {});
   inbound.debounceMs ??= 0;
   publishTelegramTestConfig(cfg);
   const abort = new AbortController();
   const token = resolveTelegramAccount({ cfg, accountId }).token;
-  // Routing and delivery assertions retain real scheduling without wall-clock pacing.
   getOrCreateAccountThrottler(token, () =>
     apiThrottler({
       global: {},
@@ -157,19 +179,18 @@ export async function createBot(
       out: { maxConcurrent: 1 },
     }),
   );
-  const botInfo = {
-    ...telegramBotInfoForTest,
-    id: resolveTelegramBotUserIdFromToken(token) ?? telegramBotInfoForTest.id,
-    has_topics_enabled: dmTopicsEnabled,
-  };
   const bot = await createTelegramBot({
+    buildContext: buildChannelInboundEventContext,
     token,
-    botInfo,
+    botInfo: {
+      ...telegramBotInfoForTest,
+      id: resolveTelegramBotUserIdFromToken(token) ?? telegramBotInfoForTest.id,
+      has_topics_enabled: dmTopicsEnabled,
+    },
     config: cfg,
     accountId,
     fetchAbortSignal: abort.signal,
     telegramTransport: { fetch, sourceFetch: fetch, close: async () => {} },
-    telegramDeps: harness.telegramBotDepsForTest,
     dispatchReplyFromConfig: (params) =>
       dispatchInboundMessage({ ...params, replyResolver: replySpy }),
   });
@@ -183,7 +204,6 @@ export async function createBot(
     );
     return pending;
   };
-  menuOwnerIds.add(botInfo.id);
   bots.push({ bot, abort });
   return bot;
 }
@@ -191,6 +211,13 @@ export async function createBot(
 export async function admitSpooledUpdate(
   bot: Awaited<ReturnType<typeof createBot>>,
   update: unknown,
+) {
+  return (await admitSpooledUpdates(bot, [update]))[0];
+}
+
+export async function admitSpooledUpdates(
+  bot: Awaited<ReturnType<typeof createBot>>,
+  updates: unknown[],
 ) {
   const runtime = getTelegramRuntime();
   setTelegramRuntime({
@@ -203,17 +230,19 @@ export async function admitSpooledUpdate(
   });
   try {
     const monitor = createTelegramTransportIngressMonitor({
-      spoolDir: resolveTelegramIngressSpoolDir({ accountId: "default" }),
       bot,
       accountId: "default",
       botInfo: bot.botInfo,
     });
     try {
       monitor.start();
-      const admission = await monitor.admit(update);
+      const admissions: Array<Awaited<ReturnType<typeof monitor.admit>>> = [];
+      for (const update of updates) {
+        admissions.push(await monitor.admit(update));
+      }
       await monitor.waitForIdle();
       await monitor.waitForDeferredClaims();
-      return admission;
+      return admissions;
     } finally {
       await monitor.stop();
     }
@@ -223,6 +252,10 @@ export async function admitSpooledUpdate(
 }
 
 let messageId = 10000;
+
+export async function deliverTelegramUpdate(bot: Bot, update: object): Promise<void> {
+  await bot.handleUpdate(await new Response(JSON.stringify(update)).json());
+}
 
 export function nextTelegramTestMessageId(): number {
   return ++messageId;
@@ -279,9 +312,12 @@ beforeEach(async () => {
   };
   replySpy.mockReset().mockResolvedValue({ text: "Test response" });
   transcribeFirstAudio.mockReset();
-  listSkillCommandsForAgents
-    .mockReset()
-    .mockImplementation(defaultTelegramBotDeps.listSkillCommandsForAgents);
+  prepareSkillCommandsForAgents.mockReset().mockImplementation(async (...args) => {
+    const actual = await vi.importActual<typeof SkillRuntime>(
+      "openclaw/plugin-sdk/skill-commands-runtime",
+    );
+    return await actual.prepareSkillCommandsForAgents(...args);
+  });
   buildModelsProviderData.mockReset().mockResolvedValue({
     byProvider: new Map(),
     providers: [],
@@ -295,29 +331,19 @@ beforeEach(async () => {
     path: "/tmp/replied-photo.jpg",
     size: 4,
     contentType: "image/jpeg",
-  } satisfies SavedRemoteMedia);
+  } satisfies MediaRuntime.SavedRemoteMedia);
 });
 
 afterEach(async () => {
-  // A webhook deadline does not cancel handleUpdate; abort its transport before joining.
   for (const { abort } of bots) {
     abort.abort();
   }
   await settleUpdates();
-  for (const botId of menuOwnerIds) {
-    await new Promise<void>((resolve, reject) => {
-      enqueueTelegramMenuSync({
-        ownerKey: resolveTelegramMenuRemoteOwner({ botId }).queueKey,
-        sync: async () => resolve(),
-        onError: reject,
-      });
-    });
-  }
-  menuOwnerIds.clear();
+  await settleMenuSyncs();
   await Promise.all(bots.splice(0).map(({ bot }) => bot.stop()));
   clearRuntimeConfigSnapshot();
   clearTelegramRuntimeForTest();
   resetPluginRuntimeStateForTest();
-  resetPluginStateStoreForTests();
+  resetPluginStateStoreForTests({ closeDatabase: false });
   await state.cleanup();
 });

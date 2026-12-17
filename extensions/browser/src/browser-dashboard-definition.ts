@@ -52,7 +52,6 @@ const boardSnapshotSchema = z.object({
   ),
 });
 
-/** Resolve the current board instance; a saved browser target is never authority. */
 export async function readBrowserDashboardDefinition(
   request: BrowserDashboardRequest,
   defaultProfile = "openclaw",
@@ -72,7 +71,7 @@ export async function readBrowserDashboardDefinition(
   }
   const agentId = parseAgentSessionKey(snapshot.sessionKey)?.agentId;
   if (!agentId) {
-    throw new Error("Board did not return a canonical agent-scoped session identity");
+    throw new Error("Board did not return a full agent-scoped session identity");
   }
   const widget = snapshot.widgets.find((entry) => entry.name === request.name);
   if (
@@ -85,8 +84,6 @@ export async function readBrowserDashboardDefinition(
     return undefined;
   }
   const parsedProps = browserDashboardPropsSchema.safeParse(widget.props);
-  // A successfully read but unusable definition no longer owns its old tab.
-  // Transport and snapshot failures above still retain ownership for recovery.
   if (!parsedProps.success) {
     return undefined;
   }

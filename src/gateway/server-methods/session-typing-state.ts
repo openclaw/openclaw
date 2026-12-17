@@ -1,4 +1,5 @@
-import { listSystemPresence } from "../../infra/system-presence.js";
+import { truncateCodePoints } from "@openclaw/normalization-core/code-points";
+import type { PresenceEntry } from "../../../packages/gateway-protocol/src/schema/snapshot.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { presenceUserKey } from "../../shared/presence-user.js";
 
@@ -6,18 +7,18 @@ export const TYPING_THROTTLE_MS = 1_000;
 export const TYPING_PREVIEW_THROTTLE_MS = 250;
 const TYPING_ACTIVE_TTL_MS = 2_500;
 const MAX_TYPING_THROTTLE_KEYS = 2_048;
-type PendingTypingBroadcast = {
-  signature: string;
-  intervalMs: number;
-  emit: () => boolean;
-};
 type TypingBroadcastState = {
   at: number;
   signature: string;
-  pending?: PendingTypingBroadcast;
+  pending?: {
+    signature: string;
+    intervalMs: number;
+    emit: () => boolean;
+    release?: () => void;
+  };
   timer?: ReturnType<typeof setTimeout>;
 };
-type TypingConnectionState = { updatedAt: number; preview?: string };
+type TypingConnectionState = { updatedAt: number; preview?: string; cursor?: number };
 type TypingConnections = {
   connections: Map<string, TypingConnectionState>;
   timer: ReturnType<typeof setTimeout>;
@@ -30,15 +31,14 @@ type SessionTypingState = {
 
 function clearSessionTypingStateValue(state: SessionTypingState): void {
   for (const entry of state.broadcasts.values()) {
-    if (entry.timer) {
+    entry.pending?.release?.();
+  }
+  for (const entries of [state.broadcasts, state.connections]) {
+    for (const entry of entries.values()) {
       clearTimeout(entry.timer);
     }
+    entries.clear();
   }
-  state.broadcasts.clear();
-  for (const entry of state.connections.values()) {
-    clearTimeout(entry.timer);
-  }
-  state.connections.clear();
 }
 
 const sessionTypingState = resolveGlobalSingleton<SessionTypingState>(
@@ -53,9 +53,12 @@ export function clearSessionTypingState(): void {
   clearSessionTypingStateValue(sessionTypingState);
 }
 
-export function liveViewerIdentities(sessionKeys: ReadonlySet<string>): Set<string> {
+export function liveViewerIdentities(
+  presence: readonly PresenceEntry[],
+  sessionKeys: ReadonlySet<string>,
+): Set<string> {
   return new Set(
-    listSystemPresence().flatMap((entry) =>
+    presence.flatMap((entry) =>
       entry.user?.id && entry.watchedSessions?.some((sessionKey) => sessionKeys.has(sessionKey))
         ? [presenceUserKey(entry.user)]
         : [],
@@ -73,10 +76,8 @@ function rememberTypingBroadcast(key: string, state: TypingBroadcastState): void
   if (!oldestKey) {
     return;
   }
-  const oldest = typingBroadcastState.get(oldestKey);
-  if (oldest?.timer) {
-    clearTimeout(oldest.timer);
-  }
+  typingBroadcastState.get(oldestKey)?.pending?.release?.();
+  clearTimeout(typingBroadcastState.get(oldestKey)?.timer);
   typingBroadcastState.delete(oldestKey);
 }
 
@@ -87,13 +88,18 @@ export function broadcastTypingThrottled(params: {
   intervalMs: number;
   now: number;
   emit: () => boolean;
+  release?: () => void;
 }): boolean {
   const previous = typingBroadcastState.get(params.key);
   if (!previous || params.now - previous.at >= params.intervalMs) {
-    if (previous?.timer) {
-      clearTimeout(previous.timer);
+    clearTimeout(previous?.timer);
+    previous?.pending?.release?.();
+    let emitted: boolean;
+    try {
+      emitted = params.emit();
+    } finally {
+      params.release?.();
     }
-    const emitted = params.emit();
     rememberTypingBroadcast(params.key, {
       at: params.now,
       signature: params.signature,
@@ -102,13 +108,13 @@ export function broadcastTypingThrottled(params: {
   }
 
   if (params.signature === previous.signature && previous.pending?.signature !== params.signature) {
-    if (previous.timer) {
-      clearTimeout(previous.timer);
-    }
+    clearTimeout(previous.timer);
+    previous.pending?.release?.();
     delete previous.pending;
     delete previous.timer;
     if (!params.typing) {
       rememberTypingBroadcast(params.key, previous);
+      params.release?.();
       return false;
     }
   }
@@ -117,7 +123,9 @@ export function broadcastTypingThrottled(params: {
     clearTimeout(previous.timer);
     delete previous.timer;
   }
+  previous.pending?.release?.();
   previous.pending = {
+    release: params.release,
     signature: params.signature,
     intervalMs: params.intervalMs,
     emit: params.emit,
@@ -134,16 +142,25 @@ export function broadcastTypingThrottled(params: {
           at: Date.now(),
           signature: pending.signature,
         } satisfies TypingBroadcastState;
-        pending.emit();
+        try {
+          pending.emit();
+        } finally {
+          pending.release?.();
+        }
         rememberTypingBroadcast(params.key, next);
       },
       params.intervalMs - (params.now - previous.at),
-    );
-    timer.unref?.();
+    ).unref();
     previous.timer = timer;
   }
   rememberTypingBroadcast(params.key, previous);
   return false;
+}
+
+export function normalizeTypingRequestParams(params: Record<string, unknown>) {
+  return typeof params.preview === "string"
+    ? { ...params, preview: truncateCodePoints(params.preview, 400) }
+    : params;
 }
 
 export function updateTypingConnections(params: {
@@ -151,8 +168,9 @@ export function updateTypingConnections(params: {
   connectionId: string;
   typing: boolean;
   preview?: string;
+  cursor?: number;
   now: number;
-}): { typing: boolean; preview?: string } {
+}): { typing: boolean; preview?: string; cursor?: number } {
   let bucket = typingConnections.get(params.key);
   if (!bucket) {
     if (!params.typing) {
@@ -160,16 +178,19 @@ export function updateTypingConnections(params: {
     }
     const timer = setTimeout(() => {
       typingConnections.delete(params.key);
-    }, TYPING_ACTIVE_TTL_MS);
-    timer.unref?.();
+    }, TYPING_ACTIVE_TTL_MS).unref();
     bucket = { connections: new Map(), timer };
   }
   const { connections } = bucket;
   if (params.typing) {
     bucket.timer.refresh();
+    const preview = params.preview?.trim() ? params.preview : undefined;
     connections.set(params.connectionId, {
       updatedAt: params.now,
-      ...(params.preview ? { preview: params.preview } : {}),
+      ...(preview ? { preview } : {}),
+      ...(preview && params.cursor !== undefined
+        ? { cursor: Math.min(params.cursor, preview.length) }
+        : {}),
     });
   } else {
     connections.delete(params.connectionId);
@@ -199,5 +220,9 @@ export function updateTypingConnections(params: {
       typingConnections.delete(oldestKey);
     }
   }
-  return { typing: true, ...(latestPreview?.preview ? { preview: latestPreview.preview } : {}) };
+  return {
+    typing: true,
+    ...(latestPreview?.preview ? { preview: latestPreview.preview } : {}),
+    ...(latestPreview?.cursor !== undefined ? { cursor: latestPreview.cursor } : {}),
+  };
 }

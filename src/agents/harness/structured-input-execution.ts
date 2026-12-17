@@ -43,7 +43,6 @@ type StructuredInputExecutionParams = {
   };
 };
 
-/** Executes one compiled form or URL with shared batching, secret, and fencing semantics. */
 export async function runStructuredInput(
   params: StructuredInputExecutionParams,
 ): Promise<StructuredInputExecutionResult> {
@@ -92,11 +91,7 @@ async function runConfirmation(
     };
   }
   if (result.status !== "answered") {
-    const cancellation = cancellationFor(result, confirmation.subject);
-    if (cancellation.message) {
-      await showStatus(params, cancellation.message);
-    }
-    return cancellation;
+    return cancelInput(params, result, confirmation.subject);
   }
   const answer = result.answers.answers[question.id]?.[0];
   return answer?.toLowerCase() === confirmation.acceptLabel.toLowerCase()
@@ -141,11 +136,7 @@ async function runForm(
       return { status: "cancelled", message: `${subject} was cancelled before commit.` };
     }
     if (result.status !== "answered") {
-      const cancellation = cancellationFor(result, subject);
-      if (cancellation.message) {
-        await showStatus(params, cancellation.message);
-      }
-      return cancellation;
+      return cancelInput(params, result, subject);
     }
     for (const entry of batchFields) {
       answers[entry.question.id] = result.answers.answers[entry.question.id] ?? [];
@@ -175,6 +166,7 @@ function ask(
   batch: number,
   intro: string | undefined,
 ): Promise<QuestionWaitAnswerResult> {
+  const plan = params.input.kind === "ready" ? params.input.plan : undefined;
   return runAgentHarnessGatewayQuestion({
     questions,
     sessionKey: params.sessionKey,
@@ -186,6 +178,7 @@ function ask(
     promptOptions: {
       ...params.promptOptions,
       ...(intro ? { intro } : {}),
+      ...(plan?.kind === "form" && plan.message ? { message: plan.message } : {}),
     },
     signal: params.signal,
     questionId: params.questionId?.(batch),
@@ -196,14 +189,14 @@ function isActive(params: StructuredInputExecutionParams): boolean {
   return params.signal?.aborted !== true && (params.isActive?.() ?? true);
 }
 
-function cancellationFor(
+async function cancelInput(
+  params: StructuredInputExecutionParams,
   result: Exclude<QuestionWaitAnswerResult, { status: "answered" }>,
   subject: string,
-): { status: "cancelled"; message: string } {
-  return {
-    status: "cancelled",
-    message: result.status === "expired" ? `${subject} expired.` : `${subject} was cancelled.`,
-  };
+): Promise<{ status: "cancelled"; message: string }> {
+  const message = result.status === "expired" ? `${subject} expired.` : `${subject} was cancelled.`;
+  await showStatus(params, message);
+  return { status: "cancelled", message };
 }
 
 async function showStatus(params: StructuredInputExecutionParams, message: string): Promise<void> {
@@ -220,7 +213,5 @@ async function showStatus(params: StructuredInputExecutionParams, message: strin
       ...params.promptOptions,
       intro: params.promptOptions?.unsupportedIntro ?? "Input request could not be shown:",
     });
-  } catch {
-    // The protocol response still reports the closed unsupported/declined outcome.
-  }
+  } catch {}
 }

@@ -1,7 +1,6 @@
 import { collectReplyMediaEntries } from "openclaw/plugin-sdk/channel-outbound";
 import { copyReplyPayloadMetadata, type ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 
-// Keep sent-block media out of both delivery fields so outbound planning cannot restore it.
 export function deduplicateBlockSentMedia<
   T extends Pick<ReplyPayload, "mediaUrl" | "mediaUrls" | "text" | "attachments">,
 >(payload: T, sentBlockMediaUrls: ReadonlySet<string>): T | undefined {
@@ -39,8 +38,7 @@ export function trackBlockMedia(
   acceptedMediaUrls: readonly string[],
 ): void {
   for (const { url, sourceUrls } of collectReplyMediaEntries(payload, acceptedMediaUrls)) {
-    sentBlockMediaUrls.add(url);
-    for (const source of sourceUrls ?? []) {
+    for (const source of [url, ...(sourceUrls ?? [])]) {
       sentBlockMediaUrls.add(source);
     }
   }

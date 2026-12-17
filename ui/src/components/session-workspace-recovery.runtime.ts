@@ -1,4 +1,4 @@
-import { readSessionWorkspaceRecoveryRequiredError } from "../../../packages/gateway-protocol/src/index.js";
+import { readSessionWorkspaceRecoveryRequiredError } from "../../../packages/gateway-protocol/src/session-workspace-recovery-error-details.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { ApplicationGatewaySnapshot } from "../app/gateway.ts";
 import { t } from "../i18n/index.ts";
@@ -10,13 +10,11 @@ import { showConfirmDialog } from "./confirm-dialog.ts";
 registerSessionPlacementEnglish();
 
 export function formatBatchSessionRemovalError(error: unknown): string {
-  const message = formatUiError(error);
   return readSessionWorkspaceRecoveryRequiredError(error)
-    ? `${message} ${t("sessionsView.workspaceRecoveryBatchHint")}`
-    : message;
+    ? t("sessionsView.workspaceRecoveryBatchHint")
+    : formatUiError(error);
 }
 
-/** One explicit loss decision and one retry of the already requested removal. */
 export async function withSessionWorkspaceRecovery<T>(params: {
   action: "delete" | "archive";
   session: { key: string; sessionId?: string; label: string; agentId?: string };
@@ -60,6 +58,7 @@ export async function withSessionWorkspaceRecovery<T>(params: {
       authorize();
       const action = params.action === "delete" ? "Delete" : "Archive";
       const confirmed = await showConfirmDialog({
+        title: t("sessionsView.discardWorkspaceTitle"),
         message: t(`sessionsView.discardWorkspace${action}Confirm`, {
           session: params.session.label,
         }),

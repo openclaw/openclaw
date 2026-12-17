@@ -8,12 +8,10 @@ import {
   SecretSurfaceUnavailableError,
 } from "./runtime-degraded-state.js";
 
-/** Runtime owner for one configured media-understanding model entry. */
 export function runtimeMediaModelSecretOwnerId(index: number): string {
   return `media-model:shared:${index}`;
 }
 
-/** Runtime owner for request defaults inherited by one media capability. */
 export function runtimeMediaRequestSecretOwnerId(capability: MediaUnderstandingCapability): string {
   return `media-model:${capability}:request`;
 }
@@ -25,14 +23,8 @@ function modelRequestOverridesPath(entry: MediaUnderstandingModelConfig, path: s
   }
   const segments = tokenizeConcreteConfigPath(path).tokens;
   const field = segments[4];
-  if (field === "auth") {
-    return request.auth !== undefined;
-  }
-  if (field === "tls") {
-    return request.tls !== undefined;
-  }
-  if (field === "proxy") {
-    return request.proxy !== undefined;
+  if (field === "auth" || field === "tls" || field === "proxy") {
+    return request[field] !== undefined;
   }
   const headerKey = segments[5];
   const headerName =
@@ -43,7 +35,6 @@ function modelRequestOverridesPath(entry: MediaUnderstandingModelConfig, path: s
   );
 }
 
-/** Rejects a cold capability request only when the model still inherits its failed field. */
 export function assertRuntimeMediaRequestSecretOwnerAvailable(params: {
   capability: MediaUnderstandingCapability;
   entry: MediaUnderstandingModelConfig;

@@ -3,6 +3,7 @@ import Foundation
 import Synchronization
 import Testing
 
+@Suite(.testWaitLimit)
 @MainActor
 struct DashboardHTTPFixtureTests {
     @Test func `fixtures own distinct loopback endpoints serving inert HTML`() async throws {
@@ -32,7 +33,7 @@ struct DashboardHTTPFixtureTests {
         }
     }
 
-    @Test func `inert responses do not wait for the main actor`() async {
+    @Test func `inert and transport responses do not wait for the main actor`() async {
         // The child owns the actor stall so parallel suites keep their deadlines.
         await #expect(processExitsWith: .success) {
             try await DashboardHTTPFixtureTests.checkResponseWithBlockedMainActor()
@@ -44,15 +45,27 @@ struct DashboardHTTPFixtureTests {
         defer { fixture.stop() }
         let session = Self.makeSession()
         defer { session.invalidateAndCancel() }
-        try Self.receiveWhileBlockingMainActor(fixture: fixture, session: session)
+        try Self.receiveWhileBlockingMainActor(
+            fixture: fixture,
+            session: session,
+            expectedBody: Data(DashboardHTTPFixture.html.utf8))
+
+        let raw = try await DashboardHTTPFixture.start(transportResponseHandler: { _ in
+            .init(data: Data("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nraw".utf8))
+        })
+        defer { raw.stop() }
+        try Self.receiveWhileBlockingMainActor(fixture: raw, session: session, expectedBody: Data("raw".utf8))
     }
 
-    private static func receiveWhileBlockingMainActor(fixture: DashboardHTTPFixture, session: URLSession) throws {
+    private static func receiveWhileBlockingMainActor(
+        fixture: DashboardHTTPFixture,
+        session: URLSession,
+        expectedBody: Data) throws
+    {
         let completed = DispatchSemaphore(value: 0)
-        let servedHTML = Mutex(false)
-        let expectedBody = Data(DashboardHTTPFixture.html.utf8)
+        let servedResponse = Mutex(false)
         let task = session.dataTask(with: fixture.url()) { data, response, error in
-            servedHTML.withLock {
+            servedResponse.withLock {
                 $0 = error == nil && (response as? HTTPURLResponse)?.statusCode == 200 && data == expectedBody
             }
             completed.signal()
@@ -60,7 +73,7 @@ struct DashboardHTTPFixtureTests {
         task.resume()
         // No actor suspension: accept/read/write must finish on the transport queue.
         try #require(completed.wait(timeout: .now() + 5) == .success)
-        #expect(servedHTML.withLock { $0 })
+        #expect(servedResponse.withLock { $0 })
     }
 
     private static func makeSession() -> URLSession {
@@ -96,9 +109,8 @@ struct DashboardHTTPFixtureTests {
         }
         try #require(connected == 0 || errno == EINPROGRESS)
         var writable = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
-        let connectDeadline = ContinuousClock.now + .seconds(2)
-        while poll(&writable, 1, 0) == 0, ContinuousClock.now < connectDeadline {
-            try await Task.sleep(for: .milliseconds(10))
+        try await TestWait.state("writable fixture socket") {
+            poll(&writable, 1, 0) != 0
         }
         try #require(writable.revents & Int16(POLLOUT) != 0)
         let partialHeader = Array("GET /pending HTTP/1.1\r\n".utf8)
@@ -107,17 +119,16 @@ struct DashboardHTTPFixtureTests {
 
         fixture.stop()
         fixture.stop()
-        let deadline = ContinuousClock.now + .seconds(2)
         var byte: UInt8 = 0
         var closed = false
-        while ContinuousClock.now < deadline {
+        try await TestWait.state("closed fixture client") {
             let received = Darwin.recv(descriptor, &byte, 1, 0)
             if received == 0 || (received == -1 && errno == ECONNRESET) {
                 closed = true
-                break
+                return true
             }
             try #require(received == -1 && (errno == EAGAIN || errno == EWOULDBLOCK))
-            try await Task.sleep(for: .milliseconds(10))
+            return false
         }
         #expect(closed)
 
@@ -134,8 +145,8 @@ struct DashboardHTTPFixtureTests {
         if errno == ECONNREFUSED { return }
         try #require(errno == EINPROGRESS)
         var probeEvents = pollfd(fd: probe, events: Int16(POLLOUT), revents: 0)
-        while poll(&probeEvents, 1, 0) == 0, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
+        try await TestWait.state("refused fixture reconnection") {
+            poll(&probeEvents, 1, 0) != 0
         }
         try #require(probeEvents.revents != 0)
         var socketError: Int32 = 0

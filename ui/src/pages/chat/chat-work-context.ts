@@ -1,4 +1,5 @@
 import type { ChatWorkContext } from "../../../../packages/gateway-protocol/src/chat-work-context.js";
+import { registerListener } from "../../../../src/shared/listeners.js";
 import { isSessionRouteId } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import {
@@ -28,7 +29,6 @@ function contextStore(context: object): WorkContextStore {
   return store;
 }
 
-/** Only visible work panes publish; the Home dock must never describe itself. */
 export function publishChatWorkContext(
   context: object,
   pane: object,
@@ -49,9 +49,7 @@ export function publishChatWorkContext(
 }
 
 export function subscribeChatWorkContext(context: object, listener: () => void): () => void {
-  const { listeners } = contextStore(context);
-  listeners.add(listener);
-  return () => listeners.delete(listener);
+  return registerListener(contextStore(context).listeners, listener);
 }
 
 export function buildHomeWorkContext(
@@ -70,7 +68,6 @@ export function buildHomeWorkContext(
   };
   const identity = resolveUiConversationIdentity(defaults, sessionKey);
   const row = context.sessions.state.result?.sessions.find((candidate) =>
-    // Keep the route's explicit agent: normalizing its main alias to bare global loses that owner.
     uiConversationMatches(defaults, sessionKey, candidate.key, candidate.agentId),
   );
   const agent = defaults.agentsList?.agents.find((candidate) => candidate.id === identity.agentId);

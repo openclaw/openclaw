@@ -1,4 +1,4 @@
-import { isDeepStrictEqual } from "node:util";
+import type { AgentHarnessSessionForkFailureCode } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   readVisibleSessionTranscriptMessageEntries,
   type SessionTranscriptMessageEntry,
@@ -14,17 +14,10 @@ import {
 } from "./transcript-mirror-attestation.js";
 import { readMirrorIdentity, readUpstreamUserText } from "./upstream-prompt-provenance.js";
 
-type CodexUpstreamForkBoundaryFailureCode =
-  | "steer-message"
-  | "in-progress-turn"
-  | "drift-mismatch"
-  | "upstream-unavailable";
+type CodexUpstreamForkBoundaryFailureCode = AgentHarnessSessionForkFailureCode;
 
 type CodexUpstreamForkBoundary = {
   beforeTurnId: string;
-  /** Baseline for the forked thread: the last retained turn (null when the cut is
-   * before the first turn), so the upstream monitor does not replay retained
-   * history as fresh external activity. */
   lastRetainedTurnId: string | null;
 };
 
@@ -37,10 +30,12 @@ export type CodexUpstreamForkBoundaryResult =
         thread: CodexThread;
         turns: CodexTurn[];
         prefix: SessionTranscriptMessageEntry[];
-        assertUnchanged: () => Promise<void>;
       };
     }
   | { ok: false; code: CodexUpstreamForkBoundaryFailureCode; message: string };
+
+const IN_PROGRESS_TURN_MESSAGE =
+  "This Codex turn is still in progress. Wait for it to finish, then try forking again.";
 
 const TURN_PAGE_LIMIT = 100;
 
@@ -58,18 +53,12 @@ function textOnlyMessage(content: unknown): string | undefined {
   if (!Array.isArray(content)) {
     return undefined;
   }
-  // Non-text blocks (images/attachments) have no canonical cross-system identity;
-  // undefined marks the message unverifiable so boundary resolution fails closed.
   const texts: string[] = [];
   for (const block of content) {
-    if (!block || typeof block !== "object" || Array.isArray(block)) {
+    if (!isRecord(block) || block.type !== "text" || typeof block.text !== "string") {
       return undefined;
     }
-    const typed = block as { type?: unknown; text?: unknown };
-    if (typed.type !== "text" || typeof typed.text !== "string") {
-      return undefined;
-    }
-    texts.push(typed.text);
+    texts.push(block.text);
   }
   return texts.join("\n");
 }
@@ -90,14 +79,11 @@ function resolveCodexUpstreamForkBoundaryFromTurns(params: {
       userMessagesInTurn += 1;
       const local = params.localPrefix[localIndex];
       const identity = local && readMirrorIdentity(local.message);
-      // Imports retain a bounded tail. Locate its recorded start before checking
-      // content omitted from that mirror; repeated text cannot identify the boundary.
       const matchesIdentity =
         identity === `${turn.id}:${item.id}` || (!isSteer && identity === `${turn.id}:prompt`);
       if (!matchedPrefix && !matchesIdentity) {
         continue;
       }
-      // Display placeholders are not evidence of attachment identity.
       const nativeText = textOnlyMessage(item.content);
       if (nativeText === undefined) {
         return failure(
@@ -106,8 +92,6 @@ function resolveCodexUpstreamForkBoundaryFromTurns(params: {
         );
       }
       const upstreamText = local && readUpstreamUserText(local.message);
-      // Harness evidence binds the complete submitted text, not the trimmed/truncated
-      // display projection that legacy imported mirrors retain.
       const text = upstreamText ? nativeText : projectCodexUserItemText(item);
       if (!text) {
         continue;
@@ -116,8 +100,6 @@ function resolveCodexUpstreamForkBoundaryFromTurns(params: {
       const localText = textOnlyMessage(
         local && "content" in local.message ? local.message.content : undefined,
       );
-      // Harness prompts carry the sent text separately from the display text.
-      // Its existing attestation must still bind both, or a local edit could pass drift checks.
       const upstreamPromptVerified =
         !upstreamText ||
         (local?.message.role === "user" &&
@@ -145,14 +127,8 @@ function resolveCodexUpstreamForkBoundaryFromTurns(params: {
         );
       }
       if (turn.status === "inProgress") {
-        return failure(
-          "in-progress-turn",
-          "This Codex turn is still in progress. Wait for it to finish, then try forking again.",
-        );
+        return failure("in-progress-turn", IN_PROGRESS_TURN_MESSAGE);
       }
-      // beforeTurnId at the first turn yields a valid empty-history fork upstream
-      // (codex-rs thread_fork_inner has no minimum-turn guard), matching the empty
-      // local mirror prefix.
       const retained = turnIndex > 0 ? params.turns[turnIndex - 1] : undefined;
       return {
         ok: true,
@@ -177,8 +153,6 @@ export async function listCodexUpstreamTurns(
   const seenCursors = new Set<string>();
   let cursor: string | undefined;
   for (;;) {
-    // Codex hydrates full turn items for both history modes; boundary validation
-    // needs their recorded message identities, not the native storage layout.
     const page = await control.listTurnPage({
       threadId,
       limit: TURN_PAGE_LIMIT,
@@ -235,8 +209,6 @@ export async function resolveCodexUpstreamForkBoundary(params: {
         readCodexMirrorSourceFingerprint(entry.message),
       );
     };
-    // Root S may no longer exist. Only original imported targets depend on S;
-    // retained ancestor turn identities are verified against current canonical C.
     const canonical = Boolean(params.canonicalThreadId && !isOriginal(target));
     const threadId = canonical ? params.canonicalThreadId! : params.threadId;
     const thread = await params.control.readThread(threadId, false);
@@ -285,8 +257,6 @@ export async function resolveCodexUpstreamForkBoundary(params: {
         "The local display prefix exceeds the safe fork-copy limit. Use native Codex to fork this conversation.",
       );
     }
-    const frozen = structuredClone(selected);
-    const prefix = frozen.slice(0, -1);
     return resolved.ok
       ? {
           ...resolved,
@@ -298,38 +268,7 @@ export async function resolveCodexUpstreamForkBoundary(params: {
                 canonical: {
                   thread,
                   turns,
-                  prefix,
-                  assertUnchanged: async () => {
-                    const current = await readVisibleSessionTranscriptMessageEntries(params);
-                    const index = current.findIndex((entry) => entry.entryId === params.entryId);
-                    if (index < 0 || !isDeepStrictEqual(current.slice(0, index + 1), frozen)) {
-                      throw new Error("The local Codex fork prefix changed during initialization");
-                    }
-                    const currentThread = await params.control.readThread(threadId, false);
-                    assertCodexThreadAcceptsDirectInput(currentThread);
-                    if (
-                      currentThread.id !== thread.id ||
-                      currentThread.path !== thread.path ||
-                      currentThread.cwd !== thread.cwd ||
-                      currentThread.historyMode !== thread.historyMode ||
-                      currentThread.model !== thread.model ||
-                      currentThread.modelProvider !== thread.modelProvider ||
-                      currentThread.status?.type === "active"
-                    ) {
-                      throw new Error("The canonical Codex source changed during initialization");
-                    }
-                    const currentTurns = await listCodexUpstreamTurns(params.control, threadId);
-                    const cut = turns.findIndex(
-                      (turn) => turn.id === resolved.boundary.beforeTurnId,
-                    );
-                    if (
-                      !isDeepStrictEqual(currentTurns.slice(0, cut + 1), turns.slice(0, cut + 1))
-                    ) {
-                      throw new Error(
-                        "The canonical Codex fork boundary changed during initialization",
-                      );
-                    }
-                  },
+                  prefix: displayPrefix,
                 },
               }
             : {}),
@@ -341,24 +280,4 @@ export async function resolveCodexUpstreamForkBoundary(params: {
       "The Codex thread could not be read. Check that Codex is available, then try again.",
     );
   }
-}
-
-export function precheckCodexUpstreamForkBoundary(params: {
-  boundary: CodexUpstreamForkBoundary;
-  turns: readonly CodexTurn[];
-}): CodexUpstreamForkBoundaryResult {
-  const target = params.turns.find((turn) => turn.id === params.boundary.beforeTurnId);
-  if (!target) {
-    return failure(
-      "upstream-unavailable",
-      "The Codex thread changed before it could be forked. Refresh the session and try again.",
-    );
-  }
-  if (target.status === "inProgress") {
-    return failure(
-      "in-progress-turn",
-      "This Codex turn is still in progress. Wait for it to finish, then try forking again.",
-    );
-  }
-  return { ok: true, boundary: params.boundary };
 }

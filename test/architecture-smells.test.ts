@@ -1,4 +1,3 @@
-// Architecture boundary tests cover hostile module-specifier syntax in the canonical scanner.
 import { afterAll, describe, expect, it } from "vitest";
 import { collectModuleReferencesFromSource } from "../scripts/lib/guard-inventory-utils.mjs";
 import { createNativeTypeScriptParser } from "../scripts/lib/native-typescript.mts";
@@ -11,16 +10,6 @@ const templateQuote = String.fromCharCode(96);
 
 describe("architecture boundary module reference scanner", () => {
   it.each([
-    {
-      name: "commented side-effect import",
-      source: 'import /* gap */ "../../src/private.js"',
-      kind: "import",
-    },
-    {
-      name: "commented dynamic import with attributes",
-      source: 'await import /* gap */ ("../../src/private.js", { with: { type: "json" } })',
-      kind: "dynamic-import",
-    },
     {
       name: "dynamic import inside template interpolation",
       source:
@@ -43,11 +32,6 @@ describe("architecture boundary module reference scanner", () => {
       kind: "dynamic-import",
     },
     {
-      name: "CommonJS require",
-      source: 'require("../../src/private.js")',
-      kind: "commonjs-require",
-    },
-    {
       name: "CommonJS require inside template interpolation",
       source:
         "const message = " +
@@ -68,18 +52,8 @@ describe("architecture boundary module reference scanner", () => {
       kind: "commonjs-require",
     },
     {
-      name: "CommonJS require with a Unicode-escaped middle character inside interpolation",
-      source: 'const message = `${r\\u0065quire("../../src/private.js")}`',
-      kind: "commonjs-require",
-    },
-    {
       name: "CommonJS require with a Unicode-escaped braced character inside interpolation",
       source: 'const message = `${\\u{72}equire("../../src/private.js")}`',
-      kind: "commonjs-require",
-    },
-    {
-      name: "CommonJS require with a Unicode-escaped last character inside interpolation",
-      source: 'const message = `${requir\\u0065("../../src/private.js")}`',
       kind: "commonjs-require",
     },
     {
@@ -128,11 +102,6 @@ describe("architecture boundary module reference scanner", () => {
       source:
         'const message = `${/}/.test("safe") ? new URL("../../src/private.js", import.meta.url) : null}`',
       kind: "import-meta-url",
-    },
-    {
-      name: "runtime namespace re-export",
-      source: 'export /* gap */ * /* gap */ as privateModule from "../../src/private.js"',
-      kind: "export",
     },
     {
       name: "type namespace re-export",

@@ -1,4 +1,3 @@
-// Provider setup cold-import tests guard provider setup paths against runtime-heavy imports.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,7 +17,6 @@ const coldProviderSetupFiles = [
 const forbiddenRuntimeImports = [
   "providers.runtime.js",
   "provider-wizard.js",
-  "provider-flow.runtime.js",
   "provider-auth-choice.runtime.js",
 ] as const;
 

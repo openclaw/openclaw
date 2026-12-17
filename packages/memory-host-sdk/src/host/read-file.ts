@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import {
   resolveMemoryHostAgentContextLimits,
   resolveMemoryHostAgentWorkspaceDir,
@@ -14,15 +15,10 @@ import {
   normalizeExtraMemoryPathEntries,
 } from "./internal.js";
 import { getAgentWorkspaceAccess } from "./openclaw-runtime-workspace.js";
-import {
-  buildMemoryReadResult,
-  DEFAULT_MEMORY_READ_LINES,
-  type MemoryReadResult,
-} from "./read-file-shared.js";
+import { buildMemoryReadResult, type MemoryReadResult } from "./read-file-shared.js";
 import { retryTransientMemoryRead } from "./read-retry.js";
+import { currentMemoryReadObserver } from "./read-source.js";
 import type { MemoryExtraPath } from "./types.js";
-
-// Secure markdown memory-file reader for workspace and configured extra paths.
 
 function memoryPathNotAllowed(): Error {
   return Object.assign(new Error("path is not an allowed Markdown memory file"), {
@@ -30,7 +26,6 @@ function memoryPathNotAllowed(): Error {
   });
 }
 
-/** Read a validated memory markdown file from workspace or configured extra paths. */
 export async function readMemoryFile(params: {
   workspaceDir: string;
   extraPaths?: MemoryExtraPath[];
@@ -57,49 +52,57 @@ export async function readMemoryFile(params: {
       maxBytes: Infinity,
       symlinks: allowedWorkspace ? "follow-parents-within-root" : "reject",
     });
-    let content: string;
+    let read: Awaited<ReturnType<typeof filesystem.read>>;
     try {
-      content = (
-        await retryTransientMemoryRead(async () => {
-          try {
-            return await filesystem.read(`./${path.relative(directory, absPath)}`);
-          } catch (err) {
-            // Keep read-time I/O errors visible to the existing retry predicate.
-            if (
-              err instanceof Error &&
-              "code" in err &&
-              err.code === "outside-workspace" &&
-              err.cause instanceof Error &&
-              "code" in err.cause &&
-              !isFileMissingError(err.cause) &&
-              err.cause.code !== "ELOOP"
-            ) {
-              throw err.cause;
-            }
-            throw err;
+      read = await retryTransientMemoryRead(async () => {
+        try {
+          return await filesystem.read(`./${path.relative(directory, absPath)}`);
+        } catch (err) {
+          if (
+            err instanceof Error &&
+            "code" in err &&
+            (err.code === "outside-workspace" || err.code === "permission-denied") &&
+            err.cause instanceof Error &&
+            "code" in err.cause &&
+            !isFileMissingError(err.cause) &&
+            err.cause.code !== "ELOOP"
+          ) {
+            throw err.cause;
           }
-        }, `read memory file ${absPath}`)
-      ).buffer.toString("utf-8");
+          throw err;
+        }
+      }, `read memory file ${absPath}`);
     } catch (err) {
       const code = err && typeof err === "object" && "code" in err ? err.code : undefined;
       if (code === "not-file") {
         throw new Error("path must be a regular file", { cause: err });
       }
-      // Missing leaves return not_found; non-directory extra-path parents are not authorized.
       if (code !== "ENOTDIR" && (isFileMissingError(err) || code === "path-mismatch")) {
         return notFound();
       }
       throw err;
     }
-    return buildMemoryReadResult({
-      content,
+    const result = buildMemoryReadResult({
+      content: read.buffer.toString("utf-8"),
       relPath,
       from: params.from,
       lines: params.lines,
-      defaultLines: params.defaultLines ?? DEFAULT_MEMORY_READ_LINES,
+      defaultLines: params.defaultLines,
       maxChars: params.maxChars,
       suggestReadFallback: allowedWorkspace,
     });
+    const observe = currentMemoryReadObserver();
+    if (observe && result.text && inWorkspace) {
+      const workspaceRoot = allowedWorkspace
+        ? filesystem.rootReal
+        : await fs.realpath(params.workspaceDir);
+      observe({
+        workspaceDir: params.workspaceDir,
+        relativePath: path.relative(workspaceRoot, read.realPath).replaceAll(path.sep, "/"),
+        fileHash: sha256Hex(read.buffer),
+      });
+    }
+    return result;
   };
   if (allowedWorkspace) {
     if (!absPath.endsWith(".md")) {
@@ -146,7 +149,6 @@ export async function readMemoryFile(params: {
           code !== "symlink" &&
           code !== "outside-workspace"
         ) {
-          // Another configured root may still authorize this file.
           additionalPathError ??= err;
         }
       }
@@ -155,7 +157,6 @@ export async function readMemoryFile(params: {
   throw additionalPathError ?? memoryPathNotAllowed();
 }
 
-/** Resolve agent memory config and read one memory file for that agent. */
 export async function readAgentMemoryFile(params: {
   cfg: OpenClawConfig;
   agentId: string;

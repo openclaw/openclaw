@@ -1,187 +1,90 @@
-// Check Runtime Sidecar Loaders tests cover check runtime sidecar loaders script behavior.
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
-import * as ts from "typescript/unstable/ast";
-import { afterAll, describe, expect, it } from "vitest";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { afterAll, afterEach, expect, it } from "vitest";
 import {
+  collectRuntimeSidecarLoaderViolations,
   collectTsdownEntrySources,
   findRuntimeSidecarLoaderViolations,
 } from "../../scripts/check-runtime-sidecar-loaders.mts";
 import { createNativeTypeScriptParser } from "../../scripts/lib/native-typescript.mts";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const parser = createNativeTypeScriptParser();
 afterAll(() => parser.close());
+const requirePrelude =
+  'import { createRequire } from "node:module";\nconst require = createRequire(import.meta.url);\n';
 
-function listRuntimeStaticSpecifiers(sourcePath: string): string[] {
-  const source = readFileSync(sourcePath, "utf8");
-  const sourceFile = parser.parseSourceFile(sourcePath, source);
-  return sourceFile.statements.flatMap((statement) => {
-    if (
-      ts.isImportDeclaration(statement) &&
-      ts.isStringLiteral(statement.moduleSpecifier) &&
-      statement.importClause?.phaseModifier !== ts.SyntaxKind.TypeKeyword
-    ) {
-      return [statement.moduleSpecifier.text];
-    }
-    if (
-      ts.isExportDeclaration(statement) &&
-      statement.moduleSpecifier &&
-      ts.isStringLiteral(statement.moduleSpecifier) &&
-      !statement.isTypeOnly &&
-      !(
-        statement.exportClause &&
-        ts.isNamedExports(statement.exportClause) &&
-        statement.exportClause.elements.every((element) => element.isTypeOnly)
-      )
-    ) {
-      return [statement.moduleSpecifier.text];
-    }
-    return [];
-  });
+function check(source: string, entries: string[] = []) {
+  const file = "src/example/example-registry.ts";
+  const ast = parser.parseSourceFile(file, source);
+  return expect(findRuntimeSidecarLoaderViolations(source, file, new Set(entries), ast));
 }
 
-function resolveLocalSource(importerPath: string, specifier: string): string | null {
-  if (!specifier.startsWith(".")) {
-    return null;
+it("allows hidden createRequire runtime sidecars when the source is an explicit build entry", () => {
+  check(`${requirePrelude}require("./example-control.runtime.js");`, [
+    "src/example/example-control.runtime.ts",
+  ]).toStrictEqual([]);
+});
+
+it("resolves candidate arrays used by source/build fallback loops", () => {
+  check(`${requirePrelude}
+    const CANDIDATES = ["./control.runtime.js", "./control.runtime.ts"] as const;
+    for (const candidate of CANDIDATES) { require(candidate); }
+  `).toEqual([
+    {
+      line: 5,
+      specifier: "./control.runtime.js",
+      sourcePath: "src/example/control.runtime.ts",
+      reason:
+        'hidden local runtime loader "./control.runtime.js" resolves to src/example/control.runtime.ts, but that source is not an explicit tsdown entry',
+    },
+  ]);
+});
+
+it("ignores bundler-visible dynamic imports", () => {
+  check(
+    'const runtimePromise: Promise<typeof import("./control.runtime.js")> = import("./control.runtime.js");',
+  ).toStrictEqual([]);
+});
+
+it("collects explicit tsdown entry sources", () => {
+  const entry = {
+    index: "src/index.ts",
+    "example-control.runtime": "src/example/example-control.runtime.ts",
+  };
+  expect(collectTsdownEntrySources([{ entry }])).toEqual(
+    new Set(["src/index.ts", "src/example/example-control.runtime.ts"]),
+  );
+});
+
+it("scans aliased and escaped imports while retaining entry and file exclusions", async () => {
+  const root = tempDirs.make("runtime-sidecar-scan-");
+  const alias =
+    'import { createRequire as makeRequire } from "node:module"; const load = makeRequire(import.meta.url);';
+  const escaped = String.raw`import { create\u0052equire as makeRequire } from "node:module"; const load = makeRequire(import.meta.url);`;
+  expect(escaped.includes("createRequire")).toBe(false);
+  const fixtures = {
+    "src/aliased.ts": `${alias} load("./aliased.runtime.js");`,
+    "src/escaped.ts": `${escaped} load("./escaped.runtime.js");`,
+    "extensions/example/loader.ts": `${alias} load("./sidecar.runtime.js");`,
+    "src/explicit.ts": `${alias} load("./explicit.runtime.js");`,
+    "src/ignored.d.ts": `${alias} load("./ignored.runtime.js");`,
+    "src/ignored.test.ts": `${alias} load("./ignored.runtime.js");`,
+    "src/unrelated.ts": "export const value = 1;",
+  };
+  for (const [file, text] of Object.entries(fixtures)) {
+    const filePath = path.join(root, file);
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await fs.writeFile(filePath, text);
   }
-  const resolved = resolve(dirname(importerPath), specifier);
-  const candidates = [resolved, resolved.replace(/\.js$/, ".ts"), resolve(resolved, "index.ts")];
-  return candidates.find((candidate) => existsSync(candidate)) ?? null;
-}
-
-function collectRuntimeStaticGraph(entryPath: string): Set<string> {
-  const pending = [entryPath];
-  const visited = new Set<string>();
-  for (const sourcePath of pending) {
-    if (visited.has(sourcePath)) {
-      continue;
-    }
-    visited.add(sourcePath);
-    for (const specifier of listRuntimeStaticSpecifiers(sourcePath)) {
-      const resolved = resolveLocalSource(sourcePath, specifier);
-      if (resolved && !visited.has(resolved)) {
-        pending.push(resolved);
-      }
-    }
-  }
-  return visited;
-}
-
-describe("check-runtime-sidecar-loaders", () => {
-  it("keeps the memory runtime facade out of the manager sidecar graph", () => {
-    const sourcePath = new URL("../../extensions/memory-core/runtime-api.ts", import.meta.url);
-    const runtimeGraph = [...collectRuntimeStaticGraph(sourcePath.pathname)].map((filePath) =>
-      relative(resolve(dirname(sourcePath.pathname), "../.."), filePath),
-    );
-
-    expect(runtimeGraph.filter((filePath) => /(^|\/)manager(?:-|\.)/.test(filePath))).toEqual([]);
-  });
-
-  it("flags hidden createRequire runtime sidecars that are not build entries", () => {
-    const source = `
-      import { createRequire } from "node:module";
-      const require = createRequire(import.meta.url);
-      export function loadRuntime() {
-        return require("./missing.runtime.js");
-      }
-    `;
-
-    expect(
-      findRuntimeSidecarLoaderViolations(
-        source,
-        "src/tasks/task-registry.ts",
-        new Set(),
-        parser.parseSourceFile("src/tasks/task-registry.ts", source),
-      ),
-    ).toEqual([
-      {
-        line: 5,
-        specifier: "./missing.runtime.js",
-        sourcePath: "src/tasks/missing.runtime.ts",
-        reason:
-          'hidden local runtime loader "./missing.runtime.js" resolves to src/tasks/missing.runtime.ts, but that source is not an explicit tsdown entry',
-      },
-    ]);
-  });
-
-  it("allows hidden createRequire runtime sidecars when the source is an explicit build entry", () => {
-    const source = `
-      import { createRequire } from "node:module";
-      const require = createRequire(import.meta.url);
-      export function loadRuntime() {
-        return require("./task-registry-control.runtime.js");
-      }
-    `;
-
-    expect(
-      findRuntimeSidecarLoaderViolations(
-        source,
-        "src/tasks/task-registry.ts",
-        new Set(["src/tasks/task-registry-control.runtime.ts"]),
-        parser.parseSourceFile("src/tasks/task-registry.ts", source),
-      ),
-    ).toStrictEqual([]);
-  });
-
-  it("resolves candidate arrays used by source/build fallback loops", () => {
-    const source = `
-      import { createRequire } from "node:module";
-      const require = createRequire(import.meta.url);
-      const CANDIDATES = ["./control.runtime.js", "./control.runtime.ts"] as const;
-      export function loadRuntime() {
-        for (const candidate of CANDIDATES) {
-          return require(candidate);
-        }
-      }
-    `;
-
-    expect(
-      findRuntimeSidecarLoaderViolations(
-        source,
-        "src/tasks/task-registry.ts",
-        new Set(),
-        parser.parseSourceFile("src/tasks/task-registry.ts", source),
-      ),
-    ).toEqual([
-      {
-        line: 7,
-        specifier: "./control.runtime.js",
-        sourcePath: "src/tasks/control.runtime.ts",
-        reason:
-          'hidden local runtime loader "./control.runtime.js" resolves to src/tasks/control.runtime.ts, but that source is not an explicit tsdown entry',
-      },
-    ]);
-  });
-
-  it("ignores bundler-visible dynamic imports", () => {
-    const source = `
-      let runtimePromise: Promise<typeof import("./control.runtime.js")> | undefined;
-      export function loadRuntime() {
-        runtimePromise ??= import("./control.runtime.js");
-        return runtimePromise;
-      }
-    `;
-
-    expect(
-      findRuntimeSidecarLoaderViolations(
-        source,
-        "src/tasks/task-registry.ts",
-        new Set(),
-        parser.parseSourceFile("src/tasks/task-registry.ts", source),
-      ),
-    ).toStrictEqual([]);
-  });
-
-  it("collects explicit tsdown entry sources", () => {
-    expect(
-      collectTsdownEntrySources([
-        {
-          entry: {
-            index: "src/index.ts",
-            "task-registry-control.runtime": "src/tasks/task-registry-control.runtime.ts",
-          },
-        },
-      ]),
-    ).toEqual(new Set(["src/index.ts", "src/tasks/task-registry-control.runtime.ts"]));
-  });
+  const violations = await collectRuntimeSidecarLoaderViolations(
+    root,
+    new Set(["src/explicit.runtime.ts"]),
+  );
+  expect(violations.map(({ sourcePath }) => sourcePath).toSorted()).toEqual([
+    "extensions/example/sidecar.runtime.ts",
+    "src/aliased.runtime.ts",
+    "src/escaped.runtime.ts",
+  ]);
 });

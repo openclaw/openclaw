@@ -37,3 +37,12 @@ export function resolveSessionSkillResourceMounts(): ResourceContext["mounts"] |
   context?.assertCurrent();
   return context?.mounts;
 }
+
+export function resolveSessionSkillResourceCatalog(mounts?: ResourceContext["mounts"]) {
+  const context = resources.getStore();
+  if (!context || mounts !== context.mounts) {
+    return undefined;
+  }
+  context.assertCurrent();
+  return context;
+}

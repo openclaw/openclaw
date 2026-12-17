@@ -75,20 +75,8 @@ type SetupOptions = {
   onProgress?: (message: string) => void;
 };
 
-/** Filesystem setup has one owner; callers retain their documented output projections. */
 export async function observeBrowserExtensionSetup(
-  options: Pick<
-    SetupOptions,
-    | "action"
-    | "bundledDir"
-    | "pluginRoot"
-    | "waitMs"
-    | "requestStoreInstall"
-    | "signal"
-    | "onProgress"
-    | "profile"
-    | "nativeHostExecutable"
-  > & {
+  options: Omit<SetupOptions, "cfg"> & {
     requireCurrentLaunchContext?: boolean;
     expectedRegistrations?: BrowserExtensionStatus["registrations"];
   },
@@ -96,14 +84,7 @@ export async function observeBrowserExtensionSetup(
   options.signal?.throwIfAborted();
   return options.action === "install"
     ? installChromeExtensionBootstrap({ ...options, browserProfile: options.profile })
-    : browserExtensionStatus({
-        bundledDir: options.bundledDir,
-        pluginRoot: options.pluginRoot,
-        browserProfile: options.profile,
-        nativeHostExecutable: options.nativeHostExecutable,
-        signal: options.signal,
-        requireCurrentLaunchContext: options.requireCurrentLaunchContext,
-      });
+    : browserExtensionStatus({ ...options, browserProfile: options.profile });
 }
 
 async function resolveWindowsSetupSelection(
@@ -177,7 +158,6 @@ async function resolveWindowsSetupSelection(
       if (kind === "matching") {
         break;
       }
-      // A disappearance, drift, foreign mode or unknown observation is not another candidate.
       if (kind !== "conflict") {
         throw blocked();
       }
@@ -195,8 +175,6 @@ async function resolveWindowsSetupSelection(
   ) {
     throw blocked();
   }
-  // Reobserve the same selection before relay access or the single mutation.
-  // The C# owner still revalidates under its mutation lock; never retry a mutation.
   const confirmed = await inspect(profile);
   const confirmation = windowsManagementObservation(confirmed.registrations);
   if (
@@ -211,15 +189,11 @@ async function resolveWindowsSetupSelection(
   return { observed: confirmed, profile };
 }
 
-/** Native bootstrap, not the UI, transfers the host-local key to the origin-locked extension. */
 export async function runBrowserExtensionSetup(
   input: SetupOptions,
 ): Promise<BrowserExtensionSetupResult> {
   let options = { ...input, requireCurrentLaunchContext: true };
   options.signal?.throwIfAborted();
-  // Share the existing 60-second management budget across discovery and the
-  // selected operation, rather than granting every candidate another minute.
-  // POSIX never consumes this signal and retains its existing behavior.
   const windowsBudget = AbortSignal.timeout(60_000);
   const windowsSignal = options.signal
     ? AbortSignal.any([options.signal, windowsBudget])
@@ -228,8 +202,6 @@ export async function runBrowserExtensionSetup(
     options = { ...options, signal: windowsSignal };
   }
   const resolved = resolveBrowserConfig(options.cfg.browser, options.cfg);
-  // Omission is not a request to replace an owned launcher selection. Native
-  // adapters have no profile picker; resolve their saved local selection before effects.
   let observed =
     options.profile === undefined || options.action !== "install"
       ? await observeBrowserExtensionSetup({ ...options, action: "inspect" })
@@ -274,10 +246,6 @@ export async function runBrowserExtensionSetup(
   if (!profile || profile.driver !== "extension") {
     throw new Error("Chrome setup requires an existing extension browser profile");
   }
-  const relayPort =
-    profile.cdpPort ??
-    resolved.extensionRelayPorts[profileName] ??
-    resolved.extensionRelayDefaultPort;
   const status =
     options.action !== "install" && observed
       ? observed
@@ -290,8 +258,6 @@ export async function runBrowserExtensionSetup(
               : undefined,
         });
   options.signal?.throwIfAborted();
-  // The setup action prepares Google Chrome; a sibling browser's installation
-  // cannot establish Chrome readiness. Full CLI status still reports every product.
   const registrations = status.registrations.filter((entry) => entry.product === "chrome");
   const unpackedProfiles = status.discovered.filter((entry) => entry.product === "chrome");
   const storeProfiles = status.storeDiscovered.filter((entry) => entry.product === "chrome");
@@ -317,7 +283,7 @@ export async function runBrowserExtensionSetup(
       platform: status.platform,
       hostname: os.hostname(),
       profile: profileName,
-      relayPort,
+      relayPort: profile.cdpPort,
     },
     phase: "waiting_for_connection",
     reason: "connection_unchecked",
@@ -357,7 +323,6 @@ async function verifyBrowserExtensionSetup(
   result: BrowserExtensionSetupResult,
   signal?: AbortSignal,
 ): Promise<BrowserExtensionSetupResult> {
-  // Read-only, exact profile/port proof; no key creation, relay start, or remote Gateway.
   try {
     const { readExtensionRelayToken } = await import("./extension-relay/relay-auth.js");
     const token = readExtensionRelayToken();

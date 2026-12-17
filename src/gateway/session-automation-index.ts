@@ -1,57 +1,65 @@
-/** Process-local index of session keys that enabled cron jobs are bound to. */
+import { registerSessionMaintenancePreserveKeysProvider } from "../config/sessions/store-maintenance-preserve.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveCronJobBoundSessionKeys } from "../cron/job-session-bindings.js";
-import type { CronJob } from "../cron/types.js";
+import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
+import { resolveScheduledPrincipal } from "../cron/execution-context.js";
+import { resolveCronJobSessionBindings } from "../cron/job-session-bindings.js";
+import type { CronStoredJob } from "../cron/types.js";
+import { getChildLogger } from "../logging/logger.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 
 type SessionAutomationSource = {
-  /** Current in-memory cron jobs; undefined until the cron store is loaded. */
-  getJobs: () => readonly CronJob[] | undefined;
+  getJobs: () => readonly CronStoredJob[] | undefined;
   getDefaultAgentId: () => string | undefined;
 };
 
 let source: SessionAutomationSource | null = null;
-let epochCounter = 0;
-let registeredEpoch = 0;
+let awaitingSource = false;
+let loadFailureReported = false;
 
 let memo: {
-  jobs: readonly CronJob[] | undefined;
+  jobs: readonly CronStoredJob[] | undefined;
   defaultAgentId: string | undefined;
   cfg: OpenClawConfig;
   keys: ReadonlySet<string>;
 } | null = null;
-// Keep the last publication separate from reader refreshes: cron replaces its
-// jobs array before awaited persistence, so a read must not consume that delta.
 let publishedKeys: ReadonlySet<string> | undefined;
 
-/**
- * Claimed at cron service build time so registration authority follows build
- * order: a stale service whose start resolves after a config reload cannot
- * clobber the replacement's registration.
- */
-export function claimSessionAutomationEpoch(): number {
-  return ++epochCounter;
-}
-
-/** Registered by the gateway cron owner; newer epochs win over stale services. */
-export function registerSessionAutomationSource(
-  next: SessionAutomationSource | null,
-  epoch?: number,
-): void {
-  const effectiveEpoch = epoch ?? claimSessionAutomationEpoch();
-  if (effectiveEpoch < registeredEpoch) {
-    return;
-  }
-  registeredEpoch = effectiveEpoch;
+export function registerSessionAutomationSource(next: SessionAutomationSource | null): void {
   source = next;
+  if (next) {
+    awaitingSource = false;
+  }
   invalidateSessionAutomationIndex();
 }
 
-/**
- * Owner-compare unregistration: a stopped cron service must not clear a
- * replacement's registration when config reloads race the lazy service build.
- */
+export function expectSessionAutomationSource(): void {
+  awaitingSource = true;
+}
+
+export function createSessionAutomationSource(
+  cron: {
+    getLoadedJobs: () => readonly CronStoredJob[] | undefined;
+    getDefaultAgentId: () => string | undefined;
+  },
+  loadsJobs: boolean,
+): SessionAutomationSource {
+  awaitingSource = loadsJobs;
+  return { getJobs: () => cron.getLoadedJobs(), getDefaultAgentId: () => cron.getDefaultAgentId() };
+}
+
+export function reportSessionAutomationSourceLoadFailed(error: unknown): boolean {
+  if (source || !awaitingSource || loadFailureReported) {
+    return false;
+  }
+  loadFailureReported = true;
+  getChildLogger({ subsystem: "session-maintenance" }).warn(
+    "automatic session archiving is paused: automations failed to load; archiving resumes after cron starts successfully",
+    { error: String(error) },
+  );
+  return true;
+}
+
 export function unregisterSessionAutomationSource(owner: SessionAutomationSource): void {
   if (source !== owner) {
     return;
@@ -60,21 +68,16 @@ export function unregisterSessionAutomationSource(owner: SessionAutomationSource
   invalidateSessionAutomationIndex();
 }
 
-/** Called from the cron onEvent hook after any job/store change. */
 export function invalidateSessionAutomationIndex(): void {
-  // Even an empty source retains the last reader's config so the first added
-  // binding can invalidate rows that were materialized before cron loaded.
   if (!memo) {
     return;
   }
   publishAutomationKeys(refreshAutomationKeys(memo.cfg).keys);
 }
 
-/** Publish membership deltas without letting speculative reader refreshes consume them. */
 function publishAutomationKeys(current: ReadonlySet<string>) {
   const previous = publishedKeys ?? new Set<string>();
   publishedKeys = current;
-  // Install the complete snapshot before notifying synchronous consumers.
   for (const identity of new Set([...previous, ...current])) {
     if (previous.has(identity) === current.has(identity)) {
       continue;
@@ -82,6 +85,7 @@ function publishAutomationKeys(current: ReadonlySet<string>) {
     const separator = identity.indexOf("\0");
     sessionChanges.emit({
       scope: "automation",
+      facts: { kind: "unchanged" },
       sessionKey: separator < 0 ? identity : identity.slice(separator + 1),
       ...(separator < 0 ? {} : { agentId: identity.slice(0, separator) }),
     });
@@ -89,7 +93,7 @@ function publishAutomationKeys(current: ReadonlySet<string>) {
 }
 
 function buildAutomationKeys(
-  jobs: readonly CronJob[],
+  jobs: readonly CronStoredJob[],
   cfg: OpenClawConfig,
   defaultAgentId: string | undefined,
 ): ReadonlySet<string> {
@@ -98,19 +102,17 @@ function buildAutomationKeys(
     if (!job.enabled) {
       continue;
     }
-    for (const key of resolveCronJobBoundSessionKeys(job, { cfg, defaultAgentId })) {
-      const agentId = job.owner?.agentId ?? defaultAgentId;
+    for (const [key, agentId] of resolveCronJobSessionBindings(job, { cfg, defaultAgentId })) {
       if (parseAgentSessionKey(key)) {
         keys.add(key);
-      } else if (agentId) {
-        keys.add(`${normalizeAgentId(agentId)}\0${key}`);
+      } else {
+        keys.add(`${agentId}\0${key}`);
       }
     }
   }
   return keys;
 }
 
-/** Replace the existing memo with a snapshot, never retaining mutable job facts. */
 function refreshAutomationKeys(cfg: OpenClawConfig) {
   const jobs = source?.getJobs();
   const defaultAgentId = source?.getDefaultAgentId();
@@ -124,7 +126,29 @@ function refreshAutomationKeys(cfg: OpenClawConfig) {
   return memo;
 }
 
-/** True when an enabled cron job is bound to the canonical session key. */
+function* enabledAutomationParentSessionKeys(): Generator<string> {
+  const defaultAgentId = source?.getDefaultAgentId();
+  for (const job of source?.getJobs() ?? []) {
+    if (!job.enabled) {
+      continue;
+    }
+    const agentId = tryResolveCronJobEffectiveAgentId(job, defaultAgentId);
+    if (!agentId) {
+      continue;
+    }
+    const principal = resolveScheduledPrincipal(job, { trigger: "cron", agentId });
+    if (!("error" in principal) && principal.kind === "parent") {
+      yield principal.parent.sessionKey;
+    }
+  }
+}
+
+registerSessionMaintenancePreserveKeysProvider(async () => ({
+  capture: enabledAutomationParentSessionKeys,
+  isPending: () => awaitingSource && !source,
+  dispose() {},
+}));
+
 export function sessionHasAutomation(
   sessionKey: string,
   cfg: OpenClawConfig,
@@ -132,8 +156,6 @@ export function sessionHasAutomation(
 ): boolean {
   const jobs = source?.getJobs();
   const defaultAgentId = source?.getDefaultAgentId();
-  // Config publications rebuild resident rows; their reads adopt the new
-  // routing config even when the cron jobs array itself has not changed.
   const configChanged = memo && memo.cfg !== cfg;
   const current =
     memo && memo.jobs === jobs && memo.cfg === cfg && memo.defaultAgentId === defaultAgentId

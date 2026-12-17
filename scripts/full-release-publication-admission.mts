@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import {
+  existsSync,
   lstatSync,
   mkdtempSync,
   mkdirSync,
@@ -15,6 +16,7 @@ import {
   createPublicationSourceFact,
   normalizePublicationIntent,
   publicationSourceJson,
+  validatePublicationVersionSelection,
 } from "./full-release-publication-contract.mjs";
 import {
   assertPluginReleaseVersionFloors,
@@ -24,77 +26,25 @@ import {
 } from "./lib/plugin-npm-release.ts";
 import { collectExtensionPackageJsonCandidates } from "./lib/plugin-publication-candidates.ts";
 import { collectPublishablePluginPackagesFromCandidates } from "./lib/plugin-publication-collector.ts";
-import {
-  classifyReleaseTrain,
-  parsePinnedReleaseVersion,
-  parseReleaseVersion,
-} from "./lib/release-version.mjs";
+import { publicationSourceToolingPaths as toolingPaths } from "./lib/publication-source-paths.mjs";
+import { classifyReleaseTrain, parsePinnedReleaseVersion } from "./lib/release-version.mjs";
 import { produceVerifiedReleaseInventory } from "./release-plan-producer.mts";
 
 const executionRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const metadataPath =
   /^(?:package\.json|apps\/android\/version\.json|extensions\/[^/]+\/(?:package\.json|README\.md)|packages\/[^/]+\/package\.json)$/u;
 const platformHelperPath = "scripts/lib/release-publish-children.sh";
-// Acquisition includes the producer's committed runtime and policy inputs. The producer
-// remains responsible for verifying its executing bootstrap, fixed imports and YAML bytes.
-const toolingPaths = new Set([
-  "package.json",
-  "pnpm-lock.yaml",
-  "packages/normalization-core/src/record-coerce.ts",
-  "packages/normalization-core/src/string-coerce.ts",
-  "packages/plugin-package-contract/src/categories.ts",
-  "packages/plugin-package-contract/src/index.ts",
-  "scripts/lib/bounded-response.mjs",
-  "scripts/lib/canonical-json.mjs",
-  "scripts/lib/npm-publish-plan.mjs",
-  "scripts/lib/npm-core-release-packages.json",
-  "scripts/lib/plugin-publication-candidates.ts",
-  "scripts/lib/plugin-publication-collector.ts",
-  "scripts/lib/plugin-publication-target.mjs",
-  "scripts/lib/pnpm-lockfile-documents.mjs",
-  "scripts/lib/record-shared.mjs",
-  "scripts/lib/release-version.mjs",
-  "scripts/release-plan-producer.mts",
-  "scripts/release-plan-producer-core.mts",
-  "scripts/release-plan-contract.mjs",
-  "scripts/release-tooling-identity.mjs",
-  "scripts/release-validation-intent.mjs",
-  "scripts/full-release-publication-admission.mts",
-  "scripts/full-release-publication-contract.mjs",
-  "scripts/lib/plugin-npm-release.ts",
-  "scripts/lib/npm-json-output.mts",
-  "packages/normalization-core/src/expect.ts",
-  "src/utils/run-with-concurrency.ts",
-  "scripts/full-release-publication-observations.mts",
-  "scripts/lib/plugin-clawhub-release.ts",
-  "scripts/clawhub-prepared-artifact.mjs",
-  "scripts/clawhub-parent-authorization.mjs",
-  "scripts/plugin-publication-artifact.mjs",
-  "scripts/lib/actions-artifact-archive.mjs",
-  "scripts/lib/arg-utils.runtime.mjs",
-  "scripts/tsx.mjs",
-  "scripts/lib/tsx-cli-shim.mjs",
-  "scripts/lib/local-check-runtime.mts",
-  "packages/normalization-core/src/number-coercion.ts",
-  "packages/normalization-core/src/utf16-slice.ts",
-  "packages/ai/src/internal/retry-after.ts",
-  "packages/retry/src/index.ts",
-  "src/infra/clawhub-retry.ts",
-  "src/infra/map-size.ts",
-  "src/infra/retry-after.ts",
-  "src/infra/retry-attempt-errors.ts",
-  "src/infra/retry.ts",
-  "src/infra/secure-random.ts",
-  "src/logging/secret-redaction-registry.ts",
-  "src/shared/global-singleton.ts",
-  "src/shared/regexp.ts",
-]);
 type Request = ReturnType<
   typeof import("./full-release-publication-contract.mjs").publicationSourceRequest
 >;
 type SourceEntry = { oid: string; mode: string; path: string; type: string };
 
-function localGit(root: string, args: string[], input?: Buffer | string) {
+function localGit(
+  root: string,
+  args: string[],
+  input?: Buffer | string,
+  maxBuffer = 64 * 1024 * 1024,
+) {
   return execFileSync("git", ["--no-lazy-fetch", "--no-replace-objects", "-C", root, ...args], {
     env: {
       PATH: process.env.PATH,
@@ -106,7 +56,7 @@ function localGit(root: string, args: string[], input?: Buffer | string) {
     },
     input,
     timeout: 120_000,
-    maxBuffer: 64 * 1024 * 1024,
+    maxBuffer,
     stdio: ["pipe", "pipe", "pipe"],
   });
 }
@@ -157,8 +107,6 @@ function retainSource(root: string, sha: string, store: string, tooling: boolean
   for (const entry of selected) {
     if (entry.type !== "tree") {
       decoder.decode(Buffer.from(entry.path, "latin1"));
-      // The optional helper stays raw Git data. Core alone requires and validates
-      // its regular mode when a parsed publication step actually links it.
       if (
         !(tooling && entry.path === platformHelperPath) &&
         !["100644", "100755"].includes(entry.mode)
@@ -180,7 +128,6 @@ function retainSource(root: string, sha: string, store: string, tooling: boolean
   )
     .toString()
     .split("\n");
-  // A batch can exit successfully with missing objects. Bind every response before packing.
   for (const [index, oid] of objectIds.entries()) {
     const match = /^([a-f0-9]{40}) (0|[1-9][0-9]*)$/u.exec(sizes[index] ?? "");
     if (!match || match[1] !== oid) {
@@ -200,8 +147,9 @@ function retainSource(root: string, sha: string, store: string, tooling: boolean
   }
   const pack = localGit(
     root,
-    ["pack-objects", "--stdout", "--no-reuse-delta", "--no-reuse-object"],
+    ["pack-objects", "--stdout", "--no-reuse-delta", "--no-reuse-object", "--window=0"],
     objectInput,
+    65 * 1024 * 1024,
   );
   localGit(store, ["index-pack", "--stdin"], pack);
   return selected.filter((entry) => entry.type === "blob");
@@ -219,34 +167,9 @@ function projectSource(
   if (!selection) {
     throw new Error("publication source selection required");
   }
-  const parsed = parseReleaseVersion(plan.version);
-  if (!parsed) {
-    throw new Error("invalid publication source version");
-  }
+  const parsed = validatePublicationVersionSelection(plan.version, selection);
   const train = classifyReleaseTrain(parsed);
-  if (train === "unsupported-extended-stable-correction") {
-    throw new Error("unsupported extended-stable correction");
-  }
   const extended = selection.route === "extended-stable";
-  const allowedTags =
-    train === "stable"
-      ? ["beta", "latest"]
-      : train === "extended-stable"
-        ? ["extended-stable"]
-        : [parsed.channel];
-  if (
-    !allowedTags.includes(selection.npmDistTag) ||
-    (train === "extended-stable") !== extended ||
-    (parsed.channel === "alpha") !== (selection.route === "alpha")
-  ) {
-    throw new Error("publication selection does not match the committed release version");
-  }
-  if (selection.route === "prepared" && !["beta", "stable"].includes(train)) {
-    throw new Error("prepared publication requires a regular beta/stable candidate");
-  }
-  if (selection.windowsNodeTag && train !== "stable") {
-    throw new Error("Windows assets require a stable publication");
-  }
   const mode = parsePluginReleaseSelectionMode(selection.pluginPublishScope);
   const names = parsePluginReleaseSelection(selection.plugins.join(","));
   if ((mode === "selected") !== names.length > 0) {
@@ -289,10 +212,11 @@ function projectSource(
       if (!selection.publishOpenclawNpm || train !== "stable") {
         return false;
       }
-      const pin = JSON.parse(
-        readFileSync(join(snapshot, "apps/android/version.json"), "utf8"),
-      )?.version;
-      // Match the publisher's exact pin syntax before comparing the parsed base.
+      const legacyPinPath = join(snapshot, "apps/android/version.json");
+      if (!existsSync(legacyPinPath)) {
+        return false;
+      }
+      const pin = JSON.parse(readFileSync(legacyPinPath, "utf8"))?.version;
       if (typeof pin !== "string" || !/^[0-9]{4}\.([1-9]|1[0-2])\.[0-9]{1,3}$/u.test(pin)) {
         throw new Error("apps/android/version.json must pin an exact YYYY.M.PATCH Android version");
       }
@@ -301,7 +225,7 @@ function projectSource(
     if (extended) {
       return platform.id === "docker";
     }
-    return selection.publishOpenclawNpm && selection.route !== "alpha";
+    return selection.publishOpenclawNpm;
   });
   return { version: plan.version, packages, platforms };
 }
@@ -380,8 +304,6 @@ async function collectVerifiedObservations(
       }
     });
     child.stderr.on("data", (bytes: Buffer) => {
-      // Planners also log their retained advisory warnings. Drain them without
-      // converting warning volume into an admission failure; keep a bounded tail.
       stderr = Buffer.concat([stderr, bytes]).subarray(-16 * 1024);
     });
     child.once("error", (error) => {
@@ -403,9 +325,7 @@ async function collectVerifiedObservations(
           ) {
             message = diagnostic.error;
           }
-        } catch {
-          // Import/startup failures are not safe public registry diagnostics.
-        }
+        } catch {}
         reject(failure ?? new Error(message));
       } else {
         resolveResult(Buffer.concat(stdout).toString("utf8"));
@@ -431,8 +351,6 @@ async function admitPublicationSource(
   if (resolve(roots.tooling) !== executionRoot) {
     throw new Error("source admission requires its executing tooling checkout");
   }
-  // Bind the trusted checkout's adapter/helper bytes as well as the producer's
-  // independently retained imports. This does not attest a malicious bootstrap.
   for (const path of toolingPaths) {
     const file = join(executionRoot, path);
     if (
@@ -451,7 +369,6 @@ async function admitPublicationSource(
   mkdirSync(snapshot);
   try {
     localGit(store, ["-c", "init.templateDir=", "init", "--bare", "-q"]);
-    // A real empty-tree object is needed by the unchanged producer's pathspec diff.
     localGit(store, ["hash-object", "-w", "-t", "tree", "--stdin"], "");
     const entries = retainSource(roots.selected, request.candidateSha, store, false);
     retainSource(roots.tooling, request.tooling.sha, store, true);
@@ -460,8 +377,13 @@ async function admitPublicationSource(
       candidateSha: request.candidateSha,
       toolingSha: request.tooling.sha,
       toolingFullRef: request.tooling.ref,
+      ...(request.qualificationAdmission === undefined
+        ? {}
+        : {
+            qualificationAdmission: request.qualificationAdmission,
+            qualificationInputs: request.qualificationInputs,
+          }),
     });
-    // Only regular committed metadata is materialized, after complete inventory verification.
     for (const entry of entries) {
       const path = new TextDecoder("utf-8", { fatal: true }).decode(
         Buffer.from(entry.path, "latin1"),
@@ -490,9 +412,7 @@ let invokedAsMain = false;
 if (process.argv[1]) {
   try {
     invokedAsMain = import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
-  } catch {
-    // Inline and stdin importers need not have a filesystem entrypoint.
-  }
+  } catch {}
 }
 if (invokedAsMain) {
   try {

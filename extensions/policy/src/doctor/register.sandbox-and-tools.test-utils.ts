@@ -1,18 +1,30 @@
-// Imported by register.test.ts to keep its mocked suite in one Vitest module graph.
-import { runDoctorLintChecks } from "openclaw/plugin-sdk/health";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { collectPolicyEvidence } from "../policy-state.js";
-import { registerPolicyDoctorChecks } from "./register.js";
 import {
+  expectFindingsToInclude,
   cfgWithPolicy,
+  createCustomBindInput,
+  createBackendContainerPolicy,
+  createSharedSandboxRequirements,
+  cfgWithPolicyAgents,
+  cfgWithPolicyAgentEntries,
+  createToolPosturePolicy,
+  policyForAgents,
+  createGatewayHttpInput,
+  createReleaseAgentPolicyConfig,
   cfgWithPolicyOverrides,
-  ctx,
-  rawCfgWithPolicy,
-  runPolicyChecks,
+  cfgWithPolicySandbox,
+  runPolicyChecksFixture,
+  runGlobalPolicyDoctorFixture,
   setupPolicyDoctorTest,
   teardownPolicyDoctorTest,
-  writePolicyFixture,
 } from "./register.test-harness.js";
+
+function runLoopbackOnlyPolicyFixture(cfg: Parameters<typeof runGlobalPolicyDoctorFixture>[0]) {
+  return runGlobalPolicyDoctorFixture(cfg, {
+    gateway: { exposure: { allowNonLoopbackBind: false } },
+  });
+}
 
 describe("registerPolicyDoctorChecks", () => {
   beforeEach(setupPolicyDoctorTest);
@@ -20,39 +32,36 @@ describe("registerPolicyDoctorChecks", () => {
   afterEach(teardownPolicyDoctorTest);
 
   it("ignores agent-local Docker and browser posture under shared sandbox scope", async () => {
-    const cfg = rawCfgWithPolicy({
-      agents: {
-        defaults: {
+    const cfg = cfgWithPolicyAgents({
+      defaults: {
+        sandbox: {
+          mode: "all",
+          backend: "docker",
+          scope: "shared",
+          docker: {
+            network: "none",
+            binds: ["/shared:/shared:ro"],
+          },
+          browser: {
+            enabled: true,
+            cdpSourceRange: "172.21.0.1/32",
+            binds: ["/browser-shared:/browser-shared:ro"],
+          },
+        },
+      },
+      entries: {
+        runner: {
           sandbox: {
-            mode: "all",
-            backend: "docker",
-            scope: "shared",
             docker: {
-              network: "none",
-              binds: ["/shared:/shared:ro"],
+              network: "host",
+              binds: ["/var/run/docker.sock:/var/run/docker.sock:rw"],
             },
             browser: {
-              enabled: true,
-              cdpSourceRange: "172.21.0.1/32",
-              binds: ["/browser-shared:/browser-shared:ro"],
+              cdpSourceRange: "",
+              binds: ["/unsafe-browser:/unsafe-browser:rw"],
             },
           },
         },
-        list: [
-          {
-            id: "runner",
-            sandbox: {
-              docker: {
-                network: "host",
-                binds: ["/var/run/docker.sock:/var/run/docker.sock:rw"],
-              },
-              browser: {
-                cdpSourceRange: "",
-                binds: ["/unsafe-browser:/unsafe-browser:rw"],
-              },
-            },
-          },
-        ],
       },
     });
 
@@ -98,80 +107,57 @@ describe("registerPolicyDoctorChecks", () => {
   });
 
   it("treats blank agent browser CDP source range as an explicit clear", async () => {
-    const cfg = cfgWithPolicyOverrides({
-      agents: {
-        defaults: {
+    const cfg = cfgWithPolicyAgents({
+      defaults: {
+        sandbox: {
+          mode: "all",
+          backend: "docker",
+          browser: { enabled: true, cdpSourceRange: "172.21.0.1/32" },
+        },
+      },
+      entries: {
+        runner: {
           sandbox: {
-            mode: "all",
-            backend: "docker",
-            browser: { enabled: true, cdpSourceRange: "172.21.0.1/32" },
+            browser: { cdpSourceRange: "" },
           },
         },
-        list: [
-          {
-            id: "runner",
-            sandbox: {
-              browser: { cdpSourceRange: "" },
-            },
-          },
-        ],
       },
     });
-    const configPath = await writePolicyFixture({
-      sandbox: {
-        browser: { requireCdpSourceRange: true },
+    const result = await runPolicyChecksFixture(
+      {
+        sandbox: {
+          browser: { requireCdpSourceRange: true },
+        },
       },
-    });
+      cfg,
+    );
 
-    const result = await runPolicyChecks(ctx(configPath, cfg));
-
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/sandbox-browser-cdp-source-range-missing",
-          ocPath: "oc://openclaw.config/agents/list/#0/sandbox/browser/cdpSourceRange",
-        }),
-      ]),
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({
+        checkId: "policy/sandbox-browser-cdp-source-range-missing",
+        ocPath: "oc://openclaw.config/agents/entries/runner/sandbox/browser/cdpSourceRange",
+      }),
     );
   });
 
   it("reports enabled container posture rules that the backend cannot observe", async () => {
-    const cfg = cfgWithPolicyOverrides({
-      agents: {
-        defaults: {
-          sandbox: {
-            mode: "all",
-            backend: "openshell",
-            docker: {
-              network: "host",
-              binds: ["/var/run/docker.sock:/var/run/docker.sock:rw"],
-              seccompProfile: "unconfined",
-            },
-          },
-        },
+    const cfg = cfgWithPolicySandbox({
+      mode: "all",
+      backend: "openshell",
+      docker: {
+        network: "host",
+        binds: ["/var/run/docker.sock:/var/run/docker.sock:rw"],
+        seccompProfile: "unconfined",
       },
     });
-    const configPath = await writePolicyFixture({
-      sandbox: {
-        allowBackends: ["openshell"],
-        containers: {
-          denyHostNetwork: true,
-          denyContainerRuntimeSocketMounts: true,
-          denyUnconfinedProfiles: true,
-        },
-      },
-    });
-
-    const result = await runPolicyChecks(ctx(configPath, cfg));
+    const result = await runPolicyChecksFixture(createBackendContainerPolicy(["openshell"]), cfg);
     const evidence = collectPolicyEvidence(cfg);
 
-    expect(evidence.sandboxPosture).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          kind: "backend",
-          value: "openshell",
-        }),
-      ]),
+    expect(evidence.sandboxPosture).toContainEqual(
+      expect.objectContaining({
+        kind: "backend",
+        value: "openshell",
+      }),
     );
     expect(evidence.sandboxPosture).not.toEqual(
       expect.arrayContaining([
@@ -180,24 +166,23 @@ describe("registerPolicyDoctorChecks", () => {
         expect.objectContaining({ kind: "containerSecurityProfile" }),
       ]),
     );
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/sandbox-container-posture-unobservable",
-          ocPath: "oc://openclaw.config/agents/defaults/sandbox/backend",
-          requirement: "oc://policy.jsonc/sandbox/containers/denyHostNetwork",
-        }),
-        expect.objectContaining({
-          checkId: "policy/sandbox-container-posture-unobservable",
-          ocPath: "oc://openclaw.config/agents/defaults/sandbox/backend",
-          requirement: "oc://policy.jsonc/sandbox/containers/denyContainerRuntimeSocketMounts",
-        }),
-        expect.objectContaining({
-          checkId: "policy/sandbox-container-posture-unobservable",
-          ocPath: "oc://openclaw.config/agents/defaults/sandbox/backend",
-          requirement: "oc://policy.jsonc/sandbox/containers/denyUnconfinedProfiles",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/sandbox-container-posture-unobservable",
+        ocPath: "oc://openclaw.config/agents/defaults/sandbox/backend",
+        requirement: "oc://policy.jsonc/sandbox/containers/denyHostNetwork",
+      },
+      {
+        checkId: "policy/sandbox-container-posture-unobservable",
+        ocPath: "oc://openclaw.config/agents/defaults/sandbox/backend",
+        requirement: "oc://policy.jsonc/sandbox/containers/denyContainerRuntimeSocketMounts",
+      },
+      {
+        checkId: "policy/sandbox-container-posture-unobservable",
+        ocPath: "oc://openclaw.config/agents/defaults/sandbox/backend",
+        requirement: "oc://policy.jsonc/sandbox/containers/denyUnconfinedProfiles",
+      },
     );
     expect(result.findings).not.toEqual(
       expect.arrayContaining([
@@ -209,88 +194,63 @@ describe("registerPolicyDoctorChecks", () => {
   });
 
   it("evaluates inherited container mounts for browser containers on non-Docker backends", async () => {
-    const cfg = cfgWithPolicyOverrides({
-      agents: {
-        defaults: {
-          sandbox: {
-            mode: "all",
-            backend: "openshell",
-            docker: {
-              binds: ["/var/run/docker.sock:/var/run/docker.sock:rw"],
-            },
-            browser: {
-              enabled: true,
-              cdpSourceRange: "172.21.0.1/32",
-            },
+    const cfg = cfgWithPolicySandbox({
+      mode: "all",
+      backend: "openshell",
+      docker: {
+        binds: ["/var/run/docker.sock:/var/run/docker.sock:rw"],
+      },
+      browser: {
+        enabled: true,
+        cdpSourceRange: "172.21.0.1/32",
+      },
+    });
+    const result = await runPolicyChecksFixture(
+      {
+        sandbox: {
+          allowBackends: ["openshell"],
+          containers: {
+            requireReadOnlyMounts: true,
+            denyContainerRuntimeSocketMounts: true,
           },
         },
       },
-    });
-    const configPath = await writePolicyFixture({
-      sandbox: {
-        allowBackends: ["openshell"],
-        containers: {
-          requireReadOnlyMounts: true,
-          denyContainerRuntimeSocketMounts: true,
-        },
-      },
-    });
-
-    const result = await runPolicyChecks(ctx(configPath, cfg));
+      cfg,
+    );
     const evidence = collectPolicyEvidence(cfg);
 
-    expect(evidence.sandboxPosture).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          kind: "containerMount",
-          bindSurface: "browser",
-          bind: "/var/run/docker.sock:/var/run/docker.sock:rw",
-          source: "oc://openclaw.config/agents/defaults/sandbox/docker/binds/#0",
-        }),
-      ]),
+    expect(evidence.sandboxPosture).toContainEqual(
+      expect.objectContaining({
+        kind: "containerMount",
+        bindSurface: "browser",
+        bind: "/var/run/docker.sock:/var/run/docker.sock:rw",
+        source: "oc://openclaw.config/agents/defaults/sandbox/docker/binds/#0",
+      }),
     );
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/sandbox-container-mount-mode-required",
-          ocPath: "oc://openclaw.config/agents/defaults/sandbox/docker/binds/#0",
-        }),
-        expect.objectContaining({
-          checkId: "policy/sandbox-container-runtime-socket-mount",
-          ocPath: "oc://openclaw.config/agents/defaults/sandbox/docker/binds/#0",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/sandbox-container-mount-mode-required",
+        ocPath: "oc://openclaw.config/agents/defaults/sandbox/docker/binds/#0",
+      },
+      {
+        checkId: "policy/sandbox-container-runtime-socket-mount",
+        ocPath: "oc://openclaw.config/agents/defaults/sandbox/docker/binds/#0",
+      },
     );
   });
 
   it("normalizes mixed-case Docker backend before collecting container posture", async () => {
-    const cfg = cfgWithPolicyOverrides({
-      agents: {
-        defaults: {
-          sandbox: {
-            mode: "all",
-            backend: "Docker",
-            docker: {
-              network: "host",
-              binds: ["/var/run/docker.sock:/var/run/docker.sock:rw"],
-              seccompProfile: "unconfined",
-            },
-          },
-        },
+    const cfg = cfgWithPolicySandbox({
+      mode: "all",
+      backend: "Docker",
+      docker: {
+        network: "host",
+        binds: ["/var/run/docker.sock:/var/run/docker.sock:rw"],
+        seccompProfile: "unconfined",
       },
     });
-    const configPath = await writePolicyFixture({
-      sandbox: {
-        allowBackends: ["docker"],
-        containers: {
-          denyHostNetwork: true,
-          denyContainerRuntimeSocketMounts: true,
-          denyUnconfinedProfiles: true,
-        },
-      },
-    });
-
-    const result = await runPolicyChecks(ctx(configPath, cfg));
+    const result = await runPolicyChecksFixture(createBackendContainerPolicy(["docker"]), cfg);
     const evidence = collectPolicyEvidence(cfg);
 
     expect(evidence.sandboxPosture).toEqual(
@@ -305,50 +265,31 @@ describe("registerPolicyDoctorChecks", () => {
         }),
       ]),
     );
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ checkId: "policy/sandbox-container-host-network-denied" }),
-        expect.objectContaining({ checkId: "policy/sandbox-container-runtime-socket-mount" }),
-        expect.objectContaining({ checkId: "policy/sandbox-container-unconfined-profile" }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      { checkId: "policy/sandbox-container-host-network-denied" },
+      { checkId: "policy/sandbox-container-runtime-socket-mount" },
+      { checkId: "policy/sandbox-container-unconfined-profile" },
     );
   });
 
   it("evaluates Podman container posture without reporting it as unobservable", async () => {
-    const cfg = cfgWithPolicyOverrides({
-      agents: {
-        defaults: {
-          sandbox: {
-            mode: "all",
-            backend: "podman",
-            docker: {
-              network: "host",
-              binds: ["/run/podman/podman.sock:/run/podman/podman.sock:rw"],
-              seccompProfile: "unconfined",
-            },
-          },
-        },
+    const cfg = cfgWithPolicySandbox({
+      mode: "all",
+      backend: "podman",
+      docker: {
+        network: "host",
+        binds: ["/run/podman/podman.sock:/run/podman/podman.sock:rw"],
+        seccompProfile: "unconfined",
       },
     });
-    const configPath = await writePolicyFixture({
-      sandbox: {
-        allowBackends: ["podman"],
-        containers: {
-          denyHostNetwork: true,
-          denyContainerRuntimeSocketMounts: true,
-          denyUnconfinedProfiles: true,
-        },
-      },
-    });
+    const result = await runPolicyChecksFixture(createBackendContainerPolicy(["podman"]), cfg);
 
-    const result = await runPolicyChecks(ctx(configPath, cfg));
-
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ checkId: "policy/sandbox-container-host-network-denied" }),
-        expect.objectContaining({ checkId: "policy/sandbox-container-runtime-socket-mount" }),
-        expect.objectContaining({ checkId: "policy/sandbox-container-unconfined-profile" }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      { checkId: "policy/sandbox-container-host-network-denied" },
+      { checkId: "policy/sandbox-container-runtime-socket-mount" },
+      { checkId: "policy/sandbox-container-unconfined-profile" },
     );
     expect(result.findings).not.toEqual(
       expect.arrayContaining([
@@ -360,35 +301,32 @@ describe("registerPolicyDoctorChecks", () => {
   });
 
   it("uses explicit agent sandbox scope before inherited shared scope", async () => {
-    const cfg = rawCfgWithPolicy({
-      agents: {
-        defaults: {
+    const cfg = cfgWithPolicyAgents({
+      defaults: {
+        sandbox: {
+          mode: "all",
+          backend: "docker",
+          scope: "shared",
+          docker: {
+            network: "none",
+          },
+        },
+      },
+      entries: {
+        runner: {
           sandbox: {
-            mode: "all",
-            backend: "docker",
-            scope: "shared",
+            scope: "agent",
             docker: {
-              network: "none",
+              network: "host",
+              binds: ["/var/run/docker.sock:/var/run/docker.sock:rw"],
+            },
+            browser: {
+              enabled: true,
+              cdpSourceRange: "172.21.0.1/32",
+              binds: ["/browser:/browser:rw"],
             },
           },
         },
-        list: [
-          {
-            id: "runner",
-            sandbox: {
-              scope: "agent",
-              docker: {
-                network: "host",
-                binds: ["/var/run/docker.sock:/var/run/docker.sock:rw"],
-              },
-              browser: {
-                enabled: true,
-                cdpSourceRange: "172.21.0.1/32",
-                binds: ["/browser:/browser:rw"],
-              },
-            },
-          },
-        ],
       },
     });
 
@@ -402,102 +340,77 @@ describe("registerPolicyDoctorChecks", () => {
         expect.objectContaining({
           kind: "containerNetwork",
           value: "host",
-          source: "oc://openclaw.config/agents/list/#0/sandbox/docker/network",
+          source: "oc://openclaw.config/agents/entries/runner/sandbox/docker/network",
         }),
         expect.objectContaining({
           kind: "containerMount",
           bind: "/var/run/docker.sock:/var/run/docker.sock:rw",
-          source: "oc://openclaw.config/agents/list/#0/sandbox/docker/binds/#0",
+          source: "oc://openclaw.config/agents/entries/runner/sandbox/docker/binds/#0",
         }),
         expect.objectContaining({
           kind: "containerMount",
           bind: "/browser:/browser:rw",
-          source: "oc://openclaw.config/agents/list/#0/sandbox/browser/binds/#0",
+          source: "oc://openclaw.config/agents/entries/runner/sandbox/browser/binds/#0",
         }),
       ]),
     );
   });
 
   it("accepts configured sandbox posture that matches policy", async () => {
-    const cfg = cfgWithPolicyOverrides({
-      agents: {
-        defaults: {
-          sandbox: {
-            mode: "all",
-            backend: "docker",
-            docker: {
-              network: "none",
-              binds: ["/data:/data:ro"],
-              seccompProfile: "runtime/default",
-            },
-            browser: { enabled: true, cdpSourceRange: "172.21.0.1/32" },
-          },
-        },
+    const cfg = cfgWithPolicySandbox({
+      mode: "all",
+      backend: "docker",
+      docker: {
+        network: "none",
+        binds: ["/data:/data:ro"],
+        seccompProfile: "runtime/default",
       },
+      browser: { enabled: true, cdpSourceRange: "172.21.0.1/32" },
     });
-    const configPath = await writePolicyFixture({
-      sandbox: {
-        requireMode: ["all", "non-main"],
-        allowBackends: ["docker"],
-        containers: {
-          denyHostNetwork: true,
-          denyContainerNamespaceJoin: true,
-          requireReadOnlyMounts: true,
-          denyContainerRuntimeSocketMounts: true,
-          denyUnconfinedProfiles: true,
-        },
-        browser: { requireCdpSourceRange: true },
-      },
-    });
-
-    const result = await runPolicyChecks(ctx(configPath, cfg));
+    const result = await runPolicyChecksFixture(createSharedSandboxRequirements(["docker"]), cfg);
 
     expect(result.findings).toEqual([]);
   });
 
   it("applies agent-scoped sandbox claims only to matching agents", async () => {
-    const cfg = cfgWithPolicyOverrides({
-      agents: {
-        list: [
-          { id: "Sebby", sandbox: { mode: "off", backend: "ssh" } },
-          { id: "buddy", sandbox: { mode: "all", backend: "docker" } },
-        ],
-      },
+    const cfg = cfgWithPolicyAgentEntries({
+      sebby: { sandbox: { mode: "off", backend: "ssh" } },
+      buddy: { sandbox: { mode: "all", backend: "docker" } },
     });
-    const configPath = await writePolicyFixture({
-      sandbox: {
-        requireMode: ["all"],
-      },
-      scopes: {
-        sebby: {
-          agentIds: ["sebby"],
-          sandbox: {
-            allowBackends: ["docker"],
+    const result = await runPolicyChecksFixture(
+      {
+        sandbox: {
+          requireMode: ["all"],
+        },
+        scopes: {
+          sebby: {
+            agentIds: ["sebby"],
+            sandbox: {
+              allowBackends: ["docker"],
+            },
           },
         },
       },
-    });
+      cfg,
+    );
 
-    const result = await runPolicyChecks(ctx(configPath, cfg));
-
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/sandbox-mode-unapproved",
-          ocPath: "oc://openclaw.config/agents/list/#0/sandbox/mode",
-          requirement: "oc://policy.jsonc/sandbox/requireMode",
-        }),
-        expect.objectContaining({
-          checkId: "policy/sandbox-backend-unapproved",
-          ocPath: "oc://openclaw.config/agents/list/#0/sandbox/backend",
-          requirement: "oc://policy.jsonc/scopes/sebby/sandbox/allowBackends",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/sandbox-mode-unapproved",
+        ocPath: "oc://openclaw.config/agents/entries/sebby/sandbox/mode",
+        requirement: "oc://policy.jsonc/sandbox/requireMode",
+      },
+      {
+        checkId: "policy/sandbox-backend-unapproved",
+        ocPath: "oc://openclaw.config/agents/entries/sebby/sandbox/backend",
+        requirement: "oc://policy.jsonc/scopes/sebby/sandbox/allowBackends",
+      },
     );
     expect(result.findings).not.toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          ocPath: "oc://openclaw.config/agents/list/#1/sandbox/backend",
+          ocPath: "oc://openclaw.config/agents/entries/buddy/sandbox/backend",
           requirement: "oc://policy.jsonc/scopes/sebby/sandbox/allowBackends",
         }),
       ]),
@@ -505,32 +418,22 @@ describe("registerPolicyDoctorChecks", () => {
   });
 
   it("does not apply sandbox overlays from invalid scoped policy", async () => {
-    const cfg = cfgWithPolicyOverrides({
-      agents: {
-        list: [{ id: "sebby", sandbox: { mode: "off" } }],
-      },
-    });
-    const configPath = await writePolicyFixture({
-      scopes: {
-        sebby: {
-          agentIds: ["sebby"],
-          channels: { allow: ["discord"] },
-          sandbox: {
-            requireMode: ["all"],
-          },
+    const cfg = cfgWithPolicyAgentEntries({ sebby: { sandbox: { mode: "off" } } });
+    const result = await runPolicyChecksFixture(
+      policyForAgents("sebby", ["sebby"], {
+        channels: { allow: ["discord"] },
+        sandbox: {
+          requireMode: ["all"],
         },
-      },
-    });
+      }),
+      cfg,
+    );
 
-    const result = await runPolicyChecks(ctx(configPath, cfg));
-
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/policy-jsonc-invalid",
-          target: "oc://policy.jsonc/scopes/sebby/channels",
-        }),
-      ]),
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({
+        checkId: "policy/policy-jsonc-invalid",
+        target: "oc://policy.jsonc/scopes/sebby/channels",
+      }),
     );
     expect(result.findings).not.toEqual(
       expect.arrayContaining([
@@ -543,116 +446,63 @@ describe("registerPolicyDoctorChecks", () => {
   });
 
   it("reports scoped container posture rules that a non-Docker agent group cannot observe", async () => {
-    const cfg = cfgWithPolicyOverrides({
-      agents: {
-        defaults: {
-          sandbox: {
-            mode: "all",
-            backend: "docker",
-            docker: {
-              network: "none",
-              binds: ["/workspace:/workspace:rw"],
-            },
-          },
+    const cfg = createReleaseAgentPolicyConfig();
+    const result = await runPolicyChecksFixture(
+      policyForAgents("release", ["release-agent"], {
+        sandbox: {
+          containers: { requireReadOnlyMounts: true },
         },
-        list: [
-          {
-            id: "release-agent",
-            sandbox: { mode: "all", backend: "openshell" },
-          },
-        ],
-      },
-    });
-    const configPath = await writePolicyFixture({
-      scopes: {
-        release: {
-          agentIds: ["release-agent"],
-          sandbox: {
-            containers: { requireReadOnlyMounts: true },
-          },
-        },
-      },
-    });
-
-    const result = await runPolicyChecks(ctx(configPath, cfg));
+      }),
+      cfg,
+    );
 
     expect(result.findings).toEqual([
       expect.objectContaining({
         checkId: "policy/sandbox-container-posture-unobservable",
-        ocPath: "oc://openclaw.config/agents/list/#0/sandbox/backend",
+        ocPath: "oc://openclaw.config/agents/entries/release-agent/sandbox/backend",
         requirement: "oc://policy.jsonc/scopes/release/sandbox/containers/requireReadOnlyMounts",
       }),
     ]);
   });
 
   it("allows scoped non-Docker agent groups when container posture rules are off", async () => {
-    const cfg = cfgWithPolicyOverrides({
-      agents: {
-        defaults: {
-          sandbox: {
-            mode: "all",
-            backend: "docker",
-            docker: {
-              network: "none",
-              binds: ["/workspace:/workspace:rw"],
-            },
-          },
+    const cfg = createReleaseAgentPolicyConfig();
+    const result = await runPolicyChecksFixture(
+      policyForAgents("release", ["release-agent"], {
+        sandbox: {
+          containers: { requireReadOnlyMounts: false },
         },
-        list: [
-          {
-            id: "release-agent",
-            sandbox: { mode: "all", backend: "openshell" },
-          },
-        ],
-      },
-    });
-    const configPath = await writePolicyFixture({
-      scopes: {
-        release: {
-          agentIds: ["release-agent"],
-          sandbox: {
-            containers: { requireReadOnlyMounts: false },
-          },
-        },
-      },
-    });
-
-    const result = await runPolicyChecks(ctx(configPath, cfg));
+      }),
+      cfg,
+    );
 
     expect(result.findings).toEqual([]);
   });
 
   it("does not fall back to default browser posture for scoped browser-disabled agents", async () => {
-    const cfg = cfgWithPolicyOverrides({
-      agents: {
-        defaults: {
-          sandbox: {
-            mode: "all",
-            backend: "docker",
-            browser: { enabled: true, network: "host" },
-          },
+    const cfg = cfgWithPolicyAgents({
+      defaults: {
+        sandbox: {
+          mode: "all",
+          backend: "docker",
+          browser: { enabled: true, network: "host" },
         },
-        list: [
-          {
-            id: "release-agent",
-            sandbox: { browser: { enabled: false } },
-          },
-        ],
       },
-    });
-    const configPath = await writePolicyFixture({
-      scopes: {
-        release: {
-          agentIds: ["release-agent"],
-          sandbox: {
-            containers: { denyHostNetwork: true },
-            browser: { requireCdpSourceRange: true },
-          },
+      entries: {
+        "release-agent": {
+          sandbox: { browser: { enabled: false } },
         },
       },
     });
-
-    const result = await runPolicyChecks(ctx(configPath, cfg));
+    const result = await runPolicyChecksFixture(
+      policyForAgents("release", ["release-agent"], {
+        sandbox: {
+          containers: { denyHostNetwork: true },
+          browser: { requireCdpSourceRange: true },
+        },
+      }),
+      cfg,
+    );
     const evidence = collectPolicyEvidence(cfg);
 
     expect(evidence.sandboxPosture).toEqual(
@@ -673,38 +523,27 @@ describe("registerPolicyDoctorChecks", () => {
   });
 
   it("applies main-scoped sandbox claims to defaults when unrelated agents exist", async () => {
-    const cfg = cfgWithPolicyOverrides({
-      agents: {
-        defaults: {
-          sandbox: { mode: "off" },
-        },
-        list: [
-          {
-            id: "worker",
-            sandbox: { mode: "all" },
-          },
-        ],
+    const cfg = cfgWithPolicyAgents({
+      defaults: {
+        sandbox: { mode: "off" },
       },
-    });
-    const configPath = await writePolicyFixture({
-      scopes: {
-        mainSandbox: {
-          agentIds: ["main"],
-          sandbox: { requireMode: ["all"] },
+      entries: {
+        worker: {
+          sandbox: { mode: "all" },
         },
       },
     });
+    const result = await runPolicyChecksFixture(
+      policyForAgents("mainSandbox", ["main"], { sandbox: { requireMode: ["all"] } }),
+      cfg,
+    );
 
-    const result = await runPolicyChecks(ctx(configPath, cfg));
-
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/sandbox-mode-unapproved",
-          ocPath: "oc://openclaw.config/agents/defaults/sandbox/mode",
-          requirement: "oc://policy.jsonc/scopes/mainSandbox/sandbox/requireMode",
-        }),
-      ]),
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({
+        checkId: "policy/sandbox-mode-unapproved",
+        ocPath: "oc://openclaw.config/agents/defaults/sandbox/mode",
+        requirement: "oc://policy.jsonc/scopes/mainSandbox/sandbox/requireMode",
+      }),
     );
   });
 
@@ -718,9 +557,8 @@ describe("registerPolicyDoctorChecks", () => {
         elevated: { enabled: true, allowFrom: { whatsapp: ["+15550000001", 15550000002] } },
       },
       agents: {
-        list: [
-          {
-            id: "reviewer",
+        entries: {
+          reviewer: {
             tools: {
               profile: "messaging",
               deny: ["group:runtime", "group:fs"],
@@ -729,25 +567,13 @@ describe("registerPolicyDoctorChecks", () => {
               elevated: { enabled: false },
             },
           },
-        ],
-      },
-    });
-    const configPath = await writePolicyFixture({
-      tools: {
-        profiles: { allow: ["messaging", "minimal"] },
-        fs: { requireWorkspaceOnly: true },
-        exec: {
-          allowSecurity: ["deny", "allowlist"],
-          requireAsk: ["always"],
-          allowHosts: ["sandbox"],
         },
-        elevated: { allow: false },
-        denyTools: ["exec", "write", "edit", "apply_patch"],
       },
     });
-
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
+    const result = await runGlobalPolicyDoctorFixture(
+      cfg,
+      createToolPosturePolicy(["deny", "allowlist"]),
+    );
     const evidence = collectPolicyEvidence(cfg);
 
     expect(evidence.toolPosture).toEqual(
@@ -762,7 +588,7 @@ describe("registerPolicyDoctorChecks", () => {
           id: "reviewer-exec-security",
           kind: "execSecurity",
           value: "deny",
-          source: "oc://openclaw.config/agents/list/#0/tools/exec/security",
+          source: "oc://openclaw.config/agents/entries/reviewer/tools/exec/security",
         }),
         expect.objectContaining({
           id: "tools-elevated-allow-from-whatsapp",
@@ -772,51 +598,50 @@ describe("registerPolicyDoctorChecks", () => {
         }),
       ]),
     );
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/tools-profile-unapproved",
-          severity: "error",
-          ocPath: "oc://openclaw.config/tools/profile",
-          requirement: "oc://policy.jsonc/tools/profiles/allow",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-fs-workspace-only-required",
-          ocPath: "oc://openclaw.config/tools/fs/workspaceOnly",
-          requirement: "oc://policy.jsonc/tools/fs/requireWorkspaceOnly",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-exec-security-unapproved",
-          ocPath: "oc://openclaw.config/tools/exec/security",
-          requirement: "oc://policy.jsonc/tools/exec/allowSecurity",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-exec-ask-unapproved",
-          ocPath: "oc://openclaw.config/tools/exec/ask",
-          requirement: "oc://policy.jsonc/tools/exec/requireAsk",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-exec-host-unapproved",
-          ocPath: "oc://openclaw.config/tools/exec/host",
-          requirement: "oc://policy.jsonc/tools/exec/allowHosts",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-elevated-enabled",
-          ocPath: "oc://openclaw.config/tools/elevated/enabled",
-          requirement: "oc://policy.jsonc/tools/elevated/allow",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-required-deny-missing",
-          ocPath: "oc://openclaw.config/tools/deny",
-          requirement: "oc://policy.jsonc/tools/denyTools",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/tools-profile-unapproved",
+        severity: "error",
+        ocPath: "oc://openclaw.config/tools/profile",
+        requirement: "oc://policy.jsonc/tools/profiles/allow",
+      },
+      {
+        checkId: "policy/tools-fs-workspace-only-required",
+        ocPath: "oc://openclaw.config/tools/fs/workspaceOnly",
+        requirement: "oc://policy.jsonc/tools/fs/requireWorkspaceOnly",
+      },
+      {
+        checkId: "policy/tools-exec-security-unapproved",
+        ocPath: "oc://openclaw.config/tools/exec/security",
+        requirement: "oc://policy.jsonc/tools/exec/allowSecurity",
+      },
+      {
+        checkId: "policy/tools-exec-ask-unapproved",
+        ocPath: "oc://openclaw.config/tools/exec/ask",
+        requirement: "oc://policy.jsonc/tools/exec/requireAsk",
+      },
+      {
+        checkId: "policy/tools-exec-host-unapproved",
+        ocPath: "oc://openclaw.config/tools/exec/host",
+        requirement: "oc://policy.jsonc/tools/exec/allowHosts",
+      },
+      {
+        checkId: "policy/tools-elevated-enabled",
+        ocPath: "oc://openclaw.config/tools/elevated/enabled",
+        requirement: "oc://policy.jsonc/tools/elevated/allow",
+      },
+      {
+        checkId: "policy/tools-required-deny-missing",
+        ocPath: "oc://openclaw.config/tools/deny",
+        requirement: "oc://policy.jsonc/tools/denyTools",
+      },
     );
     expect(result.findings).not.toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           checkId: "policy/tools-required-deny-missing",
-          ocPath: "oc://openclaw.config/agents/list/#0/tools/deny",
+          ocPath: "oc://openclaw.config/agents/entries/reviewer/tools/deny",
         }),
       ]),
     );
@@ -832,48 +657,24 @@ describe("registerPolicyDoctorChecks", () => {
         elevated: { enabled: false },
       },
     });
-    const configPath = await writePolicyFixture({
-      tools: {
-        profiles: { allow: ["messaging", "minimal"] },
-        fs: { requireWorkspaceOnly: true },
-        exec: {
-          allowSecurity: ["deny"],
-          requireAsk: ["always"],
-          allowHosts: ["sandbox"],
-        },
-        elevated: { allow: false },
-        denyTools: ["exec", "write", "edit", "apply_patch"],
-      },
-    });
-
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
+    const result = await runGlobalPolicyDoctorFixture(cfg, createToolPosturePolicy(["deny"]));
 
     expect(result.findings).toEqual([]);
   });
 
   it("accepts agent exec mode posture that matches policy", async () => {
-    const cfg = cfgWithPolicyOverrides({
-      agents: {
-        list: [{ id: "reviewer", tools: { exec: { mode: "ask" } } }],
-      },
-    });
-    const configPath = await writePolicyFixture({
-      scopes: {
-        reviewer: {
-          agentIds: ["reviewer"],
-          tools: {
-            exec: {
-              allowSecurity: ["allowlist"],
-              requireAsk: ["on-miss"],
-            },
+    const cfg = cfgWithPolicyAgentEntries({ reviewer: { tools: { exec: { mode: "ask" } } } });
+    const result = await runGlobalPolicyDoctorFixture(
+      cfg,
+      policyForAgents("reviewer", ["reviewer"], {
+        tools: {
+          exec: {
+            allowSecurity: ["allowlist"],
+            requireAsk: ["on-miss"],
           },
         },
-      },
-    });
-
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
+      }),
+    );
 
     expect(result.findings).toEqual([]);
   });
@@ -884,13 +685,13 @@ describe("registerPolicyDoctorChecks", () => {
         exec: { host: "sandbox" },
       },
       agents: {
-        list: [
-          { id: "sebby", tools: { exec: { host: "node" } } },
-          { id: "buddy", tools: { exec: { host: "sandbox" } } },
-        ],
+        entries: {
+          sebby: { tools: { exec: { host: "node" } } },
+          buddy: { tools: { exec: { host: "sandbox" } } },
+        },
       },
     });
-    const configPath = await writePolicyFixture({
+    const result = await runGlobalPolicyDoctorFixture(cfg, {
       tools: {
         exec: { allowHosts: ["sandbox", "gateway"] },
       },
@@ -904,54 +705,41 @@ describe("registerPolicyDoctorChecks", () => {
       },
     });
 
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
-
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/tools-exec-host-unapproved",
-          ocPath: "oc://openclaw.config/agents/list/#0/tools/exec/host",
-          requirement: "oc://policy.jsonc/tools/exec/allowHosts",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-exec-host-unapproved",
-          ocPath: "oc://openclaw.config/agents/list/#0/tools/exec/host",
-          requirement: "oc://policy.jsonc/scopes/sebby/tools/exec/allowHosts",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/tools-exec-host-unapproved",
+        ocPath: "oc://openclaw.config/agents/entries/sebby/tools/exec/host",
+        requirement: "oc://policy.jsonc/tools/exec/allowHosts",
+      },
+      {
+        checkId: "policy/tools-exec-host-unapproved",
+        ocPath: "oc://openclaw.config/agents/entries/sebby/tools/exec/host",
+        requirement: "oc://policy.jsonc/scopes/sebby/tools/exec/allowHosts",
+      },
     );
     expect(result.findings).not.toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          ocPath: "oc://openclaw.config/agents/list/#1/tools/exec/host",
+          ocPath: "oc://openclaw.config/agents/entries/buddy/tools/exec/host",
         }),
       ]),
     );
   });
 
   it("does not apply agent-scoped tool claims to other agents", async () => {
-    const cfg = cfgWithPolicyOverrides({
-      agents: {
-        list: [
-          { id: "sebby", tools: { exec: { host: "sandbox" } } },
-          { id: "buddy", tools: { exec: { host: "node" } } },
-        ],
-      },
+    const cfg = cfgWithPolicyAgentEntries({
+      sebby: { tools: { exec: { host: "sandbox" } } },
+      buddy: { tools: { exec: { host: "node" } } },
     });
-    const configPath = await writePolicyFixture({
-      scopes: {
-        sebby: {
-          agentIds: ["sebby"],
-          tools: {
-            exec: { allowHosts: ["sandbox"] },
-          },
+    const result = await runGlobalPolicyDoctorFixture(
+      cfg,
+      policyForAgents("sebby", ["sebby"], {
+        tools: {
+          exec: { allowHosts: ["sandbox"] },
         },
-      },
-    });
-
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
+      }),
+    );
 
     expect(result.findings).toEqual([]);
   });
@@ -960,13 +748,13 @@ describe("registerPolicyDoctorChecks", () => {
     const cfg = cfgWithPolicyOverrides({
       tools: { alsoAllow: ["read", "cron"] },
       agents: {
-        list: [
-          { id: "sebby", tools: { alsoAllow: ["read", "gateway"] } },
-          { id: "buddy", tools: { alsoAllow: ["read"] } },
-        ],
+        entries: {
+          sebby: { tools: { alsoAllow: ["read", "gateway"] } },
+          buddy: { tools: { alsoAllow: ["read"] } },
+        },
       },
     });
-    const configPath = await writePolicyFixture({
+    const result = await runGlobalPolicyDoctorFixture(cfg, {
       tools: {
         alsoAllow: { expected: ["read", "message"] },
       },
@@ -980,38 +768,34 @@ describe("registerPolicyDoctorChecks", () => {
       },
     });
 
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
-
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/tools-also-allow-missing",
-          ocPath: "oc://openclaw.config/tools/alsoAllow",
-          requirement: "oc://policy.jsonc/tools/alsoAllow/expected",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-also-allow-unexpected",
-          ocPath: "oc://openclaw.config/tools/alsoAllow",
-          requirement: "oc://policy.jsonc/tools/alsoAllow/expected",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-also-allow-missing",
-          ocPath: "oc://openclaw.config/agents/list/#0/tools/alsoAllow",
-          requirement: "oc://policy.jsonc/scopes/sebby/tools/alsoAllow/expected",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-also-allow-unexpected",
-          ocPath: "oc://openclaw.config/agents/list/#0/tools/alsoAllow",
-          requirement: "oc://policy.jsonc/scopes/sebby/tools/alsoAllow/expected",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/tools-also-allow-missing",
+        ocPath: "oc://openclaw.config/tools/alsoAllow",
+        requirement: "oc://policy.jsonc/tools/alsoAllow/expected",
+      },
+      {
+        checkId: "policy/tools-also-allow-unexpected",
+        ocPath: "oc://openclaw.config/tools/alsoAllow",
+        requirement: "oc://policy.jsonc/tools/alsoAllow/expected",
+      },
+      {
+        checkId: "policy/tools-also-allow-missing",
+        ocPath: "oc://openclaw.config/agents/entries/sebby/tools/alsoAllow",
+        requirement: "oc://policy.jsonc/scopes/sebby/tools/alsoAllow/expected",
+      },
+      {
+        checkId: "policy/tools-also-allow-unexpected",
+        ocPath: "oc://openclaw.config/agents/entries/sebby/tools/alsoAllow",
+        requirement: "oc://policy.jsonc/scopes/sebby/tools/alsoAllow/expected",
+      },
     );
     expect(result.findings).not.toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           requirement: "oc://policy.jsonc/scopes/sebby/tools/alsoAllow/expected",
-          ocPath: "oc://openclaw.config/agents/list/#1/tools/alsoAllow",
+          ocPath: "oc://openclaw.config/agents/entries/buddy/tools/alsoAllow",
         }),
       ]),
     );
@@ -1021,14 +805,11 @@ describe("registerPolicyDoctorChecks", () => {
     const cfg = cfgWithPolicyOverrides({
       tools: { alsoAllow: ["read"] },
     });
-    const configPath = await writePolicyFixture({
+    const result = await runGlobalPolicyDoctorFixture(cfg, {
       tools: {
         alsoAllow: { expected: [] },
       },
     });
-
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
 
     expect(result.findings).toEqual([
       expect.objectContaining({
@@ -1045,7 +826,7 @@ describe("registerPolicyDoctorChecks", () => {
         deny: ["exec", "apply_patch"],
       },
     });
-    const configPath = await writePolicyFixture({
+    const result = await runGlobalPolicyDoctorFixture(cfg, {
       tools: {
         exec: {
           allowSecurity: ["deny"],
@@ -1056,20 +837,16 @@ describe("registerPolicyDoctorChecks", () => {
       },
     });
 
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
-
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/tools-exec-security-unapproved",
-          ocPath: "oc://openclaw.config/tools/exec/security",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-exec-ask-unapproved",
-          ocPath: "oc://openclaw.config/tools/exec/ask",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/tools-exec-security-unapproved",
+        ocPath: "oc://openclaw.config/tools/exec/security",
+      },
+      {
+        checkId: "policy/tools-exec-ask-unapproved",
+        ocPath: "oc://openclaw.config/tools/exec/ask",
+      },
     );
     expect(result.findings).not.toEqual(
       expect.arrayContaining([
@@ -1096,7 +873,7 @@ describe("registerPolicyDoctorChecks", () => {
         ],
       },
     });
-    const configPath = await writePolicyFixture({
+    const result = await runGlobalPolicyDoctorFixture(cfg, {
       tools: {
         exec: {
           allowSecurity: ["full"],
@@ -1107,9 +884,6 @@ describe("registerPolicyDoctorChecks", () => {
       },
     });
 
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
-
     expect(result.findings).toEqual([]);
   });
 
@@ -1119,14 +893,11 @@ describe("registerPolicyDoctorChecks", () => {
         deny: ["web_*"],
       },
     });
-    const configPath = await writePolicyFixture({
+    const result = await runGlobalPolicyDoctorFixture(cfg, {
       tools: {
         denyTools: ["web_search"],
       },
     });
-
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
 
     expect(result.findings).toEqual([]);
   });
@@ -1137,25 +908,20 @@ describe("registerPolicyDoctorChecks", () => {
         deny: ["group:openclaw"],
       },
     });
-    const configPath = await writePolicyFixture({
+    const result = await runGlobalPolicyDoctorFixture(cfg, {
       tools: {
         denyTools: ["message"],
       },
     });
-
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
     const evidence = collectPolicyEvidence(cfg);
 
-    expect(evidence.toolPosture).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: "tools-deny",
-          kind: "deny",
-          entries: ["group:openclaw"],
-          source: "oc://openclaw.config/tools/deny",
-        }),
-      ]),
+    expect(evidence.toolPosture).toContainEqual(
+      expect.objectContaining({
+        id: "tools-deny",
+        kind: "deny",
+        entries: ["group:openclaw"],
+        source: "oc://openclaw.config/tools/deny",
+      }),
     );
     expect(result.findings).toEqual([]);
   });
@@ -1166,49 +932,40 @@ describe("registerPolicyDoctorChecks", () => {
         elevated: { enabled: false },
       },
       agents: {
-        list: [
-          {
-            id: "reviewer",
+        entries: {
+          reviewer: {
             tools: {
               elevated: { enabled: true },
             },
           },
-        ],
+        },
       },
     });
-    const configPath = await writePolicyFixture({
+    const result = await runGlobalPolicyDoctorFixture(cfg, {
       tools: {
         elevated: { allow: false },
       },
     });
-
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
     const evidence = collectPolicyEvidence(cfg);
 
-    expect(evidence.toolPosture).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: "reviewer-elevated-enabled",
-          kind: "elevatedEnabled",
-          value: false,
-          source: "oc://openclaw.config/tools/elevated/enabled",
-        }),
-      ]),
+    expect(evidence.toolPosture).toContainEqual(
+      expect.objectContaining({
+        id: "reviewer-elevated-enabled",
+        kind: "elevatedEnabled",
+        value: false,
+        source: "oc://openclaw.config/tools/elevated/enabled",
+      }),
     );
     expect(result.findings).toEqual([]);
   });
 
   it("treats omitted tool profile as full posture for profile allow policy", async () => {
     const cfg = cfgWithPolicy();
-    const configPath = await writePolicyFixture({
+    const result = await runGlobalPolicyDoctorFixture(cfg, {
       tools: {
         profiles: { allow: ["messaging"] },
       },
     });
-
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
 
     expect(result.findings).toEqual([
       expect.objectContaining({
@@ -1225,7 +982,7 @@ describe("registerPolicyDoctorChecks", () => {
         exec: { host: "sandbox" },
       },
     });
-    const configPath = await writePolicyFixture({
+    const result = await runGlobalPolicyDoctorFixture(cfg, {
       tools: {
         exec: {
           allowSecurity: ["deny"],
@@ -1233,33 +990,22 @@ describe("registerPolicyDoctorChecks", () => {
         },
       },
     });
-
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
     const evidence = collectPolicyEvidence(cfg);
 
-    expect(evidence.toolPosture).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: "tools-exec-security",
-          kind: "execSecurity",
-          value: "deny",
-          source: "oc://openclaw.config/tools/exec/security",
-        }),
-      ]),
+    expect(evidence.toolPosture).toContainEqual(
+      expect.objectContaining({
+        id: "tools-exec-security",
+        kind: "execSecurity",
+        value: "deny",
+        source: "oc://openclaw.config/tools/exec/security",
+      }),
     );
     expect(result.findings).toEqual([]);
   });
 
   it("uses deny as the omitted exec security default for auto host when sandbox can apply", async () => {
-    const cfg = cfgWithPolicyOverrides({
-      agents: {
-        defaults: {
-          sandbox: { mode: "all" },
-        },
-      },
-    });
-    const configPath = await writePolicyFixture({
+    const cfg = cfgWithPolicySandbox({ mode: "all" });
+    const result = await runGlobalPolicyDoctorFixture(cfg, {
       tools: {
         exec: {
           allowSecurity: ["deny"],
@@ -1267,33 +1013,22 @@ describe("registerPolicyDoctorChecks", () => {
         },
       },
     });
-
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
     const evidence = collectPolicyEvidence(cfg);
 
-    expect(evidence.toolPosture).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: "tools-exec-security",
-          kind: "execSecurity",
-          value: "deny",
-          source: "oc://openclaw.config/tools/exec/security",
-        }),
-      ]),
+    expect(evidence.toolPosture).toContainEqual(
+      expect.objectContaining({
+        id: "tools-exec-security",
+        kind: "execSecurity",
+        value: "deny",
+        source: "oc://openclaw.config/tools/exec/security",
+      }),
     );
     expect(result.findings).toEqual([]);
   });
 
   it("keeps omitted auto-host exec security full when sandbox is non-main only", async () => {
-    const cfg = cfgWithPolicyOverrides({
-      agents: {
-        defaults: {
-          sandbox: { mode: "non-main" },
-        },
-      },
-    });
-    const configPath = await writePolicyFixture({
+    const cfg = cfgWithPolicySandbox({ mode: "non-main" });
+    const result = await runGlobalPolicyDoctorFixture(cfg, {
       tools: {
         exec: {
           allowSecurity: ["deny"],
@@ -1301,20 +1036,15 @@ describe("registerPolicyDoctorChecks", () => {
         },
       },
     });
-
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
     const evidence = collectPolicyEvidence(cfg);
 
-    expect(evidence.toolPosture).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: "tools-exec-security",
-          kind: "execSecurity",
-          value: "full",
-          source: "oc://openclaw.config/tools/exec/security",
-        }),
-      ]),
+    expect(evidence.toolPosture).toContainEqual(
+      expect.objectContaining({
+        id: "tools-exec-security",
+        kind: "execSecurity",
+        value: "full",
+        source: "oc://openclaw.config/tools/exec/security",
+      }),
     );
     expect(result.findings).toEqual([
       expect.objectContaining({
@@ -1335,25 +1065,13 @@ describe("registerPolicyDoctorChecks", () => {
         },
         tailscale: { mode: "funnel" },
         mode: "remote",
-        http: {
-          endpoints: {
-            chatCompletions: {
-              enabled: true,
-              images: { allowUrl: true },
-            },
-            responses: {
-              enabled: true,
-              files: { allowUrl: true },
-              images: { allowUrl: true, urlAllowlist: ["images.example.test"] },
-            },
-          },
-        },
+        http: createGatewayHttpInput(),
         nodes: {
           commands: { allow: ["mcp.help", "mcp.invoke", "system.run"] },
         },
       },
     });
-    const configPath = await writePolicyFixture({
+    const result = await runGlobalPolicyDoctorFixture(cfg, {
       gateway: {
         exposure: {
           allowNonLoopbackBind: false,
@@ -1379,60 +1097,56 @@ describe("registerPolicyDoctorChecks", () => {
       },
     });
 
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
-
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/gateway-non-loopback-bind",
-          severity: "error",
-          ocPath: "oc://openclaw.config/gateway/bind",
-          requirement: "oc://policy.jsonc/gateway/exposure/allowNonLoopbackBind",
-        }),
-        expect.objectContaining({
-          checkId: "policy/gateway-auth-disabled",
-          severity: "error",
-          ocPath: "oc://openclaw.config/gateway/auth/mode",
-          requirement: "oc://policy.jsonc/gateway/auth/requireAuth",
-        }),
-        expect.objectContaining({
-          checkId: "policy/gateway-rate-limit-missing",
-          severity: "error",
-          ocPath: "oc://openclaw.config/gateway/auth/rateLimit",
-          requirement: "oc://policy.jsonc/gateway/auth/requireExplicitRateLimit",
-        }),
-        expect.objectContaining({
-          checkId: "policy/gateway-tailscale-funnel",
-          severity: "error",
-          ocPath: "oc://openclaw.config/gateway/tailscale/mode",
-          requirement: "oc://policy.jsonc/gateway/exposure/allowTailscaleFunnel",
-        }),
-        expect.objectContaining({
-          checkId: "policy/gateway-remote-enabled",
-          severity: "error",
-          ocPath: "oc://openclaw.config/gateway/mode",
-          requirement: "oc://policy.jsonc/gateway/remote/allow",
-        }),
-        expect.objectContaining({
-          checkId: "policy/gateway-http-endpoint-enabled",
-          severity: "error",
-          ocPath: "oc://openclaw.config/gateway/http/endpoints/chatCompletions/enabled",
-          requirement: "oc://policy.jsonc/gateway/http/denyEndpoints",
-        }),
-        expect.objectContaining({
-          checkId: "policy/gateway-http-url-fetch-unrestricted",
-          severity: "error",
-          ocPath: "oc://openclaw.config/gateway/http/endpoints/chatCompletions/images/allowUrl",
-          requirement: "oc://policy.jsonc/gateway/http/requireUrlAllowlists",
-        }),
-        expect.objectContaining({
-          checkId: "policy/gateway-node-command-denied",
-          severity: "error",
-          ocPath: "oc://openclaw.config/gateway/nodes/commands/deny",
-          requirement: "oc://policy.jsonc/gateway/nodes/denyCommands",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/gateway-non-loopback-bind",
+        severity: "error",
+        ocPath: "oc://openclaw.config/gateway/bind",
+        requirement: "oc://policy.jsonc/gateway/exposure/allowNonLoopbackBind",
+      },
+      {
+        checkId: "policy/gateway-auth-disabled",
+        severity: "error",
+        ocPath: "oc://openclaw.config/gateway/auth/mode",
+        requirement: "oc://policy.jsonc/gateway/auth/requireAuth",
+      },
+      {
+        checkId: "policy/gateway-rate-limit-missing",
+        severity: "error",
+        ocPath: "oc://openclaw.config/gateway/auth/rateLimit",
+        requirement: "oc://policy.jsonc/gateway/auth/requireExplicitRateLimit",
+      },
+      {
+        checkId: "policy/gateway-tailscale-funnel",
+        severity: "error",
+        ocPath: "oc://openclaw.config/gateway/tailscale/mode",
+        requirement: "oc://policy.jsonc/gateway/exposure/allowTailscaleFunnel",
+      },
+      {
+        checkId: "policy/gateway-remote-enabled",
+        severity: "error",
+        ocPath: "oc://openclaw.config/gateway/mode",
+        requirement: "oc://policy.jsonc/gateway/remote/allow",
+      },
+      {
+        checkId: "policy/gateway-http-endpoint-enabled",
+        severity: "error",
+        ocPath: "oc://openclaw.config/gateway/http/endpoints/chatCompletions/enabled",
+        requirement: "oc://policy.jsonc/gateway/http/denyEndpoints",
+      },
+      {
+        checkId: "policy/gateway-http-url-fetch-unrestricted",
+        severity: "error",
+        ocPath: "oc://openclaw.config/gateway/http/endpoints/chatCompletions/images/allowUrl",
+        requirement: "oc://policy.jsonc/gateway/http/requireUrlAllowlists",
+      },
+      {
+        checkId: "policy/gateway-node-command-denied",
+        severity: "error",
+        ocPath: "oc://openclaw.config/gateway/nodes/commands/deny",
+        requirement: "oc://policy.jsonc/gateway/nodes/denyCommands",
+      },
     );
     expect(result.findings).toHaveLength(11);
   });
@@ -1448,16 +1162,13 @@ describe("registerPolicyDoctorChecks", () => {
         },
       },
     });
-    const configPath = await writePolicyFixture({
+    const result = await runGlobalPolicyDoctorFixture(cfg, {
       gateway: {
         nodes: {
           denyCommands: ["system.run"],
         },
       },
     });
-
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
 
     expect(result.findings).toEqual([]);
   });
@@ -1468,16 +1179,13 @@ describe("registerPolicyDoctorChecks", () => {
         nodes: {},
       },
     });
-    const configPath = await writePolicyFixture({
+    const result = await runGlobalPolicyDoctorFixture(cfg, {
       gateway: {
         nodes: {
           denyCommands: ["system.run"],
         },
       },
     });
-
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
 
     expect(result.findings).toEqual([
       expect.objectContaining({
@@ -1493,16 +1201,7 @@ describe("registerPolicyDoctorChecks", () => {
     const cfg = cfgWithPolicyOverrides({
       gateway: {},
     });
-    const configPath = await writePolicyFixture({
-      gateway: {
-        exposure: {
-          allowNonLoopbackBind: false,
-        },
-      },
-    });
-
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
+    const result = await runLoopbackOnlyPolicyFixture(cfg);
 
     expect(result.findings).toEqual([
       expect.objectContaining({
@@ -1520,16 +1219,7 @@ describe("registerPolicyDoctorChecks", () => {
         tailscale: { mode: "serve" },
       },
     });
-    const configPath = await writePolicyFixture({
-      gateway: {
-        exposure: {
-          allowNonLoopbackBind: false,
-        },
-      },
-    });
-
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
+    const result = await runLoopbackOnlyPolicyFixture(cfg);
 
     expect(result.findings).toEqual([]);
   });
@@ -1540,16 +1230,13 @@ describe("registerPolicyDoctorChecks", () => {
         tailscale: { mode: "serve", preserveFunnel: true },
       },
     });
-    const configPath = await writePolicyFixture({
+    const result = await runGlobalPolicyDoctorFixture(cfg, {
       gateway: {
         exposure: {
           allowTailscaleFunnel: false,
         },
       },
     });
-
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
 
     expect(result.findings).toEqual([
       expect.objectContaining({
@@ -1562,16 +1249,13 @@ describe("registerPolicyDoctorChecks", () => {
   });
 
   it("reports missing gateway rate limits when gateway config is omitted", async () => {
-    const configPath = await writePolicyFixture({
+    const result = await runGlobalPolicyDoctorFixture(cfgWithPolicy(), {
       gateway: {
         auth: {
           requireExplicitRateLimit: true,
         },
       },
     });
-
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfgWithPolicy()));
 
     expect(result.findings).toEqual([
       expect.objectContaining({
@@ -1584,64 +1268,22 @@ describe("registerPolicyDoctorChecks", () => {
   });
 
   it("does not report inactive custom bind hosts", async () => {
-    const cfg = cfgWithPolicyOverrides({
-      gateway: {
-        bind: "loopback",
-        customBindHost: "0.0.0.0",
-      },
-    });
-    const configPath = await writePolicyFixture({
-      gateway: {
-        exposure: {
-          allowNonLoopbackBind: false,
-        },
-      },
-    });
-
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
+    const cfg = cfgWithPolicyOverrides(createCustomBindInput("loopback", "0.0.0.0"));
+    const result = await runLoopbackOnlyPolicyFixture(cfg);
 
     expect(result.findings).toEqual([]);
   });
 
   it("does not report loopback custom bind hosts", async () => {
-    const cfg = cfgWithPolicyOverrides({
-      gateway: {
-        bind: "custom",
-        customBindHost: "127.0.0.1",
-      },
-    });
-    const configPath = await writePolicyFixture({
-      gateway: {
-        exposure: {
-          allowNonLoopbackBind: false,
-        },
-      },
-    });
-
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
+    const cfg = cfgWithPolicyOverrides(createCustomBindInput("custom", "127.0.0.1"));
+    const result = await runLoopbackOnlyPolicyFixture(cfg);
 
     expect(result.findings).toEqual([]);
   });
 
   it("reports valid non-loopback custom bind hosts", async () => {
-    const cfg = cfgWithPolicyOverrides({
-      gateway: {
-        bind: "custom",
-        customBindHost: "192.168.1.20",
-      },
-    });
-    const configPath = await writePolicyFixture({
-      gateway: {
-        exposure: {
-          allowNonLoopbackBind: false,
-        },
-      },
-    });
-
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
+    const cfg = cfgWithPolicyOverrides(createCustomBindInput("custom", "192.168.1.20"));
+    const result = await runLoopbackOnlyPolicyFixture(cfg);
 
     expect(result.findings).toEqual([
       expect.objectContaining({
@@ -1654,22 +1296,8 @@ describe("registerPolicyDoctorChecks", () => {
   });
 
   it("does not report blank custom bind config as active non-loopback exposure", async () => {
-    const cfg = cfgWithPolicyOverrides({
-      gateway: {
-        bind: "custom",
-        customBindHost: "   ",
-      },
-    });
-    const configPath = await writePolicyFixture({
-      gateway: {
-        exposure: {
-          allowNonLoopbackBind: false,
-        },
-      },
-    });
-
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
+    const cfg = cfgWithPolicyOverrides(createCustomBindInput("custom", "   "));
+    const result = await runLoopbackOnlyPolicyFixture(cfg);
 
     expect(result.findings).toEqual([]);
   });
@@ -1677,22 +1305,8 @@ describe("registerPolicyDoctorChecks", () => {
   it.each(["localhost", "::1", "192.168.001.20"])(
     "does not report invalid custom bind host %s as active non-loopback exposure",
     async (customBindHost) => {
-      const cfg = cfgWithPolicyOverrides({
-        gateway: {
-          bind: "custom",
-          customBindHost,
-        },
-      });
-      const configPath = await writePolicyFixture({
-        gateway: {
-          exposure: {
-            allowNonLoopbackBind: false,
-          },
-        },
-      });
-
-      registerPolicyDoctorChecks();
-      const result = await runDoctorLintChecks(ctx(configPath, cfg));
+      const cfg = cfgWithPolicyOverrides(createCustomBindInput("custom", customBindHost));
+      const result = await runLoopbackOnlyPolicyFixture(cfg);
 
       expect(result.findings).toEqual([]);
     },
@@ -1707,16 +1321,13 @@ describe("registerPolicyDoctorChecks", () => {
         },
       },
     });
-    const configPath = await writePolicyFixture({
+    const result = await runGlobalPolicyDoctorFixture(cfg, {
       gateway: {
         remote: {
           allow: false,
         },
       },
     });
-
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
 
     expect(result.findings).toEqual([
       expect.objectContaining({
@@ -1742,16 +1353,13 @@ describe("registerPolicyDoctorChecks", () => {
         },
       },
     });
-    const configPath = await writePolicyFixture({
+    const result = await runGlobalPolicyDoctorFixture(cfg, {
       gateway: {
         remote: {
           allow: false,
         },
       },
     });
-
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
 
     expect(result.findings).toEqual([]);
   });
@@ -1768,7 +1376,7 @@ describe("registerPolicyDoctorChecks", () => {
         },
       },
     });
-    const configPath = await writePolicyFixture({
+    const result = await runGlobalPolicyDoctorFixture(cfg, {
       gateway: {
         http: {
           requireUrlAllowlists: true,
@@ -1776,24 +1384,20 @@ describe("registerPolicyDoctorChecks", () => {
       },
     });
 
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
-
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/gateway-http-url-fetch-unrestricted",
-          severity: "error",
-          ocPath: "oc://openclaw.config/gateway/http/endpoints/responses/files/allowUrl",
-          requirement: "oc://policy.jsonc/gateway/http/requireUrlAllowlists",
-        }),
-        expect.objectContaining({
-          checkId: "policy/gateway-http-url-fetch-unrestricted",
-          severity: "error",
-          ocPath: "oc://openclaw.config/gateway/http/endpoints/responses/images/allowUrl",
-          requirement: "oc://policy.jsonc/gateway/http/requireUrlAllowlists",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/gateway-http-url-fetch-unrestricted",
+        severity: "error",
+        ocPath: "oc://openclaw.config/gateway/http/endpoints/responses/files/allowUrl",
+        requirement: "oc://policy.jsonc/gateway/http/requireUrlAllowlists",
+      },
+      {
+        checkId: "policy/gateway-http-url-fetch-unrestricted",
+        severity: "error",
+        ocPath: "oc://openclaw.config/gateway/http/endpoints/responses/images/allowUrl",
+        requirement: "oc://policy.jsonc/gateway/http/requireUrlAllowlists",
+      },
     );
     expect(result.findings).toHaveLength(2);
   });
@@ -1812,7 +1416,7 @@ describe("registerPolicyDoctorChecks", () => {
         },
       },
     });
-    const configPath = await writePolicyFixture({
+    const result = await runGlobalPolicyDoctorFixture(cfg, {
       gateway: {
         http: {
           requireUrlAllowlists: true,
@@ -1820,22 +1424,17 @@ describe("registerPolicyDoctorChecks", () => {
       },
     });
 
-    registerPolicyDoctorChecks();
-    const result = await runDoctorLintChecks(ctx(configPath, cfg));
-
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/gateway-http-url-fetch-unrestricted",
-          ocPath: "oc://openclaw.config/gateway/http/endpoints/responses/files/allowUrl",
-        }),
-        expect.objectContaining({
-          checkId: "policy/gateway-http-url-fetch-unrestricted",
-          ocPath: "oc://openclaw.config/gateway/http/endpoints/responses/images/allowUrl",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/gateway-http-url-fetch-unrestricted",
+        ocPath: "oc://openclaw.config/gateway/http/endpoints/responses/files/allowUrl",
+      },
+      {
+        checkId: "policy/gateway-http-url-fetch-unrestricted",
+        ocPath: "oc://openclaw.config/gateway/http/endpoints/responses/images/allowUrl",
+      },
     );
     expect(result.findings).toHaveLength(2);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

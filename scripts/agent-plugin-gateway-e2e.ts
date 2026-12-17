@@ -11,6 +11,8 @@ import {
   runManagedCommand,
   signalExitCode,
 } from "./lib/managed-child-process.mts";
+import { pinnedBunEnv, requirePinnedBun } from "./lib/pinned-bun.mts";
+import { resolveTestRuntime } from "./lib/test-runtime.mts";
 
 const LABEL = "agent-plugin-gateway-e2e";
 const PLUGIN_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
@@ -146,7 +148,6 @@ async function waitForHttp(
       }
     } catch {
       signal.throwIfAborted();
-      // The service is still starting.
     }
     await delay(100, undefined, { signal });
   }
@@ -342,7 +343,6 @@ async function main() {
     if (received === "SIGHUP") {
       process.exitCode = signalExitCode(received);
     }
-    // An external signal still fails the run after normal teardown has begun.
     if (!failures.includes(interruption)) {
       failures.push(interruption);
     }
@@ -412,10 +412,17 @@ async function main() {
     children.push(mock);
     await waitForHttp(`http://127.0.0.1:${mockPort}/health`, mock, signal);
 
+    const bun = resolveTestRuntime(childEnv) === "bun" ? requirePinnedBun(childEnv) : undefined;
     const gateway = startCaptured(
-      process.execPath,
+      bun ?? process.execPath,
       [entryPath, "gateway", "--port", String(gatewayPort), "--bind", "loopback"],
-      { cwd: repoRoot, env: childEnv, label: "gateway", signal, onSignal: handleSignal },
+      {
+        cwd: repoRoot,
+        env: bun ? { ...childEnv, ...pinnedBunEnv(bun, childEnv) } : childEnv,
+        label: "gateway",
+        signal,
+        onSignal: handleSignal,
+      },
     );
     children.push(gateway);
     await waitForHttp(`http://127.0.0.1:${gatewayPort}/health`, gateway, signal, 120_000);
@@ -488,7 +495,6 @@ async function main() {
   if ("error" in result && !failures.includes(result.error)) {
     failures.push(result.error);
   }
-  // Keep the mock available while the Gateway drains on ordinary completion or failure.
   for (const child of children.toReversed()) {
     child.stop();
     const outcome = await child.completion;

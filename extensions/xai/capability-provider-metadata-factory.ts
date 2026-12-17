@@ -1,9 +1,6 @@
 import type { ImageGenerationProvider } from "openclaw/plugin-sdk/image-generation";
 import type { MediaUnderstandingProvider } from "openclaw/plugin-sdk/media-understanding";
-import type {
-  PluginCapabilityCatalogContext,
-  OpenClawConfig,
-} from "openclaw/plugin-sdk/plugin-entry";
+import type { PluginCapabilityCatalogHostContext } from "openclaw/plugin-sdk/plugin-entry";
 import type {
   RealtimeTranscriptionProviderConfig,
   RealtimeTranscriptionProviderPlugin,
@@ -90,17 +87,50 @@ export const DEFAULT_XAI_VIDEO_BASE_URL = "https://api.x.ai/v1";
 export const DEFAULT_XAI_VIDEO_MODEL = "grok-imagine-video";
 const XAI_VIDEO_15_MODEL = "grok-imagine-video-1.5";
 export const XAI_VIDEO_DEFAULT_TIMEOUT_MS = 600_000;
-export const XAI_VIDEO_ASPECT_RATIOS = new Set(["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"]);
+export const XAI_VIDEO_ASPECT_RATIOS = new Set([
+  "1:1",
+  "16:9",
+  "9:16",
+  "4:3",
+  "3:4",
+  "3:2",
+  "2:3",
+  "21:9",
+  "5:2",
+]);
+
+const XAI_VIDEO_GENERATION_MODE = {
+  maxVideos: 1,
+  maxDurationSeconds: 15,
+  supportsResolution: true,
+};
+const XAI_CLASSIC_VIDEO_GENERATION_MODE = {
+  ...XAI_VIDEO_GENERATION_MODE,
+  resolutions: ["480P", "720P"],
+  supportsAspectRatio: true,
+  aspectRatios: [...XAI_VIDEO_ASPECT_RATIOS],
+};
+const XAI_FIRST_FRAME_MODE = {
+  enabled: true,
+  supportsAspectRatio: false,
+  aspectRatios: [],
+  supportedImageRoles: ["first_frame"],
+};
+
+export function isXaiReferenceImageRole(role: string | undefined): boolean {
+  return normalizeOptionalString(role)?.toLowerCase() === "reference_image";
+}
+
 const XAI_VIDEO_15_CAPABILITIES = {
-  imageToVideo: {
-    enabled: true,
-    maxVideos: 1,
-    maxInputImages: 1,
-    maxDurationSeconds: 15,
-    aspectRatios: [...XAI_VIDEO_ASPECT_RATIOS],
+  generate: {
+    ...XAI_CLASSIC_VIDEO_GENERATION_MODE,
     resolutions: ["480P", "720P", "1080P"],
-    supportsAspectRatio: true,
-    supportsResolution: true,
+  },
+  imageToVideo: {
+    ...XAI_VIDEO_GENERATION_MODE,
+    ...XAI_FIRST_FRAME_MODE,
+    maxInputImages: 1,
+    resolutions: ["480P", "720P", "1080P"],
   },
   videoToVideo: {
     enabled: false,
@@ -111,6 +141,7 @@ const XAI_VIDEO_15_MODEL_IDS = new Set([
   XAI_VIDEO_15_MODEL,
   "grok-imagine-video-1.5-preview",
   "grok-imagine-video-1.5-2026-05-30",
+  "grok-imagine-video-1.5-lite",
 ]);
 
 export function isXaiVideo15Model(model: string | undefined): boolean {
@@ -119,7 +150,7 @@ export function isXaiVideo15Model(model: string | undefined): boolean {
 }
 
 export function createXaiVideoGenerationProviderMetadata(
-  context: Pick<PluginCapabilityCatalogContext, "isProviderApiKeyConfigured">,
+  context: Pick<PluginCapabilityCatalogHostContext, "isProviderApiKeyConfiguredAsync">,
 ) {
   return {
     id: "xai",
@@ -130,28 +161,18 @@ export function createXaiVideoGenerationProviderMetadata(
     catalogByModel: {
       [XAI_VIDEO_15_MODEL]: {
         capabilities: XAI_VIDEO_15_CAPABILITIES,
-        modes: ["imageToVideo"],
+        modes: ["generate", "imageToVideo"],
       },
     },
-    isConfigured: (ctx) => context.isProviderApiKeyConfigured({ provider: "xai", ...ctx }),
+    isConfiguredAsync: (ctx) =>
+      context.isProviderApiKeyConfiguredAsync({ provider: "xai", ...ctx }),
     capabilities: {
-      generate: {
-        maxVideos: 1,
-        maxDurationSeconds: 15,
-        aspectRatios: [...XAI_VIDEO_ASPECT_RATIOS],
-        resolutions: ["480P", "720P"],
-        supportsAspectRatio: true,
-        supportsResolution: true,
-      },
+      generate: XAI_CLASSIC_VIDEO_GENERATION_MODE,
       imageToVideo: {
+        ...XAI_CLASSIC_VIDEO_GENERATION_MODE,
         enabled: true,
-        maxVideos: 1,
         maxInputImages: 7,
-        maxDurationSeconds: 15,
-        aspectRatios: [...XAI_VIDEO_ASPECT_RATIOS],
-        resolutions: ["480P", "720P"],
-        supportsAspectRatio: true,
-        supportsResolution: true,
+        supportedImageRoles: ["first_frame", "reference_image"],
       },
       videoToVideo: {
         enabled: true,
@@ -162,22 +183,23 @@ export function createXaiVideoGenerationProviderMetadata(
         supportsResolution: false,
       },
     },
-    resolveModelCapabilities: ({ model }) =>
-      isXaiVideo15Model(model) ? XAI_VIDEO_15_CAPABILITIES : undefined,
+    resolveModelCapabilities: ({ model, inputImageRoles }) => {
+      if (isXaiVideo15Model(model)) {
+        return XAI_VIDEO_15_CAPABILITIES;
+      }
+      return inputImageRoles?.length === 1 && !isXaiReferenceImageRole(inputImageRoles[0])
+        ? { imageToVideo: XAI_FIRST_FRAME_MODE }
+        : undefined;
+    },
   } satisfies Omit<VideoGenerationProvider, "generateVideo">;
 }
 
 export type XaiRealtimeTranscriptionEncoding = "pcm" | "mulaw" | "alaw";
 
-type XaiRealtimeTranscriptionProviderConfig = {
-  apiKey?: string;
-  baseUrl?: string;
-  sampleRate?: number;
-  encoding?: XaiRealtimeTranscriptionEncoding;
-  interimResults?: boolean;
-  endpointingMs?: number;
-  language?: string;
-};
+export const XAI_TRANSCRIPTION_ENCODINGS = {
+  g711_ulaw: "mulaw",
+  g711_alaw: "alaw",
+} as const satisfies Record<string, XaiRealtimeTranscriptionEncoding>;
 
 function normalizeRealtimeTranscriptionEncoding(
   value: unknown,
@@ -186,10 +208,13 @@ function normalizeRealtimeTranscriptionEncoding(
   if (!normalized) {
     return undefined;
   }
-  if (normalized === "ulaw" || normalized === "g711_ulaw" || normalized === "g711-mulaw") {
+  if (normalized === "g711_ulaw" || normalized === "g711_alaw") {
+    return XAI_TRANSCRIPTION_ENCODINGS[normalized];
+  }
+  if (normalized === "ulaw" || normalized === "g711-mulaw") {
     return "mulaw";
   }
-  if (normalized === "g711_alaw" || normalized === "g711-alaw") {
+  if (normalized === "g711-alaw") {
     return "alaw";
   }
   if (normalized === "pcm" || normalized === "mulaw" || normalized === "alaw") {
@@ -200,7 +225,7 @@ function normalizeRealtimeTranscriptionEncoding(
 
 export function normalizeXaiRealtimeTranscriptionProviderConfig(
   config: RealtimeTranscriptionProviderConfig,
-): XaiRealtimeTranscriptionProviderConfig {
+) {
   const raw = isRecord(config) ? config : undefined;
   const providers = isRecord(raw?.providers) ? raw.providers : undefined;
   const nested = providers?.xai ?? raw?.xai ?? raw;
@@ -219,8 +244,15 @@ export function normalizeXaiRealtimeTranscriptionProviderConfig(
   };
 }
 
+export function resolveXaiTranscriptionLocality(): false | undefined {
+  return normalizeOptionalString(process.env.XAI_BASE_URL) ? undefined : false;
+}
+
 export function createXaiRealtimeTranscriptionProviderMetadata(
-  context: Pick<PluginCapabilityCatalogContext, "isProviderAuthProfileConfigured">,
+  context: Pick<
+    PluginCapabilityCatalogHostContext,
+    "isProviderAuthProfileConfigured" | "isProviderAuthProfileConfiguredAsync"
+  >,
 ) {
   return {
     id: "xai",
@@ -233,6 +265,11 @@ export function createXaiRealtimeTranscriptionProviderMetadata(
         normalizeXaiRealtimeTranscriptionProviderConfig(providerConfig).apiKey ??
         normalizeOptionalString(process.env.XAI_API_KEY),
       ) || context.isProviderAuthProfileConfigured({ provider: "xai", cfg }),
+    isConfiguredAsync: async ({ providerConfig, cfg }) =>
+      Boolean(
+        normalizeXaiRealtimeTranscriptionProviderConfig(providerConfig).apiKey ??
+        normalizeOptionalString(process.env.XAI_API_KEY),
+      ) || (await context.isProviderAuthProfileConfiguredAsync({ provider: "xai", cfg })),
   } satisfies Omit<RealtimeTranscriptionProviderPlugin, "createSession">;
 }
 
@@ -249,8 +286,8 @@ const XAI_REALTIME_AUDIO_FORMAT_PCM16_24KHZ = {
 
 export function createXaiRealtimeVoiceProviderMetadata(
   context: Pick<
-    PluginCapabilityCatalogContext,
-    "isProviderAuthProfileConfigured" | "resolveAgentDir"
+    PluginCapabilityCatalogHostContext,
+    "isProviderAuthProfileConfigured" | "isProviderAuthProfileConfiguredAsync" | "resolveAgentDir"
   >,
 ) {
   return {
@@ -276,13 +313,37 @@ export function createXaiRealtimeVoiceProviderMetadata(
       supportsSessionResumption: true,
     },
     resolveConfig: ({ rawConfig }) => normalizeXaiRealtimeProviderConfig(rawConfig),
-    isConfigured: ({ providerConfig, cfg, agentId }) =>
-      hasXaiRealtimeApiKeyInput(
-        normalizeXaiRealtimeProviderConfig(providerConfig).apiKey,
+    isConfigured: ({ providerConfig, cfg, agentId }) => {
+      const configApiKey = normalizeXaiRealtimeProviderConfig(providerConfig).apiKey;
+      const { isProviderAuthProfileConfigured, resolveAgentDir } = context;
+      if (
+        normalizeOptionalString(configApiKey) ||
+        normalizeOptionalString(process.env.XAI_API_KEY)
+      ) {
+        return true;
+      }
+      return isProviderAuthProfileConfigured({
+        provider: "xai",
         cfg,
-        agentId,
-        context,
-      ),
+        ...(cfg && agentId ? { agentDir: resolveAgentDir(cfg, agentId) } : {}),
+      });
+    },
+    resolveConfigAsync: async ({ rawConfig }) => normalizeXaiRealtimeProviderConfig(rawConfig),
+    isConfiguredAsync: ({ providerConfig, cfg, agentId }) => {
+      const configApiKey = normalizeXaiRealtimeProviderConfig(providerConfig).apiKey;
+      const { isProviderAuthProfileConfiguredAsync, resolveAgentDir } = context;
+      if (
+        normalizeOptionalString(configApiKey) ||
+        normalizeOptionalString(process.env.XAI_API_KEY)
+      ) {
+        return Promise.resolve(true);
+      }
+      return isProviderAuthProfileConfiguredAsync({
+        provider: "xai",
+        cfg,
+        ...(cfg && agentId ? { agentDir: resolveAgentDir(cfg, agentId) } : {}),
+      });
+    },
   } satisfies Omit<RealtimeVoiceProviderPlugin, "createBridge" | "createBrowserSession">;
 }
 
@@ -298,23 +359,4 @@ export function assertXaiRealtimeVoiceRequestSupported(
   if ((req.interruptResponseOnInputAudio ?? config.interruptResponseOnInputAudio) === false) {
     throw new Error("xAI realtime voice requires automatic server-VAD interruption handling");
   }
-}
-
-function hasXaiRealtimeApiKeyInput(
-  configApiKey: string | undefined,
-  cfg: OpenClawConfig | undefined,
-  agentId: string | undefined,
-  {
-    isProviderAuthProfileConfigured,
-    resolveAgentDir,
-  }: Pick<PluginCapabilityCatalogContext, "isProviderAuthProfileConfigured" | "resolveAgentDir">,
-): boolean {
-  if (normalizeOptionalString(configApiKey) || normalizeOptionalString(process.env.XAI_API_KEY)) {
-    return true;
-  }
-  return isProviderAuthProfileConfigured({
-    provider: "xai",
-    cfg,
-    ...(cfg && agentId ? { agentDir: resolveAgentDir(cfg, agentId) } : {}),
-  });
 }

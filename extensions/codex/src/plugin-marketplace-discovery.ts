@@ -1,10 +1,9 @@
-/** Read-only discovery of Codex-owned local, curated, and remote plugin marketplaces. */
 import { asOptionalRecord as readRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { CODEX_PLUGIN_MARKETPLACE_NAME_PATTERN } from "./app-server/config-contracts.shared.js";
 import type { v2 } from "./app-server/protocol.js";
 
-// Codex permits dots between plugin-name segments, but not in marketplace names.
 const PLUGIN_NAME_PATTERN = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/;
-const MARKETPLACE_NAME_PATTERN = /^[A-Za-z0-9_-]+$/;
 const MAX_PLUGIN_METADATA_LENGTH = 160;
 const SUPPLEMENTAL_MARKETPLACE_KINDS = [
   "workspace-directory",
@@ -13,7 +12,6 @@ const SUPPLEMENTAL_MARKETPLACE_KINDS = [
   "vertical",
 ] as const;
 
-/** Safe, bounded marketplace record returned to operator and model discovery surfaces. */
 export type CodexAvailablePlugin = {
   id: string;
   pluginName: string;
@@ -57,7 +55,6 @@ export function filterCodexMarketplacePlugins(
   );
 }
 
-/** Validates the same identifier segments required by Codex's stable PluginId parser. */
 export function parseCodexPluginMarketplaceId(
   value: string,
 ): { pluginName: string; marketplaceName: string } | undefined {
@@ -67,49 +64,40 @@ export function parseCodexPluginMarketplaceId(
   }
   const pluginName = value.slice(0, separator);
   const marketplaceName = value.slice(separator + 1);
-  return PLUGIN_NAME_PATTERN.test(pluginName) && MARKETPLACE_NAME_PATTERN.test(marketplaceName)
+  return PLUGIN_NAME_PATTERN.test(pluginName) &&
+    CODEX_PLUGIN_MARKETPLACE_NAME_PATTERN.test(marketplaceName)
     ? { pluginName, marketplaceName }
     : undefined;
 }
 
-/** Lists local/global first and separately requests workspace, shared, and personal catalogs. */
 export async function discoverCodexMarketplacePlugins(params: {
   request: CodexPluginMarketplaceListRequest;
   workspaceDir: string;
 }): Promise<CodexPluginDiscoveryResult> {
   const requestParams: v2.PluginListParams = { cwds: [params.workspaceDir] };
-  const primary = await params.request(requestParams);
-  const warnings: string[] = (primary.marketplaceLoadErrors ?? []).map((error) =>
-    boundedCatalogText(error.message),
-  );
-  const marketplaces = [...primary.marketplaces];
+  const warnings: string[] = [];
+  const marketplaces: v2.PluginMarketplaceEntry[] = [];
+  const readMarketplaces = async (marketplaceKinds?: v2.PluginListParams["marketplaceKinds"]) => {
+    const response = await params.request({
+      ...requestParams,
+      ...(marketplaceKinds ? { marketplaceKinds } : {}),
+    });
+    marketplaces.push(...response.marketplaces);
+    warnings.push(
+      ...(response.marketplaceLoadErrors ?? []).map((error) => boundedCatalogText(error.message)),
+    );
+    return response.marketplaces.length > 0;
+  };
+  await readMarketplaces();
 
   try {
-    const supplemental = await params.request({
-      ...requestParams,
-      marketplaceKinds: [...SUPPLEMENTAL_MARKETPLACE_KINDS],
-    });
-    marketplaces.push(...supplemental.marketplaces);
-    warnings.push(
-      ...(supplemental.marketplaceLoadErrors ?? []).map((error) =>
-        boundedCatalogText(error.message),
-      ),
-    );
+    await readMarketplaces([...SUPPLEMENTAL_MARKETPLACE_KINDS]);
   } catch (error) {
     let recoveredSupplementalMarketplace = false;
     for (const kind of SUPPLEMENTAL_MARKETPLACE_KINDS) {
       try {
-        const supplemental = await params.request({
-          ...requestParams,
-          marketplaceKinds: [kind],
-        });
-        marketplaces.push(...supplemental.marketplaces);
-        recoveredSupplementalMarketplace ||= supplemental.marketplaces.length > 0;
-        warnings.push(
-          ...(supplemental.marketplaceLoadErrors ?? []).map((loadError) =>
-            boundedCatalogText(loadError.message),
-          ),
-        );
+        const found = await readMarketplaces([kind]);
+        recoveredSupplementalMarketplace ||= found;
       } catch (kindError) {
         warnings.push(
           boundedCatalogText(
@@ -134,7 +122,7 @@ export async function discoverCodexMarketplacePlugins(params: {
   const discovered = new Map<string, CodexAvailablePlugin>();
   const ambiguous = new Set<string>();
   for (const marketplace of marketplaces) {
-    if (!MARKETPLACE_NAME_PATTERN.test(marketplace.name)) {
+    if (!CODEX_PLUGIN_MARKETPLACE_NAME_PATTERN.test(marketplace.name)) {
       continue;
     }
     for (const summary of marketplace.plugins) {
@@ -185,34 +173,29 @@ export async function discoverCodexMarketplacePlugins(params: {
         );
         continue;
       }
-      if (!previous) {
-        discovered.set(id, next);
-      } else {
-        const preferred =
-          (!previous.installed && next.installed) ||
-          (!previous.enabled && next.installed && next.enabled)
-            ? next
-            : previous;
-        discovered.set(id, {
-          ...preferred,
-          available: previous.available && next.available,
-          ...(preferred.remotePluginId
-            ? {
-                mustShowInstallationInterstitial:
-                  previous.mustShowInstallationInterstitial === true ||
-                  next.mustShowInstallationInterstitial === true
-                    ? true
-                    : previous.mustShowInstallationInterstitial === false &&
-                        next.mustShowInstallationInterstitial === false
-                      ? false
-                      : null,
-              }
-            : {}),
-          ...(previous.installPolicy === "NOT_AVAILABLE" || next.installPolicy === "NOT_AVAILABLE"
-            ? { installPolicy: "NOT_AVAILABLE" }
-            : {}),
-        });
+      const preferred =
+        !previous ||
+        (!previous.installed && next.installed) ||
+        (!previous.enabled && next.installed && next.enabled)
+          ? next
+          : previous;
+      if (previous) {
+        preferred.available = previous.available && next.available;
+        if (preferred.remotePluginId) {
+          preferred.mustShowInstallationInterstitial =
+            previous.mustShowInstallationInterstitial === true ||
+            next.mustShowInstallationInterstitial === true
+              ? true
+              : previous.mustShowInstallationInterstitial === false &&
+                  next.mustShowInstallationInterstitial === false
+                ? false
+                : null;
+        }
+        if (previous.installPolicy === "NOT_AVAILABLE" || next.installPolicy === "NOT_AVAILABLE") {
+          preferred.installPolicy = "NOT_AVAILABLE";
+        }
       }
+      discovered.set(id, preferred);
     }
   }
 
@@ -238,13 +221,11 @@ function boundedCatalogText(value: unknown): string {
   if (typeof value !== "string") {
     return "";
   }
-  let sanitized = "";
-  for (const character of value) {
-    const codePoint = character.codePointAt(0);
-    sanitized +=
-      codePoint !== undefined && (codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f))
-        ? " "
-        : character;
-  }
-  return sanitized.replace(/\s+/g, " ").trim().slice(0, MAX_PLUGIN_METADATA_LENGTH);
+  return truncateUtf16Safe(
+    value
+      .replace(/\p{Cc}/gu, " ")
+      .replace(/\s+/g, " ")
+      .trim(),
+    MAX_PLUGIN_METADATA_LENGTH,
+  );
 }

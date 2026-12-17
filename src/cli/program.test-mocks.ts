@@ -1,4 +1,3 @@
-// Program test mocks provide shared CLI command doubles and typed Vitest helpers.
 import { vi, type Mock } from "vitest";
 
 type AnyMock = Mock<(...args: unknown[]) => unknown>;
@@ -21,8 +20,6 @@ const programMocks = vi.hoisted(() => {
   return {
     messageCommand: vi.fn(),
     statusCommand: vi.fn(),
-    configureCommand: vi.fn(),
-    configureCommandWithSections: vi.fn(),
     setupCommand: vi.fn(),
     setupWizardCommand,
     onboardCommand: setupWizardCommand,
@@ -38,7 +35,6 @@ const programMocks = vi.hoisted(() => {
   };
 });
 
-export const configureCommand = programMocks.configureCommand as AnyMock;
 export const setupCommandMock = programMocks.setupCommand as AnyMock;
 export const setupWizardCommandMock = programMocks.setupWizardCommand as AnyMock;
 export const programGatewayCallMock = programMocks.callGateway as AnyMock;
@@ -54,30 +50,8 @@ export const runtime = programMocks.runtime as {
   writeJson: Mock<(...args: [unknown, number?]) => void>;
 };
 
-// Keep these mocks at top level so Vitest does not warn about hoisted nested mocks.
 vi.mock("../commands/message.js", () => ({ messageCommand: programMocks.messageCommand }));
 vi.mock("../commands/status.js", () => ({ statusCommand: programMocks.statusCommand }));
-vi.mock("../commands/configure.js", () => ({
-  CONFIGURE_WIZARD_SECTIONS: [
-    "workspace",
-    "model",
-    "web",
-    "gateway",
-    "daemon",
-    "channels",
-    "skills",
-    "health",
-  ],
-  configureCommand: programMocks.configureCommand,
-  configureCommandWithSections: programMocks.configureCommandWithSections,
-  configureCommandFromSectionsArg: (sections: unknown, runtimeLocal: unknown) => {
-    const resolved = Array.isArray(sections) ? sections : [];
-    if (resolved.length > 0) {
-      return programMocks.configureCommandWithSections(resolved, runtimeLocal);
-    }
-    return programMocks.configureCommand({}, runtimeLocal);
-  },
-}));
 vi.mock("../commands/setup.js", () => ({ setupCommand: programMocks.setupCommand }));
 vi.mock("../commands/onboard.js", () => ({
   onboardCommand: programMocks.onboardCommand,
@@ -107,7 +81,8 @@ vi.mock("../gateway/call.js", () => ({
   }),
 }));
 vi.mock("./deps.js", () => ({ createDefaultDeps: () => ({}) }));
-vi.mock("./plugin-registry.js", () => ({
+vi.mock("../plugins/runtime/runtime-registry-loader.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/runtime/runtime-registry-loader.js")>()),
   ensurePluginRegistryLoaded: programMocks.ensurePluginRegistryLoaded,
 }));
 vi.mock("../commands/doctor-config-flow.js", () => ({

@@ -1,16 +1,33 @@
-/** Classifies systemd/systemctl unavailable errors into user-facing categories. */
+import fs from "node:fs/promises";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { hasErrnoCode } from "../infra/errno.js";
+import { redactSensitiveText } from "../logging/redact.js";
+import type { ExecResult } from "./exec-file.js";
+import { getServiceInspectionClock } from "./service-inspection-budget.js";
 import type { ServiceInspectionReason } from "./service-inspection-error.js";
+import { formatServiceInspectionDetail } from "./service-runtime.js";
 import type { GatewayServiceEnv } from "./service-types.js";
 
-/** Failed user routes alone cannot distinguish a missing manager from a missing session bus. */
+export async function isSystemdNotBooted(): Promise<boolean> {
+  if (process.platform !== "linux") {
+    return false;
+  }
+  try {
+    const entry = await fs.lstat("/run/systemd/system");
+    return !entry.isDirectory() && !entry.isSymbolicLink();
+  } catch (error) {
+    return hasErrnoCode(error, "ENOENT");
+  }
+}
+
 export async function resolveUnavailableSystemdInspectionReason(
   reason: "systemd-user-bus-unavailable" | "systemd-busctl-unavailable",
   env: GatewayServiceEnv,
   deadline: number,
 ): Promise<ServiceInspectionReason> {
   const { execFileUtf8 } = await import("./exec-file.js");
-  const timeout = Math.floor(deadline - performance.now());
+  const now = getServiceInspectionClock();
+  const timeout = Math.floor(deadline - now());
   if (timeout <= 0) {
     return reason;
   }
@@ -80,4 +97,12 @@ export function classifySystemdUnavailableDetail(detail?: string): SystemdUnavai
     return "generic_unavailable";
   }
   return null;
+}
+
+export function formatSystemdProbeFailure(probe: string, result: ExecResult): string {
+  const detail = formatServiceInspectionDetail(
+    redactSensitiveText(result.stderr.split(/\r?\n/, 1)[0] ?? "", { mode: "tools" }),
+    60,
+  );
+  return `${probe}: ${result.termination === "exit" ? `exit ${result.code}` : result.termination}; ${detail || "no stderr"}`;
 }

@@ -1,5 +1,5 @@
+import { lookup } from "node:dns/promises";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { parseMediaContentLength } from "openclaw/plugin-sdk/media-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { isHttpsUrlAllowedByHostnameSuffixAllowlist as isUrlAllowed } from "openclaw/plugin-sdk/ssrf-policy";
 import { normalizeUniqueTrimmedStringList } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -10,13 +10,12 @@ import {
 } from "../request-timeout.js";
 import { getMSTeamsRuntime } from "../runtime.js";
 import { ensureUserAgentHeader } from "../user-agent.js";
+import { resolveMSTeamsMediaKind } from "./html.js";
 import {
   applyAuthorizationHeaderForUrl,
   type MSTeamsAttachmentDownloadLogger,
   type MSTeamsAttachmentFetchPolicy,
-  type MSTeamsAttachmentResolveFn,
   resolveAttachmentFetchPolicy,
-  resolveMSTeamsMediaKind,
   safeFetchWithPolicy,
 } from "./shared.js";
 import type {
@@ -25,19 +24,8 @@ import type {
   MSTeamsInboundMedia,
 } from "./types.js";
 
-/**
- * Bot Framework Service token scope for requesting a token used against
- * the Bot Connector (v3) REST endpoints such as `/v3/attachments/{id}`.
- */
 const BOT_FRAMEWORK_SCOPE = "https://api.botframework.com";
 
-/**
- * Detect Bot Framework personal chat ("a:") and MSA orgid ("8:orgid:") conversation
- * IDs. These identifiers are not recognized by Graph's `/chats/{id}` endpoint, so we
- * must fetch media via the Bot Framework v3 attachments endpoint instead.
- *
- * Graph-compatible IDs start with `19:` and are left untouched by this detector.
- */
 export function isBotFrameworkPersonalChatId(conversationId: string | null | undefined): boolean {
   if (typeof conversationId !== "string") {
     return false;
@@ -57,19 +45,10 @@ type BotFrameworkAttachmentInfo = {
   views?: BotFrameworkView[] | null;
 };
 
-function normalizeServiceUrl(serviceUrl: string): string {
-  // Bot Framework service URLs sometimes carry a trailing slash; normalize so
-  // we can safely append `/v3/attachments/...` below.
-  return serviceUrl.replace(/\/+$/, "");
-}
-
 type BotFrameworkAttachmentRequest = {
   url: string;
   accessToken: string;
   policy: MSTeamsAttachmentFetchPolicy;
-  fetchFn?: typeof fetch;
-  fetchFnSupportsDispatcher?: boolean;
-  resolveFn?: MSTeamsAttachmentResolveFn;
   logger?: MSTeamsAttachmentDownloadLogger;
   deadline?: MSTeamsRequestDeadline;
 };
@@ -90,9 +69,7 @@ async function fetchBotFrameworkAttachment(
     response = await safeFetchWithPolicy({
       url: params.url,
       policy: params.policy,
-      fetchFn: params.fetchFn,
-      fetchFnSupportsDispatcher: params.fetchFnSupportsDispatcher,
-      resolveFn: params.resolveFn,
+      resolveFn: lookup,
       requestInit: { headers },
       timeoutMs: resolveMSTeamsRequestTimeoutMs(params.deadline),
     });
@@ -112,90 +89,13 @@ async function fetchBotFrameworkAttachment(
   return response;
 }
 
-async function fetchBotFrameworkAttachmentInfo(
-  params: BotFrameworkAttachmentRequest,
-): Promise<BotFrameworkAttachmentInfo | undefined> {
-  const response = await fetchBotFrameworkAttachment(params, "attachmentInfo");
-  if (!response) {
-    return undefined;
-  }
-  try {
-    return await readProviderJsonResponse<BotFrameworkAttachmentInfo>(
-      response,
-      "msteams botFramework attachmentInfo",
-    );
-  } catch (err) {
-    params.logger?.warn?.("msteams botFramework attachmentInfo parse failed", {
-      error: coerceErrorMessage(err),
-    });
-    return undefined;
-  }
-}
-
-async function saveBotFrameworkAttachmentView(
-  params: BotFrameworkAttachmentRequest & {
-    maxBytes: number;
-    fileNameHint?: string;
-    contentTypeHint?: string;
-    preserveFilenames?: boolean;
-  },
-): Promise<{ path: string; contentType?: string } | undefined> {
-  const response = await fetchBotFrameworkAttachment(params, "attachmentView");
-  if (!response) {
-    return undefined;
-  }
-  let contentLength: number | null;
-  try {
-    contentLength = parseMediaContentLength(response.headers.get("content-length"));
-  } catch (err) {
-    await response.body?.cancel().catch(() => undefined);
-    params.logger?.warn?.("msteams botFramework attachmentView invalid content-length", {
-      error: coerceErrorMessage(err),
-    });
-    return undefined;
-  }
-  if (contentLength !== null && contentLength > params.maxBytes) {
-    await response.body?.cancel().catch(() => undefined);
-    return undefined;
-  }
-  try {
-    return await getMSTeamsRuntime().channel.media.saveResponseMedia(response, {
-      sourceUrl: params.url,
-      filePathHint: params.fileNameHint,
-      maxBytes: params.maxBytes,
-      fallbackContentType: params.contentTypeHint,
-      subdir: "inbound",
-      originalFilename: params.preserveFilenames ? params.fileNameHint : undefined,
-    });
-  } catch (err) {
-    params.logger?.warn?.("msteams botFramework attachmentView save failed", {
-      error: coerceErrorMessage(err),
-    });
-    return undefined;
-  } finally {
-    await response.body?.cancel().catch(() => undefined);
-  }
-}
-
-/**
- * Download media for a single attachment via the Bot Framework v3 attachments
- * endpoint. Used for personal DM conversations where the Graph `/chats/{id}`
- * path is not usable because the Bot Framework conversation ID (`a:...`) is
- * not a valid Graph chat identifier.
- */
 type BotFrameworkDownloadOptions = {
   serviceUrl: string;
   tokenProvider?: MSTeamsAccessTokenProvider;
   maxBytes: number;
   allowHosts?: string[];
   authAllowHosts?: string[];
-  fetchFn?: typeof fetch;
-  fetchFnSupportsDispatcher?: boolean;
-  resolveFn?: MSTeamsAttachmentResolveFn;
   deadline?: MSTeamsRequestDeadline;
-  fileNameHint?: string | null;
-  contentTypeHint?: string | null;
-  preserveFilenames?: boolean;
   logger?: MSTeamsAttachmentDownloadLogger;
 };
 
@@ -209,8 +109,9 @@ async function downloadMSTeamsBotFrameworkAttachment(
   const policy: MSTeamsAttachmentFetchPolicy = resolveAttachmentFetchPolicy({
     allowHosts: params.allowHosts,
     authAllowHosts: params.authAllowHosts,
+    tokenProvider,
   });
-  const baseUrl = `${normalizeServiceUrl(params.serviceUrl)}/v3/attachments/${encodeURIComponent(params.attachmentId)}`;
+  const baseUrl = `${params.serviceUrl.replace(/\/+$/, "")}/v3/attachments/${encodeURIComponent(params.attachmentId)}`;
   if (!isUrlAllowed(baseUrl, policy.allowHosts)) {
     return undefined;
   }
@@ -236,20 +137,30 @@ async function downloadMSTeamsBotFrameworkAttachment(
     url: baseUrl,
     accessToken,
     policy,
-    fetchFn: params.fetchFn,
-    fetchFnSupportsDispatcher: params.fetchFnSupportsDispatcher,
-    resolveFn: params.resolveFn,
     logger: params.logger,
     deadline: params.deadline,
   };
-  const info = await fetchBotFrameworkAttachmentInfo(request);
+  const infoResponse = await fetchBotFrameworkAttachment(request, "attachmentInfo");
+  if (!infoResponse) {
+    return undefined;
+  }
+  let info: BotFrameworkAttachmentInfo;
+  try {
+    info = await readProviderJsonResponse<BotFrameworkAttachmentInfo>(
+      infoResponse,
+      "msteams botFramework attachmentInfo",
+    );
+  } catch (err) {
+    request.logger?.warn?.("msteams botFramework attachmentInfo parse failed", {
+      error: coerceErrorMessage(err),
+    });
+    return undefined;
+  }
   if (!info) {
     return undefined;
   }
 
   const views = Array.isArray(info.views) ? info.views : [];
-  // Prefer the "original" view when present, otherwise fall back to the first
-  // view the Bot Framework service returned.
   const original = views.find((view) => view?.viewId === "original");
   const candidateView = original ?? views.find((view) => typeof view?.viewId === "string");
   const viewId =
@@ -267,23 +178,35 @@ async function downloadMSTeamsBotFrameworkAttachment(
     return undefined;
   }
 
-  const fileNameHint =
-    (typeof params.fileNameHint === "string" && params.fileNameHint) ||
-    (typeof info.name === "string" && info.name) ||
-    undefined;
-  const contentTypeHint =
-    (typeof params.contentTypeHint === "string" && params.contentTypeHint) ||
-    (typeof info.type === "string" && info.type) ||
-    undefined;
+  const fileNameHint = (typeof info.name === "string" && info.name) || undefined;
+  const contentTypeHint = (typeof info.type === "string" && info.type) || undefined;
 
-  const saved = await saveBotFrameworkAttachmentView({
-    ...request,
-    url: `${baseUrl}/views/${encodeURIComponent(viewId)}`,
-    maxBytes: params.maxBytes,
-    fileNameHint,
-    contentTypeHint,
-    preserveFilenames: params.preserveFilenames,
-  });
+  const viewUrl = `${baseUrl}/views/${encodeURIComponent(viewId)}`;
+  const maxBytes = params.maxBytes;
+  const response = await fetchBotFrameworkAttachment(
+    { ...request, url: viewUrl },
+    "attachmentView",
+  );
+  if (!response) {
+    return undefined;
+  }
+  let saved: { path: string; contentType?: string } | undefined;
+  try {
+    saved = await getMSTeamsRuntime().channel.media.saveResponseMedia(response, {
+      sourceUrl: viewUrl,
+      filePathHint: fileNameHint,
+      maxBytes,
+      fallbackContentType: contentTypeHint,
+      subdir: "inbound",
+    });
+  } catch (err) {
+    request.logger?.warn?.("msteams botFramework attachmentView save failed", {
+      error: coerceErrorMessage(err),
+    });
+    return undefined;
+  } finally {
+    await response.body?.cancel().catch(() => undefined);
+  }
   if (!saved) {
     return undefined;
   }
@@ -295,12 +218,6 @@ async function downloadMSTeamsBotFrameworkAttachment(
   };
 }
 
-/**
- * Download media for every attachment referenced by a Bot Framework personal
- * chat activity. Returns all successfully fetched media along with diagnostics
- * compatible with `downloadMSTeamsGraphMedia`'s result shape so callers can
- * reuse the existing logging path.
- */
 export async function downloadMSTeamsBotFrameworkAttachments(
   params: BotFrameworkDownloadOptions & { attachmentIds: string[] },
 ): Promise<MSTeamsGraphMediaResult> {

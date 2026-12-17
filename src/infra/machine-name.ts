@@ -2,8 +2,6 @@ import os from "node:os";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import { runExec } from "../process/exec.js";
 
-// Prefer macOS ComputerName/LocalHostName with hostname fallback; machine
-// identity is process-stable, so retain the first outcome until restart.
 let cachedPromise: Promise<string> | null = null;
 
 async function tryScutil(key: "ComputerName" | "LocalHostName") {
@@ -23,7 +21,6 @@ function fallbackHostName() {
   return trimmed.replace(/\.local$/i, "") || "openclaw";
 }
 
-/** Resolve a user-facing name for the current machine. */
 export async function getMachineDisplayName(): Promise<string> {
   if (cachedPromise) {
     return cachedPromise;
@@ -33,14 +30,11 @@ export async function getMachineDisplayName(): Promise<string> {
       return fallbackHostName();
     }
     if (process.platform === "darwin") {
-      const computerName = await tryScutil("ComputerName");
-      if (computerName) {
-        return computerName;
-      }
-      const localHostName = await tryScutil("LocalHostName");
-      if (localHostName) {
-        return localHostName;
-      }
+      return (
+        (await tryScutil("ComputerName")) ??
+        (await tryScutil("LocalHostName")) ??
+        fallbackHostName()
+      );
     }
     return fallbackHostName();
   })();

@@ -1,4 +1,3 @@
-/** Shared gateway refresh for CLI auth writes made outside the gateway process. */
 import {
   callGateway,
   GatewayLocalBackendSharedAuthUnavailableError,
@@ -8,12 +7,41 @@ import {
 import { isGatewayTransportError } from "../../gateway/transport-error.js";
 import type { RuntimeEnv } from "../../runtime.js";
 
-export type ModelAuthRefreshOperation = "login" | "logout" | "update";
 export type ModelAuthRefreshOutcome = "refreshed" | "gateway-rejected" | "gateway-unreachable";
+
+export async function refreshProviderAuthAfterLogin(params: {
+  agentId: string;
+  refreshAfterLogin?: (agentId: string) => Promise<void>;
+  runtime: RuntimeEnv;
+  signal?: AbortSignal;
+  assertCurrent?: () => void;
+}): Promise<ModelAuthRefreshOutcome> {
+  if (!params.refreshAfterLogin) {
+    return refreshRunningGatewayAuthState(params.agentId, "login", params.runtime);
+  }
+  try {
+    await params.refreshAfterLogin(params.agentId);
+    return "refreshed";
+  } catch {
+    params.signal?.throwIfAborted();
+    params.assertCurrent?.();
+    return "gateway-rejected";
+  }
+}
+
+export async function refreshSavedAuthAfterSettingsFailure(
+  login: Parameters<typeof refreshProviderAuthAfterLogin>[0],
+): Promise<void> {
+  try {
+    login.signal?.throwIfAborted();
+    login.assertCurrent?.();
+    await refreshProviderAuthAfterLogin(login);
+  } catch {}
+}
 
 export async function refreshRunningGatewayAuthState(
   agentId: string | undefined,
-  operation: ModelAuthRefreshOperation,
+  operation: "login" | "logout" | "update",
   runtime: Pick<RuntimeEnv, "error">,
 ): Promise<ModelAuthRefreshOutcome> {
   let gatewayConnected = false;
@@ -38,7 +66,6 @@ export async function refreshRunningGatewayAuthState(
       error.gatewayCode === "INVALID_REQUEST" &&
       error.message === "unknown method: models.authRefresh"
     ) {
-      // Legacy status refresh cannot acknowledge publication, so restart guidance still applies.
       await callGateway({
         method: "models.authStatus",
         params: { refresh: true, ...(agentId ? { agentId } : {}) },

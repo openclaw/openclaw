@@ -2,6 +2,7 @@ import {
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
+import { readMissingScopeErrorDetails } from "../../packages/gateway-protocol/src/gateway-error-details.js";
 import {
   loadDeviceAuthToken,
   loadDeviceAuthTokenReadOnly,
@@ -9,13 +10,14 @@ import {
   loadOriginDeviceTokenReadOnly,
 } from "../infra/device-auth-store.js";
 import {
-  loadDeviceIdentityIfPresent,
-  loadOrCreateDeviceIdentity,
-  type DeviceIdentity,
-} from "../infra/device-identity.js";
+  loadDeviceIdentityIfPresentAsync,
+  loadOrCreateDeviceIdentityAsync,
+} from "../infra/device-identity-async.js";
+import type { DeviceIdentity } from "../infra/device-identity.js";
 import type { DeviceAuthEntry } from "../shared/device-auth.js";
 import type { resolveGatewayAuth } from "./auth-resolve.js";
 import type { GatewayClientOptions } from "./client.js";
+import { projectGatewayUrlForDiagnostics } from "./connection-details.js";
 import { isLoopbackGatewayUrl } from "./net.js";
 
 export type GatewayCallDeviceAuthOptions = Pick<
@@ -30,9 +32,34 @@ export type GatewayCallDeviceAuthOptions = Pick<
 > & {
   useStoredDeviceAuth?: boolean;
   requireLocalBackendSharedAuth?: boolean;
-  /** Reuse local auth-none authority without opening device storage for ordinary CLI RPCs. */
   allowLocalBackendAuthNone?: boolean;
+  beforeDeviceIdentityLoad?: () => Promise<void>;
 };
+
+export class GatewayCredentialsRequiredError extends Error {
+  readonly method: string;
+  readonly configPath: string;
+
+  constructor(params: { method: string; configPath: string }) {
+    super(
+      [
+        `gateway ${params.method} requires credentials before opening a websocket`,
+        "Fix: configure gateway.auth token/password, pair this device, or pass --token/--password.",
+        `Config: ${params.configPath}`,
+      ].join("\n"),
+    );
+    this.name = "GatewayCredentialsRequiredError";
+    this.method = params.method;
+    this.configPath = params.configPath;
+  }
+}
+
+export class GatewayStoredDeviceAuthUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "GatewayStoredDeviceAuthUnavailableError";
+  }
+}
 
 export class GatewayLocalBackendSharedAuthUnavailableError extends Error {
   constructor(message: string) {
@@ -41,9 +68,6 @@ export class GatewayLocalBackendSharedAuthUnavailableError extends Error {
   }
 }
 
-// Readiness and maintenance are the same local-control trust boundary. Shared
-// secrets/auth-none keep their local contracts; other modes reuse only a paired
-// identity from the service's state directory, without pairing or state writes.
 export async function resolveReadOnlyLocalGatewayAuth(params: {
   auth?: { token?: string; password?: string };
   authNone: boolean;
@@ -51,7 +75,9 @@ export async function resolveReadOnlyLocalGatewayAuth(params: {
 }) {
   const { auth, authNone, env } = params;
   const identity =
-    authNone || auth?.token || auth?.password ? null : loadDeviceIdentityIfPresent({ env });
+    authNone || auth?.token || auth?.password
+      ? null
+      : await loadDeviceIdentityIfPresentAsync({ env });
   const preparedDeviceAuth = await loadStoredOperatorDeviceAuthToken(
     identity,
     undefined,
@@ -71,21 +97,22 @@ export async function resolveReadOnlyLocalGatewayAuth(params: {
   };
 }
 
-export function resolveDeviceIdentityForGatewayCall(
+export async function resolveDeviceIdentityForGatewayCall(
   sharedStateMode?: "read-only",
-): DeviceIdentity | null {
+): Promise<DeviceIdentity | null> {
   try {
     return sharedStateMode === "read-only"
-      ? loadDeviceIdentityIfPresent()
-      : loadOrCreateDeviceIdentity();
-  } catch {
-    // Read-only or restricted environments should still be able to call the
-    // gateway with token/password auth without crashing before the RPC.
-    return null;
+      ? await loadDeviceIdentityIfPresentAsync()
+      : await loadOrCreateDeviceIdentityAsync();
+  } catch (cause) {
+    throw new Error(
+      'Cannot load device identity. Check access to your OpenClaw state directory and run "openclaw doctor --fix", then retry.',
+      { cause },
+    );
   }
 }
 
-export function resolveGatewayCallDeviceAuth(params: {
+export async function resolveGatewayCallDeviceAuth(params: {
   opts: GatewayCallDeviceAuthOptions;
   url: string;
   authMode: ReturnType<typeof resolveGatewayAuth>["mode"];
@@ -121,8 +148,6 @@ export function resolveGatewayCallDeviceAuth(params: {
   const clientName = clientOptions.clientName ?? GATEWAY_CLIENT_NAMES.CLI;
   const allowAuthNone =
     clientOptions.requireLocalBackendSharedAuth === true && params.authMode === "none";
-  // Inactive ambient credentials must not turn an auth-none CLI call device-less.
-  // Omit identity only when the Gateway will actually authenticate the supplied secret.
   const hasSharedSecretAuth =
     (params.authMode === "token" && Boolean(params.token)) ||
     (params.authMode === "password" && Boolean(params.password));
@@ -142,11 +167,14 @@ export function resolveGatewayCallDeviceAuth(params: {
       "local backend shared auth requires a loopback gateway with token/password credentials or auth mode none",
     );
   }
+  if (opts.deviceIdentity === undefined && !omitDeviceIdentity) {
+    await opts.beforeDeviceIdentityLoad?.();
+  }
   const deviceIdentity =
     opts.deviceIdentity === undefined
       ? omitDeviceIdentity
         ? null
-        : resolveDeviceIdentityForGatewayCall(opts.sharedStateMode)
+        : await resolveDeviceIdentityForGatewayCall(opts.sharedStateMode)
       : opts.deviceIdentity;
   return { clientOptions, omitDeviceIdentity, deviceIdentity };
 }
@@ -181,4 +209,20 @@ export async function loadStoredOperatorDeviceAuthToken(
   } catch {
     return null;
   }
+}
+
+export function withEdgeAuthPairingHint(
+  error: Error,
+  edgeAuthHeaders: Readonly<Record<string, string>> | undefined,
+  deviceIdentity: DeviceIdentity | null,
+  explicitUrl: string | undefined,
+): Error {
+  const details = "details" in error ? error.details : undefined;
+  if (edgeAuthHeaders && !deviceIdentity && readMissingScopeErrorDetails(details)) {
+    const tui = explicitUrl
+      ? `openclaw tui --url ${projectGatewayUrlForDiagnostics(explicitUrl)}`
+      : "openclaw tui";
+    error.message = `${error.message}\nFix: this device is not paired with this Gateway yet. Run \`${tui}\` once to pair this device, approve the request in that Gateway's Control UI (Settings -> Devices), then retry.`;
+  }
+  return error;
 }

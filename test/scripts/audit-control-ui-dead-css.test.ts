@@ -10,28 +10,45 @@ describe("Control UI dead-CSS dynamic stem detection", () => {
     [
       "status template expression",
       "const value = `status-dot--${approval.status}`;",
-      "status-dot--",
+      ["status-dot--"],
     ],
+    ["palette string concatenation", 'const value = "palette-" + palette.id;', ["palette-"]],
     [
-      "badge Lit template",
-      'html`<span class="insight-badge--${badgeClass}"></span>`;',
-      "insight-badge--",
-    ],
-    ["palette string concatenation", 'const value = "palette-" + palette.id;', "palette-"],
-    ["lobster state template", "const value = `lobster-pet--act-${act}`;", "lobster-pet--act-"],
-    [
-      "ternary-headed template first branch",
+      "ternary-headed template",
       'const value = `${channels ? "channels-wizard" : "wizard-step"}__${name}`;',
-      "channels-wizard__",
+      ["channels-wizard__", "wizard-step__"],
     ],
-    [
-      "ternary-headed template second branch",
-      'const value = `${channels ? "channels-wizard" : "wizard-step"}__${name}`;',
-      "wizard-step__",
-    ],
-  ])("recognizes a %s stem", (_label, source, expectedStem) => {
-    expect(
-      collectControlUiClassReferences(parser.parseSourceFile("fixture.ts", source)).stems,
-    ).toContain(expectedStem);
+  ] as const)("recognizes a %s stem", (_label, source, expectedStems) => {
+    const { stems } = collectControlUiClassReferences(parser.parseSourceFile("fixture.ts", source));
+    for (const stem of expectedStems) {
+      expect(stems).toContain(stem);
+    }
+  });
+});
+
+describe("Control UI JSX class references", () => {
+  it("collects string, nested array, object, shorthand, and conditional class names", () => {
+    const source = `const View = () => <div class={[
+      "base secondary", { active: state, "is-busy is-ready": busy }, [{ compact }],
+      condition && { shown: true }, condition ? { yes: true } : { no: true },
+      ...{ active: true, ...{ nested: true } }
+    ]} />;`;
+    const { literalClasses } = collectControlUiClassReferences(
+      parser.parseSourceFile("fixture.tsx", source),
+    );
+    expect([...literalClasses]).toEqual(
+      expect.arrayContaining([
+        "base",
+        "secondary",
+        "active",
+        "is-busy",
+        "is-ready",
+        "compact",
+        "nested",
+        "shown",
+        "yes",
+        "no",
+      ]),
+    );
   });
 });

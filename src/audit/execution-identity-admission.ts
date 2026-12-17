@@ -1,4 +1,3 @@
-/** Bounded execution-identity facts captured at authoritative run admission. */
 import { randomUUID } from "node:crypto";
 import { isProxy } from "node:util/types";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -98,6 +97,12 @@ const ExecutionIdentityAdmissionInvokerSchema = Type.Union([
   closedObject({ state: Type.Literal("unknown") }),
 ]);
 
+const ExecutionIdentityRepresentedSubjectSchema = closedObject({
+  state: Type.Literal("present"),
+  kind: Type.Literal("person"),
+  rawPrincipalRef: rawRef(),
+});
+
 const ExecutionIdentityAdmissionEnvelopeSchema = closedObject({
   envelopeVersion: Type.Literal(1),
   contextId: boundedRef(),
@@ -116,6 +121,7 @@ const ExecutionIdentityAdmissionEnvelopeSchema = closedObject({
     kind: runtimeKind(),
   }),
   invoker: Type.Optional(ExecutionIdentityAdmissionInvokerSchema),
+  representedSubject: Type.Optional(ExecutionIdentityRepresentedSubjectSchema),
   applicableGrants: admissionGrants(),
   assurance: admissionAssurance(),
 });
@@ -131,6 +137,7 @@ const ExecutionIdentityAdmissionFactsSchema = closedObject({
   }),
   runtime: closedObject({ kind: runtimeKind() }),
   invoker: Type.Optional(ExecutionIdentityAdmissionInvokerSchema),
+  representedSubject: Type.Optional(ExecutionIdentityRepresentedSubjectSchema),
   applicableGrants: Type.Optional(admissionGrants()),
   assurance: Type.Optional(admissionAssurance()),
 });
@@ -183,8 +190,6 @@ function freezeEnvelope<T>(value: T, seen = new WeakSet<object>()): T {
   return Object.freeze(value);
 }
 
-// Snapshot descriptors before schema or projection: TypeBox accepts inherited
-// keys, which would otherwise turn prototype data into diagnostic provenance.
 function copyOwnedData<T>(value: T, ancestors = new WeakSet<object>()): T {
   if (value === null || ["string", "number", "boolean"].includes(typeof value)) {
     return value;
@@ -286,7 +291,6 @@ function validateToken(value: unknown): ExecutionIdentityAdmissionToken {
   return owned;
 }
 
-/** Allocate the immutable correlation owned by one outer admitted turn. */
 export function createExecutionIdentityAdmissionToken(
   runId: string,
   options: { contextId?: string; executionId?: string; now?: number } = {},
@@ -308,15 +312,12 @@ export function parseExecutionIdentityAdmissionToken(
 }
 
 function redactDisplayLabel(value: string): string {
-  // The shared redactor's secret-prefix pass becomes stable on its second pass.
-  // Stabilizing here lets the worker reject any altered structured-clone payload.
   return truncateUtf16Safe(
     redactSensitiveText(redactSensitiveText(value, { mode: "tools" }), { mode: "tools" }),
     128,
   );
 }
 
-/** Capture owned admission facts without touching filesystem or database state. */
 function captureExecutionIdentityAdmissionEnvelope(
   facts: ExecutionIdentityAdmissionFacts,
   options: {
@@ -361,6 +362,7 @@ function captureExecutionIdentityAdmissionEnvelope(
       : facts.invoker?.state === "unknown"
         ? { invoker: { state: "unknown" as const } }
         : {}),
+    ...(facts.representedSubject ? { representedSubject: { ...facts.representedSubject } } : {}),
     applicableGrants: sortUniqueExecutionIdentityEntries(
       facts.applicableGrants ?? [],
       (grant) => `${grant.rawGrantRef}\0${grant.state}`,
@@ -382,8 +384,7 @@ function captureExecutionIdentityAdmissionEnvelope(
   return freezeEnvelope(validateEnvelope(envelope));
 }
 
-/** Revalidate a structured-cloned queue payload before any persistence work. */
-export function parseExecutionIdentityAdmissionEnvelope(
+function parseExecutionIdentityAdmissionEnvelope(
   value: unknown,
 ): ExecutionIdentityAdmissionEnvelope {
   const envelope = validateEnvelope(value);
@@ -408,7 +409,6 @@ export function parseExecutionIdentityAdmissionEnvelope(
   return parsed;
 }
 
-/** Revalidate either bounded queue payload before schema, key, or database work. */
 export function parseExecutionIdentityAdmissionWork(
   value: unknown,
 ): ExecutionIdentityAdmissionWork {
@@ -432,7 +432,6 @@ export function parseExecutionIdentityAdmissionWork(
   throw new Error("execution identity admission work violates its bounded contract");
 }
 
-/** Install the current process lifecycle's writer without creating a second queue. */
 export function configureExecutionIdentityAdmissionSink(
   sink: ExecutionIdentityAdmissionSink,
 ): () => void {
@@ -448,9 +447,6 @@ export function hasExecutionIdentityAdmissionSink(): boolean {
   return admissionSink !== undefined;
 }
 
-/**
- * Capture and enqueue evidence. The returned ID is only a candidate until async persistence wins.
- */
 export function enqueueExecutionIdentityContextAtAdmission(
   facts: ExecutionIdentityAdmissionFacts,
   options: {

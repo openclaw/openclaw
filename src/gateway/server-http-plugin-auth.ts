@@ -11,10 +11,6 @@ export type ResolvePluginNodeCapabilityRoute = (
   pathContext: PluginRoutePathContext,
 ) => PluginNodeCapabilitySurface | undefined;
 
-// Bypass paths come from plugin-declared artifacts, not config bytes alone. A
-// metadata lifecycle reset can replace that contract while the config object
-// identity stays stable, so the cache must roll to a fresh generation on reset
-// or a replaced channel plugin keeps its predecessor's HTTP auth exceptions.
 let pluginGatewayAuthBypassPathsCache = new WeakMap<OpenClawConfig, Promise<ReadonlySet<string>>>();
 
 registerPluginMetadataProcessMemoLifecycleClear(() => {
@@ -25,11 +21,7 @@ async function resolvePluginGatewayAuthBypassPaths(
   configSnapshot: OpenClawConfig,
 ): Promise<Set<string>> {
   const paths = new Set<string>();
-  const configuredChannels = configSnapshot.channels;
-  if (!configuredChannels || Object.keys(configuredChannels).length === 0) {
-    return paths;
-  }
-  for (const channelId of Object.keys(configuredChannels)) {
+  for (const channelId of Object.keys(configSnapshot.channels ?? {})) {
     for (const path of await resolveBundledChannelGatewayAuthBypassPaths({
       channelId,
       cfg: configSnapshot,
@@ -49,8 +41,6 @@ export function getCachedPluginGatewayAuthBypassPaths(
     return cached;
   }
   const resolved = resolvePluginGatewayAuthBypassPaths(configSnapshot).catch((error: unknown) => {
-    // Evict from the owning generation only; a stale failure settling after a
-    // lifecycle reset must not drop a freshly cached entry.
     cache.delete(configSnapshot);
     throw error;
   });

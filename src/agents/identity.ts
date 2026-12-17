@@ -1,26 +1,58 @@
-/**
- * Agent identity and message-prefix resolution.
- * Applies account, channel, global, and per-agent precedence for reactions,
- * prefixes, and human-delay settings.
- */
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import type { AgentConfig } from "../config/types.agents.js";
 import type { HumanDelayConfig, IdentityConfig } from "../config/types.base.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveChannelAccountEntry } from "../routing/account-lookup.js";
-import { normalizeAgentId } from "../routing/session-key.js";
-import { resolveAgentEntry } from "./agent-scope-config.js";
+import { normalizeAgentId, normalizeAgentIdStrict } from "../routing/session-key.js";
+import { listAgentEntries, resolveAgentEntry } from "./agent-scope-config.js";
 
 const DEFAULT_ACK_REACTION = "👀";
 
-/** Resolve the configured identity block for one agent. */
 export function resolveAgentIdentity(
   cfg: OpenClawConfig,
   agentId: string,
 ): IdentityConfig | undefined {
-  // Keep merged-config request normalization for raw Plugin SDK agent ids.
   return resolveAgentEntry(cfg, normalizeAgentId(agentId))?.identity;
 }
 
-/** Resolve the acknowledgement reaction using account, channel, global, then identity fallback. */
+export function resolveAgentEntryDisplayName(
+  entry: Pick<AgentConfig, "name" | "identity">,
+): string | undefined {
+  return normalizeOptionalString(entry.name) ?? normalizeOptionalString(entry.identity?.name);
+}
+
+export function describeAgentIdForName(
+  cfg: OpenClawConfig,
+  input: string,
+  isTarget: (agentId: string) => boolean,
+): string | undefined {
+  const wanted = input.trim().toLowerCase();
+  if (!wanted) {
+    return undefined;
+  }
+  const inputId = normalizeAgentIdStrict(input);
+  const matches = new Map<string, string>();
+  for (const entry of listAgentEntries(cfg)) {
+    const id = normalizeAgentId(entry.id);
+    if (inputId.ok && id === inputId.value) {
+      return undefined;
+    }
+    if (!isTarget(id)) {
+      continue;
+    }
+    for (const name of [entry.name, entry.identity?.name]) {
+      const trimmed = normalizeOptionalString(name);
+      if (trimmed?.toLowerCase() === wanted) {
+        matches.set(id, trimmed);
+      }
+    }
+  }
+  const [match] = matches;
+  return matches.size === 1 && match
+    ? `Did you mean agent id "${match[0]}" (${match[1]})?`
+    : undefined;
+}
+
 export function resolveAckReaction(
   cfg: OpenClawConfig,
   agentId: string,
@@ -35,7 +67,6 @@ export function resolveAckReaction(
   return emoji || DEFAULT_ACK_REACTION;
 }
 
-/** Build the automatic `[name]` prefix for an agent identity. */
 export function resolveIdentityNamePrefix(
   cfg: OpenClawConfig,
   agentId: string,
@@ -47,26 +78,6 @@ export function resolveIdentityNamePrefix(
   return `[${name}]`;
 }
 
-/** Resolve the outbound message prefix, preserving explicit empty prefixes. */
-function resolveMessagePrefix(
-  cfg: OpenClawConfig,
-  agentId: string,
-  opts?: { configured?: string; hasAllowFrom?: boolean; fallback?: string },
-): string {
-  const configured = opts?.configured;
-  if (configured !== undefined) {
-    return configured;
-  }
-
-  const hasAllowFrom = opts?.hasAllowFrom === true;
-  if (hasAllowFrom) {
-    return "";
-  }
-
-  return resolveIdentityNamePrefix(cfg, agentId) ?? opts?.fallback ?? "[openclaw]";
-}
-
-/** Helper to extract a channel config value by dynamic key. */
 function getChannelConfig(
   cfg: OpenClawConfig,
   channel: string,
@@ -78,7 +89,6 @@ function getChannelConfig(
     : undefined;
 }
 
-/** Preserve explicit empty settings through account, channel, and global precedence. */
 function resolveChannelMessageSetting(
   cfg: OpenClawConfig,
   key: "ackReaction" | "responsePrefix",
@@ -103,11 +113,9 @@ function resolveChannelMessageSetting(
       return channelValue;
     }
   }
-  // Implicit and custom channels may have no block to migrate.
   return cfg.messages?.[key];
 }
 
-/** Resolve the optional response prefix, expanding `auto` to the identity name prefix. */
 export function resolveResponsePrefix(
   cfg: OpenClawConfig,
   agentId: string,
@@ -117,7 +125,6 @@ export function resolveResponsePrefix(
   return configured === "auto" ? resolveIdentityNamePrefix(cfg, agentId) : configured;
 }
 
-/** Resolve message and response prefix values together for channel delivery. */
 export function resolveEffectiveMessagesConfig(
   cfg: OpenClawConfig,
   agentId: string,
@@ -129,18 +136,14 @@ export function resolveEffectiveMessagesConfig(
   },
 ): { messagePrefix: string; responsePrefix?: string } {
   return {
-    messagePrefix: resolveMessagePrefix(cfg, agentId, {
-      hasAllowFrom: opts?.hasAllowFrom,
-      fallback: opts?.fallbackMessagePrefix,
-    }),
-    responsePrefix: resolveResponsePrefix(cfg, agentId, {
-      channel: opts?.channel,
-      accountId: opts?.accountId,
-    }),
+    messagePrefix:
+      opts?.hasAllowFrom === true
+        ? ""
+        : (resolveIdentityNamePrefix(cfg, agentId) ?? opts?.fallbackMessagePrefix ?? "[openclaw]"),
+    responsePrefix: resolveResponsePrefix(cfg, agentId, opts),
   };
 }
 
-/** Resolve per-agent human-delay settings over global agent defaults. */
 export function resolveHumanDelayConfig(
   cfg: OpenClawConfig,
   agentId: string,

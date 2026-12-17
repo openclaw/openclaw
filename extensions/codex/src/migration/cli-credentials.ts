@@ -1,12 +1,13 @@
-/** Explicit migration reads the storage selected by the native credential owner. */
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runCommandBuffered } from "openclaw/plugin-sdk/process-runtime";
+import { decodeOpenAICodexJwtPayload } from "openclaw/plugin-sdk/provider-oauth-runtime";
 import { readSecretFile } from "openclaw/plugin-sdk/secret-file";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { CodexAppServerClient } from "../app-server/client.js";
+import { readCodexExperimentalFeature } from "../app-server/experimental-features.js";
 import type { CodexExperimentalFeatureListResponse } from "../app-server/protocol-control-plane.js";
 import type {
   CodexConfigReadResponse,
@@ -69,7 +70,6 @@ export async function readCodexCliCredentialsAsync(
   options: CodexCredentialReadOptions,
 ): Promise<CodexCliCredentials | undefined> {
   options.signal?.throwIfAborted();
-  // Native startup loads auth before config/read can identify the selected storage.
   if (!options.allowKeychainPrompt) {
     return undefined;
   }
@@ -112,11 +112,8 @@ export async function readCodexCliCredentialsAsync(
   let credential: CodexCliCredentials | undefined;
   try {
     credential = await readNativeCredential(client, home, options, signal);
-  } catch {
-    // Unsupported or unavailable native storage leaves interactive sign-in available.
-  }
+  } catch {}
   signal.removeEventListener("abort", abort);
-  // 2026-09-09: the pinned native reader took five seconds to exit after replying.
   const closed = await client.closeAndWait({ forceKillDelayMs: 6_000, exitTimeoutMs: 7_000 });
   if (!closed.exited || closed.cleanup !== "closed") {
     throw new Error("The Codex credential reader could not stop. No credential was imported.", {
@@ -138,77 +135,66 @@ async function readNativeCredential(
   if (client.getRuntimeIdentity()?.codexHome !== home) {
     return undefined;
   }
-  const revision = client.getModelCatalogRevision();
-  const configured = await client.request<CodexConfigReadResponse>(
-    "config/read",
-    { includeLayers: false, cwd: home },
-    { signal },
-  );
-  const required = await client.request<CodexConfigRequirementsReadResponse>(
-    "configRequirements/read",
-    {},
-    { signal },
-  );
-  // The native requirements override configuration; File is the pinned dependency's default.
-  const mode =
-    required.requirements?.cli_auth_credentials_store ??
-    configured.config.cli_auth_credentials_store ??
-    "file";
-  let record: Record<string, unknown> | undefined;
-  if (mode === "file") {
-    record = await readAuthFile(home);
-  } else if ((mode === "keyring" || mode === "auto") && process.platform === "darwin") {
-    let cursor: string | undefined;
-    let encrypted: boolean | undefined;
-    do {
-      const features = await client.request<CodexExperimentalFeatureListResponse>(
-        "experimentalFeature/list",
-        { limit: 100, cursor },
-        { signal },
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const revision = client.getModelCatalogRevision();
+    const configured = await client.request<CodexConfigReadResponse>(
+      "config/read",
+      { includeLayers: false, cwd: home },
+      { signal },
+    );
+    const required = await client.request<CodexConfigRequirementsReadResponse>(
+      "configRequirements/read",
+      {},
+      { signal },
+    );
+    const mode =
+      required.requirements?.cli_auth_credentials_store ??
+      configured.config.cli_auth_credentials_store ??
+      "file";
+    let record: Record<string, unknown> | undefined;
+    if (mode === "file") {
+      record = await readAuthFile(home);
+    } else if ((mode === "keyring" || mode === "auto") && process.platform === "darwin") {
+      const encrypted = await readCodexExperimentalFeature(
+        (params) =>
+          client.request<CodexExperimentalFeatureListResponse>("experimentalFeature/list", params, {
+            signal,
+          }),
+        "secret_auth_storage",
       );
-      const storage = features.data.find((feature) => feature.name === "secret_auth_storage");
-      if (storage) {
-        encrypted = storage.enabled;
-        break;
+      if (encrypted !== false) {
+        return undefined;
       }
-      cursor = features.nextCursor ?? undefined;
-    } while (cursor);
-    if (encrypted !== false) {
+      record = await readDirectKeyring(home, signal);
+    }
+    signal.throwIfAborted();
+    if (!record) {
       return undefined;
     }
-    record = await readDirectKeyring(home, signal);
-  }
-  signal.throwIfAborted();
-  if (!record) {
-    return undefined;
-  }
-  const oauth = options.credentialKind === "api_key" ? undefined : parseOAuthCredential(record);
-  let apiKey = options.credentialKind === "oauth" ? undefined : parseApiKeyCredential(record);
-  if (apiKey) {
-    // Account lookup gates the API key only; legacy OAuth remains independently importable.
-    const account = await client
-      .request<CodexGetAccountResponse>("account/read", { refreshToken: false }, { signal })
-      .catch(() => undefined);
-    if (account?.account?.type !== "apiKey" || !account.requiresOpenaiAuth) {
-      apiKey = undefined;
+    const oauth = options.credentialKind === "api_key" ? undefined : parseOAuthCredential(record);
+    let apiKey = options.credentialKind === "oauth" ? undefined : parseApiKeyCredential(record);
+    if (apiKey) {
+      const account = await client
+        .request<CodexGetAccountResponse>("account/read", { refreshToken: false }, { signal })
+        .catch(() => undefined);
+      if (account?.account?.type !== "apiKey" || !account.requiresOpenaiAuth) {
+        apiKey = undefined;
+      }
+    }
+    signal.throwIfAborted();
+    if (client.getCloseError()) {
+      return undefined;
+    }
+    if (client.getModelCatalogRevision() === revision) {
+      return { ...(oauth ? { oauth } : {}), ...(apiKey ? { apiKey } : {}) };
     }
   }
-  signal.throwIfAborted();
-  return !client.getCloseError() && client.getModelCatalogRevision() === revision
-    ? { ...(oauth ? { oauth } : {}), ...(apiKey ? { apiKey } : {}) }
-    : undefined;
+  return undefined;
 }
 
 function jwtExpiry(token: string): number | undefined {
-  try {
-    const data = asOptionalRecord(
-      JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8")),
-    );
-    const exp = data?.exp;
-    return typeof exp === "number" && Number.isFinite(exp) && exp > 0 ? exp * 1000 : undefined;
-  } catch {
-    return undefined;
-  }
+  const exp = decodeOpenAICodexJwtPayload(token)?.exp;
+  return typeof exp === "number" && Number.isFinite(exp) && exp > 0 ? exp * 1000 : undefined;
 }
 
 function parseOAuthCredential(data: Record<string, unknown>): CodexCliCredential | undefined {

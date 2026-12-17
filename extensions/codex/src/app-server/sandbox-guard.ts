@@ -1,15 +1,14 @@
-/**
- * Blocks direct Codex app-server requests that would bypass OpenClaw sandbox or
- * node-exec routing guarantees.
- */
-import { tryResolveDefaultAgentId } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
-import { resolveSandboxRuntimeStatus, type SandboxContext } from "openclaw/plugin-sdk/sandbox";
+import type { SandboxContext } from "openclaw/plugin-sdk/sandbox";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { isCodexRemoteExecPlacementSandbox } from "./config-parsing.js";
+import type { resolveCodexAppServerRuntimeOptions } from "./config.js";
 import {
   formatCodexNativeNodeExecBlock,
-  resolveCodexNativeExecutionPolicy,
+  prepareCodexNativeExecutionPolicy,
+  type resolveCodexNativeExecutionPolicy,
+  type CodexNativeExecutionPolicy,
+  type PreparedCodexNativeExecutionPolicy,
 } from "./native-execution-policy.js";
 
 const ALLOWED_CONTROL_PLANE_METHODS = new Set([
@@ -35,36 +34,45 @@ const ALLOWED_CONTROL_PLANE_METHODS = new Set([
   "plugin/installed",
   "plugin/list",
   "plugin/read",
+  "plugin/search",
   "skills/list",
   "thread/archive",
   "thread/inject_items",
+  "thread/items/list",
   "thread/list",
   "thread/metadata/update",
   "thread/name/set",
   "thread/read",
   "thread/rollback",
+  "thread/turns/list",
   "thread/unarchive",
   "thread/unsubscribe",
   "turn/interrupt",
   "turn/steer",
 ]);
 
-/** Returns a block message when a direct app-server method would bypass OpenClaw execution policy. */
 export function resolveCodexAppServerDirectSandboxBypassBlock(params: {
   method: string;
   requestParams?: unknown;
   config?: OpenClawConfig;
   sessionKey?: string;
   sessionId?: string;
+  agentId?: string;
+  storePath?: string;
+  sessionTarget?: Parameters<typeof resolveCodexNativeExecutionPolicy>[0]["sessionTarget"];
+  executionPolicy: CodexNativeExecutionPolicy;
   sandbox?: Pick<SandboxContext, "enabled"> | null;
 }): string | undefined {
   const controlPlane = ALLOWED_CONTROL_PLANE_METHODS.has(params.method);
-  // Reloading MCP servers can start app-backed processes in the Codex app-server environment.
   if (!controlPlane || params.method === "config/mcpServer/reload") {
     const nodeExecBlock = resolveCodexNativeNodeExecBlock({
       config: params.config,
       sessionKey: params.sessionKey,
       sessionId: params.sessionId,
+      agentId: params.agentId,
+      storePath: params.storePath,
+      sessionTarget: params.sessionTarget,
+      executionPolicy: params.executionPolicy,
       surface: `app-server method \`${params.method}\``,
     });
     if (nodeExecBlock) {
@@ -79,42 +87,83 @@ export function resolveCodexAppServerDirectSandboxBypassBlock(params: {
     return undefined;
   }
   const sandboxBlock = resolveCodexNativeSandboxBlock({
-    config: params.config,
+    ...params,
     sessionKey,
-    sandbox: params.sandbox,
     surface: `app-server method \`${params.method}\``,
   });
-  if (!sandboxBlock) {
-    return undefined;
-  }
-  if (
+  return sandboxBlock &&
     params.method === "thread/start" &&
     hasOpenClawSandboxEnvironmentSelection(params.requestParams)
-  ) {
-    return undefined;
-  }
-  return sandboxBlock;
+    ? undefined
+    : sandboxBlock;
 }
 
-/** Resolves the generic native-execution block for sandboxed or node-hosted sessions. */
-export function resolveCodexNativeExecutionBlock(params: {
-  config?: OpenClawConfig;
-  sessionKey?: string;
-  sessionId?: string;
-  agentId?: string;
-  sandbox?: Pick<SandboxContext, "enabled"> | null;
-  sandboxEnvironmentSelected?: boolean;
-  surface: string;
-}): string | undefined {
+type PreparedCodexNativeBlock = { block: string | undefined } & Pick<
+  PreparedCodexNativeExecutionPolicy,
+  "assertCurrent" | "source" | "release"
+>;
+
+async function prepareCodexNativeBlock<
+  Params extends Parameters<typeof prepareCodexNativeExecutionPolicy>[0],
+>(
+  params: Params,
+  resolveBlock: (
+    params: Params & { executionPolicy: CodexNativeExecutionPolicy },
+  ) => string | undefined,
+): Promise<PreparedCodexNativeBlock> {
+  const selected = await prepareCodexNativeExecutionPolicy({
+    ...params,
+    readRuntimeSessionEntry: true,
+  });
+  return {
+    block: resolveBlock({ ...params, executionPolicy: selected.policy }),
+    assertCurrent: selected.assertCurrent,
+    source: selected.source,
+    release: selected.release,
+  };
+}
+
+export async function prepareCodexAppServerDirectSandboxBypassBlock(
+  params: Omit<
+    Parameters<typeof resolveCodexAppServerDirectSandboxBypassBlock>[0],
+    "executionPolicy"
+  >,
+): Promise<PreparedCodexNativeBlock> {
+  if (
+    ALLOWED_CONTROL_PLANE_METHODS.has(params.method) &&
+    params.method !== "config/mcpServer/reload"
+  ) {
+    return { block: undefined, async assertCurrent() {}, release() {} };
+  }
+  return prepareCodexNativeBlock(params, resolveCodexAppServerDirectSandboxBypassBlock);
+}
+
+export async function prepareCodexNativeExecutionBlock(
+  params: Omit<Parameters<typeof resolveCodexNativeExecutionBlock>[0], "executionPolicy">,
+): Promise<PreparedCodexNativeBlock> {
+  return prepareCodexNativeBlock(params, resolveCodexNativeExecutionBlock);
+}
+
+export async function prepareCodexNativeSandboxBlock(
+  params: Omit<Parameters<typeof resolveCodexNativeSandboxBlock>[0], "executionPolicy">,
+): Promise<PreparedCodexNativeBlock> {
+  return prepareCodexNativeBlock(params, resolveCodexNativeSandboxBlock);
+}
+
+export function resolveCodexNativeExecutionBlock(
+  params: Parameters<typeof resolveCodexNativeSandboxBlock>[0],
+): string | undefined {
   return resolveCodexNativeSandboxBlock(params) ?? resolveCodexNativeNodeExecBlock(params);
 }
 
-/** Returns a block message when native Codex execution cannot honor active sandboxing. */
 export function resolveCodexNativeSandboxBlock(params: {
   config?: OpenClawConfig;
   sessionKey?: string;
   sessionId?: string;
   agentId?: string;
+  storePath?: string;
+  sessionTarget?: Parameters<typeof resolveCodexNativeExecutionPolicy>[0]["sessionTarget"];
+  executionPolicy: CodexNativeExecutionPolicy;
   sandbox?: Pick<SandboxContext, "enabled"> | null;
   sandboxEnvironmentSelected?: boolean;
   surface: string;
@@ -129,45 +178,27 @@ export function resolveCodexNativeSandboxBlock(params: {
   if (isCodexRemoteExecPlacementSandbox(params.sandbox) || params.sandbox?.enabled === true) {
     return formatCodexNativeSandboxBlock({ surface: params.surface });
   }
-  const sandboxAgentId =
-    parseAgentSessionKey(sessionKey)?.agentId ??
-    params.agentId ??
-    tryResolveDefaultAgentId(params.config ?? {});
-  if (!sandboxAgentId) {
-    return undefined;
-  }
-  const runtime = resolveSandboxRuntimeStatus({
-    cfg: params.config,
-    sessionKey,
-    agentId: sandboxAgentId,
-    classificationAgentId: sandboxAgentId,
-  });
-  if (!runtime.sandboxed) {
-    return undefined;
-  }
-  return formatCodexNativeSandboxBlock({ surface: params.surface });
+  return params.executionPolicy.sandboxed
+    ? formatCodexNativeSandboxBlock({ surface: params.surface })
+    : undefined;
 }
 
 function hasOpenClawSandboxEnvironmentSelection(value: unknown): boolean {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
+  if (!isRecord(value)) {
     return false;
   }
-  const environments = (value as { environments?: unknown }).environments;
+  const environments = value.environments;
   return (
     Array.isArray(environments) &&
     environments.length > 0 &&
-    environments.every((entry) => {
-      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
-        return false;
-      }
-      const environment = entry as { environmentId?: unknown; cwd?: unknown };
-      return (
+    environments.every(
+      (environment) =>
+        isRecord(environment) &&
         typeof environment.environmentId === "string" &&
         environment.environmentId.startsWith("openclaw-sandbox-") &&
         typeof environment.cwd === "string" &&
-        environment.cwd.trim().length > 0
-      );
-    })
+        environment.cwd.trim().length > 0,
+    )
   );
 }
 
@@ -184,15 +215,12 @@ function resolveCodexNativeNodeExecBlock(params: {
   sessionKey?: string;
   sessionId?: string;
   agentId?: string;
+  storePath?: string;
+  sessionTarget?: Parameters<typeof resolveCodexNativeExecutionPolicy>[0]["sessionTarget"];
+  executionPolicy: CodexNativeExecutionPolicy;
   surface: string;
 }): string | undefined {
-  const sessionKey = params.sessionKey?.trim() || params.sessionId?.trim();
-  const policy = resolveCodexNativeExecutionPolicy({
-    config: params.config,
-    sessionKey,
-    agentId: params.agentId,
-    readRuntimeSessionEntry: Boolean(sessionKey),
-  });
+  const policy = params.executionPolicy;
   if (policy.nativeToolSurfaceAllowed) {
     return undefined;
   }
@@ -200,4 +228,18 @@ function resolveCodexNativeNodeExecBlock(params: {
     surface: params.surface,
     reason: policy.blockReason,
   });
+}
+
+const NATIVE_CONVERSATION_INTERACTIVE_APPROVALS_UNAVAILABLE =
+  "OpenClaw native Codex conversation binding cannot route interactive approvals yet; use the Codex harness or explicit /acp spawn codex for that workflow.";
+
+export function assertNativeConversationApprovalPolicySupported(
+  runtime: Pick<
+    ReturnType<typeof resolveCodexAppServerRuntimeOptions>,
+    "approvalPolicy" | "approvalsReviewer"
+  >,
+): void {
+  if (runtime.approvalPolicy !== "never" && runtime.approvalsReviewer === "user") {
+    throw new Error(NATIVE_CONVERSATION_INTERACTIVE_APPROVALS_UNAVAILABLE);
+  }
 }

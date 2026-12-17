@@ -40,9 +40,9 @@ describe("source-server updater bootstrap", () => {
       "hash-pin",
       "local-pin",
     ].flatMap((scenario) =>
-      (scenario === "rebase-failure" || scenario === "local-pin"
-        ? ["server"]
-        : ["main", "server"]
+      (scenario === "success"
+        ? ["main", "server"]
+        : [scenario === "rebase-failure" || scenario === "local-pin" ? "server" : "main"]
       ).map((branch) => ({ scenario, branch })),
     ),
   )("keeps checkout and restart boundaries for $scenario on $branch", ({ scenario, branch }) => {
@@ -200,8 +200,6 @@ NODE
           PNPM_CONFIG_LOCKFILE_DIR: root,
           pnpm_config_lockfile_dir: root,
           OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: scenario === "explicit-declarations" ? "0" : undefined,
-          // Bootstrap coverage uses the documented operator-owned lifecycle.
-          // Automatic recovery and lifecycle environment are covered separately.
           OPENCLAW_UPDATE_RESTART_CMD: "",
         },
       });

@@ -1,4 +1,3 @@
-// Irc tests cover runtime api plugin behavior.
 import { runDirectImportSmoke } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeAll, describe, expect, it } from "vitest";
 
@@ -14,7 +13,7 @@ process.stdout.write(JSON.stringify({
   runtime: { keys: Object.keys(runtime).sort(), type: typeof runtime.setIrcRuntime },
 }));`,
     );
-  }, 45_000);
+  });
 
   it("loads narrow public api modules in direct smoke", () => {
     expect(directSmokeStdout).toBe(

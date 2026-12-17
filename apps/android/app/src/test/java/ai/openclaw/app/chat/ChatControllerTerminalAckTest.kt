@@ -1,7 +1,7 @@
 package ai.openclaw.app.chat
 
+import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayRequestRejected
-import ai.openclaw.app.gateway.GatewaySession
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -22,6 +22,48 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 class ChatControllerTerminalAckTest {
   private val json = chatControllerTestJson
+
+  @Test
+  fun privateCommandSurvivesCanonicalHistoryAndRetiresOnDisconnect() =
+    runTest {
+      val key = "agent:main:main"
+      val safe = "Setup code: [login code redacted]"
+      val canonical = """{"role":"assistant","content":[{"type":"text","text":"$safe"}],"__openclaw":{"id":"pair-reply","runId":"pair-run"}}"""
+      val notices = mutableListOf<String>()
+      val controller =
+        createChatController(onAssistantReplyFinalized = { _, _, text -> notices += text }) { method, _ ->
+          when (method) {
+            "chat.history" -> """{"sessionId":"session-one","messages":[$canonical]}"""
+            "chat.send" -> """{"runId":"pair-run","status":"started"}"""
+            else -> emptyChatGatewayResponse(method)
+          }
+        }
+      controller.prepareMainSessionKey(key)
+      controller.load(key)
+      runCurrent()
+      assertTrue(controller.sendMessageAwaitAcceptance("/pair", "off", emptyList()))
+      val privateMessage = """{"role":"assistant","content":[{"type":"text","text":"Setup code: synthetic-requester-code"}],"__openclaw":{"id":"pair-reply","runId":"pair-run"},"openclawPrivateCommand":{"content":[{"type":"text","text":"$safe"}],"text":"$safe"}}"""
+      controller.handleGatewayEvent("chat", """{"state":"final","sessionKey":"$key","runId":"pair-run","message":$privateMessage}""")
+      runCurrent()
+      assertEquals(
+        "Setup code: synthetic-requester-code",
+        controller.messages.value
+          .single { it.role == "assistant" }
+          .content
+          .single()
+          .text,
+      )
+      assertEquals(listOf(safe), notices)
+      controller.onDisconnected("disconnected")
+      assertEquals(
+        safe,
+        controller.messages.value
+          .single { it.role == "assistant" }
+          .content
+          .single()
+          .text,
+      )
+    }
 
   @Test
   fun finalAssistantEventPublishesVerifiedRoutingOwnerOnce() =
@@ -210,7 +252,7 @@ class ChatControllerTerminalAckTest {
       val ambiguousOwner = ChatComposerOwner(gatewayStableId = "gateway-a", agentId = "main", sessionKey = "main")
       assertFalse(controller.isCurrentComposerOwner(ambiguousOwner))
       assertFalse(
-        controller.sendMessageForOwnerAwaitAcceptance(
+        controller.sendMessageAwaitAcceptance(
           message = "unbound main alias",
           thinkingLevel = "off",
           attachments = emptyList(),
@@ -225,7 +267,7 @@ class ChatControllerTerminalAckTest {
       assertFalse(controller.isCurrentComposerOwner(owner.copy(gatewayStableId = "gateway-b")))
 
       assertFalse(
-        controller.sendMessageForOwnerAwaitAcceptance(
+        controller.sendMessageAwaitAcceptance(
           message = "wrong gateway",
           thinkingLevel = "off",
           attachments = emptyList(),
@@ -233,7 +275,7 @@ class ChatControllerTerminalAckTest {
         ),
       )
       assertFalse(
-        controller.sendMessageForOwnerAwaitAcceptance(
+        controller.sendMessageAwaitAcceptance(
           message = "wrong session",
           thinkingLevel = "off",
           attachments = emptyList(),
@@ -241,7 +283,7 @@ class ChatControllerTerminalAckTest {
         ),
       )
       assertTrue(
-        controller.sendMessageForOwnerAwaitAcceptance(
+        controller.sendMessageAwaitAcceptance(
           message = "correct owner",
           thinkingLevel = "off",
           attachments = emptyList(),
@@ -287,7 +329,7 @@ class ChatControllerTerminalAckTest {
 
       val accepted =
         async {
-          controller.sendMessageForOwnerAwaitAcceptance(
+          controller.sendMessageAwaitAcceptance(
             message = "stale after settings",
             thinkingLevel = "high",
             attachments = emptyList(),
@@ -314,7 +356,7 @@ class ChatControllerTerminalAckTest {
         listOf<suspend () -> String>(
           { """{"runId":"run-timeout","status":"timeout"}""" },
           { """{"runId":"run-error","status":"error"}""" },
-          { throw GatewayRequestRejected(GatewaySession.ErrorShape("INVALID_REQUEST", "message rejected")) },
+          { throw GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "message rejected")) },
         )
       for ((index, outcome) in outcomes.withIndex()) {
         val controller =

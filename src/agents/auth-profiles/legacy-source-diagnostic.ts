@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { materializeErrorStack } from "../../infra/error-graph-internal.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { shortenHomePath } from "../../utils.js";
 import {
@@ -8,7 +9,11 @@ import {
   hasUnresolvedProviderAuthEndpoint,
   resolveProviderIdForAuth,
 } from "../provider-auth-aliases.js";
-import { coerceLegacyFlatCredential } from "./legacy-flat-credential.js";
+import { authProfileSourceExists, prepareAuthProfileLegacySources } from "./file-state.js";
+import {
+  coerceLegacyFlatCredential,
+  parseLegacyCredentialEntry,
+} from "./legacy-flat-credential.js";
 import {
   listLegacyAuthProfileSources,
   resolveLegacyAuthProfileSourceCandidates,
@@ -16,7 +21,6 @@ import {
   type LegacyAuthProfileSourceKind,
 } from "./legacy-source-files.js";
 import { resolveSharedAuthStorePath } from "./path-resolve.js";
-import { parseLegacyCredentialEntry } from "./persisted.js";
 import { resolveSharedMainAuthAgentDir } from "./shared-main-dir.js";
 import {
   inspectPersistedAuthProfileStoreRaw,
@@ -39,17 +43,30 @@ function isCredentialSource(source: LegacyAuthProfileSource): boolean {
   return source.kind !== "auth-state";
 }
 
-/** Read provider metadata only; unknown shapes retain the owner-wide refusal. */
 export function readLegacyAuthProfileProviders(
   sources: readonly LegacyAuthProfileSource[],
 ): string[] | null {
+  return parseLegacyAuthProfileProviders(
+    sources.filter(isCredentialSource).map((source) => {
+      try {
+        return source.kind === "auth-profiles" ? fs.readFileSync(source.path, "utf8") : undefined;
+      } catch {
+        return undefined;
+      }
+    }),
+  );
+}
+
+function parseLegacyAuthProfileProviders(
+  contents: readonly (string | undefined)[],
+): string[] | null {
   const providers = new Set<string>();
-  for (const source of sources.filter(isCredentialSource)) {
-    if (source.kind !== "auth-profiles") {
+  for (const content of contents) {
+    if (content === undefined) {
       return null;
     }
     try {
-      const raw: unknown = JSON.parse(fs.readFileSync(source.path, "utf8"));
+      const raw: unknown = JSON.parse(content);
       if (!isRecord(raw)) {
         return null;
       }
@@ -66,12 +83,10 @@ export function readLegacyAuthProfileProviders(
           return null;
         }
         const provider = credential.provider;
-        // Keep untrusted metadata bounded and safe to include in diagnostics.
         if (typeof provider !== "string" || !/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(provider)) {
           return null;
         }
         providers.add(provider.toLowerCase());
-        // Doctor migrates this retired provider id to the current OpenAI route.
         if (provider.toLowerCase() === "openai-codex") {
           providers.add("openai");
         }
@@ -87,16 +102,24 @@ function resolveAuthProfileOwnerPath(agentDir?: string, env?: NodeJS.ProcessEnv)
   return agentDir ? resolveAuthProfileDatabasePath(agentDir) : resolveSharedAuthStorePath(env);
 }
 
-export function hasLegacyAuthProfileCredentialSource(agentDir?: string): boolean {
-  return listLegacyAuthProfileSources({ agentDir }).some(isCredentialSource);
+export function hasLegacyAuthProfileCredentialSource(
+  agentDir?: string,
+  env?: NodeJS.ProcessEnv,
+): boolean {
+  return listLegacyAuthProfileSources({ agentDir, env }).some(isCredentialSource);
 }
 
-/**
- * True when the canonical SQLite store already holds credentials for this owner.
- * A retired JSON file sitting next to a populated store is leftover bytes Doctor
- * has not archived yet, not unmigrated credentials: failing runtime closed there
- * would strand a working store over a file nothing reads.
- */
+export async function hasLegacyAuthProfileCredentialSourceAsync(
+  agentDir?: string,
+  env?: NodeJS.ProcessEnv,
+): Promise<boolean> {
+  const candidates = resolveLegacyAuthProfileSourceCandidates({ agentDir, env });
+  await prepareAuthProfileLegacySources(candidates.map((source) => source.path));
+  return candidates.some(
+    (source) => isCredentialSource(source) && authProfileSourceExists(source.path),
+  );
+}
+
 function hasMigratedAuthProfileCredentials(agentDir?: string, env?: NodeJS.ProcessEnv): boolean {
   let inspection: ReturnType<typeof inspectPersistedAuthProfileStoreRaw>;
   try {
@@ -105,8 +128,6 @@ function hasMigratedAuthProfileCredentials(agentDir?: string, env?: NodeJS.Proce
         ? inspectPersistedSharedAuthProfileStoreRaw(env)
         : inspectPersistedAuthProfileStoreRaw(agentDir);
   } catch {
-    // An unreadable store is handled by its own canonical error; treat it as
-    // "cannot serve credentials" so the legacy source stays fail-closed.
     return false;
   }
   if (inspection.status !== "readable") {
@@ -122,7 +143,6 @@ function listStartupLegacyAuthProfileSources(params: {
 }): Array<{
   agentDir: string;
   sources: LegacyAuthProfileSource[];
-  /** Credential files that are not yet represented by the canonical store. */
   unmigratedCredentialSources: LegacyAuthProfileSource[];
 }> {
   const sharedMainDir = resolveSharedMainAuthAgentDir(params.env);
@@ -154,7 +174,11 @@ export function hasLegacyAuthProfileSourcesForStartup(params: {
     if (unmigratedCredentialSources.length > 0) {
       markAuthProfileMigrationRequired(
         agentDir,
-        new AuthProfileMigrationRequiredError({ agentDir, sources: unmigratedCredentialSources }),
+        new AuthProfileMigrationRequiredError({
+          agentDir,
+          sources: unmigratedCredentialSources,
+          affectedProviders: readLegacyAuthProfileProviders(unmigratedCredentialSources),
+        }),
       );
     }
   }
@@ -175,28 +199,25 @@ export class AuthProfileMigrationRequiredError extends Error {
           agentDir?: string;
           env?: NodeJS.ProcessEnv;
           sources: readonly LegacyAuthProfileSource[];
+          affectedProviders?: string[] | null;
         }
       | AuthProfileMigrationRequiredError,
     previous?: AuthProfileMigrationRequiredError,
   ) {
-    const ownerId =
+    const source =
       params instanceof AuthProfileMigrationRequiredError
-        ? params.ownerId
-        : shortenHomePath(
-            params.databasePath ?? resolveAuthProfileOwnerPath(params.agentDir, params.env),
-          );
+        ? params
+        : {
+            ownerId: shortenHomePath(
+              params.databasePath ?? resolveAuthProfileOwnerPath(params.agentDir, params.env),
+            ),
+            sourceKinds: params.sources.map((candidate) => candidate.kind),
+            affectedProviders: params.affectedProviders ?? null,
+          };
+    const { ownerId, affectedProviders: providers } = source;
     const sourceKinds = [
-      ...new Set([
-        ...(previous?.sourceKinds ?? []),
-        ...(params instanceof AuthProfileMigrationRequiredError
-          ? params.sourceKinds
-          : params.sources.map((source) => source.kind)),
-      ]),
+      ...new Set([...(previous?.sourceKinds ?? []), ...source.sourceKinds]),
     ].toSorted();
-    const providers =
-      params instanceof AuthProfileMigrationRequiredError
-        ? params.affectedProviders
-        : readLegacyAuthProfileProviders(params.sources);
     const affectedProviders =
       providers && previous?.affectedProviders !== null
         ? [...new Set([...(previous?.affectedProviders ?? []), ...providers])].toSorted()
@@ -259,8 +280,8 @@ function recordAuthProfileMigrationRequired(
   error: AuthProfileMigrationRequiredError,
 ): AuthProfileMigrationRequiredError {
   const previous = migrationRequiredByDatabase.get(databasePath);
-  // Scoped reads may discover more providers, but only lifecycle clear may release any.
   const retained = previous ? new AuthProfileMigrationRequiredError(error, previous) : error;
+  materializeErrorStack(retained);
   migrationRequiredByDatabase.set(databasePath, retained);
   if (previous?.message !== retained.message) {
     log.warn(retained.message, {
@@ -281,7 +302,6 @@ export function markAuthProfileMigrationRequired(
   recordAuthProfileMigrationRequired(databasePath, error);
 }
 
-/** Publication must honor a recorded refusal without rediscovering an ambient owner. */
 export function assertAuthProfileMigrationStateAtDatabasePath(
   databasePath: string,
   provider?: string,
@@ -294,13 +314,10 @@ export function assertAuthProfileMigrationStateAtDatabasePath(
     !(deferScopedRefusals && error.affectedProviders !== null) &&
     error.blocksProvider(provider, config)
   ) {
-    // The activated secrets snapshot for this owner is empty. Only an explicit
-    // lifecycle clear/reload may remove the error and publish migrated SQLite rows.
     throw error;
   }
 }
 
-/** A selected row cannot escape its own owner's fence by changing endpoint aliases. */
 export function assertAuthProfileCredentialMigrationStateAtDatabasePath(
   databasePath: string,
   provider: string,
@@ -336,23 +353,23 @@ export function assertAuthProfileMigrationCandidates(params: {
     params.config,
     params.deferScopedRefusals,
   );
-  // Older shipped processes and restores can recreate these three fixed files
-  // after startup, so this credential boundary deliberately rechecks their names.
   const sources = params.candidates.filter(
-    (source) => isCredentialSource(source) && fs.existsSync(source.path),
+    (source) => isCredentialSource(source) && authProfileSourceExists(source.path),
   );
   if (sources.length === 0) {
     return;
   }
-  // The store read only happens once a retired file actually exists, so the
-  // healthy majority keeps the plain name check on this hot path.
   if (params.hasCredentials()) {
     warnLegacyAuthProfileSourcesIgnored({ databasePath: params.databasePath, sources });
     return;
   }
   const migrationError = recordAuthProfileMigrationRequired(
     params.databasePath,
-    new AuthProfileMigrationRequiredError({ databasePath: params.databasePath, sources }),
+    new AuthProfileMigrationRequiredError({
+      databasePath: params.databasePath,
+      sources,
+      affectedProviders: readLegacyAuthProfileProviders(sources),
+    }),
   );
   if (
     !(params.deferScopedRefusals && migrationError.affectedProviders !== null) &&
@@ -360,6 +377,48 @@ export function assertAuthProfileMigrationCandidates(params: {
   ) {
     throw migrationError;
   }
+}
+
+export async function prepareAuthProfileMigrationCandidates(params: {
+  databasePath: string;
+  candidates: readonly LegacyAuthProfileSource[];
+  hasCredentials: boolean;
+  assertCurrent: () => void | false;
+  sourcePresence?: ReadonlyMap<string, boolean>;
+}): Promise<void> {
+  await prepareAuthProfileLegacySources(params.candidates.map((source) => source.path));
+  const sources = params.candidates.filter(
+    (source) =>
+      isCredentialSource(source) &&
+      (params.sourcePresence?.get(source.path) ?? authProfileSourceExists(source.path)),
+  );
+  const contents = params.hasCredentials
+    ? []
+    : await Promise.all(
+        sources.map(async (source) =>
+          source.kind === "auth-profiles"
+            ? fs.promises.readFile(source.path, "utf8").catch(() => undefined)
+            : undefined,
+        ),
+      );
+  if (params.assertCurrent() === false) {
+    return;
+  }
+  if (!sources.length) {
+    return;
+  }
+  if (params.hasCredentials) {
+    warnLegacyAuthProfileSourcesIgnored({ databasePath: params.databasePath, sources });
+    return;
+  }
+  recordAuthProfileMigrationRequired(
+    params.databasePath,
+    new AuthProfileMigrationRequiredError({
+      databasePath: params.databasePath,
+      sources,
+      affectedProviders: parseLegacyAuthProfileProviders(contents),
+    }),
+  );
 }
 
 export function assertAuthProfileMigrationReady(

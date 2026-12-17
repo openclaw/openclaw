@@ -1,41 +1,45 @@
-// Gateway method descriptor types define the reusable contract shared by core, plugin, channel, and auxiliary methods.
 import { normalizePluginGatewayMethodScope } from "../../shared/gateway-method-policy.js";
 import { ADMIN_SCOPE, type OperatorScope } from "../operator-scopes.js";
+import type { GatewayClient } from "../server-methods/client-types.js";
 
-/** Scope marker for methods that only authenticated node clients may call. */
+export type GatewayReadSharing = {
+  shareKey: (
+    caller: {
+      client: GatewayClient | null;
+      read?: { shareable?: boolean };
+    },
+    params: Record<string, unknown>,
+  ) => string | null;
+  shareInvalidationEvents: readonly string[];
+  shareMaxAgeMs: number;
+};
+
 export const NODE_GATEWAY_METHOD_SCOPE = "node" as const;
-/** Scope marker for methods whose handler derives the required operator scope at runtime. */
 export const DYNAMIC_GATEWAY_METHOD_SCOPE = "dynamic" as const;
 
-/** Authorization scope attached to a gateway method descriptor. */
 export type GatewayMethodScope =
   | OperatorScope
   | typeof NODE_GATEWAY_METHOD_SCOPE
   | typeof DYNAMIC_GATEWAY_METHOD_SCOPE;
 
-/** Owner metadata used to keep core, plugin, channel, and auxiliary methods distinguishable. */
 export type GatewayMethodOwner =
   | { kind: "core"; area: string }
   | { kind: "plugin"; pluginId: string }
   | { kind: "channel"; channelId: string }
   | { kind: "aux"; area: string };
 
-/** Startup availability flag exposed to clients as retryable startup-unavailable errors. */
 type GatewayMethodStartupAvailability = "available" | "unavailable-until-sidecars";
 export type GatewayMethodProfileAccess = "independent" | "required";
 
-/** A plugin operation addresses one existing session through the shared participation policy. */
 export type GatewayMethodSessionAccess = {
   mode: "write";
   allowOwnSessionScope?: boolean;
-  /** Reuse the complete effective session tool policy for this capability. */
   requiredTool?: string;
 };
 
 export type GatewayMethodHandler = (opts: never) => unknown;
 
-/** Complete metadata for one dispatchable gateway method. */
-export type GatewayMethodDescriptor = {
+export type GatewayMethodDescriptor = Partial<GatewayReadSharing> & {
   name: string;
   handler: GatewayMethodHandler;
   scope: GatewayMethodScope;
@@ -44,30 +48,26 @@ export type GatewayMethodDescriptor = {
   sessionAccess?: GatewayMethodSessionAccess;
   since?: string;
   startup?: GatewayMethodStartupAvailability;
+  lifetime?: "observation";
   controlPlaneWrite?: boolean;
   advertise?: boolean;
   description?: string;
 };
 
-/** Input descriptor shape before registry normalization trims and validates the method name. */
-export type GatewayMethodDescriptorInput = Omit<
-  GatewayMethodDescriptor,
-  "name" | "profileAccess"
-> & {
-  name: string;
+export type GatewayMethodDescriptorInput = Omit<GatewayMethodDescriptor, "profileAccess"> & {
   profileAccess?: GatewayMethodProfileAccess;
-  sessionAccess?: GatewayMethodSessionAccess;
 };
 
-/** Creates a plugin-owned method descriptor with plugin namespace scope normalization. */
-export function createPluginGatewayMethodDescriptor(params: {
-  pluginId: string;
-  name: string;
-  handler: GatewayMethodHandler;
-  scope?: OperatorScope;
-  profileAccess?: GatewayMethodProfileAccess;
-  sessionAccess?: GatewayMethodSessionAccess;
-}): GatewayMethodDescriptor {
+export function createPluginGatewayMethodDescriptor(
+  params: {
+    pluginId: string;
+    name: string;
+    handler: GatewayMethodHandler;
+    scope?: OperatorScope;
+    profileAccess?: GatewayMethodProfileAccess;
+    sessionAccess?: GatewayMethodSessionAccess;
+  } & Partial<GatewayReadSharing>,
+): GatewayMethodDescriptor {
   const normalizedScope = normalizePluginGatewayMethodScope(params.name, params.scope).scope;
   return {
     name: params.name,
@@ -75,20 +75,34 @@ export function createPluginGatewayMethodDescriptor(params: {
     owner: { kind: "plugin", pluginId: params.pluginId },
     profileAccess: params.profileAccess ?? "required",
     ...(params.sessionAccess ? { sessionAccess: params.sessionAccess } : {}),
+    ...(params.shareKey
+      ? {
+          shareKey: params.shareKey,
+          shareInvalidationEvents: params.shareInvalidationEvents,
+          shareMaxAgeMs: params.shareMaxAgeMs,
+        }
+      : {}),
     scope: normalizedScope ?? ADMIN_SCOPE,
   };
 }
 
-/** Read-only method registry view used by request dispatch and method listing. */
+export type GatewayMethodServices = {
+  readonly workerEnvironmentService: boolean;
+  readonly workerPlacementDispatchService: boolean;
+};
+
 export type GatewayMethodRegistryView = {
-  /** Opaque registry handle carried into request scope by the gateway composition root. */
+  readonly methodServices?: GatewayMethodServices;
   pluginRegistry?: object;
+  getDescriptor: (name: string) => GatewayMethodDescriptor | undefined;
   getHandler: (name: string) => GatewayMethodHandler | undefined;
   listMethods: () => string[];
   listAdvertisedMethods: () => string[];
   getScope: (name: string) => GatewayMethodScope | undefined;
   getSessionAccess?: (name: string) => GatewayMethodSessionAccess | undefined;
+  getReadSharing?: (name: string) => GatewayReadSharing | undefined;
   isStartupUnavailable: (name: string) => boolean;
+  isObservation: (name: string) => boolean;
   isControlPlaneWrite: (name: string) => boolean;
   requiresAuthenticatedProfile: (name: string) => boolean;
   descriptors: () => readonly GatewayMethodDescriptor[];

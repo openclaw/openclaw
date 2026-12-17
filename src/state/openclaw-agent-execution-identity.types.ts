@@ -1,0 +1,12 @@
+export type AgentDatabaseFileExecutionIdentity = {
+  kind: "file";
+  physicalIdentity: string;
+  birthtime?: string;
+  incarnation: string;
+  nativeLocation: string;
+};
+
+export type AgentDatabaseExecutionFileIdentity = Pick<
+  AgentDatabaseFileExecutionIdentity,
+  "kind" | "physicalIdentity" | "birthtime" | "nativeLocation"
+>;

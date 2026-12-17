@@ -1,107 +1,91 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import type { SessionActivitySummary } from "../config/sessions/activity-summary.js";
+import type { SessionActivitySummaryBatchInput } from "../config/sessions/activity-summary-source.types.js";
 import {
-  readSessionTranscriptActivePathEntryRelation,
-  readSessionTranscriptBoundedMessageTailPage,
-  readSessionTranscriptWatermark,
   SessionTranscriptProjectionUnavailableError,
   waitForSessionTranscriptProjection,
 } from "../config/sessions/session-accessor.js";
-import { redactToolPayloadText } from "../logging/redact.js";
-import { extractTextFromChatContent } from "../shared/chat-content.js";
 import {
-  extractAssistantPhaseText,
-  extractAssistantTextForPhase,
-} from "../shared/chat-message-content.js";
+  prepareSqliteTranscriptReadScope,
+  toDatabaseOptions,
+} from "../config/sessions/session-accessor.sqlite-scope.js";
+import { resolveSessionTranscriptReadFence } from "../config/sessions/session-transcript-read-fence.js";
+import { startSessionTranscriptIndexReconcile } from "../config/sessions/session-transcript-reconcile.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { readActivitySummaryBatchFromReplica } from "./session-activity-summary-replica.js";
 
-/** Restore only this transcript, then read one chronological, byte-bounded batch. */
-export async function readActivitySummarySource(params: {
-  scope: Parameters<typeof readSessionTranscriptBoundedMessageTailPage>[0];
-  previous?: SessionActivitySummary;
-  assertCurrent: () => void;
-}) {
+export async function readActivitySummarySource(
+  params: SessionActivitySummaryBatchInput & {
+    cfg?: OpenClawConfig;
+    assertCurrent: () => void;
+  },
+) {
+  const resolved = await prepareSqliteTranscriptReadScope(params.scope);
+  params.assertCurrent();
+  const options = toDatabaseOptions(resolved);
+  const scope = {
+    ...params.scope,
+    agentId: resolved.agentId,
+    storePath: resolveOpenClawAgentSqlitePath(options),
+  };
+  const admission = resolveSessionTranscriptReadFence(resolved);
+  const resident =
+    !admission && readActivitySummaryBatchFromReplica({ scope, previous: params.previous });
+  if (resident) {
+    return resident;
+  }
   const { readRestoredSessionTranscript } =
     await import("../config/sessions/session-cold-storage-read.js");
-  params.assertCurrent();
-  const read = () => {
+  const { withSessionHistoryWorkerDatabase } =
+    await import("../config/sessions/session-transcript-worker-runtime.js");
+  const { captureOpenClawStateWorkerContext } =
+    await import("../state/openclaw-state-worker-context.js");
+  const { prepareGatewaySessionStoreReadSourcesAsync } =
+    await import("./session-utils-store-sources.js");
+  const env = scope.env ?? process.env;
+  const state = captureOpenClawStateWorkerContext({ env });
+  const { request: sourceDiscovery } = await prepareGatewaySessionStoreReadSourcesAsync({
+    cfg: params.cfg ?? {},
+    currentSource: { agentId: options.agentId, path: scope.storePath },
+    env,
+    registryPath: state.admission.databasePath,
+  });
+  const assertCurrent = () => {
     params.assertCurrent();
-    const snapshot = readSessionTranscriptBoundedMessageTailPage(params.scope, {
-      maxBytes: 0,
-      maxMessages: 0,
-      offset: 0,
-    });
-    let previous = params.previous;
-    if (
-      previous &&
-      (previous.generation !== (snapshot.snapshot.generation ?? null) ||
-        previous.coveredMessages > snapshot.totalMessages ||
-        (previous.leafEntryId &&
-          !["exact", "ancestor"].includes(
-            readSessionTranscriptActivePathEntryRelation(params.scope, previous.leafEntryId),
-          )))
-    ) {
-      previous = undefined;
-    }
-    const watermark = readSessionTranscriptWatermark(params.scope);
-    const covered = previous?.coveredMessages ?? 0;
-    let batchSize = Math.min(64, snapshot.totalMessages - covered);
-    let page = readSessionTranscriptBoundedMessageTailPage(params.scope, {
-      maxBytes: 128 * 1024,
-      maxMessages: batchSize,
-      offset: snapshot.totalMessages - covered - batchSize,
-    });
-    while (batchSize > 1 && page.events.length < page.scannedMessages) {
-      batchSize = Math.max(1, Math.floor(batchSize / 2));
-      page = readSessionTranscriptBoundedMessageTailPage(params.scope, {
-        maxBytes: 128 * 1024,
-        maxMessages: batchSize,
-        offset: snapshot.totalMessages - covered - batchSize,
-      });
-    }
-    if (
-      page.totalMessages !== snapshot.totalMessages ||
-      page.snapshot.generation !== snapshot.snapshot.generation ||
-      page.snapshot.indexedSeq !== snapshot.snapshot.indexedSeq
-    ) {
-      return undefined;
-    }
-    const omitted =
-      (previous?.omittedContent ?? false) || page.events.length < page.scannedMessages;
-    const notes = page.events
-      .map(({ event }) => {
-        const message = isRecord(event) ? event.message : undefined;
-        if (!isRecord(message) || (message.role !== "user" && message.role !== "assistant")) {
-          return "";
-        }
-        const role = message.role;
-        const text =
-          role === "assistant"
-            ? (extractAssistantPhaseText(message) ??
-              extractAssistantTextForPhase(message, { phase: "commentary" }))
-            : extractTextFromChatContent(message.content);
-        if (!text) {
-          return "";
-        }
-        const cleaned = redactToolPayloadText(text).replace(/\s+/gu, " ").trim();
-        const excerpt =
-          cleaned.length <= 800
-            ? cleaned
-            : `${sliceUtf16Safe(cleaned, 0, 395)} … ${sliceUtf16Safe(cleaned, -400)}`;
-        return excerpt ? `${role}: ${excerpt}` : "";
-      })
-      .filter(Boolean);
-
-    return { previous, snapshot, watermark, covered, page, omitted, notes };
+    state.maintenanceScope?.assertAdmission();
+    state.admission.assertCurrent();
   };
-  try {
-    return await readRestoredSessionTranscript(params.scope, read);
-  } catch (error) {
-    if (!(error instanceof SessionTranscriptProjectionUnavailableError)) {
-      throw error;
+  assertCurrent();
+  return withSessionHistoryWorkerDatabase(options, async (owner) => {
+    const read = async () => {
+      assertCurrent();
+      const source = await owner.readActivitySummarySource({
+        history: {
+          stateDatabase: { path: state.admission.databasePath, environment: state.environment },
+          sourceDiscovery,
+        },
+        scope,
+        previous: params.previous,
+        admission,
+      });
+      assertCurrent();
+      return source;
+    };
+    for (let retry = false; ; retry = true) {
+      try {
+        return await readRestoredSessionTranscript(scope, read, {
+          assertCurrent,
+        });
+      } catch (error) {
+        if (retry || !(error instanceof SessionTranscriptProjectionUnavailableError)) {
+          throw error;
+        }
+        assertCurrent();
+        startSessionTranscriptIndexReconcile({
+          ...options,
+          preferredSessionId: resolved.sessionId,
+        });
+        await waitForSessionTranscriptProjection(scope);
+      }
     }
-    await waitForSessionTranscriptProjection(params.scope);
-    params.assertCurrent();
-    return await readRestoredSessionTranscript(params.scope, read);
-  }
+  });
 }

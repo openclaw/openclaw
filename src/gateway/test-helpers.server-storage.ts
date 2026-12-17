@@ -1,5 +1,7 @@
+import fs from "node:fs/promises";
 import path from "node:path";
-import { closeIdleSqliteCoordinators } from "../infra/sqlite-coordinator.js";
+import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
+import { isPathInside } from "../infra/path-guards.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -8,20 +10,22 @@ import { drainOpenClawAgentWriteQueuesForTest } from "../state/openclaw-agent-wr
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 
-export async function closeGatewayTestHomeDatabases(
-  home: string,
-  options: { restoreEnv: boolean },
-): Promise<void> {
-  // External stores can still have queued writes using this home’s coordinator.
+export async function closeGatewayTestHomeDatabases(home: string): Promise<void> {
   await drainOpenClawAgentWriteQueuesForTest();
-  // Release leases before deleting their store, and revoke trust in recreated paths.
+  for (const owner of memorySessionActorOwners.list()) {
+    if (isPathInside(home, owner.path)) {
+      memorySessionActorOwners.closeDatabase(owner);
+    }
+  }
   await closeOpenClawAgentDatabasesAsync(home);
   closeOpenClawAgentDatabasesForTest(home);
-  // External agent stores can retain workers whose lease coordinator belongs to this home.
   await closeOpenClawStateDatabaseByPathAsync(
     resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: path.join(home, ".openclaw") }),
   );
-  if (options.restoreEnv) {
-    closeIdleSqliteCoordinators(home);
-  }
+}
+
+export async function recreateGatewayTestStateDir(home: string, stateDir: string): Promise<void> {
+  await closeGatewayTestHomeDatabases(home);
+  await fs.rm(stateDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
+  await fs.mkdir(stateDir, { recursive: true, mode: 0o700 });
 }

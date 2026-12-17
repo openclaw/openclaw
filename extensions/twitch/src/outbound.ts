@@ -5,6 +5,7 @@ import { getClientManager } from "./client-manager-registry.js";
 import { resolveTwitchAccountContext } from "./config.js";
 import { TWITCH_CHAT_MESSAGE_LIMIT } from "./constants.js";
 import { sendMessageTwitchInternal } from "./send.js";
+import { isTwitchDirectMessageTarget, normalizeTwitchMessagingTarget } from "./target.js";
 import type {
   ChannelOutboundAdapter,
   ChannelOutboundContext,
@@ -23,8 +24,6 @@ export const twitchOutbound = {
     },
   },
 
-  // The client manager chunks after the sender strips Markdown once.
-  // A core chunker would reparse literal Markdown and could erase visible text.
   textChunkLimit: TWITCH_CHAT_MESSAGE_LIMIT,
 
   sanitizeText: ({ text }) => sanitizeAssistantVisibleText(text),
@@ -35,10 +34,10 @@ export const twitchOutbound = {
     const hasWildcard = allowListRaw.includes("*");
     const allowList = allowListRaw
       .filter((entry: string) => entry !== "*")
-      .map((entry: string) => normalizeTwitchChannel(entry))
+      .map((entry: string) => normalizeTwitchMessagingTarget(entry))
       .filter((entry): entry is string => entry.length > 0);
 
-    const normalizedTo = normalizeTwitchChannel(trimmed);
+    const normalizedTo = normalizeTwitchMessagingTarget(trimmed);
     const restricted = mode === "implicit" || mode === "heartbeat";
     if (
       normalizedTo &&
@@ -73,8 +72,13 @@ export const twitchOutbound = {
       );
     }
 
-    const channel = to || account.channel;
-    if (!channel) {
+    const target = to.trim();
+    if (isTwitchDirectMessageTarget(target)) {
+      throw new Error("Delivering to Twitch requires target <channel-name>");
+    }
+    const deliveryChannel =
+      normalizeTwitchMessagingTarget(target) || normalizeTwitchChannel(account.channel);
+    if (!deliveryChannel) {
       throw new Error("No channel specified and no default channel in account config");
     }
 
@@ -84,13 +88,8 @@ export const twitchOutbound = {
           "Required: username, clientId, and accessToken (config or env for default account).",
       );
     }
-    // A target that normalizes to empty still uses the account's default channel.
-    const deliveryChannel = normalizeTwitchChannel(channel) || account.channel;
-    if (!deliveryChannel) {
-      throw new Error("No channel specified and no default channel in account config");
-    }
     const result = await sendMessageTwitchInternal({
-      channel: normalizeTwitchChannel(deliveryChannel),
+      channel: deliveryChannel,
       text,
       cfg,
       account,
@@ -109,12 +108,6 @@ export const twitchOutbound = {
 
   sendMedia: async (params: ChannelOutboundContext): Promise<OutboundDeliveryResult> => {
     const { text, mediaUrl } = params;
-    const signal = (params as { signal?: AbortSignal }).signal;
-
-    if (signal?.aborted) {
-      throw new Error("Outbound delivery aborted");
-    }
-
     const message = mediaUrl ? `${text || ""} ${mediaUrl}`.trim() : text;
 
     return twitchOutbound.sendText({

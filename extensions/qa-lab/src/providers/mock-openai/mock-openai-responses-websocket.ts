@@ -1,5 +1,6 @@
 import type { Server } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
+import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import {
   isPreviewCompletion,
@@ -19,30 +20,12 @@ type QaMockResponsesWebSocketHistory = {
   input: ResponsesInputItem[];
 };
 
-function readWebSocketText(data: RawData): string {
-  if (typeof data === "string") {
-    return data;
-  }
-  if (Array.isArray(data)) {
-    return Buffer.concat(data).toString("utf8");
-  }
-  if (data instanceof ArrayBuffer) {
-    return Buffer.from(data).toString("utf8");
-  }
-  return data.toString("utf8");
-}
-
 function sendWebSocketEvent(socket: WebSocket, event: unknown): void {
   if (socket.readyState === WebSocket.OPEN) {
     socket.send(JSON.stringify(event));
   }
 }
 
-/**
- * Give Codex the same Responses-over-WebSocket transport its built-in OpenAI
- * provider uses in production. An SSE-only mock makes each native turn pay
- * websocket reconnect/fallback retries before the real scenario even starts.
- */
 export function attachQaMockResponsesWebSocketServer(params: {
   server: Server;
   dispatch: QaMockResponsesWebSocketDispatch;
@@ -74,17 +57,13 @@ export function attachQaMockResponsesWebSocketServer(params: {
       sendWebSocketEvent(socket, { ...event, sequence_number: sequenceNumber++ });
     };
 
-    socket.on("error", () => {
-      // A disconnected client must not crash or outlive the private mock.
-    });
+    socket.on("error", () => {});
 
     socket.on("message", (data: RawData, isBinary: boolean) => {
       pending = pending
         .then(async () => {
-          // Responses stream sequence numbers describe one response, not
-          // all responses that happen to reuse the same WebSocket.
           sequenceNumber = 0;
-          const raw = readWebSocketText(data);
+          const raw = rawDataToString(data);
           const request = isBinary ? undefined : parseJsonObjectBody(raw);
           if (!request || request.type !== "response.create") {
             sendEvent({
@@ -120,8 +99,6 @@ export function attachQaMockResponsesWebSocketServer(params: {
             ? (request.input as ResponsesInputItem[])
             : [];
           const inheritedRequest = previousResponse ? { ...previousResponse.body } : {};
-          // These control fields belong to one frame; model, instructions,
-          // tool definitions, and other prompt context carry across deltas.
           delete inheritedRequest.type;
           delete inheritedRequest.previous_response_id;
           delete inheritedRequest.generate;
@@ -165,18 +142,12 @@ export function attachQaMockResponsesWebSocketServer(params: {
                 },
               },
             });
-            // Codex's real first request often sends no input at all: its
-            // previous_response_id points at this prompt-bearing warmup.
             cachedResponse = { id, body, input: body.input };
             return;
           }
 
-          // Codex sends only the delta after a cached response; scenario and
-          // debug matching need the complete prompt and inherited tool surface.
           const dispatched = await params.dispatch({ body, raw: JSON.stringify(body) });
           if (dispatched.failure) {
-            // A failed continuation invalidates the connection's ephemeral
-            // store=false response; Codex must retry with a full new request.
             cachedResponse = undefined;
             sendEvent({
               type: "error",
@@ -202,8 +173,15 @@ export function attachQaMockResponsesWebSocketServer(params: {
             };
           }
           for (const [index, event] of events.entries()) {
-            if (dispatched.previewPauseMs && isPreviewCompletion(event, events[index - 1])) {
-              await sleep(dispatched.previewPauseMs);
+            if (
+              (dispatched.previewPauseMs || dispatched.previewPause) &&
+              isPreviewCompletion(event, events[index - 1])
+            ) {
+              if (dispatched.previewPause) {
+                await dispatched.previewPause();
+              } else if (dispatched.previewPauseMs) {
+                await sleep(dispatched.previewPauseMs);
+              }
             }
             sendEvent(event);
           }

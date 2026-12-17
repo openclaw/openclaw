@@ -1,5 +1,9 @@
+import type { CyberAccessProgram } from "../../../../packages/gateway-protocol/src/schema/sessions-row.js";
+import type { SessionSourceAssertion } from "../../../config/sessions/session-source-authority.js";
 import type { FastMode } from "../../../shared/fast-mode.js";
+import type { SpawnRequesterConversationSource } from "../../spawn-requester-origin.js";
 import type { SpawnedToolContext } from "../../spawned-context.js";
+import type { SpawnResolvedAuth } from "./subagent-spawn-billing-route.js";
 import type {
   SpawnSubagentContextMode,
   SpawnSubagentMode,
@@ -14,14 +18,17 @@ export type SpawnSubagentParams = {
   taskName?: string;
   thinking?: string;
   fastMode?: FastMode;
+  cyberAccessProgram?: CyberAccessProgram;
   collect?: boolean;
   outputSchema?: Record<string, unknown>;
   groupId?: string;
-  /** Host bridge identity used to recover a replay-safe collector launch. */
   swarmLaunchReplayKey?: string;
-  /** Canonical request hash checked before reusing a host-reserved collector. */
   swarmLaunchRequestFingerprint?: string;
   cwd?: string;
+  projectId?: string;
+  worktree?: boolean;
+  worktreeName?: string;
+  worktreeBaseRef?: string;
   runTimeoutSeconds?: number;
   thread?: boolean;
   mode?: SpawnSubagentMode;
@@ -29,6 +36,7 @@ export type SpawnSubagentParams = {
   sandbox?: SpawnSubagentSandboxMode;
   context?: SpawnSubagentContextMode;
   lightContext?: boolean;
+  blind?: boolean;
   expectsCompletionMessage?: boolean;
   completionTarget?: "parent";
   attachments?: Array<{
@@ -40,27 +48,25 @@ export type SpawnSubagentParams = {
   attachMountPath?: string;
 };
 
-export type SpawnSubagentContext = SpawnedToolContext & {
-  onSpawnEffectsStart?: () => void;
-  agentSessionKey?: string;
-  requesterTurnRunId?: string;
-  /** Separate key used only for completion routing, not sandbox policy. */
-  completionOwnerKey?: string;
-  /** Active requester sandbox classification, preserved separately from the durable lineage key.
-   * Hidden native spawn derives sandbox admission from this when set, mirroring visible/ACP paths. */
-  sandboxed?: boolean;
-  agentChannel?: string;
-  agentAccountId?: string;
-  agentTo?: string;
-  agentThreadId?: string | number;
-  currentMessagingTarget?: string;
-  currentChannelId?: string;
-  currentMessageId?: string | number;
-  requesterAgentIdOverride?: string;
-  requesterRunId?: string;
-  /** Private invocation fence, consumed only before registration transfers ownership. */
-  assertActive?: () => void;
-};
+export type SpawnSubagentContext = SpawnedToolContext &
+  SpawnRequesterConversationSource & {
+    onSpawnEffectsStart?: () => void;
+    agentSessionKey?: string;
+    senderIsOwner?: boolean;
+    expectedParentSessionId?: string;
+    requesterTurnRunId?: string;
+    nativePluginOwner?: import("../registry/subagent-registry.types.js").SubagentRunRecord["nativePluginOwner"];
+    subagentProfile?: import("../../../plugins/subagent-profile.types.js").RegisteredSubagentProfile;
+    completionOwnerKey?: string;
+    sandboxed?: boolean;
+    agentChannel?: string;
+    agentAccountId?: string;
+    currentMessageId?: string | number;
+    requesterAgentIdOverride?: string;
+    requesterRunId?: string;
+    assertActive?: SessionSourceAssertion;
+    signal?: AbortSignal;
+  };
 
 export type SpawnSubagentResult = {
   childSessionKey?: string;
@@ -68,14 +74,18 @@ export type SpawnSubagentResult = {
   runId?: string;
   mode?: SpawnSubagentMode;
   taskName?: string;
+  label?: string;
+  groupId?: string;
   expectsCompletionMessage?: boolean;
   completionTarget?: "parent";
   note?: string;
-  /** Fully resolved model ref applied to the spawned child session. */
   resolvedModel?: string;
-  /** Provider prefix parsed from resolvedModel when the ref includes one. */
   resolvedProvider?: string;
+  resolvedRuntime?: string;
+  resolvedAuth?: SpawnResolvedAuth;
+  resolvedAuthProfile?: string;
   modelApplied?: boolean;
+  cyberAccessProgram?: CyberAccessProgram;
   error?: string;
   attachments?: {
     count: number;
@@ -87,3 +97,33 @@ export type SpawnSubagentResult = {
   | { status: "accepted"; context: SpawnSubagentContextMode }
   | { status: "forbidden" | "error"; context?: never }
 );
+
+export function rejectSubagentSpawnRequest(status: "error" | "forbidden", error: string) {
+  return { ok: false as const, result: { status, error } satisfies SpawnSubagentResult };
+}
+
+export function buildSubagentSpawnFailureResult(params: {
+  failure: { phase: "initialize" | "dispatch" | "register"; error: unknown; runId?: string };
+  childSessionKey: string;
+  childIdem: string;
+  acceptedRunCleanupError?: string;
+}): SpawnSubagentResult {
+  const { phase, error, runId } = params.failure;
+  const message =
+    error instanceof Error ? error.message : typeof error === "string" ? error : "error";
+  const spawnStatus =
+    error && typeof error === "object" && "spawnStatus" in error ? error.spawnStatus : undefined;
+  return {
+    status: spawnStatus === "forbidden" ? "forbidden" : "error",
+    error: [
+      phase === "register" && spawnStatus !== "forbidden"
+        ? `Failed to register subagent run: ${message}`
+        : message,
+      params.acceptedRunCleanupError,
+    ]
+      .filter(Boolean)
+      .join(" "),
+    childSessionKey: params.childSessionKey,
+    ...(phase === "initialize" ? {} : { runId: runId ?? params.childIdem }),
+  };
+}

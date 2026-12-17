@@ -1,4 +1,3 @@
-/** Shared plugin-loader fixture builders for temp manifests, bundle roots, and isolated env state. */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -130,6 +129,34 @@ export function writePlugin(
   return { dir, file, id: params.id };
 }
 
+export function writeMultiEntryPluginPack(packageDir: string): void {
+  mkdirSafe(packageDir);
+  fs.writeFileSync(
+    path.join(packageDir, "package.json"),
+    JSON.stringify({
+      name: "pack",
+      version: "1.0.0",
+      openclaw: { extensions: ["./one.cjs", "./two.cjs"] },
+    }),
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(packageDir, "openclaw.plugin.json"),
+    JSON.stringify({ id: "pack", configSchema: EMPTY_PLUGIN_SCHEMA }),
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(packageDir, "one.cjs"),
+    'module.exports = { id: "pack/one", register() {} };',
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(packageDir, "two.cjs"),
+    'module.exports = { id: "pack/two", register() {} };',
+    "utf8",
+  );
+}
+
 export function useNoBundledPlugins() {
   process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS = "1";
   delete process.env.OPENCLAW_BUNDLED_PLUGINS_DIR;
@@ -180,7 +207,6 @@ export function resetPluginLoaderTestStateForTest() {
   }
 }
 
-/** Clears loader state for test isolation without exposing a production-only reset export. */
 export function clearPluginLoaderCache(): void {
   getPluginLoaderCacheState().clear();
   resetPluginRuntimeStateForTest();
@@ -189,9 +215,7 @@ export function clearPluginLoaderCache(): void {
 export function cleanupPluginLoaderFixturesForTest() {
   try {
     fs.rmSync(fixtureRoot, { recursive: true, force: true });
-  } catch {
-    // ignore cleanup failures in tests
-  }
+  } catch {}
   if (prevDisableBundledPlugins === undefined) {
     delete process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS;
   } else {

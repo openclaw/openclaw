@@ -7,7 +7,7 @@ import Testing
 
 struct HealthStoreStateTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["OPENCLAW_TEST_HEALTH_RENDER_DIR"] != nil))
-    @MainActor func `health settings render`() async throws {
+    @MainActor func `health settings render`() throws {
         let environment = ProcessInfo.processInfo.environment
         let output = try URL(fileURLWithPath: #require(environment["OPENCLAW_TEST_HEALTH_RENDER_DIR"]))
         let home = try URL(fileURLWithPath: #require(environment["CFFIXED_USER_HOME"]))
@@ -22,7 +22,8 @@ struct HealthStoreStateTests {
         try Self.requireNetworkDenied()
 
         // The isolated helper runs only this test. Keep detached view tasks on fixtures until process exit.
-        await ConfigStore._testSetOverrides(.init(isRemoteMode: { false }, loadLocal: { [:] }))
+        AppStateStore.shared.connectionMode = .local
+        ConfigStore.processOverrides = .init(loadLocal: { [:] })
         let tailscale = TailscaleService(
             isInstalled: false,
             isRunning: false,
@@ -131,7 +132,7 @@ struct HealthStoreStateTests {
                 Issue.record("Expected degraded state when probe fails for linked channel")
             }
 
-            #expect(store.summaryLine.contains("probe degraded"))
+            #expect(store.summaryLine.contains("check degraded"))
         }
     }
 

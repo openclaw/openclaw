@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 
-// Summarizes GitHub Actions run/job timings for CI analysis.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { requireOptionArgument } from "./lib/arg-utils.runtime.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { parsePositiveInt } from "./lib/numeric-options.mjs";
 import { execPlainGh } from "./lib/plain-gh.mjs";
@@ -20,21 +20,12 @@ function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-function parseJsonCommand(command, args, onAttempt = null, options = {}) {
+function parseJsonCommand(args, onAttempt = null) {
   let lastError;
   for (let attempt = 0; attempt <= GH_JSON_RETRY_DELAYS_MS.length; attempt += 1) {
     try {
       onAttempt?.();
-      const stdout =
-        command === "gh"
-          ? execPlainGh(args, {
-              encoding: "utf8",
-              ...options,
-            })
-          : execFileSync(command, args, {
-              encoding: "utf8",
-              ...options,
-            });
+      const stdout = execPlainGh(args, { encoding: "utf8" });
       return JSON.parse(stdout);
     } catch (error) {
       lastError = error;
@@ -50,8 +41,10 @@ function parseJsonCommand(command, args, onAttempt = null, options = {}) {
 }
 
 export function isRetryableGhJsonErrorMessage(message) {
-  return /HTTP 5\d\d|HTTP 429|Server Error|secondary rate limit|abuse detection|ETIMEDOUT|ECONNRESET|EAI_AGAIN/iu.test(
-    message,
+  return (
+    /(?:HTTP |\bgithub returned status )(?:5\d\d|429)\b|Server Error|secondary rate limit|abuse detection|ETIMEDOUT|ECONNRESET|EAI_AGAIN/iu.test(
+      message,
+    ) || /(?:^|\r?\n)stream error: stream ID \d+; CANCEL; received from peer\s*$/iu.test(message)
   );
 }
 
@@ -70,9 +63,6 @@ function normalizeRunJob(job) {
   };
 }
 
-/**
- * Flattens paginated GitHub run job responses.
- */
 export function collectRunJobsFromPages(pages) {
   return pages.flatMap((page) => (Array.isArray(page.jobs) ? page.jobs.map(normalizeRunJob) : []));
 }
@@ -93,23 +83,20 @@ function formatSeconds(value) {
   return value === null ? "" : `${value}s`;
 }
 
-function percentile(values, percentileValue) {
-  if (values.length === 0) {
-    return null;
-  }
-  const sorted = [...values].toSorted((left, right) => left - right);
-  const index = Math.min(sorted.length - 1, Math.ceil(sorted.length * percentileValue) - 1);
-  return sorted[index];
-}
-
 function summarizeDistribution(values) {
+  const sorted = values.toSorted((left, right) => left - right);
+  const percentile = (fraction) => sorted[Math.ceil(sorted.length * fraction) - 1] ?? null;
   return {
     count: values.length,
     max: values.length === 0 ? null : Math.max(...values),
-    p50: percentile(values, 0.5),
-    p90: percentile(values, 0.9),
-    p95: percentile(values, 0.95),
+    p50: percentile(0.5),
+    p90: percentile(0.9),
+    p95: percentile(0.95),
   };
+}
+
+function summarizeMetric(rows, key) {
+  return summarizeDistribution(rows.map((row) => row[key]).filter((value) => value !== null));
 }
 
 function parseRunList(raw) {
@@ -129,8 +116,6 @@ function collectRunTimingContext(run) {
         conclusion: job.conclusion ?? "",
         durationSeconds: secondsBetween(started, completed),
         name: job.name,
-        // Actions exposes job start time, but not the split between `needs`
-        // dependency wait and runner queue. Keep the combined delay honest.
         startDelaySeconds: secondsBetween(created, started),
         started,
         completed,
@@ -141,9 +126,6 @@ function collectRunTimingContext(run) {
   return { created, jobs, updated };
 }
 
-/**
- * Summarizes longest jobs and total timing for a workflow run.
- */
 export function summarizeRunTimings(run, limit = 15) {
   const { created, jobs, updated } = collectRunTimingContext(run);
   if (jobs.length === 0) {
@@ -249,7 +231,7 @@ function listRecentSuccessfulCiRuns(limit) {
       "--limit",
       String(Math.max(limit * 4, limit)),
       "--json",
-      "databaseId,headSha,event,status,conclusion",
+      "databaseId,headSha,event,status,conclusion,createdAt,updatedAt,attempt",
     ],
     { encoding: "utf8" },
   );
@@ -267,12 +249,11 @@ function listRecentSuccessfulCiRuns(limit) {
 function loadRunJobs(runId, runAttempt = null) {
   const repository = process.env.GITHUB_REPOSITORY || DEFAULT_GITHUB_REPOSITORY;
   const runPath = runAttempt === null ? `runs/${runId}` : `runs/${runId}/attempts/${runAttempt}`;
-  const pages = [];
+  const jobs = [];
   let totalCount = null;
   let requestCount = 0;
   for (let page = 1; page <= RUN_JOBS_MAX_PAGES; page += 1) {
     const payload = parseJsonCommand(
-      "gh",
       [
         "api",
         "-X",
@@ -283,21 +264,18 @@ function loadRunJobs(runId, runAttempt = null) {
         requestCount += 1;
       },
     );
-    pages.push(payload);
-    const jobs = Array.isArray(payload.jobs) ? payload.jobs : [];
+    const pageJobs = collectRunJobsFromPages([payload]);
+    jobs.push(...pageJobs);
     totalCount = typeof payload.total_count === "number" ? payload.total_count : totalCount;
-    if (
-      jobs.length === 0 ||
-      (totalCount !== null && collectRunJobsFromPages(pages).length >= totalCount)
-    ) {
+    if (pageJobs.length === 0 || (totalCount !== null && jobs.length >= totalCount)) {
       break;
     }
   }
-  return { jobs: collectRunJobsFromPages(pages), requestCount };
+  return { jobs, requestCount };
 }
 
 function loadRun(runId) {
-  const run = parseJsonCommand("gh", [
+  const run = parseJsonCommand([
     "run",
     "view",
     runId,
@@ -329,7 +307,6 @@ function listTrendCiRuns(cutoffMs) {
   let requestCount = 0;
   for (let page = 1; page <= TREND_RUNS_MAX_PAGES; page += 1) {
     const payload = parseJsonCommand(
-      "gh",
       [
         "api",
         "-X",
@@ -368,6 +345,7 @@ function summarizeJobs(run) {
     .filter((job) => job.status === "completed" && job.conclusion === "success")
     .map((job) => job.durationSeconds)
     .filter((duration) => duration !== null);
+  const distribution = summarizeDistribution(successfulDurations);
   const firstStart = Math.min(...completedJobs.map((job) => job.started));
   const lastComplete = Math.max(...completedJobs.map((job) => job.completed));
 
@@ -386,10 +364,10 @@ function summarizeJobs(run) {
     firstStartDelaySeconds: Number.isFinite(firstStart)
       ? secondsBetween(created, firstStart)
       : null,
-    jobCount: successfulDurations.length,
-    maxDurationSeconds: successfulDurations.length === 0 ? null : Math.max(...successfulDurations),
-    p90DurationSeconds: percentile(successfulDurations, 0.9),
-    p95DurationSeconds: percentile(successfulDurations, 0.95),
+    jobCount: distribution.count,
+    maxDurationSeconds: distribution.max,
+    p90DurationSeconds: distribution.p90,
+    p95DurationSeconds: distribution.p95,
     wallSeconds: secondsBetween(created, updated),
   };
 }
@@ -441,9 +419,6 @@ function summarizeTrendRun(run) {
       String(left.job.name).localeCompare(String(right.job.name)) ||
       Number(left.job.databaseId ?? 0) - Number(right.job.databaseId ?? 0),
   );
-  // The run list keeps the original workflow creation time after a rerun.
-  // Attempt-specific job data remains useful, but exclude cross-attempt run
-  // wall/admission metrics rather than mixing it with the latest attempt.
   const firstAttempt = run.runAttempt === 1;
 
   return {
@@ -538,15 +513,9 @@ function summarizeTrendCohort(runs, runSummaries) {
   return {
     criticalOwners: summarizeCriticalOwners(successfulRuns),
     jobMetrics: {
-      dependencyGatedSeconds: summarizeDistribution(
-        jobTimings.map((job) => job.dependencyGatedSeconds).filter((value) => value !== null),
-      ),
-      executionSeconds: summarizeDistribution(
-        jobTimings.map((job) => job.executionSeconds).filter((value) => value !== null),
-      ),
-      runnerQueueSeconds: summarizeDistribution(
-        jobTimings.map((job) => job.runnerQueueSeconds).filter((value) => value !== null),
-      ),
+      dependencyGatedSeconds: summarizeMetric(jobTimings, "dependencyGatedSeconds"),
+      executionSeconds: summarizeMetric(jobTimings, "executionSeconds"),
+      runnerQueueSeconds: summarizeMetric(jobTimings, "runnerQueueSeconds"),
     },
     outcomes: summarizeOutcomes(runs),
     samples: {
@@ -555,15 +524,9 @@ function summarizeTrendCohort(runs, runSummaries) {
       timedJobs: jobTimings.length,
     },
     runMetrics: {
-      admittedWallSeconds: summarizeDistribution(
-        successfulRuns.map((run) => run.admittedWallSeconds).filter((value) => value !== null),
-      ),
-      successfulWallSeconds: summarizeDistribution(
-        successfulRuns.map((run) => run.wallSeconds).filter((value) => value !== null),
-      ),
-      workflowAdmissionSeconds: summarizeDistribution(
-        successfulRuns.map((run) => run.workflowAdmissionSeconds).filter((value) => value !== null),
-      ),
+      admittedWallSeconds: summarizeMetric(successfulRuns, "admittedWallSeconds"),
+      successfulWallSeconds: summarizeMetric(successfulRuns, "wallSeconds"),
+      workflowAdmissionSeconds: summarizeMetric(successfulRuns, "workflowAdmissionSeconds"),
     },
   };
 }
@@ -600,12 +563,8 @@ function summarizeNamedJobComparison(runSummaries, priorWindow, comparisonWindow
   return [...new Set([...prior.keys(), ...comparison.keys()])]
     .map((name) => {
       const summarize = (timings) => ({
-        executionSeconds: summarizeDistribution(
-          (timings ?? []).map((job) => job.executionSeconds).filter((value) => value !== null),
-        ),
-        runnerQueueSeconds: summarizeDistribution(
-          (timings ?? []).map((job) => job.runnerQueueSeconds).filter((value) => value !== null),
-        ),
+        executionSeconds: summarizeMetric(timings ?? [], "executionSeconds"),
+        runnerQueueSeconds: summarizeMetric(timings ?? [], "runnerQueueSeconds"),
       });
       return {
         comparison: summarize(comparison.get(name)),
@@ -626,9 +585,6 @@ function metricDelta(comparison, prior, key) {
   return comparisonValue === null || priorValue === null ? null : comparisonValue - priorValue;
 }
 
-/**
- * Aggregates main CI runs into a baseline, previous comparison window, and latest window.
- */
 export function summarizeTrendTimings(runs, options) {
   const { compareDurationMs, generatedAtMs, trendDurationMs } = options;
   const baselineFromMs = generatedAtMs - trendDurationMs;
@@ -644,15 +600,12 @@ export function summarizeTrendTimings(runs, options) {
   const runSummaries = baselineRuns
     .map(summarizeTrendRun)
     .toSorted((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
-  const baselineSummaries = runSummaries.filter((run) =>
-    inWindow(run, baselineFromMs, generatedAtMs),
-  );
   const priorSummaries = runSummaries.filter((run) => inWindow(run, priorFromMs, comparisonFromMs));
   const comparisonSummaries = runSummaries.filter((run) =>
     inWindow(run, comparisonFromMs, generatedAtMs),
   );
   const cohorts = {
-    baseline: summarizeTrendCohort(baselineRuns, baselineSummaries),
+    baseline: summarizeTrendCohort(baselineRuns, runSummaries),
     comparison: summarizeTrendCohort(comparisonRuns, comparisonSummaries),
     prior: summarizeTrendCohort(priorRuns, priorSummaries),
   };
@@ -819,83 +772,68 @@ function printSection(title, jobs, metric) {
   }
 }
 
-/**
- * Parses CI run timing CLI arguments.
- */
 export function parseRunTimingArgs(args) {
-  let compareHours = DEFAULT_TREND_COMPARE_HOURS;
-  let compareHoursSpecified = false;
-  let detailRuns = DEFAULT_TREND_DETAIL_RUNS;
-  let detailRunsSpecified = false;
-  let explicitRunId;
-  let json = false;
-  let limit = 15;
-  let limitSpecified = false;
-  let outputPath = null;
-  let recentLimit = null;
-  let trendHours = null;
-  let useLatestMain = false;
+  /** @type {{ compareHours: number; detailRuns: number; explicitRunId: string | undefined; json: boolean; limit: number; outputPath: string | null; recentLimit: number | null; trendHours: number | null; useLatestMain: boolean }} */
+  const options = {
+    compareHours: DEFAULT_TREND_COMPARE_HOURS,
+    detailRuns: DEFAULT_TREND_DETAIL_RUNS,
+    explicitRunId: undefined,
+    json: false,
+    limit: 15,
+    outputPath: null,
+    recentLimit: null,
+    trendHours: null,
+    useLatestMain: false,
+  };
+  const numericFlags = [
+    ["--limit", "limit"],
+    ["--recent", "recentLimit"],
+    ["--trend-hours", "trendHours"],
+    ["--compare-hours", "compareHours"],
+    ["--detail-runs", "detailRuns"],
+  ];
+  const specified = new Set();
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === "--") {
       continue;
     }
-    if (arg === "--latest-main") {
-      useLatestMain = true;
+    if (arg === "--latest-main" || arg === "--json") {
+      options[arg === "--json" ? "json" : "useLatestMain"] = true;
       continue;
     }
-    if (arg === "--json") {
-      json = true;
+    const numericFlag = numericFlags.find(([flag]) => arg === flag || arg.startsWith(`${flag}=`));
+    if (numericFlag) {
+      const [flag, key] = numericFlag;
+      const value =
+        arg === flag ? requireOptionArgument(args, index++, flag) : arg.slice(flag.length + 1);
+      options[key] = parsePositiveInt(value, flag);
+      specified.add(flag);
       continue;
     }
-    const limitOption = consumePositiveIntFlag(args, index, "--limit");
-    if (limitOption) {
-      limit = limitOption.value;
-      limitSpecified = true;
-      index = limitOption.nextIndex;
-      continue;
-    }
-    const recentOption = consumePositiveIntFlag(args, index, "--recent");
-    if (recentOption) {
-      recentLimit = recentOption.value;
-      index = recentOption.nextIndex;
-      continue;
-    }
-    const trendOption = consumePositiveIntFlag(args, index, "--trend-hours");
-    if (trendOption) {
-      trendHours = trendOption.value;
-      index = trendOption.nextIndex;
-      continue;
-    }
-    const compareOption = consumePositiveIntFlag(args, index, "--compare-hours");
-    if (compareOption) {
-      compareHours = compareOption.value;
-      compareHoursSpecified = true;
-      index = compareOption.nextIndex;
-      continue;
-    }
-    const detailOption = consumePositiveIntFlag(args, index, "--detail-runs");
-    if (detailOption) {
-      detailRuns = detailOption.value;
-      detailRunsSpecified = true;
-      index = detailOption.nextIndex;
-      continue;
-    }
-    const outputOption = consumeStringFlag(args, index, "--output");
-    if (outputOption) {
-      outputPath = outputOption.value;
-      index = outputOption.nextIndex;
+    if (arg === "--output" || arg.startsWith("--output=")) {
+      const value =
+        arg === "--output"
+          ? requireOptionArgument(args, index++, "--output")
+          : arg.slice("--output=".length);
+      if (!value) {
+        throw new Error("--output requires a value");
+      }
+      options.outputPath = value;
       continue;
     }
     if (arg.startsWith("-")) {
       throw new Error(`Unknown CI run timing option: ${arg}`);
     }
-    if (explicitRunId) {
+    if (options.explicitRunId) {
       throw new Error(`Unexpected CI run id argument: ${arg}`);
     }
-    explicitRunId = arg;
+    options.explicitRunId = arg;
   }
+
+  const { compareHours, explicitRunId, json, outputPath, recentLimit, trendHours, useLatestMain } =
+    options;
 
   if (recentLimit !== null && (explicitRunId || useLatestMain)) {
     throw new Error("--recent cannot be combined with a run id or --latest-main");
@@ -904,69 +842,22 @@ export function parseRunTimingArgs(args) {
     throw new Error("A run id cannot be combined with --latest-main");
   }
   if (trendHours !== null) {
-    if (explicitRunId || useLatestMain || recentLimit !== null || limitSpecified) {
+    if (explicitRunId || useLatestMain || recentLimit !== null || specified.has("--limit")) {
       throw new Error("--trend-hours cannot be combined with single-run or --recent options");
     }
     if (trendHours < compareHours * 2) {
       throw new Error("--trend-hours must cover at least two --compare-hours windows");
     }
-  } else if (compareHoursSpecified || detailRunsSpecified || json || outputPath !== null) {
+  } else if (
+    specified.has("--compare-hours") ||
+    specified.has("--detail-runs") ||
+    json ||
+    outputPath !== null
+  ) {
     throw new Error("--compare-hours, --detail-runs, --json, and --output require --trend-hours");
   }
 
-  return {
-    compareHours,
-    detailRuns,
-    explicitRunId,
-    json,
-    limit,
-    outputPath,
-    recentLimit,
-    trendHours,
-    useLatestMain,
-  };
-}
-
-function consumePositiveIntFlag(args, index, flag) {
-  const arg = args[index];
-  const inlinePrefix = `${flag}=`;
-  if (arg.startsWith(inlinePrefix)) {
-    return {
-      nextIndex: index,
-      value: parsePositiveInt(arg.slice(inlinePrefix.length), flag),
-    };
-  }
-  if (arg !== flag) {
-    return null;
-  }
-  const rawValue = args[index + 1];
-  if (!rawValue || rawValue.startsWith("-")) {
-    throw new Error(`${flag} requires a value`);
-  }
-  return {
-    nextIndex: index + 1,
-    value: parsePositiveInt(rawValue, flag),
-  };
-}
-
-function consumeStringFlag(args, index, flag) {
-  const arg = args[index];
-  const inlinePrefix = `${flag}=`;
-  if (arg.startsWith(inlinePrefix)) {
-    const value = arg.slice(inlinePrefix.length);
-    if (!value) {
-      throw new Error(`${flag} requires a value`);
-    }
-    return { nextIndex: index, value };
-  }
-  if (arg !== flag) {
-    return null;
-  }
-  const value = args[index + 1];
-  if (!value || value.startsWith("-")) {
-    throw new Error(`${flag} requires a value`);
-  }
-  return { nextIndex: index + 1, value };
+  return options;
 }
 
 function selectTrendDetailCandidates(runs, generatedAtMs, compareDurationMs, limit) {
@@ -999,12 +890,7 @@ function selectTrendDetailCandidates(runs, generatedAtMs, compareDurationMs, lim
       priorIndex += 1;
     }
   }
-  return [
-    ...selected,
-    ...comparison.slice(comparisonIndex),
-    ...prior.slice(priorIndex),
-    ...older,
-  ].slice(0, limit);
+  return [...selected, ...older].slice(0, limit);
 }
 
 function runTrendReport(options) {
@@ -1083,7 +969,10 @@ async function main() {
   }
   if (recentLimit !== null) {
     for (const run of listRecentSuccessfulCiRuns(recentLimit)) {
-      const summary = summarizeJobs(loadRun(run.databaseId));
+      const summary = summarizeJobs({
+        ...run,
+        jobs: loadRunJobs(run.databaseId, run.attempt).jobs,
+      });
       console.log(
         [
           `CI run ${run.databaseId}`,

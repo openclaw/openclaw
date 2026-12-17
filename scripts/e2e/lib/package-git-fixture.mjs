@@ -1,18 +1,14 @@
 #!/usr/bin/env node
-// Prepares package-derived Docker E2E fixtures for git-style npm installs.
 import fs from "node:fs";
 import path from "node:path";
 import { PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH } from "../../lib/package-lifecycle-marker.mjs";
+import { readJson } from "./fixtures/common.mjs";
 
 const [command, rootArg] = process.argv.slice(2);
 
 function usage() {
   console.error("usage: package-git-fixture.mjs prepare <fixture-root>");
   process.exit(2);
-}
-
-function readJson(file) {
-  return JSON.parse(fs.readFileSync(file, "utf8"));
 }
 
 function writeJson(file, value) {
@@ -35,7 +31,7 @@ function ensureDependencyIgnores(root) {
     "node_modules",
     "**/node_modules/",
     "pnpm-lock.yaml",
-    // Runtime promotion stages destination siblings before its final clean check.
+    ".artifacts/",
     "*.openclaw-update-*.tmp/",
     PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH,
   ];
@@ -49,15 +45,12 @@ function ensureDependencyIgnores(root) {
 
 function prepare(root) {
   ensureDependencyIgnores(root);
-  // Preserve source-checkout identity through preflight clones and global links;
-  // packaged postinstall cleanup would otherwise delete the fixture's build stamps.
   for (const directory of ["src", "extensions"]) {
     fs.mkdirSync(path.join(root, directory), { recursive: true });
     fs.writeFileSync(path.join(root, directory, ".gitkeep"), "");
   }
   const packageJsonPath = path.join(root, "package.json");
   const packageJson = readJson(packageJsonPath);
-  // npm still resolves omitted dev dependencies; this fixture runs the packed runtime.
   delete packageJson.devDependencies;
   packageJson.scripts = {
     ...packageJson.scripts,
@@ -84,12 +77,6 @@ function prepare(root) {
   packageJson.dependencies["@openclaw/ai"] = "file:.openclaw-fixture/packages/ai";
   packageJson.bundleDependencies = withoutAiRuntimeDependency(packageJson.bundleDependencies);
   packageJson.bundledDependencies = withoutAiRuntimeDependency(packageJson.bundledDependencies);
-  if (packageJson.bundleDependencies === undefined) {
-    delete packageJson.bundleDependencies;
-  }
-  if (packageJson.bundledDependencies === undefined) {
-    delete packageJson.bundledDependencies;
-  }
   writeJson(packageJsonPath, packageJson);
 }
 

@@ -1,5 +1,3 @@
-import { mkdir } from "node:fs/promises";
-import path from "node:path";
 import { expect, it } from "vitest";
 import {
   controlUiBundledSettingsStorageKey,
@@ -7,6 +5,7 @@ import {
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { dashboardWidget } from "./session-dashboard.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI dashboard grant failure",
@@ -15,73 +14,57 @@ const suite = createControlUiE2eSuite({
 const sessionKey = "agent:main:dashboard-grant-failure";
 
 suite.define(() => {
-  it("keeps a network-capability decision retryable and toasts when Allow fails", async () => {
-    const recordProof = process.env.OPENCLAW_UI_E2E_RECORD === "1";
-    if (recordProof) {
-      await mkdir(path.join(suite.artifactDir, "workboard-grant-failure"), { recursive: true });
-    }
-    const context = await suite.browser.newContext({
-      viewport: { height: 900, width: 1280 },
-      ...(recordProof
-        ? {
-            recordVideo: {
-              dir: path.join(suite.artifactDir, "workboard-grant-failure"),
-              size: { height: 900, width: 1280 },
+  it("fits the network origin on a phone and keeps Allow retryable while an unconfirmed approval refreshes", async () => {
+    const origin =
+      "https://releaseverificationartifacts7cdf4ba8909144eaab80887329a59d94.example.org";
+    await suite.withPage({ viewport: { height: 844, width: 390 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        featureMethods: ["board.get", "board.widget.grant", "chat.metadata", "chat.startup"],
+        methodResponses: {
+          "board.get": {
+            sessionKey,
+            revision: 1,
+            tabs: [{ tabId: "main", title: "Main", position: 0, chatDock: "right" }],
+            widgets: [
+              dashboardWidget("status", "Status", {
+                declared: { netOrigins: [origin] },
+              }),
+            ],
+          },
+          "board.widget.grant": {
+            __mockError: {
+              code: "UNAVAILABLE",
+              message: "internal capability service detail",
             },
-          }
-        : {}),
-    });
-    const page = await context.newPage();
-    const gateway = await installMockGateway(page, {
-      sessionKey,
-      featureMethods: ["board.get", "board.widget.grant", "chat.metadata", "chat.startup"],
-      methodResponses: {
-        "board.get": {
-          sessionKey,
-          revision: 1,
-          tabs: [{ tabId: "main", title: "Main", position: 0, chatDock: "right" }],
-          widgets: [
-            {
-              name: "status",
-              tabId: "main",
-              title: "Status",
-              contentKind: "html",
-              sizeW: 6,
-              sizeH: 4,
-              position: 0,
-              grantState: "pending",
-              declared: { netOrigins: ["https://api.example.com"] },
-              revision: 1,
-            },
-          ],
-        },
-        "board.widget.grant": {
-          __mockError: {
-            code: "UNAVAILABLE",
-            message: "internal capability service detail",
           },
         },
-      },
-    });
-    const settingsKey = controlUiBundledSettingsStorageKey(suite.server.baseUrl);
-    await page.addInitScript(
-      ({ key, storageKey }) => {
-        const settings = JSON.parse(localStorage.getItem(storageKey) ?? "{}") as Record<
-          string,
-          unknown
-        >;
-        settings.boardSessionViews = { [key]: { activeTabId: "main" } };
-        localStorage.setItem(storageKey, JSON.stringify(settings));
-      },
-      { key: sessionKey, storageKey: settingsKey },
-    );
+      });
+      const settingsKey = controlUiBundledSettingsStorageKey(suite.server.baseUrl);
+      await page.addInitScript(
+        ({ key, storageKey }) => {
+          const settings: Record<string, unknown> = JSON.parse(
+            localStorage.getItem(storageKey) ?? "{}",
+          );
+          settings.boardSessionViews = { [key]: { activeTabId: "main" } };
+          localStorage.setItem(storageKey, JSON.stringify(settings));
+        },
+        { key: sessionKey, storageKey: settingsKey },
+      );
 
-    try {
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey, "dashboard"));
       const pending = page.locator('[data-test-id="board-pending"]');
       const allow = pending.getByRole("button", { name: "Allow" });
       const reject = pending.getByRole("button", { name: "Reject" });
       await pending.waitFor();
+      const overflow = await pending.getByText(origin, { exact: true }).evaluate((item) => {
+        const range = document.createRange();
+        range.selectNodeContents(item);
+        const card = item.closest(".board-widget__body")!.getBoundingClientRect();
+        const text = range.getBoundingClientRect();
+        return Math.max(card.left - text.left, text.right - card.right);
+      });
+      expect(overflow, "network origin extends past the approval card").toBeLessThanOrEqual(0);
       await gateway.deferNext("board.get", { sessionKey });
       await allow.click();
 
@@ -95,31 +78,90 @@ suite.define(() => {
       });
       const toast = page.locator("openclaw-toast-host .app-toast");
       await toast.waitFor();
-      expect(await toast.textContent()).toContain("Could not allow widget access. Try again.");
+      expect(await toast.locator(".app-toast__message").textContent()).toBe(
+        "OpenClaw couldn’t confirm this widget approval.",
+      );
+      expect(await toast.locator(".app-toast__description").count()).toBe(0);
       expect(await toast.textContent()).not.toContain("internal capability service detail");
       await expect.poll(() => allow.isEnabled()).toBe(true);
       expect(await reject.isEnabled()).toBe(true);
       await pending.waitFor();
-      await page.locator('[data-test-id="board-widget-action-error"]').waitFor();
-      if (recordProof) {
-        await page.screenshot({
-          path: path.join(
-            path.join(suite.artifactDir, "workboard-grant-failure"),
-            "grant-failed.png",
-          ),
-        });
-      }
-    } finally {
-      const video = page.video();
-      await context.close();
-      if (recordProof && video) {
-        await video.saveAs(
-          path.join(
-            path.join(suite.artifactDir, "workboard-grant-failure"),
-            "workboard-grant-failure.webm",
-          ),
+      const notice = page.locator('[data-test-id="board-widget-action-error"]');
+      expect(await notice.locator("strong").textContent()).toBe(
+        "Couldn’t confirm the widget change.",
+      );
+      expect(await notice.locator(":scope > span").textContent()).toBe(
+        "The widget may show its previous state.",
+      );
+      await notice.getByText("Show details", { exact: true }).press("Enter");
+      await notice.locator("code").waitFor();
+    });
+  });
+
+  it("keeps an expanded action error readable in a small widget", async () => {
+    await suite.withPage({ viewport: { height: 844, width: 320 } }, async ({ page }) => {
+      const diagnostic =
+        "Synthetic widget action acknowledgement unavailable. Request reference SYNTHETIC-" +
+        "0123456789abcdef".repeat(3) +
+        ".";
+      await installMockGateway(page, {
+        sessionKey,
+        controlUiWidgetKinds: [{ pluginId: "session", kind: "session:report", label: "Report" }],
+        featureMethods: ["board.get", "board.update", "chat.metadata", "chat.startup"],
+        methodResponses: {
+          "board.get": {
+            sessionKey,
+            revision: 1,
+            tabs: [{ tabId: "main", title: "Main", position: 0, chatDock: "right" }],
+            widgets: [
+              dashboardWidget("status", "Status", {
+                contentKind: "plugin",
+                pluginKind: "session:report",
+                grantState: "none",
+                sizeH: 2,
+                heightMode: "fixed",
+                props: {
+                  blocks: [
+                    { type: "text", title: "Status", text: "Synthetic previous widget content" },
+                  ],
+                },
+              }),
+            ],
+          },
+          "board.update": { __mockError: { code: "INVALID_REQUEST", message: diagnostic } },
+        },
+      });
+      const url = new URL(controlUiSessionUrl(suite.server.baseUrl, sessionKey, "dashboard"));
+      url.searchParams.set("dashboard", "expanded");
+      await page.goto(url.href);
+      const widget = page.locator('[data-widget-name="status"]');
+      await widget.getByText("Synthetic previous widget content", { exact: true }).waitFor();
+      await widget.focus();
+      await widget.getByRole("button", { name: "Widget options" }).click();
+      await page
+        .locator(".board-widget__menu-panel:popover-open")
+        .getByText("Delete", { exact: true })
+        .click();
+      const notice = widget.locator('[data-test-id="board-widget-action-error"]');
+      const summary = notice.getByText("Show details", { exact: true });
+      const detail = notice.locator("code");
+      await summary.press("Enter");
+      await detail.waitFor();
+      const badTop = await notice.evaluate((element) => {
+        element.scrollTop = 0;
+        const body = element.closest(".board-widget__body")!;
+        return (
+          body.getBoundingClientRect().top -
+          element.querySelector("strong")!.getBoundingClientRect().top
         );
-      }
-    }
+      });
+      expect(badTop, "expanded error title clips above the widget body").toBeLessThanOrEqual(0);
+      await detail.scrollIntoViewIfNeeded();
+      const bottom = await detail.evaluate((element) => {
+        const alert = element.closest('[role="alert"]')!;
+        return element.getBoundingClientRect().bottom - alert.getBoundingClientRect().bottom;
+      });
+      expect(bottom, "expanded details cannot be scrolled into view").toBeLessThanOrEqual(0);
+    });
   });
 });

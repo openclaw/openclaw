@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
@@ -7,8 +6,9 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeStringEntriesLower } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { resolveSlackAccount, resolveSlackOperationToken } from "./accounts.js";
-import { createSlackReadClient, createSlackWebClient } from "./client.js";
+import { createSlackReadClient, createSlackTokenCacheKey, createSlackWebClient } from "./client.js";
 import { assertSlackDetachedTargetAllowed } from "./detached-target-admission.js";
+import { readLruMapEntry } from "./monitor/lru-map-cache.js";
 
 export type SlackConversationInfo = {
   type: "channel" | "group" | "dm" | "unknown";
@@ -19,15 +19,6 @@ export type SlackConversationInfo = {
 const SLACK_CONVERSATION_INFO_CACHE_MAX_ENTRIES = 1024;
 const SLACK_CONVERSATION_INFO_CACHE = new Map<string, SlackConversationInfo>();
 
-function getCachedSlackConversationInfo(cacheKey: string): SlackConversationInfo | undefined {
-  const cached = SLACK_CONVERSATION_INFO_CACHE.get(cacheKey);
-  if (cached) {
-    SLACK_CONVERSATION_INFO_CACHE.delete(cacheKey);
-    SLACK_CONVERSATION_INFO_CACHE.set(cacheKey, cached);
-  }
-  return cached;
-}
-
 function setCachedSlackConversationInfo(
   cacheKey: string,
   conversationInfo: SlackConversationInfo,
@@ -35,10 +26,6 @@ function setCachedSlackConversationInfo(
   SLACK_CONVERSATION_INFO_CACHE.delete(cacheKey);
   SLACK_CONVERSATION_INFO_CACHE.set(cacheKey, conversationInfo);
   pruneMapToMaxSize(SLACK_CONVERSATION_INFO_CACHE, SLACK_CONVERSATION_INFO_CACHE_MAX_ENTRIES);
-}
-
-function fingerprintSlackCredential(token: string): string {
-  return createHash("sha256").update(token).digest("hex");
 }
 
 function resolveConfiguredSlackConversationInfo(params: {
@@ -76,6 +63,7 @@ export async function resolveSlackConversationInfo(params: {
   channelId: string;
   teamId?: string;
   operation?: "read" | "write";
+  token?: string;
   requireFreshName?: boolean;
   assertDirectAdapterHandoff?: () => void;
 }): Promise<SlackConversationInfo> {
@@ -86,14 +74,14 @@ export async function resolveSlackConversationInfo(params: {
   const account = resolveSlackAccount({ cfg: params.cfg, accountId: params.accountId });
   assertSlackDetachedTargetAllowed(account.accountId, params.teamId);
   const operation = params.operation ?? "read";
-  const token = resolveSlackOperationToken(account, operation);
+  const token = params.token ?? resolveSlackOperationToken(account, operation);
   const userToken = normalizeOptionalString(account.userToken);
   const credentialRole = token ? (token === userToken ? "user" : "bot") : "none";
-  const credentialFingerprint = token ? fingerprintSlackCredential(token) : "none";
+  const credentialFingerprint = token ? createSlackTokenCacheKey(token) : "none";
   const teamId = normalizeLowercaseStringOrEmpty(params.teamId) || "no-team-id";
   const cacheKey = `${account.accountId}:${teamId}:${operation}:${credentialRole}:${credentialFingerprint}:${channelId}`;
   if (!params.requireFreshName) {
-    const cached = getCachedSlackConversationInfo(cacheKey);
+    const cached = readLruMapEntry(SLACK_CONVERSATION_INFO_CACHE, cacheKey);
     if (cached) {
       return cached;
     }
@@ -102,8 +90,6 @@ export async function resolveSlackConversationInfo(params: {
   const configuredInfo = resolveConfiguredSlackConversationInfo({ account, channelId });
   if (token) {
     try {
-      // Read-only classification stays on conversations.info. conversations.open is
-      // write-scoped and must only run when the caller explicitly requests a write.
       if (isNativeImChannel && operation === "write") {
         const client = createSlackWebClient(
           token,
@@ -115,10 +101,7 @@ export async function resolveSlackConversationInfo(params: {
           prevent_creation: true,
           return_im: true,
         });
-        const user =
-          typeof opened.channel?.user === "string" && opened.channel.user.trim()
-            ? opened.channel.user.trim()
-            : undefined;
+        const user = normalizeOptionalString(opened.channel?.user);
         const result: SlackConversationInfo = user ? { type: "dm", user } : { type: "dm" };
         if (user) {
           setCachedSlackConversationInfo(cacheKey, result);
@@ -149,7 +132,6 @@ export async function resolveSlackConversationInfo(params: {
       });
       return result;
     } catch {
-      // Keep metadata fallback only while the action that requested it remains current.
       params.assertDirectAdapterHandoff?.();
       return { type: isNativeImChannel ? "dm" : "unknown" };
     }

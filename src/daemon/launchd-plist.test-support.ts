@@ -1,10 +1,11 @@
-// Fixture adapter for native plutil output on non-macOS test hosts. Only the
-// generated XML fixture subset is supported; native validation is tested separately.
 export function decodeLaunchAgentPlistFixture(
   input: string | Uint8Array,
   format: string | undefined,
 ) {
   const xml = typeof input === "string" ? input : Buffer.from(input).toString("utf8");
+  if (!/<plist(?:\s[^>]*)?>\s*<dict>[\s\S]*<\/dict>\s*<\/plist>\s*$/.test(xml)) {
+    throw new Error("Unsupported plist fixture XML");
+  }
   if (format === "xml1") {
     return { stdout: xml, stderr: "" };
   }

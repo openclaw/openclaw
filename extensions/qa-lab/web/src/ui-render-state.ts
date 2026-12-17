@@ -18,8 +18,6 @@ export function restoreRenderState(
   const { focusedId, focusedTab, tabScrollLeft, tabClientWidth } = snapshot;
   const tabBar = root.querySelector<HTMLElement>("nav.tab-bar");
   const sameWidth = tabBar?.clientWidth === tabClientWidth;
-  // A resized scrollport needs the focus handler's reveal to survive. Unchanged
-  // polling instead preserves the user's viewport, even after focus reveals a tab.
   if (tabBar && !sameWidth) {
     tabBar.scrollLeft = tabScrollLeft;
   }
@@ -28,10 +26,7 @@ export function restoreRenderState(
       ?.querySelector<HTMLButtonElement>(`button[data-tab="${CSS.escape(focusedTab)}"]`)
       ?.focus({ preventScroll: true });
   } else if (focusedId) {
-    const el = root.querySelector<HTMLElement>(`#${CSS.escape(focusedId)}`);
-    if (el && "focus" in el) {
-      el.focus();
-    }
+    root.querySelector<HTMLElement>(`#${CSS.escape(focusedId)}`)?.focus();
   }
   if (tabBar && sameWidth) {
     tabBar.scrollLeft = tabScrollLeft;

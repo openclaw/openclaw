@@ -1,11 +1,14 @@
 import { expect, it } from "vitest";
-import { CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT } from "../../../src/gateway/control-ui-contract.js";
-import { SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD } from "../lib/session-pull-requests.ts";
+import {
+  CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,
+  SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
+} from "../../../src/gateway/control-ui-contract.js";
 import {
   defaultControlUiFeatureMethods,
   installMockGateway,
   pauseVirtualClock,
 } from "../test-helpers/control-ui-e2e.ts";
+import { openDetailsPullRequests } from "./chat-details.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -59,14 +62,17 @@ suite.define(() => {
           },
         },
       });
-      await expect
-        .poll(() => page.locator(".chat-pr").first().getAttribute("data-state"))
-        .toBe("open");
       await page.clock.runFor(60_000);
       expect(await gateway.getRequests(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD, scope)).toHaveLength(
         2,
       );
       expect(await gateway.getSocketCount()).toBe(1);
+      await page.clock.resume();
+      const group = await openDetailsPullRequests(page);
+      await group
+        .locator('.chat-pr[data-state="open"]')
+        .getByRole("link", { name: /Synthetic subscription recovery/ })
+        .waitFor();
     });
   });
 });

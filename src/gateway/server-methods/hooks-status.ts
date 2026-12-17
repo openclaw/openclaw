@@ -8,7 +8,6 @@ import { resolveAgentIdOrRespondError } from "./agent-id-shared.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
-/** Gateway handler for the live hook status report. */
 export const hooksStatusHandlers: GatewayRequestHandlers = {
   "hooks.status": ({ params, respond, context }) => {
     if (!assertValidParams(params, validateHooksStatusParams, "hooks.status", respond)) {
@@ -19,7 +18,6 @@ export const hooksStatusHandlers: GatewayRequestHandlers = {
       rawAgentId: params.agentId,
       respond,
       cfg: config,
-      normalize: (value) => (typeof value === "string" ? value.trim() || undefined : undefined),
     });
     if (!resolved) {
       return;
@@ -27,8 +25,6 @@ export const hooksStatusHandlers: GatewayRequestHandlers = {
     const workspaceDir = resolveAgentWorkspaceDir(config, resolved.agentId);
     const registry =
       getPluginRuntimeGatewayRequestScope()?.pluginRegistry ?? getActivePluginRegistry();
-    // Native plugin hooks are registration facts. Reuse the request's live registry instead
-    // of importing every startup plugin again while keeping directory hooks in the same report.
     const entries = [
       ...(registry?.hooks.map((hook) => hook.entry) ?? []),
       ...loadWorkspaceHookEntries(workspaceDir, { config }),

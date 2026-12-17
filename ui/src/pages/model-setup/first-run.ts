@@ -1,18 +1,13 @@
 import type { RouteLocation, RouterHistory } from "@openclaw/uirouter";
-import { pluginSlugCandidate, sameRouteLocation } from "../../app-route-paths.ts";
+import { isApplicationEntryPath, sameRouteLocation } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { readSessionDefaults } from "../../lib/sessions/session-key.ts";
 
-export function isDefaultChatLanding(
-  location: RouteLocation,
-  basePath: string,
-  routeIdFromPath: (pathname: string, basePath: string) => string | null,
-): boolean {
+export function isDefaultChatLanding(location: RouteLocation, basePath: string): boolean {
   return (
     !new URLSearchParams(location.search + "&" + location.hash.slice(1)).has("session") &&
-    !pluginSlugCandidate(location.pathname, basePath) &&
-    (routeIdFromPath(location.pathname, basePath) === null ||
+    (isApplicationEntryPath(location.pathname, basePath) ||
       /^\/chat(?:\/main)?\/?$/u.test(location.pathname.slice(basePath.length)))
   );
 }
@@ -45,7 +40,7 @@ export async function startModelSetupFirstRunRedirectAfterLocation(params: {
   const { context } = params;
   const isStillDefaultLanding = () => sameRouteLocation(params.history.location(), initialLocation);
   const redirect =
-    params.redirect ?? (() => context.replace("model-setup", { search: "?firstRun=1" }));
+    params.redirect ?? (() => context.replace("model-providers", { search: "?firstRun=1" }));
   let initialDecisionSettled = false;
   const settleInitialDecision = () => {
     if (!initialDecisionSettled) {
@@ -58,9 +53,6 @@ export async function startModelSetupFirstRunRedirectAfterLocation(params: {
       return;
     }
     if (snapshot.phase !== "connected") {
-      // A build fence can move a previously authenticated client straight into
-      // reconnecting or reload-required, while a terminal first attempt returns
-      // to stopped. Do not hold the router when the shell needs to present recovery.
       if (snapshot.hello || snapshot.phase === "reload-required" || snapshot.phase === "stopped") {
         settleInitialDecision();
       }
@@ -79,24 +71,28 @@ export async function startModelSetupFirstRunRedirectAfterLocation(params: {
         try {
           if (localStorage.getItem("openclaw.modelSetup.pendingActivation.v1")) {
             const ownerRevision = context.gateway.connectionRevision;
-            // Crypto stays lazy; only an existing receipt suspends startup.
-            void import("./model-setup-page.ts")
-              .then(({ resumeFirstRunActivation }) =>
-                resumeFirstRunActivation(
-                  { context, isStillDefaultLanding, redirect },
-                  snapshot,
-                  ownerRevision,
-                  selectedAgentId,
-                  () => initialDecisionSettled,
-                  settleInitialDecision,
-                ),
-              )
+            void import("./first-run-activation-receipt.ts")
+              .then(({ readFirstRunActivationReceipt }) => {
+                const current = context.gateway.snapshot;
+                const receipt =
+                  !initialDecisionSettled &&
+                  current.phase === "connected" &&
+                  current.client === snapshot.client &&
+                  current.hello === snapshot.hello &&
+                  context.gateway.connectionRevision === ownerRevision &&
+                  (context.agentSelection.state.selectedId?.trim() || null) === selectedAgentId &&
+                  isStillDefaultLanding()
+                    ? readFirstRunActivationReceipt(context)
+                    : null;
+                if (receipt && receipt.kind !== "provider-login") {
+                  redirect();
+                }
+                settleInitialDecision();
+              })
               .catch(settleInitialDecision);
             return;
           }
-        } catch {
-          // Blocked browser storage cannot own durable activation recovery.
-        }
+        } catch {}
       }
     }
     settleInitialDecision();

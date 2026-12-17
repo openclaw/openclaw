@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,40 +11,85 @@ import type { WithDistArtifactOwnership } from "./runtime-artifact-contract.js";
 
 const DIST_ARTIFACT_LOCK_PATH = ".artifacts/dist-artifacts.lock";
 const LOCK_POLL_MS = 500;
-let inheritedOwnershipPath: string | undefined;
+type ArtifactOwner = { directory: string; claim?: string; unjoinedError?: Error };
+let inheritedOwner: ArtifactOwner | undefined;
+const activeOwner = new AsyncLocalStorage<ArtifactOwner>();
 
 export function resolveDistArtifactLockPath(rootDir: string) {
-  // Subdirectories share checkout ownership; standalone work owns its directory.
   return path.join(findRepoRoot(rootDir) ?? rootDir, DIST_ARTIFACT_LOCK_PATH);
 }
 
-function retainUnjoinedDistArtifactWork(directory: string, error: unknown) {
-  if (hasUnjoinedWork(error)) {
-    fs.writeFileSync(path.join(directory, "unjoined"), "Child cleanup was not verified.\n");
+function hasPendingArtifactChildren(directory: string, ownClaim?: string) {
+  return fs
+    .readdirSync(directory)
+    .some((name) => name === "unjoined" || (name.startsWith("child-") && name !== ownClaim));
+}
+
+export function assertDistArtifactWorkJoined(rootDir: string) {
+  const directory = resolveDistArtifactLockPath(fs.realpathSync(rootDir));
+  const owner = activeOwner.getStore() ?? inheritedOwner;
+  if (owner?.directory !== directory) {
+    throw new Error("Artifact work requires the current checkout owner");
+  }
+  if (owner.unjoinedError !== undefined) {
+    throw owner.unjoinedError;
+  }
+  if (hasPendingArtifactChildren(directory, owner.claim)) {
+    throw new Error(`[dist artifacts] child cleanup unverified; retained ${directory}`);
   }
 }
 
-export async function runOwnedDistArtifactEntry(script: string, args: string[]) {
+function retainUnjoinedDistArtifactWork(owner: ArtifactOwner, error: unknown) {
+  if (owner.unjoinedError !== undefined) {
+    return owner.unjoinedError;
+  }
+  if (hasUnjoinedWork(error)) {
+    owner.unjoinedError =
+      error instanceof Error ? error : new Error("Unjoined artifact work", { cause: error });
+    try {
+      fs.writeFileSync(path.join(owner.directory, "unjoined"), "Child cleanup was not verified.\n");
+    } catch (writeError) {
+      owner.unjoinedError = new AggregateError(
+        [error, writeError],
+        "Could not record unjoined artifact work",
+      );
+    }
+    return owner.unjoinedError;
+  }
+  return error;
+}
+
+export async function runOwnedDistArtifactEntry(
+  script: string,
+  args: string[],
+  parentClaim?: string,
+) {
   const directory = resolveDistArtifactLockPath(process.cwd());
-  const claim = path.join(directory, `child-${process.pid}`);
-  // A surviving wrapper claim retains ownership for possibly detached compilers.
-  fs.writeFileSync(claim, "Awaiting child completion.\n", { flag: "wx" });
-  inheritedOwnershipPath = directory;
+  const claim = path.join(directory, parentClaim ?? `child-${process.pid}`);
+  if (!parentClaim) {
+    fs.writeFileSync(claim, "Awaiting child completion.\n", { flag: "wx" });
+  }
+  const owner: ArtifactOwner = { directory, claim: path.basename(claim) };
+  inheritedOwner = owner;
   process.argv = [process.execPath, fileURLToPath(script), ...args];
   try {
-    await import(script);
+    await activeOwner.run(owner, () => import(script));
   } catch (error) {
-    retainUnjoinedDistArtifactWork(directory, error);
-    throw error;
+    throw retainUnjoinedDistArtifactWork(owner, error);
   } finally {
-    inheritedOwnershipPath = undefined;
-    fs.unlinkSync(claim);
+    if (
+      !parentClaim &&
+      (owner.unjoinedError === undefined || fs.existsSync(path.join(directory, "unjoined")))
+    ) {
+      fs.unlinkSync(claim);
+    }
   }
 }
 
 export async function acquireDistArtifactOwnership(
   rootDir: string,
   wait = false,
+  signal?: AbortSignal,
 ): Promise<FileLockHandle> {
   const directory = resolveDistArtifactLockPath(fs.realpathSync(rootDir));
   const ownerPath = path.join(directory, "owner.json");
@@ -52,38 +98,69 @@ export async function acquireDistArtifactOwnership(
   let lock: FileLockHandle;
   try {
     fs.mkdirSync(directory, { recursive: true });
-    lock = await acquireFileLock(ownerPath, {
-      lockPath: ownerPath,
-      // Explicit release owns cleanup; detached children can outlive their parent.
-      retainOnExit: true,
-      lockRoot: await openLockRoot(directory),
-      payload: () => ({ pid: process.pid, startedAt: new Date().toISOString() }),
-      timeoutMs: wait ? Number.POSITIVE_INFINITY : 0,
-      retry: { minTimeout: LOCK_POLL_MS, maxTimeout: LOCK_POLL_MS, factor: 1 },
-      staleRecovery: "fail-closed",
-      shouldReclaim: ({ payload }) => {
-        owner = payload;
-        // fs-safe rechecks the observed owner before failing closed, never reclaiming it.
-        const pid = payload && typeof payload === "object" && "pid" in payload ? payload.pid : null;
-        if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 1 || pid > 0x7fffffff) {
-          return true;
+    const lockRoot = await openLockRoot(directory);
+    while (true) {
+      signal?.throwIfAborted();
+      try {
+        lock = await acquireFileLock(ownerPath, {
+          lockPath: ownerPath,
+          retainOnExit: true,
+          lockRoot,
+          payload: () => ({ pid: process.pid, startedAt: new Date().toISOString() }),
+          timeoutMs: wait ? (signal ? LOCK_POLL_MS : Number.POSITIVE_INFINITY) : 0,
+          retry: { minTimeout: LOCK_POLL_MS, maxTimeout: LOCK_POLL_MS, factor: 1 },
+          staleRecovery: "fail-closed",
+          shouldReclaim: ({ payload, nowMs, staleMs }) => {
+            owner = payload;
+            if (fs.existsSync(path.join(directory, "unjoined"))) {
+              return true;
+            }
+            if (payload === null) {
+              const pending = fs.statSync(ownerPath, { throwIfNoEntry: false });
+              if (pending?.size === 0 && nowMs - pending.mtimeMs < staleMs) {
+                return false;
+              }
+            }
+            const pid =
+              payload && typeof payload === "object" && "pid" in payload ? payload.pid : null;
+            if (
+              typeof pid !== "number" ||
+              !Number.isSafeInteger(pid) ||
+              pid <= 1 ||
+              pid > 0x7fffffff
+            ) {
+              return true;
+            }
+            try {
+              process.kill(pid, 0);
+            } catch {
+              return true;
+            }
+            if (!reportedWait) {
+              console.error(`[dist artifacts] waiting for checkout ownership: ${directory}`);
+              reportedWait = true;
+            }
+            return false;
+          },
+        });
+        break;
+      } catch (error) {
+        if (
+          !wait ||
+          !signal ||
+          !error ||
+          typeof error !== "object" ||
+          !("code" in error) ||
+          error.code !== "file_lock_timeout"
+        ) {
+          throw error;
         }
-        try {
-          process.kill(pid, 0);
-        } catch {
-          return true;
-        }
-        if (fs.existsSync(path.join(directory, "unjoined"))) {
-          return true;
-        }
-        if (!reportedWait) {
-          console.error(`[dist artifacts] waiting for checkout ownership: ${directory}`);
-          reportedWait = true;
-        }
-        return false;
-      },
-    });
+      }
+    }
   } catch (error) {
+    if (signal?.aborted && error === signal.reason) {
+      throw error;
+    }
     if (!fs.existsSync(ownerPath)) {
       throw new Error(
         `Could not acquire ${directory}: ${String(error)}. Resolve this filesystem error and retry before stopping the Gateway.`,
@@ -92,9 +169,7 @@ export async function acquireDistArtifactOwnership(
     }
     try {
       owner ??= JSON.parse(fs.readFileSync(ownerPath, "utf8"));
-    } catch {
-      // Unreadable owner fields remain unknown; ownership still fails closed.
-    }
+    } catch {}
     const record = isRecord(owner) ? owner : {};
     const pid = record.pid ?? "unknown";
     const started = record.startedAt ?? "unknown";
@@ -109,25 +184,40 @@ export async function acquireDistArtifactOwnership(
       { cause: error },
     );
   }
+  if (signal?.aborted) {
+    await lock.release();
+    signal.throwIfAborted();
+  }
   return lock;
 }
 
-/** The callback must join every writer/reader before returning, including on failure. */
-export const withDistArtifactOwnership: WithDistArtifactOwnership = async (rootDir, run) => {
+export const withDistArtifactOwnership: WithDistArtifactOwnership = async (
+  rootDir,
+  run,
+  signal,
+) => {
   const directory = resolveDistArtifactLockPath(fs.realpathSync(rootDir));
-  if (directory === inheritedOwnershipPath) {
-    return await run();
+  const currentOwner = activeOwner.getStore() ?? inheritedOwner;
+  if (directory === currentOwner?.directory) {
+    if (currentOwner.unjoinedError !== undefined) {
+      throw currentOwner.unjoinedError;
+    }
+    signal?.throwIfAborted();
+    try {
+      return await run();
+    } catch (error) {
+      throw retainUnjoinedDistArtifactWork(currentOwner, error);
+    }
   }
-  const lock = await acquireDistArtifactOwnership(rootDir, true);
+  const lock = await acquireDistArtifactOwnership(rootDir, true, signal);
+  const owner: ArtifactOwner = { directory };
   try {
-    return await run();
+    signal?.throwIfAborted();
+    return await activeOwner.run(owner, run);
   } catch (error) {
-    retainUnjoinedDistArtifactWork(directory, error);
-    throw error;
+    throw retainUnjoinedDistArtifactWork(owner, error);
   } finally {
-    if (
-      fs.readdirSync(directory).some((name) => name === "unjoined" || name.startsWith("child-"))
-    ) {
+    if (owner.unjoinedError !== undefined || hasPendingArtifactChildren(directory)) {
       console.error(`[dist artifacts] child cleanup unverified; retained ${directory}`);
     } else {
       await lock.release();

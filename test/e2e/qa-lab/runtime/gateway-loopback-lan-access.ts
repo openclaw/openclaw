@@ -1,4 +1,3 @@
-// Produces QA evidence for real Gateway loopback isolation and LAN exposure.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import http from "node:http";
@@ -159,9 +158,7 @@ function waitForFrame(
         if (predicate(frame)) {
           finish(undefined, frame);
         }
-      } catch {
-        // Ignore unrelated non-JSON frames while waiting for the selected response.
-      }
+      } catch {}
     };
     const onClose = (code: number) => finish(new Error(`Gateway WebSocket closed (${code})`));
     const onError = (error: Error) => finish(error);
@@ -269,25 +266,31 @@ async function probeHttpHealth(params: {
   localAddress?: string;
   port: number;
 }): Promise<number> {
-  return await new Promise((resolve, reject) => {
-    const request = http.request(
-      {
-        host: params.host,
-        localAddress: params.localAddress,
-        path: "/healthz",
-        port: params.port,
-      },
-      (response) => {
-        response.resume();
-        response.once("end", () => resolve(response.statusCode ?? 0));
-      },
-    );
-    request.once("error", reject);
-    request.setTimeout(PROBE_TIMEOUT_MS, () => {
-      request.destroy(new Error("timed out waiting for Gateway HTTP health"));
+  const agent = new http.Agent();
+  try {
+    return await new Promise((resolve, reject) => {
+      const request = http.request(
+        {
+          agent,
+          host: params.host,
+          localAddress: params.localAddress,
+          path: "/healthz",
+          port: params.port,
+        },
+        (response) => {
+          response.resume();
+          response.once("end", () => resolve(response.statusCode ?? 0));
+        },
+      );
+      request.once("error", reject);
+      request.setTimeout(PROBE_TIMEOUT_MS, () => {
+        request.destroy(new Error("timed out waiting for Gateway HTTP health"));
+      });
+      request.end();
     });
-    request.end();
-  });
+  } finally {
+    agent.destroy();
+  }
 }
 
 async function probeTcpUnreachable(params: {
@@ -304,8 +307,6 @@ async function probeTcpUnreachable(params: {
       resolve(unreachable);
     };
     socket.once("connect", () => {
-      // Linux can connect an ephemeral socket to itself on the probed address.
-      // Identical endpoints do not mean a listener accepted LAN traffic.
       const selfConnected =
         socket.localAddress === socket.remoteAddress && socket.localPort === socket.remotePort;
       finish(selfConnected);
@@ -321,8 +322,6 @@ async function startGateway(port: number, bind: "lan" | "loopback", token: strin
     controlUiEnabled: false,
     sidecarStartup: "defer",
   });
-  // HTTP attachment precedes mandatory sidecar settlement. Network probes own
-  // a fully admitted generation, not the intentional startup-unavailable phase.
   await server.startupSettled;
   return server;
 }

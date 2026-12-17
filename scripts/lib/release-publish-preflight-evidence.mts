@@ -7,8 +7,13 @@ import {
   resolveFullReleaseNpmPreflight,
   verifyNpmPreflightProducer,
   verifyReleasePreflightToolingIdentity,
+  verifyNpmPreflightPublicationLineage,
 } from "../npm-preflight-tooling-identity.mjs";
-import { validatePreparedCorePackages } from "../npm-prepared-bundle.mjs";
+import {
+  isBuildOnlyNpmPreflight,
+  SEALED_NPM_PREFLIGHT_SCHEMA,
+  validatePreparedCorePackages,
+} from "../npm-prepared-bundle.mjs";
 import { validateNpmPreflightDistTag } from "../openclaw-npm-extended-stable-release.mjs";
 import { validatePluginSdkApiReleaseEvidence } from "../plugin-sdk-api-release-evidence.mjs";
 import { createReleaseEvidenceClient } from "../release-ci-summary.mjs";
@@ -24,7 +29,16 @@ import {
 import { isRecord, trimString } from "./record-shared.mjs";
 import type { ReleasePublishGate } from "./release-publish-gates.mts";
 
-export type PublishPreflightGh = (args: string[]) => string;
+export type PublishPreflightGh = (args: string[], options?: { timeoutMs?: number }) => string;
+
+export function publishPreflightGhError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  const stderr =
+    isRecord(error) && (typeof error.stderr === "string" || Buffer.isBuffer(error.stderr))
+      ? error.stderr.toString().trim()
+      : "";
+  return [stderr, message].filter(Boolean).join("; ").replace(/\s+/gu, " ").slice(0, 1000);
+}
 export type PublishPreflightRecord = Record<string, unknown>;
 type CoreTarball = {
   packageName: string;
@@ -42,8 +56,6 @@ function verifyPreflightCorePackages(
   files: Map<string, Buffer>,
   sourceSha: string,
 ): CoreTarball[] {
-  // Older frozen candidates legitimately have no core package field. A present
-  // malformed inventory must still fail exactly as the core publisher does.
   const corePackages: CoreTarball[] = validatePreparedCorePackages(
     Object.hasOwn(manifest, "corePackageTarballs") ? manifest.corePackageTarballs : [],
     manifest.packageVersion,
@@ -183,13 +195,14 @@ export function requirePreflightRecord(value: unknown, label: string): PublishPr
 
 export function createPublishPreflightGh(): PublishPreflightGh {
   const responses = new Map<string, string>();
-  return (args) => {
+  return (args, options) => {
     const key = JSON.stringify(args);
     let response = responses.get(key);
     if (response === undefined) {
       response = execFileSync("gh", args, {
         encoding: "utf8",
-        timeout: 60_000,
+        timeout: Math.min(60_000, options?.timeoutMs ?? 60_000),
+        killSignal: "SIGKILL",
         maxBuffer: 32 * 1024 * 1024,
         stdio: ["ignore", "pipe", "pipe"],
       });
@@ -205,11 +218,62 @@ export function preflightApi(runGh: PublishPreflightGh, repo: string, endpoint: 
   );
 }
 
-export function readPublishPreflightRelease(runGh: PublishPreflightGh, repo: string, tag: string) {
-  // The tag endpoint omits drafts, and gh release view can mask a failed draft
-  // lookup as absence. One bounded list owner preserves errors and shared caching.
+export function readPublishPreflightRelease(
+  runGh: PublishPreflightGh,
+  repo: string,
+  tag: string,
+  onProgress: (message: string) => void = () => {},
+) {
+  const found = (release: unknown) => {
+    if (
+      !isRecord(release) ||
+      release.tag_name !== tag ||
+      typeof release.id !== "number" ||
+      typeof release.draft !== "boolean" ||
+      typeof release.prerelease !== "boolean" ||
+      typeof release.html_url !== "string" ||
+      typeof release.target_commitish !== "string"
+    ) {
+      throw new Error("Invalid GitHub release response.");
+    }
+    return {
+      state: "found" as const,
+      release: {
+        id: release.id,
+        draft: release.draft,
+        prerelease: release.prerelease,
+        tag_name: tag,
+        html_url: release.html_url,
+        target_commitish: release.target_commitish,
+        body: release.body,
+        assets: release.assets,
+      },
+    };
+  };
+  onProgress(`release lookup exact tag ${tag}`);
+  let exact: unknown;
+  try {
+    exact = preflightApi(runGh, repo, `releases/tags/${encodeURIComponent(tag)}`);
+  } catch (error) {
+    if (!/\b404\b/u.test(publishPreflightGhError(error))) {
+      throw error;
+    }
+  }
+  if (exact !== undefined) {
+    return found(exact);
+  }
   for (let page = 1; page <= 20; page++) {
-    const releases = preflightApi(runGh, repo, `releases?per_page=100&page=${page}`);
+    onProgress(`release lookup page ${page}/20`);
+    const releases: unknown = JSON.parse(
+      runGh([
+        "api",
+        `repos/${repo}/releases?per_page=100&page=${page}`,
+        "--method",
+        "GET",
+        "--jq",
+        `map(if .tag_name == ${JSON.stringify(tag)} then . else {tag_name} end)`,
+      ]),
+    );
     if (
       !Array.isArray(releases) ||
       releases.length > 100 ||
@@ -222,32 +286,10 @@ export function readPublishPreflightRelease(runGh: PublishPreflightGh, repo: str
     }
     const release = releases.find((entry) => entry.tag_name === tag);
     if (release) {
-      if (
-        typeof release.id !== "number" ||
-        typeof release.draft !== "boolean" ||
-        typeof release.prerelease !== "boolean" ||
-        typeof release.html_url !== "string" ||
-        typeof release.target_commitish !== "string"
-      ) {
-        throw new Error("Invalid GitHub release response.");
-      }
-      return {
-        state: "found" as const,
-        release: {
-          id: release.id,
-          draft: release.draft,
-          prerelease: release.prerelease,
-          tag_name: tag,
-          html_url: release.html_url,
-          target_commitish: release.target_commitish,
-          body: release.body,
-          assets: release.assets,
-        },
-      };
+      return found(release);
     }
     if (releases.length < 100) {
-      // GitHub includes drafts only for readers with push access. A complete
-      // public-only list cannot establish that publication has no existing draft.
+      onProgress("release lookup verifying draft visibility");
       const repository = requirePreflightRecord(preflightApi(runGh, repo, ""), "repository");
       if (!isRecord(repository.permissions) || repository.permissions.push !== true) {
         return {
@@ -292,8 +334,6 @@ export function inspectPublishPreflightTelegramEvidence(input: {
         );
       }
     }
-    // The postpublish verifier requires a completed, correctly identified run,
-    // but retains an unsuccessful conclusion as advisory evidence.
     const conclusion = trimString(run.conclusion) || "unavailable";
     return {
       id: "npm-telegram.evidence",
@@ -320,8 +360,6 @@ export function createPublishPreflightEvidenceClient(repo: string) {
   const manifests = new Map<string, ReturnType<typeof client.loadManifest>>();
   return {
     ...client,
-    // Authentication and both publication consumers use the same authenticated
-    // artifact bytes. Never download a second current-parent manifest.
     loadManifest(runId: string, runAttempt: number, manifestPath?: string) {
       const key = `${runId}/${runAttempt}`;
       if (!manifests.has(key)) {
@@ -332,20 +370,38 @@ export function createPublishPreflightEvidenceClient(repo: string) {
   };
 }
 
-export function resolvePreflightTag(runGh: PublishPreflightGh, repo: string, tag: string): string {
+export function resolvePreflightTag(
+  runGh: PublishPreflightGh,
+  repo: string,
+  tag: string,
+  release?: { targetSha?: string },
+): string {
   let object = requirePreflightRecord(
     requirePreflightRecord(preflightApi(runGh, repo, `git/ref/tags/${encodeURI(tag)}`), "tag")
       .object,
     "tag object",
   );
+  if (
+    release &&
+    (object.type !== "tag" || typeof object.sha !== "string" || !/^[a-f0-9]{40}$/u.test(object.sha))
+  ) {
+    throw new Error(`Release ${tag} requires a remote annotated, signed tag.`);
+  }
   if (object.type === "tag") {
-    object = requirePreflightRecord(
-      requirePreflightRecord(
-        preflightApi(runGh, repo, `git/tags/${String(object.sha)}`),
-        "annotated tag",
-      ).object,
-      "annotated tag target",
+    const annotated = requirePreflightRecord(
+      preflightApi(runGh, repo, `git/tags/${String(object.sha)}`),
+      "annotated tag",
     );
+    if (
+      release &&
+      (annotated.sha !== object.sha ||
+        annotated.tag !== tag ||
+        !isRecord(annotated.verification) ||
+        annotated.verification.verified !== true)
+    ) {
+      throw new Error(`Release ${tag} requires a matching signed tag verified by GitHub.`);
+    }
+    object = requirePreflightRecord(annotated.object, "annotated tag target");
   }
   if (
     object.type !== "commit" ||
@@ -353,6 +409,11 @@ export function resolvePreflightTag(runGh: PublishPreflightGh, repo: string, tag
     !/^[a-f0-9]{40}$/u.test(object.sha)
   ) {
     throw new Error(`Tag ${tag} does not resolve to one exact commit.`);
+  }
+  if (release?.targetSha && object.sha !== release.targetSha) {
+    throw new Error(
+      `Release tag ${tag} resolves to ${object.sha}, not candidate ${release.targetSha}.`,
+    );
   }
   return object.sha;
 }
@@ -480,6 +541,7 @@ function readPreflightArchive(repo: string, artifact: PublishPreflightRecord) {
     minEntries: 1,
     maxEntries: 1024,
     allowPath: (name: string) =>
+      name === "plugin-sdk-api-release-diff.md" ||
       /^[A-Za-z0-9_.-]+\.(?:tgz|json|txt)$|^core-packages-SHA256SUMS$|^dependency-evidence\/[A-Za-z0-9_.-]+\.(?:json|md)$/u.test(
         name,
       ),
@@ -487,7 +549,7 @@ function readPreflightArchive(repo: string, artifact: PublishPreflightRecord) {
   });
 }
 
-export function validatePublishPreflightNpm(
+export async function validatePublishPreflightNpm(
   options: {
     repo: string;
     tag: string;
@@ -499,6 +561,7 @@ export function validatePublishPreflightNpm(
     fullReleaseValidationRunId: string;
     fullReleaseValidationRunAttempt: string;
     fullManifest?: PublishPreflightRecord;
+    fastTrackRequest?: string;
     pluginSdkApiAcknowledgement: string;
     currentSelectorRef: string;
     currentSelectorSha: string;
@@ -511,31 +574,27 @@ export function validatePublishPreflightNpm(
   } = {},
 ) {
   const { repo, runGh } = options;
-  const qualified =
-    options.preflightRunId === options.fullReleaseValidationRunId
-      ? resolveFullReleaseNpmPreflight({
-          manifest: options.fullManifest,
-          repository: repo,
-          runId: options.fullReleaseValidationRunId,
-          runAttempt: options.fullReleaseValidationRunAttempt,
-          sourceSha: options.targetSha,
-          toolingSha: String(options.fullManifest?.workflowSha),
-          runGh,
-        })
-      : undefined;
-  const run =
-    qualified?.run ??
-    requirePreflightRecord(
-      preflightApi(runGh, repo, `actions/runs/${options.preflightRunId}`),
-      "npm preflight run",
-    );
+  if (options.preflightRunId !== options.fullReleaseValidationRunId) {
+    throw new Error("Npm preflight must use the selected Full Release Validation evidence.");
+  }
+  const qualified = resolveFullReleaseNpmPreflight({
+    fastTrackRequest: options.fastTrackRequest,
+    manifest: options.fullManifest,
+    repository: repo,
+    runId: options.fullReleaseValidationRunId,
+    runAttempt: options.fullReleaseValidationRunAttempt,
+    sourceSha: options.targetSha,
+    toolingSha: String(options.fullManifest?.workflowSha),
+    runGh,
+  });
+  const run = qualified.run;
   const producerRunId = String(run.id);
   const workflowPath = String(run.path).split("@", 1)[0];
   if (
     run.status !== "completed" ||
-    run.conclusion !== "success" ||
-    run.event !== "workflow_dispatch" ||
-    (!qualified && workflowPath !== ".github/workflows/openclaw-npm-release.yml")
+    (run.conclusion !== "success" &&
+      !(options.fastTrackRequest && producerRunId === options.fullReleaseValidationRunId)) ||
+    run.event !== "workflow_dispatch"
   ) {
     throw new Error("Npm preflight producer must be a successful canonical workflow dispatch.");
   }
@@ -550,41 +609,38 @@ export function validatePublishPreflightNpm(
       workflowSha: sha,
       runGh,
     });
-  } else if (!qualified && branch !== "main" && branch !== options.workflowRef) {
-    throw new Error(
-      "Npm preflight must come from main, the active protected branch, or a verified protected tag.",
-    );
   }
-  const comparison = requirePreflightRecord(
-    preflightApi(runGh, repo, `compare/${sha}...${options.toolingSha}?per_page=1`),
-    "preflight tooling ancestry",
-  );
-  if (comparison.status !== "ahead" && comparison.status !== "identical") {
-    throw new Error("Npm preflight tooling is not on the selected publisher lineage.");
-  }
+  const admittedPreflight = await verifyNpmPreflightPublicationLineage({
+    manifest: options.fullManifest,
+    fastTrackRequest: options.fastTrackRequest,
+    repository: repo,
+    sourceSha: options.targetSha,
+    toolingSha: sha,
+    publisherSha: options.toolingSha,
+    producerRunId,
+    producerRunAttempt: String(run.run_attempt),
+    runGh,
+    publisherFullRef: options.workflowRef.startsWith("release-publish/")
+      ? "refs/tags/" + options.workflowRef
+      : "refs/heads/" + options.workflowRef,
+  });
+  const buildOnly = admittedPreflight.schema === SEALED_NPM_PREFLIGHT_SCHEMA;
   let manifest = context.npmManifest;
   let manifestSha256: string | undefined;
   let files: Map<string, Buffer>;
   if (!manifest) {
     const artifacts = listPreflightArtifacts(runGh, repo, producerRunId);
-    const candidates = artifacts.filter(
-      (item) => item.expired === false && String(item.name).startsWith("openclaw-npm-preflight-"),
-    );
-    const preferred = candidates.filter(
-      (item) => item.name === `openclaw-npm-preflight-${options.tag}`,
-    );
-    const selected = qualified ? [qualified.artifact] : preferred.length ? preferred : candidates;
     const sdk = artifacts.filter(
       (item) =>
         item.expired === false &&
         item.name === `plugin-sdk-api-release-diff-${producerRunId}-${run.run_attempt}`,
     );
-    if (selected.length !== 1 || sdk.length !== 1) {
+    if (!buildOnly && sdk.length !== 1) {
       throw new Error(
         "Expected one npm preflight artifact and one immutable Plugin SDK evidence artifact.",
       );
     }
-    files = readPreflightArchive(repo, selected[0]);
+    files = readPreflightArchive(repo, qualified.artifact);
     const manifestBytes = files.get("preflight-manifest.json");
     if (!manifestBytes) {
       throw new Error("Npm preflight manifest is missing from the artifact.");
@@ -594,14 +650,16 @@ export function validatePublishPreflightNpm(
       JSON.parse(manifestBytes.toString("utf8")),
       "npm preflight manifest",
     );
-    const sdkBytes = readPreflightArchive(repo, sdk[0]!).get(
-      "plugin-sdk-api-release-evidence.json",
-    );
-    if (
-      !sdkBytes ||
-      !isDeepStrictEqual(manifest.pluginSdkApi, JSON.parse(sdkBytes.toString("utf8")))
-    ) {
-      throw new Error("Npm preflight SDK evidence differs from its immutable artifact.");
+    if (!buildOnly) {
+      const sdkBytes = readPreflightArchive(repo, sdk[0]!).get(
+        "plugin-sdk-api-release-evidence.json",
+      );
+      if (
+        !sdkBytes ||
+        !isDeepStrictEqual(manifest.pluginSdkApi, JSON.parse(sdkBytes.toString("utf8")))
+      ) {
+        throw new Error("Npm preflight SDK evidence differs from its immutable artifact.");
+      }
     }
   } else {
     if (!context.npmManifestPath) {
@@ -629,6 +687,13 @@ export function validatePublishPreflightNpm(
     );
   }
   if (
+    buildOnly !== isBuildOnlyNpmPreflight(manifest) ||
+    (buildOnly &&
+      (manifest.npmDistTag !== options.npmDistTag || options.pluginSdkApiAcknowledgement !== ""))
+  ) {
+    throw new Error("Build-only npm validation mode or exact publication channel mismatch.");
+  }
+  if (
     manifest.releaseTag !== options.tag ||
     manifest.releaseSha !== options.targetSha ||
     manifest.packageVersion !== options.tag.slice(1)
@@ -641,6 +706,7 @@ export function validatePublishPreflightNpm(
   }
   const corePackages = verifyPreflightCorePackages(manifest, files, options.targetSha);
   verifyNpmPreflightProducer({
+    fastTrackRequest: options.fastTrackRequest,
     manifest,
     manifestSha256,
     repository: repo,
@@ -655,17 +721,19 @@ export function validatePublishPreflightNpm(
     runGh,
   });
   validateNpmPreflightDistTag({ manifest, npmDistTag: options.npmDistTag });
-  validatePluginSdkApiReleaseEvidence({
-    evidence: manifest.pluginSdkApi,
-    acknowledgement: options.pluginSdkApiAcknowledgement,
-    expectedHeadSha: options.targetSha,
-    expectedWorkflowSha: sha,
-    npmDistTag: options.npmDistTag,
-    currentSelectorRef: options.currentSelectorRef,
-    currentSelectorSha: options.currentSelectorSha,
-    targetRef: options.tag,
-  });
-  return { manifest, run, corePackages };
+  if (!buildOnly) {
+    validatePluginSdkApiReleaseEvidence({
+      evidence: manifest.pluginSdkApi,
+      acknowledgement: options.pluginSdkApiAcknowledgement,
+      expectedHeadSha: options.targetSha,
+      expectedWorkflowSha: sha,
+      npmDistTag: options.npmDistTag,
+      currentSelectorRef: options.currentSelectorRef,
+      currentSelectorSha: options.currentSelectorSha,
+      targetRef: options.tag,
+    });
+  }
+  return { manifest, run, corePackages, buildOnly };
 }
 
 export function verifyPublishSourceLineage(input: {
@@ -675,6 +743,9 @@ export function verifyPublishSourceLineage(input: {
   releaseTag: string;
   runGh: PublishPreflightGh;
 }) {
+  if (input.releaseTag.includes("-alpha.") || input.workflowRef.includes("tideclaw/alpha/")) {
+    throw new Error("Alpha releases are retired; use a beta prerelease instead.");
+  }
   const branches = ["main"];
   for (const prefix of ["release/", "extended-stable/"]) {
     const refs = preflightApi(input.runGh, input.repo, `git/matching-refs/heads/${prefix}`);
@@ -686,9 +757,6 @@ export function verifyPublishSourceLineage(input: {
         String(requirePreflightRecord(ref, "branch ref").ref).replace(/^refs\/heads\//u, ""),
       ),
     );
-  }
-  if (input.releaseTag.includes("-alpha.") && input.workflowRef.startsWith("tideclaw/alpha/")) {
-    branches.push(input.workflowRef);
   }
   for (const branch of branches) {
     const comparison = requirePreflightRecord(
@@ -703,7 +771,5 @@ export function verifyPublishSourceLineage(input: {
       return branch;
     }
   }
-  throw new Error(
-    "Release source is not reachable from main, release/*, extended-stable/* or the matching Tideclaw branch.",
-  );
+  throw new Error("Release source is not reachable from main, release/*, or extended-stable/*.");
 }

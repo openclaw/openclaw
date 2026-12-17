@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalString as readStringParam } from "@openclaw/normalization-core/string-coerce";
 import {
   resolveMergedModelProviderConfig,
@@ -9,11 +10,11 @@ import type { ModelApi } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type {
   ProviderModelRouteRuntimePolicy,
-  ProviderResolveModelRoutesContext,
   ProviderRouteOverridePresence,
 } from "../../plugin-sdk/provider-model-types.js";
 import { resolveProviderModelRoutes } from "../../plugins/provider-model-routes.js";
 import { hasAuthoredProviderRequestParams } from "../model-extra-params.js";
+import { resolveNativeCommandAuthRoute } from "../model-native-command-auth.js";
 import {
   resolveAgentRuntimePolicyAgentId,
   resolveModelRouteIntent,
@@ -21,13 +22,16 @@ import {
 } from "../model-runtime-policy.js";
 import { resolveDefaultModelForAgent } from "../model-selection-config.js";
 import { canonicalizeProviderModelId } from "../provider-model-route.js";
-import type { PreparedAgentRuntimeAuthAttempt } from "../runtime-plan/prepare-auth.js";
-import type { AgentRuntimeAuthPlan } from "../runtime-plan/types.js";
-import { resolveAgentHarnessAutoSelectionHint } from "./auto-selection.js";
-import { AgentHarnessPreflightError } from "./errors.js";
-import { listRegisteredAgentHarnesses } from "./registry.js";
 import type {
-  AgentHarness,
+  PreparedAgentRuntimeAuthAttempt,
+  AgentRuntimeAuthPlan,
+} from "../runtime-plan/types.js";
+import { resolveAgentHarnessAutoSelectionHint } from "./auto-selection.js";
+import { AgentHarnessToolPolicyError } from "./errors.js";
+import { listRegisteredAgentHarnesses } from "./registry.js";
+import { resolveAgentHarnessSupport } from "./route-support.js";
+import type {
+  AgentHarnessImplementation,
   AgentHarnessPreparedAuthSupport,
   AgentHarnessSupport,
   AgentHarnessSupportContext,
@@ -37,7 +41,6 @@ type HarnessProviderOwnership =
   | { status: "unowned" }
   | { status: "owned" | "ambiguous"; pluginIds: readonly string[] };
 
-/** Projects one prepared auth attempt into a secret-free native-runtime support fact. */
 export function resolveAgentHarnessPreparedAuthSupport(params: {
   plan?: AgentRuntimeAuthPlan;
   source?: AgentHarnessPreparedAuthSupport["source"];
@@ -48,13 +51,15 @@ export function resolveAgentHarnessPreparedAuthSupport(params: {
   }
   const source =
     params.source ??
-    (plan.forwardedAuthProfileId
-      ? "profile"
-      : plan.selectedAuthMode
-        ? "direct"
-        : plan.harnessAuthProvider
-          ? "harness"
-          : "none");
+    (plan.selectedAuthMode === "native-command"
+      ? "harness"
+      : plan.forwardedAuthProfileId
+        ? "profile"
+        : plan.selectedAuthMode
+          ? "direct"
+          : plan.harnessAuthProvider
+            ? "harness"
+            : "none");
   return {
     source,
     ...(plan.selectedAuthMode ? { mode: plan.selectedAuthMode } : {}),
@@ -62,7 +67,6 @@ export function resolveAgentHarnessPreparedAuthSupport(params: {
   };
 }
 
-/** Projects the concrete or deferred prepared route into native-runtime support facts. */
 export function resolveAgentHarnessPreparedRouteSupport(
   plan?: AgentRuntimeAuthPlan,
 ): Pick<
@@ -78,7 +82,6 @@ export function resolveAgentHarnessPreparedRouteSupport(
     : {};
 }
 
-/** Projects one prepared compaction attempt into secret-free harness support facts. */
 export function projectPreparedModelProvider(params: {
   model?: Pick<NonNullable<AgentHarnessSupportContext["modelProvider"]>, "api" | "baseUrl">;
   plan?: AgentRuntimeAuthPlan;
@@ -100,18 +103,14 @@ export function projectPreparedModelProvider(params: {
   };
 }
 
-/** Builds the provider/model facts passed to registered harness support probes. */
 export function buildAgentHarnessSupportContext(
   params: {
     provider: string;
     modelId?: string;
-    /** Prepared provider facts take precedence over config rediscovery. */
     modelProvider?: AgentHarnessSupportContext["modelProvider"];
     requestedRuntime: AgentHarnessSupportContext["requestedRuntime"];
     config?: OpenClawConfig;
-    /** Finalized route/auth selection; missing runtimePolicy stays undeclared. */
     preparedModelProvider?: boolean;
-    /** Prepared selection fact; read-only projections omit it to avoid plugin metadata discovery. */
     providerOwnership?: HarnessProviderOwnership;
   } & AgentRuntimePolicyScope,
 ): AgentHarnessSupportContext {
@@ -150,7 +149,7 @@ export function buildAgentHarnessSupportContext(
   });
   const configuredModelProvider = providerConfig
     ? {
-        api: modelConfig?.api ?? providerConfig.api ?? "openai-responses",
+        api: modelConfig?.api ?? providerConfig.api,
         baseUrl: modelConfig?.baseUrl ?? providerConfig.baseUrl,
         azureApiVersion: readStringParam(
           modelConfig?.params?.azureApiVersion ?? providerConfig.params?.azureApiVersion,
@@ -180,8 +179,6 @@ export function buildAgentHarnessSupportContext(
     requestTransportOverrides,
     endpointOverrides,
   };
-  // Finalized routes carry the owner decision. Earlier selection resolves the same provider
-  // artifact once so an indeterminate route cannot regain provider-id-only native support.
   const runtimePolicy = params.modelProvider?.runtimePolicy
     ? params.modelProvider.runtimePolicy
     : params.preparedModelProvider
@@ -189,7 +186,8 @@ export function buildAgentHarnessSupportContext(
       : resolveHarnessRouteRuntimePolicy({
           provider: params.provider,
           modelId: params.modelId,
-          modelProvider: modelProviderFacts,
+          api: modelProviderFacts.api as ModelApi | undefined,
+          baseUrl: modelProviderFacts.baseUrl,
           config: params.config,
           routeIntent: resolveModelRouteIntent({
             config: params.config,
@@ -205,8 +203,16 @@ export function buildAgentHarnessSupportContext(
                 })
               : undefined,
           }),
+          requestTransportOverrides: modelProviderFacts.requestTransportOverrides,
         });
+  const native = resolveNativeCommandAuthRoute({
+    ...params,
+    agentId,
+    api: modelProviderFacts.api,
+    baseUrl: modelProviderFacts.baseUrl,
+  });
   const modelProvider = {
+    ...(native?.supported ? { nativeCommandAuth: { runtimeId: native.runtimeId } } : {}),
     ...modelProviderFacts,
     runtimePolicy,
   };
@@ -225,26 +231,11 @@ export function buildAgentHarnessSupportContext(
   };
 }
 
-function resolveHarnessRouteRuntimePolicy(params: {
-  provider: string;
-  modelId?: string;
-  modelProvider?: AgentHarnessSupportContext["modelProvider"];
-  config?: OpenClawConfig;
-  routeIntent?: ProviderResolveModelRoutesContext["routeIntent"];
-}): ProviderModelRouteRuntimePolicy | undefined {
-  const resolution = resolveProviderModelRoutes({
-    provider: params.provider,
-    modelId: params.modelId,
-    api: params.modelProvider?.api as ModelApi | undefined,
-    baseUrl: params.modelProvider?.baseUrl,
-    config: params.config,
-    routeIntent: params.routeIntent,
-    requestTransportOverrides: params.modelProvider?.requestTransportOverrides,
-  });
-  if (!resolution) {
-    return undefined;
-  }
-  if (resolution.kind !== "routes") {
+function resolveHarnessRouteRuntimePolicy(
+  params: Parameters<typeof resolveProviderModelRoutes>[0],
+): ProviderModelRouteRuntimePolicy | undefined {
+  const resolution = resolveProviderModelRoutes(params);
+  if (resolution?.kind !== "routes") {
     return undefined;
   }
   const policies = resolution.routes.map((route) => route.runtimePolicy);
@@ -253,14 +244,14 @@ function resolveHarnessRouteRuntimePolicy(params: {
     return undefined;
   }
   return {
-    compatibleIds: first.compatibleIds.filter(
+    compatibleIds: (first.compatibleIds ?? []).filter(
       (id, index, ids) =>
-        ids.indexOf(id) === index && policies.every((policy) => policy?.compatibleIds.includes(id)),
+        ids.indexOf(id) === index &&
+        policies.every((policy) => policy?.compatibleIds?.includes(id)),
     ),
   };
 }
 
-/** Resolves the registered plugin harness that auto selection would choose. */
 export function resolveAutoAgentHarnessId(
   params: {
     provider: string;
@@ -268,19 +259,22 @@ export function resolveAutoAgentHarnessId(
     config?: OpenClawConfig;
     modelProvider?: AgentHarnessSupportContext["modelProvider"];
     preparedModelProvider?: boolean;
+    mode?: "execution" | "projection";
   } & AgentRuntimePolicyScope,
 ): string | undefined {
   return resolveAutoAgentHarnessSelection(
     listRegisteredAgentHarnesses().map(({ harness }) => harness),
     params.provider,
     () => buildAgentHarnessSupportContext({ ...params, requestedRuntime: "auto" }),
+    params.mode !== "execution",
   ).selected?.id;
 }
 
 export function resolveAutoAgentHarnessSelection(
-  harnesses: readonly AgentHarness[],
+  harnesses: readonly AgentHarnessImplementation[],
   provider: string,
   createSupportContext: () => AgentHarnessSupportContext,
+  projection = false,
 ) {
   const hintedCandidates = harnesses.map((harness) => ({
     harness,
@@ -289,47 +283,81 @@ export function resolveAutoAgentHarnessSelection(
   let supportContext: AgentHarnessSupportContext | undefined;
   const candidates = hintedCandidates.map(({ harness, support }) => ({
     harness,
-    support: support ?? harness.supports((supportContext ??= createSupportContext())),
+    support:
+      support ??
+      resolveAgentHarnessSupport(harness, (supportContext ??= createSupportContext()), projection),
   }));
-  const selected = candidates
-    .filter(isSupportedHarness)
-    .toSorted(compareHarnessSupport)[0]?.harness;
+  const selected = candidates.filter(isSupportedHarness).toSorted((left, right) => {
+    const priorityDelta = (right.support.priority ?? 0) - (left.support.priority ?? 0);
+    return priorityDelta !== 0 ? priorityDelta : left.harness.id.localeCompare(right.harness.id);
+  })[0]?.harness;
   return { candidates, selected };
 }
 
-function compareHarnessSupport(
-  left: { harness: AgentHarness; support: AgentHarnessSupport & { supported: true } },
-  right: { harness: AgentHarness; support: AgentHarnessSupport & { supported: true } },
-): number {
-  const priorityDelta = (right.support.priority ?? 0) - (left.support.priority ?? 0);
-  return priorityDelta !== 0 ? priorityDelta : left.harness.id.localeCompare(right.harness.id);
-}
-
 function isSupportedHarness(entry: {
-  harness: AgentHarness;
+  harness: AgentHarnessImplementation;
   support: AgentHarnessSupport;
 }): entry is {
-  harness: AgentHarness;
+  harness: AgentHarnessImplementation;
   support: AgentHarnessSupport & { supported: true };
 } {
   return entry.support.supported;
 }
 
 export function assertPluginHarnessConversationToolPolicySupport(
-  harness: AgentHarness,
+  harness: AgentHarnessImplementation,
   restricted: boolean,
+  describeBlock?: () => { tool?: string; subagent: boolean },
 ): void {
   if (
     harness.id !== "openclaw" &&
     restricted &&
     harness.conversationToolPolicySupport !== "exact"
   ) {
-    throw new AgentHarnessPreflightError(
-      `${harness.label} cannot enforce this conversation's tool policy. Use the embedded runtime or ask in the main conversation.`,
-      {
-        scope: "harness",
-        userMessage: `${harness.label} cannot run with this chat's tool restrictions. Choose a different model provider or update the tool settings.`,
-      },
+    const block = describeBlock?.();
+    const tool = block?.tool;
+    const allowTool = tool ? ` or allow \`${tool}\`` : "";
+    const named = block?.subagent
+      ? `${harness.label} can't run as a subagent with a restricted tool policy${tool ? `: it cannot block \`${tool}\`` : ""}. Use the embedded runtime${allowTool}.`
+      : tool
+        ? `${harness.label} cannot block \`${tool}\`, which this chat's tool policy denies. Use the embedded runtime${allowTool}.`
+        : undefined;
+    throw new AgentHarnessToolPolicyError(
+      named ??
+        `${harness.label} cannot enforce this conversation's tool policy. Use the embedded runtime or ask in the main conversation.`,
+      harness.label,
+      named,
     );
   }
+}
+
+export function resolveSharedNativeLoginRoute(params: {
+  harness: AgentHarnessImplementation;
+  provider: string;
+  modelId?: string;
+  config?: OpenClawConfig;
+  agentId?: string;
+}): AgentHarnessSupportContext["modelProvider"] | undefined {
+  const { harness, provider } = params;
+  if (
+    harness.authBootstrap !== "harness" ||
+    !harness.modelCatalogProviderIds?.some(
+      (id) => normalizeProviderId(id) === normalizeProviderId(provider),
+    ) ||
+    resolveAgentHarnessAutoSelectionHint({ harness, provider }) === undefined
+  ) {
+    return undefined;
+  }
+  const context = buildAgentHarnessSupportContext({
+    config: params.config,
+    agentId: params.agentId,
+    provider,
+    modelId: params.modelId,
+    requestedRuntime: harness.id,
+    modelProvider: { preparedAuth: { source: "harness" } },
+  });
+  return context.modelProvider?.runtimePolicy?.compatibleIds?.includes(harness.id) &&
+    harness.supports(context).supported
+    ? context.modelProvider
+    : undefined;
 }

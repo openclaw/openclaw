@@ -7,8 +7,8 @@ import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-co
 import type { OpenClawConfig } from "openclaw/plugin-sdk/core";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
+  resolveAllowlistProviderRuntimeGroupPolicy,
   resolveDefaultGroupPolicy,
-  resolveOpenProviderRuntimeGroupPolicy,
 } from "openclaw/plugin-sdk/runtime-group-policy";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeFeishuChatType, resolveFeishuChatType } from "./chat-type.js";
@@ -46,14 +46,7 @@ function normalizeFeishuAllowlist(entries: Array<string | number> | undefined): 
   return (entries ?? []).map((entry) => normalizeFeishuAllowEntry(String(entry))).filter(Boolean);
 }
 
-function readContextFields(ctx: FeishuReadContext): {
-  accountId?: string;
-  currentChannelId?: string;
-  currentProvider?: string;
-  requesterAccountId?: string;
-  requesterSenderId?: string;
-  directOperator: boolean;
-} {
+function readContextFields(ctx: FeishuReadContext) {
   if (isActionContext(ctx)) {
     return {
       accountId: normalizeOptionalString(ctx.accountId),
@@ -89,7 +82,7 @@ function isCurrentChat(params: {
 }
 
 function resolveFeishuReadGroupPolicy(cfg: OpenClawConfig, account: ResolvedFeishuAccount) {
-  return resolveOpenProviderRuntimeGroupPolicy({
+  return resolveAllowlistProviderRuntimeGroupPolicy({
     providerConfigPresent: cfg.channels?.feishu !== undefined,
     groupPolicy: account.config.groupPolicy,
     defaultGroupPolicy: resolveDefaultGroupPolicy(cfg),
@@ -110,10 +103,7 @@ export function isFeishuGroupReadAllowed(
   if (group?.enabled === false) {
     return false;
   }
-  if (current) {
-    return true;
-  }
-  if (policy === "open") {
+  if (current || policy === "open") {
     return true;
   }
   const explicitlyConfigured = hasExplicitFeishuGroupConfig({
@@ -135,26 +125,22 @@ export function isFeishuGroupReadEnabled(
   account: ResolvedFeishuAccount,
   chatId: string,
 ): boolean {
-  if (resolveFeishuReadGroupPolicy(cfg, account) === "disabled") {
-    return false;
-  }
-  return resolveFeishuGroupConfig({ cfg: account.config, groupId: chatId })?.enabled !== false;
+  return isFeishuGroupReadAllowed(cfg, account, chatId, true);
 }
 
-function isDmUniversallyAllowed(account: ResolvedFeishuAccount): boolean {
-  // Feishu's canonical schema has no disabled DM mode; channel/account enabled owns shutdown.
-  // Account overrides merge field-by-field, so only an allowFrom wildcard proves
-  // universal non-current access under every supported ingress policy.
+export function canEnumerateAllFeishuPeers(account: ResolvedFeishuAccount): boolean {
   return compileAllowlist(normalizeFeishuAllowlist(account.config.allowFrom)).wildcard;
 }
 
-export function assertFeishuChatReadAllowed(params: {
+type FeishuChatReadParams = {
   cfg: OpenClawConfig;
   account: ResolvedFeishuAccount;
   chatId: string;
   chatType?: FeishuChatType;
   ctx: FeishuReadContext;
-}): string {
+};
+
+export function assertFeishuChatReadAllowed(params: FeishuChatReadParams): string {
   const authorization = resolveFeishuChatReadPreliminaryAuthorization(params);
   if (authorization.decision !== "allow") {
     throw new ToolAuthorizationError("Feishu read target is not allowed.");
@@ -164,13 +150,7 @@ export function assertFeishuChatReadAllowed(params: {
 
 type FeishuChatReadPreliminaryDecision = "allow" | "deny" | "needs-metadata";
 
-export function resolveFeishuChatReadPreliminaryAuthorization(params: {
-  cfg: OpenClawConfig;
-  account: ResolvedFeishuAccount;
-  chatId: string;
-  chatType?: FeishuChatType;
-  ctx: FeishuReadContext;
-}): {
+export function resolveFeishuChatReadPreliminaryAuthorization(params: FeishuChatReadParams): {
   chatId: string;
   decision: FeishuChatReadPreliminaryDecision;
 } {
@@ -189,7 +169,7 @@ export function resolveFeishuChatReadPreliminaryAuthorization(params: {
   const groupAllowed = directOperator
     ? isFeishuGroupReadEnabled(params.cfg, params.account, chatId)
     : isFeishuGroupReadAllowed(params.cfg, params.account, chatId, current);
-  const dmAllowed = directOperator || current || isDmUniversallyAllowed(params.account);
+  const dmAllowed = directOperator || current || canEnumerateAllFeishuPeers(params.account);
   if (knownGroup) {
     return { chatId, decision: groupAllowed ? "allow" : "deny" };
   }
@@ -215,25 +195,20 @@ export async function readFeishuChatInfoWithAuthorization<
 ): Promise<T> {
   let chat: T;
   try {
-    // Hide lookup failures only when type is needed, avoiding an existence oracle.
     chat = await readChatInfo(params.preliminary.chatId);
   } catch (error) {
     if (params.preliminary.decision === "needs-metadata") {
       assertFeishuChatReadAllowed({
-        cfg: params.cfg,
-        account: params.account,
+        ...params,
         chatId: params.preliminary.chatId,
-        ctx: params.ctx,
       });
     }
     throw error;
   }
   assertFeishuChatReadAllowed({
-    cfg: params.cfg,
-    account: params.account,
+    ...params,
     chatId: params.preliminary.chatId,
     chatType: resolveFeishuChatType(chat),
-    ctx: params.ctx,
   });
   return chat;
 }
@@ -247,15 +222,12 @@ export type FeishuChatMemberReadAuthorization =
       memberIdType: "open_id" | "user_id";
     };
 
-export function authorizeFeishuChatMemberRead(params: {
-  cfg: OpenClawConfig;
-  account: ResolvedFeishuAccount;
-  chatId: string;
-  chatType?: FeishuChatType;
-  ctx: FeishuReadContext;
-  memberId?: string;
-  memberIdType?: "open_id" | "user_id" | "union_id";
-}): FeishuChatMemberReadAuthorization {
+export function authorizeFeishuChatMemberRead(
+  params: FeishuChatReadParams & {
+    memberId?: string;
+    memberIdType?: "open_id" | "user_id" | "union_id";
+  },
+): FeishuChatMemberReadAuthorization {
   const chatId = assertFeishuChatReadAllowed(params);
   const chatType = normalizeFeishuChatType(params.chatType);
   if (chatType === "group") {
@@ -305,8 +277,4 @@ export function canEnumerateAllFeishuGroups(
     (policy === "allowlist" &&
       compileAllowlist(normalizeFeishuAllowlist(account.config.groupAllowFrom)).wildcard)
   );
-}
-
-export function canEnumerateAllFeishuPeers(account: ResolvedFeishuAccount): boolean {
-  return isDmUniversallyAllowed(account);
 }

@@ -1,18 +1,16 @@
-/** Lightweight runtime availability shared by execution and next-turn projections. */
 import { isDefaultAgentRuntimeId, normalizeOptionalAgentRuntimeId } from "../agent-runtime-id.js";
 import { resolveAgentHarnessPolicy, type AgentHarnessPolicy } from "./policy.js";
 import { getRegisteredAgentHarness } from "./registry.js";
+import { resolveAgentHarnessSupport } from "./route-support.js";
 import { buildAgentHarnessSupportContext } from "./support.js";
 import type { AgentHarnessSupport, AgentHarnessSupportContext } from "./types.js";
 
 type AgentHarnessAvailabilityParams = Parameters<typeof resolveAgentHarnessPolicy>[0] & {
   modelProvider?: AgentHarnessSupportContext["modelProvider"];
-  /** Projection can inspect loaded support, but absence before registration is not a fallback. */
   mode?: "execution" | "projection";
   agentHarnessId?: string;
   agentHarnessRuntimeOverride?: string;
   preparedModelProvider?: boolean;
-  /** Execution supplies ownership lazily; read-only projections never discover plugins. */
   resolveProviderOwnership?: () => Parameters<
     typeof buildAgentHarnessSupportContext
   >[0]["providerOwnership"];
@@ -21,7 +19,6 @@ type AgentHarnessAvailabilityParams = Parameters<typeof resolveAgentHarnessPolic
 type AgentHarnessAvailabilityDecision = {
   kind: "available" | "implicit-unavailable" | "implicit-unsupported" | "declared-fallback";
   policy: AgentHarnessPolicy;
-  /** Reuse the exact support decision during execution, without another probe. */
   support?: AgentHarnessSupport;
 };
 
@@ -58,8 +55,6 @@ export function resolveAgentHarnessAvailabilityDecision(
       ? { kind: "implicit-unavailable", policy: { ...policy, runtime: "openclaw" } }
       : { kind: "available", policy };
   }
-  // A pinned native transcript owns early selection. Final prepared routes must
-  // revalidate that owner; historical producer metadata is not a next-turn pin.
   if (pinnedHarnessId === policy.runtime && !params.preparedModelProvider) {
     return { kind: "available", policy };
   }
@@ -67,13 +62,15 @@ export function resolveAgentHarnessAvailabilityDecision(
   if (params.provider === undefined) {
     return { kind: "available", policy };
   }
-  const support = registered.harness.supports(
+  const support = resolveAgentHarnessSupport(
+    registered.harness,
     buildAgentHarnessSupportContext({
       ...params,
       provider,
       requestedRuntime: policy.runtime,
       providerOwnership: params.resolveProviderOwnership?.(),
     }),
+    params.mode === "projection",
   );
   if (!support.supported && !policy.forcedByEnvironment) {
     if (implicit || support.fallbackRuntime === "openclaw") {

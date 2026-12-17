@@ -4,33 +4,34 @@ import {
   normalizeDiagnosticValue,
   normalizeDiagnosticLane,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
+import { getGatewayRequestAuthorityV1 } from "openclaw/plugin-sdk/gateway-request-authority";
 import { asNonNegativeFiniteNumber as numericValue } from "openclaw/plugin-sdk/number-runtime";
-import { getPluginRuntimeGatewayRequestScope } from "openclaw/plugin-sdk/plugin-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type {
   DiagnosticEventMetadata,
   DiagnosticEventPayload,
   OpenClawPluginHttpRouteHandler,
   OpenClawPluginService,
+  OpenClawPluginServiceContext,
 } from "../api.js";
 import { isInternalDiagnosticEventMetadata, redactSensitiveText } from "../api.js";
+import { seconds, type LabelSet } from "./prometheus-format.js";
 import {
-  escapeHelp,
-  formatLabelEntry,
-  formatLabels,
-  formatPrometheusNumber,
-  seconds,
-  sortedLabels,
-  type LabelSet,
-} from "./prometheus-format.js";
-import {
+  AGENT_DURATION_BUCKETS_SECONDS,
   createPrometheusMetricStore,
   type PrometheusMetricStore,
 } from "./prometheus-metric-store.js";
-import { recordGatewayRpcEvent } from "./service-gateway-rpc.js";
+import {
+  createGatewayWsMetricsRecorder,
+  recordGatewayWsConnections,
+} from "./service-gateway-ws.js";
 import { recordMemorySample } from "./service-memory.js";
+import { recordModelUsage } from "./service-model-usage.js";
+import { recordOperationTimingEvent, reserveMainGcHistograms } from "./service-operation-timing.js";
+import { recordSessionRetention } from "./service-retention.js";
+import { recordSessionDiagnosticEvent } from "./service-sessions.js";
+import { createWorkerRequestMetricsRecorder } from "./service-worker.js";
 
-const TOKEN_BUCKETS = [1, 4, 16, 64, 256, 1024, 4096, 16384, 65536, 262144, 1048576];
 const BYTE_BUCKETS = [
   1024, 4096, 16384, 65536, 262144, 1048576, 4194304, 16777216, 67108864, 268435456, 1073741824,
   4294967296, 17179869184,
@@ -47,63 +48,6 @@ function safeErrorMessage(err: unknown): string {
   );
 }
 
-function renderPrometheusMetrics(store: PrometheusMetricStore): string {
-  const snapshot = store.snapshot();
-  const lines: string[] = [];
-  const emitted = new Set<string>();
-
-  const emitHeader = (name: string, type: "counter" | "gauge" | "histogram", help: string) => {
-    if (emitted.has(name)) {
-      return;
-    }
-    emitted.add(name);
-    lines.push(`# HELP ${name} ${escapeHelp(help)}`);
-    lines.push(`# TYPE ${name} ${type}`);
-  };
-
-  for (const [type, entries] of [
-    ["counter", snapshot.counters],
-    ["gauge", snapshot.gauges],
-  ] as const) {
-    entries.sort(([left], [right]) => left.localeCompare(right));
-    for (const [key, sample] of entries) {
-      const name = key.split("|", 1)[0] ?? "";
-      emitHeader(name, type, sample.help);
-      lines.push(`${name}${formatLabels(sample.labels)} ${formatPrometheusNumber(sample.value)}`);
-    }
-  }
-
-  snapshot.histograms.sort(([left], [right]) => left.localeCompare(right));
-  for (const [key, sample] of snapshot.histograms) {
-    const name = key.split("|", 1)[0] ?? "";
-    emitHeader(name, "histogram", sample.help);
-    const labels = formatLabels(sample.labels);
-    const bucketLabels = sortedLabels({ ...sample.labels, le: "" });
-    const boundIndex = bucketLabels.findIndex(([labelKey]) => labelKey === "le");
-    const bucketFragments = bucketLabels.map(formatLabelEntry);
-    // Only the bound changes between buckets; reuse sorted, escaped labels within this scrape.
-    for (let index = 0; index < sample.buckets.length; index += 1) {
-      const bucket = sample.buckets[index];
-      if (bucket === undefined) {
-        continue;
-      }
-      bucketFragments[boundIndex] = `le="${String(bucket)}"`;
-      lines.push(
-        `${name}_bucket{${bucketFragments.join(",")}} ${formatPrometheusNumber(sample.counts[index] ?? 0)}`,
-      );
-    }
-    bucketFragments[boundIndex] = 'le="+Inf"';
-    lines.push(
-      `${name}_bucket{${bucketFragments.join(",")}} ${formatPrometheusNumber(sample.count)}`,
-    );
-    lines.push(`${name}_sum${labels} ${formatPrometheusNumber(sample.sum)}`);
-    lines.push(`${name}_count${labels} ${formatPrometheusNumber(sample.count)}`);
-  }
-
-  lines.push("");
-  return lines.join("\n");
-}
-
 function webhookLabels(
   evt: Extract<
     DiagnosticEventPayload,
@@ -116,67 +60,6 @@ function webhookLabels(
   };
 }
 
-function recordModelUsage(
-  store: PrometheusMetricStore,
-  evt: Extract<DiagnosticEventPayload, { type: "model.usage" }>,
-) {
-  const labels = {
-    agent: normalizeDiagnosticValue(evt.agentId),
-    channel: normalizeDiagnosticValue(evt.channel),
-    model: normalizeDiagnosticValue(evt.model),
-    provider: normalizeDiagnosticValue(evt.provider),
-  };
-  const usage = evt.usage;
-  const recordTokens = (tokenType: string, value: number | undefined) => {
-    const amount = numericValue(value);
-    if (amount === undefined || amount === 0) {
-      return;
-    }
-    store.counter(
-      "openclaw_model_tokens_total",
-      "Model tokens reported by diagnostic usage events.",
-      {
-        ...labels,
-        token_type: tokenType,
-      },
-      amount,
-    );
-    if (tokenType === "input" || tokenType === "output") {
-      store.histogram(
-        "openclaw_gen_ai_client_token_usage",
-        "GenAI token usage distribution for input and output tokens.",
-        {
-          model: labels.model,
-          provider: labels.provider,
-          token_type: tokenType,
-        },
-        amount,
-        TOKEN_BUCKETS,
-      );
-    }
-  };
-
-  recordTokens("input", usage.input);
-  recordTokens("output", usage.output);
-  recordTokens("cache_read", usage.cacheRead);
-  recordTokens("cache_write", usage.cacheWrite);
-  recordTokens("prompt", usage.promptTokens);
-  recordTokens("total", usage.total);
-
-  store.counter(
-    "openclaw_model_cost_usd_total",
-    "Estimated model cost in USD reported by diagnostic usage events.",
-    labels,
-    numericValue(evt.costUsd) ?? 0,
-  );
-  store.histogram(
-    "openclaw_model_usage_duration_seconds",
-    "Model usage event duration in seconds.",
-    labels,
-    seconds(evt.durationMs),
-  );
-}
-
 function recordDiagnosticEvent(
   store: PrometheusMetricStore,
   evt: DiagnosticEventPayload,
@@ -187,31 +70,31 @@ function recordDiagnosticEvent(
   }
 
   switch (evt.type) {
+    case "gateway.ws.connections":
+      if (metadata.trusted) {
+        recordGatewayWsConnections(store, evt.operators);
+      }
+      return;
+    case "sessions.list.retention":
+    case "sessions.projection.retention":
+    case "sessions.event.retention":
+    case "sessions.event.rows.reset":
+      if (metadata.trusted) {
+        recordSessionRetention(store, evt);
+      }
+      return;
     case "diagnostic.phase.completed":
+    case "secret.egress":
+    case "tool.catalog":
+    case "queue.lane.enqueue":
+    case "queue.lane.dequeue":
     case "gateway.rpc":
-      recordGatewayRpcEvent(store, evt, metadata);
-      return;
+    case "sessions.list.baseline.retired":
+    case "gateway.http.cancelled":
     case "diagnostic.gc":
-      store.histogram(
-        "openclaw_gc_duration_seconds",
-        "Elapsed garbage collection duration in seconds for the hosting JavaScript isolate.",
-        {},
-        seconds(evt.durationMs),
-      );
-      return;
     case "gateway.event_loop.sample":
-      store.histogram(
-        "openclaw_gateway_event_loop_delay_max_seconds",
-        "Maximum event-loop delay per completed Gateway observation window in seconds.",
-        {},
-        seconds(evt.delayMaxMs),
-      );
-      store.counter(
-        "openclaw_gateway_event_loop_observed_seconds_total",
-        "Elapsed seconds covered by completed Gateway event-loop observation windows.",
-        {},
-        evt.intervalMs / 1000,
-      );
+    case "gateway.main_thread.stall":
+      recordOperationTimingEvent(store, evt, metadata);
       return;
     case "model.usage":
       recordModelUsage(store, evt);
@@ -230,6 +113,7 @@ function recordDiagnosticEvent(
         "Agent run duration in seconds.",
         labels,
         seconds(evt.durationMs),
+        AGENT_DURATION_BUCKETS_SECONDS,
       );
       store.counter("openclaw_run_completed_total", "Agent runs completed by outcome.", labels);
       return;
@@ -253,6 +137,7 @@ function recordDiagnosticEvent(
         "Model request or synthetic agent-turn duration in seconds.",
         labels,
         seconds(evt.durationMs),
+        AGENT_DURATION_BUCKETS_SECONDS,
       );
       store.counter(
         "openclaw_model_call_total",
@@ -349,6 +234,7 @@ function recordDiagnosticEvent(
         "Agent harness run duration in seconds.",
         labels,
         seconds(evt.durationMs),
+        AGENT_DURATION_BUCKETS_SECONDS,
       );
       store.counter(
         "openclaw_harness_run_total",
@@ -441,6 +327,7 @@ function recordDiagnosticEvent(
         "Inbound message dispatch duration in seconds.",
         labels,
         seconds(evt.durationMs),
+        AGENT_DURATION_BUCKETS_SECONDS,
       );
       return;
     }
@@ -493,96 +380,26 @@ function recordDiagnosticEvent(
       return;
     }
     case "session.recovery.requested":
-    case "session.recovery.completed": {
-      const labels = {
-        action:
-          evt.type === "session.recovery.completed"
-            ? normalizeDiagnosticValue(evt.action, "unknown")
-            : evt.allowActiveAbort
-              ? "abort"
-              : "recover",
-        active_work_kind: normalizeDiagnosticValue(evt.activeWorkKind, "none"),
-        state: evt.state,
-        status: evt.type === "session.recovery.completed" ? evt.status : "requested",
-      };
-      store.counter(
-        "openclaw_session_recovery_total",
-        "Session recovery observations by status and action.",
-        labels,
-      );
-      store.histogram(
-        "openclaw_session_recovery_age_seconds",
-        "Age of sessions selected for recovery in seconds.",
-        labels,
-        seconds(evt.ageMs),
-      );
-      return;
-    }
-    case "queue.lane.enqueue":
-    case "queue.lane.dequeue":
-      store.gauge(
-        "openclaw_queue_lane_size",
-        "Current diagnostic queue lane size.",
-        {
-          lane: normalizeDiagnosticLane(evt.lane),
-        },
-        numericValue(evt.queueSize),
-      );
-      if (evt.type === "queue.lane.dequeue") {
-        store.histogram(
-          "openclaw_queue_lane_wait_seconds",
-          "Queue lane wait time in seconds.",
-          { lane: normalizeDiagnosticLane(evt.lane) },
-          seconds(evt.waitMs),
-        );
-      }
+    case "session.recovery.completed":
+      recordSessionDiagnosticEvent(store, evt);
       return;
     case "session.state":
-      store.counter("openclaw_session_state_total", "Session state observations.", {
-        reason: normalizeDiagnosticValue(evt.reason, "none"),
-        state: evt.state,
-      });
-      if (evt.queueDepth !== undefined) {
-        store.gauge(
-          "openclaw_session_queue_depth",
-          "Latest observed session queue depth.",
-          {
-            state: evt.state,
-          },
-          numericValue(evt.queueDepth),
-        );
-      }
-      return;
-    case "session.stuck": {
-      const labels = {
-        reason: normalizeDiagnosticValue(evt.reason, "none"),
-        state: evt.state,
-      };
-      store.counter(
-        "openclaw_session_stuck_total",
-        "Stale session bookkeeping observations with no active work.",
-        labels,
-      );
-      store.histogram(
-        "openclaw_session_stuck_age_seconds",
-        "Age of stale session bookkeeping observations in seconds.",
-        labels,
-        seconds(evt.ageMs),
-      );
-      return;
-    }
+    case "session.stuck":
     case "session.turn.created":
-      store.counter("openclaw_session_turn_created_total", "Agent session turns created.", {
-        agent: normalizeDiagnosticValue(evt.agentId),
-        channel: normalizeDiagnosticValue(evt.channel),
-        trigger: evt.trigger,
-      });
+      recordSessionDiagnosticEvent(store, evt);
       return;
     case "diagnostic.child_process.spawn":
       store.counter(
         "openclaw_child_process_spawn_total",
         "Successful child launches through the shared spawn and exec owners.",
-        { family: normalizeDiagnosticValue(evt.family) },
+        {
+          family: normalizeDiagnosticValue(evt.family),
+          operation: normalizeDiagnosticValue(
+            evt.operation ?? (evt.family === "git" ? "unknown" : "none"),
+          ),
+          transport: normalizeDiagnosticValue(evt.transport),
+          thread: normalizeDiagnosticValue(evt.thread),
+        },
         numericValue(evt.count) ?? 0,
       );
       return;
@@ -703,9 +520,6 @@ function recordDiagnosticEvent(
   }
 }
 
-// Gateway authentication applies the caller's named-role scope ceiling, but the route's own
-// read authorization belongs to this plugin. Mirror the Gateway read implication set so a
-// scope-narrowed operator identity cannot scrape diagnostics it may not read.
 const METRICS_READ_SCOPE = "operator.read";
 const METRICS_READ_IMPLYING_SCOPES = [
   METRICS_READ_SCOPE,
@@ -714,15 +528,16 @@ const METRICS_READ_IMPLYING_SCOPES = [
 ] as const;
 
 function hasMetricsReadScope(): boolean {
-  const runtimeScopes = getPluginRuntimeGatewayRequestScope()?.client?.connect?.scopes;
+  const runtimeScopes = getGatewayRequestAuthorityV1()?.scopes;
   const scopes = Array.isArray(runtimeScopes) ? runtimeScopes : [];
   return METRICS_READ_IMPLYING_SCOPES.some((scope) => scopes.includes(scope));
 }
 
-function createMetricsHandler(store: PrometheusMetricStore): OpenClawPluginHttpRouteHandler {
+function createMetricsHandler(
+  store: PrometheusMetricStore,
+  beforeRender: () => void,
+): OpenClawPluginHttpRouteHandler {
   return (req: IncomingMessage, res: ServerResponse) => {
-    // Fail closed before any metric rendering, including for HEAD probes that would
-    // otherwise disclose the document size to an unauthorized caller.
     if (!hasMetricsReadScope()) {
       res.statusCode = 403;
       res.setHeader("Cache-Control", "no-store");
@@ -738,16 +553,18 @@ function createMetricsHandler(store: PrometheusMetricStore): OpenClawPluginHttpR
       return true;
     }
 
-    const body = renderPrometheusMetrics(store);
+    beforeRender();
+    const body = store.render();
     res.statusCode = 200;
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
-    res.setHeader("Content-Length", String(Buffer.byteLength(body)));
-    if (req.method === "HEAD") {
-      res.end();
-      return true;
-    }
-    res.end(body);
+    res.setHeader("Content-Length", String(body.length));
+    res.flushHeaders();
+    res.end(req.method === "HEAD" ? undefined : body, (error?: Error | null) => {
+      if (!error) {
+        body.buffer.transfer(0);
+      }
+    });
     return true;
   };
 }
@@ -758,27 +575,46 @@ type PrometheusExporterHealthUpdate = {
   status: "started" | "dropped";
   reason?: "configured";
 };
-type TrustedExporterDiagnosticsBridge = {
-  emit: (event: {
-    type: "telemetry.exporter";
-    exporter: "diagnostics-prometheus";
-    signal: "metrics";
-    status: "started" | "dropped";
-    reason?: "configured";
-  }) => void;
+type TrustedExporterDiagnosticsBridge = Pick<
+  NonNullable<OpenClawPluginServiceContext["internalDiagnostics"]>,
+  | "emit"
+  | "collectAgentCleanupMetrics"
+  | "collectAgentRunRegistryMetrics"
+  | "collectOutboundHttpBodyMetrics"
+  | "readTurnObjectCensus"
+> & {
   reportExporterHealth?: (update: PrometheusExporterHealthUpdate) => void;
 };
 
 export function createDiagnosticsPrometheusExporter() {
-  const store = createPrometheusMetricStore();
-  let unsubscribe: (() => void) | undefined;
+  let logger: OpenClawPluginServiceContext["logger"] | undefined;
+  const store = createPrometheusMetricStore((family) => {
+    logger?.warn(
+      `diagnostics-prometheus: series budget reached for ${family}; new label sets are being dropped. See openclaw_prometheus_family_series_dropped_total.`,
+    );
+  });
+  let subscriptions: Array<(() => void) | undefined> = [];
   let internalDiagnostics: TrustedExporterDiagnosticsBridge | undefined;
-  const reportExporterHealth = (update: PrometheusExporterHealthUpdate) => {
+  let readTurnObjectCensus: TrustedExporterDiagnosticsBridge["readTurnObjectCensus"];
+  let cleanup:
+    | ReturnType<NonNullable<TrustedExporterDiagnosticsBridge["collectAgentCleanupMetrics"]>>
+    | undefined;
+  let registry:
+    | ReturnType<NonNullable<TrustedExporterDiagnosticsBridge["collectAgentRunRegistryMetrics"]>>
+    | undefined;
+  let outboundHttp:
+    | ReturnType<NonNullable<TrustedExporterDiagnosticsBridge["collectOutboundHttpBodyMetrics"]>>
+    | undefined;
+  const reportExporterStatus = (update: PrometheusExporterHealthUpdate) => {
     try {
       internalDiagnostics?.reportExporterHealth?.(update);
-    } catch {
-      // Exporter health must never affect the exporter lifecycle.
-    }
+    } catch {}
+    const { transport: _transport, ...event } = update;
+    internalDiagnostics?.emit({
+      type: "telemetry.exporter",
+      exporter: "diagnostics-prometheus",
+      ...event,
+    });
   };
 
   const service = {
@@ -789,11 +625,17 @@ export function createDiagnosticsPrometheusExporter() {
         ctx.logger.error("diagnostics-prometheus: internal diagnostics capability unavailable");
         return;
       }
-      const identity = isDiagnosticsEnabled(ctx.config)
-        ? ctx.internalDiagnostics?.getRuntimeIdentity?.()
+      logger = ctx.logger;
+      reserveMainGcHistograms(store);
+      const enabled = isDiagnosticsEnabled(ctx.config);
+      readTurnObjectCensus = enabled ? ctx.internalDiagnostics?.readTurnObjectCensus : undefined;
+      cleanup = enabled ? ctx.internalDiagnostics?.collectAgentCleanupMetrics?.() : undefined;
+      registry = enabled ? ctx.internalDiagnostics?.collectAgentRunRegistryMetrics?.() : undefined;
+      outboundHttp = enabled
+        ? ctx.internalDiagnostics?.collectOutboundHttpBodyMetrics?.()
         : undefined;
+      const identity = enabled ? ctx.internalDiagnostics?.getRuntimeIdentity?.() : undefined;
       if (identity) {
-        // Reserve one sample before event traffic; runtime identity must survive saturation.
         store.gauge(
           "openclaw_gateway_build_info",
           "Identity of the hosting process and its loaded build; not a health or exporter epoch.",
@@ -804,59 +646,260 @@ export function createDiagnosticsPrometheusExporter() {
           1,
         );
       }
-      unsubscribe = subscribe(
-        (event, metadata) => {
-          try {
-            recordDiagnosticEvent(store, event, metadata);
-          } catch (err) {
-            ctx.logger.error(
-              `diagnostics-prometheus: event handler failed (${event.type}): ${safeErrorMessage(err)}`,
+      subscriptions = [
+        cleanup?.stop,
+        registry?.stop,
+        outboundHttp?.stop,
+        ctx.internalDiagnostics?.onGatewayWorkMetrics?.((snapshot) => {
+          if (!snapshot) {
+            store.clearGauges("openclaw_sessions_active");
+            store.clearGauges("openclaw_gateway_active_work");
+            return;
+          }
+          for (const state of ["running", "queued"] as const) {
+            store.gauge(
+              "openclaw_sessions_active",
+              "Current active sessions in the Gateway session roster by run state.",
+              { state },
+              snapshot.sessions[state],
             );
           }
-        },
-        // Metrics do not consume logs; avoid enabling their diagnostic copy/formatting path.
-        { exclude: ["log.record"] },
-        { includePrivateData: false },
-      );
-      internalDiagnostics = ctx.internalDiagnostics as unknown as TrustedExporterDiagnosticsBridge;
-      reportExporterHealth({
+          for (const kind of ["agentRuns", "chatRuns", "queuedTurns"] as const) {
+            store.gauge(
+              "openclaw_gateway_active_work",
+              "Current Gateway work by owner; categories may overlap.",
+              { kind },
+              snapshot.work[kind],
+            );
+          }
+        }),
+        ctx.internalDiagnostics?.onGatewayWsMetrics?.(createGatewayWsMetricsRecorder(store)),
+        ctx.internalDiagnostics?.onWorkerRequestMetrics?.(
+          createWorkerRequestMetricsRecorder(store),
+        ),
+        ctx.internalDiagnostics?.onPluginMetrics?.({ record: store.plugin, retire: store.retire }),
+        subscribe(
+          (event, metadata) => {
+            try {
+              recordDiagnosticEvent(store, event, metadata);
+            } catch (err) {
+              ctx.logger.error(
+                `diagnostics-prometheus: event handler failed (${event.type}): ${safeErrorMessage(err)}`,
+              );
+            }
+          },
+          {
+            exclude: ["log.record", "worker.request", "gateway.ws.event"],
+            includePromptStats: false,
+          },
+          { includePrivateData: false },
+        ),
+      ];
+      internalDiagnostics = ctx.internalDiagnostics;
+      reportExporterStatus({
         signal: "metrics",
         transport: "prometheus-scrape",
-        status: "started",
-        reason: "configured",
-      });
-      internalDiagnostics.emit({
-        type: "telemetry.exporter",
-        exporter: "diagnostics-prometheus",
-        signal: "metrics",
         status: "started",
         reason: "configured",
       });
     },
     stop() {
-      unsubscribe?.();
-      unsubscribe = undefined;
-      reportExporterHealth({
+      for (const unsubscribe of subscriptions) {
+        unsubscribe?.();
+      }
+      subscriptions = [];
+      reportExporterStatus({
         signal: "metrics",
         transport: "prometheus-scrape",
         status: "dropped",
       });
-      internalDiagnostics?.emit({
-        type: "telemetry.exporter",
-        exporter: "diagnostics-prometheus",
-        signal: "metrics",
-        status: "dropped",
-      });
       internalDiagnostics = undefined;
+      cleanup = undefined;
+      registry = undefined;
+      outboundHttp = undefined;
+      readTurnObjectCensus = undefined;
       store.reset();
+      logger = undefined;
     },
   } satisfies OpenClawPluginService;
 
   return {
-    handler: createMetricsHandler(store),
-    render: () => renderPrometheusMetrics(store),
+    handler: createMetricsHandler(store, () => {
+      const settlement = cleanup?.read();
+      for (const {
+        step,
+        pending,
+        timeouts,
+        success,
+        rejection,
+        oldestSeconds,
+      } of settlement?.steps ?? []) {
+        store.gauge(
+          "openclaw_agent_cleanup_pending",
+          "Unsettled cleanup operations, including those past deadline.",
+          { step },
+          pending,
+        );
+        store.gauge(
+          "openclaw_agent_cleanup_oldest_pending_seconds",
+          "Oldest pending cleanup age in seconds (upper bound at overflow).",
+          { step },
+          oldestSeconds,
+        );
+        store.counterValue(
+          "openclaw_agent_cleanup_timeouts_total",
+          "Cleanup deadlines reached before settlement.",
+          { step },
+          timeouts,
+        );
+        const help = "Cleanup operations settled after their deadline.";
+        store.counterValue(
+          "openclaw_agent_cleanup_late_settlements_total",
+          help,
+          { step, outcome: "success" },
+          success,
+        );
+        store.counterValue(
+          "openclaw_agent_cleanup_late_settlements_total",
+          help,
+          { step, outcome: "rejection" },
+          rejection,
+        );
+      }
+      for (const { reason, sessions, messages } of settlement?.waits ?? []) {
+        store.gauge(
+          "openclaw_agent_cleanup_waiting_sessions",
+          "Sessions awaiting deferred transcript release.",
+          { reason },
+          sessions,
+        );
+        store.gauge(
+          "openclaw_agent_cleanup_waiting_messages",
+          "Messages at entry to current transcript release waits.",
+          { reason },
+          messages,
+        );
+      }
+      const snapshot = registry?.read();
+      if (snapshot) {
+        store.gauge(
+          "openclaw_agent_run_registry_contexts",
+          "Resident agent run registry contexts, including unowned entries.",
+          {},
+          snapshot.contexts,
+        );
+        store.gauge(
+          "openclaw_agent_run_registry_claims",
+          "Outstanding tracked agent run context claims.",
+          {},
+          snapshot.claims,
+        );
+        store.gauge(
+          "openclaw_agent_run_registry_queued_leases",
+          "Queued leases on resident agent run contexts.",
+          {},
+          snapshot.queuedLeases,
+        );
+        store.gauge(
+          "openclaw_agent_run_registry_deferred_clears",
+          "Resident agent run contexts awaiting claim release after a clear request.",
+          {},
+          snapshot.deferred,
+        );
+        store.gauge(
+          "openclaw_agent_run_registry_oldest_deferred_clear_seconds",
+          "Oldest pending clear age observed during collection, or zero when none.",
+          {},
+          snapshot.oldestDeferredSeconds,
+        );
+        store.counterValue(
+          "openclaw_agent_run_registry_installs_total",
+          "Agent run contexts installed, including replacements.",
+          {},
+          snapshot.installs,
+        );
+        store.counterValue(
+          "openclaw_agent_run_registry_replacements_total",
+          "Agent run contexts displaced by a new installation.",
+          {},
+          snapshot.replacements,
+        );
+        store.counterValue(
+          "openclaw_agent_run_registry_removals_total",
+          "Agent run contexts removed by clear or stale sweep.",
+          { reason: "clear" },
+          snapshot.clears,
+        );
+        store.counterValue(
+          "openclaw_agent_run_registry_removals_total",
+          "Agent run contexts removed by clear or stale sweep.",
+          { reason: "sweep" },
+          snapshot.sweeps,
+        );
+      }
+      for (const {
+        kind,
+        harness,
+        trigger,
+        outcome,
+        created,
+        finalized,
+        live,
+        liveSettled,
+      } of readTurnObjectCensus?.() ?? []) {
+        const labels = {
+          kind,
+          trigger,
+          ...(harness ? { harness } : {}),
+          ...(outcome ? { outcome } : {}),
+        };
+        store.gauge(
+          "openclaw_turn_objects_created",
+          "Turn objects registered in this process.",
+          labels,
+          created,
+        );
+        store.gauge(
+          "openclaw_turn_objects_finalized",
+          "Registered turn objects reported collected by the JavaScript runtime.",
+          labels,
+          finalized,
+        );
+        store.gauge(
+          "openclaw_turn_objects_live",
+          "Registered turn objects awaiting finalization.",
+          labels,
+          live,
+        );
+        store.gauge(
+          "openclaw_turn_objects_live_settled",
+          "Registered turn objects awaiting finalization more than ten minutes after settlement.",
+          labels,
+          liveSettled,
+        );
+      }
+      for (const row of outboundHttp?.read() ?? []) {
+        const labels = { family: row.family };
+        store.counterValue(
+          "openclaw_outbound_http_requests_total",
+          "Outbound Undici HTTP requests started, including redirect hops.",
+          labels,
+          row.requests,
+        );
+        store.counterValue(
+          "openclaw_outbound_http_body_bytes_total",
+          "Outbound Undici HTTP response body bytes received before content decoding.",
+          labels,
+          row.bytes,
+        );
+        store.counterValue(
+          "openclaw_outbound_http_body_chunks_total",
+          "Outbound Undici HTTP response body chunks delivered by the HTTP parser.",
+          labels,
+          row.chunks,
+        );
+      }
+    }),
     service,
   };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

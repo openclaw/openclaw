@@ -1,4 +1,3 @@
-// Matrix-owned event plans reconcile ambiguous sends through native transaction idempotency.
 import { createHash } from "node:crypto";
 import type {
   ChannelMessageUnknownSendContext,
@@ -17,8 +16,6 @@ import type { MatrixOutboundContent } from "./send/types.js";
 
 const DELIVERY_PLAN_VERSION = 1;
 const DELIVERY_PLAN_NAMESPACE = "outbound-delivery-plans";
-// Recovery exhausts its normal retry schedule within minutes. Keep a one-day
-// interruption cushion without retaining terminal message content for a year.
 const DELIVERY_PLAN_TTL_MS = 24 * 60 * 60 * 1000;
 
 class MatrixDeliveryPlanInvariantError extends Error {
@@ -40,6 +37,14 @@ type MatrixDeliveryIdentity = {
   partCount: number;
 };
 
+type MatrixDeliveryTarget = {
+  identity: MatrixDeliveryIdentity;
+  accountId?: string | null;
+  roomId: string;
+  transactionScopeId: string;
+  wireEventType: "m.room.message" | "m.room.encrypted";
+};
+
 type MatrixDeliveryPlan = {
   version: typeof DELIVERY_PLAN_VERSION;
   queueId: string;
@@ -50,7 +55,7 @@ type MatrixDeliveryPlan = {
   transactionScopeId: string;
   partIndex: number;
   partCount: number;
-  events: MatrixPreparedEvent[];
+  events: readonly MatrixPreparedEvent[];
 };
 
 function createDeliveryPlanStore() {
@@ -151,7 +156,7 @@ function isPlan(value: unknown): value is MatrixDeliveryPlan {
 function decodePlan(bytes: Uint8Array): MatrixDeliveryPlan {
   let value: unknown;
   try {
-    value = JSON.parse(new TextDecoder().decode(bytes));
+    value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   } catch {
     throw new MatrixDeliveryPlanInvariantError("Matrix durable delivery plan is invalid JSON");
   }
@@ -161,16 +166,7 @@ function decodePlan(bytes: Uint8Array): MatrixDeliveryPlan {
   return value;
 }
 
-function assertPlanIdentity(
-  plan: MatrixDeliveryPlan,
-  params: {
-    identity: MatrixDeliveryIdentity;
-    accountId?: string | null;
-    roomId: string;
-    transactionScopeId: string;
-    wireEventType: "m.room.message" | "m.room.encrypted";
-  },
-): void {
+function assertPlanIdentity(plan: MatrixDeliveryPlan, params: MatrixDeliveryTarget): void {
   if (
     plan.queueId !== params.identity.queueId ||
     plan.partIndex !== params.identity.partIndex ||
@@ -201,7 +197,7 @@ export function createMatrixPlannedEvents(params: {
   events: readonly Omit<MatrixPreparedEvent, "transactionId">[];
 }): MatrixPreparedEvent[] {
   return params.events.map((event, index) => ({
-    ...structuredClone(event),
+    ...event,
     transactionId: transactionId(params.identity, index),
   }));
 }
@@ -229,34 +225,24 @@ export function resolveMatrixDurableDeliveryIdentity(params: {
   };
 }
 
-export async function loadMatrixDeliveryPlan(params: {
-  identity: MatrixDeliveryIdentity;
-  accountId?: string | null;
-  roomId: string;
-  transactionScopeId: string;
-  wireEventType: "m.room.message" | "m.room.encrypted";
-}): Promise<MatrixDeliveryPlan | null> {
+export async function loadMatrixDeliveryPlan(
+  params: MatrixDeliveryTarget,
+): Promise<MatrixDeliveryPlan | null> {
   const entry = await createDeliveryPlanStore().lookup(planKey(params.identity));
   if (!entry) {
     return null;
   }
   const plan = decodePlan(entry.bytes);
-  if (planKey(plan) !== planKey(params.identity)) {
-    throw new MatrixDeliveryPlanInvariantError("Matrix durable delivery plan key is invalid");
-  }
   assertPlanIdentity(plan, params);
-  return structuredClone(plan);
+  return plan;
 }
 
-export async function persistMatrixDeliveryPlan(params: {
-  identity: MatrixDeliveryIdentity;
-  accountId?: string | null;
-  roomId: string;
-  transactionScopeId: string;
-  wireEventType: "m.room.message" | "m.room.encrypted";
-  events: readonly MatrixPreparedEvent[];
-  dispatch: MatrixMessageWireDispatch;
-}): Promise<MatrixDeliveryPlan> {
+export async function persistMatrixDeliveryPlan(
+  params: MatrixDeliveryTarget & {
+    events: readonly MatrixPreparedEvent[];
+    dispatch: MatrixMessageWireDispatch;
+  },
+): Promise<MatrixDeliveryPlan> {
   if (params.events.length === 0) {
     throw new Error("Matrix durable delivery plan must contain at least one event");
   }
@@ -270,31 +256,28 @@ export async function persistMatrixDeliveryPlan(params: {
     );
   }
   const partCount = requirePartCount(params.identity.partCount);
-  const events = params.events.map((event, index) => {
+  for (const [index, event] of params.events.entries()) {
     if (event.transactionId !== transactionId(params.identity, index)) {
       throw new MatrixDeliveryPlanInvariantError(
         "Matrix durable delivery plan has an invalid transaction identifier",
       );
     }
-    return structuredClone(event);
-  });
+  }
   const plan: MatrixDeliveryPlan = {
     version: DELIVERY_PLAN_VERSION,
     queueId: params.identity.queueId,
     accountId: params.accountId ?? "",
     roomId: params.roomId,
     wireEventType: params.wireEventType,
-    // Matrix idempotency includes the HTTP endpoint. Persist the SDK-selected
-    // prefix so an API-route change fails before replay reaches the homeserver.
     endpointPrefix: endpointPrefix(params.dispatch),
     transactionScopeId: params.transactionScopeId,
     partIndex: requireIndex(params.identity.partIndex, "part index"),
     partCount,
-    events,
+    events: params.events,
   };
+  const bytes = new TextEncoder().encode(JSON.stringify(plan));
   const store = createDeliveryPlanStore();
   await store.deleteExpired();
-  const bytes = new TextEncoder().encode(JSON.stringify(plan));
   if (await store.registerIfAbsent(planKey(params.identity), bytes, {})) {
     return plan;
   }
@@ -332,7 +315,9 @@ async function loadQueuePlans(queueId: string): Promise<MatrixDeliveryPlan[]> {
 function assertCompletePartTopology(plans: readonly MatrixDeliveryPlan[]): void {
   const partCount = plans[0]?.partCount;
   if (!partCount) {
-    throw new MatrixDeliveryPlanInvariantError("Matrix ambiguous delivery has no event plan");
+    throw new MatrixDeliveryPlanInvariantError(
+      "Matrix ambiguous delivery has no persisted event plan",
+    );
   }
   if (plans.some((plan) => plan.partCount !== partCount)) {
     throw new MatrixDeliveryPlanInvariantError(
@@ -340,12 +325,7 @@ function assertCompletePartTopology(plans: readonly MatrixDeliveryPlan[]): void 
     );
   }
   const storedParts = new Set(plans.map((plan) => plan.partIndex));
-  if (
-    storedParts.size !== partCount ||
-    Array.from({ length: partCount }, (_, partIndex) => partIndex).some(
-      (partIndex) => !storedParts.has(partIndex),
-    )
-  ) {
+  if (storedParts.size !== partCount) {
     throw new MatrixDeliveryPlanInvariantError(
       "Matrix ambiguous delivery has an incomplete event plan",
     );
@@ -372,11 +352,6 @@ export async function reconcileMatrixUnknownSend(
       );
     }
     const plans = await loadQueuePlans(ctx.queueId);
-    if (plans.length === 0) {
-      throw new MatrixDeliveryPlanInvariantError(
-        "Matrix ambiguous delivery has no persisted event plan",
-      );
-    }
     assertCompletePartTopology(plans);
     return await withResolvedMatrixSendClient(
       { cfg: ctx.cfg, accountId: ctx.accountId },
@@ -437,8 +412,6 @@ export async function reconcileMatrixUnknownSend(
     const retryable = !(error instanceof MatrixDeliveryPlanInvariantError);
     let cleanupError: unknown;
     if (!retryable) {
-      // Core terminally retires non-retryable reconciliation. Remove the plan
-      // here so a fail-closed Matrix verdict cannot retain payload content.
       try {
         await cleanupMatrixDeliveryPlans({ queueId: ctx.queueId });
       } catch (cleanupFailure) {

@@ -1,26 +1,19 @@
 import { randomUUID } from "node:crypto";
 
 const TRIGGER = "qa self yield follow-up";
-const RESTART_TRIGGER = "qa interrupted task restart";
-const RESTART_SESSION_PREFIX = "agent:qa:subagent:qa-restart-task-";
 const FOLLOW_UP_MESSAGE =
   "Subagent self yield qa remote job finished. Reply with only the exact marker.";
+const QA_SPAWNED_REPLY = "QA-SELF-YIELD-SPAWNED";
 const stateKey = Symbol.for("openclaw.qaSelfYieldFollowupState");
 
 function getState() {
   if (globalThis[stateKey]) {
     return globalThis[stateKey];
   }
-  let resolveFinalReply;
-  const finalReply = new Promise((resolve) => {
-    resolveFinalReply = resolve;
-  });
   return (globalThis[stateKey] = {
     childSessionKey: undefined,
-    finalReply,
     followUpRunId: undefined,
     kickoffRunId: undefined,
-    resolveFinalReply,
     yieldEntered: false,
     releaseYield: undefined,
   });
@@ -51,30 +44,6 @@ function writeJson(res, statusCode, body) {
 export default {
   id: "qa-self-yield-followup-subagent",
   register(api) {
-    api.registerHttpRoute({
-      path: "/qa/self-yield/restart",
-      auth: "gateway",
-      match: "exact",
-      gatewayRuntimeScopeSurface: "trusted-operator",
-      async handler(req, res) {
-        const sessionKey = new URL(req.url, "http://localhost").searchParams.get("sessionKey");
-        const task = sessionKey
-          ? api.runtime.tasks.runs
-              .bindSession({ sessionKey })
-              .list()
-              .find((candidate) => candidate.childSessionKey?.startsWith(RESTART_SESSION_PREFIX))
-          : undefined;
-        const flow = task?.flowId
-          ? api.runtime.tasks.flows.bindSession({ sessionKey }).get(task.flowId)
-          : undefined;
-        writeJson(res, 200, {
-          task,
-          flow,
-        });
-        return true;
-      },
-    });
-
     api.on("before_tool_call", async (event) => {
       if (event.toolName !== "sessions_yield") {
         return;
@@ -87,21 +56,9 @@ export default {
     });
 
     api.on("before_dispatch", async (event) => {
-      if (event.content.toLowerCase().includes(RESTART_TRIGGER)) {
-        const result = await api.runtime.subagent.run({
-          sessionKey: `${RESTART_SESSION_PREFIX}${randomUUID()}`,
-          message: "Code Mode restart wait QA check. Original prompt marker: KILL-RESTART-PROMPT.",
-          deliver: false,
-          completionDelivery: "current-requester",
-        });
-        return { handled: true, text: `QA-RESTART-TASK-SPAWNED ${result.runId}` };
-      }
       if (!event.content.toLowerCase().includes(TRIGGER)) {
         return undefined;
       }
-      // The kickoff reports its session key so the follow-up can target the same
-      // paused session. Adoption is keyed on that session; a fresh key would
-      // register an unrelated run instead of continuing this one.
       const childSessionKey = `agent:qa:subagent:qa-self-yield-${randomUUID()}`;
       getState().childSessionKey = childSessionKey;
       let result;
@@ -110,13 +67,10 @@ export default {
           sessionKey: childSessionKey,
           message: "Subagent self yield qa worker: pause until the remote job reports back.",
           deliver: false,
-          // Binds the requester to the operator turn that triggered this hook, so
-          // the announce this scenario waits for has a real audience to reach.
           completionDelivery: "current-requester",
         });
         getState().kickoffRunId = result.runId;
-        const finalReply = await getState().finalReply;
-        return { handled: true, text: finalReply };
+        return { handled: true, text: QA_SPAWNED_REPLY };
       } catch (error) {
         return {
           handled: true,
@@ -145,9 +99,6 @@ export default {
           return true;
         }
         try {
-          // Default delivery on purpose: a follow-up that named its own requester
-          // would opt into its own audience and run as a sibling, which is the
-          // path this proof must not take.
           const deadline = Date.now() + 15_000;
           while (!state.yieldEntered && Date.now() < deadline) {
             await new Promise((resolve) => {
@@ -206,9 +157,6 @@ export default {
             part?.type === "text" && typeof part.text === "string" ? [part.text] : [],
           )
           .at(-1);
-        if (terminal.status === "ok" && finalReply) {
-          state.resolveFinalReply(finalReply);
-        }
         writeJson(res, 200, {
           ok: terminal.status === "ok",
           kickoffRunId: state.kickoffRunId,

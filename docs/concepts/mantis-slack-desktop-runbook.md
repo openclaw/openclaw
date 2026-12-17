@@ -125,7 +125,7 @@ pnpm openclaw qa mantis slack-desktop-smoke \
 ```
 
 Use `--hydrate-mode prehydrated` only when the reused remote workspace already
-has `node_modules` and a built `dist/`. Mantis fails closed otherwise.
+has `node_modules` and a built `dist/`. Mantis refuses to run otherwise.
 
 Prove native Slack approval UI:
 
@@ -239,4 +239,4 @@ If Slack login expired, repair it in VNC on a kept lease and rerun with
 
 - [QA overview](/concepts/qa-e2e-automation)
 - [Slack channel](/channels/slack)
-- [Testing](/help/testing)
+- [Testing](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing.md)

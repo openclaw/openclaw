@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Explicit repository preparation; source composition never selects a workload.
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -51,8 +50,6 @@ function validateInputs(rootDir, workload) {
   const tracked = git(rootDir, ["ls-files", "-z"]).split("\0").filter(Boolean);
   let required = tracked;
   if (sparse) {
-    // Git interprets the repository-owned cone list. This helper has no profile
-    // parser and never changes checkout state.
     const definition = path.join(rootDir, ".openclaw/worktree-profiles/gateway");
     if (!fs.existsSync(definition)) {
       throw new Error(
@@ -87,8 +84,6 @@ function validateInputs(rootDir, workload) {
         FULL_TRANSITION,
     );
   }
-  // The package/build inventories below use the filesystem. Validate first so
-  // a missing tracked plugin cannot silently narrow the selected install.
   for (const file of [
     "package.json",
     "pnpm-workspace.yaml",
@@ -127,6 +122,9 @@ export async function createWorktreeSetupPlan({ rootDir, workload = "source", en
     }
     filters.add(pkg.name + "...");
     filters.add("./packages/*...");
+    if (fs.existsSync(path.join(rootDir, "ui/package.json"))) {
+      filters.add("./ui...");
+    }
     for (const entry of collectSourceCheckoutPluginBuildEntries({ cwd: rootDir, env })) {
       if (entry.hasPackageJson) {
         filters.add("./extensions/" + entry.id + "...");
@@ -214,12 +212,10 @@ async function executePreparation(rootDir, workload) {
   ) {
     throw new Error("Preparation requires a pnpm store on the same volume as the worktree.");
   }
-  // Do not trust a previously displayed plan as permission to prepare changed inputs.
   const current = await createWorktreeSetupPlan({ rootDir, workload });
   if (JSON.stringify(current) !== JSON.stringify(plan)) {
     throw new Error("Preparation inputs changed while checking the toolchain; retry.");
   }
-  // Toolchain probes can take time; reject output roots linked since the first check.
   validateOutputRoots();
   for (const step of [current.install, current.build]) {
     const spec =

@@ -1,5 +1,6 @@
 import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
 import { resolveFetch } from "openclaw/plugin-sdk/fetch-runtime";
+import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
 import {
   readProviderJsonObjectResponse,
   readResponseTextLimited,
@@ -71,13 +72,12 @@ export async function fetchPluralKitMessageInfo(params: {
       const text = await readResponseTextLimited(res, PLURALKIT_ERROR_BODY_LIMIT_BYTES).catch(
         () => "",
       );
-      const detail = text.trim() ? `: ${text.trim()}` : "";
+      const redacted = text.trim() ? redactToolPayloadText(text.trim()) : "";
+      const detail = redacted ? `: ${redacted}` : "";
       throw new Error(`PluralKit API failed (${res.status})${detail}`);
     }
     return (await readProviderJsonObjectResponse(res, "PluralKit message")) as PluralKitMessageInfo;
   } finally {
-    // Keep the deadline active through bounded error and JSON body reads; header-only
-    // coverage would leave a stalled response stream holding the inbound preflight.
     timeout.cleanup();
   }
 }

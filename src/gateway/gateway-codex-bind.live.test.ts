@@ -1,4 +1,3 @@
-// Codex bind live gateway tests verify bundled Codex plugin channel binding and outbound session routing.
 import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -28,6 +27,7 @@ import {
   getCliBackendPortBlock,
 } from "./gateway-cli-backend.live-helpers.js";
 import { restoreLiveEnv, snapshotLiveEnv, type LiveEnvSnapshot } from "./live-env-test-helpers.js";
+import { liveOpenAiApiKeyModels } from "./live-openai-models.test-support.js";
 import { startGatewayServer } from "./server.js";
 
 const LIVE = isLiveTestEnabled();
@@ -312,7 +312,6 @@ async function writeGatewayConfig(params: {
           [`${modelProvider}/${params.model}`]: { agentRuntime: { id: "codex" } },
         },
         skipBootstrap: true,
-        heartbeat: { every: "0m" },
         sandbox: { mode: "off" },
       },
     },
@@ -323,17 +322,7 @@ async function writeGatewayConfig(params: {
             order: { openai: ["openai:default"] },
           },
           secrets: { providers: { default: { source: "env" } } },
-          models: {
-            mode: "merge",
-            providers: {
-              openai: {
-                api: "openai-responses",
-                apiKey: { source: "env", provider: "default", id: "OPENAI_API_KEY" },
-                baseUrl: "https://api.openai.com/v1",
-                models: [],
-              },
-            },
-          },
+          models: liveOpenAiApiKeyModels(),
         }
       : {}),
   };
@@ -421,8 +410,6 @@ describeLive("gateway live (native Codex conversation binding)", () => {
         if (!apiKey) {
           throw new Error("API-key bind mode requires OPENAI_API_KEY.");
         }
-        // This isolated test database is removed in finally. Persisting the prepared key here
-        // avoids coupling the binding proof to the outer gateway's secret-snapshot lifecycle.
         saveAuthProfileStore(
           {
             version: 1,
@@ -438,8 +425,6 @@ describeLive("gateway live (native Codex conversation binding)", () => {
           resolveDefaultAgentDir({}),
         );
       }
-      // The live process imports against its original home before this test switches to
-      // an isolated state dir. Force gateway startup to materialize that exact store.
       clearSecretsRuntimeSnapshot();
       let server: Awaited<ReturnType<typeof startGatewayServer>> | undefined;
       let client: Awaited<ReturnType<typeof connectTestGatewayClient>> | undefined;
@@ -585,7 +570,6 @@ describeLive("gateway live (native Codex conversation binding)", () => {
           originatingAccountId: accountId,
           deliver: true,
         });
-        // Opaque binding targets have no agent transcript; verify the channel's delivered reply.
         const controlledTextReply = await waitForOutboundText({
           replies: outboundReplies,
           contains: textToken,

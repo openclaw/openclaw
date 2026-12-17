@@ -1,4 +1,3 @@
-// Workspace fixture writer commands for E2E scenarios.
 import fs from "node:fs";
 import path from "node:path";
 import { readPositiveIntEnv } from "../env-limits.mjs";
@@ -18,7 +17,6 @@ function writeOpenWebUiWorkspace() {
     path.join(workspace, "IDENTITY.md"),
     "# Identity\n\n- Name: OpenClaw\n- Purpose: Open WebUI Docker compatibility smoke test assistant.\n",
   );
-  fs.rmSync(path.join(workspace, ".openclaw", "workspace-state.json"), { force: true });
   fs.rmSync(path.join(workspace, "openclaw-workspace-state.json"), { force: true });
   fs.rmSync(path.join(workspace, "BOOTSTRAP.md"), { force: true });
 }
@@ -40,7 +38,6 @@ function assertAgentsDeleteResult([outputPath, agentsPath]) {
   try {
     parsed = JSON.parse(outputText);
   } catch {
-    // Parser messages and causes can echo input outside the approved diagnostic tail.
     throw new Error(
       `agents delete --json did not emit valid JSON: ${resolvedOutputPath}\nstdout tail=${readTextFileTail(
         resolvedOutputPath,

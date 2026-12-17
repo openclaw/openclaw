@@ -1,4 +1,3 @@
-/** Shared reply test harness with mocked agent/runtime dependencies and temp HOME isolation. */
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -9,27 +8,21 @@ import { withFastReplyConfig } from "./reply/get-reply-fast-path.test-support.js
 type ReplyRuntimeMocks = {
   runEmbeddedAgent: Mock;
   loadModelCatalog: Mock;
-  webAuthExists: Mock;
-  getWebAuthAgeMs: Mock;
-  readWebSelfId: Mock;
 };
 
 const replyRuntimeMockState = vi.hoisted(() => ({
   mocks: {
     runEmbeddedAgent: vi.fn(),
     loadModelCatalog: vi.fn(),
-    webAuthExists: vi.fn().mockResolvedValue(true),
-    getWebAuthAgeMs: vi.fn().mockReturnValue(120_000),
-    readWebSelfId: vi.fn().mockReturnValue({ e164: "+1999" }),
   } as ReplyRuntimeMocks,
 }));
 
-vi.mock("../agents/embedded-agent.js", () => ({
+vi.mock("../agents/embedded-agent.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/embedded-agent.js")>()),
   abortEmbeddedAgentRun: vi.fn().mockReturnValue(false),
   runEmbeddedAgent: (...args: unknown[]) => replyRuntimeMockState.mocks.runEmbeddedAgent(...args),
-  resolveEmbeddedSessionLane: (key: string) => `session:${key.trim() || "main"}`,
-  isEmbeddedAgentRunActive: vi.fn().mockReturnValue(false),
-  isEmbeddedAgentRunStreaming: vi.fn().mockReturnValue(false),
+  isSessionRunActive: vi.fn().mockReturnValue(false),
+  isSessionNativeAttemptStreaming: vi.fn().mockReturnValue(false),
 }));
 
 vi.mock("../agents/model-catalog.runtime.js", () => ({
@@ -43,58 +36,24 @@ vi.mock("../agents/auth-profiles/session-override.js", () => ({
   resolveSessionAuthSelection: vi.fn().mockResolvedValue(undefined),
 }));
 
-vi.mock("../commands-registry.runtime.js", () => ({
-  listChatCommands: () => [],
-}));
-
 vi.mock("../skills/discovery/chat-commands.runtime.js", () => ({
   prepareSkillCommandsForWorkspace: () => [],
 }));
 
-vi.mock("../plugins/runtime/runtime-web-channel-plugin.js", () => ({
-  webAuthExists: (...args: unknown[]) => replyRuntimeMockState.mocks.webAuthExists(...args),
-  getWebAuthAgeMs: (...args: unknown[]) => replyRuntimeMockState.mocks.getWebAuthAgeMs(...args),
-  readWebSelfId: (...args: unknown[]) => replyRuntimeMockState.mocks.readWebSelfId(...args),
-}));
-
-vi.mock("../agents/embedded-agent.runtime.js", () => ({
+vi.mock("../agents/embedded-agent.runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/embedded-agent.runtime.js")>()),
   abortEmbeddedAgentRun: vi.fn().mockReturnValue(false),
-  isEmbeddedAgentRunActive: vi.fn().mockReturnValue(false),
-  isEmbeddedAgentRunStreaming: vi.fn().mockReturnValue(false),
-  resolveActiveEmbeddedRunSessionId: vi.fn().mockReturnValue(undefined),
-  resolveEmbeddedSessionLane: (key: string) => `session:${key.trim() || "main"}`,
-  waitForEmbeddedAgentRunEnd: vi.fn(async () => undefined),
+  isSessionRunActive: vi.fn().mockReturnValue(false),
+  isSessionNativeAttemptStreaming: vi.fn().mockReturnValue(false),
+  resolveActiveSessionRunId: vi.fn().mockReturnValue(undefined),
+  waitForSessionRunEnd: vi.fn(async () => undefined),
 }));
 
-vi.mock("./reply/agent-runner.runtime.js", () => ({
-  runReplyAgent: async (params: {
-    commandBody: string;
-    followupRun: {
-      prompt: string;
-      run: {
-        agentDir: string;
-        agentId: string;
-        config: unknown;
-        execOverrides?: unknown;
-        inputProvenance?: unknown;
-        messageProvider?: string;
-        model: string;
-        ownerNumbers?: string[];
-        provider: string;
-        reasoningLevel?: unknown;
-        senderIsOwner?: boolean;
-        sessionFile: string;
-        sessionId: string;
-        sessionKey: string;
-        skillsSnapshot?: unknown;
-        thinkLevel?: unknown;
-        timeoutMs?: number;
-        verboseLevel?: unknown;
-        workspaceDir: string;
-        bashElevated?: unknown;
-      };
-    };
-  }) => {
+vi.mock("./reply/agent-runner-run.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./reply/agent-runner-run.js")>()),
+  runReplyAgent: async (
+    params: Parameters<typeof import("./reply/agent-runner-run.js").runReplyAgent>[0],
+  ) => {
     const result = await replyRuntimeMockState.mocks.runEmbeddedAgent({
       prompt: params.followupRun.prompt || params.commandBody,
       agentDir: params.followupRun.run.agentDir,
@@ -122,7 +81,6 @@ vi.mock("./reply/agent-runner.runtime.js", () => ({
   },
 }));
 
-/** Creates a per-test HOME fixture and restores environment variables after each case. */
 export function createTempHomeHarness(options: { prefix: string; beforeEachCase?: () => void }) {
   let fixtureRoot = "";
   let caseId = 0;
@@ -164,7 +122,6 @@ export function createTempHomeHarness(options: { prefix: string; beforeEachCase?
   return { withTempHome };
 }
 
-/** Builds a minimal reply config rooted in a temp HOME fixture. */
 export function makeReplyConfig(home: string) {
   return withFastReplyConfig({
     agents: {
@@ -182,23 +139,17 @@ export function makeReplyConfig(home: string) {
   });
 }
 
-/** Creates fresh runtime mocks for reply tests. */
 export function createReplyRuntimeMocks(): ReplyRuntimeMocks {
   return {
     runEmbeddedAgent: vi.fn(),
     loadModelCatalog: vi.fn(),
-    webAuthExists: vi.fn().mockResolvedValue(true),
-    getWebAuthAgeMs: vi.fn().mockReturnValue(120_000),
-    readWebSelfId: vi.fn().mockReturnValue({ e164: "+1999" }),
   };
 }
 
-/** Installs runtime mocks into the hoisted Vitest module state. */
 export function installReplyRuntimeMocks(mocks: ReplyRuntimeMocks) {
   replyRuntimeMockState.mocks = mocks;
 }
 
-/** Resets mock call history and default model catalog responses. */
 export function resetReplyRuntimeMocks(mocks: ReplyRuntimeMocks) {
   mocks.runEmbeddedAgent.mockClear();
   mocks.loadModelCatalog.mockClear();
@@ -207,7 +158,6 @@ export function resetReplyRuntimeMocks(mocks: ReplyRuntimeMocks) {
   ]);
 }
 
-/** Builds the minimal embedded-agent text result consumed by reply tests. */
 export function makeEmbeddedTextResult(text: string) {
   return {
     payloads: [{ text }],

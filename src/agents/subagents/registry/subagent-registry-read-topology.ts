@@ -1,5 +1,29 @@
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
-import { latestSubagentRun, recordLatestSubagentRun } from "./subagent-run-generation.js";
+import {
+  compareSubagentRunGeneration,
+  latestSubagentRun,
+  recordLatestSubagentRun,
+} from "./subagent-run-generation.js";
+
+const NO_DESCENDANTS: readonly never[] = Object.freeze([]);
+
+type RunMembership = {
+  keys: string[];
+  snapshotPosition: number | undefined;
+  controllerPosition: number | undefined;
+  swarmPosition: number | undefined;
+  memoryPosition: number | undefined;
+  memoryChildKey: string | undefined;
+};
+type PositionKey = Exclude<keyof RunMembership, "keys" | "memoryChildKey">;
+
+function updateIndex<T>(index: Map<string, T>, key: string, value: T | undefined): void {
+  if (value === undefined) {
+    index.delete(key);
+  } else {
+    index.set(key, value);
+  }
+}
 
 export function resolveControllerSessionKey(
   entry: Pick<SubagentRunReadRecord, "controllerSessionKey" | "requesterSessionKey">,
@@ -7,7 +31,6 @@ export function resolveControllerSessionKey(
   return entry.controllerSessionKey?.trim() || entry.requesterSessionKey;
 }
 
-/** Mutable membership belongs to the resident index; query windows own time and liveness. */
 export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(params: {
   runs: Map<string, T>;
   inMemoryRuns?: Iterable<T>;
@@ -19,10 +42,26 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
   const runsByControllerSessionKey = new Map<string, T[]>();
   const swarmRunsByRequesterSessionKey = new Map<string, T[]>();
   const latestRunByRequesterAndChildSessionKey = new Map<string, Map<string, T>>();
+  const descendantsBySessionKey = new Map<string, readonly string[]>();
+  let revision = {};
   const snapshotRunsByChildSessionKey = new Map<string, T[]>();
   const memoryRunsByChildSessionKey = new Map<string, T[]>();
-  const memoryChildKeys = new Map<string, string>();
-  const runKeys = new Map<string, string[]>();
+  const memberships = new Map<string, RunMembership>();
+  const membershipFor = (runId: string): RunMembership => {
+    let membership = memberships.get(runId);
+    if (!membership) {
+      membership = {
+        keys: [],
+        snapshotPosition: undefined,
+        controllerPosition: undefined,
+        swarmPosition: undefined,
+        memoryPosition: undefined,
+        memoryChildKey: undefined,
+      };
+      memberships.set(runId, membership);
+    }
+    return membership;
+  };
   const groupingKeys = (entry: T) => [
     entry.childSessionKey.trim(),
     resolveControllerSessionKey(entry),
@@ -31,46 +70,52 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
   ];
   const updateBucket = (
     index: Map<string, T[]>,
+    positionKey: PositionKey,
     key: string,
     runId: string,
     entry?: T,
-    replace = true,
   ) => {
     if (!key) {
       return;
     }
-    const rows = index.get(key) ?? [];
-    const position = replace ? rows.findIndex((row) => row.runId === runId) : -1;
-    if (position >= 0) {
-      rows.splice(position, 1, ...(entry ? [entry] : []));
+    let rows = index.get(key) ?? [];
+    if (index === snapshotRunsByChildSessionKey && runsByChildSessionKey.get(key) === rows) {
+      rows = rows.slice();
+    }
+    const membership = membershipFor(runId);
+    const position = membership[positionKey];
+    if (position !== undefined) {
+      if (entry) {
+        rows[position] = entry;
+      } else {
+        rows.splice(position, 1);
+        membership[positionKey] = undefined;
+        for (let next = position; next < rows.length; next++) {
+          memberships.get(rows[next]!.runId)![positionKey] = next;
+        }
+      }
     } else if (entry) {
+      membership[positionKey] = rows.length;
       rows.push(entry);
     }
-    if (rows.length) {
-      index.set(key, rows);
-    } else {
-      index.delete(key);
-    }
+    updateIndex(index, key, rows.length ? rows : undefined);
   };
-
-  for (const entry of params.inMemoryRuns ?? []) {
-    const childSessionKey = entry.childSessionKey.trim();
-    memoryChildKeys.set(entry.runId, childSessionKey);
-    updateBucket(memoryRunsByChildSessionKey, childSessionKey, entry.runId, entry, false);
-    if (!childSessionKey) {
-      continue;
-    }
-    recordLatestSubagentRun(inMemoryDisplayByChildSessionKey, childSessionKey, entry);
-  }
 
   const inputs = {
     runs,
-    inMemoryRuns: new Set(inMemoryDisplayByChildSessionKey.values()),
+    inMemoryRuns: new Set<T>(),
   };
+  const groups = [
+    [snapshotRunsByChildSessionKey, "snapshotPosition"],
+    [runsByControllerSessionKey, "controllerPosition"],
+    [swarmRunsByRequesterSessionKey, "swarmPosition"],
+  ] as const;
   function patch(
     changes: ReadonlyMap<string, T | undefined>,
     inMemoryChanges: ReadonlyMap<string, T | undefined>,
-  ): void {
+  ): { affected: Iterable<string>; membershipChanged: boolean } {
+    revision = {};
+    let membershipChanged = false;
     const affected = new Map<string, Set<string>>();
     const touch = (child: string) => {
       if (child && !affected.has(child)) {
@@ -78,58 +123,63 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
           child,
           new Set(
             (snapshotRunsByChildSessionKey.get(child) ?? []).map(
-              (entry) => runKeys.get(entry.runId)?.[3] ?? entry.requesterSessionKey,
+              (entry) => memberships.get(entry.runId)?.keys[3] ?? entry.requesterSessionKey,
             ),
           ),
         );
       }
     };
-    const groups = [
-      snapshotRunsByChildSessionKey,
-      runsByControllerSessionKey,
-      swarmRunsByRequesterSessionKey,
-    ];
     for (const [runId, entry] of changes) {
-      const previous = runKeys.get(runId) ?? [];
+      const membership = membershipFor(runId);
+      const previous = membership.keys;
       const next = entry ? groupingKeys(entry) : [];
+      const previousPosition = membership.snapshotPosition;
+      const observed =
+        previousPosition === undefined
+          ? undefined
+          : snapshotRunsByChildSessionKey.get(previous[0] ?? "")?.[previousPosition];
+      if (
+        !observed ||
+        !entry ||
+        compareSubagentRunGeneration(observed, entry) !== 0 ||
+        previous.some((key, position) => key !== next[position])
+      ) {
+        descendantsBySessionKey.clear();
+        membershipChanged = true;
+      }
       touch(previous[0] ?? "");
       touch(next[0] ?? "");
-      groups.forEach((index, position) => {
+      groups.forEach(([index, positionKey], position) => {
         if (previous[position] && previous[position] !== next[position]) {
-          updateBucket(index, previous[position], runId);
+          updateBucket(index, positionKey, previous[position], runId);
         }
-        updateBucket(
-          index,
-          next[position] ?? "",
-          runId,
-          entry,
-          previous[position] === next[position],
-        );
+        updateBucket(index, positionKey, next[position] ?? "", runId, entry);
       });
+      membership.keys = next;
       if (entry) {
-        // Initialization reads the caller's Map; only patches write new facts.
         if (changes !== runs) {
           runs.set(runId, entry);
         }
-        runKeys.set(runId, next);
       } else {
         runs.delete(runId);
-        runKeys.delete(runId);
+        if (membership.memoryChildKey === undefined) {
+          memberships.delete(runId);
+        }
       }
     }
     for (const [runId, entry] of inMemoryChanges) {
-      const previous = memoryChildKeys.get(runId) ?? "";
+      const membership = membershipFor(runId);
+      const previous = membership.memoryChildKey ?? "";
       const next = entry?.childSessionKey.trim() ?? "";
       touch(previous);
       touch(next);
       if (previous !== next) {
-        updateBucket(memoryRunsByChildSessionKey, previous, runId);
+        updateBucket(memoryRunsByChildSessionKey, "memoryPosition", previous, runId);
       }
-      updateBucket(memoryRunsByChildSessionKey, next, runId, entry, previous === next);
-      if (entry) {
-        memoryChildKeys.set(runId, next);
-      } else {
-        memoryChildKeys.delete(runId);
+      updateBucket(memoryRunsByChildSessionKey, "memoryPosition", next, runId, entry);
+      membership.memoryChildKey = entry ? next : undefined;
+      if (!entry && !membership.keys.length) {
+        memberships.delete(runId);
       }
     }
     for (const [child, previousRequesters] of affected) {
@@ -149,18 +199,13 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
         [inMemoryDisplayByChildSessionKey, memory],
         [latestRunsByChildSessionKey, latest],
       ] as const) {
-        if (entry) {
-          index.set(child, entry);
-        } else {
-          index.delete(child);
-        }
+        updateIndex(index, child, entry);
       }
-      const candidates = [...new Set([...rows, ...(memory ? [memory] : [])])];
-      if (candidates.length) {
-        runsByChildSessionKey.set(child, candidates);
-      } else {
-        runsByChildSessionKey.delete(child);
+      const candidates = memory && !rows.includes(memory) ? [...rows, memory] : rows;
+      if (candidates !== rows && runsByChildSessionKey.get(child) === rows) {
+        snapshotRunsByChildSessionKey.set(child, rows.slice());
       }
+      updateIndex(runsByChildSessionKey, child, candidates.length ? candidates : undefined);
       const byRequester = new Map<string, T>();
       for (const row of rows) {
         if (row.requesterSessionKey) {
@@ -171,33 +216,56 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
         const children =
           latestRunByRequesterAndChildSessionKey.get(requester) ?? new Map<string, T>();
         const entry = byRequester.get(requester);
-        if (entry) {
-          children.set(child, entry);
-        } else {
-          children.delete(child);
+        updateIndex(children, child, entry);
+        updateIndex(
+          latestRunByRequesterAndChildSessionKey,
+          requester,
+          children.size ? children : undefined,
+        );
+      }
+    }
+    return { affected: affected.keys(), membershipChanged };
+  }
+  patch(runs, new Map(Array.from(params.inMemoryRuns ?? [], (entry) => [entry.runId, entry])));
+  function getDescendantKeys(rootSessionKey: string): readonly string[] {
+    const root = rootSessionKey.trim();
+    if (!latestRunByRequesterAndChildSessionKey.has(root)) {
+      return NO_DESCENDANTS;
+    }
+    const cached = descendantsBySessionKey.get(root);
+    if (cached) {
+      return cached;
+    }
+    const pending = [root];
+    const visited = new Set(pending);
+    for (const requester of pending) {
+      for (const [childSessionKey, entry] of latestRunByRequesterAndChildSessionKey.get(
+        requester,
+      ) ?? []) {
+        if (latestRunsByChildSessionKey.get(childSessionKey) !== entry) {
+          continue;
         }
-        if (children.size) {
-          latestRunByRequesterAndChildSessionKey.set(requester, children);
-        } else {
-          latestRunByRequesterAndChildSessionKey.delete(requester);
+        if (!visited.has(childSessionKey)) {
+          visited.add(childSessionKey);
+          pending.push(childSessionKey);
         }
       }
     }
-  }
-  patch(runs, new Map());
-  for (const [key, entry] of inMemoryDisplayByChildSessionKey) {
-    if (!runsByChildSessionKey.has(key)) {
-      runsByChildSessionKey.set(key, [entry]);
-    }
+    const descendants = Object.freeze(pending.slice(1));
+    descendantsBySessionKey.set(root, descendants);
+    return descendants;
   }
   return {
     inputs,
+    get revision() {
+      return revision;
+    },
+    getDescendantKeys,
     inMemoryDisplayByChildSessionKey,
     runsByChildSessionKey,
     latestRunsByChildSessionKey,
     runsByControllerSessionKey,
     swarmRunsByRequesterSessionKey,
-    latestRunByRequesterAndChildSessionKey,
     patch,
   };
 }

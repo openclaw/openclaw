@@ -1,7 +1,7 @@
 import { backup, DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { setSqliteBusyTimeout } from "../src/infra/sqlite-busy-timeout.js";
-import { withStateSchemaFence } from "../src/infra/state-database-coordinator.js";
+import { withStateDatabaseSchemaMaintenance } from "../src/infra/state-database-maintenance.js";
 import { readUpdateRunDriver, type UpdateRunDriver } from "../src/infra/update-run-driver.js";
 import { createUpdateRun, finishUpdateRun } from "../src/infra/update-run-ledger.js";
 import { ABANDONED_UPDATE_RUN_MS } from "../src/infra/update-run-timeouts.js";
@@ -24,7 +24,6 @@ async function createPublicationInstance(name: string) {
     name,
     config: { update: { checkOnStart: false, auto: { enabled: false } } },
     env: {
-      // Exercise the production lifecycle lock and watcher, both disabled by test defaults.
       VITEST: undefined,
       VITEST_POOL_ID: undefined,
       VITEST_WORKER_ID: undefined,
@@ -43,7 +42,6 @@ function seedDeferredState(instance: OpenClawTestInstance, terminal: boolean) {
   try {
     const run = createUpdateRun({ trigger: "cli", before: { version: "2026.9.2" } }, options);
     const now = Date.now();
-    // Migration content is already committed; the runner suite proves the v15 rebuild itself.
     db.prepare(`INSERT INTO config_machine_state (state_key, value_json, updated_at_ms)
       VALUES ('state.schema.contentVersion', ?, ?)`).run(
       String(OPENCLAW_STATE_SCHEMA_VERSION),
@@ -147,11 +145,10 @@ function readSchemaVersions(db: DatabaseSync) {
 }
 
 function expectGatewayOwnsState(instance: OpenClawTestInstance, databasePath: string) {
-  // Windows places lifecycle coordinators under the child's isolated home directory.
   withEnv({ HOME: instance.env.HOME, USERPROFILE: instance.env.USERPROFILE }, () =>
-    expect(() => withStateSchemaFence({ databasePath }, () => "unexpected authority")).toThrow(
-      "another Gateway owns that state directory",
-    ),
+    expect(() =>
+      withStateDatabaseSchemaMaintenance({ databasePath }, () => "unexpected authority"),
+    ).toThrow("another Gateway owns that state directory"),
   );
 }
 
@@ -166,7 +163,6 @@ describe("Gateway external shared-state ownership", () => {
       }
       const { databasePath, runId } = seedInactiveUpdateRun(instance, {
         ageMs: ABANDONED_UPDATE_RUN_MS + 60_000,
-        // A live PID with a different start identity positively proves PID reuse.
         driver: {
           ...currentDriver,
           startIdentity: currentDriver.startIdentity === "0" ? "1" : "0",
@@ -268,7 +264,6 @@ describe("Gateway external shared-state ownership", () => {
       }
       await expectGatewayStillServing(instance, child);
 
-      // These synthetic drivers complete their own work before operator repair.
       for (const run of [live, recent]) {
         finishUpdateRun(
           run.runId,
@@ -409,7 +404,6 @@ describe("Gateway external shared-state ownership", () => {
       const writer = new DatabaseSync(databasePath);
       try {
         setSqliteBusyTimeout(writer, OPENCLAW_SQLITE_BUSY_TIMEOUT_MS);
-        // Deliver an aged terminal fixture through a separate connection, like the old CLI.
         writer
           .prepare(`UPDATE update_runs SET status = 'succeeded', phase = 'finished',
           finished_at_ms = ?, updated_at_ms = ? WHERE run_id = ?`)
@@ -418,7 +412,6 @@ describe("Gateway external shared-state ownership", () => {
         writer.close();
       }
 
-      // Only bare SQLite reads follow: runner opens or CLI activity would conceal a broken timer.
       let publishedBeforeDeadline = false;
       await expect
         .poll(
@@ -518,7 +511,13 @@ describe("Gateway external shared-state ownership", () => {
       ]);
       expect(conflictingClaim.code).toBe(1);
       expect(JSON.parse(conflictingClaim.stdout)).toMatchObject({
-        error: expect.stringContaining("already claimed by external manager gateway-supervisor"),
+        ok: false,
+        error: {
+          type: "cli_error",
+          message: expect.stringContaining(
+            "already claimed by external manager gateway-supervisor",
+          ),
+        },
       });
 
       delete instance.env.OPENCLAW_SUPERVISOR_MODE;

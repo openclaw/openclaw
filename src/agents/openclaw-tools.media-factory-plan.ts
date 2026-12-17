@@ -10,13 +10,16 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { listProfilesForProvider } from "./auth-profiles/profile-list.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { resolveUsableCustomProviderApiKey } from "./model-auth-provider-config.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.js";
+import type { SandboxFsBridge } from "./sandbox/fs-bridge.js";
 import { createToolPolicyMatcher, isToolAllowedByPolicyName } from "./tool-policy-match.js";
 import {
   DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY,
   expandShippedCoreToolPolicyNames,
   readToolAllowlistIntersection,
 } from "./tool-policy.js";
+import { resolveCatalogVisionDefaultModel } from "./tools/image-tool.helpers.js";
 import {
   hasSnapshotCapabilityAvailability,
   hasSnapshotCapabilityProviderAvailability,
@@ -24,9 +27,6 @@ import {
   loadCapabilityMetadataSnapshot,
 } from "./tools/manifest-capability-availability.js";
 
-/**
- * Plans optional media-tool factory registration from config, policy, capabilities, and auth.
- */
 type OptionalMediaToolFactoryPlan = {
   imageGenerate: boolean;
   videoGenerate: boolean;
@@ -34,39 +34,23 @@ type OptionalMediaToolFactoryPlan = {
   pdf: boolean;
 };
 
-type ToolModelConfig = { primary?: string; fallbacks?: string[] };
+type MediaToolSandboxFacts = {
+  sandboxed?: boolean;
+  sandboxRoot?: string;
+  sandboxFsBridge?: SandboxFsBridge;
+};
 
-function coerceFactoryToolModelConfig(model?: AgentModelConfig): ToolModelConfig {
-  const primary = resolveAgentModelPrimaryValue(model);
-  const fallbacks = resolveAgentModelFallbackValues(model);
-  return {
-    ...(primary?.trim() ? { primary: primary.trim() } : {}),
-    ...(fallbacks.length > 0 ? { fallbacks } : {}),
-  };
+function lacksSandboxFilesystem(params: MediaToolSandboxFacts): boolean {
+  return params.sandboxed === true && !(params.sandboxRoot && params.sandboxFsBridge);
 }
 
-function hasToolModelConfig(model: ToolModelConfig | undefined): boolean {
+function hasExplicitToolModelConfig(model: AgentModelConfig | undefined): boolean {
   return Boolean(
-    model?.primary?.trim() || (model?.fallbacks ?? []).some((entry) => entry.trim().length > 0),
+    resolveAgentModelPrimaryValue(model)?.trim() ||
+    resolveAgentModelFallbackValues(model).some((entry) => entry.trim().length > 0),
   );
 }
 
-function hasExplicitToolModelConfig(modelConfig: AgentModelConfig | undefined): boolean {
-  return hasToolModelConfig(coerceFactoryToolModelConfig(modelConfig));
-}
-
-function hasExplicitImageModelConfig(config: OpenClawConfig | undefined): boolean {
-  return hasExplicitToolModelConfig(config?.agents?.defaults?.imageModel);
-}
-
-function hasExplicitPdfModelConfig(config: OpenClawConfig | undefined): boolean {
-  return (
-    hasExplicitToolModelConfig(config?.agents?.defaults?.pdfModel) ||
-    hasExplicitImageModelConfig(config)
-  );
-}
-
-/** Returns true only when an allowlist explicitly enables the requested tool. */
 export function isToolExplicitlyAllowedByFactoryPolicy(params: {
   toolName: string;
   allowlist?: string[];
@@ -79,7 +63,7 @@ export function isToolExplicitlyAllowedByFactoryPolicy(params: {
   const deny = expandShippedCoreToolPolicyNames(params.denylist);
   return restrictions.every(
     (allow) =>
-      allow.some((entry) => typeof entry === "string" && entry.trim().length > 0) &&
+      allow.some((entry) => entry.trim().length > 0) &&
       isToolAllowedByPolicyName(params.toolName, {
         allow: expandShippedCoreToolPolicyNames(allow),
         deny,
@@ -87,42 +71,41 @@ export function isToolExplicitlyAllowedByFactoryPolicy(params: {
   );
 }
 
-/** Merges factory policy lists while preserving stable unique entries. */
 export function mergeFactoryPolicyList(
   ...lists: Array<string[] | undefined>
 ): string[] | undefined {
-  const merged = lists.flatMap((list) => (Array.isArray(list) ? list : []));
+  const merged = lists.flatMap((list) => list ?? []);
   return merged.length > 0 ? uniqueStrings(merged) : undefined;
 }
 
 function mergeBuiltInFactoryAllowlist(...lists: Array<string[] | undefined>): string[] | undefined {
   const allowlist = mergeFactoryPolicyList(...lists);
-  if (
-    !allowlist?.some(
-      (entry) => typeof entry === "string" && entry.trim() === DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY,
-    )
-  ) {
+  if (!allowlist?.some((entry) => entry.trim() === DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY)) {
     return allowlist;
   }
   const withoutDefaultPluginMarker = allowlist.filter(
-    (entry) => typeof entry !== "string" || entry.trim() !== DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY,
+    (entry) => entry.trim() !== DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY,
   );
   return uniqueStrings(["*", ...withoutDefaultPluginMarker]);
 }
 
-/** Returns whether the image understanding tool can be constructed for this agent context. */
-export function resolveImageToolFactoryAvailable(params: {
-  config?: OpenClawConfig;
-  agentDir?: string;
-  workspaceDir?: string;
-  modelHasVision?: boolean;
-  authStore?: AuthProfileStore;
-  preparedModelRuntime?: PreparedModelRuntimeSnapshot;
-}): boolean {
-  if (!params.agentDir?.trim()) {
+export function resolveImageToolFactoryAvailable(
+  params: MediaToolSandboxFacts & {
+    config?: OpenClawConfig;
+    agentDir?: string;
+    workspaceDir?: string;
+    modelHasVision?: boolean;
+    authStore?: AuthProfileStore;
+    preparedModelRuntime?: PreparedModelRuntimeSnapshot;
+  },
+): boolean {
+  if (!params.agentDir?.trim() || lacksSandboxFilesystem(params)) {
     return false;
   }
-  if (params.modelHasVision || hasExplicitImageModelConfig(params.config)) {
+  if (
+    params.modelHasVision ||
+    hasExplicitToolModelConfig(params.config?.agents?.defaults?.imageModel)
+  ) {
     return true;
   }
   const snapshot =
@@ -158,91 +141,104 @@ export function resolveImageToolFactoryAvailable(params: {
       snapshot,
       authStore: params.authStore,
       preparedProviders,
+      catalogVisionProvider: resolveCatalogVisionDefaultModel(
+        params.config,
+        params.preparedModelRuntime,
+      )?.provider,
     })
   );
 }
 
-function hasConfiguredVisionModelAuthSignal(params: {
+type VisionProviderAuthParams = {
   config?: OpenClawConfig;
   snapshot: Pick<PluginMetadataSnapshot, "index" | "plugins">;
   authStore?: AuthProfileStore;
   preparedProviders?: NonNullable<
     PreparedModelRuntimeSnapshot["mediaCapabilityProviders"]
   >["mediaUnderstandingProviders"];
-}): boolean {
-  const providers = params.config?.models?.providers;
-  if (!providers || typeof providers !== "object") {
-    return false;
+};
+
+function hasConfiguredVisionModelAuthSignal(
+  params: VisionProviderAuthParams & { catalogVisionProvider?: string },
+): boolean {
+  const providerIds = Object.entries(params.config?.models?.providers ?? {})
+    .filter(([, providerConfig]) =>
+      providerConfig?.models?.some((model) => model.input?.includes("image")),
+    )
+    .map(([providerId]) => providerId);
+  if (params.catalogVisionProvider) {
+    providerIds.push(params.catalogVisionProvider);
   }
-  for (const [providerId, providerConfig] of Object.entries(providers)) {
-    if (
-      !providerConfig?.models?.some(
-        (model) => Array.isArray(model?.input) && model.input.includes("image"),
-      )
-    ) {
-      continue;
-    }
-    const profileIds = params.authStore
-      ? listProfilesForProvider(params.authStore, providerId)
-      : [];
-    const hasDirectProfile = profileIds.some(
-      (profileId) => params.authStore?.profiles[profileId]?.type === "api_key",
-    );
-    const hasEnv = hasSnapshotProviderEnvAvailability({
-      snapshot: params.snapshot,
-      providerId,
-      config: params.config,
-    });
-    const needsPreparedCodex =
-      normalizeMediaProviderId(providerId) === "openai" &&
-      profileIds.length > 0 &&
-      !hasDirectProfile &&
-      !hasEnv;
-    if (
-      needsPreparedCodex &&
-      params.preparedProviders !== undefined &&
-      !findCapabilityProviderById({
-        providers: params.preparedProviders,
-        providerId: "codex",
-        normalizeProviderId: normalizeMediaProviderId,
-      })?.capabilities?.includes("image")
-    ) {
-      continue;
-    }
-    if (profileIds.length > 0 || hasEnv) {
-      return true;
-    }
-  }
-  return false;
+  return providerIds.some((providerId) => hasVisionProviderAuthSignal(providerId, params));
 }
 
-/** Resolves which optional media tools should be created for the current tool factory call. */
-export function resolveOptionalMediaToolFactoryPlan(params: {
+function hasVisionProviderAuthSignal(
+  providerId: string,
+  params: VisionProviderAuthParams,
+): boolean {
+  const profileIds = params.authStore ? listProfilesForProvider(params.authStore, providerId) : [];
+  const hasDirectProfile = profileIds.some(
+    (profileId) => params.authStore?.profiles[profileId]?.type === "api_key",
+  );
+  const hasEnv = hasSnapshotProviderEnvAvailability({
+    snapshot: params.snapshot,
+    providerId,
+    config: params.config,
+  });
+  const needsPreparedCodex =
+    normalizeMediaProviderId(providerId) === "openai" &&
+    profileIds.length > 0 &&
+    !hasDirectProfile &&
+    !hasEnv;
+  if (
+    needsPreparedCodex &&
+    params.preparedProviders !== undefined &&
+    !findCapabilityProviderById({
+      providers: params.preparedProviders,
+      providerId: "codex",
+      normalizeProviderId: normalizeMediaProviderId,
+    })?.capabilities?.includes("image")
+  ) {
+    return false;
+  }
+  return Boolean(
+    profileIds.length > 0 ||
+    hasEnv ||
+    resolveUsableCustomProviderApiKey({
+      cfg: params.config,
+      provider: providerId,
+      authStore: params.authStore,
+    }),
+  );
+}
+
+export function createBuiltInToolFactoryPolicyMatcher(params: {
   config?: OpenClawConfig;
-  workspaceDir?: string;
-  authStore?: AuthProfileStore;
   toolAllowlist?: string[];
   toolDenylist?: string[];
-  preparedModelRuntime?: PreparedModelRuntimeSnapshot;
-}): OptionalMediaToolFactoryPlan {
+}) {
+  const allow = mergeBuiltInFactoryAllowlist(params.config?.tools?.allow, params.toolAllowlist);
+  const deny = mergeFactoryPolicyList(params.config?.tools?.deny, params.toolDenylist);
+  return createToolPolicyMatcher({ allow, deny });
+}
+
+export function resolveOptionalMediaToolFactoryPlan(
+  params: MediaToolSandboxFacts & {
+    config?: OpenClawConfig;
+    workspaceDir?: string;
+    authStore?: AuthProfileStore;
+    toolAllowlist?: string[];
+    toolDenylist?: string[];
+    preparedModelRuntime?: PreparedModelRuntimeSnapshot;
+  },
+): OptionalMediaToolFactoryPlan {
   const defaults = params.config?.agents?.defaults;
-  const toolAllowlist = mergeBuiltInFactoryAllowlist(
-    params.config?.tools?.allow,
-    params.toolAllowlist,
-  );
-  const toolDenylist = mergeFactoryPolicyList(params.config?.tools?.deny, params.toolDenylist);
-  const matches = createToolPolicyMatcher({ allow: toolAllowlist, deny: toolDenylist });
-  const allowImageGenerate = matches("image_generate");
-  const allowVideoGenerate = matches("video_generate");
-  const allowMusicGenerate = matches("music_generate");
+  const matches = createBuiltInToolFactoryPolicyMatcher(params);
   const allowPdf = matches("pdf");
-  const explicitImageGeneration = hasExplicitToolModelConfig(defaults?.mediaModels?.image);
-  const explicitVideoGeneration = hasExplicitToolModelConfig(defaults?.mediaModels?.video);
-  const explicitMusicGeneration = hasExplicitToolModelConfig(defaults?.mediaModels?.music);
-  const explicitPdf = hasExplicitPdfModelConfig(params.config);
-  if (params.config?.plugins?.enabled === false) {
-    // Optional media tools are plugin/capability backed. Disabling plugins shuts them off even when
-    // stale defaults or env availability would otherwise appear to make a tool available.
+  const explicitPdf =
+    hasExplicitToolModelConfig(defaults?.pdfModel) ||
+    hasExplicitToolModelConfig(defaults?.imageModel);
+  if (params.config?.plugins?.enabled === false || lacksSandboxFilesystem(params)) {
     return {
       imageGenerate: false,
       videoGenerate: false,
@@ -257,39 +253,25 @@ export function resolveOptionalMediaToolFactoryPlan(params: {
       ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
     });
   const preparedProviders = params.preparedModelRuntime?.mediaCapabilityProviders;
-  const preparedFamilyAvailable = (providers: readonly unknown[] | undefined) =>
-    providers === undefined || providers.length > 0;
+  const generationAvailable = (kind: "image" | "video" | "music") => {
+    const key = `${kind}GenerationProviders` as const;
+    const providers = preparedProviders?.[key];
+    return (
+      matches(`${kind}_generate`) &&
+      (providers === undefined || providers.length > 0) &&
+      (hasExplicitToolModelConfig(defaults?.mediaModels?.[kind]) ||
+        hasSnapshotCapabilityAvailability({
+          snapshot,
+          authStore: params.authStore,
+          key,
+          config: params.config,
+        }))
+    );
+  };
   return {
-    imageGenerate:
-      allowImageGenerate &&
-      preparedFamilyAvailable(preparedProviders?.imageGenerationProviders) &&
-      (explicitImageGeneration ||
-        hasSnapshotCapabilityAvailability({
-          snapshot,
-          authStore: params.authStore,
-          key: "imageGenerationProviders",
-          config: params.config,
-        })),
-    videoGenerate:
-      allowVideoGenerate &&
-      preparedFamilyAvailable(preparedProviders?.videoGenerationProviders) &&
-      (explicitVideoGeneration ||
-        hasSnapshotCapabilityAvailability({
-          snapshot,
-          authStore: params.authStore,
-          key: "videoGenerationProviders",
-          config: params.config,
-        })),
-    musicGenerate:
-      allowMusicGenerate &&
-      preparedFamilyAvailable(preparedProviders?.musicGenerationProviders) &&
-      (explicitMusicGeneration ||
-        hasSnapshotCapabilityAvailability({
-          snapshot,
-          authStore: params.authStore,
-          key: "musicGenerationProviders",
-          config: params.config,
-        })),
+    imageGenerate: generationAvailable("image"),
+    videoGenerate: generationAvailable("video"),
+    musicGenerate: generationAvailable("music"),
     pdf:
       allowPdf &&
       (explicitPdf ||

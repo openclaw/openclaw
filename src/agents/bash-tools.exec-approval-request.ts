@@ -1,14 +1,12 @@
-/**
- * Exec approval request client.
- * Registers two-phase approval requests with the gateway, waits for decisions,
- * and builds host/node payloads with optional command highlighting.
- */
 import {
   asDateTimestampMs,
   resolveExpiresAtMsFromDurationMs,
 } from "@openclaw/normalization-core/number-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as parseString } from "@openclaw/normalization-core/string-coerce";
 import { isApprovalNotFoundError } from "../infra/approval-errors.js";
+import { isUnsupportedShellWrapperArgv } from "../infra/command-explainer/format.js";
+import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../infra/exec-approvals-core.js";
 import type {
   ExecApprovalCommandSpan,
   ExecApprovalUnavailableDecision,
@@ -16,28 +14,21 @@ import type {
   ExecSecurity,
   SystemRunApprovalPlan,
 } from "../infra/exec-approvals.js";
-import { normalizeExecutableToken } from "../infra/exec-wrapper-tokens.js";
-import {
-  isShellWrapperExecutable,
-  POSIX_PARSEABLE_SHELL_WRAPPERS,
-  resolveShellWrapperTransportArgv,
-} from "../infra/shell-wrapper-resolution.js";
 import { createLazyPromise } from "../shared/lazy-runtime.js";
+import { normalizeToolApprovalNote } from "../shared/tool-approval-reviews.js";
 import { markToolDecisionRecorded } from "./agent-tools.before-tool-call.decision.js";
-import {
-  DEFAULT_APPROVAL_REQUEST_TIMEOUT_MS,
-  DEFAULT_APPROVAL_TIMEOUT_MS,
-} from "./bash-tools.exec-runtime.js";
+import type { ExecHostCommandParams } from "./bash-tools.exec-types.js";
+import type { ExecApprovalRegistration, ExecApprovalTransport } from "./exec-approval-transport.js";
+import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { callGatewayTool } from "./tools/gateway.js";
 
-const POSIX_COMMAND_HIGHLIGHT_SHELLS: ReadonlySet<string> = POSIX_PARSEABLE_SHELL_WRAPPERS;
+const APPROVAL_REQUEST_TIMEOUT_MS = DEFAULT_EXEC_APPROVAL_TIMEOUT_MS + 10_000;
 
 const loadExecApprovalCommandSpansRuntime = createLazyPromise(
   () => import("./bash-tools.exec-approval-request.runtime.js"),
   { cacheRejections: true },
 );
 
-/** Gateway payload fields used to register or wait for an exec approval decision. */
 type RequestExecApprovalDecisionParams = {
   id: string;
   command?: string;
@@ -49,6 +40,7 @@ type RequestExecApprovalDecisionParams = {
   host: "gateway" | "node";
   security: ExecSecurity;
   ask: ExecAsk;
+  acceptsNote?: boolean;
   warningText?: string;
   commandSpans?: ExecApprovalCommandSpan[];
   unavailableDecisions?: readonly ExecApprovalUnavailableDecision[];
@@ -73,69 +65,25 @@ type ExecApprovalRequestToolParams = RequestExecApprovalDecisionParams & {
   twoPhase: true;
 };
 
-function buildExecApprovalRequestToolParams(
-  params: RequestExecApprovalDecisionParams,
-): ExecApprovalRequestToolParams {
-  return {
-    id: params.id,
-    ...(params.command ? { command: params.command } : {}),
-    ...(params.commandArgv ? { commandArgv: params.commandArgv } : {}),
-    systemRunPlan: params.systemRunPlan,
-    env: params.env,
-    cwd: params.cwd,
-    nodeId: params.nodeId,
-    host: params.host,
-    security: params.security,
-    ask: params.ask,
-    warningText: params.warningText,
-    commandSpans: params.commandSpans,
-    ...(params.unavailableDecisions?.length
-      ? { unavailableDecisions: params.unavailableDecisions }
-      : {}),
-    agentId: params.agentId,
-    resolvedPath: params.resolvedPath,
-    sessionKey: params.sessionKey,
-    sessionId: params.sessionId,
-    runId: params.runId,
-    toolCallId: params.toolCallId,
-    turnSourceChannel: params.turnSourceChannel,
-    turnSourceTo: params.turnSourceTo,
-    turnSourceAccountId: params.turnSourceAccountId,
-    turnSourceThreadId: params.turnSourceThreadId,
-    approvalReviewerDeviceIds: params.approvalReviewerDeviceIds,
-    requireDeliveryRoute: params.requireDeliveryRoute,
-    suppressDelivery: params.suppressDelivery,
-    deliverToApprovalClientsOnly: params.deliverToApprovalClientsOnly,
-    timeoutMs: DEFAULT_APPROVAL_TIMEOUT_MS,
-    twoPhase: true,
-  };
-}
-
 type ParsedDecision = { present: boolean; value: string | null };
 
-function parseDecision(value: unknown): ParsedDecision {
-  if (!value || typeof value !== "object") {
+function parseDecision(
+  value: unknown,
+  approvalDetails?: ExecHostCommandParams["approvalDetails"],
+): ParsedDecision {
+  if (!isRecord(value) || !Object.hasOwn(value, "decision")) {
     return { present: false, value: null };
   }
-  // Distinguish "field missing" from "field present but null/invalid".
-  // Registration responses intentionally omit `decision`; decision waits can include it.
-  if (!Object.hasOwn(value, "decision")) {
-    return { present: false, value: null };
+  const { decision, note } = value;
+  if (approvalDetails && note) {
+    approvalDetails.approvalNote = normalizeToolApprovalNote({ decision, text: note });
   }
-  const decision = (value as { decision?: unknown }).decision;
   return { present: true, value: typeof decision === "string" ? decision : null };
 }
 
 function resolveDefaultExecApprovalExpiresAtMs(): number {
-  return resolveExpiresAtMsFromDurationMs(DEFAULT_APPROVAL_TIMEOUT_MS) ?? 0;
+  return resolveExpiresAtMsFromDurationMs(DEFAULT_EXEC_APPROVAL_TIMEOUT_MS) ?? 0;
 }
-
-/** Registration result returned before an approval decision is available. */
-export type ExecApprovalRegistration = {
-  id: string;
-  expiresAtMs: number;
-  finalDecision?: string | null;
-};
 
 class ExecApprovalRunAbortedError extends Error {
   constructor() {
@@ -148,43 +96,63 @@ export function isExecApprovalRunAbortedError(error: unknown): boolean {
   return error instanceof ExecApprovalRunAbortedError;
 }
 
-/** Registers a two-phase exec approval request with the gateway. */
 async function registerExecApprovalRequest(
-  params: RequestExecApprovalDecisionParams,
+  params: ExecApprovalRequestToolParams,
+  transport?: ExecApprovalTransport,
+  approvalDetails?: ExecHostCommandParams["approvalDetails"],
 ): Promise<ExecApprovalRegistration> {
-  // Two-phase registration is critical: the ID must be registered server-side
-  // before exec returns `approval-pending`, otherwise `/approve` can race and orphan.
+  if (transport) {
+    const registration = await transport.request(params);
+    markToolDecisionRecorded();
+    return registration;
+  }
   const registrationResult = await callGatewayTool(
     "exec.approval.request",
-    { timeoutMs: DEFAULT_APPROVAL_REQUEST_TIMEOUT_MS },
-    buildExecApprovalRequestToolParams(params),
+    { timeoutMs: APPROVAL_REQUEST_TIMEOUT_MS },
+    params,
     { expectFinal: false },
   );
   markToolDecisionRecorded();
-  const decision = parseDecision(registrationResult);
+  const decision = parseDecision(registrationResult, approvalDetails);
   const id = parseString(registrationResult?.id) ?? params.id;
   const expiresAtMs =
     asDateTimestampMs(registrationResult?.expiresAtMs) ?? resolveDefaultExecApprovalExpiresAtMs();
   if (decision.present) {
     return { id, expiresAtMs, finalDecision: decision.value };
   }
-  return { id, expiresAtMs };
+  const hasAlternateDeliveryRoute =
+    registrationResult?.status === "accepted" &&
+    (registrationResult.deliveryRoute === "approval-client" ||
+      registrationResult.deliveryRoute === "forwarder");
+  return { id, expiresAtMs, ...(hasAlternateDeliveryRoute ? { hasAlternateDeliveryRoute } : {}) };
 }
 
-/** Uses a pre-resolved decision or waits for the registered approval id. */
 export async function resolveRegisteredExecApprovalDecision(params: {
+  approvalDetails?: ExecHostCommandParams["approvalDetails"];
+  approvalTransport?: ExecApprovalTransport;
   approvalId: string;
+  expiresAtMs?: number;
   preResolvedDecision: string | null | undefined;
 }): Promise<string | null> {
   if (params.preResolvedDecision !== undefined) {
     return params.preResolvedDecision ?? null;
   }
+  const wait =
+    params.expiresAtMs === undefined
+      ? undefined
+      : getGatewayToolCallerIdentity()?.watchdogAttempt?.beginWait({
+          kind: "approval",
+          deadlineAtMs: params.expiresAtMs,
+          isCurrent: () => true,
+        });
   try {
-    const decisionResult = await callGatewayTool<{ decision: string }>(
-      "exec.approval.waitDecision",
-      { timeoutMs: DEFAULT_APPROVAL_REQUEST_TIMEOUT_MS },
-      { id: params.approvalId },
-    );
+    const decisionResult = params.approvalTransport
+      ? await params.approvalTransport.waitDecision({ id: params.approvalId })
+      : await callGatewayTool<{ decision: string }>(
+          "exec.approval.waitDecision",
+          { timeoutMs: APPROVAL_REQUEST_TIMEOUT_MS },
+          { id: params.approvalId },
+        );
     if (
       decisionResult &&
       typeof decisionResult === "object" &&
@@ -192,13 +160,14 @@ export async function resolveRegisteredExecApprovalDecision(params: {
     ) {
       throw new ExecApprovalRunAbortedError();
     }
-    return parseDecision(decisionResult).value;
+    return parseDecision(decisionResult, params.approvalDetails).value;
   } catch (err) {
-    // Timeout/cleanup path: treat missing/expired as no decision so askFallback applies.
     if (isApprovalNotFoundError(err)) {
       return null;
     }
     throw err;
+  } finally {
+    wait?.close();
   }
 }
 
@@ -206,27 +175,13 @@ type HostExecApprovalParams = Omit<
   RequestExecApprovalDecisionParams,
   "id" | "cwd" | "deliverToApprovalClientsOnly"
 > & {
+  approvalDetails?: ExecHostCommandParams["approvalDetails"];
+  approvalTransport?: ExecApprovalTransport;
   approvalId: string;
   workdir: string | undefined;
   commandHighlighting?: boolean;
   trigger?: string;
 };
-
-type ExecApprovalRequesterContext = {
-  agentId?: string;
-  sessionKey?: string;
-};
-
-/** Builds requester identity context for an approval payload. */
-export function buildExecApprovalRequesterContext(params: ExecApprovalRequesterContext): {
-  agentId?: string;
-  sessionKey?: string;
-} {
-  return {
-    agentId: params.agentId,
-    sessionKey: params.sessionKey,
-  };
-}
 
 type ExecApprovalTurnSourceContext = {
   turnSourceChannel?: string;
@@ -235,7 +190,6 @@ type ExecApprovalTurnSourceContext = {
   turnSourceThreadId?: string | number;
 };
 
-/** Builds originating channel context for approval delivery/routing. */
 export function buildExecApprovalTurnSourceContext(
   params: ExecApprovalTurnSourceContext,
 ): ExecApprovalTurnSourceContext {
@@ -261,33 +215,17 @@ async function resolveCommandSpans(
   }
 }
 
-function hasUnsupportedShellArgv(argv: readonly string[] | undefined): boolean {
-  if (!argv?.length) {
-    return false;
-  }
-  const shellWrapperArgv = resolveShellWrapperTransportArgv([...argv]) ?? argv;
-  const executable = shellWrapperArgv[0];
-  if (!executable) {
-    return false;
-  }
-  const normalizedExecutable = normalizeExecutableToken(executable);
-  return (
-    isShellWrapperExecutable(normalizedExecutable) &&
-    !POSIX_COMMAND_HIGHLIGHT_SHELLS.has(normalizedExecutable)
-  );
-}
-
 function shouldSkipGeneratedCommandSpans(params: HostExecApprovalParams): boolean {
   if (params.host === "gateway" && process.platform === "win32") {
     return true;
   }
   const argv = params.commandArgv?.length ? params.commandArgv : params.systemRunPlan?.argv;
-  return hasUnsupportedShellArgv(argv);
+  return argv?.length ? isUnsupportedShellWrapperArgv(argv) : false;
 }
 
 async function buildHostApprovalDecisionParams(
   params: HostExecApprovalParams,
-): Promise<RequestExecApprovalDecisionParams> {
+): Promise<ExecApprovalRequestToolParams> {
   const commandSpans =
     params.commandHighlighting === true
       ? (params.commandSpans ??
@@ -297,8 +235,8 @@ async function buildHostApprovalDecisionParams(
       : undefined;
   return {
     id: params.approvalId,
-    command: params.command,
-    commandArgv: params.commandArgv,
+    ...(params.command ? { command: params.command } : {}),
+    ...(params.commandArgv ? { commandArgv: params.commandArgv } : {}),
     systemRunPlan: params.systemRunPlan,
     env: params.env,
     cwd: params.workdir,
@@ -306,26 +244,19 @@ async function buildHostApprovalDecisionParams(
     host: params.host,
     security: params.security,
     ask: params.ask,
+    ...(params.approvalDetails ? { acceptsNote: true } : {}),
     warningText: params.warningText,
     commandSpans,
-    unavailableDecisions: params.unavailableDecisions,
-    ...buildExecApprovalRequesterContext({
-      agentId: params.agentId,
-      sessionKey: params.sessionKey,
-    }),
+    ...(params.unavailableDecisions?.length
+      ? { unavailableDecisions: params.unavailableDecisions }
+      : {}),
+    agentId: params.agentId,
+    sessionKey: params.sessionKey,
     resolvedPath: params.resolvedPath,
     sessionId: params.sessionId,
     runId: params.runId,
     toolCallId: params.toolCallId,
     requireDeliveryRoute: params.requireDeliveryRoute,
-    // Gateway-host cron cards go only to connected exec approval clients
-    // (Control UI, macOS/iOS/Android apps, `approvals`/`exec-approvals` cap
-    // holders — not the TUI); allow-always there mints a standing grant that
-    // ends the recurrence. With no client connected, the request still registers and
-    // expires no-route into the headless denial (#128031). Node-host cron has
-    // no grant mint/consume path yet, so it keeps the fully suppressed
-    // headless policy instead of raising cards whose allow-always could not
-    // stick as a scoped grant.
     suppressDelivery:
       params.suppressDelivery === true || (params.trigger === "cron" && params.host !== "gateway")
         ? true
@@ -334,15 +265,20 @@ async function buildHostApprovalDecisionParams(
       params.trigger === "cron" && params.host === "gateway" ? true : undefined,
     approvalReviewerDeviceIds: params.approvalReviewerDeviceIds,
     ...buildExecApprovalTurnSourceContext(params),
+    timeoutMs: DEFAULT_EXEC_APPROVAL_TIMEOUT_MS,
+    twoPhase: true,
   };
 }
 
-/** Registers a host/node approval request and wraps failures for exec callers. */
 export async function registerExecApprovalRequestForHostOrThrow(
   params: HostExecApprovalParams,
 ): Promise<ExecApprovalRegistration> {
   try {
-    return await registerExecApprovalRequest(await buildHostApprovalDecisionParams(params));
+    return await registerExecApprovalRequest(
+      await buildHostApprovalDecisionParams(params),
+      params.approvalTransport,
+      params.approvalDetails,
+    );
   } catch (err) {
     throw new Error(`Exec approval registration failed: ${String(err)}`, { cause: err });
   }

@@ -14,7 +14,7 @@ openclaw onboard
 CLI onboarding is the recommended terminal setup path on macOS, Linux, and
 Windows (native or WSL2). On a fresh install, **Quick start** detects available AI
 access, waits for you to choose a connection, verifies your choice with a real
-completion, and opens the web dashboard with a foreground Gateway. **Custom setup** preserves the full
+completion, asks whether to keep OpenClaw running in the background, and opens the web dashboard. **Custom setup** preserves the full
 guided flow. `openclaw setup` runs the same flow ([Setup](/cli/setup) covers
 the `--baseline` config-only variant). Windows desktop users can also start
 from [Windows Hub](/platforms/windows).
@@ -22,9 +22,11 @@ from [Windows Hub](/platforms/windows).
 Guided onboarding verifies your selected connection before starting the Gateway
 and AI chat. Detected connections and supported providers share the same picker;
 failure or cancellation never automatically selects another provider. In local
-onboarding, **Skip for now** prepares the named agent's workspace and local Gateway
+onboarding, **Skip for now** prepares the agent's workspace and local Gateway
 configuration, then exits without starting either. Interrupted baseline setup
-resumes on the next run.
+resumes on the next run. The **Local setup** summary confirms workspace and Gateway
+configuration, not a working AI connection; **Inference ready** appears only after
+the selected connection passes verification.
 
 The classic wizard remains available for remote Gateway setup, channel pairing,
 daemon controls, skills, and imports. Run it explicitly
@@ -53,6 +55,16 @@ On a fresh install, run `npx openclaw@latest` and choose **Quick start** for the
 browser dashboard. Reopen it later with `openclaw dashboard`.
 Docs: [Dashboard](/web/dashboard).
 </Info>
+
+## Memory embeddings
+
+After a local AI connection is verified, guided onboarding offers a skippable
+memory embedding step. The classic wizard offers the same step. Choose a cloud
+provider or a local Ollama/LM Studio server and verify a synthetic embedding before saving; no memory files
+are sent by this check. Existing OAuth access is tested rather than assumed.
+Skipping does not disable memory or change an existing selection. You can return
+later with `openclaw configure --section memory`. See
+[Memory configuration](/reference/memory-config) for keyword-only and local options.
 
 ## Locale
 
@@ -93,26 +105,33 @@ conversationally. Docs: [Web tools](/tools/web).
 Fresh local interactive onboarding offers **Quick start** and **Custom setup**
 after a one-line pointer to the [security guide](/gateway/security). Quick start
 records the security acknowledgment; Custom setup shows the full security note
-and asks for confirmation. By default, Quick start uses the agent name `main` and
-full access, leaves telemetry consent unset, and skips memory import and app
-recommendations. Custom setup keeps the telemetry choice, agent name, access mode,
-and optional setup prompts. Both lanes require an explicit provider choice before
-a live completion or any provider installation, model selection, or credential write.
+and asks for confirmation. Quick start uses full access, leaves telemetry consent unset, and skips memory import and app
+recommendations. Custom setup keeps the telemetry choice, access mode,
+and optional setup prompts. Both lanes ask **Keep OpenClaw running in the
+background?** (step 5) before installing the background service, and both require
+an explicit provider choice before a live completion or any provider installation,
+model selection, or credential write.
 
 Quick start follows this path:
 
 1. Choose **Quick start** after the one-line security pointer.
 2. Detect configured models, API-key environment variables, supported local AI
-   CLIs, and already installed tool-capable models from reachable Ollama or LM
-   Studio servers on the Gateway host. This read-only pass never downloads a
+   CLIs, and tool-capable models already loaded in reachable Ollama or LM Studio
+   servers on the Gateway host. This read-only pass never downloads a
    model. Pi and OpenCode installs may also be reported for context when they
    cannot serve as the reusable inference route. Gemini CLI and Antigravity are
    not offered as detected setup routes.
 3. Choose the detected connection you want, or select a supported provider.
    Only that connection is tested with a real completion. If it fails, review the
    error and choose whether to retry, select another provider, or skip.
-4. Choose **More…** for additional provider groups, including installable official
-   plugins. Each provider's regions, plans, and supported browser, device, API-key,
+   If discovery was allowed, you can retry a saved sign-in without signing in
+   again. After a failed check, select the saved sign-in to keep the suggested
+   regular agent model ID or enter another ID from the same provider. This also
+   works for a sign-in detected when you started setup. The default model
+   changes only after a reply passes verification.
+4. Choose **More…** to search every available provider group, including the
+   featured ones and installable official plugins. Each provider's regions, plans,
+   and supported browser, device, API-key,
    or token methods appear in a second menu. Plugin installation requires its
    capability review before the selected provider's setup continues.
    For an unlisted endpoint, choose **Custom Provider** (under **More…** when shown) and enter
@@ -121,14 +140,23 @@ Quick start follows this path:
    saving the provider or replacing the active model.
    Choose **Skip for now** to prepare the local baseline and exit without starting
    the Gateway or AI chat. Choosing a provider through its manual setup keeps the
-   Quick start defaults: agent name `main`, full access, telemetry consent unset,
-   and a foreground Gateway after verification.
-5. Save the verified route, prepare the agent workspace, and persist Gateway
+   Quick start defaults: full access and telemetry consent
+   unset.
+5. Answer **Keep OpenClaw running in the background?** (default yes). Yes
+   installs the background service, so the Gateway keeps running after the
+   terminal closes. No starts the Gateway in the foreground instead:
+   **Ctrl+C** stops it, config persists, and `openclaw gateway install` enables
+   background operation later. A host where OpenClaw can't manage the service
+   skips the question. From `npx`, `pnpm dlx`, or another temporary copy, Yes
+   first installs the same OpenClaw version into the state directory, because
+   the temporary copy can be deleted; this needs npm and network access. If the
+   service fails to start, setup reports why and continues in setup chat.
+6. Save the verified route, prepare the agent workspace, and persist Gateway
    settings.
-6. Start the Gateway in the foreground and open the browser dashboard. Press
-   **Ctrl+C** to stop it; config persists. Use `openclaw gateway install` later
-   for background operation, `openclaw` for the TUI, or `openclaw dashboard` to
-   reopen the web UI.
+7. Chat in the browser dashboard. With one new agent, **🦞 Welcome to OpenClaw**
+   opens with a greeting from Molty and the lobster avatar. Pass
+   `--agent-name <name>` to use your own name instead. Use `openclaw` for the TUI or
+   `openclaw dashboard` to reopen the web UI.
 
 The Quick start choice is not offered for configured installs, remote Gateway
 chat setup, non-interactive runs, or runs with `--skip-ui` or `--tui`.
@@ -244,6 +272,11 @@ Local mode (default) walks through these steps:
    provider-specific manual auth), including Custom Provider
    (OpenAI-compatible, OpenAI Responses-compatible, Anthropic-compatible, or
    Unknown auto-detect). Pick a default model.
+   The provider of your current default model is marked **currently
+   configured**, and its menu starts with **Keep current config**. If its
+   sign-in has expired or can no longer renew, as `openclaw models status`
+   reports, it is marked **sign-in expired** instead, and its sign-in methods
+   come before **Keep current config**.
    Fresh OpenAI API-key and ChatGPT/Codex setup default to
    `openai/gpt-6-astra`. The bare direct-API `openai/gpt-5.6` alias remains
    supported and resolves to Sol. Re-running setup preserves an existing
@@ -289,7 +322,9 @@ Local mode (default) walks through these steps:
    install with guidance. If both `gateway.auth.token` and
    `gateway.auth.password` are set while `gateway.auth.mode` is unset, install
    is blocked until you set the mode explicitly.
-8. **Health check** - starts the Gateway and verifies it is reachable.
+8. **Health check** - waits for a managed or temporary session Gateway startup and verifies it is reachable.
+   If onboarding did not start a Gateway, it checks current reachability and explains
+   how to start one without waiting for a service that onboarding did not start.
 
 <Note>
 Re-running onboarding does **not** wipe anything unless you pass `--reset`.

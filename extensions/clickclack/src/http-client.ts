@@ -1,13 +1,15 @@
-/**
- * Thin ClickClack REST/websocket client used by gateway, resolver, and outbound
- * delivery code.
- */
 import { bufferToBlobPart } from "openclaw/plugin-sdk/blob-runtime";
+import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
 import {
   readProviderJsonResponse,
   readResponseTextLimited,
 } from "openclaw/plugin-sdk/provider-http";
+import {
+  fetchWithSsrFGuard,
+  ssrfPolicyFromHttpBaseUrlAllowedOrigin,
+} from "openclaw/plugin-sdk/ssrf-runtime";
+import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type {
   ClickClackBotCommand,
   ClickClackChannel,
@@ -17,7 +19,6 @@ import type {
   ClickClackUser,
   ClickClackWorkspace,
 } from "./types.js";
-import { WebSocket } from "./ws-runtime.js";
 
 type ClickClackUpload = {
   id: string;
@@ -33,11 +34,6 @@ type ClickClackUpload = {
   created_at: string;
 };
 
-/**
- * Serializes optional provenance into the wire fields. Unknown JSON fields
- * are ignored by servers without the provenance columns, so these are safe
- * to send unconditionally when present.
- */
 function provenanceFields(provenance?: ClickClackMessageProvenance): Record<string, string> {
   const fields: Record<string, string> = {};
   if (provenance?.model?.trim()) {
@@ -52,13 +48,6 @@ function provenanceFields(provenance?: ClickClackMessageProvenance): Record<stri
   return fields;
 }
 
-type ClientOptions = {
-  baseUrl: string;
-  token: string;
-  correlationId?: string;
-  fetch?: typeof fetch;
-};
-
 type MessageCreateOptions = {
   provenance?: ClickClackMessageProvenance;
   quotedMessageId?: string;
@@ -70,28 +59,26 @@ type NonceObjects = {
   upload: ClickClackUpload;
 };
 
+type ResponseObjects = NonceObjects & {
+  user: ClickClackUser;
+  bot_commands: ClickClackBotCommand[];
+  workspaces: ClickClackWorkspace[];
+  channels: ClickClackChannel[];
+  channel: ClickClackChannel;
+  messages: ClickClackMessage[];
+  conversation: { id: string };
+};
+
 const CLICKCLACK_ERROR_BODY_LIMIT_BYTES = 8 * 1024;
 const CLICKCLACK_CORRELATION_ID_MAX_LENGTH = 128;
 const CLICKCLACK_CORRELATION_ID_PATTERN = /^[A-Za-z0-9._:-]+$/u;
 const CLICKCLACK_CORRELATION_ID_HEADER = "X-Correlation-ID";
-// Keep REST and websocket JSON under the same bounded response budget. ClickClack
-// accepts 1 MiB request bodies, then wraps and re-encodes them as events, so a
-// valid frame can exceed 1 MiB before ws hands it to the event parser.
 const CLICKCLACK_INBOUND_JSON_LIMIT_BYTES = 16 * 1024 * 1024;
-// Match Slack relay / Mattermost / Signal channel gateway handshake floors.
-// Without this, gateway.ts waits forever for close/error when TCP accepts but
-// never upgrades, pinning the monitor reconnect loop.
 const CLICKCLACK_WEBSOCKET_HANDSHAKE_TIMEOUT_MS = 30_000;
 const CLICKCLACK_EPHEMERAL_REQUEST_TIMEOUT_MS = 15_000;
 const CLICKCLACK_MESSAGE_PAGE_LIMIT = 200;
 const CLICKCLACK_DISCUSSION_ROOT_PAGE_LIMIT = 8;
 const CLICKCLACK_DISCUSSION_THREAD_REQUEST_LIMIT = 24;
-
-type ClickClackMessagePage = {
-  messages: ClickClackMessage[];
-  oldest_seq: number;
-  has_older: boolean;
-};
 
 function compareMessages(left: ClickClackMessage, right: ClickClackMessage): number {
   return left.created_at.localeCompare(right.created_at) || left.id.localeCompare(right.id);
@@ -111,7 +98,6 @@ export class ClickClackHttpError extends Error {
   }
 }
 
-/** Matches the workspace/name uniqueness error returned by current ClickClack servers. */
 export function isClickClackChannelNameConflict(error: unknown): boolean {
   if (!(error instanceof ClickClackHttpError) || (error.status !== 400 && error.status !== 409)) {
     return false;
@@ -124,7 +110,6 @@ export function isClickClackChannelNameConflict(error: unknown): boolean {
   );
 }
 
-/** Accepts the same bounded request-correlation shape as the ClickClack API. */
 export function normalizeClickClackCorrelationId(value: unknown): string | undefined {
   if (typeof value !== "string") {
     return undefined;
@@ -140,12 +125,15 @@ export function normalizeClickClackCorrelationId(value: unknown): string | undef
   return normalized;
 }
 
-/**
- * Creates a typed client for the ClickClack API using bearer-token auth.
- */
-export function createClickClackClient(options: ClientOptions) {
+export function createClickClackClient(options: {
+  baseUrl: string;
+  token: string;
+  correlationId?: string;
+  fetch?: typeof fetch;
+  beforeRequest?: () => void;
+}) {
   const baseUrl = options.baseUrl.replace(/\/$/, "");
-  const fetcher = options.fetch ?? fetch;
+  const ssrfPolicy = ssrfPolicyFromHttpBaseUrlAllowedOrigin(baseUrl);
   const correlationId = normalizeClickClackCorrelationId(options.correlationId);
   const headers = {
     Authorization: `Bearer ${options.token}`,
@@ -167,43 +155,52 @@ export function createClickClackClient(options: ClientOptions) {
     if (init.body && !(init.body instanceof FormData)) {
       requestHeaders.set("Content-Type", "application/json");
     }
-    const controller =
-      requestOptions.timeoutMs !== undefined && !init.signal ? new AbortController() : undefined;
-    const timeout = controller
-      ? setTimeout(() => controller.abort(), requestOptions.timeoutMs)
-      : undefined;
-    try {
-      const response = await fetcher(`${baseUrl}${path}`, {
-        ...init,
-        ...(controller ? { signal: controller.signal } : {}),
-        headers: requestHeaders,
+    const { response, release } = await captureEffectAuthority().initiate(() => {
+      return fetchWithSsrFGuard({
+        url: `${baseUrl}${path}`,
+        fetchImpl: options.fetch,
+        beforeRequest: options.beforeRequest,
+        init: {
+          ...init,
+          ...(requestOptions.timeoutMs !== undefined && !init.signal
+            ? { signal: AbortSignal.timeout(requestOptions.timeoutMs) }
+            : {}),
+          headers: requestHeaders,
+        },
+        policy: ssrfPolicy,
+        auditContext: "clickclack-api",
       });
+    });
+    try {
       if (!response.ok) {
         const detail = await readResponseTextLimited(response, CLICKCLACK_ERROR_BODY_LIMIT_BYTES);
-        // Remote error bodies are untrusted output; redact them even when the
-        // operator disables log redaction or overrides log-only patterns.
         throw new ClickClackHttpError(
           response.status,
           redactToolPayloadText(detail),
-          new Headers(response.headers),
+          response.headers,
         );
       }
       if (requestOptions.responseMode === "none") {
         try {
           await response.body?.cancel();
-        } catch {
-          // A successful write does not depend on an optional response body.
-        }
+        } catch {}
         return undefined as T;
       }
       return await readProviderJsonResponse<T>(response, "ClickClack response", {
         maxBytes: CLICKCLACK_INBOUND_JSON_LIMIT_BYTES,
       });
     } finally {
-      if (timeout) {
-        clearTimeout(timeout);
-      }
+      await release();
     }
+  }
+
+  async function requestObject<K extends keyof ResponseObjects>(
+    key: K,
+    path: string,
+    init?: RequestInit,
+  ): Promise<ResponseObjects[K]> {
+    const data = await request<Pick<ResponseObjects, K>>(path, init);
+    return data[key];
   }
 
   async function fetchEventPage(
@@ -237,17 +234,18 @@ export function createClickClackClient(options: ClientOptions) {
     path: string,
     body: string,
     opts?: MessageCreateOptions,
+    activity?: { kind: "agent_commentary" | "agent_tool"; turnId?: string },
   ): Promise<ClickClackMessage> {
-    const data = await request<{ message: ClickClackMessage }>(path, {
+    return requestObject("message", path, {
       method: "POST",
       body: JSON.stringify({
         body,
+        ...(activity ? { kind: activity.kind, turn_id: activity.turnId } : {}),
         ...(opts?.quotedMessageId ? { quoted_message_id: opts.quotedMessageId } : {}),
         ...(opts?.nonce ? { nonce: opts.nonce } : {}),
         ...provenanceFields(opts?.provenance),
       }),
     });
-    return data.message;
   }
 
   async function findByNonce<K extends keyof NonceObjects>(
@@ -273,33 +271,27 @@ export function createClickClackClient(options: ClientOptions) {
     }
   }
 
+  function messageList(resource: "channels" | "dms") {
+    return async (id: string, afterSeq: number, limit = 20): Promise<ClickClackMessage[]> =>
+      requestObject(
+        "messages",
+        `/api/${resource}/${encodeURIComponent(id)}/messages?after_seq=${afterSeq}&limit=${limit}`,
+      );
+  }
+
   return {
-    me: async (): Promise<ClickClackUser> => {
-      const data = await request<{ user: ClickClackUser }>("/api/me");
-      return data.user;
-    },
+    me: (): Promise<ClickClackUser> => requestObject("user", "/api/me"),
     setBotCommands: async (
       commands: { command: string; description: string; args_hint?: string }[],
-    ): Promise<ClickClackBotCommand[]> => {
-      const data = await request<{ bot_commands: ClickClackBotCommand[] }>(
-        "/api/bots/self/commands",
-        {
-          method: "PUT",
-          body: JSON.stringify({ commands }),
-        },
-      );
-      return data.bot_commands;
-    },
-    workspaces: async (): Promise<ClickClackWorkspace[]> => {
-      const data = await request<{ workspaces: ClickClackWorkspace[] }>("/api/workspaces");
-      return data.workspaces;
-    },
-    channels: async (workspaceId: string): Promise<ClickClackChannel[]> => {
-      const data = await request<{ channels: ClickClackChannel[] }>(
-        `/api/workspaces/${encodeURIComponent(workspaceId)}/channels`,
-      );
-      return data.channels;
-    },
+    ): Promise<ClickClackBotCommand[]> =>
+      requestObject("bot_commands", "/api/bots/self/commands", {
+        method: "PUT",
+        body: JSON.stringify({ commands }),
+      }),
+    workspaces: (): Promise<ClickClackWorkspace[]> =>
+      requestObject("workspaces", "/api/workspaces"),
+    channels: async (workspaceId: string): Promise<ClickClackChannel[]> =>
+      requestObject("channels", `/api/workspaces/${encodeURIComponent(workspaceId)}/channels`),
     createChannel: async (
       workspaceId: string,
       channel: {
@@ -311,13 +303,11 @@ export function createClickClackClient(options: ClientOptions) {
         sidebar_section: string;
         display_title?: string;
       },
-    ): Promise<ClickClackChannel> => {
-      const data = await request<{ channel: ClickClackChannel }>(
-        `/api/workspaces/${encodeURIComponent(workspaceId)}/channels`,
-        { method: "POST", body: JSON.stringify(channel) },
-      );
-      return data.channel;
-    },
+    ): Promise<ClickClackChannel> =>
+      requestObject("channel", `/api/workspaces/${encodeURIComponent(workspaceId)}/channels`, {
+        method: "POST",
+        body: JSON.stringify(channel),
+      }),
     updateChannel: async (
       channelId: string,
       patch: {
@@ -329,23 +319,12 @@ export function createClickClackClient(options: ClientOptions) {
         sidebar_section?: string;
         display_title?: string;
       },
-    ): Promise<ClickClackChannel> => {
-      const data = await request<{ channel: ClickClackChannel }>(
-        `/api/channels/${encodeURIComponent(channelId)}`,
-        { method: "PATCH", body: JSON.stringify(patch) },
-      );
-      return data.channel;
-    },
-    channelMessages: async (
-      channelId: string,
-      afterSeq: number,
-      limit = 20,
-    ): Promise<ClickClackMessage[]> => {
-      const data = await request<{ messages: ClickClackMessage[] }>(
-        `/api/channels/${encodeURIComponent(channelId)}/messages?after_seq=${afterSeq}&limit=${limit}`,
-      );
-      return data.messages;
-    },
+    ): Promise<ClickClackChannel> =>
+      requestObject("channel", `/api/channels/${encodeURIComponent(channelId)}`, {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      }),
+    channelMessages: messageList("channels"),
     latestChannelMessages: async (
       channelId: string,
       limit = 30,
@@ -357,19 +336,17 @@ export function createClickClackClient(options: ClientOptions) {
       let threadRequestCount = 0;
       let truncated = false;
 
-      // Channel pages contain roots only. Scan their lightweight thread metadata so
-      // an old root with a recent reply can enter the global latest-N window. The
-      // explicit request budgets keep one agent-tool call from walking an unbounded
-      // channel; callers surface truncation rather than implying complete history.
       while (true) {
         rootPageCount += 1;
         const query = new URLSearchParams({ limit: String(CLICKCLACK_MESSAGE_PAGE_LIMIT) });
         if (beforeSeq !== undefined) {
           query.set("before_seq", String(beforeSeq));
         }
-        const page = await request<ClickClackMessagePage>(
-          `/api/channels/${encodeURIComponent(channelId)}/messages?${query.toString()}`,
-        );
+        const page = await request<{
+          messages: ClickClackMessage[];
+          oldest_seq: number;
+          has_older: boolean;
+        }>(`/api/channels/${encodeURIComponent(channelId)}/messages?${query.toString()}`);
 
         for (const root of page.messages) {
           latest = keepLatestMessages([...latest, root], boundedLimit);
@@ -393,8 +370,6 @@ export function createClickClackClient(options: ClientOptions) {
             `/api/messages/${encodeURIComponent(root.id)}/thread?${threadQuery.toString()}`,
           );
           if (thread.replies.length < root.thread_state.reply_count) {
-            // The portable ClickClack contract returns the oldest capped replies.
-            // Omit an incomplete thread rather than presenting that prefix as latest.
             truncated = true;
             continue;
           }
@@ -418,29 +393,16 @@ export function createClickClackClient(options: ClientOptions) {
         beforeSeq = page.oldest_seq;
       }
     },
-    directMessages: async (
-      conversationId: string,
-      afterSeq: number,
-      limit = 20,
-    ): Promise<ClickClackMessage[]> => {
-      const data = await request<{ messages: ClickClackMessage[] }>(
-        `/api/dms/${encodeURIComponent(conversationId)}/messages?after_seq=${afterSeq}&limit=${limit}`,
-      );
-      return data.messages;
-    },
+    directMessages: messageList("dms"),
     thread: async (
       messageId: string,
     ): Promise<{ root: ClickClackMessage; replies: ClickClackMessage[] }> =>
       await request<{ root: ClickClackMessage; replies: ClickClackMessage[] }>(
         `/api/messages/${encodeURIComponent(messageId)}/thread`,
       ),
-    message: async (messageId: string): Promise<NonceObjects["message"]> => {
-      const data = await request<Pick<NonceObjects, "message">>(
-        `/api/messages/${encodeURIComponent(messageId)}`,
-      );
-      return data.message;
-    },
-    findMessageByNonce: async (params: {
+    message: async (messageId: string): Promise<NonceObjects["message"]> =>
+      requestObject("message", `/api/messages/${encodeURIComponent(messageId)}`),
+    findMessageByNonce: (params: {
       workspaceId: string;
       nonce: string;
     }): Promise<NonceObjects["message"] | undefined> => findByNonce("message", params),
@@ -453,22 +415,17 @@ export function createClickClackClient(options: ClientOptions) {
     createThreadReply: async (
       messageId: string,
       body: string,
-      opts?: { provenance?: ClickClackMessageProvenance; nonce?: string },
+      opts?: MessageCreateOptions,
     ): Promise<ClickClackMessage> =>
-      createMessage(`/api/messages/${encodeURIComponent(messageId)}/thread/replies`, body, {
-        nonce: opts?.nonce,
-        provenance: opts?.provenance,
-      }),
+      createMessage(`/api/messages/${encodeURIComponent(messageId)}/thread/replies`, body, opts),
     createDirectConversation: async (
       workspaceId: string,
       memberIds: string[],
-    ): Promise<{ id: string }> => {
-      const data = await request<{ conversation: { id: string } }>("/api/dms", {
+    ): Promise<{ id: string }> =>
+      requestObject("conversation", "/api/dms", {
         method: "POST",
         body: JSON.stringify({ workspace_id: workspaceId, member_ids: memberIds }),
-      });
-      return data.conversation;
-    },
+      }),
     createUpload: async (params: {
       workspaceId: string;
       buffer: Buffer;
@@ -483,11 +440,10 @@ export function createClickClackClient(options: ClientOptions) {
       if (params.nonce) {
         query.set("nonce", params.nonce);
       }
-      const data = await request<{ upload: ClickClackUpload }>(`/api/uploads?${query.toString()}`, {
+      return requestObject("upload", `/api/uploads?${query.toString()}`, {
         method: "POST",
         body: form,
       });
-      return data.upload;
     },
     findUploadByNonce: async (params: {
       workspaceId: string;
@@ -499,11 +455,6 @@ export function createClickClackClient(options: ClientOptions) {
         body: JSON.stringify({ upload_id: uploadId }),
       });
     },
-    /**
-     * POSTs a durable agent activity row (agent_commentary / agent_tool)
-     * through the normal message create path. Requires a bot token carrying
-     * the agent_activity:write scope on the ClickClack side.
-     */
     createActivityMessage: async (params: {
       channelId?: string;
       conversationId?: string;
@@ -518,29 +469,13 @@ export function createClickClackClient(options: ClientOptions) {
       const path = params.channelId
         ? `/api/channels/${encodeURIComponent(params.channelId)}/messages`
         : `/api/dms/${encodeURIComponent(params.conversationId ?? "")}/messages`;
-      const data = await request<{ message: ClickClackMessage }>(path, {
-        method: "POST",
-        body: JSON.stringify({
-          body: params.body,
-          kind: params.kind,
-          turn_id: params.turnId,
-          ...provenanceFields(params.provenance),
-        }),
-      });
-      return data.message;
+      return createMessage(path, params.body, { provenance: params.provenance }, params);
     },
-    /** PATCHes the body of an existing message (activity row coalescing). */
-    updateMessageBody: async (messageId: string, body: string): Promise<ClickClackMessage> => {
-      const data = await request<{ message: ClickClackMessage }>(
-        `/api/messages/${encodeURIComponent(messageId)}`,
-        { method: "PATCH", body: JSON.stringify({ body }) },
-      );
-      return data.message;
-    },
-    /**
-     * Publishes an ephemeral realtime signal such as native agent progress.
-     * These frames are intentionally not persisted as messages.
-     */
+    updateMessageBody: async (messageId: string, body: string): Promise<ClickClackMessage> =>
+      requestObject("message", `/api/messages/${encodeURIComponent(messageId)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ body }),
+      }),
     publishEphemeral: async (params: {
       workspaceId: string;
       channelId?: string;
@@ -596,5 +531,4 @@ export function createClickClackClient(options: ClientOptions) {
   };
 }
 
-/** Client shape returned by `createClickClackClient`. */
 export type ClickClackClient = ReturnType<typeof createClickClackClient>;

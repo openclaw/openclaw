@@ -1,0 +1,11 @@
+{"source_path":"extensions/memory-core/browser/i18n/locales/en.ts","src_lang":"en","tgt_lang":"ko"}
+["memoryPage.memories.fileOpenFailed","Couldn’t open this memory file.","이 메모리 파일을 열지 못했습니다.","2026-11-29T03:01:00.938Z"]
+["memoryPage.memories.fileTooLarge","This memory file is too large to preview.","이 메모리 파일은 너무 커서 미리 볼 수 없습니다.","2026-11-29T03:01:00.938Z"]
+["memoryPage.memories.resultOne","{count} result","결과 {count}개","2026-11-03T20:56:08.515Z"]
+["memoryPage.memories.searchFailed","Couldn’t search memories.","메모리를 검색하지 못했습니다.","2026-11-29T03:01:00.938Z"]
+["memoryPage.overview.activity.phaseHitValue","{light} light · {rem} REM","얕은 수면 {light}회 · REM {rem}회","2026-11-03T20:56:08.515Z"]
+["memoryPage.overview.activity.promoted","Promoted","승격됨","2026-11-03T20:56:08.515Z"]
+["memoryPage.overview.activity.promotedValue","{today} today · {total} total","오늘 {today}개 · 총 {total}개","2026-11-03T20:56:08.515Z"]
+["memoryPage.overview.hero.unavailable","Memory is unavailable","메모리를 사용할 수 없습니다","2026-11-15T22:41:31.490Z"]
+["memoryPage.overview.schedule.guide","Guide","안내","2026-11-03T20:56:08.515Z"]
+["memoryPage.overview.schedule.sweep","Sweep","정리","2026-11-03T20:56:08.515Z"]

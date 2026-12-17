@@ -61,7 +61,6 @@ function normalizeCodexReasoningEffort(value: string): OpenAIThinkingLevelId | u
 }
 
 function buildCodexLevels(efforts: readonly string[]): ProviderThinkingProfile["levels"] {
-  // Omitting effort uses the model default; only an advertised none/off disables reasoning.
   const supported = new Set<OpenAIThinkingLevelId>();
   for (const effort of efforts) {
     const level = normalizeCodexReasoningEffort(effort);
@@ -93,18 +92,20 @@ export function resolveUnifiedOpenAIThinkingProfile(
     return { levels: binaryThinking ? OPENAI_THINKING_BASE_LEVELS : [] };
   }
   const canSynthesizeUltra = thinkingLevelMap?.max !== null;
-  if (OPENAI_GPT_6_MODEL_IDS.some((id) => id === modelId)) {
-    const fallbackEfforts =
-      manifest.modelCatalog.providers.openai.models.find((model) => model.id === modelId)?.compat
-        ?.supportedReasoningEfforts ?? [];
-    // Native Codex owns its effort picker even when the subscription API accepts none.
+  const knownCodexEfforts = resolveOpenAICodexReasoningEfforts(modelId, undefined);
+  const fallbackEfforts = manifest.modelCatalog.providers.openai.models.find(
+    (model) => model.id === modelId,
+  )?.compat?.supportedReasoningEfforts;
+  if (
+    OPENAI_GPT_6_MODEL_IDS.some((id) => id === modelId) ||
+    ((agentRuntime !== "codex" || knownCodexEfforts === undefined) &&
+      (codexEfforts ?? fallbackEfforts) !== undefined)
+  ) {
     const efforts =
       codexEfforts ??
       (agentRuntime === "codex"
-        ? fallbackEfforts.filter((effort) => effort !== "none")
-        : fallbackEfforts);
-    // Ultra is runtime orchestration; the Platform's scalar effort list stops at Max.
-    // Preserve narrower account capabilities while exposing the supported runtime mode.
+        ? (fallbackEfforts ?? []).filter((effort) => effort !== "none")
+        : (fallbackEfforts ?? []));
     const supportsUltra =
       ["openclaw", "codex", "auto"].includes(agentRuntime) &&
       efforts.includes("max") &&
@@ -125,15 +126,12 @@ export function resolveUnifiedOpenAIThinkingProfile(
     api === undefined || api === "openai-chatgpt-responses"
       ? resolveOpenAICodexReasoningEfforts(modelId, codexEfforts)
       : undefined;
-  const knownCodexEfforts = resolveOpenAICodexReasoningEfforts(modelId, undefined);
   const isGpt56Variant = knownCodexEfforts !== undefined;
   const codexSupportsMax = (resolvedCodexEfforts ?? knownCodexEfforts)?.includes("max");
   const supportsMax =
     modelId.startsWith("gpt-5.6") && (agentRuntime !== "codex" || codexSupportsMax);
   const codexSupportsUltra = (resolvedCodexEfforts ?? knownCodexEfforts)?.includes("ultra");
   const supportsXHigh = OPENAI_UNIFIED_XHIGH_MODEL_IDS.some((prefix) => modelId.startsWith(prefix));
-  // OpenClaw owns its logical Ultra orchestration. Native Codex capabilities
-  // come from native discovery or the selected ChatGPT route's catalog metadata.
   const supportsUltra =
     (modelId === OPENAI_GPT_56_MODEL_ID || isGpt56Variant) &&
     (((agentRuntime === "openclaw" || agentRuntime === "auto") &&

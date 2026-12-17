@@ -1,5 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { Type, type Static } from "typebox";
+import { Type } from "typebox";
 import { Value } from "typebox/value";
 import {
   QuestionOptionSchema,
@@ -10,35 +10,60 @@ import { questionShapeError } from "../../gateway/question-validation.js";
 import { ToolInputError } from "./common.js";
 
 export const DEFAULT_ASK_USER_TIMEOUT_SECONDS = 900;
+export const REQUIRED_ACTION_READY = "Ready to recheck";
+const REQUIRED_ACTION_STOP = "Stop this task";
 export const QUESTION_RPC_GRACE_MS = 10_000;
 const MIN_ASK_USER_TIMEOUT_SECONDS = 30;
 const MAX_ASK_USER_TIMEOUT_SECONDS = 3600;
 
-export type NormalizedAskUserParams = {
-  questions: QuestionRequestQuestion[];
-  timeoutSeconds: number;
-};
+export type NormalizedAskUserParams = ReturnType<typeof normalizeAskUserParams>;
 
-/** Validates and canonicalizes model-authored ask_user arguments. */
-export function normalizeAskUserParams(value: unknown): NormalizedAskUserParams {
+export function normalizeAskUserParams(value: unknown) {
   if (!Value.Check(AskUserToolSchema, value)) {
     throw new ToolInputError("ask_user arguments do not match the model-facing question contract");
   }
-  const params = value as Static<typeof AskUserToolSchema>;
-  const questions: QuestionRequestQuestion[] = params.questions.map((question) => ({
-    questionId: question.id.trim(),
-    header: truncateUtf16Safe(question.header.trim(), 12),
-    question: question.question.trim(),
-    options: question.options.map((option) => ({
-      label: option.label.trim(),
-      ...(option.description?.trim() ? { description: option.description.trim() } : {}),
-    })),
-    ...(question.multiSelect === true ? { multiSelect: true } : {}),
-    isOther: true,
-  }));
+  const questions: QuestionRequestQuestion[] = [];
+  const action = value.requiredAction;
+  if (action) {
+    if (value.questions) {
+      throw new ToolInputError("ask_user accepts questions or requiredAction, not both");
+    }
+    if (!action.reason.trim() || !action.instructions.trim()) {
+      throw new ToolInputError("requiredAction needs a specific blocker and supported manual step");
+    }
+    questions.push({
+      questionId: "required_action",
+      header: "Manual step",
+      question: [
+        action.reason.trim(),
+        action.instructions.trim(),
+        ...(action.url ? [action.url] : []),
+      ].join("\n\n"),
+      ...(action.url ? { url: action.url } : {}),
+      options: [{ label: REQUIRED_ACTION_READY }, { label: REQUIRED_ACTION_STOP }],
+      isOther: false,
+    });
+  } else {
+    if (!value.questions) {
+      throw new ToolInputError("ask_user requires questions or requiredAction");
+    }
+    questions.push(
+      ...value.questions.map((question) => ({
+        questionId: question.id.trim(),
+        header: truncateUtf16Safe(question.header.trim(), 12),
+        question: question.question.trim(),
+        options: question.options.map((option) => ({
+          label: option.label.trim(),
+          ...(option.description?.trim() ? { description: option.description.trim() } : {}),
+        })),
+        ...(question.multiSelect === true ? { multiSelect: true } : {}),
+        isOther: true,
+      })),
+    );
+  }
 
   if (!questions.every((question) => Value.Check(QuestionRequestQuestionSchema, question))) {
-    throw new ToolInputError("ask_user questions do not match the canonical question contract");
+    throw new ToolInputError("ask_user questions do not match the required question format");
   }
   if (
     questions.some(
@@ -55,10 +80,13 @@ export function normalizeAskUserParams(value: unknown): NormalizedAskUserParams 
     throw new ToolInputError(semanticError);
   }
 
-  return { questions, timeoutSeconds: normalizeQuestionTimeoutSeconds(params.timeoutSeconds) };
+  return {
+    questions,
+    timeoutSeconds: normalizeQuestionTimeoutSeconds(value.timeoutSeconds),
+    ...(action ? { requiredAction: true as const } : {}),
+  };
 }
 
-/** Shared human-question wait contract, including credential entry and harness watchdogs. */
 export function normalizeQuestionTimeoutSeconds(rawTimeoutSeconds: unknown): number {
   if (
     rawTimeoutSeconds !== undefined &&
@@ -90,17 +118,18 @@ const AskUserQuestionSchema = Type.Object(
     }),
     question: {
       ...QuestionRequestQuestionSchema.properties.question,
-      description: "Single-sentence question only. Put all selectable choices in options.",
+      description:
+        "The question only. Markdown is supported. Send context separately before asking. Never request credentials in chat.",
     },
     options: Type.Array(QuestionOptionSchema, {
       minItems: 2,
       maxItems: 4,
       description:
-        "Every selectable choice. Put the recommended choice first; do not repeat choices only in the question text.",
+        "Put the recommended option first and suffix its label with `(Recommended)`. Free-text answers are automatically available.",
     }),
     multiSelect: Type.Optional({
       ...QuestionRequestQuestionSchema.properties.multiSelect,
-      description: "True only when the user may choose several options at once.",
+      description: "Allow the user to select multiple options.",
     }),
   },
   { additionalProperties: false },
@@ -108,11 +137,42 @@ const AskUserQuestionSchema = Type.Object(
 
 export const AskUserToolSchema = Type.Object(
   {
-    questions: Type.Array(AskUserQuestionSchema, { minItems: 1, maxItems: 3 }),
+    questions: Type.Optional(
+      Type.Array(AskUserQuestionSchema, {
+        minItems: 1,
+        maxItems: 3,
+        description: "Ask one question at a time unless the answers are needed together.",
+      }),
+    ),
+    requiredAction: Type.Optional(
+      Type.Object(
+        {
+          reason: Type.String({
+            minLength: 1,
+            maxLength: 500,
+            description: "What is blocking progress.",
+          }),
+          instructions: Type.String({
+            minLength: 1,
+            maxLength: 2000,
+            description: "The action the user can take now. Send detailed steps separately first.",
+          }),
+          url: Type.Optional({
+            ...QuestionRequestQuestionSchema.properties.url,
+            description: "Verified HTTP(S) link to the step.",
+          }),
+        },
+        {
+          additionalProperties: false,
+          description:
+            "A necessary external action only the user can complete while the run waits, such as signing in. Verify the result before resuming dependent work.",
+        },
+      ),
+    ),
     timeoutSeconds: Type.Optional(
       Type.Integer({
         description:
-          "Maximum human wait in seconds; default 900, clamped 30-3600. Earlier run cancellation or overall run timeout still applies.",
+          "Maximum time to wait for a response in seconds. Defaults to 900, clamped to 30–3600.",
       }),
     ),
   },

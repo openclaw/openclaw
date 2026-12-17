@@ -1,6 +1,6 @@
-// Maintains channel catalog entries advertised by plugins.
 import { normalizeOptionalString as resolveOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   getCurrentPluginMetadataSnapshotState,
   getGatewayPluginMetadataSnapshot,
@@ -12,6 +12,8 @@ import { resolvePluginTrust } from "./installed-plugin-record-match.js";
 import type { PluginPackageChannel, PluginPackageInstall } from "./manifest.js";
 import { resolvePluginMetadataEnvFingerprint } from "./plugin-metadata-env.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
+
+const log = createSubsystemLogger("plugins/channel-catalog");
 
 export type PluginChannelCatalogEntry = {
   pluginId: string;
@@ -29,12 +31,6 @@ type ChannelCatalogParams = {
   workspaceDir?: string;
   env?: NodeJS.ProcessEnv;
   extraPaths?: string[];
-  /**
-   * Optional override.  When omitted and `origin !== "bundled"`, the persisted
-   * plugin install ledger is loaded synchronously so that npm-installed
-   * channels stored outside the discovery roots are visible to the catalog.
-   * Bundled-only callers skip the load to avoid the disk read.
-   */
   installRecords?: Record<string, PluginInstallRecord>;
   discovery?: PluginDiscoveryResult;
 };
@@ -42,8 +38,6 @@ type ChannelCatalogParams = {
 export function listChannelCatalogEntries(
   params: ChannelCatalogParams = {},
 ): PluginChannelCatalogEntry[] {
-  // The discovery owner retains each scope and its raw shadows. A validated
-  // Gateway-wide manifest union loses both workspace scope and trust alternatives.
   let discovery = params.discovery;
   const installRecords =
     params.installRecords ?? (discovery ? undefined : resolveInstallRecords(params));
@@ -71,12 +65,9 @@ export function listChannelCatalogEntries(
     if (!pluginId) {
       return [];
     }
-    // Caller-supplied discovery and install records belong to the same metadata generation.
-    // Never reload the ledger behind an already prepared discovery snapshot.
     const trusted =
       installRecords &&
       resolvePluginTrust({
-        pluginId,
         candidate,
         installRecords,
         env: params.env ?? process.env,
@@ -111,13 +102,15 @@ function resolveInstallRecords(
     getCurrentPluginMetadataSnapshotState().envFingerprint ===
       resolvePluginMetadataEnvFingerprint(params.env)
   ) {
-    // Ledger writes prepare the next boot; catalog reads retain this generation's package paths.
     return snapshot.index.installRecords;
   }
   try {
     return loadInstalledPluginIndexInstallRecordsSync(params.env ? { env: params.env } : {});
-  } catch {
-    // Failed ledger reads remain retryable within the operation owner.
+  } catch (error) {
+    log.warn(
+      "Channel catalog could not load plugin installation records; installed channels may be missing. Run openclaw doctor to inspect plugin state.",
+      { error },
+    );
     return undefined;
   }
 }

@@ -1,6 +1,9 @@
 import { request as httpRequest } from "node:http";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
+import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import { isPidDefinitelyDead } from "../../shared/pid-alive.js";
+import { sleep } from "../../utils/sleep.js";
+import { setSafeTimeout } from "../../utils/timer-delay.js";
 import { readNativeHookRelayClientBridgeRecord } from "./native-hook-relay-client-store.js";
 import { DEFAULT_RELAY_TIMEOUT_MS } from "./native-hook-relay-constants.js";
 import { codexNativeHookRelayResponseCodec } from "./native-hook-relay-response-codec.js";
@@ -22,7 +25,6 @@ export const NATIVE_HOOK_BRIDGE_REPLACEMENT_RECORD_GRACE_MS = 250;
 export const NATIVE_HOOK_RELAY_BRIDGE_STALE_REGISTRATION_ERROR =
   "native hook relay bridge stale registration";
 
-/** Invoke a registered native relay through its read-only SQLite locator. */
 export async function invokeNativeHookRelayBridge(
   params: InvokeNativeHookRelayBridgeParams,
 ): Promise<NativeHookRelayProcessResponse> {
@@ -31,57 +33,74 @@ export async function invokeNativeHookRelayBridge(
   const event = readNativeHookRelayEvent(params.event);
   const timeoutMs = normalizePositiveInteger(params.timeoutMs, DEFAULT_RELAY_TIMEOUT_MS);
   const registrationTimeoutMs = normalizePositiveInteger(params.registrationTimeoutMs, timeoutMs);
-  const startedAt = Date.now();
+  const startedAt = performance.now();
+  const deadline = new AbortController();
+  const signal = params.signal
+    ? AbortSignal.any([params.signal, deadline.signal])
+    : deadline.signal;
+  const timer = setSafeTimeout(
+    () => deadline.abort(new Error("native hook relay bridge timed out")),
+    timeoutMs,
+  );
+  timer.unref();
   let lastError: unknown = new Error("native hook relay bridge not found");
-  while (Date.now() - startedAt < timeoutMs) {
-    try {
-      const record = await readNativeHookRelayClientBridgeRecord({
-        relayId,
-        stateDbPath: params.stateDbPath,
-      });
-      if (!record) {
-        throw new Error("native hook relay bridge not found");
-      }
-      // A dead owning process leaves an unreachable loopback port on record;
-      // treat it as absent instead of spending the deadline on a dead connect.
-      if (isPidDefinitelyDead(record.pid)) {
-        throw new Error("native hook relay bridge not found");
-      }
-      if (Date.now() > record.expiresAtMs) {
-        throw new Error("native hook relay bridge expired");
-      }
-      const remainingMs = timeoutMs - (Date.now() - startedAt);
-      if (remainingMs <= 0) {
-        throw new Error("native hook relay bridge timed out");
-      }
-      return await postNativeHookRelayBridgeRecord({
-        record,
-        timeoutMs: remainingMs,
-        payload: {
-          provider,
+  try {
+    while (performance.now() - startedAt < timeoutMs) {
+      signal.throwIfAborted();
+      try {
+        const record = await readNativeHookRelayClientBridgeRecord({
           relayId,
-          event,
-          generation: params.generation,
-          rawPayload: params.rawPayload,
-        },
-      });
-    } catch (error) {
-      lastError = error;
-      const elapsedMs = Date.now() - startedAt;
-      if (
-        error instanceof Error &&
-        error.message === "native hook relay bridge not found" &&
-        elapsedMs >= registrationTimeoutMs
-      ) {
-        break;
+          stateDbPath: params.stateDbPath,
+          signal,
+        });
+        signal.throwIfAborted();
+        if (!record || isPidDefinitelyDead(record.pid)) {
+          throw new Error("native hook relay bridge not found");
+        }
+        if (Date.now() > record.expiresAtMs) {
+          throw new Error("native hook relay bridge expired");
+        }
+        if (performance.now() - startedAt >= timeoutMs) {
+          throw new Error("native hook relay bridge timed out");
+        }
+        const response = await postNativeHookRelayBridgeRecord({
+          record,
+          signal,
+          payload: {
+            provider,
+            relayId,
+            event,
+            generation: params.generation,
+            rawPayload: params.rawPayload,
+          },
+        });
+        signal.throwIfAborted();
+        if (performance.now() - startedAt >= timeoutMs) {
+          throw new Error("native hook relay bridge timed out");
+        }
+        return response;
+      } catch (error) {
+        signal.throwIfAborted();
+        lastError = error;
+        const elapsedMs = performance.now() - startedAt;
+        if (
+          error instanceof Error &&
+          error.message === "native hook relay bridge not found" &&
+          elapsedMs >= registrationTimeoutMs
+        ) {
+          break;
+        }
+        if (!isRetryableNativeHookRelayBridgeLookupError({ error, elapsedMs })) {
+          break;
+        }
+        await sleep(Math.min(NATIVE_HOOK_BRIDGE_RETRY_INTERVAL_MS, timeoutMs - elapsedMs), signal);
       }
-      if (!isRetryableNativeHookRelayBridgeLookupError({ error, elapsedMs })) {
-        break;
-      }
-      await delay(Math.min(NATIVE_HOOK_BRIDGE_RETRY_INTERVAL_MS, timeoutMs - elapsedMs));
     }
+    signal.throwIfAborted();
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
+  } finally {
+    clearTimeout(timer);
   }
-  throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
 function postNativeHookRelayBridgeRecord(params: {
@@ -90,23 +109,19 @@ function postNativeHookRelayBridgeRecord(params: {
     port: number;
     token: string;
   };
-  timeoutMs: number;
+  signal: AbortSignal;
   payload: InvokeNativeHookRelayParams;
 }): Promise<NativeHookRelayProcessResponse> {
+  params.signal.throwIfAborted();
   const body = JSON.stringify(params.payload);
   return new Promise((resolve, reject) => {
-    let settled = false;
-    const resolveOnce = (value: NativeHookRelayProcessResponse) => {
-      if (!settled) {
-        settled = true;
-        resolve(value);
-      }
-    };
-    const rejectOnce = (error: unknown) => {
-      if (!settled) {
-        settled = true;
-        reject(toErrorObject(error, "Non-Error rejection"));
-      }
+    let outcome:
+      | { ok: true; value: NativeHookRelayProcessResponse }
+      | { ok: false; error: Error }
+      | undefined;
+    const fail = (error: unknown) => {
+      outcome ??= { ok: false, error: toErrorObject(error, "Non-Error rejection") };
+      req.destroy();
     };
     const req = httpRequest(
       {
@@ -114,7 +129,8 @@ function postNativeHookRelayBridgeRecord(params: {
         method: "POST",
         path: "/invoke",
         port: params.record.port,
-        timeout: params.timeoutMs,
+        agent: false,
+        signal: params.signal,
         headers: {
           authorization: `Bearer ${params.record.token}`,
           "content-type": "application/json",
@@ -125,19 +141,17 @@ function postNativeHookRelayBridgeRecord(params: {
         let responseText = "";
         let responseBytes = 0;
         res.setEncoding("utf8");
-        res.on("data", (chunk) => {
-          const chunkText = typeof chunk === "string" ? chunk : String(chunk);
-          responseBytes += Buffer.byteLength(chunkText);
+        res.on("data", (chunk: string) => {
+          responseBytes += Buffer.byteLength(chunk);
           if (responseBytes > MAX_NATIVE_HOOK_BRIDGE_RESPONSE_BYTES) {
-            rejectOnce(new Error("native hook relay bridge response too large"));
-            res.destroy();
+            fail(new Error("native hook relay bridge response too large"));
             return;
           }
-          responseText += chunkText;
+          responseText += chunk;
         });
-        res.on("error", rejectOnce);
+        res.on("error", fail);
         res.on("end", () => {
-          if (settled) {
+          if (outcome) {
             return;
           }
           try {
@@ -145,20 +159,24 @@ function postNativeHookRelayBridgeRecord(params: {
               | { ok: true; result: NativeHookRelayProcessResponse }
               | { ok: false; error?: string };
             if (parsed.ok) {
-              resolveOnce(parsed.result);
-              return;
+              outcome = { ok: true, value: parsed.result };
+            } else {
+              fail(new Error(parsed.error || "native hook relay bridge failed"));
             }
-            rejectOnce(new Error(parsed.error || "native hook relay bridge failed"));
           } catch (error) {
-            rejectOnce(error);
+            fail(error);
           }
         });
       },
     );
-    req.on("timeout", () => {
-      req.destroy(new Error("native hook relay bridge timed out"));
+    req.on("error", fail);
+    req.once("close", () => {
+      if (outcome?.ok) {
+        resolve(outcome.value);
+      } else {
+        reject(outcome?.error ?? new Error("native hook relay bridge closed before its response"));
+      }
     });
-    req.on("error", rejectOnce);
     req.end(body);
   });
 }
@@ -169,11 +187,12 @@ function isRetryableNativeHookRelayBridgeError(error: unknown): boolean {
     code === "ENOENT" ||
     code === "ECONNREFUSED" ||
     code === "EAGAIN" ||
+    isSqliteLockError(error) ||
     (error instanceof Error && error.message === "native hook relay bridge not found")
   );
 }
 
-export function isRetryableNativeHookRelayBridgeLookupError(params: {
+function isRetryableNativeHookRelayBridgeLookupError(params: {
   error: unknown;
   elapsedMs: number;
 }): boolean {
@@ -184,14 +203,12 @@ export function isRetryableNativeHookRelayBridgeLookupError(params: {
   );
 }
 
-/** Detect a stale locator response that must not fall back to the Gateway. */
 export function isNativeHookRelayBridgeStaleRegistrationError(error: unknown): boolean {
   return (
     error instanceof Error && error.message === NATIVE_HOOK_RELAY_BRIDGE_STALE_REGISTRATION_ERROR
   );
 }
 
-/** Render the provider response used when both relay transports are unavailable. */
 export function renderNativeHookRelayUnavailableResponse(params: {
   provider: unknown;
   event: unknown;
@@ -202,8 +219,6 @@ export function renderNativeHookRelayUnavailableResponse(params: {
   const event = readNativeHookRelayEvent(params.event);
   const message = params.message?.trim() || "Native hook relay unavailable";
   if (event === "pre_tool_use") {
-    // The cold CLI cannot reconstruct relay policy after lookup fails. Fail
-    // closed unless the generated command recorded that no local policy exists.
     if (params.preToolUseUnavailable === "noop") {
       return codexNativeHookRelayResponseCodec.renderNoopResponse();
     }
@@ -213,10 +228,4 @@ export function renderNativeHookRelayUnavailableResponse(params: {
     return codexNativeHookRelayResponseCodec.renderPermissionDecisionResponse("deny", message);
   }
   return codexNativeHookRelayResponseCodec.renderNoopResponse();
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, Math.max(0, ms));
-  });
 }

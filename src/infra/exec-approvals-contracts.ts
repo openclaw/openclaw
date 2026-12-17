@@ -1,8 +1,6 @@
-// Shared type contracts for exec approval policy and durable persistence.
 import type { ExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot.js";
-import type { AllowAlwaysPattern } from "./exec-approvals-allowlist.js";
-import type { ExecApprovalsSnapshot, ExecAsk, ExecSecurity } from "./exec-approvals-core.js";
-import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
+import type { ExecAsk, ExecSecurity } from "./exec-approvals-core.js";
+import type { AllowAlwaysPattern, ExecAllowlistEntry } from "./exec-approvals.types.js";
 
 export type ExecApprovalsDefaultOverrides = {
   security?: ExecSecurity;
@@ -37,20 +35,12 @@ export type ExecApprovalUsageAuthorization = {
 
 export type ExecAuthorizationCommitInput = {
   agentId: string | undefined;
-  matches: readonly ExecAllowlistEntry[];
+  matches: readonly (ExecAllowlistEntry & { resolvedPath?: string })[];
   command: string;
   resolvedPath?: string;
   authorization: ExecApprovalUsageAuthorization;
   allowAlwaysDecision?: AllowAlwaysPersistenceDecision;
+  requireCommit?: true;
 };
 
-export type ExecAuthorizationCommitOutcome =
-  | { ok: true; snapshot: ExecApprovalsSnapshot }
-  | { ok: false; message: string };
-
-export type ExecAuthorizationWorkerOperations = {
-  "execApprovals.commitAuthorizations": {
-    input: { items: ExecAuthorizationCommitInput[] };
-    output: ExecAuthorizationCommitOutcome[];
-  };
-};
+export type ExecAuthorizationCommitOutcome = { ok: true } | { ok: false; message: string };

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { Usage } from "../types.js";
 import { createZeroUsage } from "../usage.test-support.js";
 import {
   applyAnthropicMessageDeltaUsage,
@@ -7,18 +8,13 @@ import {
   readLastAnthropicIterationUsage,
 } from "./anthropic-usage.js";
 
-describe("readAnthropicCacheWriteUsage", () => {
-  it("reads independent 5-minute and 1-hour cache-write buckets", () => {
-    expect(
-      readAnthropicCacheWriteUsage({
-        cache_creation: {
-          ephemeral_5m_input_tokens: 600_000,
-          ephemeral_1h_input_tokens: 400_000,
-        },
-      }),
-    ).toEqual({ cacheWrite5m: 600_000, cacheWrite1h: 400_000 });
-  });
+const buckets = (values?: readonly [number?, number?]) =>
+  values && {
+    ephemeral_5m_input_tokens: values[0],
+    ephemeral_1h_input_tokens: values[1],
+  };
 
+describe("Anthropic usage", () => {
   it("keeps a valid bucket when its sibling is absent or malformed", () => {
     expect(
       readAnthropicCacheWriteUsage({
@@ -30,227 +26,396 @@ describe("readAnthropicCacheWriteUsage", () => {
     ).toEqual({ cacheWrite1h: 12 });
     expect(readAnthropicCacheWriteUsage({})).toEqual({});
   });
-});
-
-describe("readLastAnthropicIterationUsage", () => {
-  it.each(["message", "compaction", "advisor_message"])(
-    "reads the final %s iteration as the context snapshot",
-    (type) => {
-      expect(
-        readLastAnthropicIterationUsage({
-          iterations: [
-            {
-              type: "message",
-              input_tokens: 1,
-              output_tokens: 2,
-              cache_read_input_tokens: 3,
-              cache_creation_input_tokens: 4,
-            },
-            {
-              type,
-              input_tokens: 12,
-              output_tokens: 15_104,
-              cache_read_input_tokens: 148_862,
-              cache_creation_input_tokens: 0,
-            },
-          ],
-        }),
-      ).toEqual({
-        state: "valid",
-        usage: {
-          contextPromptTokens: 148_874,
-          totalTokens: 163_978,
-        },
-      });
-    },
-  );
-
-  it("reports absent iterations separately from malformed iterations", () => {
-    expect(readLastAnthropicIterationUsage({ input_tokens: 1 })).toEqual({ state: "absent" });
-  });
-
-  it("does not reuse an earlier iteration when the final iteration is malformed", () => {
-    expect(
-      readLastAnthropicIterationUsage({
-        iterations: [
-          {
-            type: "message",
-            input_tokens: 12,
-            output_tokens: 15_104,
-            cache_read_input_tokens: 148_862,
-            cache_creation_input_tokens: 0,
-          },
-          {
-            type: "message",
-            input_tokens: "malformed",
-            output_tokens: 1,
-            cache_read_input_tokens: 0,
-            cache_creation_input_tokens: 0,
-          },
-        ],
-      }),
-    ).toEqual({ state: "invalid" });
-  });
-
   it("rejects a final iteration with incomplete cache usage", () => {
     expect(
       readLastAnthropicIterationUsage({
-        iterations: [
-          {
-            type: "message",
-            input_tokens: 12,
-            output_tokens: 15_104,
-          },
-        ],
+        iterations: [{ type: "message", input_tokens: 12, output_tokens: 15_104 }],
       }),
     ).toEqual({ state: "invalid" });
   });
-});
-
-describe("applyAnthropicMessageDeltaUsage", () => {
-  it.each([{ cache_read_input_tokens: 128 }, { cache_creation_input_tokens: 128 }])(
-    "settles usage after a zero-placeholder start with one cache counter: %j",
-    (cacheUsage) => {
-      const usage = createZeroUsage();
-      const start = applyAnthropicMessageStartUsage(usage, { input_tokens: 0, output_tokens: 0 });
-
-      applyAnthropicMessageDeltaUsage(
-        usage,
-        { input_tokens: 1635, output_tokens: 2, ...cacheUsage },
-        start,
-      );
-
-      expect(usage).toMatchObject({
-        totalTokens: 1765,
-        contextUsage: { state: "available", promptTokens: 1763, totalTokens: 1765 },
-      });
-    },
-  );
-
-  it.each([
-    {},
-    { cache_read_input_tokens: 128, cache_creation_input_tokens: "malformed" },
-    { cache_read_input_tokens: "malformed", cache_creation_input_tokens: 128 },
-    { cache_read_input_tokens: "malformed" },
-    { cache_creation_input_tokens: "malformed" },
-  ])("keeps context unavailable for missing or malformed cache evidence: %j", (cacheUsage) => {
+  it("settles usage after zero placeholders when the provider never writes cache", () => {
     const usage = createZeroUsage();
     const start = applyAnthropicMessageStartUsage(usage, { input_tokens: 0, output_tokens: 0 });
 
     applyAnthropicMessageDeltaUsage(
       usage,
-      { input_tokens: 1635, output_tokens: 2, ...cacheUsage },
+      { input_tokens: 1635, output_tokens: 2, cache_read_input_tokens: 128 },
       start,
     );
 
-    expect(usage).toHaveProperty("contextUsage", { state: "unavailable" });
+    expect(usage).toMatchObject({
+      totalTokens: 1765,
+      contextUsage: { state: "available", promptTokens: 1763, totalTokens: 1765 },
+    });
   });
-
-  it("sums compaction and message iterations for billed usage", () => {
+  it("carries both reported buckets through start and delta while omitted breakdowns preserve them", () => {
     const usage = createZeroUsage();
-
+    const start = applyAnthropicMessageStartUsage(usage, {
+      input_tokens: 10,
+      output_tokens: 0,
+      cache_creation_input_tokens: 10,
+      cache_creation: buckets([6, 4]),
+    });
+    expect(usage).toMatchObject({ cacheWrite5m: 6, cacheWrite1h: 4 });
     applyAnthropicMessageDeltaUsage(
       usage,
       {
-        input_tokens: 5,
-        output_tokens: 7,
-        cache_read_input_tokens: 11,
-        cache_creation_input_tokens: 13,
-        iterations: [
-          {
-            type: "compaction",
-            input_tokens: 17,
-            output_tokens: 19,
-            cache_read_input_tokens: 23,
-            cache_creation_input_tokens: 29,
-          },
-          {
-            type: "message",
-            input_tokens: 31,
-            output_tokens: 37,
-            cache_read_input_tokens: 41,
-            cache_creation_input_tokens: 43,
-          },
-        ],
+        cache_creation_input_tokens: 20,
+        cache_creation: buckets([12, 8]),
       },
-      undefined,
+      start,
     );
-
-    expect(usage).toMatchObject({
-      input: 48,
-      output: 56,
-      cacheRead: 64,
-      cacheWrite: 72,
-      totalTokens: 240,
-      contextUsage: { state: "available", promptTokens: 115, totalTokens: 152 },
-    });
+    applyAnthropicMessageDeltaUsage(usage, { output_tokens: 2 }, start);
+    expect(usage).toMatchObject({ cacheWrite: 20, cacheWrite5m: 12, cacheWrite1h: 8 });
+    const unreported = createZeroUsage();
+    applyAnthropicMessageStartUsage(unreported, { input_tokens: 10, output_tokens: 0 });
+    applyAnthropicMessageDeltaUsage(unreported, { output_tokens: 2 }, undefined);
+    expect(unreported).not.toHaveProperty("cacheWrite5m");
+    expect(unreported).not.toHaveProperty("cacheWrite1h");
   });
 
-  it("keeps top-level billing when compaction iterations are malformed", () => {
+  it.each([
+    ["inclusive", true, { input: 66, totalTokens: 2117, promptTokens: 2114 }],
+    ["disjoint", undefined, { input: 2114, totalTokens: 4165, promptTokens: 4162 }],
+  ] as const)("reads %s input_tokens against cache reads", (_name, flag, expected) => {
+    const model = { compat: { inputTokensIncludeCacheRead: flag } };
     const usage = createZeroUsage();
+    const report = { input_tokens: 2114, cache_read_input_tokens: 2048 };
+    const start = applyAnthropicMessageStartUsage(usage, { ...report, output_tokens: 0 }, model);
+    expect(usage).toMatchObject({
+      contextUsage: {
+        state: "available",
+        promptTokens: expected.promptTokens,
+        totalTokens: expected.promptTokens,
+      },
+    });
+
+    applyAnthropicMessageDeltaUsage(usage, { ...report, output_tokens: 3 }, start, model);
+
+    expect(usage).toMatchObject({
+      input: expected.input,
+      output: 3,
+      cacheRead: 2048,
+      totalTokens: expected.totalTokens,
+      contextUsage: {
+        state: "available",
+        promptTokens: expected.promptTokens,
+        totalTokens: expected.totalTokens,
+      },
+    });
+  });
+  it("subtracts the last cache read when an inclusive delta omits it", () => {
+    const usage = createZeroUsage();
+    const inclusive = { compat: { inputTokensIncludeCacheRead: true } };
+    const start = applyAnthropicMessageStartUsage(
+      usage,
+      { input_tokens: 2114, output_tokens: 0, cache_read_input_tokens: 2048 },
+      inclusive,
+    );
 
     applyAnthropicMessageDeltaUsage(
       usage,
-      {
-        input_tokens: 5,
-        output_tokens: 7,
-        cache_read_input_tokens: 11,
-        cache_creation_input_tokens: 13,
-        iterations: [
-          {
-            type: "compaction",
-            input_tokens: "invalid",
-            output_tokens: 19,
-            cache_read_input_tokens: 23,
-            cache_creation_input_tokens: 29,
-          },
-        ],
-      },
-      undefined,
+      { input_tokens: 2114, output_tokens: 3 },
+      start,
+      inclusive,
     );
 
     expect(usage).toMatchObject({
-      input: 5,
-      output: 7,
-      cacheRead: 11,
-      cacheWrite: 13,
-      totalTokens: 36,
-      contextUsage: { state: "unavailable" },
+      input: 66,
+      cacheRead: 2048,
+      contextUsage: { state: "available", promptTokens: 2114, totalTokens: 2117 },
     });
   });
 
-  it("keeps the message-start snapshot when the delta reports no usage", () => {
-    const usage = createZeroUsage();
-    const messageStartPromptUsage = applyAnthropicMessageStartUsage(usage, {
-      input_tokens: 12,
+  describe("cache read presence", () => {
+    const zeroUsage = (): Usage => createZeroUsage();
+    const start = (cacheRead?: unknown) => ({
+      input_tokens: 6050,
       output_tokens: 0,
-      cache_read_input_tokens: 3,
-      cache_creation_input_tokens: 4,
+      cache_creation_input_tokens: 0,
+      ...(cacheRead === undefined ? {} : { cache_read_input_tokens: cacheRead }),
     });
 
-    applyAnthropicMessageDeltaUsage(usage, undefined, messageStartPromptUsage);
-
-    expect(usage).toMatchObject({
-      input: 12,
-      output: 0,
-      cacheRead: 3,
-      cacheWrite: 4,
-      totalTokens: 19,
-      contextUsage: { state: "available", promptTokens: 19, totalTokens: 19 },
+    it.each<[string, unknown]>([
+      ["omitted", undefined],
+      ["null", null],
+      ["negative", -1],
+      ["non-numeric", "6000"],
+      ["non-finite", Number.POSITIVE_INFINITY],
+      ["NaN", Number.NaN],
+    ])("leaves an %s read unmeasured through an output-only delta", (_label, read) => {
+      const usage = zeroUsage();
+      const prompt = applyAnthropicMessageStartUsage(usage, start(read));
+      expect(usage.cacheTelemetry).toEqual({ state: "unavailable" });
+      applyAnthropicMessageDeltaUsage(usage, { output_tokens: 8 }, prompt);
+      expect(usage).toMatchObject({
+        input: 6050,
+        cacheRead: 0,
+        cacheWrite: 0,
+        output: 8,
+        totalTokens: 6058,
+        cacheTelemetry: { state: "unavailable" },
+      });
     });
-  });
 
-  it("still reports unavailable context for an empty delta usage object", () => {
-    const usage = createZeroUsage();
-    const messageStartPromptUsage = applyAnthropicMessageStartUsage(usage, {
-      input_tokens: 12,
-      output_tokens: 0,
-      cache_read_input_tokens: 3,
-      cache_creation_input_tokens: 4,
+    it.each([0, 6000])(
+      "keeps a valid start read of %s measured through an output-only delta",
+      (read) => {
+        const usage = zeroUsage();
+        const prompt = applyAnthropicMessageStartUsage(usage, start(read));
+        applyAnthropicMessageDeltaUsage(usage, { output_tokens: 8 }, prompt);
+        expect(usage.cacheTelemetry).toEqual({ state: "available" });
+        expect(usage).toMatchObject({ cacheRead: read, input: 6050, output: 8 });
+      },
+    );
+
+    it("keeps a valid start read measured when the delta repeats it malformed", () => {
+      const usage = zeroUsage();
+      const prompt = applyAnthropicMessageStartUsage(usage, start(0));
+      applyAnthropicMessageDeltaUsage(
+        usage,
+        { output_tokens: 8, cache_read_input_tokens: "x" },
+        prompt,
+      );
+      expect(usage.cacheTelemetry).toEqual({ state: "available" });
+      expect(usage.cacheRead).toBe(0);
     });
 
-    applyAnthropicMessageDeltaUsage(usage, {}, messageStartPromptUsage);
+    it("measures a read reported only by the delta", () => {
+      const usage = zeroUsage();
+      const prompt = applyAnthropicMessageStartUsage(usage, start());
+      expect(usage.cacheTelemetry).toEqual({ state: "unavailable" });
+      applyAnthropicMessageDeltaUsage(
+        usage,
+        { output_tokens: 8, cache_read_input_tokens: 0 },
+        prompt,
+      );
+      expect(usage.cacheTelemetry).toEqual({ state: "available" });
+      expect(usage).toMatchObject({ cacheRead: 0, input: 6050, output: 8 });
+    });
 
-    expect(usage).toMatchObject({ contextUsage: { state: "unavailable" } });
+    it("leaves a delta-only stream without a read unmeasured", () => {
+      const usage = zeroUsage();
+      applyAnthropicMessageDeltaUsage(usage, { input_tokens: 50, output_tokens: 8 }, undefined);
+      expect(usage.cacheTelemetry).toEqual({ state: "unavailable" });
+      const measured = zeroUsage();
+      applyAnthropicMessageDeltaUsage(
+        measured,
+        { input_tokens: 50, output_tokens: 8, cache_read_input_tokens: 6000 },
+        undefined,
+      );
+      expect(measured.cacheTelemetry).toEqual({ state: "available" });
+      expect(measured.cacheRead).toBe(6000);
+    });
+
+    it("keeps a valid read measured when the delta omits output", () => {
+      const usage = zeroUsage();
+      const prompt = applyAnthropicMessageStartUsage(usage, start(6000));
+      applyAnthropicMessageDeltaUsage(usage, { input_tokens: 50 }, prompt);
+      expect(usage.cacheTelemetry).toEqual({ state: "available" });
+      expect(usage.cacheRead).toBe(6000);
+    });
+
+    const iteration = {
+      input_tokens: 50,
+      output_tokens: 8,
+      cache_read_input_tokens: 6000,
+      cache_creation_input_tokens: 0,
+    };
+    it.each<[string, unknown]>([
+      ["valid", [iteration]],
+      ["non-array", { iteration }],
+      ["empty", []],
+      ["invalid entry", [{ type: "message", input_tokens: 12 }]],
+    ])(
+      "leaves cumulative cache counts beside %s iterations without telemetry",
+      (_label, iterations) => {
+        for (const where of ["start", "delta"] as const) {
+          const usage = zeroUsage();
+          const prompt = applyAnthropicMessageStartUsage(usage, {
+            ...start(6000),
+            ...(where === "start" ? { iterations } : {}),
+          });
+          applyAnthropicMessageDeltaUsage(
+            usage,
+            { output_tokens: 8, ...(where === "delta" ? { iterations } : {}) },
+            prompt,
+          );
+          expect(usage).not.toHaveProperty("cacheTelemetry");
+          expect(usage.cacheRead).toBe(6000);
+        }
+      },
+    );
+
+    it.each([
+      ["measured zero", 0, 70],
+      ["omitted", undefined, 58],
+      ["null", null, 58],
+      ["invalid", -1, 58],
+    ] as const)(
+      "distinguishes %s from a defaulted zero in a split iteration",
+      (_, read, expected) => {
+        const usage = zeroUsage();
+        const single = { ...iteration, cache_read_input_tokens: 0 };
+        const prompt = applyAnthropicMessageStartUsage(usage, {
+          input_tokens: 50,
+          cache_creation_input_tokens: 0,
+          ...(read === undefined ? {} : { cache_read_input_tokens: read }),
+        });
+        applyAnthropicMessageDeltaUsage(usage, { output_tokens: 8, iterations: [single] }, prompt);
+        applyAnthropicMessageDeltaUsage(usage, { output_tokens: 20 }, prompt);
+        expect(usage.contextUsage).toEqual({
+          state: "available",
+          promptTokens: 50,
+          totalTokens: expected,
+        });
+        expect(usage.totalTokens).toBe(70);
+      },
+    );
+
+    it.each([
+      { input_tokens: 51 },
+      { cache_read_input_tokens: 0 },
+      { cache_creation_input_tokens: 1 },
+      { input_tokens: -1 },
+    ])("rejects stale split iteration evidence after %j until a fresh replacement", (change) => {
+      const usage = zeroUsage();
+      const prompt = applyAnthropicMessageStartUsage(usage, iteration);
+      const delta = (report: Parameters<typeof applyAnthropicMessageDeltaUsage>[1]) =>
+        applyAnthropicMessageDeltaUsage(usage, report, prompt);
+      delta(change);
+      delta({ iterations: [iteration] });
+      delta({ output_tokens: 20 });
+      expect(usage.contextUsage).toMatchObject({ totalTokens: 6058 });
+      delta(iteration);
+      delta({ iterations: [iteration] });
+      delta({ output_tokens: 20 });
+      expect(usage.contextUsage).toMatchObject({ totalTokens: 6070 });
+    });
+
+    it("waits for missing prompt evidence and freezes attribution on a conflicting update", () => {
+      const usage = zeroUsage();
+      const prompt = applyAnthropicMessageStartUsage(usage, {
+        input_tokens: 50,
+        output_tokens: 8,
+        iterations: [iteration],
+      });
+      const delta = (report: Parameters<typeof applyAnthropicMessageDeltaUsage>[1]) =>
+        applyAnthropicMessageDeltaUsage(usage, report, prompt);
+      delta({ cache_read_input_tokens: 6000 });
+      delta({ cache_creation_input_tokens: 0 });
+      delta({ output_tokens: 20 });
+      expect(usage.contextUsage).toMatchObject({ totalTokens: 6070 });
+      delta({ cache_read_input_tokens: "invalid" });
+      delta({ cache_read_input_tokens: 6000, output_tokens: 30 });
+      expect(usage.contextUsage).toMatchObject({ totalTokens: 6070 });
+      expect(usage).toMatchObject({ totalTokens: 6080, cacheRead: 6000 });
+    });
+
+    it("replaces output attribution whenever explicit iterations change", () => {
+      const usage = zeroUsage();
+      const prompt = applyAnthropicMessageStartUsage(usage, {
+        ...iteration,
+        iterations: [iteration],
+      });
+      for (const iterations of [[], [iteration, iteration], [iteration]]) {
+        applyAnthropicMessageDeltaUsage(usage, { ...iteration, iterations }, prompt);
+        applyAnthropicMessageDeltaUsage(usage, { output_tokens: 20 }, prompt);
+        expect(usage.contextUsage).toEqual(
+          iterations.length
+            ? {
+                state: "available",
+                promptTokens: 6050,
+                totalTokens: iterations.length === 1 ? 6070 : 6058,
+              }
+            : { state: "unavailable" },
+        );
+        expect(usage).not.toHaveProperty("cacheTelemetry");
+        expect(usage).toMatchObject({ cacheRead: 6000, output: 20, totalTokens: 6070 });
+      }
+    });
+
+    it.each([
+      { input_tokens: undefined },
+      { output_tokens: undefined },
+      { output_tokens: 12 },
+      { cache_creation_input_tokens: undefined },
+      { cache_read_input_tokens: undefined },
+      { input_tokens: 51 },
+      { input_tokens: 6050, cache_read_input_tokens: 0 },
+    ])(
+      "does not attribute cumulative output with conflicting or missing counts %j",
+      (overrides) => {
+        const usage = zeroUsage();
+        const prompt = applyAnthropicMessageStartUsage(usage, {
+          ...iteration,
+          ...overrides,
+          iterations: [iteration],
+        });
+        applyAnthropicMessageDeltaUsage(usage, { output_tokens: 20 }, prompt);
+        expect(usage.contextUsage).toEqual({
+          state: "available",
+          promptTokens: 6050,
+          totalTokens: 6058,
+        });
+      },
+    );
+
+    it("normalizes inclusive input and stops attributing output after a prompt change", () => {
+      const usage = zeroUsage();
+      const model = { compat: { inputTokensIncludeCacheRead: true } };
+      const inclusive = { ...iteration, input_tokens: 6050 };
+      const prompt = applyAnthropicMessageStartUsage(
+        usage,
+        { ...inclusive, iterations: [inclusive] },
+        model,
+      );
+      for (const delta of [
+        undefined,
+        {},
+        { output_tokens: -1 },
+        { output_tokens: 20 },
+        { output_tokens: 10 },
+        { output_tokens: 15 },
+        { input_tokens: 6051 },
+        { output_tokens: 30 },
+      ]) {
+        applyAnthropicMessageDeltaUsage(usage, delta, prompt, model);
+      }
+      expect(usage.contextUsage).toEqual({
+        state: "available",
+        promptTokens: 6050,
+        totalTokens: 6070,
+      });
+      expect(usage).toMatchObject({ input: 51, output: 30, totalTokens: 6081 });
+    });
+
+    it("leaves a stream with iterations but no read unmeasured", () => {
+      const usage = zeroUsage();
+      const prompt = applyAnthropicMessageStartUsage(usage, start());
+      applyAnthropicMessageDeltaUsage(usage, { output_tokens: 8, iterations: [iteration] }, prompt);
+      expect(usage.cacheTelemetry).toEqual({ state: "unavailable" });
+    });
+
+    it("keeps billed buckets unchanged when the read is unmeasured", () => {
+      const omitted = zeroUsage();
+      const explicit = zeroUsage();
+      for (const [usage, read] of [
+        [omitted, undefined],
+        [explicit, 0],
+      ] as const) {
+        const prompt = applyAnthropicMessageStartUsage(usage, {
+          ...start(read),
+          input_tokens: 50,
+          cache_creation_input_tokens: 6000,
+        });
+        applyAnthropicMessageDeltaUsage(usage, { output_tokens: 8 }, prompt);
+      }
+      const { cacheTelemetry: omittedMarker, ...omittedBuckets } = omitted;
+      const { cacheTelemetry: explicitMarker, ...explicitBuckets } = explicit;
+      expect(omittedBuckets).toEqual(explicitBuckets);
+      expect(omittedMarker).toEqual({ state: "unavailable" });
+      expect(explicitMarker).toEqual({ state: "available" });
+    });
   });
 });

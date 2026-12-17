@@ -1,7 +1,8 @@
-// Gateway startup config loads, repairs, validates, and activates runtime config
-// plus secrets snapshots before the server exposes user-facing surfaces.
+import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { hasLegacyAuthProfileSourcesForStartup } from "../agents/auth-profiles/legacy-source-diagnostic.js";
+import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.async.js";
 import { getRuntimeAuthProfileStoreSnapshotsRevision } from "../agents/auth-profiles/runtime-snapshots.js";
+import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { measureDiagnosticsTimelineSpan } from "../infra/diagnostics-timeline.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
@@ -11,6 +12,7 @@ import {
   describeSecretResolutionOperatorRecovery,
   isSecretResolutionError,
 } from "../secrets/resolve-errors.js";
+import { listAuthProfileSecretOwnerIds } from "../secrets/runtime-auth-profile-owner.js";
 import {
   classifySecretResolutionErrorDegradations,
   isRetryableSecretDegradationReason,
@@ -20,12 +22,7 @@ import {
   collectCandidateAgentDirs,
   prepareSecretsRuntimeFastPathSnapshot,
 } from "../secrets/runtime-fast-path.js";
-import {
-  listProviderAuthDegradedOwners,
-  preparedDegradationSupportsSourceOnlyRecovery,
-  resolvePreparedSecretsStateScope,
-  type SecretsStateScope,
-} from "../secrets/runtime-provider-auth-scope.js";
+import { hasSameSecretReloadContract } from "../secrets/runtime-source-contract.js";
 import {
   activateSecretsRuntimeSnapshotState,
   clearSecretsRuntimeSnapshotState,
@@ -33,12 +30,11 @@ import {
   getActiveSecretsRuntimeSnapshotState,
   getActiveSecretsRuntimeSnapshotRevisionState,
   hasActiveSecretsRuntimeSnapshotLineage,
-  hasSameSecretReloadContract,
   hasCurrentAuthStoreCredentialsRevision,
   registerProviderAuthRuntimeSnapshotActivationOwner,
+  type PreparedSecretsRuntimeSnapshot,
 } from "../secrets/runtime-state.js";
 import { logRuntimeSecretWarnings } from "../secrets/runtime-warning-log.js";
-import { createLazyPromise } from "../shared/lazy-runtime.js";
 import {
   assertRuntimeGatewayAuthNotKnownWeak,
   hasActiveGatewayAuthSecretRef,
@@ -54,6 +50,50 @@ import {
   logThrownSecretDegradations,
 } from "./server-startup-secret-diagnostics.js";
 import { resolveGatewayStartupSourceConfig } from "./server-startup-secret-surfaces.js";
+
+type SecretsStateScope = "full" | "provider-auth";
+
+function listProviderAuthDegradedOwners(
+  snapshot: PreparedSecretsRuntimeSnapshot,
+): NonNullable<PreparedSecretsRuntimeSnapshot["degradedOwners"]> {
+  const modelProviderOwnerIds = new Set(
+    Object.keys(snapshot.sourceConfig.models?.providers ?? {}).map(
+      (providerId) => normalizeOptionalLowercaseString(providerId) ?? providerId,
+    ),
+  );
+  const authOwnerIds = listAuthProfileSecretOwnerIds(snapshot.authStores);
+  return (snapshot.degradedOwners ?? []).filter(
+    (owner) =>
+      (owner.ownerKind === "provider" && modelProviderOwnerIds.has(owner.ownerId)) ||
+      (owner.ownerKind === "account" && authOwnerIds.has(owner.ownerId)),
+  );
+}
+
+function preparedDegradationSupportsSourceOnlyRecovery(
+  snapshot: PreparedSecretsRuntimeSnapshot,
+): boolean {
+  const degradedOwners = snapshot.degradedOwners ?? [];
+  const authOwnerIds = listAuthProfileSecretOwnerIds(snapshot.authStores);
+  return (
+    degradedOwners.length > 0 &&
+    degradedOwners.every(
+      (owner) =>
+        owner.degradationState === "cold" &&
+        !(owner.ownerKind === "account" && authOwnerIds.has(owner.ownerId)),
+    )
+  );
+}
+
+function resolvePreparedSecretsStateScope(
+  snapshot: PreparedSecretsRuntimeSnapshot,
+): SecretsStateScope {
+  const degradedOwners = snapshot.degradedOwners ?? [];
+  return degradedOwners.length > 0 &&
+    listProviderAuthDegradedOwners(snapshot).length === degradedOwners.length
+    ? "provider-auth"
+    : "full";
+}
+
 export {
   applyGatewayAuthOverridesForStartupPreflight,
   loadGatewayStartupConfigSnapshot,
@@ -74,8 +114,8 @@ type DeferredSecretsStateTransition = {
   activationScope: SecretsStateScope;
 } & ({ kind: "degraded" } | { kind: "recovered"; degradationGeneration: number });
 
-/** Create the serialized secrets activation function used by startup and reload paths. */
 export function createRuntimeSecretsActivator(params: {
+  ambientEnvTriggers?: AmbientEnvTriggerPolicy;
   logSecrets: GatewayStartupLog;
   emitStateEvent: (
     code: GatewaySecretsStateEventCode,
@@ -84,31 +124,25 @@ export function createRuntimeSecretsActivator(params: {
   ) => void;
   prepareRuntimeSecretsSnapshot?: PrepareRuntimeSecretsSnapshot;
   activateRuntimeSecretsSnapshot?: ActivateRuntimeSecretsSnapshot;
-  /** Commit owner-held durable policy before publication; also reconcile the survivor on failure. */
   beforeSnapshotPublication?: (config: OpenClawConfig | null) => Promise<void>;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
   pluginMetadataSnapshot?: Pick<PluginMetadataSnapshot, "plugins" | "manifestRegistry">;
 }): ActivateRuntimeSecrets {
-  let secretsDegraded = false;
   let degradationGeneration = 0;
-  let activeDegradationGeneration: number | null = null;
-  let activeDegradationConfig: OpenClawConfig | null = null;
-  let activeDegradationSupportsSourceOnlyRecovery = false;
-  let activeDegradationScope: SecretsStateScope | null = null;
+  let degradation:
+    | {
+        generation: number;
+        config: OpenClawConfig;
+        supportsSourceOnlyRecovery: boolean;
+        scope: SecretsStateScope;
+      }
+    | undefined;
   const deferredStateTransitions = new WeakMap<object, DeferredSecretsStateTransition>();
   let pendingDeferredLineageRevision: number | null = null;
   let secretsActivationTail: Promise<void> = Promise.resolve();
-  const loadSecretsRuntime = createLazyPromise(() => import("../secrets/runtime.js"), {
-    cacheRejections: true,
-  });
-  const loadAuthProfiles = createLazyPromise(() => import("../agents/auth-profiles.js"), {
-    cacheRejections: true,
-  });
   const startupManifestRegistry =
     params.manifestRegistry ?? params.pluginMetadataSnapshot?.manifestRegistry;
   const runWithSecretsActivationLock = async <T>(operation: () => Promise<T>): Promise<T> => {
-    // Secret refresh mutates process-wide active snapshot state, so activation
-    // requests are serialized even when reload and startup probes overlap.
     const run = secretsActivationTail.then(operation, operation);
     secretsActivationTail = run.then(
       () => undefined,
@@ -119,14 +153,14 @@ export function createRuntimeSecretsActivator(params: {
 
   const loadActivateRuntimeSecretsSnapshot = async (source?: OpenClawConfig) => {
     if (source) {
-      const runtime = await loadSecretsRuntime();
+      const runtime = await import("../secrets/runtime.js");
       return (snapshot: PreparedRuntimeSecretsSnapshot) =>
         runtime.activateSecretsRuntimeSnapshotWithSource(snapshot, source);
     }
     if (params.activateRuntimeSecretsSnapshot) {
       return params.activateRuntimeSecretsSnapshot;
     }
-    return (await loadSecretsRuntime()).activateSecretsRuntimeSnapshot;
+    return (await import("../secrets/runtime.js")).activateSecretsRuntimeSnapshot;
   };
 
   const supersededActivation = new Error("Secrets runtime publication was superseded.");
@@ -143,7 +177,6 @@ export function createRuntimeSecretsActivator(params: {
     let published = false;
     try {
       await params.beforeSnapshotPublication?.(config);
-      // Reconcile a delayed filesystem echo before the final synchronous publication checks.
       await checkpoint?.();
       if (!isCurrent()) {
         return false;
@@ -167,7 +200,7 @@ export function createRuntimeSecretsActivator(params: {
     >
   ) => {
     const restoration = snapshot
-      ? (await loadSecretsRuntime()).prepareSecretsRuntimeSnapshotRestore(
+      ? (await import("../secrets/runtime.js")).prepareSecretsRuntimeSnapshotRestore(
           snapshot,
           expectedRevision,
           ownedSnapshot,
@@ -204,20 +237,30 @@ export function createRuntimeSecretsActivator(params: {
     scope: SecretsStateScope = "full",
   ) => {
     if (
-      !secretsDegraded ||
-      (expectedGeneration !== undefined && activeDegradationGeneration !== expectedGeneration) ||
-      (scope === "provider-auth" && activeDegradationScope !== "provider-auth")
+      !degradation ||
+      (expectedGeneration !== undefined && degradation.generation !== expectedGeneration) ||
+      (scope === "provider-auth" && degradation.scope !== "provider-auth")
     ) {
       return;
     }
     const recoveredMessage = "Secret resolution recovered.";
     params.logSecrets.info(`[SECRETS_RELOADER_RECOVERED] ${recoveredMessage}`);
     params.emitStateEvent("SECRETS_RELOADER_RECOVERED", recoveredMessage, config);
-    secretsDegraded = false;
-    activeDegradationGeneration = null;
-    activeDegradationConfig = null;
-    activeDegradationSupportsSourceOnlyRecovery = false;
-    activeDegradationScope = null;
+    degradation = undefined;
+  };
+
+  const recordDegradation = (
+    config: OpenClawConfig,
+    supportsSourceOnlyRecovery: boolean,
+    scope: SecretsStateScope,
+  ) => {
+    degradation = {
+      generation: ++degradationGeneration,
+      config: structuredClone(config),
+      supportsSourceOnlyRecovery:
+        (degradation?.supportsSourceOnlyRecovery ?? true) && supportsSourceOnlyRecovery,
+      scope,
+    };
   };
 
   const publishDegradation = (
@@ -230,27 +273,21 @@ export function createRuntimeSecretsActivator(params: {
     if (reason === "startup") {
       return;
     }
-    // A provider-auth-only refresh cannot erase unrelated full-reload degradation.
-    // A committed full reload may narrow full state to its remaining provider owners.
-    if (activationScope === "provider-auth" && activeDegradationScope === "full") {
+    if (activationScope === "provider-auth" && degradation?.scope === "full") {
       return;
     }
-    if (!secretsDegraded) {
+    if (!degradation) {
       params.emitStateEvent(
         "SECRETS_RELOADER_DEGRADED",
         "Secret resolution degraded one or more owners; healthy owners were refreshed.",
         prepared.config,
       );
     }
-    const currentSupportsSourceOnlyRecovery =
-      preparedDegradationSupportsSourceOnlyRecovery(prepared);
-    activeDegradationSupportsSourceOnlyRecovery = secretsDegraded
-      ? activeDegradationSupportsSourceOnlyRecovery && currentSupportsSourceOnlyRecovery
-      : currentSupportsSourceOnlyRecovery;
-    secretsDegraded = true;
-    activeDegradationGeneration = ++degradationGeneration;
-    activeDegradationConfig = structuredClone(prepared.sourceConfig);
-    activeDegradationScope = scope;
+    recordDegradation(
+      prepared.sourceConfig,
+      preparedDegradationSupportsSourceOnlyRecovery(prepared),
+      scope,
+    );
   };
 
   const finishPreparedSnapshot = async (
@@ -305,33 +342,25 @@ export function createRuntimeSecretsActivator(params: {
       : prepared;
     const stateScope = options?.stateScope ?? resolvePreparedSecretsStateScope(statePrepared);
     const activationScope = options?.stateScope ?? "full";
-    if (activationParams.activate && (statePrepared.degradedOwners?.length ?? 0) > 0) {
-      if (activationParams.deferStatePublication === true) {
+    if (activationParams.activate) {
+      const transition =
+        (statePrepared.degradedOwners?.length ?? 0) > 0
+          ? { kind: "degraded" as const }
+          : degradation
+            ? { kind: "recovered" as const, degradationGeneration: degradation.generation }
+            : undefined;
+      if (transition && activationParams.deferStatePublication === true) {
         const activationRevision = getActiveSecretsRuntimeSnapshotRevisionState();
         deferredStateTransitions.set(prepared, {
-          kind: "degraded",
+          ...transition,
           activationRevision,
           reason: activationParams.reason,
           activationScope,
         });
         pendingDeferredLineageRevision = activationRevision;
-      } else {
+      } else if (transition?.kind === "degraded") {
         publishDegradation(statePrepared, activationParams.reason, stateScope, activationScope);
-      }
-    } else if (activationParams.activate && secretsDegraded) {
-      if (activationParams.deferStatePublication === true) {
-        if (activeDegradationGeneration !== null) {
-          const activationRevision = getActiveSecretsRuntimeSnapshotRevisionState();
-          deferredStateTransitions.set(prepared, {
-            kind: "recovered",
-            activationRevision,
-            degradationGeneration: activeDegradationGeneration,
-            reason: activationParams.reason,
-            activationScope,
-          });
-          pendingDeferredLineageRevision = activationRevision;
-        }
-      } else {
+      } else if (transition) {
         publishRecovery(prepared.config, undefined, stateScope);
       }
     }
@@ -347,16 +376,21 @@ export function createRuntimeSecretsActivator(params: {
       (activationParams.activate || activationParams.publishFailureAsDegraded === true) &&
       (activationParams.canPublishFailureAsDegraded?.() ?? true);
     const degradations = classifySecretResolutionErrorDegradations(err);
-    const retryableDegradations = degradations.filter((degradation) =>
-      isRetryableSecretDegradationReason(degradation.reason),
+    const retryableDegradations = degradations.filter((entry) =>
+      isRetryableSecretDegradationReason(entry.reason),
     );
     if (
       retryableDegradations.length > 0 &&
       (activationParams.reason === "startup" || mayPublishReloadDegradation)
     ) {
-      logThrownSecretDegradations(params.logSecrets, err, retryableDegradations);
+      logThrownSecretDegradations(
+        params.logSecrets,
+        err,
+        retryableDegradations,
+        activationParams.reason === "startup" ? "startup-failure" : "runtime",
+      );
       if (activationParams.reason !== "startup") {
-        if (!secretsDegraded) {
+        if (!degradation) {
           params.emitStateEvent(
             "SECRETS_RELOADER_DEGRADED",
             "Secret resolution failed; runtime remains on the last-known-good snapshot.",
@@ -371,13 +405,7 @@ export function createRuntimeSecretsActivator(params: {
           failedOwners.every(
             (owner) => owner.source === "config" && owner.degradationState === "cold",
           );
-        activeDegradationSupportsSourceOnlyRecovery = secretsDegraded
-          ? activeDegradationSupportsSourceOnlyRecovery && currentFailureSupportsSourceOnlyRecovery
-          : currentFailureSupportsSourceOnlyRecovery;
-        secretsDegraded = true;
-        activeDegradationGeneration = ++degradationGeneration;
-        activeDegradationConfig = structuredClone(eventConfig);
-        activeDegradationScope = "full";
+        recordDegradation(eventConfig, currentFailureSupportsSourceOnlyRecovery, "full");
       }
     }
     if (activationParams.reason === "startup") {
@@ -388,7 +416,7 @@ export function createRuntimeSecretsActivator(params: {
         );
       }
       if (degradations.length > 0) {
-        throw new Error("Startup failed: required secrets are unavailable.");
+        throw new Error("Startup failed: required secrets are unavailable");
       }
       throw new Error(`Startup failed: required secrets are unavailable. ${String(err)}`, {
         cause: err,
@@ -409,6 +437,7 @@ export function createRuntimeSecretsActivator(params: {
           activationParams.env ?? process.env,
         );
         activationSourceConfig = sourceConfig;
+        await prepareSharedAuthStoreOwnership(activationParams.env);
         const startupPreflight =
           activationParams.reason === "startup" || activationParams.reason === "restart-check";
         if (
@@ -429,21 +458,20 @@ export function createRuntimeSecretsActivator(params: {
                 ...(startupManifestRegistry ? { manifestRegistry: startupManifestRegistry } : {}),
               });
           if (fastPath) {
-            // The startup fast path avoids importing the full secrets runtime
-            // until refresh/preflight needs dynamic provider or auth-store work.
             return await finishPreparedSnapshot(fastPath.snapshot, activationParams, {
               activateRuntimeSecretsSnapshot: (snapshot) =>
                 activateSecretsRuntimeSnapshotState({
                   snapshot,
+                  runtimeSourceConfig: activationParams.runtimeSourceConfig,
                   refreshContext: fastPath.refreshContext,
                   refreshHandler: {
                     preflight: async (refreshParams) =>
                       await (
-                        await loadSecretsRuntime()
+                        await import("../secrets/runtime.js")
                       ).preflightActiveSecretsRuntimeSnapshotRefresh(refreshParams),
                     refresh: async (refreshParams) =>
                       await (
-                        await loadSecretsRuntime()
+                        await import("../secrets/runtime.js")
                       ).refreshActiveSecretsRuntimeSnapshotForConfig(refreshParams),
                   },
                 }),
@@ -451,12 +479,13 @@ export function createRuntimeSecretsActivator(params: {
           }
         }
         const loadAuthStore = startupPreflight
-          ? (await loadAuthProfiles()).loadAuthProfileStoreWithoutExternalProfiles
+          ? (await import("../agents/auth-profiles.js"))
+              .loadAuthProfileStoreWithoutExternalProfilesAsync
           : undefined;
         const secretsRuntime =
           params.prepareRuntimeSecretsSnapshot && params.activateRuntimeSecretsSnapshot
             ? null
-            : await loadSecretsRuntime();
+            : await import("../secrets/runtime.js");
         const prepareRuntimeSecretsSnapshot =
           params.prepareRuntimeSecretsSnapshot ?? secretsRuntime!.prepareSecretsRuntimeSnapshot;
         const allowUnavailableSecretOwners =
@@ -470,10 +499,16 @@ export function createRuntimeSecretsActivator(params: {
               ...(activationParams.env ? { env: activationParams.env } : {}),
               includeAuthStoreRefs: activationParams.includeAuthStoreRefs,
               forceColdRefKeys: activationParams.forceColdRefKeys,
-              ...(startupManifestRegistry ? { manifestRegistry: startupManifestRegistry } : {}),
-              ...(params.pluginMetadataSnapshot
-                ? { pluginMetadataSnapshot: params.pluginMetadataSnapshot }
-                : {}),
+              ...(activationParams.reason === "restart-check"
+                ? {
+                    inspectChannelContracts: {
+                      ambientEnvTriggers: params.ambientEnvTriggers ?? "suppress",
+                    },
+                  }
+                : {
+                    manifestRegistry: startupManifestRegistry,
+                    pluginMetadataSnapshot: params.pluginMetadataSnapshot,
+                  }),
               ...(loadAuthStore ? { loadAuthStore } : {}),
             }),
           {
@@ -512,7 +547,6 @@ export function createRuntimeSecretsActivator(params: {
   const activatePreparedSnapshotIfCurrent: ActivateRuntimeSecrets["activatePreparedSnapshotIfCurrent"] =
     async (snapshot, expectedRevision, activationParams, onActivated, canActivate, checkpoint) => {
       return await runWithSecretsActivationLock(async () => {
-        // Source observations and durable preparation share activation ownership.
         await checkpoint?.();
         if (
           getActiveSecretsRuntimeSnapshotRevisionState() !== expectedRevision ||
@@ -593,19 +627,17 @@ export function createRuntimeSecretsActivator(params: {
         options.expectedRevision !== undefined &&
         hasActiveSecretsRuntimeSnapshotLineage(options.expectedRevision);
       const activeSnapshot = sourceOnlyOwnsLineage ? getActiveSecretsRuntimeSnapshotState() : null;
-      const sourceOnlyDegradationGeneration = activeDegradationGeneration;
+      const currentDegradation = degradation;
       const sourceOnlyContractRecovered =
         activeSnapshot !== null &&
-        sourceOnlyDegradationGeneration !== null &&
-        activeDegradationSupportsSourceOnlyRecovery &&
-        activeDegradationConfig !== null &&
-        !hasSameSecretReloadContract(activeDegradationConfig, activeSnapshot.sourceConfig);
+        currentDegradation?.supportsSourceOnlyRecovery &&
+        !hasSameSecretReloadContract(currentDegradation.config, activeSnapshot.sourceConfig);
       if (sourceOnlyContractRecovered) {
         if ((activeSnapshot.degradedOwners?.length ?? 0) > 0) {
           const activeScope = resolvePreparedSecretsStateScope(activeSnapshot);
           publishDegradation(activeSnapshot, "reload", activeScope);
         } else {
-          publishRecovery(activeSnapshot.config, sourceOnlyDegradationGeneration);
+          publishRecovery(activeSnapshot.config, currentDegradation.generation);
         }
       }
       return;
@@ -630,9 +662,8 @@ export function createRuntimeSecretsActivator(params: {
     }
     if (
       options?.sourceOnly === true &&
-      (!activeDegradationSupportsSourceOnlyRecovery ||
-        activeDegradationConfig === null ||
-        hasSameSecretReloadContract(activeDegradationConfig, activeSnapshot.sourceConfig))
+      (!degradation?.supportsSourceOnlyRecovery ||
+        hasSameSecretReloadContract(degradation.config, activeSnapshot.sourceConfig))
     ) {
       return;
     }

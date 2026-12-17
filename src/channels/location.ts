@@ -1,9 +1,7 @@
 import { asFiniteNumberInRange } from "@openclaw/normalization-core/number-coercion";
 
-/** Normalized source kind for channel-provided geographic locations. */
 export type LocationSource = "pin" | "place" | "live";
 
-/** Channel-neutral location payload passed from plugins into shared prompt rendering. */
 export type NormalizedLocation = {
   latitude: number;
   longitude: number;
@@ -15,7 +13,6 @@ export type NormalizedLocation = {
   caption?: string;
 };
 
-/** Portable outbound location fields supported by channel send adapters. */
 export type OutboundLocation = Pick<
   NormalizedLocation,
   "latitude" | "longitude" | "accuracy" | "name" | "address"
@@ -31,7 +28,6 @@ function readOptionalLocationText(value: unknown, label: string): string | undef
   return value.trim();
 }
 
-/** Normalize a portable location payload at an outbound/plugin boundary. */
 export function normalizeOutboundLocation(
   value: unknown,
   label = "location",
@@ -74,14 +70,12 @@ export function normalizeOutboundLocation(
   };
 }
 
-/** Location payload after default source and live-state inference. */
 type ResolvedLocation = NormalizedLocation & {
   source: LocationSource;
   isLive: boolean;
 };
 
 function resolveLocation(location: NormalizedLocation): ResolvedLocation {
-  // Infer once so text formatting and structured context agree on pin/place/live semantics.
   const source =
     location.source ??
     (location.isLive ? "live" : location.name || location.address ? "place" : "pin");
@@ -96,19 +90,9 @@ function formatAccuracy(accuracy?: number): string {
   return ` ±${Math.round(accuracy ?? 0)}m`;
 }
 
-function formatCoords(latitude: number, longitude: number): string {
-  return `${latitude.toFixed(6)}, ${longitude.toFixed(6)}`;
-}
-
-/**
- * Formats the safe inline location body shown to the model.
- *
- * Channel-provided labels, addresses, and captions are intentionally excluded
- * here; `toLocationContext` carries them into the untrusted metadata block.
- */
 export function formatLocationText(location: NormalizedLocation): string {
   const resolved = resolveLocation(location);
-  const coords = formatCoords(resolved.latitude, resolved.longitude);
+  const coords = `${resolved.latitude.toFixed(6)}, ${resolved.longitude.toFixed(6)}`;
   const accuracy = formatAccuracy(resolved.accuracy);
 
   if (resolved.source === "live" || resolved.isLive) {
@@ -118,7 +102,6 @@ export function formatLocationText(location: NormalizedLocation): string {
   return `📍 ${coords}${accuracy}`;
 }
 
-/** Converts a normalized location into template context fields for prompt metadata. */
 export function toLocationContext(location: NormalizedLocation): {
   LocationLat: number;
   LocationLon: number;

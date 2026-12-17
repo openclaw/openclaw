@@ -1,4 +1,3 @@
-/** Doctor repair for a user-scope leftover that duels a system gateway unit. */
 import { note } from "../../packages/terminal-core/src/note.js";
 import { renderGatewayServiceCleanupHints } from "../daemon/inspect.js";
 import {
@@ -15,18 +14,6 @@ import {
   resolveServiceRepairPolicy,
 } from "./doctor-service-repair-policy.js";
 
-/**
- * Resolves a `dueling` systemd install (both a user-scope and a system-scope
- * gateway unit present) by removing the redundant user-scope unit after
- * confirmation, keeping the root-installed system-scope unit as authoritative.
- *
- * This is the fix for issue #79375: on Linux the two units bind the same port
- * and SIGTERM each other in an endless restart loop. The canonical units are
- * deliberately excluded from `findExtraGatewayServices`, so this detects the
- * condition directly via `findSystemdGatewayInstallation`. Removing a unit
- * under `$HOME` needs no root; the system-scope unit is never auto-removed
- * (only a `sudo`-flavored hint is offered for that direction).
- */
 export async function maybeResolveDuelingSystemdGatewayScopes(
   runtime: RuntimeEnv,
   prompter: DoctorPrompter,
@@ -55,10 +42,6 @@ export async function maybeResolveDuelingSystemdGatewayScopes(
     "Dueling gateway services detected",
   );
 
-  // Ownership guard: delete the user unit only when the system unit is the
-  // live or boot-configured supervisor. A staged/disabled/failed/uncheckable
-  // system unit file with a working user gateway must fail closed to hints,
-  // or doctor would take down the operator's only running gateway.
   const systemOwnsGateway = await isSystemUnitActiveAndEnabled(process.env, system.unitName).catch(
     () => false,
   );
@@ -151,7 +134,6 @@ export async function maybeResolveDuelingSystemdGatewayScopes(
     return;
   }
 
-  // Removing the confirmed unit does not authorize cleanup of another alias.
   const remaining = await findSystemdGatewayInstallation(process.env, {
     requireLoaded: true,
   }).catch(() => null);

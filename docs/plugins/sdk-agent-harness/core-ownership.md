@@ -30,11 +30,54 @@ model discovery, auth preparation, or Responses parameters. An explicit
 observation, not a native ownership claim. Bound native sessions use the separate
 ownership contract below.
 
-Use `params.hostCapabilities.createToolSurface(options)` to construct OpenClaw
-tools. The host captures publication availability for the admitted attempt and
+Await `params.hostCapabilities.createToolSurfaceAsync(options)` to construct
+OpenClaw tools with fresh exec policy for each construction. Ordinary exec-approval
+read errors use conservative deny defaults. Migration errors or loss of the
+admitted host authority reject construction. The host captures
+publication availability for the admitted attempt and
 applies it when building the surface; harnesses do not need to forward that fact,
 and plugin-supplied options cannot replace it. Tool profiles still filter the
 catalog, and each executable remains bound to the host's live authority.
+
+`params.hostCapabilities.openToolLoopback(options)` serves the turn's OpenClaw
+tools to an MCP-capable native agent. `toolNames` lists the names the agent can
+call on that server. With [Tool Search](/tools/tool-search) on, these are the
+Tool Search controls plus tools that stay direct, and the optional
+`targetToolNames` lists the authorized tools the controls reach. Check tool
+restrictions and tool availability, such as whether `message` exists, against
+`targetToolNames` when present. Match native permission titles against
+`toolNames`.
+
+Core also passes optional `params.preparedWebSearchPolicy` to attempts and V2
+side questions with `allowed`, `persistentAllowed`, the `modelRef` provider/model
+tuple, and `requesterFacts` containing the session-policy and lineage reads
+consumed during capability preparation. Harnesses can consume this data without
+reading session policy synchronously. Apply turn-specific tool restrictions separately; this snapshot
+does not grant execution authority or replace live native-action checks. Existing
+harnesses may ignore the field.
+
+When an attempt uses an independent `sandboxSessionKey`, prepared search policy
+uses that session's agent owner. Use `sandboxAgentId` when an unscoped key belongs
+to a different policy owner; the execution agent continues to own the attempt's
+credentials and transcript.
+
+For native-owned models, core uses the prepared native model reference. Codex
+rejects a changed tuple or requester facts before applying the prepared search
+policy; retrying the turn prepares current policy. Native admission retains the
+captured requester checks through the physical native write, including session-ID
+selection and absence. The existing `captureSessionEntryCurrentCheckAsync` helper
+accepts an optional `sessionId` selector in place of `sessionKey`; when both are
+supplied, the ID selects the row. Existing key-only callers are unchanged.
+Both bindings are optional in the SDK shape to preserve existing callers.
+Pending native supervision without a selected model receives a prepared denial.
+Codex enables hosted search only from prepared policy; missing data disables
+hosted search rather than resolving requester policy after native source capture.
+Side-question builders must forward the prepared policy unchanged, including its
+model reference and requester facts.
+
+### Prepared local execution environment
+
+`hostCapabilities.preparedEnvironment()` returns captured identity and execution facts for the admitted attempt. Its optional `localGitConfigParameters` is an append fragment, not a replacement for `GIT_CONFIG_PARAMETERS`. Apply it only to local child processes owned by the harness. Preserve unrelated inherited or explicitly configured Git parameters and the runtime's environment filters; an explicit native value, including an empty string, replaces its inherited base before the host fragment is appended. Keep inherited credentials in the child environment rather than copying them into tool request overrides or persisted native thread configuration. Remote, sandbox, and externally started peers retain their existing environment owners.
 
 ### Current input files for local execution
 
@@ -48,7 +91,7 @@ Path metadata must fit the supplied native input budget. When the complete note
 cannot fit, the host omits it and preserves the original request and inline
 attachment context.
 Append the note to the current native input without rewriting OpenClaw's
-canonical prompt, transcript, or media references. This separation does not imply
+original prompt, transcript, or media references. This separation does not imply
 that a harness discards its native input after the turn: Codex retains it in its
 native conversation history. Prepared paths do not replace the existing
 execution and tool-policy admission for later turns.
@@ -84,7 +127,7 @@ best-effort conflict check: native shell writers do not participate in the
 Gateway save queue, and a transport failure can leave the write outcome unknown.
 
 Bootstrap loading requires the bridge's `readFileWithSource` operation. It
-returns bytes and the canonical path pinned by that read, so the existing
+returns bytes and the resolved filesystem path pinned by that read, so the existing
 session filters can recognize aliases of protected root Memory files. A separate
 path lookup is not sufficient. Configured extra-file globs also require
 `readDirectory`. Missing capabilities fail explicitly. Post-compaction context
@@ -93,10 +136,87 @@ stale local copy.
 
 For automatic Memory context, the same read also returns `workspaceRelativePath`
 for files within the workspace mount. Memory Core classifies that source using
-its existing rules and Gateway provenance records, without probing Gateway-local
+its existing rules and Gateway provenance records, without checking Gateway-local
 files. Other Memory plugins must declare `supportsWorkspaceMemoryReadSources`
 and consume the classifier's `readSources` input; otherwise automatic remote
 Memory context is excluded. Missing source metadata cannot select a local copy.
+
+Pass the same `{ version: 1, id }` to `declareAgentWorkspaceAccess` and as
+`memoryResource` when registering a remote workspace.
+The ID is an opaque, provider-qualified identity for the actual remote root. It
+must survive reconnects and Gateway restarts, and must change when the binding
+selects a different resource. File Transfer uses the paired node ID and normalized
+remote root. Older adapters may omit it; their compatibility identity follows
+the configured Gateway workspace path and cannot distinguish later remote-root
+rebindings. Memory provenance remains Gateway-owned. A legacy workspace's
+provenance is frozen on first use, before local mutation can replace it, including
+when no remote resource is bound yet. Each canonical resource
+inherits that snapshot; later rebindings cannot import newer host-only records.
+Writes and deletions are then tracked independently of Gateway-local files.
+The owner retains a recovery cutoff for each tracked host-file deletion and
+orders provenance observations independently of caller timestamps. Shared
+resources cannot restore observations older than that cutoff, including after
+restart. New observations remain eligible, and a separate remote copy retains
+its own history.
+
+The provenance owner retains admitted resource IDs in its bounded SQLite state.
+`listAgentWorkspaceMemoryResourceIds()` returns current and retained IDs without
+admitting new resources, including resources no workspace currently selects. The
+registered file capabilities admit an explicit resource before access; providers
+can await `admitAgentWorkspaceMemoryResource(id)` during startup. Providers
+may use their own ID format to recognize formerly selected resources after a
+Gateway restart. These IDs grant no file, node, or workspace-read access. An
+inventory-capacity failure stops a new resource's mutation before file effects.
+
+Providers that copy Gateway workspace files into an admitted canonical resource
+use `withAgentWorkspaceMemoryCopy({ version: 1, copies, publish })`. Each copy
+names the source workspace and relative path, the exact staged bytes, the
+destination resource ID and relative path, and a reader for the actual destination.
+The provenance owner orders writes and copies to the same memory resource,
+reserves any existing source quarantine before `publish`, and settles the
+destination's actual bytes afterward, including a partial upload. A destination
+observed to be absent retires its stale record before recreation.
+The capability does not grant file access or create trusted provenance for an
+unrecorded source. OpenShell uses it for initial workspace seeding.
+
+When the resource is physically shared with the Gateway, include an absolute
+`hostRoot` in that same descriptor. The provider owns this assertion: it must
+identify the physical host directory serving the resource, not a local copy or
+a path that merely has the same spelling. Gateway canonicalizes and retains the
+mapping across Gateway restarts and while the binding is disconnected, so ordinary local writes update both
+ledgers. Omission preserves an existing mapping for that resource; explicit
+`hostRoot: null` retires it. A new physical root supersedes the old one, and
+simultaneously active bindings cannot claim conflicting roots for the same ID.
+A replacement declared before another binding registers becomes the mapping
+inherited by that later binding when it omits `hostRoot`.
+The resource record retains its physical mapping and legacy-source identities
+even while no workspace selects it; a later rebind cannot miss intervening host writes.
+The retained mapping supplies provenance identity only; it does not restore a
+provider access grant. An omitted mapping never triggers filesystem-identity guesses.
+
+A sandbox that can mutate that canonical resource implements
+`SandboxFsBridge.resolveMemoryResource`. It returns the same version and ID plus
+the canonical workspace-relative path. The remote-shell bridge delegates this to
+its runtime's `resolveMemoryResource(remotePath, signal)` callback after resolving
+the actual remote path. Use `normalizeMemoryArtifactRelativePath` from
+`agent-workspace-runtime` to reject unrelated paths before any identity probe.
+A bridge that reads a local mirror implements `readMemoryResource` to read the
+identified canonical destination through its authorized transport. Other bridges
+use their ordinary `readFile`. A bridge with a workspace-operation lease supplies
+`withMemoryMutation` so the observer acquires that lease before its memory-file
+publication queue. Nested bridge calls reuse the live workspace admission.
+Disposable sandbox copies omit the identity callback. OpenShell
+verifies the configured canonical workspace against the node identity inside the
+selected sandbox before returning the File Transfer resource ID. Equal paths on
+different transports do not establish that they are the same resource.
+The observer resolves an identified resource against all registered workspaces,
+including a destination owned by another agent. It reads and settles mutations through that sandbox's own
+authorized transport, so a disconnected workspace-reading transport does not
+block a reachable sandbox. OpenShell resolves current and retained File Transfer roots
+in the selected sandbox and rejects aliases; configure the resolved roots required
+by File Transfer. If a memory path belongs to multiple canonical roots on that
+node, the mutation fails before changing the file. This keeps both providers'
+durable resource IDs consistent.
 
 Async Skill preparation can use the binding's optional `loadSkills` callback.
 It reads workspace-owned Skill roots on the Harness, while bundled and
@@ -127,11 +247,25 @@ preserves the existing 50 MiB staging allowance and higher configured limits.
 The host supplies `createBridge(assertCurrent, signal)` over its own backend;
 check that authority and signal before each transport command.
 
-A failed enabled transfer prevents dispatch. Bindings without this optional
-callback keep their existing input handling, including inline images; they do
-not gain automatic file transfer. Unconfigured local workspaces are unchanged. This interface does
-not provision a backend or acquire credentials. Each host adapter supplies its
-own authorized bridge.
+A file whose size is already over the staging allowance before any transfer
+starts is not transferred. The execution note then carries a
+`[media unavailable: ...]` line naming the file, its size, the limit and
+`agents.defaults.mediaMaxMb` instead of a Harness path, and the turn runs.
+Any other failed enabled transfer (I/O, bridge or partial write) prevents
+dispatch. Harnesses that require prepared
+files pass `requirePreparation: true` to `prepareAgentWorkspaceAttachments`.
+This resolves stored attachment facts, including deferred transcript input,
+and requires a nonblank execution-path note for each file with a path or URL.
+Preparation runs one file at a time under the same workspace binding and total
+timeout. If any file cannot be prepared, including a file over the staging
+allowance, dispatch fails even when other files were prepared successfully.
+Text-only input still needs no attachment provider.
+
+When `requirePreparation` is omitted, bindings without the optional callback
+keep their existing input handling, including inline images; they do not gain
+automatic file transfer. Unconfigured local workspaces are unchanged. This
+interface does not provision a backend or acquire credentials. Each host
+adapter supplies its own authorized bridge.
 
 ### Host-only execution
 
@@ -150,12 +284,12 @@ permission to remove a required sandbox or other configured restrictions.
 
 Set `conversationToolPolicySupport: "exact"` only when `runAttempt` enforces every
 explicit OpenClaw tool-policy layer across native and built-in tools, OpenClaw
-tools, requester and configured MCP servers, apps, delegation, and resumed
+tools, requester, configured and plugin bundle MCP servers, apps, delegation, and resumed
 threads. Core passes `params.pluginHarnessToolPolicyRestricted` as the prepared
 decision that the native surface must be isolated.
 
 If the native surface exposes several capabilities together, declare their
-canonical OpenClaw tool names in `conversationToolPolicyNativeTools`. Core checks
+standard OpenClaw tool names in `conversationToolPolicyNativeTools`. Core checks
 every requirement against the effective tool profile and provider profile,
 including agent overrides and `alsoAllow`. A missing capability sets the same
 restriction flag. For example, Codex declares its shell and filesystem tools, so
@@ -165,26 +299,42 @@ denylists, sandbox policy, or runtime caps. Omitting it preserves existing
 profile handling for harnesses that enforce native availability independently.
 
 Harnesses with an independently managed native surface can also declare
-`conversationToolPolicySafeDenyTools` using canonical OpenClaw tool names. Core
+`conversationToolPolicySafeDenyTools` using standard OpenClaw tool names. Core
 preserves the native surface only when every expanded deny is a known core tool
-in that audited safe list and passes the matching names in
+or a plugin tool declared in current manifest metadata, and is also in that
+audited safe list. Core passes the matching names in
 `params.pluginHarnessToolPolicySafeDeniedTools`. The harness must disable any
 native equivalents for those names. Finite allowlists, undeclared or unknown
 tool names, wildcards, and groups containing any undeclared name remain
 native-surface restrictions. Omit the list to retain the conservative behavior
 where every explicit restriction isolates the native surface. Because omissions
-fail closed, new tools cannot silently relax the policy boundary.
+retain restrictions, new tools cannot silently relax the policy boundary.
 
 Omit the declaration when any native capability can bypass those layers.
 OpenClaw then visibly rejects explicitly restricted turns before invoking the
 harness. The operator can switch the session to the embedded runtime or upgrade
 the harness. Channel `/btw` side questions with a restrictive direct policy are
-rejected by core and are not covered by this declaration.
+rejected by core and are not covered by this declaration. Other `/btw` forks
+run only the read-only tools the chat's policy allows.
+
+A harness that resolves hosted `web_search` availability itself should await
+`resolveWebSearchToolPolicyAsync(...)` from `openclaw/plugin-sdk/agent-harness`.
+It prepares the stored session facts that policy reads, so the result does not
+depend on the Gateway's session projection, which can lag during startup and
+restart recovery. The synchronous `resolveWebSearchToolPolicy` reads only
+already-prepared facts and can throw `Session capability metadata requires
+worker preparation`.
 
 For a known, actionable refusal, `AgentHarnessPreflightError` accepts an optional
 `userMessage`. Core renders this owner-authored public copy across chat surfaces
 without a verbose setting or generic retry/reset advice. Keep technical context
 in the error's `message` and `cause`; omit `userMessage` for diagnostic failures.
+
+For a terminal refusal whose public copy should also be the durable failure title,
+set `summaryAsTitle: true` together with `userMessage`. This explicit opt-in
+preserves the supplied guidance instead of applying typed provider recovery copy.
+Include a safe next step. Ordinary preflight errors retain their existing reply
+shape and recovery handling when the option is omitted.
 
 ### Harness-owned auth bootstrap
 
@@ -202,6 +352,19 @@ scoped to the attempt, and surface actionable authentication failures. Do not
 set this capability on a harness that only sometimes owns authentication.
 This static bootstrap capability is distinct from ownership of an already-bound
 native session's model and connection.
+
+### Native setup verification
+
+For profileless Models activation, a harness with `authBootstrap: "harness"`
+can implement `verifySetup(ctx): Promise<void>`. The context provides `config`,
+`provider`, `modelId`, `workspaceDir`, `signal`, and `assertCurrent()`.
+Import its type from `openclaw/plugin-sdk/agent-harness`.
+
+Confirm live access to the selected model without a turn; cached or bundled
+catalogs are insufficient. Recheck `assertCurrent()` before native I/O and
+after awaits, and close connections in `finally`. Core rechecks the hook and
+plugin artifacts before commit. Credential-backed routes and harnesses without
+the hook retain the normal inference probe.
 
 ### Bound native session ownership
 
@@ -230,6 +393,14 @@ Include `modelRef: { provider, model }` only when both values are known from tha
 same binding. Do not infer a missing value from outer configuration, credentials,
 or usage. Host-auth ownership requires this tuple before credential preparation;
 native-auth pending branches may omit it until their native owner selects a model.
+
+Declare `promptProjection: "captures"` only when the harness calls
+`userTurnTranscriptRecorder.captureModelPromptProjection(text, assertCurrent)` before
+every provider dispatch of the user turn, then `markSentToProvider()`. After such a
+dispatch, a later capture on the same turn is an error, so a fallback candidate can
+never store different model-facing text. Omit the field (default `"external"`) when the
+native runtime builds its own prompt: a later fallback then keeps the stored transcript
+text for a turn this harness sent without a projection.
 
 Declare `nativeModelPolicySupport: "exact"` only when the harness binds the actual
 native selection before every inference dispatch, including after resume. Use
@@ -294,9 +465,13 @@ route, using the reply's original caller-policy snapshot for both its fingerprin
 and incoming-message projection. Native ownership or model-selection hooks do not
 replace that snapshot or authorize a different caller.
 
-Core carries optional `expectedSessionRuntimeOwnership` into the attempt, including
-`modelRef` for host-auth bindings. This is a nonauthorizing comparison, not a binding,
-credential, or retained capability. Revalidate during preflight, under the binding
+Core carries optional `expectedSessionRuntimeOwnership` into attempts and V2 side
+questions, including the captured `auth` owner and `modelRef` for host-auth bindings.
+The side-question field reuses the attempt shape; existing callers may omit it.
+This is a nonauthorizing comparison, not a binding, credential, or retained capability.
+Side hooks must check it when acquiring the binding, before selecting a connection
+or using prepared credentials. An auth-owner change rejects the side question even
+when its provider and model are unchanged. Revalidate during preflight, under the binding
 lease, and against the ready thread after resume before inference. A changed host-auth
 tuple rejects stale prepared credentials while retaining the newly observed binding.
 Native-auth connections may follow their native owner's model changes. Missing or
@@ -316,7 +491,7 @@ host finalizer's model does not overwrite the native session's selection.
 ### Verified setup runtime artifacts
 
 A local harness that can supply inference for first-run setup must attest the
-implementation that completed the probe. When
+implementation that completed the check. When
 `params.captureRuntimeArtifact` is true, return an opaque
 `result.runtimeArtifact` with a stable id and content fingerprint. Register a
 matching `runtimeArtifact.validate(...)` capability that rechecks that binding
@@ -337,8 +512,6 @@ native harnesses:
   for provider-aware tool schema policy
 - `runtimePlan.transcript.resolvePolicy(...)` for transcript sanitization and
   tool-call repair policy
-- `runtimePlan.delivery.isSilentPayload(...)` for shared `NO_REPLY` and media
-  delivery suppression
 - `runtimePlan.outcome.classifyRunResult(...)` for model fallback
   classification
 - `runtimePlan.observability` for resolved provider/model/harness metadata
@@ -347,20 +520,41 @@ Harnesses may use the plan for decisions that need to match OpenClaw behavior,
 but treat it as host-owned attempt state: do not mutate it or use it to switch
 providers/models inside a turn.
 
+Terminal reply preparation belongs to `agent-run-terminal-reply.ts`. Each terminal
+producer publishes `meta.terminalReply` and full prepared payloads; delivery and
+clients consume them without parsing text again. Only a whole final that trims
+to uppercase `NO_REPLY` is silent. Preparation strips one literal leading
+`NO_REPLY\n` and preserves the remainder as visible text, including a second
+`NO_REPLY`. Otherwise, a standalone `NO_REPLY` on the last non-empty line is
+removed and the preceding answer is delivered; whitespace around that final line
+is allowed. Wrapped, lowercase, punctuated, inline, and mid-text forms remain visible.
+Internal result-required turns need an actual completed current-source final
+result; progress mirrors do not satisfy that obligation.
+
+The sole producer entrypoint is `prepareAgentRunTerminalReply({ rawText })`,
+returning `{ text, terminalReply }`. It classifies the raw text before stripping
+one leading or trailing control line. Delivery consumers do not call this function. Deliver
+`text`, which retains the full prepared bytes, rather than the bounded snapshot
+text. A recorded visible result stays visible even if its text is `NO_REPLY`.
+Harnesses combining multiple visible answers combine their prepared snapshots
+and cap the aggregate metadata separately; never reparse the joined delivery text.
+
 For model-visible reply policy, `buildHarnessVisibleReplyGuidance` from
 `openclaw/plugin-sdk/agent-harness-runtime` accepts the prepared delivery mode,
 actual message-tool availability, and resolved `requireExplicitMessageTarget`
 fact. Supply these facts for each turn. Harnesses with a separate static prompt
-can use the same seam's `buildUiPresentationPrompt` for stable UI guidance,
+can use the same interface's `buildUiPresentationPrompt` for stable UI guidance,
 leaving delivery and target instructions in late context.
 
 For auxiliary session control calls, `resolveSessionModelRef` from
 `openclaw/plugin-sdk/model-session-runtime` resolves the current model selection.
 `prepareAgentRuntimeAuth` from `openclaw/plugin-sdk/agent-harness-runtime` selects
 its auth route and ordered credential attempts from the caller's loaded auth
-snapshot. Preserve the selected attempt's profile, API, and fallback restrictions
-when materializing credentials; this keeps control calls on the same billing
-route as agent turns.
+snapshot. When the model has no concrete transport of its own, such as a natively
+listed model, pass the routes from the admission-captured published catalog (the
+catalog the model picker read) as `observedRoutes`. Preserve the
+selected attempt's profile, API, and fallback restrictions when materializing
+credentials; this keeps control calls on the same billing route as agent turns.
 
 For tools that support both standalone and Gateway execution,
 `hasGatewayToolRoutingContext()` from
@@ -383,18 +577,34 @@ Two secret-free provider-owned facts describe the selected route:
   transport, proxy, TLS, local-service, private-network behavior, or request
   parameters exist. The fact does not expose those values.
 
+Harnesses with declarative transport rules can publish `routeSupport` during
+registration. Include executable or connection availability for the current
+activation. Read-only projections can then match routes without entering the
+plugin. Recompute these facts when the plugin owner activates a replacement.
+`resolveAgentHarnessRouteRejection` from
+`openclaw/plugin-sdk/agent-harness-registration` applies the same route rules
+inside `supports(ctx)`. Execution still calls that scoped callback to check
+prepared authentication and other execution requirements.
+
 Return `{ supported: false, reason }` when the harness cannot reproduce the
 prepared transport. Do not infer support by reading raw config after selection.
 Add `fallbackRuntime: "openclaw"` only when the built-in runtime can reproduce
 the exact prepared request without dropping authored behavior. Core then uses
 that fallback for explicit and persisted selections as well as multi-route
 retry sets. Leave it absent for provider, route, or authentication failures
-that must remain fail-closed.
+that must still block execution.
 
 When auth preparation yields multiple retry routes, one harness must support
 all of them before dispatch. Implicit selection uses OpenClaw if no plugin can
-own the full set; an explicit or persisted plugin selection fails closed unless
+own the full set; an explicit or persisted plugin selection blocks execution unless
 the plugin declares the lossless OpenClaw fallback.
+
+### Compact skill catalogs
+
+`compactCatalogForSkillRead` from `openclaw/plugin-sdk/agent-harness-runtime`
+keeps skill descriptions when you call it with just the catalog. Pass `false`
+as the second argument to show only skill names and any location notes, for
+example when the harness also offers `skills_search`.
 
 ### Per-turn temporal context
 

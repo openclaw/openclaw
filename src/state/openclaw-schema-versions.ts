@@ -1,48 +1,75 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+
+export const AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION = 41;
+export const AGENT_TOOL_USAGE_SCHEMA_VERSION = 42;
+export const AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION = 43;
+export const AGENT_MEMBER_ACCESS_SCHEMA_VERSION = 44;
+export const AGENT_ARCHIVE_UNDO_SCHEMA_VERSION = 45;
+export const AGENT_TRANSCRIPT_SEARCH_OVERFLOW_SCHEMA_VERSION = 46;
+export const AGENT_SEARCH_CASE_SCHEMA_VERSION = 47;
+export const AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION = 48;
+
+export const OPENCLAW_AGENT_SCHEMA_VERSION = 48;
+
+export const AGENT_STRICT_READER_FLOOR = 43;
+const AGENT_SCHEMA_READER_FLOOR = 45;
+
+export function agentReaderFloor(
+  previous: { version: number; minReader?: number } | undefined,
+  targetVersion: number,
+): number {
+  const existing =
+    previous && previous.version >= AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION
+      ? (previous.minReader ?? previous.version)
+      : AGENT_SCHEMA_READER_FLOOR;
+  return Math.min(targetVersion, Math.max(existing, AGENT_STRICT_READER_FLOOR));
+}
+
+export const OPENCLAW_STATE_SCHEMA_VERSION = 42;
+
 export type OpenClawSchemaVersions = {
   state: number;
   agent: number;
 };
 
 export function parseOpenClawSchemaVersions(value: unknown): OpenClawSchemaVersions | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
+  if (!isRecord(value)) {
     return undefined;
   }
-  const record = value as Record<string, unknown>;
+  const { state, agent } = value;
   if (
-    !Number.isInteger(record.state) ||
-    (record.state as number) < 0 ||
-    !Number.isInteger(record.agent) ||
-    (record.agent as number) < 0
+    typeof state !== "number" ||
+    !Number.isInteger(state) ||
+    state < 0 ||
+    typeof agent !== "number" ||
+    !Number.isInteger(agent) ||
+    agent < 0
   ) {
     return undefined;
   }
-  return { state: record.state as number, agent: record.agent as number };
+  return { state, agent };
 }
 
 export function parsePackageOpenClawSchemaVersions(
   packageJson: unknown,
 ): OpenClawSchemaVersions | undefined {
-  if (!packageJson || typeof packageJson !== "object" || Array.isArray(packageJson)) {
+  if (!isRecord(packageJson)) {
     return undefined;
   }
-  const manifest = packageJson as Record<string, unknown>;
-  const openclaw = manifest.openclaw;
+  const openclaw = packageJson.openclaw;
   if (openclaw !== undefined) {
-    if (!openclaw || typeof openclaw !== "object" || Array.isArray(openclaw)) {
+    if (!isRecord(openclaw)) {
       return undefined;
     }
-    const schemaVersions = (openclaw as Record<string, unknown>).schemaVersions;
+    const schemaVersions = openclaw.schemaVersions;
     if (schemaVersions !== undefined) {
       return parseOpenClawSchemaVersions(schemaVersions);
     }
   }
-  // Published OpenClaw stable releases through 2026.7.1 used schema 1 before
-  // declaring it in package metadata. Unknown versions and replacement packages
-  // cannot inherit that shipped contract. See database-schemas/integrity-and-recovery.
-  if (manifest.name !== "openclaw" || typeof manifest.version !== "string") {
+  if (packageJson.name !== "openclaw" || typeof packageJson.version !== "string") {
     return undefined;
   }
-  const legacy = /^2026\.([1-7])\.([1-9]\d*)$/.exec(manifest.version);
+  const legacy = /^2026\.([1-7])\.([1-9]\d*)$/.exec(packageJson.version);
   if (
     !legacy ||
     !Number.isSafeInteger(Number(legacy[2])) ||

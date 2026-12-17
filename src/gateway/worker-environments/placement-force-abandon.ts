@@ -1,7 +1,13 @@
-import type { WorkerDispatchPlacementStore } from "./placement-dispatch-failure.js";
-import { FORCED_WORKER_ABANDONMENT_ERROR, placementTurnOwner } from "./placement-record.js";
-import { isCurrentWorkerWorkspacePendingResultOwner } from "./placement-workspace-result.js";
-import type { WorkerSessionWorkspace } from "./session-workspace.js";
+import { DEVICE_FOLDER_MANIFEST_REF } from "../../worker/device-folder.js";
+import {
+  FORCED_WORKER_ABANDONMENT_ERROR,
+  projectPlacementTurnClaim,
+  type WorkerSessionPlacementIdentity,
+  type WorkerSessionPlacementRecord,
+  type WorkerSessionTurnClaim,
+} from "./placement-record.js";
+import type { PlacementRecoveryDeps } from "./placement-recovery-contract.js";
+import { isCurrentWorkerWorkspacePendingResultOwner } from "./placement-workspace-result-owner.js";
 import { recoverWorkerWorkspaceReconciliation } from "./workspace-reconcile.js";
 import {
   deleteStagedWorkerWorkspaceResult,
@@ -10,40 +16,118 @@ import {
   workerWorkspaceResultRef,
 } from "./workspace-result-staging.js";
 
+function capturePlacementTurnClaim(
+  placement: Pick<WorkerSessionPlacementRecord, "sessionId" | "turnClaim"> & {
+    environmentId: string;
+    activeOwnerEpoch: number;
+  },
+): WorkerSessionTurnClaim | undefined {
+  const claim = placement.turnClaim;
+  if (!claim) {
+    return undefined;
+  }
+  return {
+    sessionId: placement.sessionId,
+    claimId: claim.claimId,
+    runId: claim.runId,
+    placementGeneration: claim.generation,
+    owner:
+      claim.owner === "worker"
+        ? {
+            kind: "worker",
+            environmentId: placement.environmentId,
+            ownerEpoch: claim.ownerEpoch,
+          }
+        : {
+            kind: "local",
+            environmentId: placement.environmentId,
+            ownerEpoch: placement.activeOwnerEpoch,
+          },
+  };
+}
+
+function isCapturedPlacementCurrent(
+  captured: WorkerSessionPlacementRecord | undefined,
+  current: WorkerSessionPlacementRecord | undefined,
+): boolean {
+  if (!captured || !current) {
+    return !current || current.state === "local" || current.state === "reclaimed";
+  }
+  return (
+    captured.environmentId === current.environmentId &&
+    captured.activeOwnerEpoch === current.activeOwnerEpoch &&
+    captured.generation === current.generation &&
+    captured.executionMode === current.executionMode &&
+    (!current.turnClaim ||
+      (captured.turnClaim?.claimId === current.turnClaim.claimId &&
+        captured.turnClaim?.runId === current.turnClaim.runId &&
+        captured.turnClaim?.generation === current.turnClaim.generation &&
+        captured.turnClaim?.owner === current.turnClaim.owner &&
+        captured.turnClaim?.ownerEpoch === current.turnClaim.ownerEpoch))
+  );
+}
+
 export function reportWorkerAbandonmentCleanupError(
   onCleanupError: ((error: unknown) => void) | undefined,
   error: unknown,
 ): void {
   try {
     onCleanupError?.(error);
-  } catch {
-    // Cleanup reporting cannot overturn a committed forced abandonment.
-  }
+  } catch {}
 }
 
-export async function forceAbandonWorkerEnvironment(params: {
-  placements: WorkerDispatchPlacementStore;
-  environmentId: string;
-  resolveWorkspace: (placement: {
-    sessionId: string;
-    sessionKey: string;
-    agentId: string;
-  }) => Promise<WorkerSessionWorkspace>;
-  onCleanupError?: (error: unknown) => void;
-}): Promise<void> {
+export async function forceAbandonWorkerEnvironment(
+  params: Pick<PlacementRecoveryDeps, "placements" | "resolveWorkspace"> & {
+    environmentId: string;
+    onCleanupError?: (error: unknown) => void;
+  },
+): Promise<ReadonlyMap<string, WorkerSessionPlacementRecord>> {
   const { environmentId, placements } = params;
+  const failedPlacements = new Map<string, WorkerSessionPlacementRecord>();
+  const reconcilePlacements = await placements.listForReconcileAsync();
+  for (const placement of reconcilePlacements) {
+    if (
+      placement.environmentId === environmentId &&
+      placement.workspaceBaseManifestRef === DEVICE_FOLDER_MANIFEST_REF
+    ) {
+      throw new Error(
+        "Device folders cannot be abandoned onto the Gateway; reconnect the device and stop its session instead.",
+      );
+    }
+  }
   const recoveryError = FORCED_WORKER_ABANDONMENT_ERROR;
-  const journalOwners = params.placements
-    .listWorkspaceReconciliationOwners()
-    .filter((owner) => owner.environmentId === environmentId);
+  const capturedPlacements = new Map(
+    reconcilePlacements.map((placement) => [placement.sessionId, placement]),
+  );
+  const toolDrains: Promise<void>[] = [];
+  for (const placement of reconcilePlacements) {
+    if (placement.environmentId === environmentId && placement.activeOwnerEpoch !== null) {
+      const claim = capturePlacementTurnClaim({
+        ...placement,
+        environmentId,
+        activeOwnerEpoch: placement.activeOwnerEpoch,
+      });
+      if (claim) {
+        toolDrains.push(placements.closeWorkerTurnToolState(claim));
+      }
+    }
+  }
+  await Promise.all(toolDrains);
+  const journalOwners = (await params.placements.listWorkspaceReconciliationOwners()).filter(
+    (owner) => owner.environmentId === environmentId,
+  );
   const journalCleanups: Array<{
     owner: (typeof journalOwners)[number];
-    placement: { sessionId: string; sessionKey: string; agentId: string };
-    journal: NonNullable<ReturnType<typeof placements.loadWorkspaceReconciliation>>;
+    placement: WorkerSessionPlacementIdentity;
+    journal: NonNullable<Awaited<ReturnType<typeof placements.loadWorkspaceReconciliation>>>;
   }> = [];
   const retainedJournalSessions = new Set<string>();
   for (const owner of journalOwners) {
-    const placement = placements.get(owner.sessionId);
+    const { placement } = await placements.getWithMoveAsync(owner.sessionId);
+    if (!isCapturedPlacementCurrent(capturedPlacements.get(owner.sessionId), placement)) {
+      retainedJournalSessions.add(owner.sessionId);
+      continue;
+    }
     const isCurrentOwner =
       (placement?.state === "active" || placement?.state === "draining") &&
       placement.generation === owner.placementGeneration;
@@ -58,7 +142,7 @@ export async function forceAbandonWorkerEnvironment(params: {
       placement.activeOwnerEpoch === owner.ownerEpoch
     ) {
       try {
-        const journal = placements.loadWorkspaceReconciliation(
+        const journal = await placements.loadWorkspaceReconciliation(
           owner,
           isForceFailedOwner ? { allowFailedOwner: true } : undefined,
         );
@@ -72,13 +156,17 @@ export async function forceAbandonWorkerEnvironment(params: {
     }
   }
   const stagedResultCleanups: Array<{
-    placement: { sessionId: string; sessionKey: string; agentId: string };
+    placement: WorkerSessionPlacementIdentity;
     refs: string[];
     repositoryWorkspaceId?: string;
   }> = [];
-  for (const pending of placements.listPendingWorkspaceResults()) {
+  for (const pending of await placements.listPendingWorkspaceResultsAsync()) {
     if (pending.environmentId === environmentId) {
-      const placement = placements.get(pending.sessionId);
+      const { placement } = await placements.getWithMoveAsync(pending.sessionId);
+      if (!isCapturedPlacementCurrent(capturedPlacements.get(pending.sessionId), placement)) {
+        retainedJournalSessions.add(pending.sessionId);
+        continue;
+      }
       if (isCurrentWorkerWorkspacePendingResultOwner(placement, pending)) {
         const finalRef = pending.stagedResultRef ?? workerWorkspaceResultRef(pending.claimId);
         stagedResultCleanups.push({
@@ -86,66 +174,72 @@ export async function forceAbandonWorkerEnvironment(params: {
           refs: [finalRef, preparedWorkerWorkspaceResultRef(finalRef)],
           repositoryWorkspaceId: pending.repositoryWorkspaceId,
         });
-        const claim = placement.turnClaim;
+        const claim = projectPlacementTurnClaim(placement);
         if (claim && claim.claimId === pending.claimId && claim.runId === pending.runId) {
-          await placements.closeWorkerTurnToolState({
-            sessionId: placement.sessionId,
-            claimId: claim.claimId,
-            runId: claim.runId,
-            placementGeneration: claim.generation,
-            owner: placementTurnOwner(placement),
-          });
+          await placements.closeWorkerTurnToolState(claim);
         }
-        placements.failWorkspaceResultAndReleaseTurn(pending, recoveryError);
+        capturedPlacements.set(
+          pending.sessionId,
+          await placements.failWorkspaceResultAndReleaseTurn(pending, recoveryError),
+        );
       } else {
-        placements.abandonWorkspaceResult(pending);
+        await placements.abandonWorkspaceResult(pending);
       }
     }
   }
-  for (const placement of placements.listForReconcile()) {
+  for (const placement of reconcilePlacements) {
     if (placement.environmentId !== environmentId) {
       continue;
     }
-    let current = placements.get(placement.sessionId);
-    if (current?.state === "active") {
-      current = placements.startDrain({
+    let { placement: current } = await placements.getWithMoveAsync(placement.sessionId);
+    if (
+      !current ||
+      !isCapturedPlacementCurrent(capturedPlacements.get(placement.sessionId), current)
+    ) {
+      retainedJournalSessions.add(placement.sessionId);
+      continue;
+    }
+    const claim =
+      current.state === "active" || current.state === "draining"
+        ? capturePlacementTurnClaim(current)
+        : undefined;
+    if (current.state === "active") {
+      current = await placements.startDrain({
         sessionId: current.sessionId,
         environmentId: current.environmentId,
         ownerEpoch: current.activeOwnerEpoch,
         expectedGeneration: current.generation,
+        ...(claim ? { expectedTurnClaim: claim } : { requireUnclaimed: true }),
       });
     }
-    if (current?.state === "draining") {
-      if (current.turnClaim) {
-        await placements.closeWorkerTurnToolState({
-          sessionId: current.sessionId,
-          claimId: current.turnClaim.claimId,
-          runId: current.turnClaim.runId,
-          placementGeneration: current.turnClaim.generation,
-          owner: placementTurnOwner(current),
-        });
+    if (current.state === "draining") {
+      if (claim?.owner.kind === "worker") {
+        await placements.closeWorkerTurnToolState(claim);
       }
-      current = placements.startReconcile({
+      current = await placements.startReconcile({
         sessionId: current.sessionId,
         environmentId: current.environmentId,
         ownerEpoch: current.activeOwnerEpoch,
         expectedGeneration: current.generation,
         forceLocalClaim: true,
+        ...(claim ? { expectedTurnClaim: claim } : { requireUnclaimed: true }),
       });
     }
-    if (current && (current.state !== "failed" || current.recoveryError !== recoveryError)) {
-      placements.fail({
+    if (current.state !== "failed" || current.recoveryError !== recoveryError) {
+      current = await placements.fail({
         sessionId: current.sessionId,
         expectedGeneration: current.generation,
         recoveryError,
       });
     }
+    failedPlacements.set(current.sessionId, current);
   }
 
-  // The durable fence is now closed. Filesystem rollback and ref cleanup are
-  // useful hygiene, but a changed or missing workspace must not revive it.
   for (const cleanup of journalCleanups) {
-    if (cleanup.journal.appliedManifestRef) {
+    if (
+      retainedJournalSessions.has(cleanup.owner.sessionId) ||
+      cleanup.journal.appliedManifestRef
+    ) {
       continue;
     }
     try {
@@ -162,23 +256,19 @@ export async function forceAbandonWorkerEnvironment(params: {
       retainedJournalSessions.add(cleanup.owner.sessionId);
     }
   }
-  // Placement failure is durable before journal removal. A crash during the
-  // best-effort rollback therefore leaves a fenced placement and retriable journal.
   for (const owner of journalOwners) {
     if (retainedJournalSessions.has(owner.sessionId)) {
       continue;
     }
-    placements.abortWorkspaceReconciliation(owner, { force: true });
+    await placements.abortWorkspaceReconciliation(owner, { force: true });
   }
   for (const cleanup of stagedResultCleanups) {
     try {
-      // Repository refs remain the durable session data even when the operator
-      // abandons a worker; only the repository workspace deletion owns them.
       if (cleanup.repositoryWorkspaceId) {
         continue;
       }
       const workspace = await params.resolveWorkspace(cleanup.placement);
-      if (workspace.kind === "repository") {
+      if (workspace.kind !== "local") {
         continue;
       }
       const root = workspace.path;
@@ -191,4 +281,5 @@ export async function forceAbandonWorkerEnvironment(params: {
       reportWorkerAbandonmentCleanupError(params.onCleanupError, error);
     }
   }
+  return failedPlacements;
 }

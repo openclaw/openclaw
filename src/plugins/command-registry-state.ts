@@ -1,4 +1,3 @@
-// Stores plugin command registry state for the current process lifecycle.
 import { normalizeAgentPromptSurfaceKind } from "./agent-prompt-surface-kind.js";
 import { listRegisteredPluginCommands } from "./plugin-command-registry.js";
 import { requireActivePluginRegistry } from "./runtime.js";
@@ -34,10 +33,7 @@ export function listRegisteredPluginAgentPromptGuidance(params?: {
   surface?: AgentPromptSurfaceKind;
   includeLegacyGlobalGuidance?: boolean;
 }): string[] {
-  const lines: string[] = [];
-  const seen = new Set<string>();
-  // Plugin discovery can complete in a different order on the next run; only
-  // canonical command ownership may decide bytes in the cached prompt prefix.
+  const lines = new Set<string>();
   const commands = listRegisteredPluginCommands(requireActivePluginRegistry()).toSorted(
     (left, right) => {
       if (left.pluginId !== right.pluginId) {
@@ -52,14 +48,12 @@ export function listRegisteredPluginAgentPromptGuidance(params?: {
         surface: params?.surface ? normalizeAgentPromptSurfaceKind(params.surface) : undefined,
         includeLegacyGlobalGuidance: params?.includeLegacyGlobalGuidance ?? true,
       });
-      if (!trimmed || seen.has(trimmed)) {
-        continue;
+      if (trimmed) {
+        lines.add(trimmed);
       }
-      seen.add(trimmed);
-      lines.push(trimmed);
     }
   }
-  return lines;
+  return [...lines];
 }
 
 function resolveAgentPromptGuidanceTextForSurface(

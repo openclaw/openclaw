@@ -1,48 +1,17 @@
-import os from "node:os";
+import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 
-export function githubPublicationBaseLookupArgs(repository: string, baseBranch: string): string[] {
-  return [
-    "gh",
-    "api",
-    "--hostname",
-    "github.com",
-    `repos/${repository}/git/ref/heads/${baseBranch}`,
-    "--jq",
-    "{ref: .ref, sha: .object.sha}",
-  ];
-}
-
-export function githubPublicationBaseFetchArgs(repository: string, sha: string): string[] {
-  return [
-    "git",
-    "-c",
-    "credential.helper=",
-    "-c",
-    "credential.helper=!gh auth git-credential",
-    "-c",
-    `core.hooksPath=${os.devNull}`,
-    "-c",
-    "core.fsmonitor=false",
-    "-c",
-    "maintenance.auto=false",
-    "-c",
-    "gc.auto=0",
-    "fetch",
-    "--no-auto-maintenance",
-    "--no-tags",
-    "--no-write-fetch-head",
-    "--recurse-submodules=no",
-    "--",
-    `https://github.com/${repository}.git`,
-    sha,
-  ];
-}
-
-export function githubPublicationBaseLineageArgs(ancestor: string, descendant: string): string[] {
-  return ["git", "merge-base", "--is-ancestor", ancestor, descendant];
-}
+const worktreeConfigArgs: readonly string[] = [
+  "git",
+  "config",
+  "--local",
+  "--includes",
+  "--bool",
+  "--default=false",
+  "--get",
+  "extensions.worktreeConfig",
+];
 
 export function githubPublicationUnsafeConfigArgs(scope: "--local" | "--worktree"): string[] {
   return [
@@ -50,19 +19,19 @@ export function githubPublicationUnsafeConfigArgs(scope: "--local" | "--worktree
     "config",
     scope,
     "--includes",
+    "--name-only",
     "--get-regexp",
-    "^(core\\.(alternaterefscommand|askpass|fsmonitor|gitproxy|sshcommand|worktree)|credential\\..*helper|filter\\..*|http\\..*|include(if)?\\..*|push\\..*|remote\\..*\\.(proxy|receivepack|uploadpack|vcs)|uploadpack\\.packobjectshook|url\\..*\\.(insteadof|pushinsteadof))$",
+    "^(core\\.(alternaterefscommand|askpass|fsmonitor|gitproxy|sshcommand|worktree)|credential\\..*helper|filter\\..*|http\\..*|include(if)?\\..*|remote\\..*\\.(proxy|receivepack|uploadpack|vcs)|uploadpack\\.packobjectshook|url\\..*\\.(insteadof|pushinsteadof))$",
   ];
 }
 
-// Shared by node-executed capture and restore. Even intent-to-add can run clean
-// conversion while Git rewrites racily clean entries elsewhere in the index.
-export const GITHUB_PUBLICATION_CONFIG_GUARD_JS = String.raw`
+export const GITHUB_PUBLICATION_CONFIG_GUARD = {
+  worktreeConfigArgs,
+  script: String.raw`
 const scopes = ["--local"];
-const worktreeConfig = spawnSync("git", ["config", "--local", "--includes", "--bool",
-  "--default=false", "--get", "extensions.worktreeConfig"], { cwd, env, timeout: 60000, maxBuffer: 128 * 1024 });
+const worktreeConfig = spawnSync("git", ${JSON.stringify(worktreeConfigArgs.slice(1))}, { cwd, env, timeout: 60000, maxBuffer: 128 * 1024 });
 if (worktreeConfig.error || worktreeConfig.status !== 0) {
-  throw Error("Publication workspace has unsupported Git transport configuration");
+  throw new Error("Publication workspace has unsupported Git transport configuration");
 }
 // Git rejects --worktree on linked checkouts unless the separate config is enabled.
 if (worktreeConfig.stdout.toString("utf8").trim() === "true") scopes.push("--worktree");
@@ -72,10 +41,11 @@ for (const scope of scopes) {
     cwd, env, timeout: 60000, maxBuffer: 128 * 1024,
   });
   if (result.error || result.status !== 1 || result.stdout.length) {
-    throw Error("Publication workspace has unsupported Git transport configuration");
+    throw new Error("Publication workspace has unsupported Git transport configuration");
   }
 }
-`;
+`,
+};
 
 export function parseGitHubPublicationBaseBranch(baseRef: string, defaultBranch: string): string {
   const trimmed = baseRef.trim();
@@ -90,14 +60,8 @@ export function parseGitHubPublicationBaseBranch(baseRef: string, defaultBranch:
   return trimmed;
 }
 
-/** Returns the authenticated target-base SHA or fails the publication boundary closed. */
 export function parseGitHubPublicationBaseRef(raw: string, baseBranch: string): string {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw new Error("GitHub publication workspace base branch could not be verified.");
-  }
+  const parsed = safeParseJson(raw);
   const ref = isRecord(parsed) ? readNonBlankString(parsed.ref) : undefined;
   const sha = isRecord(parsed) ? readNonBlankString(parsed.sha) : undefined;
   if (

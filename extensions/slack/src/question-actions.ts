@@ -1,4 +1,3 @@
-// Slack-private ask_user button envelope and resolution feedback.
 import { questionGatewayRuntime } from "openclaw/plugin-sdk/question-gateway-runtime";
 import { SLACK_BUTTON_VALUE_MAX } from "./presentation.js";
 
@@ -19,8 +18,7 @@ export function encodeSlackQuestionAction(action: SlackQuestionAction): string |
   ) {
     return undefined;
   }
-  const value = `${SLACK_QUESTION_VALUE_PREFIX}${action.questionId}:${action.optionIndex}`;
-  return value.length <= SLACK_BUTTON_VALUE_MAX ? value : undefined;
+  return `${SLACK_QUESTION_VALUE_PREFIX}${action.questionId}:${action.optionIndex}`;
 }
 
 export function decodeSlackQuestionAction(value: unknown): SlackQuestionAction | null {
@@ -32,9 +30,6 @@ export function decodeSlackQuestionAction(value: unknown): SlackQuestionAction |
 }
 
 type ResolveQuestionParams = Parameters<typeof questionGatewayRuntime.resolveOption>[0];
-type QuestionResolver = (
-  params: ResolveQuestionParams,
-) => ReturnType<typeof questionGatewayRuntime.resolveOption>;
 
 export async function resolveSlackQuestionAction(params: {
   action: SlackQuestionAction;
@@ -42,15 +37,17 @@ export async function resolveSlackQuestionAction(params: {
   accountId: string;
   userId: string;
   respond: (text: string) => Promise<void>;
-  resolveQuestion?: QuestionResolver;
 }): Promise<void> {
-  let result: Awaited<ReturnType<QuestionResolver>>;
+  let result:
+    | Awaited<ReturnType<typeof questionGatewayRuntime.resolveOption>>
+    | { status: "denied" };
   try {
-    result = await (params.resolveQuestion ?? questionGatewayRuntime.resolveOption)({
+    result = await questionGatewayRuntime.resolveOption({
       cfg: params.cfg,
       questionId: params.action.questionId,
       optionIndex: params.action.optionIndex,
-      senderId: params.userId,
+      version: 2,
+      caller: { channelId: "slack", accountId: params.accountId, senderId: params.userId },
       clientDisplayName: `Slack question (${params.accountId})`,
     });
   } catch {
@@ -59,7 +56,11 @@ export async function resolveSlackQuestionAction(params: {
   }
   await params
     .respond(
-      result.status === "answered" ? "Answer submitted." : "This question was already answered.",
+      result.status === "answered"
+        ? "Answer submitted."
+        : result.status === "denied"
+          ? "Only the person who started this turn can answer this question."
+          : "This question was already answered.",
     )
     .catch(() => {});
 }

@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import net from "node:net";
+import { floorPositiveFiniteNumber as normalizedTimeout } from "@openclaw/normalization-core/number-coercion";
 import { isRecord as isObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { addActiveManagedProxyTlsOptions } from "./proxy/managed-proxy-undici.js";
 import { withUndiciErrorDiagnostics } from "./undici-error-diagnostics.js";
@@ -9,14 +10,15 @@ const TEST_UNDICI_RUNTIME_DEPS_KEY = "__OPENCLAW_TEST_UNDICI_RUNTIME_DEPS__";
 const requireUndici = createRequire(import.meta.url);
 let undiciModule: typeof import("undici") | undefined;
 
+export let globalUndiciStreamTimeoutMs: number | undefined;
+
+export function setGlobalUndiciStreamTimeoutMs(timeoutMs: number | undefined): void {
+  globalUndiciStreamTimeoutMs = timeoutMs;
+}
+
 type UndiciAgentOptions = ConstructorParameters<typeof import("undici").Agent>[0];
 type UndiciProxyAgentOptions = ConstructorParameters<typeof import("undici").ProxyAgent>[0];
 type UndiciProxyAgentOptionsRecord = Exclude<UndiciProxyAgentOptions, string | URL>;
-// Guarded fetch dispatchers intentionally stay on HTTP/1.1. Undici 8 enables
-// HTTP/2 ALPN by default, but dispatcher overrides are unreliable on that path.
-const HTTP1_ONLY_DISPATCHER_OPTIONS = Object.freeze({
-  allowH2: false as const,
-});
 
 export function loadUndiciModule(
   requiredExports: ReadonlyArray<keyof typeof import("undici")>,
@@ -28,7 +30,6 @@ export function loadUndiciModule(
   ) {
     return override as typeof import("undici");
   }
-  // Bun substitutes a partial built-in for bare undici; require the installed API.
   return (undiciModule ??= requireUndici("undici/index.js") as typeof import("undici"));
 }
 
@@ -40,7 +41,6 @@ function createHttp1ProxyClient(origin: URL, poolOptions: object): import("undic
     ...(typeof connect === "function"
       ? {
           connect: (params: Parameters<Connect>[0], callback: Parameters<Connect>[1]) => {
-            // IP-addressed HTTPS proxies must not send an IP literal as TLS SNI.
             const { servername, ...withoutServername } = params;
             return connect(
               servername && net.isIP(servername.replace(/^\[|\]$/g, ""))
@@ -54,7 +54,6 @@ function createHttp1ProxyClient(origin: URL, poolOptions: object): import("undic
   });
 }
 
-/** Prepare proxy transport without transferring direct-origin TLS or DNS policy. */
 export function buildProxyConnectOptions(
   options: Omit<UndiciProxyAgentOptionsRecord, "uri">,
   timeoutMs?: number,
@@ -70,12 +69,10 @@ export function buildProxyConnectOptions(
     family: "family" in connect ? connect.family : undefined,
     keepAlive: connect.keepAlive,
     keepAliveInitialDelay: connect.keepAliveInitialDelay,
-    // Match native precedence: null/undefined proxy overrides select Undici's
-    // default, never the direct connector's deadline.
     timeout: options.connectTimeout,
     ...options.proxyTls,
     ...(timeout !== undefined ? { timeout } : {}),
-    ...HTTP1_ONLY_DISPATCHER_OPTIONS,
+    allowH2: false,
   };
 }
 
@@ -109,12 +106,6 @@ function createUndiciOriginDispatcher(
     : createUndiciPool(origin, options);
 }
 
-function normalizedTimeout(timeoutMs?: number): number | undefined {
-  return timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0
-    ? Math.floor(timeoutMs)
-    : undefined;
-}
-
 export function buildHttp1AgentOptions(
   options: UndiciAgentOptions = {},
   timeoutMs?: number,
@@ -123,7 +114,7 @@ export function buildHttp1AgentOptions(
   return {
     factory: createUndiciOriginDispatcher,
     ...options,
-    ...HTTP1_ONLY_DISPATCHER_OPTIONS,
+    allowH2: false,
     connect:
       typeof options.connect === "function"
         ? options.connect
@@ -132,7 +123,8 @@ export function buildHttp1AgentOptions(
             ...options.connect,
             ...(timeout !== undefined ? { timeout } : {}),
           },
-    ...(timeout !== undefined ? { bodyTimeout: timeout, headersTimeout: timeout } : {}),
+    bodyTimeout: timeout ?? options.bodyTimeout ?? globalUndiciStreamTimeoutMs,
+    headersTimeout: timeout ?? options.headersTimeout ?? globalUndiciStreamTimeoutMs,
   };
 }
 
@@ -146,8 +138,6 @@ export function buildHttp1ProxyAgentOptions(
   // oxlint-disable-next-line typescript/unbound-method -- Undici invokes this callback without an options receiver; preserve inherited callbacks too.
   const { clientFactory = createHttp1ProxyClient } = normalized;
   const managed = addActiveManagedProxyTlsOptions(normalized, { env: managedTlsEnv });
-  // Generic connector hints are not TLS opt-in: Undici interprets proxyTls
-  // presence as SOCKS-over-TLS. Only explicitly supplied/managed TLS belongs there.
   return {
     proxyTunnel: true,
     ...managed,

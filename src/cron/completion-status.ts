@@ -6,15 +6,12 @@ type CronCompletionDeliveryStatus = "delivered" | "not-delivered" | "unknown" | 
 
 type CronCompletionJob = {
   delivery?: {
-    mode?: "none" | "announce" | "webhook";
     bestEffort?: boolean;
   };
 };
 
-/** Whole-run completion after execution and its admitted delivery policy settle. */
 export type CronCompletionStatus = "succeeded" | "failed" | "unknown";
 
-/** Resolves authored completion from an admitted job, or legacy completion from stored facts. */
 export function resolveCronCompletionStatus(params: {
   status?: CronCompletionRunStatus;
   delivered?: boolean;
@@ -35,7 +32,6 @@ export function resolveCronCompletionStatus(params: {
       ? "succeeded"
       : "unknown";
   }
-  // Intentional silence completes execution without claiming recipient delivery.
   if (
     !params.requiredDelivery ||
     params.deliveryStatus === "delivered" ||
@@ -46,7 +42,6 @@ export function resolveCronCompletionStatus(params: {
   return params.deliveryStatus === "not-delivered" ? "failed" : "unknown";
 }
 
-/** Resolves completion from the immutable delivery contract admitted for this run. */
 export function resolveAdmittedCronCompletionStatus(
   job: CronCompletionJob,
   status: CronCompletionRunStatus,

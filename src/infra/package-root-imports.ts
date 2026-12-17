@@ -106,7 +106,6 @@ type Declaration = {
   inputScope?: t.Function;
 };
 
-/** Read dependency ownership without resolving or executing the inspected package. */
 export function collectPackageRootImports(
   source: string,
   onImport?: (specifier: string, start: number, kind: "static" | "runtime") => void,
@@ -139,7 +138,6 @@ export function collectPackageRootImports(
   const declarations = new Map<Binding, Declaration[]>();
   const assignments: Array<[t.Identifier, t.Node | undefined]> = [];
   const cwdReferences: t.Node[] = [];
-  // Only const primitive paths and bound Node loaders survive the entry prefix; raw inputs do not.
   const snapshots = new Map<Binding, Origin[]>();
   let changedCwd = false;
 
@@ -189,7 +187,6 @@ export function collectPackageRootImports(
         recordWrite(node.argument);
         break;
       default:
-        // Member writes do not rebind their containing lexical variable.
         break;
     }
   }
@@ -367,11 +364,14 @@ export function collectPackageRootImports(
     if (expression.type === "CallExpression" || expression.type === "OptionalCallExpression") {
       const specifier = literal(expression.arguments[0]);
       const namespace = specifier === undefined ? undefined : namespaces.get(specifier);
-      const locations = expression.arguments.map((value) =>
-        origins(value, new Set(seen), inputScope),
-      );
+      const callees = origins(expression.callee, new Set(seen), inputScope);
+      const locations = callees.some((loader) =>
+        ["factory", "resolve", "realpath", "realpath-async", "join"].includes(loader),
+      )
+        ? expression.arguments.map((value) => origins(value, new Set(seen), inputScope))
+        : [];
       return union(
-        ...origins(expression.callee, new Set(seen), inputScope).map((loader): Origin[] => {
+        ...callees.map((loader): Origin[] => {
           if (loader === "factory") {
             return (locations[0] ?? ["unknown"]).map((location) =>
               location === "location"
@@ -387,7 +387,6 @@ export function collectPackageRootImports(
           if (loader === "cwd") {
             return [inputScope && !changedCwd ? "caller-path" : "scalar"];
           }
-          // Only the awaited default result is a string; the Promise itself is mutable.
           if (loader === "realpath-async" && !awaited) {
             return ["unknown"];
           }
@@ -459,8 +458,7 @@ export function collectPackageRootImports(
           ? node.right
           : undefined;
     const incoming: Origin[] = declaration.inputScope
-      ? // A nested function cannot recapture a mutable input belonging to an outer invocation.
-        union(
+      ? union(
           [inputScope === declaration.inputScope ? "input" : "unknown"],
           initial
             ? pattern.type === "AssignmentPattern" && pattern.left.type !== "Identifier"
@@ -506,7 +504,6 @@ export function collectPackageRootImports(
     );
   }
   function pure(node: t.Node, scope: t.Node): boolean {
-    // Admission is closed: coercion, iteration, defaults and unknown syntax may execute caller code.
     if (node.type === "Identifier") {
       return Boolean(symbolAt(node)) || ambient.has(node.name) || node.name === "undefined";
     }
@@ -571,7 +568,6 @@ export function collectPackageRootImports(
     [...declarations.values()].some((entries) =>
       entries.some((entry) => declarationOrigins(entry, new Set()).includes("chdir")),
     );
-  // Effects or control flow end admission; later loaders may still use captured immutable paths.
   for (const scope of scopes.toSorted((a, b) => (a.start ?? 0) - (b.start ?? 0))) {
     const body = scope.type === "Program" ? scope : scope.body;
     if (body.type !== "Program" && body.type !== "BlockStatement") {
@@ -632,7 +628,6 @@ export function collectPackageRootImports(
       continue;
     }
     const values = origins(node.callee);
-    // Unproven literal require calls retain the original conservative manifest check.
     if (
       values.includes("root") ||
       (node.callee.type === "Identifier" &&

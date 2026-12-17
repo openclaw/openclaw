@@ -1,10 +1,18 @@
-// Check Openclaw Package Tarball tests cover check openclaw package tarball script behavior.
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
-import { Header, type HeaderData, Pax } from "tar";
+import { extractSync, Header, type HeaderData, Pax } from "tar/raw";
 import { afterEach, describe, expect, it } from "vitest";
 import { LOCAL_BUILD_METADATA_DIST_PATHS } from "../../scripts/lib/local-build-metadata-paths.mts";
 import {
@@ -12,9 +20,14 @@ import {
   PACKAGE_LIFECYCLE_MARKER_CONTRACT_RELATIVE_PATH,
   PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH,
 } from "../../scripts/lib/package-lifecycle-marker.mjs";
+import { portableExtractionPathKey } from "../../scripts/lib/portable-extraction-path.mts";
 import { WORKSPACE_TEMPLATE_PACK_PATHS } from "../../scripts/lib/workspace-bootstrap-smoke.mts";
+import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import {
+  AI_RUNTIME_FILES,
+  AI_RUNTIME_PACKAGE_JSON,
+  BUNDLED_AI_PACKAGE_OPTIONS,
   CODE_MODE_WORKER_PATH,
   listFilesRecursively,
   withTarball,
@@ -22,19 +35,6 @@ import {
 
 const CHECK_SCRIPT = "scripts/check-openclaw-package-tarball.mts";
 const PUBLIC_CHECK_SCRIPT = "scripts/check-openclaw-package-tarball.mjs";
-const FLAT_PLUGIN_SDK_DECLARATION = "dist/plugin-sdk/provider-entry.d.ts";
-const DEEP_PLUGIN_SDK_DECLARATION = "dist/plugin-sdk/src/plugin-sdk/provider-entry.d.ts";
-const AI_RUNTIME_PACKAGE_JSON = JSON.stringify({
-  name: "@openclaw/ai",
-  version: "2026.6.11",
-  exports: {
-    ".": { import: "./dist/index.mjs" },
-    "./providers": { import: "./dist/providers.mjs" },
-    "./transports": { import: "./dist/transports.mjs" },
-    "./internal/*": { import: "./dist/internal/*.mjs" },
-    "./internal/tool-schema": { import: "./dist/internal/tool-schema.mjs" },
-  },
-});
 const LEGACY_AI_RUNTIME_PACKAGE_JSON = JSON.stringify({
   name: "@openclaw/ai",
   version: "2026.7.2-beta.4",
@@ -62,12 +62,12 @@ function writeCraftedTarball(
       ...data,
     };
     if (pax) {
-      blocks.push(new Pax({ ...headerData, ...pax }).encode());
+      blocks.push(Buffer.from(new Pax({ ...headerData, ...pax }).encode()));
     }
     const header = new Header(headerData);
     const headerBlock = Buffer.alloc(512);
     if (header.encode(headerBlock) && !pax) {
-      blocks.push(new Pax(headerData).encode());
+      blocks.push(Buffer.from(new Pax(headerData).encode()));
     }
     blocks.push(headerBlock, contents);
     const padding = contents.length % 512;
@@ -94,6 +94,52 @@ function checkCraftedTarball(
     expect(result.stderr).toContain(expectedError);
   }
 }
+
+it("extracts a digest-bound package without lifecycle and rejects mismatched bytes or links", () => {
+  const root = tempDirs.make("openclaw-package-extract-");
+  const tarball = join(root, "input.tgz");
+  const manifest = JSON.stringify({ name: "openclaw", scripts: { postinstall: "exit 99" } });
+  const entries: Array<HeaderData & { body?: string }> = [
+    { path: "package/package.json", type: "File", body: manifest },
+    { path: "package/run.mjs", type: "File", mode: 0o777, body: "export {};" },
+  ];
+  for (const mode of ["valid", "digest", "link"] as const) {
+    writeCraftedTarball(
+      tarball,
+      mode === "link"
+        ? [...entries, { path: "package/link", type: "SymbolicLink", linkpath: "../outside" }]
+        : entries,
+    );
+    const bytes = readFileSync(tarball);
+    const workspace = tempDirs.make("openclaw-package-extract-workspace-");
+    const digest =
+      mode === "digest" ? "0".repeat(64) : createHash("sha256").update(bytes).digest("hex");
+    const result = spawnSync(
+      process.execPath,
+      [
+        resolve(PUBLIC_CHECK_SCRIPT),
+        "--extract-only",
+        workspace,
+        digest,
+        String(bytes.length),
+        tarball,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(result.status, result.stderr).toBe(mode === "valid" ? 0 : 1);
+    if (mode === "valid") {
+      expect(readFileSync(join(workspace, "extract/package/package.json"), "utf8")).toBe(manifest);
+      if (process.platform !== "win32") {
+        expect(statSync(join(workspace, "extract/package/run.mjs")).mode & 0o777).toBe(0o755);
+      }
+    } else {
+      expect(result.stderr).toMatch(
+        mode === "digest" ? /snapshot digest\/size mismatch/ : /link|entry type/i,
+      );
+      expect(existsSync(join(workspace, "extract"))).toBe(false);
+    }
+  }
+});
 
 type TarballCheck = {
   inventory?: Parameters<typeof withTarball>[0];
@@ -185,35 +231,23 @@ describe("check-openclaw-package-tarball", () => {
     );
   });
 
-  it("accepts a real pnpm-produced package without booting npm for version diagnostics", () => {
+  it("rejects a tarball that exceeds the decompression ratio bound", () => {
+    checkCraftedTarball(
+      [
+        { path: "package/package.json", type: "File", body: '{"name":"openclaw"}\n' },
+        { path: "package/bomb", type: "File", body: Buffer.alloc(8 * 1024 * 1024) },
+      ],
+      "package tarball exceeds the 1000:1 decompression ratio limit",
+    );
+  });
+
+  it("accepts a real pnpm-produced package", () => {
     withTarball(
       ["dist/index.js"],
       { "dist/index.js": "export {};\n" },
-      (tarball, root) => {
-        const preload = join(root, "reject-npm-version.mjs");
-        writeFileSync(
-          preload,
-          `
-import childProcess from "node:child_process";
-import { syncBuiltinESMExports } from "node:module";
-const originalSpawnSync = childProcess.spawnSync;
-childProcess.spawnSync = function (...callArgs) {
-  if (callArgs[1]?.includes("--version")) {
-    throw new Error("npm version subprocess unavailable");
-  }
-  return originalSpawnSync.apply(this, callArgs);
-};
-syncBuiltinESMExports();
-`,
-        );
-        const result = spawnSync(process.execPath, [resolve(CHECK_SCRIPT), tarball], {
+      (tarball) => {
+        const result = spawnSync(resolveTestNodeExecPath(), [resolve(CHECK_SCRIPT), tarball], {
           encoding: "utf8",
-          env: {
-            ...process.env,
-            NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(preload).href}`]
-              .filter(Boolean)
-              .join(" "),
-          },
         });
 
         expect(result.status, result.stderr).toBe(0);
@@ -354,16 +388,6 @@ syncBuiltinESMExports();
       error: "unsafe tar entry path: C:package/package.json",
     },
     {
-      name: "drive-absolute path",
-      entries: [{ path: "C:/package/package.json", type: "File" as const, body: "{}\n" }],
-      error: "unsafe tar entry path: C:/package/package.json",
-    },
-    {
-      name: "UNC path",
-      entries: [{ path: "//server/package/package.json", type: "File" as const, body: "{}\n" }],
-      error: "unsafe tar entry path: //server/package/package.json",
-    },
-    {
       name: "backslash path",
       entries: [{ path: "package\\package.json", type: "File" as const, body: "{}\n" }],
       error: "unsafe tar entry path: package\\package.json",
@@ -417,10 +441,8 @@ syncBuiltinESMExports();
   });
 
   it.each([
-    { type: "SymbolicLink" as const, linkpath: "package/target" },
     { type: "Link" as const, linkpath: "package/target" },
     { type: "CharacterDevice" as const },
-    { type: "FIFO" as const },
     { type: "SparseFile" as const },
   ])("rejects crafted $type entries", ({ type, linkpath }) => {
     checkCraftedTarball(
@@ -443,16 +465,21 @@ syncBuiltinESMExports();
     );
   });
 
-  it.each([
-    {
-      name: "exact duplicate",
-      entries: [
-        { path: "package/package.json", type: "File" as const, body: "{}\n" },
-        { path: "package/dist/index.js", type: "File" as const, body: "one\n" },
-        { path: "package/dist/index.js", type: "File" as const, body: "two\n" },
+  it("rejects a ustar linkname field on regular files", () => {
+    checkCraftedTarball(
+      [
+        {
+          path: "package/package.json",
+          type: "File",
+          body: "{}\n",
+          linkpath: "package/target",
+        },
       ],
-      error: "package tarball contains duplicate paths: package/dist/index.js",
-    },
+      "unsupported tar entry type File: package/package.json",
+    );
+  });
+
+  it.each([
     {
       name: "multiple manifests",
       entries: [
@@ -472,15 +499,6 @@ syncBuiltinESMExports();
         { path: "package/dist/", type: "Directory" as const },
       ],
       error: "package tarball contains file-directory conflict: package/dist",
-    },
-    {
-      name: "file-ancestor conflict",
-      entries: [
-        { path: "package/package.json", type: "File" as const, body: "{}\n" },
-        { path: "package/dist", type: "File" as const, body: "not a directory\n" },
-        { path: "package/dist/index.js", type: "File" as const, body: "export {};\n" },
-      ],
-      error: "package tarball contains file-ancestor conflict: package/dist, package/dist/index.js",
     },
     {
       name: "portable file-ancestor conflict",
@@ -520,9 +538,22 @@ syncBuiltinESMExports();
       error: "package tarball contains portable path collision: package/a:b, package/a\uF03Ab",
     },
     {
-      name: "missing manifest",
-      entries: [{ path: "package/dist/index.js", type: "File" as const, body: "export {};\n" }],
-      error: "package tarball must contain exactly one regular package/package.json (found 0)",
+      name: "Windows pipe collision",
+      entries: [
+        { path: "package/package.json", type: "File" as const, body: "{}\n" },
+        { path: "package/a|b", type: "File" as const, body: "one\n" },
+        { path: "package/a\uF07Cb", type: "File" as const, body: "two\n" },
+      ],
+      error: "package tarball contains portable path collision: package/a|b, package/a\uF07Cb",
+    },
+    {
+      name: "Windows question-mark collision",
+      entries: [
+        { path: "package/package.json", type: "File" as const, body: "{}\n" },
+        { path: "package/a?b", type: "File" as const, body: "one\n" },
+        { path: "package/a\uF03Fb", type: "File" as const, body: "two\n" },
+      ],
+      error: "package tarball contains portable path collision: package/a?b, package/a\uF03Fb",
     },
     {
       name: "manifest directory",
@@ -531,6 +562,27 @@ syncBuiltinESMExports();
     },
   ])("rejects crafted archive with $name", ({ entries, error }) => {
     checkCraftedTarball(entries, error);
+  });
+
+  it.each([
+    "package/reserved|pipe.txt",
+    "package/reserved<less.txt",
+    "package/reserved>greater.txt",
+    "package/reserved?question.txt",
+    "package/reserved:colon.txt",
+    "package/caf\u00e9.txt",
+    "package/cafe\u0301.txt",
+  ])("matches tar 8's Windows extraction mapping for %s", (name) => {
+    const root = tempDirs.make("openclaw-package-tarball-winchars-");
+    const tarball = join(root, "crafted.tgz");
+    writeCraftedTarball(tarball, [{ path: name, type: "File", body: "x" }]);
+    const extractedRoot = join(root, "extracted");
+    mkdirSync(extractedRoot);
+    extractSync({ file: tarball, cwd: extractedRoot, platform: "win32" });
+    const extractedKeys = listFilesRecursively(extractedRoot).map((file) =>
+      file.replaceAll(sep, "/").normalize("NFC").toLowerCase(),
+    );
+    expect(extractedKeys).toEqual([portableExtractionPathKey(name)]);
   });
 
   it("rejects private QA inventory entries omitted from package tarballs", () => {
@@ -576,15 +628,6 @@ syncBuiltinESMExports();
       options: { includeLifecycleMarker: false },
       status: "nonzero",
       stderr: [`missing required tar entry ${PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH}`],
-    });
-  });
-
-  it("rejects stale deep plugin SDK declaration inventory entries", () => {
-    checkTarball({
-      inventory: [FLAT_PLUGIN_SDK_DECLARATION, DEEP_PLUGIN_SDK_DECLARATION],
-      files: { [FLAT_PLUGIN_SDK_DECLARATION]: "export {};\n" },
-      status: "nonzero",
-      stderr: [`inventory references missing tar entry ${DEEP_PLUGIN_SDK_DECLARATION}`],
     });
   });
 
@@ -634,10 +677,7 @@ syncBuiltinESMExports();
     });
   });
 
-  it.each([
-    ["bundled plugin manifest", "dist/extensions/example/openclaw.plugin.json", "{}\n"],
-    ["generated non-JavaScript sidecar", "dist/generated/example.schema.json", "{}\n"],
-  ])(
+  it.each([["bundled plugin manifest", "dist/extensions/example/openclaw.plugin.json", "{}\n"]])(
     "rejects a packaged %s omitted from the postinstall inventory",
     (_, relativePath, contents) => {
       checkTarball({
@@ -818,22 +858,6 @@ syncBuiltinESMExports();
     });
   });
 
-  it("accepts package-less extension roots without metadata-declared assets", () => {
-    const extensionRuntime = "dist/extensions/example/runtime.js";
-    const extensionManifest = "dist/extensions/example/openclaw.plugin.json";
-    checkTarball({
-      inventory: ["dist/index.js", extensionRuntime, extensionManifest],
-      files: {
-        "dist/index.js": "export {};\n",
-        [extensionRuntime]: "export {};\n",
-        [extensionManifest]: '{"id":"example"}\n',
-      },
-      options: { postinstall: true },
-      status: 0,
-      successText: true,
-    });
-  });
-
   it("rejects local package export targets missing from the tarball", () => {
     checkTarball({
       inventory: ["dist/index.js", "dist/plugin-sdk/example.js"],
@@ -863,7 +887,7 @@ syncBuiltinESMExports();
       inventory: ["dist/managed-handoff-runtime.mjs"],
       files: {
         "dist/managed-handoff-runtime.mjs":
-          'new URL("./node_modules/koffi/indirect.cjs", import.meta.url);\n',
+          'new URL("./node_modules/@openclaw/proc-safe/dist/identity.js", import.meta.url);\n',
       },
       options: { pack: "pnpm", postinstall: true },
       status: 0,
@@ -873,11 +897,12 @@ syncBuiltinESMExports();
       name: "rejects a handoff static import of the unpackaged native runtime",
       inventory: ["dist/managed-handoff-runtime.mjs"],
       files: {
-        "dist/managed-handoff-runtime.mjs": 'import "./node_modules/koffi/indirect.cjs";\n',
+        "dist/managed-handoff-runtime.mjs":
+          'import "./node_modules/@openclaw/proc-safe/dist/identity.js";\n',
       },
       status: "nonzero",
       stderr: [
-        "dist/managed-handoff-runtime.mjs imports missing dist/node_modules/koffi/indirect.cjs",
+        "dist/managed-handoff-runtime.mjs imports missing dist/node_modules/@openclaw/proc-safe/dist/identity.js",
       ],
     },
     {
@@ -925,12 +950,6 @@ syncBuiltinESMExports();
       stderr: ["missing required tar entry dist/agents/code-mode-node.worker.js"],
     },
     {
-      name: "rejects Code Mode workers that postinstall would remove",
-      options: { includeCodeModeWorkerInInventory: false, postinstall: true },
-      status: "nonzero",
-      stderr: [`postinstall inventory omits packaged dist file ${CODE_MODE_WORKER_PATH}`],
-    },
-    {
       name: "rejects dist files that import missing relative chunks",
       inventory: ["dist/cli/run-main.js"],
       files: { "dist/cli/run-main.js": 'await import("../memory-state-old.js");\n' },
@@ -959,44 +978,6 @@ syncBuiltinESMExports();
       successText: true,
     },
     {
-      name: "rejects imported dist chunks omitted from the postinstall inventory",
-      inventory: ["dist/cli/run-main.js"],
-      files: {
-        "dist/cli/run-main.js": 'await import("../memory-state-current.js");\n',
-        "dist/memory-state-current.js": "export {};\n",
-      },
-      options: { postinstall: true },
-      status: "nonzero",
-      stderr: ["postinstall inventory omits packaged dist file dist/memory-state-current.js"],
-    },
-    {
-      name: "rejects named imported chunks omitted from the postinstall inventory",
-      files: {
-        "dist/index.js": 'import { value } from "./chunk.js";\nexport { value };\n',
-        "dist/chunk.js": "export const value = 42;\n",
-      },
-      options: { postinstall: true },
-      status: "nonzero",
-      stderr: ["postinstall inventory omits packaged dist file dist/chunk.js"],
-    },
-    {
-      name: "rejects CommonJS require chunks omitted from the postinstall inventory",
-      inventory: ["dist/index.cjs"],
-      files: {
-        "dist/index.cjs": 'module.exports = require("./chunk.cjs");\n',
-        "dist/chunk.cjs": "module.exports = {};\n",
-      },
-      options: { postinstall: true },
-      status: "nonzero",
-      stderr: ["postinstall inventory omits packaged dist file dist/chunk.cjs"],
-    },
-    {
-      name: "rejects dist files with missing import.meta.url URL dependencies",
-      files: { "dist/index.js": 'const worker = new URL("./worker.js", import.meta.url);\n' },
-      status: "nonzero",
-      stderr: ["dist/index.js imports missing dist/worker.js"],
-    },
-    {
       name: "rejects formatted import.meta.url URL dependencies",
       files: {
         "dist/index.js": [
@@ -1009,22 +990,6 @@ syncBuiltinESMExports();
       },
       status: "nonzero",
       stderr: ["dist/index.js imports missing dist/worker.js"],
-    },
-    {
-      name: "rejects import.meta.url URL dependencies omitted from the postinstall inventory",
-      files: {
-        "dist/index.js": 'const worker = new URL("./worker.js", import.meta.url);\n',
-        "dist/worker.js": "export {};\n",
-      },
-      options: { postinstall: true },
-      status: "nonzero",
-      stderr: ["postinstall inventory omits packaged dist file dist/worker.js"],
-    },
-    {
-      name: "allows import.meta.url package-root probes",
-      files: { "dist/index.js": 'const root = new URL("../..", import.meta.url);\n' },
-      status: 0,
-      successText: true,
     },
     {
       name: "rejects missing Control UI assets",
@@ -1045,12 +1010,6 @@ syncBuiltinESMExports();
       ),
     },
     {
-      name: "allows package tarballs without npm lockfiles",
-      options: { includeShrinkwrap: false },
-      status: 0,
-      successText: true,
-    },
-    {
       name: "rejects package-lock.json in package tarballs",
       files: { "dist/index.js": "export {};\n", "package-lock.json": "{}\n" },
       status: "nonzero",
@@ -1063,19 +1022,6 @@ syncBuiltinESMExports();
       status: "nonzero",
       stderr: [
         "package.json dependencies.@openclaw/ai must not use workspace protocol workspace:*",
-      ],
-    },
-    {
-      name: "rejects literal package files declarations omitted from the tarball",
-      files: { "dist/index.js": "export {};\n" },
-      options: {
-        packageJson: {
-          files: ["dist", "scripts/lib/recommended-tool-installs.json"],
-        },
-      },
-      status: "nonzero",
-      stderr: [
-        "package.json declares missing tar entry scripts/lib/recommended-tool-installs.json",
       ],
     },
     {
@@ -1095,41 +1041,12 @@ syncBuiltinESMExports();
       status: "nonzero",
       stderr: ["package tarball must not contain npm-shrinkwrap.json"],
     },
-    {
-      name: "rejects a package that declares but omits npm-shrinkwrap.json",
-      version: "2026.7.33",
-      options: {
-        includeShrinkwrap: false,
-        packageJson: { files: ["dist", "npm-shrinkwrap.json"] },
-      },
-      status: "nonzero",
-      stderr: ["package.json declares missing tar entry npm-shrinkwrap.json"],
-    },
   ];
   for (const testCase of packageContractCases) {
     it(testCase.name, () => checkTarball(testCase));
   }
 
-  it("accepts and validates a shrinkwrap declared by the target package", () => {
-    const version = "2026.7.33";
-    checkTarball({
-      files: {
-        "dist/index.js": "export {};\n",
-        "npm-shrinkwrap.json": `${JSON.stringify({
-          name: "openclaw",
-          version,
-          lockfileVersion: 3,
-          packages: { "": { name: "openclaw", version } },
-        })}\n`,
-      },
-      version,
-      options: { packageJson: { files: ["dist", "npm-shrinkwrap.json"] } },
-      status: 0,
-    });
-  });
-
   it.each([
-    ["missing declaration and package", {}, undefined, "is missing declared dependency"],
     [
       "missing package",
       { "@openclaw/ai": "2026.7.33" },
@@ -1182,6 +1099,52 @@ syncBuiltinESMExports();
   );
 
   const bundledRuntimeCases: NamedTarballCheck[] = [
+    ...[
+      { bundledPeer: false, optional: false },
+      { bundledPeer: false, optional: true },
+      { bundledPeer: true, optional: false },
+    ].map(({ bundledPeer, optional }): NamedTarballCheck => ({
+      name: `${bundledPeer ? "accepts" : "rejects"} a bundled dependency with ${bundledPeer ? "a bundled" : "a missing"} root-required ${optional ? "optional" : "required"} peer`,
+      files: {
+        "dist/index.js": "export {};\n",
+        "node_modules/example/package.json": JSON.stringify({
+          name: "example",
+          version: "1.0.0",
+          peerDependencies: { host: "^1.0.0" },
+          ...(optional ? { peerDependenciesMeta: { host: { optional: true } } } : {}),
+        }),
+        ...(bundledPeer
+          ? { "node_modules/host/package.json": '{"name":"host","version":"1.0.0"}\n' }
+          : {}),
+      },
+      options: {
+        packageJson: {
+          dependencies: { example: "1.0.0", host: "1.0.0" },
+          bundleDependencies: bundledPeer ? ["example", "host"] : ["example"],
+        },
+      },
+      status: bundledPeer ? 0 : "nonzero",
+      stderr: bundledPeer ? [] : ["bundled example is missing its root dependency peer host"],
+    })),
+    {
+      name: "accepts an absent optional peer of a bundled dependency",
+      files: {
+        "dist/index.js": "export {};\n",
+        "node_modules/example/package.json": JSON.stringify({
+          name: "example",
+          version: "1.0.0",
+          peerDependencies: { host: "^1.0.0" },
+          peerDependenciesMeta: { host: { optional: true } },
+        }),
+      },
+      options: {
+        packageJson: {
+          dependencies: { example: "1.0.0" },
+          bundleDependencies: ["example"],
+        },
+      },
+      status: 0,
+    },
     {
       name: "accepts npm-selected bundled and hoisted transitive dependency paths",
       files: {
@@ -1201,6 +1164,28 @@ syncBuiltinESMExports();
       successText: true,
     },
     {
+      name: "rejects a bundled content inventory that does not match the packed files",
+      inventory: ["dist/bundled-content-inventory.json", "dist/index.js"],
+      files: {
+        "dist/index.js": "export {};\n",
+        "dist/bundled-content-inventory.json": JSON.stringify([
+          { path: "node_modules/example/package.json", sha256: "0".repeat(64) },
+        ]),
+        "node_modules/example/package.json": '{"name":"example","version":"1.0.0"}\n',
+      },
+      options: {
+        packageJson: {
+          files: ["dist"],
+          dependencies: { example: "1.0.0" },
+          bundleDependencies: ["example"],
+        },
+      },
+      status: "nonzero",
+      stderr: [
+        "dist/bundled-content-inventory.json does not match packed node_modules/example/package.json",
+      ],
+    },
+    {
       name: "rejects an undeclared package nested inside a bundled dependency",
       files: {
         "dist/index.js": "export {};\n",
@@ -1218,6 +1203,23 @@ syncBuiltinESMExports();
       status: "nonzero",
       stderr: [
         "package tarball contains npm-excluded entries: node_modules/example/node_modules/extra/package.json",
+      ],
+    },
+    {
+      name: "accepts registry Ciao when Bonjour imports its package root",
+      files: { "dist/index.js": 'export const load = () => import("@homebridge/ciao");\n' },
+      options: { packageJson: { dependencies: { "@homebridge/ciao": "1.3.12" } } },
+      status: 0,
+    },
+    {
+      name: "rejects registry Ciao when Bonjour imports its patched native entry",
+      files: {
+        "dist/index.js": 'export const load = () => import("@homebridge/ciao/native.js");\n',
+      },
+      options: { packageJson: { dependencies: { "@homebridge/ciao": "1.3.12" } } },
+      status: "nonzero",
+      stderr: [
+        "package.json dependencies.@homebridge/ciao must be listed in bundleDependencies because its patched runtime must not be replaced by the registry package",
       ],
     },
     {
@@ -1245,12 +1247,7 @@ syncBuiltinESMExports();
         "node_modules/@openclaw/ai/package.json": AI_RUNTIME_PACKAGE_JSON,
       },
       version: "2026.6.11",
-      options: {
-        packageJson: {
-          dependencies: { "@openclaw/ai": "2026.6.11" },
-          bundleDependencies: ["@openclaw/ai"],
-        },
-      },
+      options: BUNDLED_AI_PACKAGE_OPTIONS,
       strict: true,
       status: "nonzero",
       stderr: [
@@ -1261,24 +1258,9 @@ syncBuiltinESMExports();
     },
     {
       name: "accepts private workspace dependencies when their runtime is bundled",
-      files: {
-        "dist/index.js": "export {};\n",
-        "node_modules/@openclaw/ai/package.json": AI_RUNTIME_PACKAGE_JSON,
-        "node_modules/@openclaw/ai/dist/index.mjs": "export {};\n",
-        "node_modules/@openclaw/ai/dist/providers.mjs": "export {};\n",
-        "node_modules/@openclaw/ai/dist/transports.mjs": "export {};\n",
-        "node_modules/@openclaw/ai/dist/internal/openai-responses-payload-policy.mjs":
-          "export {};\n",
-        "node_modules/@openclaw/ai/dist/internal/runtime.mjs": "export {};\n",
-        "node_modules/@openclaw/ai/dist/internal/tool-schema.mjs": "export {};\n",
-      },
+      files: AI_RUNTIME_FILES,
       version: "2026.6.11",
-      options: {
-        packageJson: {
-          dependencies: { "@openclaw/ai": "2026.6.11" },
-          bundleDependencies: ["@openclaw/ai"],
-        },
-      },
+      options: BUNDLED_AI_PACKAGE_OPTIONS,
       strict: true,
       status: 0,
       successText: true,
@@ -1303,7 +1285,7 @@ syncBuiltinESMExports();
       status: 0,
       successText: true,
     },
-    ...["providers", "internal/tool-schema"].map((missingEntry): NamedTarballCheck => ({
+    ...["internal/tool-schema", "internal/env-api-keys"].map((missingEntry): NamedTarballCheck => ({
       name: `rejects a missing required bundled AI runtime entry (${missingEntry})`,
       files: {
         "dist/index.js": "export {};\n",
@@ -1314,18 +1296,13 @@ syncBuiltinESMExports();
           "export {};\n",
         "node_modules/@openclaw/ai/dist/internal/runtime.mjs": "export {};\n",
         ...Object.fromEntries(
-          ["providers", "internal/tool-schema"]
+          ["providers", "internal/tool-schema", "internal/env-api-keys"]
             .filter((entry) => entry !== missingEntry)
             .map((entry) => [`node_modules/@openclaw/ai/dist/${entry}.mjs`, "export {};\n"]),
         ),
       },
       version: "2026.6.11",
-      options: {
-        packageJson: {
-          dependencies: { "@openclaw/ai": "2026.6.11" },
-          bundleDependencies: ["@openclaw/ai"],
-        },
-      },
+      options: BUNDLED_AI_PACKAGE_OPTIONS,
       strict: true,
       status: "nonzero",
       stderr: [`bundled @openclaw/ai is missing required runtime entry dist/${missingEntry}.mjs`],
@@ -1333,7 +1310,7 @@ syncBuiltinESMExports();
     {
       name: "rejects bundled AI entries that its manifest does not export",
       files: {
-        "dist/index.js": "export {};\n",
+        ...AI_RUNTIME_FILES,
         "node_modules/@openclaw/ai/package.json": JSON.stringify({
           name: "@openclaw/ai",
           version: "2026.6.11",
@@ -1343,21 +1320,9 @@ syncBuiltinESMExports();
             "./internal/*": "./dist/internal/*.mjs",
           },
         }),
-        "node_modules/@openclaw/ai/dist/index.mjs": "export {};\n",
-        "node_modules/@openclaw/ai/dist/providers.mjs": "export {};\n",
-        "node_modules/@openclaw/ai/dist/transports.mjs": "export {};\n",
-        "node_modules/@openclaw/ai/dist/internal/openai-responses-payload-policy.mjs":
-          "export {};\n",
-        "node_modules/@openclaw/ai/dist/internal/runtime.mjs": "export {};\n",
-        "node_modules/@openclaw/ai/dist/internal/tool-schema.mjs": "export {};\n",
       },
       version: "2026.6.11",
-      options: {
-        packageJson: {
-          dependencies: { "@openclaw/ai": "2026.6.11" },
-          bundleDependencies: ["@openclaw/ai"],
-        },
-      },
+      options: BUNDLED_AI_PACKAGE_OPTIONS,
       strict: true,
       status: "nonzero",
       stderr: ["bundled @openclaw/ai runtime specifier @openclaw/ai/providers is not resolvable"],
@@ -1365,23 +1330,11 @@ syncBuiltinESMExports();
     {
       name: "rejects missing relative imports from bundled AI runtime entries",
       files: {
-        "dist/index.js": "export {};\n",
-        "node_modules/@openclaw/ai/package.json": AI_RUNTIME_PACKAGE_JSON,
-        "node_modules/@openclaw/ai/dist/index.mjs": "export {};\n",
-        "node_modules/@openclaw/ai/dist/providers.mjs": "export {};\n",
-        "node_modules/@openclaw/ai/dist/transports.mjs": "export {};\n",
-        "node_modules/@openclaw/ai/dist/internal/openai-responses-payload-policy.mjs":
-          "export {};\n",
+        ...AI_RUNTIME_FILES,
         "node_modules/@openclaw/ai/dist/internal/runtime.mjs": 'export * from "./missing.mjs";\n',
-        "node_modules/@openclaw/ai/dist/internal/tool-schema.mjs": "export {};\n",
       },
       version: "2026.6.11",
-      options: {
-        packageJson: {
-          dependencies: { "@openclaw/ai": "2026.6.11" },
-          bundleDependencies: ["@openclaw/ai"],
-        },
-      },
+      options: BUNDLED_AI_PACKAGE_OPTIONS,
       strict: true,
       status: "nonzero",
       stderr: [

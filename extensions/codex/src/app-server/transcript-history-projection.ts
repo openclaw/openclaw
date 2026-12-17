@@ -1,23 +1,25 @@
 import { Buffer } from "node:buffer";
-import type { AgentMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  isTranscriptOnlyOpenClawAssistantMessage,
+  type AgentMessage,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { AssistantMessage, Usage } from "openclaw/plugin-sdk/llm";
 import type { SessionTranscriptMessageEntry } from "openclaw/plugin-sdk/session-transcript-runtime";
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf8Prefix } from "openclaw/plugin-sdk/text-utility-runtime";
 import { readCodexAsyncQuestions } from "./async-questions.js";
-import { auditNativeToolName, itemName, itemStatus } from "./event-projector-items.js";
-import { codexProviderRefusalDetails, readCodexProviderRefusal } from "./event-projector-values.js";
-import type { CodexThread, CodexTurn, JsonValue } from "./protocol.js";
-import type { CodexHistoryItemEntry } from "./thread-history-page.js";
+import {
+  codexProviderRefusalDiagnostics,
+  readCodexProviderRefusal,
+} from "./event-projector-values.js";
+import type { CodexThread, CodexThreadItem, CodexTurn, JsonValue } from "./protocol.js";
 import { attachCodexMirrorIdentity } from "./upstream-prompt-provenance.js";
 
 const CODEX_HISTORY_IMPORT_MAX_MESSAGES = 200;
 const CODEX_HISTORY_IMPORT_MAX_BYTES = 512 * 1024;
 const CODEX_HISTORY_IMPORT_MAX_MESSAGE_BYTES = 64 * 1024;
 const CODEX_HISTORY_TRUNCATION_SUFFIX = "\n\n[Message truncated during Codex history import.]";
-const CODEX_HISTORY_ASSISTANT_API = "openai-chatgpt-responses" as const;
 const CODEX_HISTORY_ASSISTANT_PROVIDER = "openai";
-const CODEX_HISTORY_ASSISTANT_MODEL = "native-history";
 const CODEX_HISTORY_ZERO_USAGE: Usage = {
   input: 0,
   output: 0,
@@ -27,24 +29,20 @@ const CODEX_HISTORY_ZERO_USAGE: Usage = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
 
-export type CodexThreadHistoryImportResult = {
-  importedMessages: number;
-  omittedMessages: number;
-};
-
-type BoundedCodexThreadHistoryProjection = CodexThreadHistoryImportResult & {
+type BoundedCodexThreadHistoryProjection = {
   responseItems: JsonValue[];
   transcriptMessages: AgentMessage[];
 };
 
 type ProjectedCodexHistoryMessage = {
-  message: AgentMessage;
+  message: Extract<AgentMessage, { role: "user" | "assistant" }>;
+  nativeOffset?: number;
   responseItem: JsonValue;
   messageBytes: number;
 };
 
 function projectCodexHistoryMessage(
-  message: Extract<AgentMessage, { role: "user" | "assistant" }>,
+  message: ProjectedCodexHistoryMessage["message"],
   text: string,
 ): ProjectedCodexHistoryMessage {
   const phase =
@@ -71,10 +69,7 @@ function projectCodexHistoryMessage(
 }
 
 function normalizeImportedHistoryText(value: unknown): string | undefined {
-  if (typeof value !== "string") {
-    return undefined;
-  }
-  const text = value.trim();
+  const text = normalizeOptionalString(value);
   if (!text) {
     return undefined;
   }
@@ -91,11 +86,10 @@ export function projectCodexUserItemText(item: Record<string, unknown>): string 
     return undefined;
   }
   const parts: string[] = [];
-  for (const value of item.content) {
-    if (!value || typeof value !== "object" || Array.isArray(value)) {
+  for (const input of item.content) {
+    if (!isRecord(input)) {
       continue;
     }
-    const input = value as Record<string, unknown>;
     if (input.type === "text") {
       const text = normalizeImportedHistoryText(input.text);
       if (text) {
@@ -143,14 +137,39 @@ function selectTurnsThroughBoundary(
   return turns.slice(0, boundaryIndex + 1);
 }
 
+// Each gap counts discarded native rows before, between or after retained messages.
+// Their payloads are unnecessary, but their positions affect timestamps and fallback IDs.
+const omittedItems = Symbol("omitted history items");
+type HistoryTurn = CodexTurn & {
+  [omittedItems]?: { gaps: number[]; hasAnswer: boolean; capped: boolean };
+};
+
+function isTerminalHistoryAnswer(item: CodexThreadItem) {
+  return (
+    item.type === "agentMessage" &&
+    item.phase !== "commentary" &&
+    item.delivery !== "async" &&
+    Boolean(normalizeOptionalString(item.text))
+  );
+}
+
 function projectCodexThreadHistory(params: {
+  partialTurn?: boolean;
   thread: CodexThread;
-  turns: CodexTurn[];
+  turns: HistoryTurn[];
   importedAt: number;
   modelProvider?: string;
-  includeErrorOnlyTurns?: boolean;
 }): ProjectedCodexHistoryMessage[] {
   const projected: ProjectedCodexHistoryMessage[] = [];
+  const assistantFields = {
+    api: "openai-chatgpt-responses" as const,
+    provider:
+      normalizeOptionalString(params.modelProvider) ??
+      normalizeOptionalString(params.thread.modelProvider) ??
+      CODEX_HISTORY_ASSISTANT_PROVIDER,
+    model: "native-history",
+    usage: CODEX_HISTORY_ZERO_USAGE,
+  };
   const threadTimestamp =
     typeof params.thread.createdAt === "number" && Number.isFinite(params.thread.createdAt)
       ? params.thread.createdAt * 1000
@@ -165,9 +184,11 @@ function projectCodexThreadHistory(params: {
             nativeTurnId: turn.id,
           })
         : undefined;
-    let hasAssistantMessage = false;
-    for (const value of turn.items) {
-      const item = value;
+    const omitted = turn[omittedItems];
+    itemOffset += omitted?.gaps[0] ?? 0;
+    let hasAssistantMessage = omitted?.hasAnswer ?? false;
+    for (const [index, item] of turn.items.entries()) {
+      const nativeOffset = itemOffset;
       const itemId = normalizeOptionalString(item.id);
       const identity = `${turn.id}:${itemId ?? itemOffset}`;
       const timestampSeconds =
@@ -190,14 +211,14 @@ function projectCodexThreadHistory(params: {
           : item.type === "agentMessage"
             ? ("assistant" as const)
             : undefined;
-      itemOffset += 1;
+      itemOffset += 1 + (omitted?.gaps[index + 1] ?? 0);
       if (!text || !role) {
         continue;
       }
       const phase =
         item.phase === "commentary" || item.phase === "final_answer" ? item.phase : undefined;
       const asyncDelivery = item.delivery === "async";
-      const terminalAssistant = role === "assistant" && phase !== "commentary" && !asyncDelivery;
+      const terminalAssistant = isTerminalHistoryAnswer(item);
       hasAssistantMessage ||= terminalAssistant;
       const questions = asyncDelivery ? readCodexAsyncQuestions(item.questions) : undefined;
       const message =
@@ -206,13 +227,7 @@ function projectCodexThreadHistory(params: {
               {
                 role,
                 content: [{ type: "text", text }],
-                api: CODEX_HISTORY_ASSISTANT_API,
-                provider:
-                  normalizeOptionalString(params.modelProvider) ??
-                  normalizeOptionalString(params.thread.modelProvider) ??
-                  CODEX_HISTORY_ASSISTANT_PROVIDER,
-                model: CODEX_HISTORY_ASSISTANT_MODEL,
-                usage: CODEX_HISTORY_ZERO_USAGE,
+                ...assistantFields,
                 stopReason:
                   turn.status === "interrupted"
                     ? "aborted"
@@ -222,17 +237,10 @@ function projectCodexThreadHistory(params: {
                 ...(turn.status === "failed" && turn.error?.message
                   ? { errorMessage: turn.error.message }
                   : {}),
-                ...(refusal && terminalAssistant
-                  ? {
-                      diagnostics: [
-                        {
-                          type: "provider_refusal",
-                          timestamp,
-                          details: codexProviderRefusalDetails(refusal),
-                        },
-                      ],
-                    }
-                  : {}),
+                ...codexProviderRefusalDiagnostics(
+                  terminalAssistant ? refusal : undefined,
+                  timestamp,
+                ),
                 ...(phase ? { phase } : {}),
                 ...(asyncDelivery && itemId
                   ? { openclawAsyncDelivery: { itemId, ...(questions ? { questions } : {}) } }
@@ -242,10 +250,10 @@ function projectCodexThreadHistory(params: {
               identity,
             )
           : attachCodexMirrorIdentity({ role, content: text, timestamp }, identity);
-      projected.push(projectCodexHistoryMessage(message, text));
+      projected.push({ ...projectCodexHistoryMessage(message, text), nativeOffset });
     }
     if (
-      params.includeErrorOnlyTurns &&
+      !params.partialTurn &&
       !hasAssistantMessage &&
       turn.status === "failed" &&
       turn.error?.message
@@ -256,26 +264,10 @@ function projectCodexThreadHistory(params: {
         {
           role: "assistant",
           content: [],
-          api: CODEX_HISTORY_ASSISTANT_API,
-          provider:
-            normalizeOptionalString(params.modelProvider) ??
-            normalizeOptionalString(params.thread.modelProvider) ??
-            CODEX_HISTORY_ASSISTANT_PROVIDER,
-          model: CODEX_HISTORY_ASSISTANT_MODEL,
-          usage: CODEX_HISTORY_ZERO_USAGE,
+          ...assistantFields,
           stopReason: "error",
           errorMessage: text,
-          ...(refusal
-            ? {
-                diagnostics: [
-                  {
-                    type: "provider_refusal",
-                    timestamp,
-                    details: codexProviderRefusalDetails(refusal),
-                  },
-                ],
-              }
-            : {}),
+          ...codexProviderRefusalDiagnostics(refusal, timestamp),
           timestamp,
         },
         `${turn.id}:assistant`,
@@ -286,48 +278,179 @@ function projectCodexThreadHistory(params: {
   return projected;
 }
 
-function selectBoundedCodexHistoryTail(
-  projected: ProjectedCodexHistoryMessage[],
-): ProjectedCodexHistoryMessage[] {
-  const selected: ProjectedCodexHistoryMessage[] = [];
-  let selectedBytes = 0;
-  for (let index = projected.length - 1; index >= 0; index -= 1) {
-    const candidate = projected[index];
-    if (!candidate) {
-      continue;
-    }
-    if (
-      selected.length >= CODEX_HISTORY_IMPORT_MAX_MESSAGES ||
-      selectedBytes + candidate.messageBytes > CODEX_HISTORY_IMPORT_MAX_BYTES
-    ) {
-      break;
-    }
-    selected.push(candidate);
-    selectedBytes += candidate.messageBytes;
-  }
-  return selected.toReversed();
+function createHistoryTailBudget() {
+  let remainingMessages = CODEX_HISTORY_IMPORT_MAX_MESSAGES;
+  let remainingBytes = CODEX_HISTORY_IMPORT_MAX_BYTES;
+  return {
+    take: ({ messageBytes }: ProjectedCodexHistoryMessage) => {
+      if (remainingMessages === 0 || messageBytes > remainingBytes) {
+        return false;
+      }
+      remainingMessages--;
+      remainingBytes -= messageBytes;
+      return true;
+    },
+    get full() {
+      return remainingMessages === 0 || remainingBytes === 0;
+    },
+  };
 }
 
-/** Projects one terminal Codex history prefix into transcript and Responses API items. */
+function selectBoundedCodexHistoryTail(projected: ProjectedCodexHistoryMessage[]) {
+  const budget = createHistoryTailBudget();
+  let start = projected.length;
+  while (start) {
+    const candidate = projected[start - 1];
+    if (!candidate || !budget.take(candidate)) {
+      break;
+    }
+    start--;
+  }
+  return { selected: projected.slice(start), capped: start > 0 || budget.full };
+}
+
+function compactHistoryItem(item: CodexThreadItem): CodexThreadItem | undefined {
+  const user = item.type === "userMessage";
+  const text = user
+    ? projectCodexUserItemText(item)
+    : item.type === "agentMessage"
+      ? normalizeImportedHistoryText(item.text)
+      : undefined;
+  if (!text) {
+    return undefined;
+  }
+  return {
+    id: item.id,
+    type: item.type,
+    title: null,
+    status: null,
+    name: null,
+    tool: null,
+    server: null,
+    command: null,
+    cwd: null,
+    query: null,
+    aggregatedOutput: null,
+    changes: [],
+    text: user ? "" : text,
+    ...(user ? { content: [{ type: "text", text }] } : {}),
+    ...(item.phase === "final_answer" || item.phase === "commentary" ? { phase: item.phase } : {}),
+    ...(item.delivery === "async"
+      ? { delivery: "async", questions: readCodexAsyncQuestions(item.questions) }
+      : {}),
+  };
+}
+
+export function createCodexHistoryTailReader(thread: CodexThread) {
+  const budget = createHistoryTailBudget();
+  const importedAt = Date.now();
+  return async (
+    turn: CodexTurn,
+    pages: AsyncIterable<CodexTurn["items"]>,
+    options: { importing: boolean; baseline: boolean },
+  ) => {
+    const items: CodexThreadItem[] = [];
+    const gaps: number[] = [];
+    let skipped = 0;
+    let hasAnswer = false;
+    let userMessageCount = 0;
+    let more = true;
+    let missingAnswer =
+      options.importing && turn.status === "failed" && Boolean(turn.error?.message);
+    for await (const page of pages) {
+      if (options.baseline) {
+        userMessageCount += page.filter((item) => item.type === "userMessage").length;
+      }
+      if (options.importing && (more || missingAnswer)) {
+        for (const raw of page) {
+          if (!more) {
+            skipped++;
+            if (missingAnswer && isTerminalHistoryAnswer(raw)) {
+              hasAnswer = true;
+              missingAnswer = false;
+            }
+            continue;
+          }
+          const item = compactHistoryItem(raw);
+          if (!item) {
+            skipped++;
+            continue;
+          }
+          const [projected] = projectCodexThreadHistory({
+            thread,
+            turns: [{ ...turn, items: [item] }],
+            importedAt,
+            partialTurn: true,
+          });
+          const answer = missingAnswer && isTerminalHistoryAnswer(item);
+          if (projected && budget.take(projected)) {
+            items.push(item);
+            gaps.push(skipped);
+            skipped = 0;
+            more = !budget.full;
+          } else {
+            skipped++;
+            hasAnswer = answer;
+            more = false;
+          }
+          missingAnswer &&= !answer;
+        }
+      } else if (options.importing) {
+        skipped += page.length;
+      }
+      if (!more && !missingAnswer && !options.baseline) {
+        break;
+      }
+    }
+    if (missingAnswer && more) {
+      const [failure] = projectCodexThreadHistory({
+        thread,
+        turns: [{ ...turn, items: [] }],
+        importedAt,
+      });
+      more = Boolean(failure && budget.take(failure) && !budget.full);
+    }
+    const selected: HistoryTurn = { ...turn, items: items.toReversed() };
+    if (!more || skipped || gaps.some(Boolean)) {
+      gaps.push(skipped);
+      selected[omittedItems] = { gaps: gaps.toReversed(), hasAnswer, capped: !more };
+    }
+    return { selected, userMessageCount, more };
+  };
+}
+
 export function projectBoundedCodexThreadHistory(params: {
   thread: CodexThread;
   throughTurnId: string | null;
   importedAt: number;
   modelProvider?: string | null;
 }): BoundedCodexThreadHistoryProjection {
+  const turns: HistoryTurn[] = selectTurnsThroughBoundary(params.thread, params.throughTurnId);
   const projected = projectCodexThreadHistory({
     thread: params.thread,
-    turns: selectTurnsThroughBoundary(params.thread, params.throughTurnId),
+    turns,
     importedAt: params.importedAt,
-    includeErrorOnlyTurns: true,
     ...(params.modelProvider ? { modelProvider: params.modelProvider } : {}),
   });
-  const selected = selectBoundedCodexHistoryTail(projected);
+  const { selected, capped } = selectBoundedCodexHistoryTail(projected);
+  // Page cursors don't expose an absolute position. When a budget binds,
+  // both readers count from the first retained native item. Synthetic errors
+  // use the turn timestamp directly and do not contribute an item offset.
+  if (capped || turns[0]?.[omittedItems]?.capped) {
+    const origin = selected.find((row) => row.nativeOffset !== undefined)?.nativeOffset ?? 0;
+    for (const { message, nativeOffset } of selected) {
+      if (nativeOffset === undefined) {
+        continue;
+      }
+      message.timestamp -= origin;
+      if (message.role === "assistant") {
+        for (const diagnostic of message.diagnostics ?? []) {
+          diagnostic.timestamp = message.timestamp;
+        }
+      }
+    }
+  }
   return {
-    importedMessages: selected.length,
-    omittedMessages: projected.length - selected.length,
-    // Failed assistant fragments remain visible in operator transcripts, but
-    // injecting them would permanently replay incomplete model output.
     responseItems: selected
       .filter(
         ({ message }) =>
@@ -341,13 +464,16 @@ export function projectBoundedCodexThreadHistory(params: {
   };
 }
 
-/** Projects only visible local user/assistant messages through the same bounded history policy. */
 export function projectBoundedCodexVisibleSessionHistory(
   entries: readonly SessionTranscriptMessageEntry[],
 ): JsonValue[] {
   const projected: ProjectedCodexHistoryMessage[] = [];
   for (const { message } of entries) {
-    if ((message.role !== "user" && message.role !== "assistant") || !("content" in message)) {
+    if (
+      (message.role !== "user" && message.role !== "assistant") ||
+      !("content" in message) ||
+      isTranscriptOnlyOpenClawAssistantMessage(message)
+    ) {
       continue;
     }
     if (
@@ -377,89 +503,5 @@ export function projectBoundedCodexVisibleSessionHistory(
     }
     projected.push(projectCodexHistoryMessage(message, text));
   }
-  return selectBoundedCodexHistoryTail(projected).map(({ responseItem }) => responseItem);
-}
-
-/** Displays native items through the shared transcript roles, including an unfinished turn. */
-export function projectCodexThreadHistoryItem(
-  thread: CodexThread,
-  entry: CodexHistoryItemEntry,
-  // Catalog registration shares this module; only the lazy history reader loads tool runtime.
-  toolItems: Pick<
-    typeof import("./event-projector-tool-items.js"),
-    "itemToolArgs" | "itemTranscriptResultText"
-  >,
-): AgentMessage[] {
-  const { item } = entry;
-  const timestamp = (entry.turn?.startedAt ?? thread.createdAt ?? 0) * 1000;
-  if (item.type === "userMessage" || item.type === "agentMessage") {
-    return projectCodexThreadHistory({
-      thread,
-      turns: [{ ...entry.turn, id: entry.turnId, items: [item] }],
-      importedAt: timestamp,
-    }).map(({ message }) => message);
-  }
-  const identity = `${entry.turnId}:${item.id}`;
-  const assistant = (content: AssistantMessage["content"], toolUse = false): AssistantMessage =>
-    attachCodexMirrorIdentity(
-      {
-        role: "assistant",
-        content,
-        api: CODEX_HISTORY_ASSISTANT_API,
-        provider: normalizeOptionalString(thread.modelProvider) ?? CODEX_HISTORY_ASSISTANT_PROVIDER,
-        model: CODEX_HISTORY_ASSISTANT_MODEL,
-        usage: CODEX_HISTORY_ZERO_USAGE,
-        stopReason: toolUse ? "toolUse" : "stop",
-        timestamp,
-      },
-      identity,
-    );
-  if (item.type === "reasoning") {
-    const parts =
-      Array.isArray(item.summary) && item.summary.length > 0 ? item.summary : item.content;
-    const thinking = normalizeImportedHistoryText(
-      Array.isArray(parts)
-        ? parts.filter((part) => typeof part === "string").join("\n")
-        : item.text,
-    );
-    return thinking ? [assistant([{ type: "thinking", thinking }])] : [];
-  }
-  if (item.type === "contextCompaction") {
-    return [assistant([{ type: "text", text: "Context compacted." }])];
-  }
-  const toolName = itemName(item) ?? auditNativeToolName(item);
-  if (!toolName) {
-    const text = normalizeImportedHistoryText(item.text ?? item.title);
-    return text ? [assistant([{ type: "text", text }])] : [];
-  }
-  const messages: AgentMessage[] = [
-    assistant(
-      [
-        {
-          type: "toolCall",
-          id: item.id,
-          name: toolName,
-          arguments: toolItems.itemToolArgs(item) ?? {},
-        },
-      ],
-      true,
-    ),
-  ];
-  const status = itemStatus(item);
-  if (status !== "running") {
-    messages.push(
-      attachCodexMirrorIdentity(
-        {
-          role: "toolResult",
-          toolCallId: item.id,
-          toolName,
-          content: [{ type: "text", text: toolItems.itemTranscriptResultText(item) ?? status }],
-          isError: status === "failed" || status === "blocked",
-          timestamp,
-        },
-        `${identity}:result`,
-      ),
-    );
-  }
-  return messages;
+  return selectBoundedCodexHistoryTail(projected).selected.map(({ responseItem }) => responseItem);
 }

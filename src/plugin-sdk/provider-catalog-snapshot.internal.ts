@@ -1,6 +1,7 @@
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { normalizeModelCompat } from "../plugins/provider-model-compat.js";
 import {
+  readLiveModelChatCapability,
   projectUpstreamProviderCatalogModel,
   readLiveModelCatalogId,
   type ProjectedUpstreamProviderCatalogModel,
@@ -16,7 +17,6 @@ export type ProviderCatalogSnapshot = ReadonlyMap<
   }
 >;
 
-/** Rebuilds public metadata from trusted seeds without retaining withdrawn upstream rows. */
 export function projectUpstreamProviderCatalogSnapshot(params: {
   providerId: string;
   provider: UpstreamProviderCatalog;
@@ -42,7 +42,6 @@ export function projectUpstreamProviderCatalogSnapshot(params: {
     const decorated = params.decorateModel ? params.decorateModel(projected) : projected;
     // SAFETY: Normalization preserves the projector's validated transport and model shape.
     const model = normalizeModelCompat(decorated) as ProjectedUpstreamProviderCatalogModel;
-    // Replace lifecycle with the same accepted row; rejected metadata leaves its seed untouched.
     snapshot.set(model.id.toLowerCase(), {
       model,
       ...(upstreamModel.status === "deprecated" ? { status: "deprecated" } : {}),
@@ -51,7 +50,6 @@ export function projectUpstreamProviderCatalogSnapshot(params: {
   return snapshot;
 }
 
-/** Intersects advertised ids with active trusted metadata, retaining endpoint order. */
 export function projectProviderCatalogSnapshotRows(
   rows: readonly unknown[],
   snapshot: ProviderCatalogSnapshot,
@@ -66,7 +64,11 @@ export function projectProviderCatalogSnapshotRows(
     seen.add(id);
     const entry = snapshot.get(id);
     if (entry && !entry.status) {
-      models.push(entry.model);
+      const chat = readLiveModelChatCapability(row);
+      const { chatEvidence: _guess, ...inference } = entry.model.inference ?? {};
+      models.push(
+        chat === undefined ? entry.model : { ...entry.model, inference: { ...inference, chat } },
+      );
     }
   }
   return models;
@@ -79,7 +81,9 @@ export function listProviderCatalogSnapshotEntries(
     provider: model.provider,
     id: model.id,
     name: model.name,
+    ...(model.parameterCount !== undefined ? { parameterCount: model.parameterCount } : {}),
     api: model.api,
+    ...(model.inference ? { inference: model.inference } : {}),
     baseUrl: model.baseUrl,
     reasoning: model.reasoning,
     input: model.input,

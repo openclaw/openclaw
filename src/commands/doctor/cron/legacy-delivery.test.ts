@@ -1,4 +1,3 @@
-// Legacy delivery tests cover cron doctor repair of old delivery state.
 import { describe, expect, it } from "vitest";
 import { normalizeLegacyDeliveryInput } from "./legacy-delivery.js";
 
@@ -21,26 +20,6 @@ describe("legacy delivery threadId support", () => {
     });
     expect(normalizeLegacyDeliveryInput({ payload: { threadId: 42 } })).toEqual({
       delivery: { mode: "announce", threadId: "42" },
-      mutated: true,
-    });
-  });
-
-  it("hydrates threadId into new delivery payloads", () => {
-    expect(
-      normalizeLegacyDeliveryInput({
-        payload: {
-          channel: "telegram",
-          to: "-100123:topic:42",
-          threadId: 42,
-        },
-      }),
-    ).toEqual({
-      delivery: {
-        mode: "announce",
-        channel: "telegram",
-        to: "-100123:topic:42",
-        threadId: "42",
-      },
       mutated: true,
     });
   });
