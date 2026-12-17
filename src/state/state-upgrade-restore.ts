@@ -17,13 +17,13 @@ import {
 import { readTrial, resolvePrefix, type Trial } from "../update/store.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
 import type { DatabaseTarget } from "./state-upgrade-databases.js";
+import {
+  invalidStateUpgradeRestoreManifest as invalid,
+  readStateUpgradeRestoreManifest as readManifest,
+  type RestoreFile,
+  type RestoreManifest,
+} from "./state-upgrade-restore-manifest.js";
 
-type RestoreFile = { readonly live: string; readonly preimage: string | null };
-type RestoreManifest = {
-  readonly v: 1;
-  readonly runId: string;
-  readonly files: readonly RestoreFile[];
-};
 export type StateUpgradeRestore = {
   file: string;
   stateDir: string;
@@ -34,59 +34,6 @@ export type StateUpgradeRestore = {
 export type StateUpgradeRecoveryCleanup = (signal: AbortSignal) => Promise<void>;
 const COMPANIONS = ["-wal", "-shm", "-journal", ".seal"] as const;
 const log = createSubsystemLogger("state/upgrade");
-
-function invalid(file: string, cause?: unknown): Error {
-  return new Error(
-    `Invalid update restore manifest ${file}. Preserve it and run openclaw triage before retrying the update.`,
-    { cause },
-  );
-}
-
-function readManifest(file: string): RestoreManifest | undefined {
-  if (!fs.existsSync(file)) {
-    return undefined;
-  }
-  let value: unknown;
-  try {
-    value = JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch (error) {
-    throw invalid(file, error);
-  }
-  if (
-    !value ||
-    typeof value !== "object" ||
-    !("v" in value) ||
-    value.v !== 1 ||
-    !("runId" in value) ||
-    typeof value.runId !== "string" ||
-    !value.runId ||
-    !("files" in value) ||
-    !Array.isArray(value.files)
-  ) {
-    throw invalid(file);
-  }
-  const files: RestoreFile[] = [];
-  const seen = new Set<string>();
-  const entries: unknown[] = value.files;
-  for (const entry of entries) {
-    if (
-      !entry ||
-      typeof entry !== "object" ||
-      !("live" in entry) ||
-      typeof entry.live !== "string" ||
-      !path.isAbsolute(entry.live) ||
-      seen.has(entry.live) ||
-      !("preimage" in entry) ||
-      (entry.preimage !== null &&
-        (typeof entry.preimage !== "string" || !path.isAbsolute(entry.preimage)))
-    ) {
-      throw invalid(file);
-    }
-    seen.add(entry.live);
-    files.push({ live: entry.live, preimage: entry.preimage });
-  }
-  return { v: 1, runId: value.runId, files };
-}
 
 export async function beginStateUpgradeRestore(
   env: NodeJS.ProcessEnv,
@@ -201,6 +148,9 @@ export async function publishStateUpgradeRestore(
     return undefined;
   }
   const releaseRoot = path.join(path.dirname(restore.file), "openclaw");
+  const databasePaths = new Set(
+    plan.targets.filter((target) => target.engine !== "file").map((target) => target.path),
+  );
   const retirePrepared = async (files: readonly RestoreFile[]) => {
     try {
       await discardPreparedPostgresRecovery({
@@ -208,8 +158,10 @@ export async function publishStateUpgradeRestore(
         runId: restore.runId,
         config: plan.config,
         activeAnchors: [
-          ...plan.targets.filter((target) => target.engine !== "file").map((target) => target.path),
-          ...files.flatMap((file) => (file.preimage ? [file.preimage] : [])),
+          ...databasePaths,
+          ...files.flatMap((file) =>
+            file.preimage && databasePaths.has(file.live) ? [file.preimage] : [],
+          ),
         ],
       });
     } catch {
@@ -278,6 +230,7 @@ export async function publishStateUpgradeRestore(
     const temporary = `${preimage}.tmp-${process.pid}`;
     const startedAt = performance.now();
     let reused = false;
+    let preserved = false;
     if (target.engine === "postgres") {
       reused =
         plan.allowPreparedPostgres === true &&
@@ -292,11 +245,18 @@ export async function publishStateUpgradeRestore(
         await clonePostgresUpgrade(live, temporary, plan.config);
       }
       if (fs.existsSync(preimage)) {
-        await retirePostgresUpgrade(
-          preimage,
-          plan.config,
-          plan.targets.filter((entry) => entry.engine !== "file").map((entry) => entry.path),
-        );
+        const existing = readBackupEngineImage(preimage, live);
+        const next = readBackupEngineImage(temporary, live);
+        preserved =
+          existing.engine === "postgres" &&
+          next.engine === "postgres" &&
+          existing.storeId === next.storeId &&
+          existing.namespace === next.namespace;
+        if (preserved) {
+          fs.rmSync(temporary);
+        } else {
+          await retirePostgresUpgrade(preimage, plan.config, [...databasePaths]);
+        }
       }
     } else {
       if (target.engine === "sqlite") {
@@ -310,8 +270,10 @@ export async function publishStateUpgradeRestore(
         throw error;
       }
     }
-    fsyncPath(temporary);
-    fs.renameSync(temporary, preimage);
+    if (!preserved) {
+      fsyncPath(temporary);
+      fs.renameSync(temporary, preimage);
+    }
     fsyncPath(path.dirname(preimage), true);
     files.push({ live, preimage });
     const size = fs.statSync(preimage).size;

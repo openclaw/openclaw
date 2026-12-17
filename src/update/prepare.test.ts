@@ -1503,6 +1503,13 @@ it.each([
     priorStatus: "succeeded" as const,
   },
   {
+    name: "wrong installation retains completed capture",
+    captureFails: false,
+    cleanupFails: false,
+    priorStatus: "succeeded" as const,
+    wrongInstallation: true,
+  },
+  {
     name: "rolled-back capture cleanup",
     captureFails: false,
     cleanupFails: false,
@@ -1510,7 +1517,7 @@ it.each([
   },
 ])(
   "online PostgreSQL preparation keeps trial publication ordered: $name",
-  async ({ captureFails, cleanupFails, priorStatus }) => {
+  async ({ captureFails, cleanupFails, priorStatus, wrongInstallation }) => {
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
     vi.stubEnv("HOME", root);
     const source = path.join(root, "state", "state", "openclaw.sqlite");
@@ -1600,13 +1607,43 @@ it.each([
         });
       }
       const run = await createUpdateRunAsync({ trigger: "cli", before: { version: "2026.11.6" } });
+      const runningRoot = wrongInstallation
+        ? path.join(root, "unrelated-installation")
+        : target.checkout;
+      if (wrongInstallation) {
+        await fs.mkdir(runningRoot, { recursive: true });
+        await fs.writeFile(
+          path.join(runningRoot, "package.json"),
+          JSON.stringify({ name: "openclaw", version: "2026.11.6" }),
+        );
+        await fs.writeFile(path.join(runningRoot, "openclaw.mjs"), "console.log('other');");
+      }
       const outcome = await prepareUpdate({
         runId: run.runId,
-        runningRoot: target.checkout,
+        runningRoot,
         runningVersion: "2026.11.6",
         channel: "dev",
         node,
       });
+      if (wrongInstallation) {
+        expect(outcome, JSON.stringify(outcome)).toMatchObject({
+          status: "failed",
+          reason: "update-failed",
+        });
+        expect((await getUpdateRunAsync(run.runId))?.steps).toContainEqual(
+          expect.objectContaining({
+            detail: expect.stringContaining("not the invoking installation"),
+          }),
+        );
+        expect(capture).not.toHaveBeenCalled();
+        expect(discard).not.toHaveBeenCalled();
+        expect(
+          (
+            await fs.stat(path.join(path.dirname(priorRelease), ".postgres-recovery"))
+          ).isDirectory(),
+        ).toBe(true);
+        return;
+      }
       expect(outcome, JSON.stringify(outcome)).toMatchObject({
         status: captureFails ? "failed" : "pending",
       });

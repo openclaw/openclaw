@@ -21,7 +21,10 @@ import * as backup from "../snapshot/database-backup.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { publishStateUpgradeRestore } from "../state/state-upgrade-restore.js";
 import { LEGACY_ROLLBACK_SOURCE } from "./legacy-rollback-source.js";
-import { prepareUpdatePostgresRecovery } from "./postgres-recovery.js";
+import {
+  discardUpdatePostgresRecovery,
+  prepareUpdatePostgresRecovery,
+} from "./postgres-recovery.js";
 
 const configured = getEnvironmentData("openclaw.test.state.conformance.connection");
 const connection = typeof configured === "string" ? configured : undefined;
@@ -203,7 +206,7 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
         env,
         signal: new AbortController().signal,
       });
-    const publish = () =>
+    const publish = (extra: Array<{ path: string; engine: "postgres" | "file" }> = []) =>
       scope.run(() =>
         publishStateUpgradeRestore(
           {
@@ -214,7 +217,7 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
             existing: undefined,
           },
           {
-            targets: [{ path: sourcePath, engine: "postgres" }],
+            targets: [{ path: sourcePath, engine: "postgres" }, ...extra],
             config,
             allowPreparedPostgres: true,
           },
@@ -235,6 +238,8 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       config,
       preimage,
       generation,
+      env,
+      runId,
     };
   }
 
@@ -320,6 +325,103 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     expect(copying).toHaveBeenCalledTimes(2);
     expect(await f.value(f.preimage)).toBe('"before-capture"');
     expect(await f.value(f.sourcePath)).toBe('"before-capture"');
+  }, 90_000);
+
+  it.each(["committed", "rolled-back"] as const)(
+    "protects adopted images when %s cleanup retries failed private cleanup",
+    async (phase) => {
+      const f = await fixture(41);
+      await f.prepare();
+      const privateRoot = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+      const unlink = fs.unlinkSync;
+      const failingUnlink = vi.spyOn(fs, "unlinkSync").mockImplementation((file) => {
+        if (String(file).startsWith(privateRoot + path.sep)) {
+          throw new Error("private cleanup interrupted");
+        }
+        return unlink(file);
+      });
+      await f.publish();
+      failingUnlink.mockRestore();
+      expect(fs.existsSync(privateRoot)).toBe(true);
+      const expected = await f.value(f.preimage);
+      if (phase === "rolled-back") {
+        await f.write("failed-trial-write");
+        retireSqliteDatabaseAdmissionForPath(f.sourcePath);
+        runInNewContext(
+          `${LEGACY_ROLLBACK_SOURCE}\nrestoreState(collectPreserved(stateDir,suffix,0,4,[]),suffix);`,
+          { fs, path, stateDir: f.root, suffix: `.pre-${f.generation}` },
+        );
+      }
+      await discardUpdatePostgresRecovery({
+        releaseRoot: f.releaseRoot,
+        runId: f.runId,
+        env: f.env,
+        requireRestoreManifest: true,
+      });
+      if (phase === "committed") {
+        expect(await f.value(f.preimage)).toBe(expected);
+      } else {
+        expect(fs.existsSync(f.preimage)).toBe(false);
+      }
+      expect(await f.value(f.sourcePath)).toBe(expected);
+      expect(fs.existsSync(privateRoot)).toBe(false);
+    },
+    90_000,
+  );
+
+  it.each(["missing", "different run", "malformed"] as const)(
+    "retains terminal images when their restore manifest is %s",
+    async (state) => {
+      const f = await fixture(41);
+      await f.prepare();
+      const privateRoot = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+      const anchor = path.join(
+        privateRoot,
+        fs.readdirSync(privateRoot).find((file) => /^[a-f0-9]{64}\.sqlite$/u.test(file))!,
+      );
+      const expected = await f.value(anchor);
+      const manifest = path.join(path.dirname(f.releaseRoot), ".restore");
+      if (state === "different run") {
+        fs.writeFileSync(manifest, JSON.stringify({ v: 1, runId: randomUUID(), files: [] }));
+      } else if (state === "malformed") {
+        fs.writeFileSync(manifest, "{invalid");
+      }
+      await expect(
+        discardUpdatePostgresRecovery({
+          releaseRoot: f.releaseRoot,
+          runId: f.runId,
+          env: f.env,
+          requireRestoreManifest: true,
+        }),
+      ).rejects.toThrow(/disposition is unknown|Invalid update restore manifest/u);
+      expect(await f.value(anchor)).toBe(expected);
+      expect(await f.value(f.sourcePath)).toBe(expected);
+      expect(fs.existsSync(privateRoot)).toBe(true);
+    },
+    90_000,
+  );
+
+  it("preserves a first-store adopted namespace when a second-store publication is retried", async () => {
+    const f = await fixture(41);
+    const second = path.join(f.root, "state", "second.sqlite");
+    const clone = backup.clonePostgresUpgrade;
+    await clone(f.sourcePath, second, f.config);
+    await f.prepare();
+    const copying = vi
+      .spyOn(backup, "clonePostgresUpgrade")
+      .mockRejectedValueOnce(new Error("second store unavailable"));
+    const retire = vi.spyOn(backup, "retirePostgresUpgrade");
+    await expect(f.publish([{ path: second, engine: "postgres" }])).rejects.toThrow(
+      "second store unavailable",
+    );
+    const expected = await f.value(f.preimage);
+    expect(fs.existsSync(path.join(path.dirname(f.releaseRoot), ".restore"))).toBe(false);
+    await f.publish([{ path: second, engine: "postgres" }]);
+    expect(copying).toHaveBeenCalledTimes(2);
+    expect(retire).not.toHaveBeenCalledWith(f.preimage, expect.anything(), expect.anything());
+    expect(await f.value(f.preimage)).toBe(expected);
+    expect(await f.value(`${second}.pre-${f.generation}`)).toBe(expected);
+    expect(await f.value(f.sourcePath)).toBe(expected);
   }, 90_000);
 
   it.each(["unsafe shape", "failed insert"] as const)(

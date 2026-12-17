@@ -26,6 +26,7 @@ import {
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { maintenanceOwnerHasSourceCustody } from "../state/openclaw-state-maintenance-context.js";
 import { isUpgradeRestorePath } from "../state/state-upgrade-databases.js";
+import { readStateUpgradeRestoreManifest } from "../state/state-upgrade-restore-manifest.js";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
 const captureSchema = z.object({
@@ -329,14 +330,35 @@ export async function discardUpdatePostgresRecovery(params: {
   releaseRoot: string;
   runId: string;
   env: NodeJS.ProcessEnv;
+  requireRestoreManifest?: boolean;
 }): Promise<void> {
   if (!fs.existsSync(directory(params.releaseRoot))) {
     return;
   }
+  const manifest = readStateUpgradeRestoreManifest(
+    path.join(path.dirname(params.releaseRoot), ".restore"),
+  );
+  if (
+    (manifest && manifest.runId !== params.runId) ||
+    (params.requireRestoreManifest && !manifest)
+  ) {
+    throw new Error(
+      "Prepared PostgreSQL recovery disposition is unknown; preserve it for inspection",
+    );
+  }
+  const captures = readCaptures(params.releaseRoot, params.runId);
+  const sources = new Set(captures.map((capture) => capture.source_path));
+  const activeAnchors = manifest?.files.flatMap((file) =>
+    sources.has(file.live)
+      ? [file.live, ...(file.preimage ? [file.preimage] : [])].filter((anchor) =>
+          fs.existsSync(anchor),
+        )
+      : [],
+  );
   await withRecoveryConfig(params.env, async (config) => {
     const selection = await resolveDatabaseEngineSelection(config, params.env);
     return withDatabaseEngineSelection(selection, () =>
-      discardPreparedPostgresRecovery({ ...params, config }),
+      discardPreparedPostgresRecovery({ ...params, config, activeAnchors }),
     );
   });
 }

@@ -226,23 +226,6 @@ export async function prepareUpdate(params: {
           "Another update is switching releases. Wait for the Gateway to finish starting, then update again.",
         );
       }
-      if (
-        trial &&
-        ((trial.phase === "committed" && trial.outcome?.status === "succeeded") ||
-          (trial.phase === "rolled-back" && trial.outcome?.status === "rolled-back"))
-      ) {
-        try {
-          await discardUpdatePostgresRecovery({
-            releaseRoot: path.resolve(prefix, trial.target),
-            runId: trial.runId,
-            env,
-          });
-        } catch {
-          createSubsystemLogger("update").warn(
-            "Completed-trial PostgreSQL recovery images were retained for inspection.",
-          );
-        }
-      }
       supersededTrial = trial?.phase === "pending" ? trial : undefined;
       const superseded = supersededTrial?.runId;
       await checkUpdateInstallationSlot(params.runningRoot, env);
@@ -343,6 +326,24 @@ export async function prepareUpdate(params: {
       }
       const ownership = { root: runningRoot, installKind: install.kind, timeoutMs: remainingMs() };
       await assertGlobalUpdateOwner(ownership);
+      if (
+        trial &&
+        ((trial.phase === "committed" && trial.outcome?.status === "succeeded") ||
+          (trial.phase === "rolled-back" && trial.outcome?.status === "rolled-back"))
+      ) {
+        try {
+          await discardUpdatePostgresRecovery({
+            releaseRoot: path.resolve(prefix, trial.target),
+            runId: trial.runId,
+            env,
+            requireRestoreManifest: true,
+          });
+        } catch {
+          createSubsystemLogger("update").warn(
+            "Completed-trial PostgreSQL recovery images were retained for inspection.",
+          );
+        }
+      }
       if (missingGit) {
         await assertMacosGitForUnownedCheckout(ownership, { missingGit });
       }

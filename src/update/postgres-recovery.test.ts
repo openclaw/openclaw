@@ -4,6 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as imageInspection from "../infra/database-engine/physical-store-inspection.js";
 import * as physical from "../infra/database-engine/physical-store.js";
 import * as backup from "../snapshot/database-backup.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
@@ -380,4 +381,91 @@ it("refuses a changed metadata policy even when a recorded source digest matches
   }));
   expect(await f.scope.run(f.reuse)).toBe(false);
   expect(backup.refreshPostgresUpdateRecovery).not.toHaveBeenCalled();
+});
+
+it("keeps the adopted namespace when a second-store publication fails before the manifest", async () => {
+  const f = fixture();
+  const second = path.join(f.root, "second.sqlite");
+  writeValue(second, "second-store");
+  await f.prepare();
+  vi.spyOn(imageInspection, "readBackupEngineImage").mockReturnValue({
+    engine: "postgres",
+    storeId: "test-store",
+    namespace: "prepared",
+  });
+  const publish = () =>
+    f.scope.run(() =>
+      publishStateUpgradeRestore(
+        {
+          file: path.join(f.root, "release", ".restore"),
+          stateDir: f.root,
+          runId: f.runId,
+          generation: "candidate",
+          existing: undefined,
+        },
+        {
+          targets: [
+            { path: f.sourcePath, engine: "postgres" },
+            { path: second, engine: "postgres" },
+          ],
+          config: f.config,
+          allowPreparedPostgres: true,
+        },
+      ),
+    );
+  vi.mocked(backup.clonePostgresUpgrade).mockRejectedValueOnce(
+    new Error("second store unavailable"),
+  );
+  await expect(publish()).rejects.toThrow("second store unavailable");
+  expect(fs.existsSync(f.targetPath)).toBe(true);
+  expect(fs.existsSync(path.join(f.root, "release", ".restore"))).toBe(false);
+  await publish();
+  expect(backup.retirePostgresUpgrade).not.toHaveBeenCalledWith(
+    f.targetPath,
+    expect.anything(),
+    expect.anything(),
+  );
+  expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
+  expect(fingerprint(`${second}.pre-candidate`)).toBe(fingerprint(second));
+});
+
+it("excludes ordinary file preimages from prepared database retirement", async () => {
+  const f = fixture();
+  const ordinary = path.join(f.root, "settings.json");
+  fs.writeFileSync(ordinary, '{"value":"preserved"}');
+  await f.prepare();
+  writeValue(f.sourcePath, "acknowledged-after-capture");
+  vi.mocked(backup.retirePostgresUpgrade).mockImplementation(async (_anchor, _config, active) => {
+    if (active.some((file) => file.startsWith(ordinary))) {
+      throw new Error("Not a database anchor");
+    }
+  });
+  await f.scope.run(() =>
+    publishStateUpgradeRestore(
+      {
+        file: path.join(f.root, "release", ".restore"),
+        stateDir: f.root,
+        runId: f.runId,
+        generation: "candidate",
+        existing: undefined,
+      },
+      {
+        targets: [
+          { path: f.sourcePath, engine: "postgres" },
+          { path: ordinary, engine: "file" },
+        ],
+        config: f.config,
+        allowPreparedPostgres: true,
+      },
+    ),
+  );
+  expect(fs.existsSync(path.join(path.dirname(f.releaseRoot), ".postgres-recovery"))).toBe(false);
+  expect(fs.readFileSync(`${ordinary}.pre-candidate`, "utf8")).toBe(
+    fs.readFileSync(ordinary, "utf8"),
+  );
+  expect(backup.retirePostgresUpgrade).toHaveBeenCalledExactlyOnceWith(
+    expect.any(String),
+    f.config,
+    [f.sourcePath, f.sourcePath, f.targetPath],
+  );
 });
