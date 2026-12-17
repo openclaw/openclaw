@@ -801,12 +801,12 @@ process.stdout.write(Buffer.concat([
           ":start",
           "SETLOCAL",
           "CALL :find_dp0",
-          '"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js"   %*',
+          'node "%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js"   %*',
           "",
         ].join("\r\n"),
         "utf8",
       );
-      await fs.writeFile(entrypoint, `${source}\n`, "utf8");
+      await fs.copyFile(await executableScript(source), entrypoint);
       return {
         barePath: path.join(binDir, "claude"),
         binDir,
