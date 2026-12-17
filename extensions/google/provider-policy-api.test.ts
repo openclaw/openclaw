@@ -172,6 +172,32 @@ describe("google provider policy public artifact", () => {
     },
   );
 
+  it.each([
+    {
+      modelId: "gemini-4-hydrogen",
+      thinkingLevelMap: { minimal: null, xhigh: "xhigh" },
+      offered: true,
+    },
+    {
+      modelId: "gemini-4-carbon",
+      thinkingLevelMap: { minimal: null, xhigh: null },
+      offered: false,
+    },
+    { modelId: "gemini-4-argon", thinkingLevelMap: { minimal: null }, offered: false },
+    { modelId: "gemini-4-argon", thinkingLevelMap: undefined, offered: false },
+  ] as const)(
+    "$modelId offers xhigh only when thinkingLevelMap.xhigh maps to xhigh ($offered)",
+    ({ modelId, thinkingLevelMap, offered }) => {
+      const levels = resolveThinkingProfile({
+        provider: "google-vertex",
+        modelId,
+        reasoning: true,
+        thinkingLevelMap,
+      })?.levels.map(({ id }) => id);
+      expect(levels?.includes("xhigh")).toBe(offered);
+    },
+  );
+
   it("honors catalog reasoning=false for non-thinking-level Google models", () => {
     expect(thinking("gemma-4-26b-a4b-it")).toBeUndefined();
   });
