@@ -2,6 +2,7 @@ import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
 import type { WorkerEnvironmentRecord } from "./environment-record.js";
+import { assertMigratedPlacement } from "./placement-migration-guard.js";
 import type { WorkerEnvironmentPlacementFacts } from "./placement-read-projection.types.js";
 import type { WorkerSessionPlacementRecord } from "./placement-record.js";
 import type {
@@ -458,11 +459,12 @@ export async function ensureWorkerSessionPlacement(params: {
       if (!placement || placement.state === "local") {
         return placement;
       }
-      if (
-        placement.agentId !== request.agentId ||
-        placement.sessionKey !== request.sessionKey ||
-        placement.executionMode !== request.executionMode
-      ) {
+      const sameOwner =
+        placement.agentId === request.agentId && placement.sessionKey === request.sessionKey;
+      if (sameOwner && request.executionMode === "remote-exec") {
+        assertMigratedPlacement(placement);
+      }
+      if (!sameOwner || placement.executionMode !== request.executionMode) {
         throw new Error(
           "The existing placement conflicts with worker execution; repair its recorded owner before retrying.",
         );

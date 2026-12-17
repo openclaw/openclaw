@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { createSessionPlacementSettlementClosedAbortError } from "../../agents/run-termination.js";
 import type {
   SessionPlacementAdmissionProvider,
@@ -27,6 +26,7 @@ import { createAbortError, racePromiseWithAbortSignal } from "../../infra/abort-
 import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admission.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
+import { assertMigratedPlacement } from "./placement-migration-guard.js";
 import { placementTurnOwner } from "./placement-record.js";
 import type {
   WorkerSessionPlacementRecord,
@@ -473,14 +473,6 @@ export async function executeLocalTurn<T>(params: {
     } finally {
       authority?.release();
     }
-  }
-}
-
-export function assertMigratedPlacement(placement: { executionMode?: string | null }): void {
-  if (placement.executionMode !== "remote-exec") {
-    const message =
-      "This session's worker placement was created by an older OpenClaw version. Run `openclaw doctor --fix` to migrate it, then retry.";
-    throw new AgentHarnessPreflightError(message, { userMessage: message });
   }
 }
 

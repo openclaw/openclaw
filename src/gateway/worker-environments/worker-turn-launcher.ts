@@ -17,6 +17,7 @@ import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { WORKER_ADMISSION_DEADLINE_MS } from "../../worker/worker-connection-contract.js";
 import { StaleWorkerBuildError } from "./admission.js";
 import { raceNodeWorkerOperation } from "./node-worker-abort.js";
+import { assertMigratedPlacement } from "./placement-migration-guard.js";
 import { isCurrentPlacementTurnClaim } from "./placement-record.js";
 import type { WorkerSessionPlacementRecord, WorkerSessionTurnClaim } from "./placement-store.js";
 import { matchesWorkerPlacementTarget } from "./placement-target.js";
@@ -29,7 +30,6 @@ import {
   WorkerTunnelOwnerDisconnectedError,
 } from "./tunnel-contract.js";
 import {
-  assertMigratedPlacement,
   assertWorkerPlacementCompactionAllowed,
   admitWorkerTurn,
   claimWorkerTurn,

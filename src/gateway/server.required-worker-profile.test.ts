@@ -628,6 +628,46 @@ test("required worker-inference profiles are refused before dispatch", async () 
   expect(dispatch).not.toHaveBeenCalled();
 });
 
+test("required preparation asks for the Doctor fix on an unmigrated placement", async () => {
+  const { storePath } = await createSessionStoreDir();
+  const config = await getGatewayConfigModule();
+  await config.writeConfigFile({
+    cloudWorkers: {
+      requiredProfile: "dedicated-native",
+      profiles: {
+        "dedicated-native": {
+          provider: "device",
+          settings: { device: "new-node", inference: "gateway" },
+        },
+      },
+    },
+  });
+  const identity = {
+    agentId: "main",
+    sessionKey: "agent:main:required-legacy",
+    sessionId: "required-legacy",
+  };
+  await upsertSessionEntryCore(
+    { ...identity, storePath },
+    { sessionId: identity.sessionId, updatedAt: Date.now() },
+  );
+  const placements = createWorkerSessionPlacementStore();
+  await placements.startDispatch({ ...identity, executionMode: "worker-turn" });
+  const dispatch = vi.fn<WorkerPlacementDispatchService["dispatch"]>();
+  const prepare = createRequiredWorkerSessionPreparation({
+    getConfig: config.getRuntimeConfig,
+    placements,
+    environments: { get: () => undefined } as never,
+    warn: vi.fn(),
+    redispatchPlacement: vi.fn(),
+    dispatch: { dispatch, waitForInitialPlacement: vi.fn() } as never,
+  });
+  const task = vi.fn();
+  await expect(prepare(identity, task)).rejects.toThrow("openclaw doctor --fix");
+  expect(task).not.toHaveBeenCalled();
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
 test.each(["unallocated", "missing", "different", "matching"] as const)(
   "required retry respects a failed placement with %s recorded environment",
   async (record) => {
