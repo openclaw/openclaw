@@ -74,6 +74,38 @@ it("keeps new failures visible when retained creations fill the report", () => {
   expect(formatWorktreeGcResult(progress.result)).toContain("plus 7 more");
 });
 
+it("groups retained creations by cause while keeping each path in the cleanup report", () => {
+  const progress = new WorktreeGcProgress();
+  for (let index = 0; index < 67; index++) {
+    const path = index === 0 ? "/w/owner is active" : `/w/checkout-${index}`;
+    progress.result.retiredCheckoutPaths.push(path);
+    progress.error(
+      "orphans",
+      new Error(`Interrupted worktree creation retained at ${path}`),
+      `held-${index}`,
+      "retained-creation",
+    );
+  }
+  progress.error(
+    "orphans",
+    new Error("Interrupted worktree creation retained at /w/other"),
+    "other",
+  );
+  const before = JSON.stringify(progress.result);
+  const monitor = createWorktreeGcStallMonitor();
+  expect(monitor(progress.result, 0)).toBeUndefined();
+  const warning = monitor(progress.result, 1);
+  expect(warning).toContain(
+    "top reason (63): Interrupted worktree creation awaiting manual recovery",
+  );
+  expect(warning).toContain("based on 64 of 68 issues");
+  expect(warning).toContain("sample: held-0");
+  expect(warning).not.toContain("/w/");
+  expect(JSON.stringify(progress.result)).toBe(before);
+  expect(formatWorktreeGcResult(progress.result)).toContain("preserved checkout: /w/checkout-66");
+  expect(progress.result.issues.at(-1)?.id).toBe("other");
+});
+
 it("warns once when reclamation stops making progress and again after it recovers", () => {
   const stalled = () => {
     const progress = new WorktreeGcProgress();
