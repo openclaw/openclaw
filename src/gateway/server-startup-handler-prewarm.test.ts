@@ -144,7 +144,10 @@ it("prewarms handlers and Memory Core without executing requests", async () => {
   });
   expect(mocks.loadBundledPluginPublicArtifactModuleSync).toHaveBeenCalledOnce();
   expect(mocks.prewarmMemorySearchWorker).toHaveBeenCalledExactlyOnceWith(cfg);
-  expect(mocks.prewarmMediaUnderstandingRuntime).toHaveBeenCalledOnce();
+  expect(mocks.prewarmMediaUnderstandingRuntime).toHaveBeenCalledExactlyOnceWith({
+    config: cfg,
+    isCancelled: expect.any(Function),
+  });
 });
 
 it("leaves browser handlers cold when Control UI is explicitly disabled", async () => {
@@ -159,7 +162,10 @@ it("leaves browser handlers cold when Control UI is explicitly disabled", async 
     config: cfg,
     isCancelled: expect.any(Function),
   });
-  expect(mocks.prewarmMediaUnderstandingRuntime).toHaveBeenCalledOnce();
+  expect(mocks.prewarmMediaUnderstandingRuntime).toHaveBeenCalledExactlyOnceWith({
+    config: cfg,
+    isCancelled: expect.any(Function),
+  });
   expect(mocks.executeRequest).not.toHaveBeenCalled();
 });
 
