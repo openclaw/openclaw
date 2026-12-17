@@ -48,6 +48,7 @@ it("builds raw inventories and refreshes cached identity without changing compre
     "assets/locale-config-hints-zh-CN-AbCd1234.js",
     "assets/locale-config-hints-keys-AbCd1234.js",
     "assets/locale-namespace-fr-settings-AbCd1234.js",
+    "assets/locale-keys-chat-AbCd1234.js",
     "assets/pele.min-AbCd1234.js",
     "assets/markdown-math-runtime-AbCd1234.js",
     "assets/unhashed.js",

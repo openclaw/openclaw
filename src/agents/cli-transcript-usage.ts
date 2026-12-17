@@ -10,6 +10,7 @@ export type CliTranscriptUsage = Pick<
   | "cacheWrite"
   | "cacheWrite1h"
   | "cacheTelemetry"
+  | "cacheUnmeasuredInput"
   | "total"
   | "contextUsage"
 >;
@@ -26,6 +27,9 @@ export function buildCliTranscriptCounters(usage: CliTranscriptUsage | undefined
   // unmeasured prompt into a cache miss when the transcript is replayed.
   if (usage?.cacheTelemetry) {
     counters.cacheTelemetry = usage.cacheTelemetry;
+    if (usage.cacheUnmeasuredInput !== undefined) {
+      counters.cacheUnmeasuredInput = usage.cacheUnmeasuredInput;
+    }
   } else if (usage?.cacheRead === undefined && (counters.input > 0 || counters.cacheWrite > 0)) {
     counters.cacheTelemetry = { state: "unavailable" };
   }
