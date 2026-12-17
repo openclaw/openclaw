@@ -231,7 +231,7 @@ function projectGroupSessionPatch(
 
 export function projectSessionDeliveryChange(
   existing: SessionMetaSource | undefined,
-  delivery: NonNullable<SessionEntry["delivery"]>,
+  delivery: SessionEntry["delivery"],
   freshLabel?: string,
 ): Pick<SessionEntry, "delivery" | "topicNameRoute"> {
   if (existing?.topicName && existing.topicNameRoute === undefined) {
