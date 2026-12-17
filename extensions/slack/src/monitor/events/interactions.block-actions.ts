@@ -124,11 +124,7 @@ function removeSlackApprovalControls(blocks: unknown[]): (Block | KnownBlock)[] 
   });
 }
 
-type SlackBlockActionAuthorization = {
-  allowed: boolean;
-  channelType?: "im" | "mpim" | "channel" | "group";
-  channelName?: string;
-};
+type SlackBlockActionAuthorization = Awaited<ReturnType<typeof authorizeSlackSystemEventSender>>;
 
 async function authorizeSlackBlockAction(
   params: SlackBlockActionContext,
@@ -342,7 +338,7 @@ async function handleSlackLegacyApprovalInteraction(
 
 async function resolveSlackBlockActionCommandAuthorized(
   params: SlackBlockActionContext & {
-    auth: { channelType?: "im" | "mpim" | "channel" | "group"; channelName?: string };
+    auth: SlackBlockActionAuthorization;
   },
 ): Promise<boolean> {
   const commandsAllowFrom = params.ctx.cfg.commands?.allowFrom;
@@ -374,10 +370,6 @@ async function resolveSlackBlockActionCommandAuthorized(
     includePairingStore: isDirectMessage,
     eventScope: params.eventScope,
   });
-  const sender = await params.ctx
-    .resolveUserName(params.parsed.userId, params.eventScope)
-    .catch(() => undefined);
-  const senderName = sender?.name;
 
   let channelUsers: Array<string | number> = [];
   if (isRoom && params.parsed.channelId) {
@@ -398,7 +390,7 @@ async function resolveSlackBlockActionCommandAuthorized(
     ctx: params.ctx,
     teamId: params.eventScope?.teamId ?? params.ctx.teamId,
     senderId: params.parsed.userId,
-    senderName,
+    senderName: params.auth.senderName,
     channelType: params.auth.channelType ?? "channel",
     channelId: params.parsed.channelId ?? "slack-interaction",
     ownerAllowFromLower: allowFromLower,
@@ -571,6 +563,7 @@ export function registerSlackBlockActionHandler(params: {
             channelId: parsed.channelId,
             channelType: auth.channelType,
             channelName: auth.channelName,
+            senderName: auth.senderName,
             threadTs: parsed.threadTs,
           })
         : undefined;

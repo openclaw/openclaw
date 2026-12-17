@@ -165,6 +165,26 @@ function formatSlackInteractionSystemEvent(payload: Record<string, unknown>): st
 }
 
 type SessionEventOptions = Parameters<PluginRuntime["system"]["enqueueSessionEvent"]>[1];
+export type SlackInteractionCapture = (
+  agentId: string,
+  sessionKey: string,
+  interaction: {
+    context: ReturnType<PluginRuntime["channel"]["inbound"]["buildContext"]>;
+    reauthorize: () => Promise<boolean>;
+  },
+) => Promise<NonNullable<SessionEventOptions["expectedTarget"]>>;
+
+function supportsInteractionCapture(
+  system: PluginRuntime["system"],
+): system is PluginRuntime["system"] & {
+  captureChannelInteractionTargetV1: SlackInteractionCapture;
+} {
+  return (
+    "captureChannelInteractionTargetV1" in system &&
+    typeof system.captureChannelInteractionTargetV1 === "function"
+  );
+}
+
 export type SlackInteractionEventRoute = Pick<SessionEventOptions, "agentId" | "sessionKey"> &
   Required<Pick<SessionEventOptions, "expectedTarget" | "deliveryContext">>;
 
@@ -176,6 +196,8 @@ export async function captureSlackInteractionEventRoute(
     eventScope?: SlackEventScope;
     senderId: string;
     senderAuthentication: "verified" | "asserted";
+    senderName?: string;
+    sessionChannelId?: string;
     channelId?: string;
     channelType?: SlackMessageEvent["channel_type"];
     channelName?: string;
@@ -186,7 +208,7 @@ export async function captureSlackInteractionEventRoute(
     ctx,
     eventScope,
     senderId,
-    channelId,
+    senderName,
     channelType,
     channelName,
     threadTs,
@@ -196,15 +218,22 @@ export async function captureSlackInteractionEventRoute(
   const { accountId, installationIdentity } = ctx;
   const teamId = eventScope?.teamId ?? ctx.teamId;
   const kind = channelType === "im" ? "user" : "channel";
-  const id = kind === "user" ? senderId : channelId;
+  const id = kind === "user" ? senderId : source.channelId;
+  const channelId = source.channelId ?? source.sessionChannelId;
   const to = id ? resolveSlackDeferredActionTarget({ eventScope, kind, id }).target : undefined;
   const ingressChannelType = channelId ? (channelType ?? "channel") : "im";
   const chatType = resolveSlackChatType(ingressChannelType);
   const conversationId = channelId ?? senderId;
   try {
+    const runtime = getSlackRuntime();
+    const system = runtime.system;
+    if (!supportsInteractionCapture(system)) {
+      throw new Error("Slack interactions require a host with registered interaction capture");
+    }
     const channelIngress = await resolveSlackCommandIngress({
       ctx,
       senderId,
+      senderName,
       teamId,
       senderAuthentication: source.senderAuthentication,
       channelId: conversationId,
@@ -224,13 +253,12 @@ export async function captureSlackInteractionEventRoute(
         inboundEventKind: "user_request",
       },
     });
-    const runtime = getSlackRuntime();
     const context = runtime.channel.inbound.buildContext({
       channelIngress,
       channel: "slack",
       accountId,
       from: chatType === "direct" ? `slack:${senderId}` : `slack:${chatType}:${channelId}`,
-      sender: { id: senderId },
+      sender: { id: senderId, name: senderName },
       conversation: {
         kind: chatType,
         id: conversationId,
@@ -243,7 +271,7 @@ export async function captureSlackInteractionEventRoute(
       reply: { to: to ?? "" },
       message: { rawBody: "" },
     });
-    const expectedTarget = await runtime.system.captureSessionEventTarget(agentId, sessionKey, {
+    const expectedTarget = await system.captureChannelInteractionTargetV1(agentId, sessionKey, {
       context,
       reauthorize: async () => {
         const current = await readRuntimeContext();
@@ -265,6 +293,7 @@ export async function captureSlackInteractionEventRoute(
         return (
           auth.allowed &&
           auth.channelType === channelType &&
+          auth.senderName === senderName &&
           (!current.allowNameMatching || auth.channelName === channelName) &&
           current.isRuntimePolicyCurrent()
         );

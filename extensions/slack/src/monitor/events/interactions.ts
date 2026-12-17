@@ -100,6 +100,7 @@ export function registerSlackInteractionEvents(params: {
       channelId,
       channelType: auth.channelType,
       channelName: auth.channelName,
+      senderName: auth.senderName,
       threadTs,
     });
     if (!route || !runtimeContext.isRuntimePolicyCurrent()) {

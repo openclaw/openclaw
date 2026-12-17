@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import type {
   SessionEventOptions,
   SessionEventTarget,
@@ -9,6 +9,7 @@ import { ingressMessage } from "../../channels/message-access/host-ingress.test-
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withPluginRuntimeGatewayRequestScope } from "./gateway-request-scope.js";
 import { createRuntimeBase } from "./runtime-base.js";
+import { captureChannelInteractionTargetV1 } from "./runtime-session-events.js";
 
 const host = vi.hoisted(() => ({
   capture: vi.fn<(...args: unknown[]) => Promise<SessionEventTarget>>(),
@@ -54,6 +55,8 @@ beforeEach(() => {
 
 describe("plugin session-event boundary", () => {
   it("forwards only public fields and fixes the event source", async () => {
+    expectTypeOf(system().captureSessionEventTarget).parameters.toEqualTypeOf<[string, string]>();
+    expect(system()).not.toHaveProperty("captureChannelInteractionTargetV1");
     const expectedTarget = await captureTarget();
     expect(Object.isFrozen(expectedTarget)).toBe(true);
     expect(Object.keys(expectedTarget)).toEqual([]);
@@ -94,7 +97,7 @@ describe("plugin session-event boundary", () => {
       ingressMessage("slack", address.sessionKey, "U1"),
     );
     const capture = () =>
-      system().captureSessionEventTarget(address.agentId, address.sessionKey, {
+      captureChannelInteractionTargetV1(address.agentId, address.sessionKey, {
         context,
         reauthorize: async () => true,
       });

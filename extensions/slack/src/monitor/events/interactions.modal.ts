@@ -1,5 +1,9 @@
 import type { AllMiddlewareArgs } from "@slack/bolt";
-import { resolveAgentIdFromSessionKey } from "openclaw/plugin-sdk/routing";
+import {
+  parseAgentSessionKey,
+  parseThreadSessionSuffix,
+  resolveAgentIdFromSessionKey,
+} from "openclaw/plugin-sdk/routing";
 import {
   dispatchSlackPluginInteractiveHandler,
   type SlackInteractiveHandlerResult,
@@ -39,6 +43,14 @@ type SlackModalEventHandlerArgs = { ack: () => Promise<void>; body: unknown } & 
 >;
 
 const OPENCLAW_MODAL_CALLBACK_PREFIX = "openclaw:";
+
+function resolveSlackModalSessionChannel(sessionKey: string) {
+  const { baseSessionKey } = parseThreadSessionSuffix(sessionKey);
+  const route = parseAgentSessionKey(baseSessionKey)?.rest;
+  return route
+    ? /^slack:(?:channel|group):([CG][A-Z0-9]+)$/i.exec(route)?.[1]?.toUpperCase()
+    : undefined;
+}
 
 function resolveSlackPluginSystemEventPayload(
   result: SlackInteractiveHandlerResult,
@@ -252,12 +264,16 @@ export function registerModalLifecycleHandler(params: {
         return;
       }
 
+      const sessionChannelId =
+        !sessionRouting.channelId && !eventScope && metadata.sessionKey
+          ? resolveSlackModalSessionChannel(metadata.sessionKey)
+          : undefined;
       const auth = await authorizeSlackSystemEventSender({
         ctx: runtimeCtx,
         eventScope,
         senderId: userId,
-        channelId: sessionRouting.channelId,
-        channelType: sessionRouting.channelType,
+        channelId: sessionRouting.channelId ?? sessionChannelId,
+        channelType: sessionChannelId ? undefined : sessionRouting.channelType,
         expectedSenderId: metadata.userId,
         interactiveEvent: true,
       });
@@ -277,6 +293,8 @@ export function registerModalLifecycleHandler(params: {
         channelId: sessionRouting.channelId,
         channelType: auth.channelType,
         channelName: auth.channelName,
+        senderName: auth.senderName,
+        sessionChannelId,
       });
       if (!runtimeCtx.isRuntimePolicyCurrent()) {
         return;

@@ -30,16 +30,31 @@ function assertInteractionProducer(scope: ReturnType<typeof getPluginRuntimeGate
   }
 }
 
-export async function captureSessionEventTarget(
+export function captureSessionEventTarget(
+  agentId: string,
+  sessionKey: string,
+): Promise<SessionEventTarget> {
+  return captureTarget(agentId, sessionKey);
+}
+
+export async function captureChannelInteractionTargetV1(
+  agentId: string,
+  sessionKey: string,
+  interaction: SessionEventInteraction,
+): Promise<SessionEventTarget> {
+  assertInteractionProducer(getPluginRuntimeGatewayRequestScope());
+  if (!interaction || typeof interaction.reauthorize !== "function") {
+    throw new Error("Channel interaction requires a current access check");
+  }
+  return captureTarget(agentId, sessionKey, interaction);
+}
+
+async function captureTarget(
   agentId: string,
   sessionKey: string,
   interaction?: SessionEventInteraction,
 ): Promise<SessionEventTarget> {
-  const scope = getPluginRuntimeGatewayRequestScope();
-  const assertCurrent = scope?.assertSystemOwnerCurrent;
-  if (interaction !== undefined) {
-    assertInteractionProducer(scope);
-  }
+  const assertCurrent = getPluginRuntimeGatewayRequestScope()?.assertSystemOwnerCurrent;
   assertCurrent?.();
   const captureSessionEventTargetForHost = await loadCaptureSessionEventTarget();
   assertCurrent?.();

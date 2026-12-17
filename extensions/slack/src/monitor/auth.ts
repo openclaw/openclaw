@@ -44,7 +44,7 @@ type SlackChannelMembersCacheEntry = {
 
 type SlackIngressChannelType = NonNullable<SlackMessageEvent["channel_type"]>;
 type SlackSystemEventAuthorization = ({ allowed: true } | { allowed: false; reason: string }) &
-  Partial<{ channelType: SlackIngressChannelType; channelName: string }>;
+  Partial<{ channelType: SlackIngressChannelType; channelName: string; senderName: string }>;
 
 const slackChannelMembersCache = new WeakMap<
   SlackMonitorContext,
@@ -489,6 +489,7 @@ export async function authorizeSlackSystemEventSender(params: {
       allowed: true,
       channelType,
       channelName,
+      ...(params.interactiveEvent && senderInfo?.name ? { senderName: senderInfo.name } : {}),
     };
   }
   if (channelType === "im" || !channelId) {

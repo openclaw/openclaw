@@ -1,21 +1,34 @@
 import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { describe, expect, it } from "vitest";
-import { resolveSlackGroupToolPolicy } from "../../group-policy.js";
+import { describe, expect, it, vi } from "vitest";
+import { getSlackRuntime } from "../../runtime.js";
+import type { SlackInteractionCapture } from "./interaction-event.js";
 import {
   getSlackInteractionMocks,
-  setupInteractions,
+  setupInteractions as setupRegisteredInteractions,
   type DispatchPluginInteractiveHandlerResult,
 } from "./interactions.test-runtime.js";
 import { actionBody, button, plainText, singleButtonBlocks } from "./interactions.test-support.js";
 
 const {
   ack,
-  captureSessionEventTargetMock,
+  captureSessionEventTargetMock: capturePublicTarget,
   dispatchPluginInteractiveHandlerMock,
   enqueueSessionEventMock,
   respond,
 } = getSlackInteractionMocks();
+
+const captureSessionEventTargetMock = vi.fn<SlackInteractionCapture>((agentId, sessionKey) =>
+  capturePublicTarget(agentId, sessionKey),
+);
+function setupInteractions(options?: Parameters<typeof setupRegisteredInteractions>[0]) {
+  const registered = setupRegisteredInteractions(options);
+  captureSessionEventTargetMock.mockClear();
+  Object.assign(getSlackRuntime().system, {
+    captureChannelInteractionTargetV1: captureSessionEventTargetMock,
+  });
+  return registered;
+}
 
 type SessionEvent = ReturnType<PluginRuntime["system"]["enqueueSessionEvent"]>;
 const interaction = () => ({
@@ -92,28 +105,28 @@ describe("Slack interaction lifecycle", () => {
     },
   );
 
+  it("refuses a follow-up when the host has no registered interaction binding", async () => {
+    const { getHandler, runtimeLog } = setupRegisteredInteractions();
+    await getHandler()(interaction());
+    expect(capturePublicTarget).not.toHaveBeenCalled();
+    expect(enqueueSessionEventMock).not.toHaveBeenCalled();
+    expect(runtimeLog).toHaveBeenCalledWith(
+      expect.stringContaining("registered interaction capture"),
+    );
+  });
+
   it("rechecks channel access for the original actor when a queued interaction starts", async () => {
     let allowed = true;
-    const { getHandler } = setupInteractions({ isChannelAllowed: () => allowed });
+    const resolveUserName = vi.fn(async () => ({ name: "Ada" }));
+    const { getHandler } = setupInteractions({ isChannelAllowed: () => allowed, resolveUserName });
     await getHandler()(interaction());
     const source = captureSessionEventTargetMock.mock.calls[0]?.[2];
-    expect(source?.context).toMatchObject({ SenderId: "U123", From: "slack:channel:C1" });
-    expect(
-      resolveSlackGroupToolPolicy({
-        cfg: {
-          channels: {
-            slack: {
-              channels: {
-                C1: { toolsBySender: { "id:U123": { deny: ["edit"] } } },
-              },
-            },
-          },
-        },
-        accountId: source?.context.AccountId,
-        groupId: source?.context.To.replace(/^channel:/, ""),
-        senderId: source?.context.SenderId,
-      }),
-    ).toEqual({ deny: ["edit"] });
+    expect(resolveUserName).toHaveBeenCalledOnce();
+    expect(source?.context).toMatchObject({
+      SenderId: "U123",
+      SenderName: "Ada",
+      From: "slack:channel:C1",
+    });
     await expect(source?.reauthorize()).resolves.toBe(true);
     allowed = false;
     await expect(source?.reauthorize()).resolves.toBe(false);

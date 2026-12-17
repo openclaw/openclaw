@@ -4,9 +4,16 @@ import type {
   SessionEventOptions,
   SessionEventTarget,
 } from "../auto-reply/reply/session-event-contract.js";
+import { buildChannelInboundEventContext } from "../channels/inbound-event/context.js";
+import { ingressMessage } from "../channels/message-access/host-ingress.test-support.js";
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { revokePluginRecord, withPluginRegistryPreparationScope } from "./registry-lifecycle.js";
+import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
+import {
+  markPluginRegistryActive,
+  revokePluginRecord,
+  withPluginRegistryPreparationScope,
+} from "./registry-lifecycle.js";
 import { createOwnershipRecord } from "./registry-ownership.test-support.js";
 import { createRuntimeTestRegistry } from "./registry-runtime.test-helpers.js";
 import { disposePluginRegistryInstances } from "./runtime.js";
@@ -42,17 +49,59 @@ vi.mock("../auto-reply/reply/session-event-target.js", () => ({
   captureSessionEventTargetForHost: host.capture,
 }));
 
-function fixture() {
+function fixture(id = "event-owner", overrides?: Parameters<typeof createOwnershipRecord>[1]) {
   vi.clearAllMocks();
   const runtime = createPluginRuntime();
   const builder = createRuntimeTestRegistry(runtime);
   onTestFinished(async () => void (await disposePluginRegistryInstances(builder.registry)));
-  const record = createOwnershipRecord("event-owner");
+  const record = createOwnershipRecord(id, overrides);
   const api = builder.createApi(record, { config: {}, pluginConfig: {} });
-  return { runtime, builder, record, system: api.runtime.system };
+  return { runtime, builder, record, api, system: api.runtime.system };
 }
 
 const target = { agentId: "main", sessionKey: "agent:main:main" };
+it.each([
+  { id: "slack", origin: "bundled", trustedOfficialInstall: false, supported: true },
+  { id: "slack", origin: "global", trustedOfficialInstall: true, supported: true },
+  { id: "slack", origin: "global", trustedOfficialInstall: false, supported: false },
+  { id: "discord", origin: "bundled", trustedOfficialInstall: false, supported: false },
+] as const)(
+  "scopes interaction capture to the live channel owner ($id, $origin, trusted $trustedOfficialInstall)",
+  async ({ id, origin, trustedOfficialInstall, supported }) => {
+    const { api, builder, record, system } = fixture(id, { origin, trustedOfficialInstall });
+    expect(system).not.toHaveProperty("captureChannelInteractionTargetV1");
+    api.registerChannel({ plugin: createChannelTestPluginBase({ id }) });
+    markPluginRegistryActive(builder.registry);
+    const current = api.runtime.system;
+    if (!supported) {
+      expect(current).not.toHaveProperty("captureChannelInteractionTargetV1");
+      return;
+    }
+    if (
+      !("captureChannelInteractionTargetV1" in current) ||
+      typeof current.captureChannelInteractionTargetV1 !== "function"
+    ) {
+      throw new Error("Registered channel is missing its interaction binding");
+    }
+    const capture = current.captureChannelInteractionTargetV1;
+    const source = {
+      context: buildChannelInboundEventContext(ingressMessage(id, target.sessionKey, "U1")),
+      reauthorize: async () => true,
+    };
+    host.capture.mockResolvedValueOnce({ ...target, sessionId: "original", generation: "process" });
+    await capture(target.agentId, target.sessionKey, source);
+    expect(host.capture).toHaveBeenCalledExactlyOnceWith(target.agentId, target.sessionKey, {
+      interaction: source,
+      assertCurrent: expect.any(Function),
+    });
+    revokePluginRecord(builder.registry, record);
+    expect(() => capture(target.agentId, target.sessionKey, source)).toThrow(
+      "runtime is no longer active",
+    );
+    expect(host.capture).toHaveBeenCalledOnce();
+  },
+);
+
 async function pendingEvent(system: ReturnType<typeof fixture>["system"]) {
   system.enqueueSessionEvent("Completed", target);
   const forwarded = host.enqueue.mock.calls[0]?.[1] as SessionEventOptions;

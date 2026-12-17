@@ -322,6 +322,7 @@ export function buildSessionEventContext(params: {
       throw new Error("Session event does not match the captured channel interaction");
     }
     ctx.SenderId = interaction.SenderId;
+    ctx.SenderName = interaction.SenderName;
     ctx.ChatType = interaction.ChatType;
     ctx.ChatId = interaction.ChatId;
     ctx.NativeChannelId = interaction.NativeChannelId;

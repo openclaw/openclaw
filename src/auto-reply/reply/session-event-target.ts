@@ -650,7 +650,9 @@ export async function reauthorizeSessionEventInteraction(interaction: SessionEve
     const { channelId, accountId, senderId } = owner.channelPrincipal;
     const current = await prepareCommandOwnerAuthority(
       getSessionEventRuntimeConfig(),
-      owner.recoveryReference ?? { channel: channelId, accountId, senderId },
+      owner.recoveryReference?.version === 1
+        ? owner.recoveryReference
+        : { channel: channelId, accountId, senderId },
     );
     if (
       !owner.isCurrent() ||
