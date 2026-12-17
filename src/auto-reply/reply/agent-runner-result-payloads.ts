@@ -425,6 +425,7 @@ export async function prepareReplyAgentPayloads(state: {
     chatType !== "group" &&
     chatType !== "channel" &&
     followupRun.providerFailureAudience !== "member";
+  const deliverFallbackNotices = cfg.messages?.modelFallbackNotices !== false && privateAudience;
   const fallbackNoticeChanged =
     !fallbackExhausted &&
     !preserveUserFacingSessionState &&
@@ -461,14 +462,14 @@ export async function prepareReplyAgentPayloads(state: {
           }
         : { phase: "fallback_cleared", ...models, previousActiveModel },
     });
-    if (!providerPolicyRetrySucceeded && privateAudience) {
+    if (!providerPolicyRetrySucceeded && deliverFallbackNotices) {
       fallbackNoticeText = fallbackTransitioned
         ? buildFallbackNotice({ ...models, attempts: fallbackAttempts, cfg })
         : buildFallbackClearedNotice({ selectedProvider, selectedModel, previousActiveModel });
     }
   }
   const ultrafastFallback =
-    privateAudience && runResult.meta.ultrafastFallbackNotice
+    deliverFallbackNotices && runResult.meta.ultrafastFallbackNotice
       ? runResult.meta.agentMeta?.ultrafastFallback
       : undefined;
   const fallbackNoticePayloads: ReplyPayload[] = [
