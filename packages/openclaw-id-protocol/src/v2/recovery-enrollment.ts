@@ -14,6 +14,10 @@ import {
   withClientRecoverySeed,
   type ClientRecoveryContext,
 } from "./recovery-kit.js";
+import {
+  clientRecoveryEnrollmentForRequest,
+  type ClientRecoveryRequest,
+} from "./recovery-request.js";
 
 export type ClientRecoveryEnrollment = Readonly<
   ClientRecoveryContext & {
@@ -162,6 +166,45 @@ export async function verifyClientRecoveryEnrollment(
     return (
       (await verifyBrowserDeviceProof(keys, context, proof.device, verifier)) &&
       (await verifier.verify(publicKey, message, signature))
+    );
+  } catch {
+    return false;
+  }
+}
+
+export async function proveDeviceEnrollment(
+  request: ClientRecoveryRequest,
+  signer: Parameters<typeof proveClientRecoveryEnrollment>[2],
+) {
+  if (request.method !== "approval" || canonicalize(request.keys) !== canonicalize(signer.keys)) {
+    throw new Error("Unexpected enrollment method or device");
+  }
+  const expected = await clientRecoveryEnrollmentForRequest(request);
+  return { device: await signer.sign(enrollment(expected, signer.keys).context) };
+}
+
+export async function verifyDeviceEnrollment(
+  request: ClientRecoveryRequest,
+  proof: unknown,
+  verifier: MlDsa87Verifier,
+): Promise<boolean> {
+  try {
+    if (
+      request.method !== "approval" ||
+      !proof ||
+      typeof proof !== "object" ||
+      Object.keys(proof).length !== 1 ||
+      !Object.hasOwn(proof, "device") ||
+      !("device" in proof)
+    ) {
+      return false;
+    }
+    const expected = await clientRecoveryEnrollmentForRequest(request);
+    return await verifyBrowserDeviceProof(
+      request.keys,
+      enrollment(expected, request.keys).context,
+      proof.device,
+      verifier,
     );
   } catch {
     return false;

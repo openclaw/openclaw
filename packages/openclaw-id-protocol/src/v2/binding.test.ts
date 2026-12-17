@@ -228,6 +228,8 @@ describe("joint v2 binding", () => {
     expect(grant.bindingDigest).toBe(plan.bindingDigest);
     const { signer } = await createBrowserDevice(nativeMlDsa87);
     const enrollment = await clientRecoveryEnrollmentForRequest({
+      method: "kit",
+      peerKey: `iroh:${"a".repeat(64)}`,
       ...grant,
       keys: signer.keys,
       operationId: "recovery-a",

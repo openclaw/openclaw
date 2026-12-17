@@ -141,6 +141,8 @@ describe("external ownership", () => {
     const recoveryKey = await clientRecoveryPublicKey(kit, context, provider);
     const { signer } = await createBrowserDevice(nativeMlDsa87);
     const enrollment = await clientRecoveryEnrollmentForRequest({
+      method: "kit",
+      peerKey: `iroh:${"a".repeat(64)}`,
       ...context,
       recoveryKey,
       bindingDigest: successor.bindingDigest,

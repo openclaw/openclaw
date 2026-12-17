@@ -1,7 +1,8 @@
 import { base64urlToBytes, bytesToBase64url, utf8 } from "../bytes.js";
 import { sha256 } from "../crypto.js";
 import { canonicalize } from "../jcs.js";
-import type { BrowserDeviceKeys } from "./browser-device.js";
+import { isIrohEndpointKey, type IrohEndpointKey } from "../keys.js";
+import type { BrowserDeviceKeys, MlDsa87Verifier } from "./browser-device.js";
 import type { ClientRecoveryEnrollment } from "./recovery-enrollment.js";
 import { recoveryContext, type ClientRecoveryContext } from "./recovery-kit.js";
 
@@ -15,6 +16,8 @@ export type ClientRecoveryRequest = Readonly<
     predecessorDigest: string;
     operationId: string;
     keys: BrowserDeviceKeys;
+    peerKey: IrohEndpointKey;
+    method: "kit" | "approval";
     challenge: string;
     expiresAtMs: number;
   }
@@ -43,7 +46,9 @@ export function assertClientRecoveryRequest(request: ClientRecoveryRequest) {
     expiresAtMs,
   } = request;
   if (
-    Object.keys(request).length !== 15 ||
+    Object.keys(request).length !== 17 ||
+    !isIrohEndpointKey(request.peerKey) ||
+    (request.method !== "kit" && request.method !== "approval") ||
     Object.keys(keys).length !== 2 ||
     ![rootPin, bindingDigest, scopeDigest, predecessorDigest, challenge, keys.ed25519].every(
       (value) => binary(value),
@@ -76,4 +81,35 @@ export async function clientRecoveryEnrollmentForRequest(
     await sha256(utf8("openclaw/client-recovery/request/v2\0" + statement)),
   );
   return { clawId, generation, role, rootPin, accountId, recoveryKey, challenge, requestDigest };
+}
+
+export function enrollmentChallengeBytes(request: ClientRecoveryRequest) {
+  assertClientRecoveryRequest(request);
+  return utf8("openclaw/enrollment-challenge/v2\0" + canonicalize(request));
+}
+
+export async function verifyEnrollmentChallenge(
+  request: ClientRecoveryRequest,
+  gatewayKey: string,
+  gatewaySignature: string,
+  verifier: MlDsa87Verifier,
+) {
+  try {
+    return (
+      binary(gatewayKey, 2592) &&
+      binary(gatewaySignature, 4627) &&
+      (await verifier.verify(
+        base64urlToBytes(gatewayKey),
+        enrollmentChallengeBytes(request),
+        base64urlToBytes(gatewaySignature),
+      ))
+    );
+  } catch {
+    return false;
+  }
+}
+
+export async function deviceEnrollmentCode(request: ClientRecoveryRequest) {
+  if (request.method !== "approval") throw new Error("Expected device approval");
+  return (await clientRecoveryEnrollmentForRequest(request)).requestDigest.slice(0, 8);
 }
