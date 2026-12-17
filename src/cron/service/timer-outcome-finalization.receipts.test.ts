@@ -33,6 +33,7 @@ import { update, updateWithPrecondition } from "./ops-mutations.js";
 import { list } from "./ops-read.js";
 import { createCronRunHandle } from "./run-history.js";
 import * as runtimeMutation from "./runtime-mutation.js";
+import type { CronServiceDeps } from "./state.js";
 import type { TimedCronRunOutcome } from "./timer-execution-timeout.js";
 import { authorCronRunCompletion } from "./timer-job-runner.js";
 import { finalizeCompletedCronRunOutcomes } from "./timer-outcome-finalization.js";
@@ -247,17 +248,22 @@ describe("cron outcome receipt finalization", () => {
     "handover-keep",
     "handover-route",
     "repair-route",
+    "handover-global-off",
+    "handover-global-route",
+    "handover-global-off-effects",
+    "handover-global-route-effects",
   ] as const)("honors a changed repair policy before settlement (%s)", async (policy) => {
     const { storePath } = fixtures.makeStorePath();
     const startedAt = Date.now();
     const job = dueJob(`repair-policy-${policy}`, startedAt);
     job.schedule =
-      policy === "threshold" || policy === "best-effort"
+      policy === "threshold" || policy === "best-effort" || policy === "direct"
         ? { kind: "every", everyMs: 60_000, anchorMs: startedAt }
         : { kind: "at", at: new Date(startedAt).toISOString() };
     job.owner = { agentId: "main", sessionKey: "agent:main:synthetic-owner" };
     job.delivery = { mode: "announce", channel: "telegram", to: "synthetic-owner" };
-    job.failureAlert = policy === "best-effort" ? undefined : { after: 1 };
+    job.failureAlert =
+      policy === "best-effort" || policy.includes("global-") ? undefined : { after: 1 };
     job.state.consecutiveErrors = 3;
     await saveCronStore(storePath, { version: 1, jobs: [job] });
     const receipt = claimReceipt(storePath, job, startedAt);
@@ -267,9 +273,14 @@ describe("cron outcome receipt finalization", () => {
       }
     });
     const send = vi.fn(async () => {});
+    let currentCronConfig: NonNullable<CronServiceDeps["cronConfig"]> = {
+      failureAlert: { enabled: true, after: 1 },
+    };
     const state = createState(storePath, startedAt + 10, {
       runCronFailureRepair: repair,
       sendCronFailureAlert: send,
+      cronConfig: currentCronConfig,
+      resolveCronConfig: () => currentCronConfig,
     });
     const settled = createDeferred<{ hadPotentialSideEffects: boolean }>();
     const settlements: Promise<unknown>[] = [];
@@ -287,7 +298,14 @@ describe("cron outcome receipt finalization", () => {
     expect(repair).not.toHaveBeenCalled();
     if (policy.startsWith("handover-")) {
       handOver(state);
-      const replacement = createState(storePath, startedAt + 20);
+      if (policy.includes("global-off")) {
+        currentCronConfig = { failureAlert: { enabled: false } };
+      } else if (policy.includes("global-route")) {
+        currentCronConfig = {
+          failureAlert: { enabled: true, after: 1, channel: "telegram", to: "synthetic-global" },
+        };
+      }
+      const replacement = createState(storePath, startedAt + 20, { cronConfig: currentCronConfig });
       if (policy === "handover-off") {
         await update(replacement, job.id, { failureAlert: false });
       } else if (policy === "handover-route") {
@@ -319,20 +337,34 @@ describe("cron outcome receipt finalization", () => {
             ? false
             : policy === "threshold"
               ? { after: 5 }
-              : { after: 1, channel: "telegram", to: "synthetic-direct" },
+              : { after: 1, cooldownMs: 3_600_000, channel: "telegram", to: "synthetic-direct" },
       });
     }
-    settled.resolve({ hadPotentialSideEffects: false });
+    settled.resolve({ hadPotentialSideEffects: policy.endsWith("-effects") });
     await Promise.all(settlements);
     expect(repair).toHaveBeenCalledTimes(policy === "keep" || policy === "repair-route" ? 1 : 0);
-    if (policy === "handover-off") {
+    if (policy === "handover-off" || policy.includes("global-off")) {
       expect(send).not.toHaveBeenCalled();
+    } else if (policy === "direct") {
+      expect(send).toHaveBeenCalledWith(expect.objectContaining({ to: "synthetic-direct" }));
+      const nextJob = (await loadCronStore(storePath)).jobs[0]!;
+      const nextStartedAt = startedAt + 60_000;
+      const nextReceipt = claimReceipt(storePath, nextJob, nextStartedAt);
+      state.deps.nowMs = () => nextStartedAt + 10;
+      await finalizeCompletedCronRunOutcomes(state, [
+        completion(nextJob, nextStartedAt, nextStartedAt + 10, nextReceipt, {
+          status: "error",
+          error: "cron: job execution timed out",
+        }),
+      ]);
+      expect(send).toHaveBeenCalledOnce();
     } else if (policy.startsWith("handover-") || policy === "repair-route") {
       await vi.waitFor(() =>
         expect(send).toHaveBeenCalledWith(
           expect.objectContaining({
-            to:
-              policy === "handover-route" || policy === "repair-route"
+            to: policy.includes("global-route")
+              ? "synthetic-global"
+              : policy === "handover-route" || policy === "repair-route"
                 ? "synthetic-new-owner"
                 : "synthetic-owner",
           }),

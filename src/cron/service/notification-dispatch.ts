@@ -4,11 +4,9 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { noteCronJobsStoreCommit } from "../store.js";
 import type { CronFailureNotificationDelivery } from "../types.js";
-import { canRequestCronFailureRepair, resolveFailureAlert } from "./failure-alerts.js";
 import { locked } from "./locked.js";
 import {
   captureCronNotificationRouting,
-  cronNotificationJob,
   resolveCronNotificationQueueOwner,
   type CronNotificationIntent,
   type CronNotificationRouting,
@@ -52,22 +50,17 @@ async function requestFailureRepair(
 ): Promise<void> {
   const jobId = notification.job.id;
   const currentJob = state.store?.jobs.find((candidate) => candidate.id === jobId);
-  const alertConfig = currentJob && resolveFailureAlert(state, currentJob);
   if (
     !currentJob ||
-    !alertConfig ||
     currentJob.state.lastFailureNotificationId !==
       notification.job.state.lastFailureNotificationId ||
     (notification.job.state.lastRunAtMs !== undefined &&
-      (currentJob.state.scheduleActivatedAtMs ?? 0) > notification.job.state.lastRunAtMs) ||
-    !canRequestCronFailureRepair(currentJob, alertConfig, notification.terminal === true)
+      (currentJob.state.scheduleActivatedAtMs ?? 0) > notification.job.state.lastRunAtMs)
   ) {
     return;
   }
   const fallback = {
     ...notification.fallback,
-    job: cronNotificationJob(currentJob),
-    route: alertConfig,
     routing: notification.routing,
   };
   if (state.handedOver) {
@@ -77,7 +70,7 @@ async function requestFailureRepair(
     });
     return;
   }
-  const owner = currentJob.owner;
+  const owner = notification.job.owner;
   const sessionKey = owner?.sessionKey?.trim();
   const cycle: FailureAlertCycle = {
     jobId,

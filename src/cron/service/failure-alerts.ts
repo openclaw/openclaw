@@ -144,7 +144,7 @@ function isCronFailureAlertSuppressed(
   );
 }
 
-export function canRequestCronFailureRepair(
+function canRequestCronFailureRepair(
   job: CronJob,
   alertConfig: ResolvedFailureAlert | null,
   terminal = false,
@@ -166,6 +166,18 @@ export function canRequestCronFailureRepair(
     hasFailureRepairOwner(job) &&
     (terminal || isJobEnabled(job))
   );
+}
+
+export function releaseDeferredCronFailureRepair(job: CronJob, notificationId: string): boolean {
+  if (
+    job.state.lastFailureNotificationId !== notificationId ||
+    job.state.failureAlertIncident?.signature?.split("~")[0] !== REPAIR_SIGNATURE
+  ) {
+    return false;
+  }
+  job.state.lastFailureAlertAtMs = undefined;
+  job.state.lastFailureNotificationDeliveryStatus = "not-requested";
+  return true;
 }
 
 export function resolveFailureAlert(

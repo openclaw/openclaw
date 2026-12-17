@@ -118,6 +118,7 @@ export type CronServiceDeps = {
   storePath: string;
   cronEnabled: boolean;
   cronConfig?: CronConfig;
+  resolveCronConfig?: () => CronConfig;
   hostExecutionDisabled?: boolean;
   resolveUserTimezone?: () => string | undefined;
   isExecutionIdle?: (

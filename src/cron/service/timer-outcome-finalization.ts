@@ -10,7 +10,6 @@ import { cronRunResultEvent } from "../store/run-result.js";
 import type { CronJob } from "../types.js";
 import { needsCronTimerMaintenance } from "./jobs-scheduling.js";
 import { locked } from "./locked.js";
-import type { CronNotificationIntent } from "./notification-intents.js";
 import { clearManualCronJobActive, maybeNotifyManualIsolatedSetupTimeout } from "./ops-shared.js";
 import { wakeCronRunQueues } from "./run-queue-wake.js";
 import {
@@ -78,7 +77,7 @@ export async function finalizeCompletedCronRunOutcomes(
         snapshot: {
           nowMs: state.deps.nowMs(),
           defaultAgentId: state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
-          cronConfig: state.deps.cronConfig,
+          cronConfig: state.deps.resolveCronConfig?.() ?? state.deps.cronConfig,
           userTimezone: state.deps.resolveUserTimezone?.(),
           outcomes: outcomes.map(
             ({
@@ -120,10 +119,10 @@ export async function finalizeCompletedCronRunOutcomes(
         input,
       });
       committedSuccessfully = true;
-      const heldRepairs = new Map<string, CronNotificationIntent[]>();
+      const heldRepairs = new Map<string, string | undefined>();
       for (const outcome of outcomes) {
         if (outcome.executionSettlement) {
-          heldRepairs.set(outcome.jobId, []);
+          heldRepairs.set(outcome.jobId, undefined);
         }
       }
       if (heldRepairs.size > 0) {
@@ -131,14 +130,10 @@ export async function finalizeCompletedCronRunOutcomes(
           if (notification.kind === "failure-alert" && heldRepairs.has(notification.job.id)) {
             notification.skipRepairAfterPost = true;
           }
-          const held =
-            notification.kind === "failure-repair"
-              ? heldRepairs.get(notification.job.id)
-              : undefined;
-          if (!held) {
+          if (notification.kind !== "failure-repair" || !heldRepairs.has(notification.job.id)) {
             return true;
           }
-          held.push(notification);
+          heldRepairs.set(notification.job.id, notification.job.state.lastFailureNotificationId);
           return false;
         });
       }
@@ -174,6 +169,9 @@ export async function finalizeCompletedCronRunOutcomes(
               snapshot: {
                 ...input.snapshot,
                 receiptOnly: true,
+                nowMs: state.deps.nowMs(),
+                deferredRepairNotificationId: heldRepairs.get(outcome.jobId),
+                cronConfig: state.deps.resolveCronConfig?.() ?? state.deps.cronConfig,
                 reconcileSideEffects:
                   outcome.hadPotentialSideEffects !== true && hadPotentialSideEffects,
                 outcomes: [
@@ -197,24 +195,14 @@ export async function finalizeCompletedCronRunOutcomes(
             const current =
               state.handedOver === true ||
               (!state.stopped && state.lifecycleGeneration === lifecycleGeneration);
-            if (current) {
-              applyCronRuntimeRowsToState(state, settledResult.settledJobs ?? [], [], {
+            if (current && settledResult.changed) {
+              applyCronRuntimeRowsToState(state, settledResult.upsertedJobs, [], {
                 publish: false,
               });
-              if (settledResult.changed) {
-                noteLoadedCronStoreCommit(state, settlementRevision);
-                publishDurableNextRunChanges({ state, storeJobs: state.store?.jobs ?? [] });
-              }
+              noteLoadedCronStoreCommit(state, settlementRevision);
+              publishDurableNextRunChanges({ state, storeJobs: state.store?.jobs ?? [] });
             }
-            return current
-              ? [
-                  ...settledResult.notifications,
-                  ...(!hadPotentialSideEffects &&
-                  settledResult.settledJobs?.some((job) => job.id === outcome.jobId)
-                    ? (heldRepairs.get(outcome.jobId) ?? [])
-                    : []),
-                ]
-              : [];
+            return current ? settledResult.notifications : [];
           });
           wakeCronRunQueues(state);
           void runPostPersistCronNotifications(state, notifications).catch((error: unknown) => {
