@@ -124,7 +124,7 @@ export function loadMemorySourceFileState(params: {
   if (params.paths) {
     query = query.where("path", "in", sqliteStringSet(params.paths));
   }
-  const rows = executeSqliteQuerySync(params.db, query).rows;
+  const rows: MemorySourceFileStateRow[] = executeSqliteQuerySync(params.db, query).rows;
   if (!params.includeFileQuarantine || params.source !== "memory") {
     return rows;
   }
@@ -142,7 +142,10 @@ export function loadMemorySourceFileState(params: {
         .where("provenance.supersedes_key", "is", null),
     ).rows.map((row) => row.path),
   );
-  return rows.map((row) => ({ ...row, fileQuarantine: quarantined.has(row.path) }));
+  for (const row of rows) {
+    row.fileQuarantine = quarantined.has(row.path);
+  }
+  return rows;
 }
 
 export function refreshMemorySessionSourceState(

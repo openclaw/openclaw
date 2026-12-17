@@ -18,7 +18,7 @@ describe("memory search provenance enrichment", () => {
 
   it("repairs unchanged file quarantine metadata on restart without embedding again", async () => {
     const cfg = fixture.createConfig({ vectorEnabled: false });
-    using archive = vi
+    using _archive = vi
       .spyOn(memoryRuntime, "listHistoricalMemoryArtifactWrites")
       .mockResolvedValue([
         {
