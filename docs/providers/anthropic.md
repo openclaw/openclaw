@@ -501,9 +501,11 @@ earlier runtime context in its original user-side position. Tool loops, retries,
 and later turns append to that history instead of moving or replacing context.
 
 Workspace instructions, skills, and permission changes arrive as appended prompt
-updates. The transport chooses their supported role. Direct Anthropic API-key
-routes that support mid-conversation system messages use that channel for
-persistent prompt updates, not runtime facts. Other routes use user-role notes.
+updates, framed as OpenClaw runtime context. The transport chooses their
+supported role. Direct Anthropic API-key routes that support mid-conversation
+system messages use that channel for persistent prompt updates, not runtime
+facts. Other routes, including proxies, send them as separate user-role
+messages.
 
 Changing the provider, model, transport, or selected personal profile, or
 compacting the session, starts a new prefix series. After a Gateway restart,

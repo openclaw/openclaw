@@ -62,7 +62,6 @@ import { runCheckRelease, runPluginMaintenance } from "./release-commands.js";
 import {
   captureServingRelease,
   readReleaseSchemas,
-  ServingReleaseError,
   verifyServingRelease,
   type ServingRelease,
 } from "./serving-release.js";
@@ -116,6 +115,7 @@ export async function prepareUpdate(params: {
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
   acceptCapabilities?: boolean;
+  onProgress?: (record: UpdateRunRecord) => void;
 }): Promise<UpdateRunOutcome> {
   const timeoutMs = params.timeoutMs ?? PREPARE_DEADLINE_MS;
   const deadline = Date.now() + timeoutMs;
@@ -123,17 +123,22 @@ export async function prepareUpdate(params: {
   const env = params.env ?? process.env;
   const prefix = resolvePrefix(env);
   const node = params.node ?? process.execPath;
-  const recordStep = (step: UpdateRunStep) => recordUpdateRunStepAsync(params.runId, step, { env });
+  const recordStep = (step: UpdateRunStep) =>
+    recordUpdateRunStepAsync(params.runId, step, { env }).then((r) => r && params.onProgress?.(r));
   const recordPhase = (phase: UpdateRunPhase, patch: UpdateRunPhasePatch = {}) =>
-    recordUpdateRunPhaseAsync(params.runId, phase, patch, { env });
+    recordUpdateRunPhaseAsync(params.runId, phase, patch, { env }).then((record) => {
+      params.onProgress?.(record);
+      return record;
+    });
   const finishRun = (result: FinishUpdateRunInput) =>
     finishUpdateRunAsync(params.runId, result, { env });
   let serving: ServingRelease;
   let undoPinChannel = false;
   let supersededTrial: Trial | undefined;
+  const interrupted: FinishUpdateRunInput = { status: "failed", reason: "interrupted" };
   const interruptSuperseded = async (runId: string) => {
     if ((await getUpdateRunAsync(runId, { env }))?.status === "running") {
-      await finishUpdateRunAsync(runId, { status: "failed", reason: "interrupted" }, { env });
+      await finishUpdateRunAsync(runId, interrupted, { env });
     }
   };
   const maintainPlugins = async (root: string) => {
@@ -281,11 +286,7 @@ export async function prepareUpdate(params: {
           break;
         }
         for (const run of unfinished) {
-          await finishUpdateRunAsync(
-            run.runId,
-            { status: "failed", reason: "interrupted" },
-            { env },
-          );
+          await finishUpdateRunAsync(run.runId, interrupted, { env });
         }
       }
       const missingGit = await describeUnavailableMacosSystemGit(runCommandWithTimeout, {
@@ -383,6 +384,7 @@ export async function prepareUpdate(params: {
           (firstSwitch?.devTarget && resolveDevUpdateTargetRevision(firstSwitch.devTarget)),
         timeoutMs: remainingMs(),
         staging: staging.path,
+        npm: nodeNpm,
         onReplaySkipped: async (detail) => {
           await recordStep({ step: "prepare:local-replay", status: "completed", detail });
         },
@@ -451,11 +453,8 @@ export async function prepareUpdate(params: {
         }
       }
       const onStep = async (name: string, status: "in_progress" | "completed") => {
-        await recordStep({
-          step: `prepare:${name}`,
-          status,
-          ...(status === "in_progress" ? { startedAtMs: Date.now() } : { endedAtMs: Date.now() }),
-        });
+        const at = status === "in_progress" ? "startedAtMs" : "endedAtMs";
+        await recordStep({ step: `prepare:${name}`, status, [at]: Date.now() });
       };
       const prepared: PrepareResult =
         target.kind === "git"
@@ -594,7 +593,7 @@ export async function prepareUpdate(params: {
         warn: (message) => warnings.push(message),
       });
       if (target.kind === "git" && target.checkout !== runningRoot) {
-        await markForwarding(target.checkout, launcher, prefix);
+        await markForwarding(target.checkout, launcher, env);
       }
       if (warnings.length > 0) {
         await recordStep({
@@ -617,7 +616,7 @@ export async function prepareUpdate(params: {
       }
       if (frontend) {
         try {
-          await markForwarding(frontend.root, launcher, prefix);
+          await markForwarding(frontend.root, launcher, env);
         } catch (error) {
           await recordStep({
             step: "forwarding",
@@ -643,9 +642,7 @@ export async function prepareUpdate(params: {
             previous,
             version: prepared.version,
             buildId: prepared.buildId,
-            ...(params.acceptCapabilities !== undefined
-              ? { acceptCapabilities: params.acceptCapabilities }
-              : {}),
+            acceptCapabilities: params.acceptCapabilities,
           },
           prefix,
         );
@@ -658,10 +655,7 @@ export async function prepareUpdate(params: {
       if (superseded) {
         await interruptSuperseded(superseded);
       }
-      return {
-        status: "pending",
-        ...(firstSwitch ? { record } : {}),
-      };
+      return { status: "pending", record };
     } catch (error) {
       if (error instanceof UpdatePreMutationError) {
         return await fail(error.reason, error.message);
@@ -692,9 +686,6 @@ export async function prepareUpdate(params: {
       }
     }
   } catch (error) {
-    if (error instanceof ServingReleaseError) {
-      return await fail(error.reason, error.message);
-    }
     return await fail(
       "update-failed",
       "The update failed before anything changed. The current version is still running.",

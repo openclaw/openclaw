@@ -7,24 +7,12 @@ import { prepareOpenClawModelProfiles } from "../agents/model-profile.js";
 import type { ModelProfileSelection } from "../agents/model-profile.types.js";
 import { resolveBuiltInModelProfile } from "../agents/model-profiles/built-in.js";
 import { resolveCatalogOwnedModelCompat } from "../agents/model-thinking-compat.js";
+import * as claudeThinking from "../plugins/provider-claude-thinking.js";
 import { restoreProfileDefaultBindings } from "../plugins/provider-manifest-defaults.js";
 import type { ProviderDefaultThinkingPolicyContext } from "../plugins/provider-thinking.types.js";
 import type { ThinkingCatalogEntry, ThinkLevel } from "./thinking.shared.js";
 
 const mocks = vi.hoisted(() => ({ profile: vi.fn() }));
-vi.mock("../plugins/provider-manifest-defaults.generated.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../plugins/provider-manifest-defaults.generated.js")>()),
-  PROVIDER_MANIFEST_MODEL_DEFAULTS: [
-    {
-      profileId: "fixture/catalog-default",
-      pluginId: "fixture",
-      providerCatalogEntry: "catalog.ts",
-      provider: "fixture",
-      model: "model",
-      defaultThinkingLevel: "medium",
-    },
-  ],
-}));
 vi.mock("../plugins/provider-thinking.js", () => ({
   resolveEffectiveThinkingProfile: mocks.profile,
 }));
@@ -42,6 +30,7 @@ const {
   resolveThinkingDefaultForModel,
   resolveThinkingProfile,
   resolveThinkingSelectionForModel,
+  toThinkingCatalogEntry,
 } = await import("./thinking.js");
 
 beforeEach(() => {
@@ -252,6 +241,15 @@ describe("profile-owned catalog defaults", () => {
       levels: ["off", "minimal", "low", "medium", "high"],
       excluded: "medium",
       effective: "minimal",
+    },
+    {
+      provider: "xai",
+      model: "grok-4.5",
+      profileId: "openclaw/xai-grok-frontier",
+      level: "high" as const,
+      levels: ["low", "medium", "high"],
+      excluded: "high",
+      effective: "medium",
     },
     {
       provider: "zai",
@@ -646,6 +644,20 @@ describe("provider profiles", () => {
     ]);
   });
 
+  it("consults the Messages fallback only when the provider leaves reasoning unowned", () => {
+    const params = thinkingModel({ api: "anthropic-messages", reasoning: true });
+    const fallback = vi.spyOn(claudeThinking, "resolveClaudeThinkingProfile");
+    try {
+      mocks.profile.mockReturnValueOnce({ levels: [{ id: "low" }], defaultLevel: "low" });
+      expect(resolveThinkingProfile(params).defaultLevel).toBe("low");
+      expect(fallback).not.toHaveBeenCalled();
+      resolveThinkingProfile(params);
+      expect(fallback).toHaveBeenCalledTimes(1);
+    } finally {
+      fallback.mockRestore();
+    }
+  });
+
   it("preserves known-empty efforts while offering only host Ultra", () => {
     mocks.profile.mockReturnValue({ levels: [], defaultLevel: null });
     const params = {
@@ -927,6 +939,26 @@ describe("Ultra provider boundary", () => {
     });
     expect(resolveProviderThinkingLevel({ ...params, level: "ultra" })).toBe("max");
     expect(resolveThinkingSelectionForModel(params).requestedLevel).not.toBe("ultra");
+  });
+
+  it("lowers Ultra consistently when a model requires thinking without an effort ladder", () => {
+    const params = {
+      ...thinkingModel({ reasoning: false, compat: { thinkingRequired: true } }),
+      agentRuntime: "openclaw",
+    };
+    expect(resolveThinkingProfile(params).levels.map(({ id }) => id)).toContain("high");
+    expect(resolveProviderThinkingLevel({ ...params, level: "ultra" })).toBe("high");
+  });
+
+  it.each([
+    { adaptiveThinking: true },
+    { thinkingLevelLabels: { high: "thorough" } },
+    { thinkingRequired: false },
+  ])("preserves standalone catalog metadata through runtime projection %j", (compat) => {
+    const params = thinkingModel({ reasoning: true, compat });
+    const catalog = params.catalog.map(toThinkingCatalogEntry);
+    expect(catalog[0]?.compat).toBe(compat);
+    expect(resolveThinkingProfile({ ...params, catalog })).toEqual(resolveThinkingProfile(params));
   });
 
   it("boosts nonreasoning models only in the host harness", () => {

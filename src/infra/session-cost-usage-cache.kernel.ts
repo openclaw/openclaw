@@ -1,8 +1,13 @@
+import type { DatabaseSync } from "node:sqlite";
 import { sql, type ExpressionBuilder } from "kysely";
 import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../state/openclaw-agent-db.generated.js";
-import { hasSessionUsageTables } from "../state/openclaw-agent-session-usage-schema.js";
-import { tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
+import {
+  hasSessionUsageTables,
+  SESSION_USAGE_TABLES,
+  type UsageTablesDatabase,
+} from "../state/openclaw-agent-session-usage-schema.js";
+import { tableExists, tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import { chunkItems } from "../utils/chunk-items.js";
 import {
   executeSqliteQuerySync,
@@ -38,6 +43,7 @@ import type { SessionUsageRows } from "./session-cost-usage-rows.js";
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 import { SQLITE_BYTE_PAGE_ROWS, takeSqliteBytePage } from "./sqlite-byte-page.js";
 import { withSqliteDatabaseWriteScope } from "./sqlite-database-admission.js";
+import { refreshSqliteTableStatistics } from "./sqlite-planner-statistics.js";
 import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 
 const LEGACY_CACHE_SCOPE = "session-cost-usage";
@@ -47,7 +53,6 @@ const RETIRED_ROLLUP_SCOPES = [
   "session-cost-usage-rollup-v2",
   LEGACY_USAGE_COST_PARTITION_SCOPE,
 ];
-const SQLITE_MIGRATED_PARTITION_SCOPES = [USAGE_COST_PARTITION_SCOPE, USAGE_COST_QUARTER_SCOPE];
 const ROLLUP_PRUNE_BATCH_SIZE = 32;
 
 type AgentCacheDatabase = Pick<OpenClawAgentKyselyDatabase, "cache_entries"> & {
@@ -333,6 +338,41 @@ export function readSessionCostUsageRollupBodyInDatabase(
   ).rows[0];
 }
 
+function refreshUsagePruneEstimates(
+  db: DatabaseSync,
+  tables: readonly (keyof UsageTablesDatabase)[],
+): void {
+  if (!tableExists(db, "sqlite_stat1")) {
+    return;
+  }
+  const kysely = getNodeSqliteKysely<
+    UsageTablesDatabase & { sqlite_stat1: { tbl: string; stat: string | null } }
+  >(db);
+  const estimates = executeSqliteQuerySync(
+    db,
+    kysely
+      .selectFrom("sqlite_stat1")
+      .select("tbl")
+      .where("tbl", "in", tables)
+      .groupBy("tbl")
+      .having((eb) => eb.fn.max(eb.cast<number>("stat", "integer")), "=", 1),
+  ).rows;
+  const sample = 1000;
+  const grown = tables.filter(
+    (table) =>
+      estimates.some((row) => row.tbl === table) &&
+      executeSqliteQuerySync(
+        db,
+        kysely
+          .selectFrom(table)
+          .select(sql.lit(1).as("present"))
+          .limit(1)
+          .offset(sample - 1),
+      ).rows.length > 0,
+  );
+  refreshSqliteTableStatistics(db, grown);
+}
+
 export function pruneSessionCostUsageRollupsInDatabase(
   db: EngineConnection,
   existing: readonly SessionCostUsageRollupSnapshot[],
@@ -343,12 +383,16 @@ export function pruneSessionCostUsageRollupsInDatabase(
         .map((row) => row.key)
         .filter((key) => !parseSqliteSessionFileMarker(key));
       if (jsonlKeys.length > 0) {
+        refreshUsagePruneEstimates(db, SESSION_USAGE_TABLES);
         deleteSessionUsageSourcesInDatabase(db, jsonlKeys);
       }
       return;
     }
     const kysely = getNodeSqliteKysely<AgentCacheDatabase>(db);
     if (existing.length > 0) {
+      if (!isPostgresSqlConnection(db)) {
+        refreshUsagePruneEstimates(db, ["cache_entries"]);
+      }
       pruneSessionCostUsagePartitionsInDatabase(db, existing);
     }
     for (const batch of chunkItems(existing, ROLLUP_PRUNE_BATCH_SIZE)) {
@@ -416,17 +460,7 @@ function isRetiredSessionCostUsageCacheEntry(
   return eb.or([
     ...base,
     eb.and([
-      eb("scope", "=", ROLLUP_SCOPE),
-      eb.exists(
-        eb
-          .selectFrom("session_usage_sources as s")
-          .select("s.rollup_key")
-          .whereRef("s.rollup_key", "=", "cache_entries.key")
-          .where(hasValidReplacement),
-      ),
-    ]),
-    eb.and([
-      eb("scope", "in", SQLITE_MIGRATED_PARTITION_SCOPES),
+      eb("scope", "=", USAGE_COST_QUARTER_SCOPE),
       eb(
         eb.fn<string>("substr", [
           eb.ref("cache_entries.key"),

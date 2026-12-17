@@ -277,7 +277,10 @@ export function createFixture({ pendingPrompt = "hello", pendingImageCount = 1 }
           streamStrategy: "default",
         },
       },
-      systemPrompt: { runtimeInfo: { model: "model-1" } },
+      systemPrompt: {
+        runtimeInfo: { model: "model-1" },
+        promptCapabilityToolNames: new Set(["read"]),
+      },
       toolCatalog: {
         toolSearch: { compacted: false },
         toolSearchRunPlan: { capabilityToolNames: new Set(["read"]) },

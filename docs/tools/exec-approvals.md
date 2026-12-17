@@ -829,14 +829,13 @@ CLI: `openclaw approvals` supports gateway or node editing - see
 
 ## Approval flow
 
-When a prompt is required, the gateway broadcasts
-`exec.approval.requested` to operator clients. The Control UI and macOS
-app resolve it via `exec.approval.resolve`, then the gateway forwards the
-approved request to the node host.
+The Gateway broadcasts `exec.approval.requested` to operators. In Control UI chat,
+choose **Add a note** to guide the agent. **Deny** returns your note without
+running the command. **Allow once** runs the displayed command unchanged.
+The agent receives your note with the result and continues the same turn.
 
-To see which environment variables a command overrides, open **Request details**
-in the live Control UI approval prompt or expand the command on mobile.
-The details show variable names only. The approval remains bound to the exact values.
+**Request details** (expand on mobile) shows environment variable names only.
+Approval binds their exact values.
 
 An approval accepted before its prompt deadline remains valid during the
 Gateway's live handoff window. Crossing the prompt deadline during dispatch

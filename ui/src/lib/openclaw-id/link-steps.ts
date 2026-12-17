@@ -10,19 +10,19 @@ export type LinkStepState =
   | { state: "warning"; message: string }
   | { state: "failed"; message: string };
 
-export type LinkStepActions = {
+type LinkStepActions = {
   sign: () => Promise<void>;
   commit: () => Promise<OpenClawIdPublication | null>;
 };
 
-export type LinkStepMessages = {
+type LinkStepMessages = {
   notPublished: (publication: OpenClawIdPublication | null) => string;
 };
 
 const RELAY_CHECK_INTERVAL_MS = 2_000;
 const RELAY_GRACE_MS = 30_000;
 
-export type RelayWatch = {
+type RelayWatch = {
   relayOnline: () => Promise<boolean>;
   sleep: (ms: number) => Promise<void>;
   active: () => boolean;

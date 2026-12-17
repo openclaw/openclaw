@@ -495,7 +495,7 @@ OpenClaw supports three "snapshot" styles:
   also expose `newElements`, and add a count footer when the value is nonzero.
   Structured `--format aria` snapshots with `axN` refs do not use delta markers.
 - Contributors: the raw-CDP fallback path has a Docker proof lane, described in
-  [Docker test suites](/reference/test/docker).
+  [Docker test suites](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/docker.md).
 
 Ref behavior:
 
