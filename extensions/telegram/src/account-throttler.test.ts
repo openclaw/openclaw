@@ -350,9 +350,11 @@ it.each([-100123, 456])(
     const lookup = runTelegramDirectoryRead(() => api.getChat(parent)).catch(blocked);
     finishClock(60_000, () => Promise.allSettled([...writes, lookup]));
     await tick(9_000);
-    expect.soft(blocked).toHaveBeenCalledWith(
-      expect.objectContaining({ message: expect.stringMatching(/topic lookup is busy.*Retry/) }),
-    );
+    expect
+      .soft(blocked)
+      .toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringMatching(/topic lookup is busy.*Retry/) }),
+      );
     await tick(11_000);
     await Promise.all([...writes, lookup]);
     expect(sent.map(({ text }) => text)).toEqual(messages);

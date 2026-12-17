@@ -2287,7 +2287,9 @@ describe("Telegram registered action authority and input contracts", () => {
     await expect(
       invoke("thread-list", {}, { ...current, requesterSenderId: "999" }),
     ).rejects.toThrow(/group policy/);
-    await expect(invoke("read", {}, current)).rejects.toThrow(/authenticated current group session.*exact topic/);
+    await expect(invoke("read", {}, current)).rejects.toThrow(
+      /authenticated current group session.*exact topic/,
+    );
     expect(requests).toEqual([]);
   });
 
@@ -2398,7 +2400,9 @@ describe("Telegram registered action authority and input contracts", () => {
       threads: [expect.objectContaining({ target: "456:topic:77", threadId: "77" })],
     });
     for (const args of [{ threadId: "78" }, { target: "457" }, { to: "456:topic:78" }]) {
-      await expect(invoke("thread-list", args, current)).rejects.toThrow(/exact topic.*Omit the target to list the current topic/);
+      await expect(invoke("thread-list", args, current)).rejects.toThrow(
+        /exact topic.*Omit the target to list the current topic/,
+      );
     }
     await expect(invoke("thread-list", {}, { ...current, accountId: "other" })).rejects.toThrow(
       /exact topic/,

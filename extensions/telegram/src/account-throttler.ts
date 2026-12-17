@@ -518,14 +518,18 @@ class GroupRequestScheduler {
       }
       if (directoryRead) {
         const { signal } = directoryRead;
-        signal.addEventListener("abort", () => {
-          const queue = this.lanes.get(laneKey);
-          const index = queue?.indexOf(request) ?? -1;
-          if (queue && index !== -1) {
-            queue.splice(index, 1);
-            reject(directoryTimeoutError());
-          }
-        }, { once: true });
+        signal.addEventListener(
+          "abort",
+          () => {
+            const queue = this.lanes.get(laneKey);
+            const index = queue?.indexOf(request) ?? -1;
+            if (queue && index !== -1) {
+              queue.splice(index, 1);
+              reject(directoryTimeoutError());
+            }
+          },
+          { once: true },
+        );
       }
       this.wakeBlockedDrain?.();
       this.start();
