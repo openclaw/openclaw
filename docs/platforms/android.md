@@ -186,7 +186,7 @@ openclaw gateway call node.list --params "{}"
 
 ## Chat
 
-Open **Home** from the sidebar's **Pages** menu, or select a session in the sidebar. The sidebar defaults to **Home → Threads → Skills → Overview**; use the pencil beside **Pages** to open or pin Agents, Automations, Usage, Skills, Skill Workshop, Dreaming, Terminal, or Desktop.
+Open **Home** from the sidebar's **Pages** menu, or select a session in the sidebar. The sidebar defaults to **Home → Threads → Skills → Overview**; use the pencil beside **Pages** to open or pin Agents, Automations, Usage, Skills, Skill Workshop, Terminal, or Desktop.
 
 - **Send**: `chat.send`. While the agent is working you can send more text; the Gateway applies the [queue mode](/concepts/queue). An active run with no draft shows Stop.
 - **Offline queue**: every send is saved to a per-Gateway outbox first and delivered in order on reconnect. The queue holds 50 messages and 48 MB of attachments per Gateway; unsent rows expire after 48 hours. Uncertain outcomes show **Retry** and **Delete** instead of resending automatically. **Delete** does not undo a message the Gateway already accepted.

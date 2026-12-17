@@ -537,7 +537,6 @@ describe("scripts/lib/docker-e2e-plan", () => {
       ["upgrade-survivor", "e2e/upgrade-survivor-docker.sh"],
       ["published-upgrade-survivor", "e2e/upgrade-survivor-docker.sh"],
       ["package-installed-recovery-older-runtime", "e2e/upgrade-survivor-docker.sh"],
-      ["dreaming-cron-doctor", "e2e/upgrade-survivor-docker.sh"],
       ["root-managed-vps-upgrade", "e2e/upgrade-survivor-docker.sh"],
       ["update-migration", "e2e/upgrade-survivor-docker.sh"],
     ]);
@@ -953,7 +952,6 @@ describe("scripts/lib/docker-e2e-plan", () => {
 
   it.each([
     { scenario: "projects-startup-migration", baselines: ["2026.9.4"] },
-    { scenario: "dreaming-cron-doctor", baselines: ["2026.9.6"] },
     { scenario: "cron-owner-doctor", baselines: ["2026.9.4", "2026.9.7"] },
     {
       scenario: "cron-requester-admission",

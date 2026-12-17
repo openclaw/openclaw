@@ -9,9 +9,9 @@ import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import { captureMemoryMutationAuthority } from "./memory-mutation-authority.js";
 
 const MEMORY_CORE_PLUGIN_ID = "memory-core";
-export const DREAMING_DAILY_INGESTION_NAMESPACE = "dreaming-daily-ingestion";
-export const DREAMING_SESSION_INGESTION_FILES_NAMESPACE = "dreaming-session-ingestion-files";
-export const DREAMING_SESSION_INGESTION_SEEN_NAMESPACE = "dreaming-session-ingestion-seen";
+export const SESSION_EVIDENCE_NAMESPACE = "memory-session-lineage";
+export const SESSION_BACKFILL_FILES_NAMESPACE = "session-backfill-files";
+export const SESSION_BACKFILL_SEEN_NAMESPACE = "session-backfill-seen";
 export const SESSION_BACKFILL_REWIND_NAMESPACE = "session-backfill-rewind";
 export const DREAMING_MEMORY_BACKUP_NAMESPACE = "dreaming-memory-backups";
 export const SHORT_TERM_RECALL_NAMESPACE = "short-term-recall";
@@ -50,17 +50,17 @@ type WriteMemoryCoreWorkspaceEntriesParams<T> = MemoryCoreWorkspaceParams & {
 type WriteMemoryCoreWorkspaceEntryParams<T> = MemoryCoreWorkspaceParams &
   MemoryCoreWorkspaceEntry<T>;
 
-const dreamingState = createPluginRuntimeStore<MemoryCoreOpenKeyedStore>({
-  key: "memory-core:dreaming-state",
-  errorMessage: "memory-core dreaming SQLite state store is not configured",
+const memoryState = createPluginRuntimeStore<MemoryCoreOpenKeyedStore>({
+  key: "memory-core:workspace-state",
+  errorMessage: "memory-core SQLite state store is not configured",
 });
 
-export const configureMemoryCoreDreamingState = dreamingState.setRuntime;
+export const configureMemoryCoreState = memoryState.setRuntime;
 
 export function openMemoryCoreStateStore<T>(
   options: OpenKeyedStoreOptions,
 ): PluginStateKeyedStore<T> {
-  const store = dreamingState.getRuntime()<T>(options);
+  const store = memoryState.getRuntime()<T>(options);
   const assertCurrent = captureMemoryMutationAuthority();
   if (!assertCurrent) {
     return store;
@@ -94,6 +94,7 @@ export function openWorkspaceStore<T>(namespace: string): PluginStateKeyedStore<
   return openMemoryCoreStateStore<WorkspaceValue<T>>({
     namespace,
     maxEntries: DREAMING_WORKSPACE_STATE_MAX_ENTRIES,
+    ...(namespace === SESSION_EVIDENCE_NAMESPACE ? { overflowPolicy: "reject-new" as const } : {}),
   });
 }
 

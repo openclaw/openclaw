@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import { markInboundContextLabel } from "../auto-reply/reply/inbound-context-marker.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
-import { promptCacheHitRate } from "../shared/prompt-cache-hit-rate.js";
+import { latestRunCacheHitRate, promptCacheHitRate } from "../shared/prompt-cache-hit-rate.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { refreshCostUsageCacheForAgent } from "./session-cost-usage-aggregation.js";
@@ -184,6 +184,35 @@ it("counts only measured turns; a turn with unknown usage still counts as a mess
     messageCounts: { assistant: 3, errors: 2 },
   });
   expect(summary).not.toHaveProperty("usageReport");
+});
+
+it.each([
+  [undefined, 0.9],
+  [0, 0.45],
+] as const)("keeps fallback cache coverage for cacheRead=%s", async (cacheRead, expected) => {
+  const sessionFile = path.join(sessionsDir, "fallback.jsonl");
+  const turn = [
+    user("2026-02-06T12:00:00Z", "hello"),
+    assistant(
+      "2026-02-06T12:00:01Z",
+      { input: 100, cacheRead: 900, cost: { total: 0.01 } },
+      { provider: "fixture", model: "primary" },
+    ),
+    transcriptEntry("2026-02-06T12:00:02Z", {
+      role: "assistant",
+      openclawDeliveryMirror: { kind: "model-fallback" },
+    }),
+    assistant(
+      "2026-02-06T12:00:03Z",
+      { input: 900, cacheWrite: 100, cacheRead, cost: { total: 0.02 } },
+      { provider: "fixture", model: "backup" },
+    ),
+  ];
+  await writeEntries(sessionFile, [{ type: "session", version: 1, id: "fallback" }, ...turn]);
+  expect(latestRunCacheHitRate(turn.map((row) => row.message))).toBe(expected);
+  const summary = expectDefined(await readSummary({ sessionFile }), "summary");
+  expect(summary.totalTokens).toBe(2_000);
+  expect(promptCacheHitRate(summary)).toBe(expected);
 });
 
 it("tracks input whose cache use the provider did not report", async () => {
