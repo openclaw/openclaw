@@ -39,19 +39,27 @@ import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db
 import { createSuiteTempRootTracker } from "../../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
+import { VERSION } from "../../version.js";
 import { writeFixtureJson } from "../cli-fixtures.test-support.js";
 import { quoteCliArg } from "../quote-cli-arg.js";
 import * as shared from "./shared.js";
+import { createUpdateCliBaseSnapshot } from "./update-cli-config.test-support.js";
 import { reportPreMutationUpdateResult } from "./update-command-admission-report.js";
+import { convergeUpdatePlugins } from "./update-command-convergence.js";
 import * as doctorChild from "./update-command-doctor-child.js";
 import { withUpdateCommandExecutor } from "./update-command-executor.js";
 import { resultFixture } from "./update-command-fixtures.test-support.js";
+import * as freshDoctor from "./update-command-fresh-doctor.js";
 import { updateGitInstall } from "./update-command-git.js";
 import { createPackageUpdateActivationOptions } from "./update-command-package-activation.js";
 import * as packageUpdate from "./update-command-package.js";
 import { runPackageInstallUpdate, stagePackageInstallUpdate } from "./update-command-package.js";
+import { createPostCorePluginUpdateResult } from "./update-command-plugins-internals.js";
 import { UpdateCommandFailure, UnreportedUpdateAdmissionOutcome } from "./update-command-result.js";
+import * as resume from "./update-command-resume.js";
 import { resolvePackageRuntimePreflight } from "./update-command-runtime-preflight.js";
+import * as sourceRuntime from "./update-command-runtime.js";
+import { prepareUpdateCommandTerminalResult } from "./update-command-terminal.js";
 import { resolveUpdateResultNextAction } from "./update-recovery-guidance.js";
 
 let base: string;
@@ -401,10 +409,16 @@ it.each([
 
 it.skipIf(process.platform === "win32" || process.platform === "freebsd").each([
   { admission: "candidate", pauseBeforeVerification: true, runtime: "PATH" },
+  {
+    admission: "forced equal artifact",
+    pauseBeforeVerification: true,
+    runtime: "PATH",
+    force: true,
+  },
   { admission: "fresh profile", pauseBeforeVerification: false, runtime: "absolute" },
 ])(
   "journals the resumed $admission package publication and retires its verified rollback",
-  async ({ pauseBeforeVerification, runtime }) => {
+  async ({ pauseBeforeVerification, runtime, force }) => {
     const fixtures = createPackageActivationLifetimeFixture();
     const { root: activationBase } = fixtures.setup();
     try {
@@ -413,7 +427,11 @@ it.skipIf(process.platform === "win32" || process.platform === "freebsd").each([
         root,
         launcher,
         expectOriginal,
-      } = await packageFixture(activationBase, "2.0.0");
+      } = await packageFixture(
+        activationBase,
+        "2.0.0",
+        force ? { installedVersion: "2.0.0", buildId: "equal" } : {},
+      );
       const runtimeDir = path.join(activationBase, "runtime");
       const runtimePath = path.join(runtimeDir, process.versions.bun ? "bun" : "node");
       await fs.mkdir(runtimeDir);
@@ -425,6 +443,9 @@ it.skipIf(process.platform === "win32" || process.platform === "freebsd").each([
       vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
       const params = {
         ...defaults,
+        ...(force
+          ? { tag: path.join(activationBase, "candidate.tgz"), requirePackageReplacement: true }
+          : {}),
         installEnv: env,
         managedServiceEnv: env,
       };
@@ -466,6 +487,7 @@ it.skipIf(process.platform === "win32" || process.platform === "freebsd").each([
               status: "ok",
               after: { version: "2.0.0" },
             });
+            expect(result).not.toHaveProperty("coreDisposition");
             expect(readPackageActivationReceipt(root)).toMatchObject({
               phase: "publication-complete",
               installKey: root,
@@ -487,6 +509,106 @@ it.skipIf(process.platform === "win32" || process.platform === "freebsd").each([
       }
     } finally {
       await fixtures.lifetime.cleanup();
+    }
+  },
+);
+
+it.each(["ok", "warning"] as const)(
+  "reports a verified retained artifact through %s plugin maintenance",
+  async (pluginStatus) => {
+    const identity = { version: "1.0.0", buildId: "same-build" };
+    const { params, root, expectOriginal } = await packageFixture(base, identity.version, identity);
+    const tag = path.join(base, "candidate.tgz");
+    const result = await runPackageInstallUpdate({ ...params, tag });
+    expect(result).toMatchObject({
+      status: "skipped",
+      reason: "already-current",
+      before: identity,
+      after: identity,
+    });
+    const configSnapshot = createUpdateCliBaseSnapshot({});
+    const pluginUpdate = createPostCorePluginUpdateResult({
+      status: pluginStatus,
+      changed: true,
+      warnings:
+        pluginStatus === "ok"
+          ? []
+          : [
+              {
+                reason: "doctor-advisory",
+                message: "Optional plugin needs attention",
+                guidance: [],
+              },
+            ],
+    });
+    vi.spyOn(resume, "convergePostCoreUpdatePlugins").mockResolvedValue({
+      pluginUpdate,
+      configSnapshot,
+    });
+    vi.spyOn(freshDoctor, "completePostCorePluginUpdate").mockResolvedValue({
+      pluginUpdate,
+      configSnapshot,
+    });
+    vi.spyOn(shared, "readPackageVersion").mockResolvedValue(VERSION);
+    vi.spyOn(sourceRuntime, "completeSourceUpdateRuntime").mockResolvedValue({ changed: false });
+    const { resultWithPostUpdate } = await convergeUpdatePlugins({
+      root,
+      result,
+      coreAlreadyCurrent: true,
+      configSnapshot,
+      installKindChanged: false,
+      requestedChannel: null,
+      storedChannel: null,
+      channel: "stable",
+      downgradeRisk: false,
+      opts: { json: true },
+      preUpdatePluginInstallRecords: {},
+      startedAt: Date.now(),
+      updateStepTimeoutMs: 5000,
+    });
+    const env = { OPENCLAW_STATE_DIR: path.join(base, "state") };
+    const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    try {
+      const publish = async (input: UpdateRunResult, rolledBack = false) => {
+        const run = {
+          runId: createUpdateRun(
+            { trigger: "cli", target: { kind: "package", tag, version: identity.version } },
+            { env },
+          ).runId,
+          env,
+        };
+        const emit = await prepareUpdateCommandTerminalResult(
+          { opts: { json: true, run }, coreAlreadyCurrent: true },
+          input,
+          { rolledBack },
+        );
+        await emit();
+        return output.mock.lastCall?.[0];
+      };
+      const receipt = await publish(resultWithPostUpdate);
+      expect(receipt).toMatchObject({
+        status: "ok",
+        before: identity,
+        after: identity,
+        postUpdate: { plugins: { status: pluginStatus, changed: true } },
+        reportPath: expect.any(String),
+        run: { phase: "finished", status: "succeeded", before: identity, after: identity },
+      });
+      expect(receipt).not.toHaveProperty("reason");
+      expect(receipt).toHaveProperty("coreDisposition", "already-current");
+      expect(
+        await publish({ ...resultWithPostUpdate, status: "error", reason: "post-update-plugins" }),
+      ).not.toHaveProperty("coreDisposition");
+      expect(await publish(resultWithPostUpdate, true)).not.toHaveProperty("coreDisposition");
+      expect(
+        await publish({
+          ...resultWithPostUpdate,
+          rollbackOutcome: { status: "succeeded", reason: "restored" },
+        }),
+      ).not.toHaveProperty("coreDisposition");
+      await expectOriginal();
+    } finally {
+      closeOpenClawStateDatabaseForTest();
     }
   },
 );
