@@ -169,7 +169,7 @@ action. Continue independent authorized work; do not repeatedly retry missing
 authority, skip checks, or claim that dispatch completed the release.
 
 When the operator sets a publication target, forecast it at kickoff and update
-it at each material change. Name the milestone and UTC target (and outer limit
+it at each material change. Name the milestone and target (and outer limit
 if different). For each remaining gate through that milestone, give its state
 and remaining time from the live run or comparable attempts. Include queues,
 approvals, publication and verification as applicable. Add sequential waits;
