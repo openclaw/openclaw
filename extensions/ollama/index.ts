@@ -3,6 +3,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeMethod, createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { MemoryEmbeddingProviderAdapter } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import { splitTrailingAuthProfile } from "openclaw/plugin-sdk/model-ref-parse";
+import { asPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import { resolvePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-runtime";
 import {
   definePluginEntry,
@@ -59,6 +60,7 @@ import {
 } from "./src/discovery-shared.js";
 import { ollamaMediaUnderstandingProvider } from "./src/media-understanding-provider.js";
 import { formatOllamaModelPullHint } from "./src/model-errors.js";
+import { normalizeOllamaWireModelId } from "./src/model-id.js";
 import {
   createLazyOllamaNodeHostCommands,
   createLazyOllamaNodeInferenceTool,
@@ -73,7 +75,7 @@ import {
   capLocalOllamaProviderContext,
   fetchOllamaModels,
   fetchLoadedOllamaModelNames,
-  hasOllamaModelShowInfo,
+  hasOllamaChatModelShowInfo,
   isOllamaCloudModel,
   queryOllamaModelShowInfo,
   resolveOllamaApiBase,
@@ -82,6 +84,7 @@ import {
 import { registerOllamaPullGatewayMethods } from "./src/pull-gateway.js";
 import {
   buildAppGuidedOllamaModel,
+  createOllamaSetupModelLookup,
   findAvailableOllamaModelName,
   orderPreferredOllamaModelIds,
 } from "./src/setup-model-selection.js";
@@ -111,6 +114,7 @@ const lazyOllamaMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapter =
   defaultModel: DEFAULT_OLLAMA_EMBEDDING_MODEL,
   transport: "remote",
   authProviderId: OLLAMA_PROVIDER_ID,
+  resolveIndexModel: normalizeOllamaWireModelId,
   create: async (options) =>
     await (await loadOllamaMemoryEmbeddingProviderAdapter()).create(options),
 };
@@ -196,11 +200,8 @@ async function discoverAppGuidedOllamaModel(
     return null;
   }
   const configuredModels = connection.existing?.models ?? [];
-  const requestedConfiguredModel = requestedModelId
-    ? configuredModels.find(
-        (candidate) => findAvailableOllamaModelName(candidate.id, [requestedModelId]) !== undefined,
-      )
-    : undefined;
+  const configuredModel = createOllamaSetupModelLookup(configuredModels, connection.baseUrl);
+  const requestedConfiguredModel = requestedModelId ? configuredModel(requestedModelId) : undefined;
   const requestOptions = {
     ...connection.discoveryAccess,
     ...(ctx.signal ? { signal: ctx.signal } : {}),
@@ -249,7 +250,9 @@ async function discoverAppGuidedOllamaModel(
       },
       showInfo,
       configuredCloudModel,
-      configuredMaxTokens: requestedConfiguredModel?.maxTokens,
+      configuredModel: configuredModel(candidateId),
+      providerApi: connection.existing?.api,
+      providerMaxTokens: connection.existing?.maxTokens,
     });
     if (model) {
       break;
@@ -377,7 +380,7 @@ async function buildOllamaCloudProvider(apiKey?: string): Promise<ModelProviderC
     OLLAMA_GLM52_CLOUD_MODEL_ID,
     { apiKey },
   );
-  if (!hasOllamaModelShowInfo(showInfo)) {
+  if (!hasOllamaChatModelShowInfo(showInfo)) {
     return discovered;
   }
   const defaultModel = OLLAMA_CLOUD_DEFAULT_MODELS.find(
@@ -419,7 +422,7 @@ async function resolveRequestedDynamicOllamaModel(params: {
         }
       : {}),
   });
-  if (!hasOllamaModelShowInfo(showInfo)) {
+  if (!hasOllamaChatModelShowInfo(showInfo)) {
     return undefined;
   }
   const definition = buildOllamaModelDefinition(
@@ -592,6 +595,31 @@ const createOllamaSharedProviderHooks = (api: OpenClawPluginApi) =>
   ({
     ...buildProviderToolCompatFamilyHooks("llamacpp-gbnf"),
     supportsSystemPromptCacheBoundary: true,
+    async resolveRequestOutputTokens(model, options) {
+      if (model.api !== "ollama") {
+        return undefined;
+      }
+      const { resolveOllamaModelOptions, resolveOllamaRequestFormat } =
+        await import("./src/stream.runtime.js");
+      const { num_predict, num_ctx } = resolveOllamaModelOptions(model, options.maxTokens);
+      const { format, omitsResponseFormat } = resolveOllamaRequestFormat(
+        model,
+        Boolean(options.hasTools),
+      );
+      const maxTokens =
+        typeof format === "object" && format !== null
+          ? null
+          : (asPositiveFiniteNumber(num_predict) ?? null);
+      const contextWindow = asPositiveFiniteNumber(num_ctx);
+      if (omitsResponseFormat) {
+        return {
+          maxTokens,
+          contextWindow,
+          omitsResponseFormat,
+        };
+      }
+      return contextWindow === undefined ? maxTokens : { maxTokens, contextWindow };
+    },
     createStreamFn: ({ config, model, provider }) => {
       if (model.api !== "ollama") {
         return undefined;

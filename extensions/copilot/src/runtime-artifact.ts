@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
-import type { StdioRuntimeConnection } from "@github/copilot-sdk";
+import type { SpawnedStdioRuntimeConnection } from "@microsoft/copilot-sdk";
 import type { AgentHarnessRuntimeArtifactBinding } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { fingerprintCopilotPackage, loadCopilotSdkWithIdentity } from "./sdk-loader.js";
@@ -36,7 +36,7 @@ async function resolveRuntimePackage(entryPath: string, packageName: string): Pr
 
 export async function captureCopilotRuntimeArtifact(env: NodeJS.ProcessEnv = process.env): Promise<{
   binding: AgentHarnessRuntimeArtifactBinding;
-  connection: StdioRuntimeConnection;
+  connection: SpawnedStdioRuntimeConnection;
 }> {
   const defaultConnection = process.env.COPILOT_SDK_DEFAULT_CONNECTION;
   if (defaultConnection && defaultConnection.toLowerCase() !== "stdio") {
@@ -49,7 +49,7 @@ export async function captureCopilotRuntimeArtifact(env: NodeJS.ProcessEnv = pro
     );
   }
   const platform = runtimePlatform();
-  const packageName = `@github/copilot-sdk-${platform}`;
+  const packageName = `@microsoft/copilot-sdk-${platform}`;
   const packageRoot = await resolveRuntimePackage(identity.entryPath, packageName);
   const executable = await fs.realpath(
     path.join(
@@ -72,7 +72,7 @@ export async function captureCopilotRuntimeArtifact(env: NodeJS.ProcessEnv = pro
     .digest("hex");
   return {
     binding: { id, fingerprint },
-    connection: sdk.RuntimeConnection.forStdio({ path: executable }),
+    connection: sdk.RuntimeConnection.forSpawnedStdio({ path: executable }),
   };
 }
 

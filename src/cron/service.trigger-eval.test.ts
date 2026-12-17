@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { operatorRecoverySnapshotFixture } from "../gateway/server/client-fixtures.test-support.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
@@ -566,28 +566,34 @@ describe("cron trigger evaluation", () => {
       { schedule: { kind: "every", everyMs: 30_000 } },
       source === "renew" ? { operatorSource } : undefined,
     );
-    const schedule = { kind: "every", everyMs: 45_000 } as const;
     const labels = { displayName: "Build ready", description: "Notify once" };
-    const current = pending.h.cron.getJob(pending.jobId)!;
-    const updated = await pending.h.cron.update(
-      pending.jobId,
-      { enabled: true, delivery: { mode: "none" }, schedule, ...labels },
-      {
-        operatorSource: {
-          ...operatorSource,
-          sourceRunId: "browser-save",
-          snapshot: { ...operatorSource.snapshot, modelPolicy: undefined },
+    for (const everyMs of source === "renew" ? [45_000, 60_000] : [45_000]) {
+      const schedule = { kind: "every", everyMs } as const;
+      const current = pending.h.cron.getJob(pending.jobId)!;
+      const sourceRunId = `browser-save-${everyMs}`;
+      const updated = await pending.h.cron.update(
+        pending.jobId,
+        { enabled: true, delivery: { mode: "none" }, schedule, ...labels },
+        {
+          operatorSource: {
+            ...operatorSource,
+            sourceRunId,
+            snapshot: { ...operatorSource.snapshot, modelPolicy: undefined },
+          },
+          operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
+            ...current,
+            schedule,
+          }),
         },
-        operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
-          ...current,
-          schedule,
-        }),
-      },
-    );
-    expect(updated.operatorSource?.source.sourceRunId).toBe("browser-save");
+      );
+      expect(updated.operatorSource?.source.sourceRunId).toBe(sourceRunId);
+    }
     await finishWatcherRun({ ...pending, recover: false });
     const job = pending.h.cron.getJob(pending.jobId);
-    expect(job).toMatchObject({ ...labels, schedule });
+    expect(job).toMatchObject({
+      ...labels,
+      schedule: { kind: "every", everyMs: source === "renew" ? 60_000 : 45_000 },
+    });
     expect(job?.enabled).toBe(false);
     expect(job?.state.nextRunAtMs).toBeUndefined();
   });
@@ -761,6 +767,7 @@ describe("cron trigger evaluation", () => {
     await h.cron.update(jobId, { payload: { kind: "agentTurn", message: "different task" } });
     await h.cron.update(jobId, { payload: { kind: "agentTurn", model: "fixture/new" } });
     await h.cron.update(jobId, { payload: { kind: "agentTurn", message: "base message" } });
+    await h.cron.update(jobId, { schedule: { kind: "every", everyMs: 120_000 } });
     await finishWatcherRun({ ...pending, recover: false });
     const saved = await readStoredJob(h.storePath, jobId);
     expect(saved).toMatchObject({ enabled: true, state: { lastRunStatus: "ok" } });
@@ -770,7 +777,7 @@ describe("cron trigger evaluation", () => {
   it.each([
     ["before", "model", false],
     ["after", "model", false],
-    ["replacement", "model", true],
+    ["repeated", "model", false],
     ["before", "primary", true],
     ["after", "primary", true],
     ["before", "failure", false],
@@ -826,7 +833,7 @@ describe("cron trigger evaluation", () => {
   async function finishAfterEdit(
     pending: Awaited<ReturnType<typeof pendingWatcher>>,
     patch:
-      | Pick<CronJobCreate, "schedule">
+      | Pick<CronJobCreate, "schedule" | "state">
       | Pick<CronJobCreate, "delivery">
       | Pick<CronJobCreate, "payload">
       | Pick<CronJobCreate, "pacing">,
@@ -851,14 +858,25 @@ describe("cron trigger evaluation", () => {
     return saved;
   }
 
-  it.each(["interval", "pacing"] as const)(
-    "keeps legacy scoped-source attachment limited to interval edits (%s)",
+  it.each(["interval", "anchored interval", "repeated interval", "pacing"] as const)(
+    "keeps legacy scoped-source attachment limited to one interval-only edit (%s)",
     async (edit) => {
       const pending = await pendingWatcher({ schedule: { kind: "every", everyMs: 60_000 } });
+      if (edit === "repeated interval") {
+        await pending.h.cron.update(pending.jobId, {
+          schedule: { kind: "every", everyMs: 75_000 },
+        });
+      }
       const patch =
-        edit === "interval"
-          ? { schedule: { kind: "every" as const, everyMs: 90_000 } }
-          : { pacing: { min: "30s", max: "5m" } };
+        edit === "pacing"
+          ? { pacing: { min: "30s", max: "5m" } }
+          : {
+              schedule: {
+                kind: "every" as const,
+                everyMs: 90_000,
+                ...(edit === "anchored interval" ? { anchorMs: 0 } : {}),
+              },
+            };
       const scoped = {
         ...writeSource,
         snapshot: {
@@ -867,8 +885,8 @@ describe("cron trigger evaluation", () => {
         },
       };
       const saved = await finishAfterEdit(pending, patch, scoped);
-      expect(saved.enabled).toBe(edit === "pacing");
-      if (edit === "pacing") {
+      expect(saved.enabled).toBe(edit !== "interval");
+      if (edit !== "interval") {
         expect(saved.state.nextRunAtMs).toBeGreaterThan(Date.now());
       } else {
         expect(saved.state.nextRunAtMs).toBeUndefined();
@@ -876,29 +894,52 @@ describe("cron trigger evaluation", () => {
     },
   );
 
-  async function expectOneCommandAfterCronEdit(options: CronAddOptions) {
+  async function expectOneCommandAfterScheduleEdit(
+    options: CronAddOptions,
+    schedule: CronJobCreate["schedule"] = {
+      kind: "cron",
+      expr: "*/2 * * * * *",
+      staggerMs: 0,
+    },
+  ) {
     const pending = await pendingWatcher(
-      { payload: { kind: "command", argv: ["check"] } },
+      {
+        schedule: { kind: "cron", expr: "* * * * *" },
+        payload: { kind: "command", argv: ["check"] },
+      },
       options,
     );
-    const saved = await finishAfterEdit(pending, {
-      schedule: { kind: "cron", expr: "*/2 * * * * *", staggerMs: 0 },
-    });
+    const renewed = {
+      ...writeSource,
+      snapshot: {
+        ...writeSource.snapshot,
+        scopes: ["operator.write", "operator.cron"],
+      },
+    };
+    const saved = await finishAfterEdit(pending, { schedule, state: {} }, renewed);
     expect(saved.enabled).toBe(false);
     expect(saved.state.nextRunAtMs).toBeUndefined();
     vi.setSystemTime(Date.now() + 30_000);
     expect(await pending.h.cron.run(saved.id, "due")).toMatchObject({ ran: false });
   }
 
-  it("does not repeat a successful once command after a cron expression edit", async () => {
-    await expectOneCommandAfterCronEdit({
-      operatorSource: writeSource,
-      directGatewayCapture: true,
-    });
+  it.each<[string, CronJobCreate["schedule"]]>([
+    ["expression", { kind: "cron", expr: "*/2 * * * * *", staggerMs: 0 }],
+    ["exact timing", { kind: "cron", expr: "* * * * *", staggerMs: 0 }],
+    [
+      "time zone and stagger",
+      { kind: "cron", expr: "* * * * *", tz: "Europe/Paris", staggerMs: 15_000 },
+    ],
+    ["anchored interval", { kind: "every", everyMs: 120_000, anchorMs: 0 }],
+  ])("does not repeat a successful once command after a %s edit", async (_name, schedule) => {
+    await expectOneCommandAfterScheduleEdit(
+      { operatorSource: writeSource, directGatewayCapture: true },
+      schedule,
+    );
   });
 
   it("disarms a pre-upgrade watcher after the same client edits its cron expression", async () => {
-    await expectOneCommandAfterCronEdit({ operatorSource: writeSource });
+    await expectOneCommandAfterScheduleEdit({ operatorSource: writeSource });
   });
 
   const delivery = { mode: "announce", channel: "matrix", to: "old-room" } as const;
@@ -1202,6 +1243,10 @@ describe("cron trigger save checks", () => {
     const { wake } = await captureCronSchedulerWakeForTest(() => cron.start());
     return {
       cron,
+      waitForRun: async (outcome: Promise<void>, signal: AbortSignal) => {
+        await withinTest(outcome, signal);
+        await waitForCronRunQueue(state);
+      },
       tick: async () => {
         await wake(state);
         await waitForCronRunQueue(state);
@@ -1213,14 +1258,17 @@ describe("cron trigger save checks", () => {
     };
   }
 
-  it("evaluates a new every trigger right after the save and sends its failure to the owner", async () => {
+  it("evaluates a new every trigger right after the save and sends its failure to the owner", async ({
+    signal,
+  }) => {
     const evaluateCronTrigger = vi.fn<Evaluator>(async () => ({
       kind: "error",
       code: "internal_error",
       error: "Cannot read properties of undefined (reading 'trim')",
     }));
+    const repaired = createDeferred();
     const runCronFailureRepair = vi.fn<NonNullable<CronServiceDeps["runCronFailureRepair"]>>(
-      async () => undefined,
+      async () => repaired.resolve(),
     );
     const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
       async () => undefined,
@@ -1237,9 +1285,9 @@ describe("cron trigger save checks", () => {
       );
       expect(job.state.nextRunAtMs).toBe(savedAt);
 
-      await s.tick();
+      await s.waitForRun(repaired.promise, signal);
       expect(evaluateCronTrigger).toHaveBeenCalledOnce();
-      await vi.waitFor(() => expect(runCronFailureRepair).toHaveBeenCalledOnce());
+      expect(runCronFailureRepair).toHaveBeenCalledOnce();
       expect(runCronFailureRepair.mock.calls[0]?.[0]).toMatchObject({
         sessionKey: ownedWatcher.owner.sessionKey,
         message: expect.stringContaining("reading 'trim'"),
@@ -1257,9 +1305,15 @@ describe("cron trigger save checks", () => {
     }
   });
 
-  it("checks an edited interval watcher before its obsolete busy retry", async () => {
+  it("checks an edited interval watcher before its obsolete busy retry", async ({ signal }) => {
+    const deferred = createDeferred();
     const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const }));
     const s = await startWatchers({
+      onEvent: (event) => {
+        if (event.action === "scheduled" && event.job?.state.admissionDeferred) {
+          deferred.resolve();
+        }
+      },
       isExecutionIdle: () => false,
       evaluateCronTrigger: async () => evaluated(true),
       runIsolatedAgentJob,
@@ -1268,7 +1322,7 @@ describe("cron trigger save checks", () => {
       const job = await s.cron.add(
         watcher({ schedule: { kind: "every", everyMs: 30_000 }, idleOnly: true }),
       );
-      await s.tick();
+      await s.waitForRun(deferred.promise, signal);
       const retryAt = s.cron.getJob(job.id)?.state.admissionDeferred?.retryAtMs;
       expect(retryAt).toBeGreaterThan(Date.now());
 

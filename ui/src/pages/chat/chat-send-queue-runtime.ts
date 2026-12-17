@@ -15,7 +15,7 @@ import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { loadChatBranches } from "./chat-history-branches.ts";
+import { refreshChatBranches } from "./chat-history-branches.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import type { QueuedChatSendOptions, QueuedChatSendResult } from "./chat-outbox-drain.ts";
@@ -168,7 +168,7 @@ export function settleQueuedChatSendFailure(
     setState("failed", error);
   }
   if (visibleSessionMatches(host, sessionKey, prepared.agentId) && activeLeafChanged) {
-    void Promise.all([loadChatHistory(host), loadChatBranches(host)]);
+    void Promise.all([loadChatHistory(host), refreshChatBranches(host)]);
   }
   reportFailure(error, { inline: storageMode === "durable" && !restoreCommand });
   return "failed";

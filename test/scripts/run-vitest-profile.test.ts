@@ -260,7 +260,7 @@ registerHooks({load(url,context,next){
     lifetime.run(async () => {
       const root = createTempDir("oc-profile-native-pair-");
       const report = path.join(root, "report.json");
-      const targets = ["packages/net-policy/src/ip.test.ts", "src/acp/secret-file.test.ts"];
+      const targets = ["packages/net-policy/src/ip.test.ts", "src/acp/runtime/errors.test.ts"];
       const result = await runProfileProcess(
         profileArgs(root, "runner", ...targets, "--reporter=json", `--outputFile=${report}`),
         repoRoot,
@@ -437,7 +437,7 @@ registerHooks({load(url,context,next){
       const include = path.join(root, "include.json");
       fs.writeFileSync(include, JSON.stringify(["packages/net-policy/src/ip.test.ts"]));
       const result = await runProfileProcess(
-        profileArgs(root, "runner", "src/acp/secret-file.test.ts"),
+        profileArgs(root, "runner", "src/acp/runtime/errors.test.ts"),
         repoRoot,
         signal,
         { HOME: root, USERPROFILE: root, OPENCLAW_VITEST_INCLUDE_FILE: include },

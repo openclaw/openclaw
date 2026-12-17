@@ -274,6 +274,22 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     expect(boundary.spawn).toHaveBeenCalledOnce();
   });
 
+  it("tells the model how to retry a command approval cannot bind", async () => {
+    const review = reviewer();
+    const denied = await tool(review, "ask").execute("unbindable-loop", {
+      command: 'for n in 1 2; do echo "$n"; done',
+    });
+    expect(denied.details.status).toBe("failed");
+    const text = denied.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+    expect(text).toContain("SYSTEM_RUN_DENIED: approval cannot safely bind this command");
+    expect(text).toContain(
+      "No approval request was created for this attempt; this is not a user denial. Approval can bind only simple commands. Retry as separate simple commands",
+    );
+    expect(boundary.spawn).not.toHaveBeenCalled();
+    expect(review).not.toHaveBeenCalled();
+    expect(callGatewayTool).not.toHaveBeenCalled();
+  });
+
   it("executes static assignments and blocks recursive assignments before process creation", async () => {
     const echoPath = fs.realpathSync("/bin/echo");
     saveExecApprovals({

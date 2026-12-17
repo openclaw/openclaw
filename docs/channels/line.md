@@ -13,7 +13,9 @@ authentication.
 
 Status: official plugin, installed separately. Direct messages, group chats, media,
 locations, Flex messages, template messages, and quick replies are supported.
-Reactions and threads are not supported.
+LINE supports quote replies. A quote stays in the same chat. Delivery
+receipts identify the conversation and each sent message. The plugin does
+not support reactions or threads.
 
 ## Install
 

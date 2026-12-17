@@ -1877,19 +1877,7 @@
           "group": "專案與貢獻",
           "pages": [
             "zh-TW/reference/credits",
-            "zh-TW/reference/pull-request-review-flow",
-            {
-              "group": "維護者指令碼",
-              "pages": [
-                "zh-TW/reference/scripts/pr-preparation",
-                "zh-TW/reference/scripts/pr-tooling",
-                "zh-TW/reference/scripts/remote-gates",
-                "zh-TW/reference/scripts/github-transport",
-                "zh-TW/reference/scripts/prior-ci",
-                "zh-TW/reference/scripts/merge-admission",
-                "zh-TW/reference/scripts/merge-recovery"
-              ]
-            }
+            "zh-TW/reference/pull-request-review-flow"
           ]
         }
       ]
@@ -2018,31 +2006,6 @@
               ]
             },
             "zh-TW/concepts/personal-agent-benchmark-pack",
-            "zh-TW/help/testing",
-            {
-              "group": "測試指南",
-              "pages": [
-                "zh-TW/help/testing/suites",
-                "zh-TW/help/testing/live-workflows",
-                "zh-TW/help/testing/docker",
-                "zh-TW/help/testing/qa-runners",
-                "zh-TW/help/testing/contracts",
-                "zh-TW/help/testing/writing-tests"
-              ]
-            },
-            "zh-TW/help/testing-updates-plugins",
-            "zh-TW/help/testing-live",
-            {
-              "group": "即時測試指南",
-              "pages": [
-                "zh-TW/help/testing-live/quick-smokes",
-                "zh-TW/help/testing-live/model-smoke",
-                "zh-TW/help/testing-live/cli-backends",
-                "zh-TW/help/testing-live/acp-and-codex",
-                "zh-TW/help/testing-live/long-context-and-matrix",
-                "zh-TW/help/testing-live/media-providers"
-              ]
-            },
             "zh-TW/concepts/mantis",
             "zh-TW/concepts/mantis-slack-desktop-runbook"
           ]

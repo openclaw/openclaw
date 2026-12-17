@@ -23,6 +23,8 @@ import {
   iterateSessionContextEntries,
   projectSessionContextMessage,
 } from "../../../../packages/agent-core/src/harness/session/session.js";
+import { classifyToolPairingFacts } from "../../../../packages/agent-core/src/harness/session/tool-pairing-facts.js";
+import { collectToolPairingMessageFact } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
@@ -57,6 +59,25 @@ const RECENT_MESSAGES_HEADING = "## Recent messages (verbatim)";
 const FILE_OPERATIONS_HEADING = "## Recorded file operations";
 const RECOVERY_FOOTER =
   'Older messages and tool output are archived in this session. To recover an exact detail, use the `sessions_search` tool (`sessionKey: "current"`), then the `sessions_history` tool with `includeTools: true` around the hit; if they are not listed directly, find them in the tool catalog. Do not guess.';
+
+function hasCheckpointRecoveryTools(tools: ReadonlySet<string>): boolean {
+  return tools.has("sessions_search") && tools.has("sessions_history");
+}
+
+// A held checkpoint can be shared across turns. Add guidance only after
+// resolving the current tools, and never displace the checkpoint to fit it.
+export function withCheckpointRecovery(
+  result: CompactionResult,
+  tools: ReadonlySet<string>,
+  fits: (candidate: CompactionResult) => boolean,
+): CompactionResult {
+  if (!hasCheckpointRecoveryTools(tools)) {
+    return result;
+  }
+  const guided = { ...result, summary: `${result.summary}\n\n${RECOVERY_FOOTER}` };
+  return fits(guided) ? guided : result;
+}
+
 const INDEX_PREVIEW_CHARS = 100;
 const QUOTE_PREFIX = "  > ";
 const CONTINUATION = "  ";
@@ -404,10 +425,16 @@ export function fitColdHistory(
   maxTokens: number,
 ): { messages: AgentMessage[]; dropped: boolean } {
   const messages = history.map(({ message }) => message);
-  let tokens = messages.reduce(
-    (total, message) => total + estimateMessageTokenPressure(message),
-    0,
-  );
+  const costs = messages.map((message) => estimateMessageTokenPressure(message));
+  const totalCost = () => costs.reduce((total, cost) => total + cost, 0);
+  let tokens = totalCost();
+  const replaceMessage = (index: number, message: AgentMessage) => {
+    const cost = estimateMessageTokenPressure(message);
+    const delta = cost - costs[index]!;
+    costs[index] = cost;
+    messages[index] = message;
+    return delta;
+  };
   for (let index = 0; index < history.length && tokens > maxTokens; index += 1) {
     const { id, message } = history[index]!;
     if (message.role !== "toolResult") {
@@ -419,28 +446,74 @@ export function fitColdHistory(
         { type: "text", text: `[tool result omitted: ${message.toolName}, message ${id}]` },
       ],
     };
-    tokens += estimateMessageTokenPressure(stub) - estimateMessageTokenPressure(message);
-    messages[index] = stub;
+    tokens += replaceMessage(index, stub);
   }
   const leadTokens = estimateMessageTokenPressure({
     role: "user",
     content: EARLIER_OMITTED,
     timestamp: 0,
   });
+  const historyBudget = maxTokens - (messages[0]?.role === "assistant" ? leadTokens : 0);
+  for (let index = 0; index < messages.length && tokens > historyBudget; index += 1) {
+    const message = messages[index]!;
+    if (message.role !== "assistant" || !Array.isArray(message.content)) {
+      continue;
+    }
+    let changed = false;
+    const content = message.content.map((block) => {
+      if (block.type !== "toolCall" || JSON.stringify(block.arguments ?? {}).length <= 512) {
+        return block;
+      }
+      changed = true;
+      return { ...block, arguments: { omitted: "[arguments omitted for compaction]" } };
+    });
+    if (changed) {
+      tokens += replaceMessage(index, { ...message, content });
+    }
+  }
+  const needsCut = (index: number) =>
+    index < messages.length &&
+    (messages[index]!.role === "toolResult" ||
+      tokens + (messages[index]!.role === "assistant" ? leadTokens : 0) > maxTokens);
+  const owners = new Map<number, number>();
+  const trimResults = needsCut(0) && messages.some((message) => message.role === "toolResult");
+  if (trimResults) {
+    // Match the original messages so stubs cannot obscure synthetic replacements. A delayed
+    // result belongs to its call even if a new user turn arrived between them.
+    const facts = history.map(({ message }) => collectToolPairingMessageFact(message));
+    for (const frame of classifyToolPairingFacts(facts)) {
+      for (const { result } of frame.occurrences) {
+        if (result) {
+          owners.set(result.index, frame.startIndex);
+          costs[frame.startIndex]! += costs[result.index]!;
+        }
+      }
+    }
+    // Release the whole pair at the call. Superseded placeholders cost nothing.
+    for (const [index, message] of messages.entries()) {
+      if (message.role === "toolResult") {
+        costs[index] = 0;
+      }
+    }
+    tokens = totalCost();
+  }
   let start = 0;
-  while (
-    start < messages.length &&
-    (messages[start]!.role === "toolResult" ||
-      tokens + (messages[start]!.role === "assistant" ? leadTokens : 0) > maxTokens)
-  ) {
-    tokens -= estimateMessageTokenPressure(messages[start]!);
+  while (needsCut(start)) {
+    tokens -= costs[start]!;
     start += 1;
   }
-  const fitted = start > 0 ? messages.slice(start) : messages;
+  const fitted =
+    start > 0 || trimResults
+      ? messages.filter(
+          (message, index) =>
+            index >= start && (message.role !== "toolResult" || (owners.get(index) ?? -1) >= start),
+        )
+      : messages;
+  const dropped = fitted.length < messages.length;
   if (fitted[0]?.role === "assistant") {
     fitted.unshift({ role: "user", content: EARLIER_OMITTED, timestamp: fitted[0].timestamp });
   }
-  return { messages: fitted, dropped: start > 0 };
+  return { messages: fitted, dropped };
 }
 
 function withoutImages(message: AgentMessage, id: string): AgentMessage {
@@ -599,8 +672,7 @@ export async function runCheckpointCompaction(params: {
     messages.set(message.ref, message);
   }
   const refs = new Set([...messages.keys(), ...previousCited]);
-  const historyTools =
-    params.toolNames.has("sessions_search") && params.toolNames.has("sessions_history");
+  const historyTools = hasCheckpointRecoveryTools(params.toolNames);
   const { readFiles, modifiedFiles } = computeFileLists(preparation.fileOps);
   const formattedFiles = formatFileOperations(readFiles, modifiedFiles);
   const fileSection = formattedFiles ? FILE_OPERATIONS_HEADING + formattedFiles : "";
