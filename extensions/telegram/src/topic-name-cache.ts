@@ -273,7 +273,7 @@ export async function getTopicMetadata(
       state = getTopicStoreState(keyScope);
       await hydrateTopicStoreState(state);
     } catch (error) {
-      if (kind !== "observe") {
+      if (kind === "creator" || (kind === "known" && !owner)) {
         throw error;
       }
       logVerbose(`telegram: could not read topic observations: ${String(error)}`);
