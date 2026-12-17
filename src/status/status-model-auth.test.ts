@@ -17,8 +17,8 @@ it("reports an expired selected sign-in with a recovery command", async () => {
   const result = await statusAuth({
     config: {
       auth: { order: { openai: ["openai:private@example.test"] } },
-      agents: { list: [{ id: "main" }, { id: "research" }] },
     },
+    agentId: "research",
     runtimeId: "openclaw",
     profiles: {
       "openai:private@example.test": oauthProfile({ refreshExpiresAt: 1 }),
@@ -70,6 +70,7 @@ function noModelExecution(): never {
   throw new Error("Status must not execute a model");
 }
 function statusAuth(options: {
+  agentId?: string;
   mode?: "api_key" | "oauth";
   runtimeId?: string;
   authLabelOverride?: string;
@@ -114,7 +115,7 @@ function statusAuth(options: {
   bindPreparedModelRuntimeAuth(owner, { store: { version: 1, profiles: options.profiles ?? {} } });
   return createStatusModelResolver({
     cfg: config,
-    agentId: "main",
+    agentId: options.agentId ?? "main",
     agentDir: owner.agentDir,
     workspaceDir: "/tmp/status-workspace",
     sessionEntry: options.sessionEntry,
