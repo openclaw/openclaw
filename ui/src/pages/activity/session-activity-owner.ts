@@ -392,12 +392,18 @@ export function createSessionActivity(notify: () => void) {
     runningLimit = active.hasMore
       ? { total: active.totalCount ?? active.sessions.length }
       : undefined;
-    const kept = currentResult.sessions.filter((row) => !unconfirmed.has(activityRowIdentity(row)));
+    const kept = unconfirmed.size
+      ? currentResult.sessions.filter((row) => !unconfirmed.has(activityRowIdentity(row)))
+      : currentResult.sessions;
     const merged = withActiveSessions({ ...currentResult, sessions: kept }, active);
-    const held = new Set(kept.map(activityRowIdentity));
-    runningExtras = new Set(
-      merged.sessions.map(activityRowIdentity).filter((identity) => !held.has(identity)),
-    );
+    if (merged.sessions === kept) {
+      runningExtras = new Set();
+    } else {
+      const held = new Set(kept.map(activityRowIdentity));
+      runningExtras = new Set(
+        merged.sessions.map(activityRowIdentity).filter((identity) => !held.has(identity)),
+      );
+    }
     currentResult = reconcileSessionActivityRead(merged, currentResult, historyRows, revision);
   }
 
@@ -590,14 +596,18 @@ export function createSessionActivity(notify: () => void) {
         resolvedPersonId = result.involvingProfileId;
         historySettled = true;
         runningOnly = false;
-        const listed = new Set(result.sessions.map(activityRowIdentity));
+        let listed: Set<string> | undefined;
         // Accepted running rows outside the period stay until Running confirms they ended,
         // through a reconnect too; a sharing or identity change starts over.
         const carried =
           sameQuery && reason !== "authority"
-            ? (currentResult?.sessions ?? []).filter(
-                (row) => isSessionWorking(row) && !listed.has(activityRowIdentity(row)),
-              )
+            ? (currentResult?.sessions ?? []).filter((row) => {
+                if (!isSessionWorking(row)) {
+                  return false;
+                }
+                listed ??= new Set(result.sessions.map(activityRowIdentity));
+                return !listed.has(activityRowIdentity(row));
+              })
             : [];
         if (reason !== "refresh") {
           runningLimit = undefined;

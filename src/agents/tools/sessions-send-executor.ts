@@ -386,7 +386,9 @@ export async function executeSessionsSend(
     );
   }
   const authorizationTargetKey =
-    isLiteralUnscopedMainTarget && normalizeAgentId(targetAgentId) === requesterAgentId
+    isLiteralUnscopedMainTarget &&
+    normalizeAgentId(targetAgentId) === requesterAgentId &&
+    resolvedKey === requesterSession.canonicalKey
       ? effectiveRequesterKey
       : !parseAgentSessionKey(resolvedKey)
         ? `agent:${targetAgentId}:${resolvedKey}`

@@ -147,6 +147,29 @@ export function normalizeContextUsage(value: unknown): ContextUsage | undefined 
     : undefined;
 }
 
+// Only calls with prompt tokens can change the coverage of a nonempty
+// prompt. A reported zero or output-only call still owns its costs and usage.
+export function mergeCacheTelemetry(
+  current: UsageTokenFields,
+  call: UsageTokenFields,
+): UsageTokenFields["cacheTelemetry"] {
+  const priorPrompt = derivePromptTokens(current) !== undefined;
+  const nextPrompt = derivePromptTokens(call) !== undefined;
+  if (priorPrompt !== nextPrompt) {
+    return nextPrompt ? call.cacheTelemetry : current.cacheTelemetry;
+  }
+  if (
+    current.cacheTelemetry?.state === "unavailable" ||
+    call.cacheTelemetry?.state === "unavailable"
+  ) {
+    return { state: "unavailable" };
+  }
+  if (priorPrompt && (!current.cacheTelemetry || !call.cacheTelemetry)) {
+    return undefined;
+  }
+  return current.cacheTelemetry ?? call.cacheTelemetry;
+}
+
 // A missing read is different from a measured zero. A prior aggregate can
 // already include measured calls, so carry its exact gap through nested sums.
 export function unmeasuredCacheInput(usage: UsageTokenFields): number {
