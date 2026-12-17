@@ -91,6 +91,40 @@ describe("Code Mode MCP namespace model", () => {
     expect(readProperties).toHaveBeenCalled();
   });
 
+  it("bounds server hints without splitting node labels or hiding declarations", () => {
+    const catalog = Array.from({ length: 32 }, (_, index) => {
+      const serverName = `fixture${String(index).padStart(2, "0")}`;
+      return mcpCatalogEntry({
+        id: `${serverName}__read_file`,
+        serverName,
+        node: { id: serverName, displayName: "x".repeat(122) },
+      });
+    });
+    const prompt = describeCodeModeNamespacesForPrompt(catalog);
+    expect(prompt).toBe(describeCodeModeNamespacesForPrompt(catalog.toReversed()));
+    const inline = prompt.split("visible servers: ")[1]?.split(". Node-backed")[0];
+    expect(inline?.length).toBeLessThanOrEqual(2_000);
+    expect(prompt).toContain(`fixture00 (node: ${"x".repeat(122)})`);
+    expect(prompt).toMatch(/x{122}\), \d+ more in mcp\/index\.d\.ts\./);
+    expect(prompt).not.toContain("fixture31");
+    const { apiFiles } = createCodeModeNamespaceRuntime(catalog);
+    expect(apiFiles.find((file) => file.path === "mcp/index.d.ts")?.content).toContain(
+      "./fixture31.d.ts",
+    );
+    expect(apiFiles.find((file) => file.path === "mcp/fixture31.d.ts")?.content).toContain(
+      "function readFile(",
+    );
+  });
+
+  it("preserves a list that fits exactly and redirects an oversized first name", () => {
+    const promptFor = (length: number) =>
+      describeCodeModeNamespacesForPrompt([
+        mcpCatalogEntry({ id: "long-server", serverName: "z".repeat(length) }),
+      ]);
+    expect(promptFor(2_000)).toContain(`visible servers: ${"z".repeat(2_000)}.`);
+    expect(promptFor(2_001)).toContain("visible servers: 1 in mcp/index.d.ts.");
+  });
+
   it("keeps run-owned namespace descriptors and virtual API files in sync", async () => {
     const catalog = [
       mcpCatalogEntry({

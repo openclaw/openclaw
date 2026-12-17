@@ -201,6 +201,7 @@ suite.define(() => {
 
       await switchModel("with-effort", "With effort");
       control = await captureEffortMenu(page, "unknown-route-default");
+      await page.locator('[data-chat-thinking-option="default"]').waitFor({ state: "visible" });
       expect(await page.locator('[data-chat-thinking-slider="true"]').count()).toBe(0);
       expect(await option("default")).toBe("false");
       expect(await option("ultra")).toBe("false");

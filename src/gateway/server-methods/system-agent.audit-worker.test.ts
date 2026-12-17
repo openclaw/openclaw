@@ -108,7 +108,7 @@ function chatRequest() {
       req: gatewayRequest("audit", "openclaw.chat", params),
       params,
       client,
-      context: { systemAgentSessions: sessions },
+      context: { getRuntimeConfig: () => ({}), systemAgentSessions: sessions },
       respond,
     } as never);
   return { chat, respond, sessions };

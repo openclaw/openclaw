@@ -5,6 +5,7 @@ export type UserTranscriptContext = {
   runtimeMessage: AgentMessage;
   transcriptMessage: AgentMessage;
   recorder?: UserTurnTranscriptRecorder;
+  timestampedExcerpt?: string;
 };
 
 export type CurrentUserTimestampMatch = {

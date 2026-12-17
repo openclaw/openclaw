@@ -24,7 +24,12 @@ it("keeps only a bounded model, an applicable deadline and allowlisted access co
       failoverReason: "rate_limit",
       rateLimitResetAt: 9e15,
       providerErrorCode: "private-provider-code",
+      providerRuntimeFailureKind: "private-runtime-detail",
+      httpStatus: Number.POSITIVE_INFINITY,
     }),
+  ).toEqual({ provider: "fixture", failoverReason: "rate_limit" });
+  expect(
+    readRunFailureCause({ provider: "fixture", failoverReason: "rate_limit", httpStatus: 429 }),
   ).toEqual({ provider: "fixture", failoverReason: "rate_limit" });
   expect(
     readRunFailureCause({
@@ -113,6 +118,24 @@ describe("desktop failure detail", () => {
       summary: message.openclawRunError.summary,
     });
   });
+});
+
+it("preserves HTTP and access-error precedence over connection diagnostics", () => {
+  const facts = { failoverReason: "timeout", providerRuntimeFailureKind: "connection" };
+  for (const httpStatus of [502, 504]) {
+    const observation = { ...facts, provider: "fixture", httpStatus };
+    const cause = readRunFailureCause(observation);
+    expect(cause?.httpStatus).toBe(httpStatus);
+    expect(readProviderRunFailurePresentation(observation)?.title).toBe(
+      "The AI service is having trouble.",
+    );
+    expect(readProviderRunFailurePresentation(cause)?.title).toBe(
+      "The AI service is having trouble.",
+    );
+  }
+  expect(readProviderRunFailurePresentation({ ...facts, code: "api_key_rejected" })?.title).toBe(
+    "API key rejected",
+  );
 });
 
 it("keeps guidance for a model that was not found without a callable picker", () => {
