@@ -37,28 +37,37 @@ export const runtimeProcessCoreEntrypoints = [
   managedMemoryEntrypoint,
 ];
 
-const privateChunkRuntimeProcessEntrypoints = [
-  runtimeProcessEntrypoints.cronReadOnly,
-  runtimeProcessEntrypoints.stateLeaseHeartbeat,
-  runtimeProcessEntrypoints.sessionDiskBudget,
-  runtimeProcessEntrypoints.pluginModelCatalogRead,
+const taskWorkerBuildEntries = createRuntimeProcessBuildEntries([
   runtimeProcessEntrypoints.attachmentProcessor,
   runtimeProcessEntrypoints.widgetScriptSyntax,
   runtimeProcessEntrypoints.codeModeNode,
   runtimeProcessEntrypoints.imageProcessor,
   runtimeProcessEntrypoints.identityFile,
   runtimeProcessEntrypoints.localAgentAvatar,
-  runtimeProcessEntrypoints.fsSafeCopy,
   runtimeProcessEntrypoints.execRealpath,
   runtimeProcessEntrypoints.secretFileRead,
   runtimeProcessEntrypoints.fileLog,
-  runtimeProcessEntrypoints.serviceChildGroupAnchor,
   runtimeProcessEntrypoints.controlUiFile,
   runtimeProcessEntrypoints.publicSessionCard,
-  runtimeProcessEntrypoints.sessionTranscriptReconcile,
-  runtimeProcessEntrypoints.gitOperations,
   runtimeProcessEntrypoints.cronStreamMatcher,
   runtimeProcessEntrypoints.fileToolPlanning,
+]);
+
+const storageWorkerBuildEntries = createRuntimeProcessBuildEntries([
+  runtimeProcessEntrypoints.cronReadOnly,
+  runtimeProcessEntrypoints.sessionTranscriptReconcile,
+]);
+
+const bundledFileWorkerBuildEntries = createRuntimeProcessBuildEntries([
+  runtimeProcessEntrypoints.sessionDiskBudget,
+  runtimeProcessEntrypoints.fsSafeCopy,
+]);
+
+const privateChunkRuntimeProcessEntrypoints = [
+  runtimeProcessEntrypoints.stateLeaseHeartbeat,
+  runtimeProcessEntrypoints.pluginModelCatalogRead,
+  runtimeProcessEntrypoints.serviceChildGroupAnchor,
+  runtimeProcessEntrypoints.gitOperations,
   runtimeProcessEntrypoints.spawnBroker,
   {
     ...pluginRuntimeProcessManifest.codexCatalogPage,
@@ -98,11 +107,26 @@ const brokerNativeResourceBuildEntries = createRuntimeProcessBuildEntries([
 
 export const standaloneRuntimeProcessBuildEntries = {
   ...individualRuntimeProcessBuildEntries,
+  ...taskWorkerBuildEntries,
+  ...storageWorkerBuildEntries,
+  ...bundledFileWorkerBuildEntries,
   ...sharedWorkerHostBuildEntries,
   ...brokerNativeResourceBuildEntries,
 };
 
 const sharedBuildGroups = [
+  {
+    entries: taskWorkerBuildEntries,
+    chunkFileNames: "standalone-workers/[name]-[hash].mjs",
+  },
+  {
+    entries: storageWorkerBuildEntries,
+    chunkFileNames: "standalone-storage/[name]-[hash].mjs",
+  },
+  {
+    entries: bundledFileWorkerBuildEntries,
+    chunkFileNames: "standalone-files/[name]-[hash].mjs",
+  },
   {
     entries: sharedWorkerHostBuildEntries,
     chunkFileNames: "infra/shared-worker-host-[name]-[hash].mjs",
