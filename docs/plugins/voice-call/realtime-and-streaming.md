@@ -23,7 +23,7 @@ audio mode per call.
 
 Runtime behavior:
 
-- `realtime.enabled` is supported for Twilio and Telnyx. Inbound Telnyx calls can also [denoise caller audio](/plugins/voice-call/realtime-and-streaming#telnyx-noise-suppression) before it reaches the realtime model.
+- `realtime.enabled` is supported for Twilio, Telnyx, and Plivo. Inbound Telnyx calls can also [denoise caller audio](/plugins/voice-call/realtime-and-streaming#telnyx-noise-suppression) before it reaches the realtime model. Plivo answers the call with a bidirectional `<Stream>` (8 kHz μ-law) bound to a one-time session token, and the stream start frame must carry the same `CallUUID` that fetched the answer XML.
 - `realtime.provider` is optional. If unset, Voice Call selects the first configured realtime voice provider in provider priority order. Providers named in `realtime.providers` are discovered even when another provider is already active; plugin disablement and allow/deny rules still apply.
 - Bundled realtime voice providers: Google Gemini Live (`google`) and OpenAI (`openai`), registered by their provider plugins.
 - Provider-owned raw config lives under `realtime.providers.<providerId>`.
