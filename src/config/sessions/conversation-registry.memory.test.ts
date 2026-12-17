@@ -139,6 +139,25 @@ describe("memory conversation registry", () => {
     expect(readOwner().listSessions(authority)).toEqual([]);
   });
 
+  it("preserves imported details during address rediscovery in memory", async () => {
+    const known = address("current");
+    const base = address("archive");
+    const imported = { ...base, label: "Builds", metadata: { threadSource: "imported" } };
+    await register([known], 1);
+    await register([{ ...known, metadata: imported.metadata }, imported], 2, undefined, {
+      preserveExisting: true,
+    });
+    await register([base], 3);
+    expect(await read(base.conversationRef)).toMatchObject({
+      target: "reef:archive", label: "Builds", importedThread: true, firstSeenAt: 2, lastSeenAt: 3,
+    });
+    expect(await read(known.conversationRef)).not.toHaveProperty("importedThread");
+    await register([{ ...base, label: "Releases" }], 4);
+    const updated = await read(base.conversationRef);
+    expect(updated?.label).toBe("Releases");
+    expect(updated).not.toHaveProperty("importedThread");
+  });
+
   it("filters exact delivery coordinates without hiding ambiguous owners or changing catalogue deduplication", async () => {
     const { binding } = await fixture();
     await runWithSessionActorStorage(binding, async () => {
@@ -334,7 +353,9 @@ describe("memory conversation registry", () => {
     const eligible = address("yes");
     const excluded = address("no");
     const select = vi.fn(() => [true, false]);
-    const registered = await register([eligible, excluded], 100, select, { channel: "reef" });
+    const registered = await register([eligible, excluded], 100, select, {
+      query: { channel: "reef" },
+    });
     expect(select).toHaveBeenCalledOnce();
     expect(registered).toHaveLength(1);
     registered![0]!.target = "changed-by-reader";

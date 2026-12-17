@@ -253,6 +253,26 @@ describe("messageCommand", () => {
     },
   );
 
+  it("keeps a displayed thread page successful when notice acknowledgement fails", async () => {
+    const acknowledgeThreadNotice = vi.fn(async () => {
+      throw new Error("Gateway disconnected");
+    });
+    runMessageActionMock.mockResolvedValueOnce({
+      kind: "action",
+      action: "thread-list",
+      channel: "telegram",
+      to: "123456",
+      dryRun: false,
+      handledBy: "plugin",
+      acknowledgeThreadNotice,
+      payload: { parent: "123456", threads: [], partial: true, notice: "Partial catalogue" },
+    });
+    await runMessageCommand({ action: "thread-list", json: false });
+    expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("Partial catalogue"));
+    expect(acknowledgeThreadNotice).toHaveBeenCalledOnce();
+    expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining("may appear again"));
+  });
+
   it("preserves a confirmed partial receipt from the selected Gateway", async () => {
     const cause = Object.assign(new Error("second attachment rejected"), {
       name: "GatewayClientRequestError",
@@ -303,6 +323,23 @@ describe("messageCommand", () => {
         params: expect.objectContaining({ accountId: "///" }),
       }),
     );
+    expect(runMessageActionMock).not.toHaveBeenCalled();
+  });
+
+  it("checks remote ambiguity before sending a locally adapted topic reply", async () => {
+    const configured = [{ accountId: "main", configured: true, enabled: true }];
+    const requestOwner = vi.fn().mockResolvedValue({
+      channelAccounts: { telegram: configured, discord: configured },
+    });
+    await expect(
+      messageCommand(
+        { action: "send", target: "-1001:topic:23", message: "hello", json: true },
+        makeDeps(),
+        runtime,
+        { config: {}, requestOwner, allowedChannels: ["telegram"] },
+      ),
+    ).rejects.toThrow("multiple channels are configured");
+    expect(requestOwner).toHaveBeenCalledExactlyOnceWith("channels.status", {});
     expect(runMessageActionMock).not.toHaveBeenCalled();
   });
 

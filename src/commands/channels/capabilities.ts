@@ -8,7 +8,6 @@ import { resolveChannelAccount } from "../../channels/account-resolution.js";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import { listAccountMessageActions } from "../../channels/plugins/message-action-discovery.js";
 import { listReadOnlyChannelPluginsForConfigAsync } from "../../channels/plugins/read-only.js";
-import { hasChannelMessageSender } from "../../channels/message/adapter.js";
 import { resolveThreadActions } from "../../channels/plugins/thread-actions.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type {
@@ -300,12 +299,8 @@ export async function channelsCapabilitiesCommand(
           })
         : undefined;
       const available = await listAccountMessageActions(plugin, { cfg, accountId }, true);
-      if (!plugin.actions && hasChannelMessageSender(plugin)) {
-        available.push("send");
-      }
-      const threadActions: ChannelThreadActions = configured && enabled
-        ? resolveThreadActions(available, plugin.threading?.operations)
-        : {};
+      const threadActions: ChannelThreadActions =
+        configured && enabled ? resolveThreadActions(available, plugin.threading?.operations) : {};
       const actions = Array.from(new Set<string>(["send", "broadcast", ...available]));
 
       reports.push({

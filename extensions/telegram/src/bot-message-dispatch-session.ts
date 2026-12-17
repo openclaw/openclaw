@@ -18,6 +18,7 @@ import type {
 
 export function createFreshTelegramSessionEntryLoader(params: {
   cfg: OpenClawConfig;
+  threadTitleFor?: Parameters<typeof getSessionEntryAsync>[0]["threadTitleFor"];
 }): FreshTelegramSessionEntryLoader {
   const entriesByPathAndKey = new Map<string, ReturnType<typeof getSessionEntryAsync>>();
   const load = async (agentId: string, sessionKey: string) => {
@@ -31,6 +32,7 @@ export function createFreshTelegramSessionEntryLoader(params: {
       storePath,
       sessionKey,
       readConsistency: "latest",
+      threadTitleFor: params.threadTitleFor,
     });
     entriesByPathAndKey.set(cacheKey, entry);
     return { storePath, entry: await entry };

@@ -617,6 +617,7 @@ export async function recordInboundSessionMeta(
     ctx: input.ctx,
     groupResolution: input.groupResolution,
     keepDeliveryRoute: options?.keepDeliveryRoute,
+    matchExistingThread: input.createIfMissing === false,
   });
   return await applySessionEntryOperation(
     { sessionKey: input.sessionKey, storePath: input.storePath },
@@ -629,7 +630,7 @@ export async function recordInboundSessionMeta(
     {
       preserveActivity: true,
       workerGuard: { assertMutationAllowed: input.assertCommitAllowed },
-      onCommittedSource: metadata.privateThreadTitle
+      onCommittedSource: metadata.privateThreadTitle?.name
         ? (source) =>
             emitSessionLifecycleEvent({
               agentId: source.agentId,

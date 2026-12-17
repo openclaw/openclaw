@@ -4,6 +4,7 @@ import type { MockGatewayWindow } from "../ui/src/test-helpers/control-ui-e2e-co
 import type { ControlUiMockGatewayScenario } from "../ui/src/test-helpers/control-ui-e2e.ts";
 import { createControlUiSandboxFixtureServer } from "../ui/src/test-helpers/control-ui-sandbox-fixture-server.ts";
 import { mcpResourceHtml } from "../ui/src/test-helpers/control-ui-team-scale-widget-html.ts";
+import { listenOnLoopback } from "./lib/loopback-listen.ts";
 
 const appsPilotIds = ["apps-catalog", "apps-open-immediate", "apps-open-idle"] as const;
 export type AppsPilotId = (typeof appsPilotIds)[number];
@@ -32,10 +33,7 @@ export function appsPilotTarget() {
 
 export async function startAppsPilotSandbox() {
   const server = createControlUiSandboxFixtureServer();
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
+  await listenOnLoopback(server);
   const address = server.address();
   if (!address || typeof address === "string") {
     throw new Error("Apps pilot sandbox did not bind a TCP port");

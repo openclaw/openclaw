@@ -539,7 +539,7 @@ export async function withConversationAuthority<T>(
 
 export function listConversations(
   scope: ConversationRegistryScope,
-  options: { channel?: string; limit?: number } = {},
+  options: Pick<ConversationReadQuery, "channel" | "limit"> = {},
 ): Promise<ConversationRecord[]> {
   return readConversationsAsync(scope, options);
 }

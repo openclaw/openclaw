@@ -126,8 +126,43 @@ extension DashboardManager {
         self.alertPresenter.present(alert, over: window ?? self.frontmostDashboard()?.controller.window)
     }
 
-    func presentGatewayError(_ error: Error, title: String, over window: NSWindow? = nil) {
-        self.presentGatewayError(title: title, message: error.localizedDescription, over: window)
+    /// An ended OpenClaw ID sign-in offers Sign In, then runs `retry` once it succeeds.
+    func presentGatewayError(
+        _ error: Error,
+        title: String,
+        over window: NSWindow? = nil,
+        retry: (@MainActor () -> Void)? = nil)
+    {
+        guard let issue = MacOpenClawIDConnectionIssue.current(error) else {
+            self.presentGatewayError(title: title, message: error.localizedDescription, over: window)
+            return
+        }
+        guard issue.offersSignIn else {
+            self.presentGatewayError(title: title, message: issue.message, over: window)
+            return
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = issue.message
+        alert.addButton(withTitle: String(localized: "Sign In…"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
+        let host = window ?? self.frontmostDashboard()?.controller.window
+        self.alertPresenter.present(alert, over: host) { [weak self] response in
+            guard response == .alertFirstButtonReturn else { return }
+            Task { @MainActor [weak self] in
+                do {
+                    try await MacOpenClawIDDeviceStore.shared.signInAgain()
+                    retry?()
+                } catch {
+                    guard let message = MacOpenClawIDConnectionIssue.signInFailure(error) else { return }
+                    self?.presentGatewayError(
+                        title: String(localized: "Couldn’t Sign In"),
+                        message: message,
+                        over: host)
+                }
+            }
+        }
     }
 
     func immediateWindowConfiguration()

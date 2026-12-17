@@ -1,6 +1,6 @@
-import type { SessionEntry } from "./types.js";
+import type { InternalSessionEntry } from "./types.js";
 
-export function preserveResetSessionPresentation(entry: SessionEntry | undefined) {
+export function preserveResetSessionPresentation(entry: InternalSessionEntry | undefined) {
   return {
     label: entry?.label,
     autoLabel: entry?.autoLabel,
@@ -13,6 +13,8 @@ export function preserveResetSessionPresentation(entry: SessionEntry | undefined
     displayName: entry?.displayName,
     topicName: entry?.topicName,
     topicNameSource: entry?.topicNameSource,
+    topicNameRoute: entry?.topicNameRoute,
+    otherThreadTitles: entry?.otherThreadTitles,
     pinnedAt: entry?.pinnedAt,
     sidebarRoot: entry?.sidebarRoot,
   };

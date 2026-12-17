@@ -334,6 +334,21 @@ it("gates dispatched computer calls on the target approval and delivers each fra
   }
 });
 
+it("counts image-only output both at completion and before a wait", async () => {
+  const h = createCatalogCodeModeHarness([desktop().computer]);
+  refs.push(h.catalogRef);
+  for (const pause of ["", "await yield_control();"]) {
+    const first = await h.execute(`await computer({ action: "screenshot" }); ${pause}`);
+    expect(first.content.some((block) => block.type === "image")).toBe(true);
+    const details = resultDetails(first);
+    expect(details.status).toBe(pause ? "waiting" : "completed");
+    const done = pause ? await h.tools[1]!.execute("resume", { runId: details.runId }) : first;
+    expect(resultDetails(done).status).toBe("completed");
+    expect(resultDetails(done).warnings).toBeUndefined();
+    expect(done.content.some((block) => block.type === "image")).toBe(!pause);
+  }
+});
+
 it.each(["exec", "wait"] as const)(
   "drains multi-image value results once into the delivering %s row before clicking",
   async (delivery) => {
