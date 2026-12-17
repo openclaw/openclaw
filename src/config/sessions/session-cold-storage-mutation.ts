@@ -124,22 +124,25 @@ export async function runColdMutation(
           assertRequestCurrent();
           assertCurrent?.(operation);
         };
-        const diagnostics: SqliteSessionReclamationDiagnostics = { kind: plan.kind };
-        if (plan.kind === "cold-maintain") {
-          await withSqliteSessionPageReclamation(
+        const reclaimFreePages = () =>
+          withSqliteSessionPageReclamation(
             plan.databaseOptions,
             (reclaimPages) =>
               reclaimSqliteFreePages(plan.databaseOptions, undefined, {
                 reclaimPages,
                 maxPages: 64 * 512,
+                maxElapsedMs: 1_000,
                 assertCurrent: assertAllowed,
               }),
             assertAllowed,
             source,
             signal,
           );
+        if (plan.kind === "cold-maintain" && !("cleanupMarks" in plan)) {
+          await reclaimFreePages();
           return { archivedTranscripts: 0, externalizedTranscripts: 0, restored: false };
         }
+        const diagnostics: SqliteSessionReclamationDiagnostics = { kind: plan.kind };
         const [completed] = await withSqliteReclamationAuthorization(
           commitGate,
           retained?.found ? retained.database.db : plan.databaseOptions.path,
@@ -235,7 +238,9 @@ export async function runColdMutation(
             [plan.candidate.session_key],
           );
         }
-        if (
+        if (plan.kind === "cold-maintain") {
+          await reclaimFreePages();
+        } else if (
           completed.result.restored &&
           completed.result.sessionKey !== undefined &&
           (executionClaim || (retained?.found && retained.claim.isCurrent()))

@@ -1108,10 +1108,9 @@ is not a Worker failure: maintenance retries after the write quiet window, and a
 fast superseded Worker logs `SQLite reclamation Worker superseded by newer inputs`
 at debug level. Session identifiers use the same hash as other session SQLite diagnostics;
 the failure fields are redacted and bounded to 2,048 characters each.
-Cold-storage operations use the same warning with `reclamationKind` set to
-`cold-batch` (archive or externalize), `cold-maintain` (reclaim free pages), or
-`cold-restore` (restore a transcript). Their writer warnings carry the same Worker
-identity and numbered admission fields.
+Cold storage reports `cold-batch` (archive or externalize), `cold-sweep` (cleanup),
+`cold-maintain` (verification marks) and `cold-restore` (restore). Writer warnings
+include Worker and admission IDs. Page reclamation logs as `session.history.free-pages`.
 
 ### State lease renewal failures
 
