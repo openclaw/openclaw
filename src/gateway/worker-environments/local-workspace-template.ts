@@ -323,8 +323,18 @@ async function retainReadyDependencyTemplate(
   // Accepted: its node_modules can predate the selected commit until the agent reinstalls. A
   // changed lockfile triggers the turn's reinstall notice; a changed install input the lockfile
   // does not record (for example .npmrc) does not.
+  // Checking out across a .gitattributes change leaves unchanged files in their old form, so
+  // those generations are skipped.
   const newest = async () => {
     for (const generation of generations) {
+      const attributes = await runGit(
+        source,
+        ["diff", "--quiet", generation.sourceCommit, baseCommit, "--", ":(glob)**/.gitattributes"],
+        gitOptions,
+      );
+      if (attributes.code !== 0 || attributes.termination !== "exit") {
+        continue;
+      }
       const record = await retain(generation);
       if (record) {
         return { record, stale: true };

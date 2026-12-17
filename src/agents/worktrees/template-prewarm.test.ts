@@ -291,6 +291,26 @@ it("clones a ready sandbox template when the session changed a dependency input"
   );
 });
 
+it("does not clone a sandbox template across a .gitattributes change", async () => {
+  const f = await sandboxFixture();
+  {
+    using _ = await f.send(await f.createSession("a"));
+  }
+  await f.pass();
+  await f.pass();
+  const session = await f.createSession("b");
+  await fs.writeFile(path.join(session.workspaceDir, ".gitattributes"), "*.md text eol=crlf\n");
+  await git(session.workspaceDir, "add", ".gitattributes");
+  await git(session.workspaceDir, "commit", "-m", "line endings");
+  const clone = vi.mocked(f.backend.cloneTemplate);
+  clone.mockClear();
+
+  using prepared = await f.send(session);
+
+  expect(prepared).toBeDefined();
+  expect(clone).not.toHaveBeenCalled();
+});
+
 it.each([false, true])(
   "prepares the advanced default before the next create (sandbox source=%s)",
   async (sourceOnly) => {
