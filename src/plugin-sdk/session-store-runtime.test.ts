@@ -493,46 +493,46 @@ describe("session-store-runtime", () => {
       const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
       const latest = { ...scope, readConsistency: "latest" } as const;
       const legacy = write === "apply";
-        if (legacy) {
-          await seedMirroredTopic(scope.sessionKey);
-        } else {
-          await recordSessionMetaFromInbound({
-            ...scope,
-            ctx: {
-              Provider: "telegram",
-              AccountId: "alerts",
-              From: "telegram:direct:456",
-              To: "telegram:456",
-              ChatType: "direct",
-              MessageThreadId: 77,
-              ThreadLabel: "Budget",
-              ThreadLabelSource: "explicit",
-              ConversationLabel: "Taylor",
-            },
-          });
-          await applySessionEntryPatch({ ...scope, patch: { displayName: "Budget" } });
-        }
-        const saved = await getSessionEntryAsync(latest);
-        if (!saved?.topicName) {
-          throw new Error("Missing private title");
-        }
-        expect(Boolean(saved.topicNameRoute)).toBe(!legacy);
-        const entry = { ...saved, label: "Quarterly review" };
-        await applySessionEntryPatch({ ...scope, patch: { topicName: undefined } });
-        if (write === "upsert") {
-          await upsertSessionEntry({ ...scope, entry });
-        } else if (write === "apply") {
-          await applySessionEntryPatch({ ...scope, patch: entry });
-        } else {
-          await prepareSessionEntryPatch({ ...scope, prepare: () => entry });
-        }
-        const current = await getSessionEntryAsync(latest);
-        expect.soft(current?.label).toBe(entry.label);
-        expect.soft(current?.topicName).toBeUndefined();
-        expect.soft(current?.topicNameSource).toBeUndefined();
-        expect.soft(current?.topicNameRoute).toBeUndefined();
-        expect.soft(current?.displayName).toBeUndefined();
-        expect.soft(sessionDeliveryOrigin(current)?.label).toBe(legacy ? undefined : "Taylor");
+      if (legacy) {
+        await seedMirroredTopic(scope.sessionKey);
+      } else {
+        await recordSessionMetaFromInbound({
+          ...scope,
+          ctx: {
+            Provider: "telegram",
+            AccountId: "alerts",
+            From: "telegram:direct:456",
+            To: "telegram:456",
+            ChatType: "direct",
+            MessageThreadId: 77,
+            ThreadLabel: "Budget",
+            ThreadLabelSource: "explicit",
+            ConversationLabel: "Taylor",
+          },
+        });
+        await applySessionEntryPatch({ ...scope, patch: { displayName: "Budget" } });
+      }
+      const saved = await getSessionEntryAsync(latest);
+      if (!saved?.topicName) {
+        throw new Error("Missing private title");
+      }
+      expect(Boolean(saved.topicNameRoute)).toBe(!legacy);
+      const entry = { ...saved, label: "Quarterly review" };
+      await applySessionEntryPatch({ ...scope, patch: { topicName: undefined } });
+      if (write === "upsert") {
+        await upsertSessionEntry({ ...scope, entry });
+      } else if (write === "apply") {
+        await applySessionEntryPatch({ ...scope, patch: entry });
+      } else {
+        await prepareSessionEntryPatch({ ...scope, prepare: () => entry });
+      }
+      const current = await getSessionEntryAsync(latest);
+      expect.soft(current?.label).toBe(entry.label);
+      expect.soft(current?.topicName).toBeUndefined();
+      expect.soft(current?.topicNameSource).toBeUndefined();
+      expect.soft(current?.topicNameRoute).toBeUndefined();
+      expect.soft(current?.displayName).toBeUndefined();
+      expect.soft(sessionDeliveryOrigin(current)?.label).toBe(legacy ? undefined : "Taylor");
     },
   );
 
