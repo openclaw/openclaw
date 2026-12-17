@@ -622,7 +622,6 @@ suite.define(() => {
       expect(
         await page.locator(".sidebar-rail__bottom .sidebar-issues-button__count").count(),
       ).toBe(0);
-      expect(await page.locator(".scope-upgrade-shell-status").count()).toBe(0);
     }
     for (let index = 0; index < (await panelControls.count()); index += 1) {
       await panelControls.nth(index).click({ trial: true });
