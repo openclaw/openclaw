@@ -323,13 +323,15 @@ export function sessionChangedSnapshots(payload: unknown): unknown[] {
   if (!event || !Array.isArray(event.ancestorSessions)) {
     return [payload];
   }
+  const refs = Array.isArray(event.ancestorSessionRefs) ? event.ancestorSessionRefs : [];
+  if (!event.ancestorSessions.length && !refs.length) {
+    return [payload];
+  }
   return [
     payload,
     ...[
       ...event.ancestorSessions.map((value) => [value, false] as const),
-      ...(Array.isArray(event.ancestorSessionRefs)
-        ? event.ancestorSessionRefs.map((value) => [value, true] as const)
-        : []),
+      ...refs.map((value) => [value, true] as const),
     ].flatMap(([value, reference]) => {
       const row = recordOrNull(value);
       const key = stringValue(row?.key);
@@ -353,7 +355,7 @@ export function hasSessionChangedAncestorCoverage(
   rows: readonly GatewaySessionRow[],
   key: string,
   parentKeys: readonly (string | null | undefined)[],
-  snapshots?: readonly unknown[],
+  coversParent?: (parent: GatewaySessionRow) => boolean,
 ): boolean {
   const comparisonKey = normalizeDefaultMainSessionAliasForUi(key);
   const parents = new Set(parentKeys.map(normalizeDefaultMainSessionAliasForUi).filter(Boolean));
@@ -364,10 +366,7 @@ export function hasSessionChangedAncestorCoverage(
           parent.childSessions?.some(
             (childKey) => normalizeDefaultMainSessionAliasForUi(childKey) === comparisonKey,
           ))) &&
-      !snapshots?.some((snapshot) => {
-        const info = parseSessionChangedEvent(snapshot)?.[0];
-        return info && matchesExistingSession(parent, info.key, info.agentId);
-      }),
+      !coversParent?.(parent),
   );
 }
 

@@ -1,33 +1,23 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import { createAiTransportHost, getAiTransportHost, runWithAiTransportHost } from "@openclaw/ai";
+import { runWithAiTransportHost } from "@openclaw/ai";
 import {
   streamOpenAICompletions,
   streamSimpleOpenAICompletions,
 } from "@openclaw/ai/internal/openai";
 import { buildOpenAICompletionsParams } from "@openclaw/ai/transports";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { expect, it, onTestFinished, vi } from "vitest";
 import {
   resolveSupportedThinkingLevel,
   resolveThinkingSelectionForModel,
 } from "../../auto-reply/thinking.js";
-import type { ModelProviderConfig } from "../../config/types.models.js";
-import {
-  buildOpenAICompatibleLiveModels,
-  clearLiveCatalogCacheForTests,
-  type LiveModelCatalogFetchGuard,
-} from "../../plugin-sdk/provider-catalog-live-runtime.js";
+import type { LiveModelCatalogFetchGuard } from "../../plugin-sdk/provider-catalog-live-runtime.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import { createPluginRecord } from "../../plugins/loader-records.js";
 import { loadBundledPluginManifestRegistry } from "../../plugins/manifest-registry-build.js";
 import { loadPluginManifest } from "../../plugins/manifest.js";
-import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import {
   normalizePluginDiscoveryResult,
-  runProviderCatalog,
   runProviderStaticCatalog,
 } from "../../plugins/provider-discovery.js";
 import {
@@ -38,7 +28,6 @@ import {
 import { createTestPluginRegistry } from "../../plugins/registry-runtime.test-helpers.js";
 import { disposePluginRegistryInstances } from "../../plugins/runtime.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
-import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { registerSingleProviderPlugin } from "../../test-utils/plugin-registration.js";
 import {
   model as configuredModel,
@@ -57,9 +46,12 @@ import {
   registerAgentSessionLoopTestLifecycle,
   streamMocks,
 } from "../sessions/agent-session-loop-correctness.test-support.js";
-import { completionChunk, completionContext } from "../simple-completion.test-support.js";
-import { buildInlineProviderModels, completeInlineProviderModel } from "./model.inline-provider.js";
+import { completionContext } from "../simple-completion.test-support.js";
 import { resolveBundledStaticCatalogModel } from "./model.static-catalog.js";
+import {
+  createProfileTransport,
+  useProfileCatalog,
+} from "./model.static-catalog.profile.test-support.js";
 import { resolveInitialThinkLevel } from "./run/runtime-resolution.js";
 import { mapThinkingLevel, mapThinkingLevelForProvider } from "./utils.js";
 
@@ -75,51 +67,11 @@ const profileId = "openclaw/particle-1";
 const preview = `${modelId}-preview`;
 const high = { requestedLevel: "high", level: "high", supported: true };
 const off = { requestedLevel: "off", level: "off", supported: true };
-const pluginDir = path.resolve(import.meta.dirname, "../../../extensions/particle");
 const route = { provider, model: modelId, agentRuntime: "openclaw" };
 const identity = { provider, modelId, wireModelId: modelId };
 registerAgentSessionLoopTestLifecycle();
-const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
-  afterEach(async () => {
-    catalogFetch.mockReset();
-    clearLiveCatalogCacheForTests();
-    await closeStateDatabaseForTest();
-    vi.unstubAllEnvs();
-    clearPluginMetadataLifecycleCaches();
-    cleanup();
-  }),
-);
-
-function runtimeRows(config: ModelProviderConfig) {
-  return buildInlineProviderModels({ [provider]: config }).map((row) =>
-    completeInlineProviderModel(row, config),
-  );
-}
-
-function installColdManifest() {
-  clearPluginMetadataLifecycleCaches();
-  const root = tempDirs.make("openclaw-particle-profile-");
-  const bundledRoot = path.join(root, "bundled");
-  const pluginRoot = path.join(bundledRoot, provider);
-  fs.mkdirSync(pluginRoot, { recursive: true });
-  for (const file of ["openclaw.plugin.json", "package.json"]) {
-    fs.copyFileSync(path.join(pluginDir, file), path.join(pluginRoot, file));
-  }
-  fs.writeFileSync(
-    path.join(pluginRoot, "index.ts"),
-    'throw new Error("cold lookup loaded runtime");\n',
-  );
-  vi.stubEnv("HOME", root);
-  vi.stubEnv("OPENCLAW_HOME", root);
-  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-  vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", bundledRoot);
-  vi.stubEnv("OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR", "1");
-  vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "0");
-  vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_SOURCE_OVERLAYS", "1");
-  vi.stubEnv("VITEST", "true");
-  expect(getGatewayPluginMetadataSnapshot()).toBeUndefined();
-  return bundledRoot;
-}
+const { pluginDir, installColdManifest, runtimeRows, listModels, accountOptOutRows } =
+  useProfileCatalog(provider, catalogFetch, ["index.ts"]);
 
 function particleManifest() {
   const loaded = loadPluginManifest(pluginDir);
@@ -274,21 +226,7 @@ it("sends Particle defaults through cold, registered and live catalogs", async (
   assert(cold);
   expect(getGatewayPluginMetadataSnapshot()).toBeUndefined();
   const { owner, source, registered, plugin } = await registerParticle(bundledRoot);
-  const url = `${registered.baseUrl}/models`;
-  clearLiveCatalogCacheForTests();
-  catalogFetch.mockResolvedValueOnce({
-    response: Response.json({ data: [{ id: modelId }, { id: preview }] }),
-    finalUrl: url,
-    release: async () => {},
-  });
-  const live = await runProviderCatalog({
-    provider: owner,
-    config: {},
-    env: {},
-    resolveProviderApiKey: () => ({ apiKey: "synthetic-key" }),
-    resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
-  });
-  expect(catalogFetch).toHaveBeenCalledWith(expect.objectContaining({ url }));
+  const live = await listModels(owner, registered.baseUrl, modelId, preview);
   assert(live && "provider" in live);
   const listing = normalizePluginDiscoveryResult({ provider: owner, result: live });
   const listed = runtimeRows(expectDefined(listing[provider], "listed Particle models"));
@@ -376,14 +314,7 @@ it("sends Particle defaults through cold, registered and live catalogs", async (
 
 it("omits effort when the account disables reasoning and leaves the preview unbound", async () => {
   const { registered } = await registerParticle(installColdManifest());
-  const models = buildOpenAICompatibleLiveModels(
-    [{ id: modelId, capabilities: { thinking: { supported: false } } }, { id: preview }],
-    registered,
-    undefined,
-    undefined,
-    "account",
-  );
-  const [disabled, sibling] = runtimeRows({ ...registered, models });
+  const [disabled, sibling] = accountOptOutRows(registered, modelId, preview);
   assert(disabled && sibling);
   expect(disabled.id).toBe(modelId);
   expect(disabled.reasoning).toBe(false);
@@ -426,16 +357,7 @@ it("records standalone medium and selected high even when both send high", async
   for (const preparedModelProfile of [prepared, alternate, masked]) {
     expect(resolveInitialThinkLevel({ ...startup, preparedModelProfile })).toBe("medium");
   }
-  const requests: Request[] = [];
-  const host = createAiTransportHost({
-    ...getAiTransportHost(),
-    buildModelFetch: () => async (input, init) => {
-      requests.push(new Request(input, init));
-      return new Response(completionChunk("ok", modelId), {
-        headers: { "content-type": "text/event-stream" },
-      });
-    },
-  });
+  const { host, requests } = createProfileTransport(modelId);
   async function expectRequest(effort: string) {
     expect(requests).toHaveLength(1);
     const request = expectDefined(requests.shift(), "Particle request");

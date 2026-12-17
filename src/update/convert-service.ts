@@ -5,8 +5,10 @@ import {
 } from "../daemon/runtime-pin-state.js";
 import { resolveTaskName } from "../daemon/schtasks-layout.js";
 import { probeScheduledTaskExists } from "../daemon/schtasks-state-probe.js";
+import { findSystemdServiceAccountMismatch } from "../daemon/service-inspection-error.js";
 import {
   gatewayServiceCommandMatchesRoot,
+  gatewayServiceCommandUsesTree,
   resolveServiceEntrypointIndex,
 } from "../daemon/service-layout.js";
 import { reconcileGatewayServiceDefinition } from "../daemon/service-reconciliation.js";
@@ -25,7 +27,26 @@ export async function stageReleaseService(params: {
   if ((await service.hasInstalledDefinition?.({ env: params.env })) === false) {
     return;
   }
-  const command = await service.readCommand(params.env, { requireEffective: true });
+  const command = await service
+    .readCommand(params.env, { requireEffective: true })
+    .catch(async (error: unknown) => {
+      const unit = findSystemdServiceAccountMismatch(error);
+      if (
+        unit &&
+        (await service
+          .readCommand(params.env, {
+            systemdReadTarget: { ...unit, scope: "system" },
+            requireEffective: true,
+            requireHostLauncher: true,
+          })
+          .then(() => false, findSystemdServiceAccountMismatch)) &&
+        !(await gatewayServiceCommandUsesTree(params.runningRoot, unit)) &&
+        (await gatewayServiceCommandMatchesRoot(params.runningRoot, unit)) === false
+      ) {
+        return null;
+      }
+      throw error;
+    });
   if (!command || (await gatewayServiceCommandMatchesRoot(params.runningRoot, command)) !== true) {
     return;
   }

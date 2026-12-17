@@ -3,6 +3,7 @@ import {
   resolveSqliteReadScope,
   toDatabaseOptions,
 } from "../config/sessions/session-accessor.sqlite-scope.js";
+import { resolveDatabasePathKey } from "../infra/sqlite-worker-identity.js";
 
 export function resolveTrajectoryArchiveDatabase(store: string | undefined, agentId: string) {
   const storePath = resolveSessionStorePathCore(store, { agentId });
@@ -12,5 +13,9 @@ export function resolveTrajectoryArchiveDatabase(store: string | undefined, agen
       "Trajectory archives require a dedicated SQLite database for the selected agent.",
     );
   }
-  return toDatabaseOptions(scope);
+  const options = toDatabaseOptions(scope);
+  if (options.path) {
+    options.path = resolveDatabasePathKey(options.path);
+  }
+  return options;
 }
