@@ -12,7 +12,6 @@ import {
   installSessionPlacementAdmissionProvider,
   prepareSessionPlacementSandbox,
   resolveSessionPlacementRuntimeOverride,
-  sessionPlacementUsesWorkerInference,
 } from "../../agents/session-placement-admission.js";
 import { resolveSessionPlacementForcedTerminalSettlement } from "../../agents/session-placement-forced-terminal-settlement.js";
 import { bindReplyAdmissionRelease } from "../../auto-reply/reply/reply-turn-admission-lifecycle.js";
@@ -124,52 +123,30 @@ describe("worker turn launcher local placement", () => {
     sql.expectIdle();
   });
 
-  it.each(["inference", "runtime"] as const)(
-    "reads current remote-exec %s placement facts without caller-thread SQL",
-    async (kind) => {
-      const environment = {
-        ...fx.attachedEnvironment(),
-        providerId: "device",
-        profileSnapshot: { settings: { inference: "worker" } },
-      };
-      const provider =
-        kind === "inference"
-          ? createLauncher({ environments: { ...fx.unusedEnvironments(), get: () => environment } })
-          : localProvider;
-      const read =
-        kind === "inference"
-          ? sessionPlacementUsesWorkerInference
-          : resolveSessionPlacementRuntimeOverride;
-      const absent = kind === "inference" ? false : undefined;
-      const identity = { sessionId: fx.SESSION_ID, sessionKey: fx.SESSION_KEY, agentId: "main" };
-      {
-        using cleanup = new DisposableStack();
-        cleanup.defer(installSessionPlacementAdmissionProvider(provider));
-        using sql = scopedObservation(observeMainThreadSql());
-        expect(await read(identity)).toBe(absent);
-        sql.expectIdle();
-        await fx.seedActivePlacement();
-        sql.clear();
-        expect(await read(identity)).toBe(absent);
-        if (kind === "runtime") {
-          expect(await read({ sessionId: fx.SESSION_ID })).toBe(absent);
-        }
-        for (const mismatch of [
-          { sessionId: "other-session" },
-          { sessionKey: "agent:main:other" },
-          { agentId: "other-agent" },
-        ]) {
-          expect(await read({ ...identity, ...mismatch })).toBe(absent);
-        }
-        if (kind === "inference") {
-          environment.ownerEpoch += 1;
-          expect(await read(identity)).toBe(false);
-        }
-        sql.expectIdle();
+  it("reads current remote-exec runtime placement facts without caller-thread SQL", async () => {
+    const read = resolveSessionPlacementRuntimeOverride;
+    const identity = { sessionId: fx.SESSION_ID, sessionKey: fx.SESSION_KEY, agentId: "main" };
+    {
+      using cleanup = new DisposableStack();
+      cleanup.defer(installSessionPlacementAdmissionProvider(localProvider));
+      using sql = scopedObservation(observeMainThreadSql());
+      expect(await read(identity)).toBeUndefined();
+      sql.expectIdle();
+      await fx.seedActivePlacement();
+      sql.clear();
+      expect(await read(identity)).toBeUndefined();
+      expect(await read({ sessionId: fx.SESSION_ID })).toBeUndefined();
+      for (const mismatch of [
+        { sessionId: "other-session" },
+        { sessionKey: "agent:main:other" },
+        { agentId: "other-agent" },
+      ]) {
+        expect(await read({ ...identity, ...mismatch })).toBeUndefined();
       }
-      expect(await read(identity)).toBe(absent);
-    },
-  );
+      sql.expectIdle();
+    }
+    expect(await read(identity)).toBeUndefined();
+  });
 
   it.each([
     ["missing incarnation", { sessionId: undefined }, "missing its transcript identity"],

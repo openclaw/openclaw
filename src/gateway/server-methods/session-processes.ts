@@ -109,7 +109,10 @@ async function observeProcesses(options: GatewayRequestHandlerOptions, stop: boo
     if (placement?.move) {
       throw new Error("Session execution is moving; retry after the move completes.");
     }
-    if (placement?.pendingResult) {
+    // An active remote-exec turn keeps its workspace result pending while it runs; its
+    // background processes live in the Gateway registry, so list and stop stay available.
+    const gatewayOwnsProcesses = owner?.state === "active" && owner.executionMode === "remote-exec";
+    if (placement?.pendingResult && !gatewayOwnsProcesses) {
       throw new Error(
         "The worker's workspace result is pending. Retry after it is saved or recovered.",
       );

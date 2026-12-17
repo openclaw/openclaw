@@ -6,7 +6,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createWizardPrompter } from "../../../test/helpers/wizard-prompter.js";
 import * as embedded from "../../agents/embedded-agent.js";
-import { installSessionPlacementAdmissionProvider } from "../../agents/session-placement-admission.js";
+import type { SandboxContext } from "../../agents/sandbox/types.js";
+import {
+  installSessionPlacementAdmissionProvider,
+  type SessionPlacementAdmissionProvider,
+  type SessionPlacementSandboxParams,
+} from "../../agents/session-placement-admission.js";
 import { applyWizardMetadata } from "../../commands/onboard-helpers.js";
 import * as configModule from "../../config/config.js";
 import {
@@ -282,7 +287,7 @@ describe("openclaw.chat", () => {
       cloudWorkers: {
         requiredProfile: "dedicated",
         profiles: {
-          dedicated: { provider: "device", settings: { device: "first", inference: "worker" } },
+          dedicated: { provider: "device", settings: { device: "first" } },
         },
       },
     });
@@ -316,11 +321,11 @@ describe("openclaw.chat", () => {
     expect(sessions.size).toBe(0);
   });
 
-  it("returns an admitted worker answer and detects a device change on the next turn", async () => {
+  it("answers from a Gateway turn on the required node sandbox and detects a device change on the next turn", async () => {
     const sessions = new Map<string, SystemAgentChatSession>();
     const context = makeContext(sessions);
     context.getSessionEventSubscriberConnIds = () => new Set();
-    const settings = { device: "first", inference: "worker" };
+    const settings = { device: "first" };
     context.getRuntimeConfig = () => ({
       agents: { defaults: { model: "openai/fixture" } },
       cloudWorkers: {
@@ -330,21 +335,29 @@ describe("openclaw.chat", () => {
     });
     vi.stubEnv("OPENCLAW_STATE_DIR", systemAgentTempDirs.make("openclaw-worker-chat-"));
     vi.spyOn(configModule, "getRuntimeConfig").mockImplementation(context.getRuntimeConfig);
-    const releasePlacement = installSessionPlacementAdmissionProvider({
-      withRequiredSession: createRequiredWorkerSessionPreparation({
-        getConfig: context.getRuntimeConfig,
-        dispatch: {
-          ensurePlacement: async ({ assertCurrent }) => {
-            assertCurrent();
-            return { assertCurrent, release() {} };
+    const nodeSandbox = { backendId: "node" } as SandboxContext;
+    const prepareSandbox = vi.fn(async (_params: SessionPlacementSandboxParams) => ({
+      sandbox: nodeSandbox,
+      assertCurrent() {},
+      [Symbol.dispose]() {},
+    }));
+    const provider: SessionPlacementAdmissionProvider & { prepareSandbox: typeof prepareSandbox } =
+      {
+        withRequiredSession: createRequiredWorkerSessionPreparation({
+          getConfig: context.getRuntimeConfig,
+          dispatch: {
+            ensurePlacement: async ({ assertCurrent }) => {
+              assertCurrent();
+              return { assertCurrent, release() {} };
+            },
           },
-        },
-      }),
-      usesWorkerInference: async () => true,
-      executeTurn: vi.fn(),
-      executeLocalTurn: vi.fn(),
-      assertCompactionSuccessorAllowed: vi.fn(),
-    });
+        }),
+        prepareSandbox,
+        executeTurn: vi.fn(),
+        executeLocalTurn: vi.fn(),
+        assertCompactionSuccessorAllowed: vi.fn(),
+      };
+    const releasePlacement = installSessionPlacementAdmissionProvider(provider);
     const reply = { meta: { durationMs: 1, finalAssistantVisibleText: "worker reply" } };
     const ask = vi.spyOn(embedded, "runEmbeddedAgent").mockResolvedValue(reply);
     const chat = (message?: string) => callChat(context, { sessionId: "direct", message });
@@ -372,6 +385,13 @@ describe("openclaw.chat", () => {
         error: { code: "UNAVAILABLE", details: { code: "system_agent_session_invalidated" } },
       });
       expect(ask).toHaveBeenCalledTimes(2);
+      // Each answer is a Gateway-run turn with Gateway inference, gated on the required node
+      // being this session's sandbox.
+      expect(ask.mock.calls.every(([turn]) => !("inference" in turn))).toBe(true);
+      expect(prepareSandbox).toHaveBeenCalledTimes(2);
+      expect(prepareSandbox.mock.calls[0]![0]).toMatchObject({
+        sessionId: ask.mock.calls[0]![0].sessionId,
+      });
       expect(sessions.size).toBe(0);
     } finally {
       releasePlacement();

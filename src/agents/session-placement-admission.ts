@@ -66,7 +66,6 @@ export type PreparedSessionPlacementSandbox = Disposable & {
 
 export type SessionPlacementAdmissionProvider = {
   withRequiredSession?: RequiredSessionPlacementAdmission;
-  usesWorkerInference?: (identity: Omit<LocalTurnPlacementClaim, "runId">) => Promise<boolean>;
   resolveRuntimeOverride?: (
     identity: Omit<LocalTurnPlacementClaim, "runId">,
   ) => Promise<string | undefined>;
@@ -214,12 +213,6 @@ export async function withRequiredSessionPlacement<T>(
     assertCurrent,
     options.signal,
   );
-}
-
-export async function sessionPlacementUsesWorkerInference(
-  identity: Omit<LocalTurnPlacementClaim, "runId">,
-): Promise<boolean> {
-  return (await state.provider?.usesWorkerInference?.(identity)) === true;
 }
 
 export function captureSessionPlacementCompactionSuccessorAssertion(): SessionPlacementAdmissionProvider["assertCompactionSuccessorAllowed"] {

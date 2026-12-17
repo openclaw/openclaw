@@ -40,12 +40,10 @@ function assertOpenClawPlacementRuntime(params: {
 
 function installPlacement<TResolve extends () => Promise<string | undefined>>(
   resolveRuntimeOverride: TResolve,
-  worker = false,
 ) {
   const provider = {
     assertCompactionSuccessorAllowed: () => {},
     resolveRuntimeOverride,
-    ...(worker ? { usesWorkerInference: async () => true } : {}),
     executeLocalTurn: async <T>(_claim: unknown, run: () => Promise<T>) => run(),
     executeTurn: vi.fn(),
   };
@@ -108,10 +106,7 @@ describe("runEmbeddedAgentEntry worker placement", () => {
       const cfg: OpenClawConfig =
         selection === "configured" ? { agents: { defaults: { models } } } : {};
       setRuntimeConfigSnapshot(cfg);
-      const placement = installPlacement(
-        vi.fn(async () => "openclaw"),
-        true,
-      );
+      const placement = installPlacement(vi.fn(async () => "openclaw"));
       const entry = runEmbeddedAgentEntry({
         selection: { cfg, provider: "primary-provider", model: "primary-model" },
         identity: { ...sessionIdentity, runId: "run-worker-fallback" },
@@ -157,7 +152,7 @@ describe("runEmbeddedAgentEntry worker placement", () => {
         }
       }
       for (const [fallback] of state.runWithModelFallback.mock.calls) {
-        expect(fallback.skipAuthProfileRuntime).toBe(true);
+        expect(fallback.skipAuthProfileRuntime).toBeUndefined();
       }
     },
   );
