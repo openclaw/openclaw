@@ -33,7 +33,8 @@ agent, or use the `knowledge-correct` skill.
   500 characters. Knowledge verifies it against the active user message, then
   saves the passage as the new claim and its evidence, attributed to the user.
   The new claim keeps the original kind and subject links. Use a full
-  replacement when it needs other fields, such as a deadline.
+  replacement for a belief or when the new claim needs other fields, such
+  as a deadline, owner or dependencies.
 - For any other change, supply the complete claim or relationship replacement
   using its create fields.
 

@@ -59,7 +59,7 @@ export const buildKnowledgeMemoryPrompt: Prompt = (params) => {
   }
   if (tools.has("knowledge_correct")) {
     lines.push(
-      "When the user explicitly replaces a saved claim, including lifting a hold, use knowledge-correct: identify the exact claim for the same task and subject, then use knowledge_correct with its current revision/hash and replacement {kind:'claim',userExcerpt} quoting the user's new standing statement verbatim. Ask if ambiguous; do not append a parallel claim.",
+      "When the user explicitly replaces a saved claim, including lifting a hold, use knowledge-correct: identify the exact claim for the same task and subject, then use knowledge_correct with its current revision/hash. For a plain source statement, replacement {kind:'claim',userExcerpt} saves the user's exact words and keeps only the prior kind and subject links. Use a full replacement for beliefs, deadlines, owners or other structured fields; a date-only occurrence change can use occurred_at. Ask if the target is ambiguous.",
     );
   }
   if (tools.has("knowledge_supersede")) {

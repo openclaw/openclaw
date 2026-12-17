@@ -34,11 +34,12 @@ record exists or treat a retraction as evidence for its opposite. For an all-cle
 
 - **Claim or explicit relationship correction:** call `knowledge_correct` with
   the exact ID, observed `expectedRevision` and `expectedHash`, reason, observed
-  vault UUID and ontology fingerprint. When the current user explicitly replaces
-  a claim, pass `replacement: {kind: "claim", userExcerpt: "..."}` with their
+  vault UUID and ontology fingerprint. For a plain source statement from the current user, pass `replacement: {kind: "claim", userExcerpt: "..."}` with their
   exact new statement (up to 500 characters). Knowledge verifies the quotation,
   saves it as the replacement body and evidence, and keeps the claim kind and
-  subject links. For a date-only claim correction, send
+  subject links. Use a complete replacement for a belief or when fields such
+  as the owner, deadline or dependencies must change or carry forward.
+  For a date-only claim correction, send
   `replacement: {kind: "claim", occurred_at: "YYYY-MM-DD"}`. Knowledge preserves
   the authored body, assertion fields and retained evidence. Supply evidence
   only if the citations should change. Other corrections use a complete
