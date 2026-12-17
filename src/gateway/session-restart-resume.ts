@@ -99,6 +99,8 @@ type RestartCompletionCustody = Awaited<ReturnType<typeof prepareRestartCompleti
 export async function persistRunningSessionsForRestart(params: {
   cfg: OpenClawConfig;
   signal?: AbortSignal;
+  /** Called once a session's restart marker is committed. */
+  onMarked?: (agentId: string, sessionKey: string) => void;
   collectNotice?: (notice: RestartResumeNotice) => void;
 }): Promise<void> {
   const summary = createRestartResumeSummary("shutdown");
@@ -238,6 +240,7 @@ async function persistRunningSessions(
       for (const { session, marked, notice } of saved.sessions) {
         if (marked) {
           summary.record(session.agentId, session.sessionKey, "marked");
+          params.onMarked?.(session.agentId, session.sessionKey);
         }
         if (notice) {
           params.collectNotice?.(notice);

@@ -154,6 +154,8 @@ type SessionStopRequestBase = {
   capture: SessionControllerStopCapture | (() => SessionControllerStopCapture);
   assertCurrent?: () => void;
   reason?: unknown;
+  /** Per-session reason; undefined keeps the request reason. */
+  reasonForSession?: (agentId: string | undefined, sessionKey: string | undefined) => unknown;
   messageIdentity?: unknown;
   recordAbortTarget?: (options: { recordCutoff: boolean }) => Promise<void>;
   hookContext?: SessionStopHookContext;
@@ -213,6 +215,7 @@ function applySessionControllerStop(
     | "source"
     | "assertCurrent"
     | "reason"
+    | "reasonForSession"
     | "cancelInput"
     | "cancelOperation"
     | "afterQueued"
@@ -262,6 +265,8 @@ function applySessionControllerStop(
         : params.source === "channel-user"
           ? createAgentRunDirectAbortError(sourceCause)
           : undefined);
+  const reasonFor = (agentId: string | undefined, sessionKey: string | undefined) =>
+    params.reasonForSession?.(agentId, sessionKey) ?? reason;
   const once = (
     effect: () => boolean,
     committedAfterFailure: () => boolean,
@@ -311,7 +316,9 @@ function applySessionControllerStop(
       () =>
         abortSessionControllerInput(
           input,
-          reason ??
+          (operation
+            ? reasonFor(operation.agentId, operation.key)
+            : reasonFor(input.target?.agentId, input.target?.sessionKey)) ??
             (operation
               ? createAgentRunDirectAbortError(sourceCause)
               : createCausedAbortError(sourceCause)),
@@ -414,7 +421,10 @@ function applySessionControllerStop(
           }
           return params.source === "watchdog"
             ? operation.abortForStall()
-            : operation.abort(reason ?? createAgentRunDirectAbortError(sourceCause));
+            : operation.abort(
+                reasonFor(operation.agentId, operation.key) ??
+                  createAgentRunDirectAbortError(sourceCause),
+              );
         },
         () =>
           !hadResult &&

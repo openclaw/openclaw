@@ -1,5 +1,8 @@
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
-import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
+import {
+  createAgentRunRestartAbortError,
+  createAgentRunResumableRestartAbortError,
+} from "../agents/run-termination.js";
 import { isAgentEventLifecycleGenerationCurrent } from "../infra/agent-events.js";
 import type { RestartResumeNotice } from "../infra/agent-run-registry.types.js";
 import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
@@ -18,11 +21,27 @@ import { recordGatewayShutdownWarning } from "./server-shutdown.js";
 
 const shutdownLog = createSubsystemLogger("gateway/shutdown");
 
+/** Restart markers belong to an agent: a global-scope or "unknown" key is shared by agents. */
+export function createRestartResumeMarks() {
+  const marked = new Set<string>();
+  return {
+    mark: (agentId: string, sessionKey: string) => {
+      marked.add(JSON.stringify([agentId, sessionKey]));
+    },
+    // A stop target without an agent keeps the plain reason and is interrupted as before.
+    reasonFor: (agentId: string | undefined, sessionKey: string | undefined) =>
+      agentId && sessionKey && marked.has(JSON.stringify([agentId, sessionKey]))
+        ? createAgentRunResumableRestartAbortError()
+        : undefined,
+  };
+}
+
 export type GatewayRunShutdownParams = {
   resolveGatewayContext: GatewayContextResolver;
   persistRunningSessionsForRestart?: (
     signal: AbortSignal,
     collectNotice: (notice: RestartResumeNotice) => void,
+    onMarked: (agentId: string, sessionKey: string) => void,
   ) => Promise<void>;
   terminateRunningSubagentsForShutdown?: () => Promise<void>;
   cancelReceivedWork?: (reason?: Error) => void;
@@ -62,6 +81,7 @@ async function settleGatewayRunShutdown(
     ),
   };
   const persistence = new AbortController();
+  const marks = createRestartResumeMarks();
   const notices: RestartResumeNotice[] = [];
   const budget = getProcessCleanupBudget();
   const remainingCleanupMs = () =>
@@ -73,8 +93,10 @@ async function settleGatewayRunShutdown(
     await raceWithTimeout(
       () =>
         measureGatewayCloseStep("restart.close.session-markers", async () =>
-          params.persistRunningSessionsForRestart?.(persistence.signal, (notice) =>
-            notices.push(notice),
+          params.persistRunningSessionsForRestart?.(
+            persistence.signal,
+            (notice) => notices.push(notice),
+            marks.mark,
           ),
         ),
       persistenceMs,
@@ -116,6 +138,8 @@ async function settleGatewayRunShutdown(
   stopSession({
     capture,
     source: "restart",
+    // Only a session the next Gateway resumes may leave remote harness work running.
+    reasonForSession: marks.reasonFor,
     onError: (_target, error) => {
       shutdownLog.warn(`failed to cancel work during shutdown: ${String(error)}`);
       recordGatewayShutdownWarning(params.warnings, "session-abort");
