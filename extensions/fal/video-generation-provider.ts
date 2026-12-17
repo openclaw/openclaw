@@ -61,11 +61,10 @@ const FAL_VIDEO_MODELS = [
   "fal-ai/wan/v2.2-a14b/text-to-video",
   "fal-ai/wan/v2.2-a14b/image-to-video",
 ];
-const FAL_TEXT_ONLY_VIDEO_MODELS = new Set(
-  FAL_VIDEO_MODELS.filter(
-    (model) => PROMPT_ONLY_VIDEO_MODELS.includes(model) || model.endsWith("/text-to-video"),
-  ),
-);
+// Only the listed endpoints have a known input contract. Custom paths may use
+// the same suffix and accept different reference types.
+const textToVideoModels = FAL_VIDEO_MODELS.filter((model) => model.endsWith("/text-to-video"));
+const imageToVideoModels = FAL_VIDEO_MODELS.filter((model) => model.endsWith("/image-to-video"));
 const SEEDANCE_2_DURATION_SECONDS = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] as const;
 const SEEDANCE_REFERENCE_MAX_IMAGES = 9;
 const SEEDANCE_REFERENCE_MAX_VIDEOS = 3;
@@ -194,14 +193,13 @@ function resolveFalVideoModelCapabilities(
     : isFalSeedance2Model(model)
       ? undefined
       : { supportsAudio: false };
-  const supportedImageRoles = FAL_TEXT_ONLY_VIDEO_MODELS.has(normalizeLowercaseStringOrEmpty(model))
-    ? []
-    : undefined;
+  const textOnly = textToVideoModels.includes(normalizeLowercaseStringOrEmpty(model));
+  const supportedImageRoles = textOnly || isFalPromptOnlyVideoModel(model) ? [] : undefined;
   return unsupported || supportedImageRoles
     ? {
         generate: unsupported,
         imageToVideo: {
-          enabled: true,
+          enabled: !textOnly,
           ...unsupported,
           ...(supportedImageRoles ? { supportedImageRoles } : {}),
         },
@@ -287,11 +285,7 @@ function buildFalVideoRequestBody(
 
   const input = req.inputImages?.[0];
   if (input) {
-    requestBody.image_url =
-      normalizeOptionalString(input.url) ??
-      (input.buffer
-        ? toImageDataUrl({ buffer: input.buffer, mimeType: input.mimeType })
-        : undefined);
+    requestBody.image_url = resolveFalReferenceUrl(input, "image/png", "reference image");
   }
   if (isFalPromptOnlyVideoModel(model)) {
     return requestBody;
@@ -304,9 +298,10 @@ function validateFalVideoReferenceInputs(req: VideoGenerationRequest, model: str
   const imageCount = req.inputImages?.length ?? 0;
   const videoCount = req.inputVideos?.length ?? 0;
   const audioCount = req.inputAudios?.length ?? 0;
-  if (normalizeLowercaseStringOrEmpty(model) === HEYGEN_VIDEO_AGENT_MODEL) {
+  const id = normalizeLowercaseStringOrEmpty(model);
+  if (id === HEYGEN_VIDEO_AGENT_MODEL || textToVideoModels.includes(id)) {
     const error = formatUnsupportedVideoReferenceInputError({
-      label: HEYGEN_VIDEO_AGENT_LABEL,
+      label: id === HEYGEN_VIDEO_AGENT_MODEL ? HEYGEN_VIDEO_AGENT_LABEL : `fal/${model}`,
       inputImageCount: imageCount,
       inputVideoCount: videoCount,
     });
@@ -338,6 +333,11 @@ function validateFalVideoReferenceInputs(req: VideoGenerationRequest, model: str
   }
   if (audioCount > 0) {
     throw new Error("fal video generation does not support audio reference inputs.");
+  }
+  if (imageCount === 0 && imageToVideoModels.includes(id)) {
+    throw new Error(
+      `fal/${model} requires a starting image. Add an image or choose a text-to-video model.`,
+    );
   }
   if (imageCount > 1) {
     throw new Error("fal video generation supports at most one image reference.");
@@ -384,6 +384,10 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
     isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: "fal", ...ctx }),
     resolveModelCapabilities: ({ model }) => resolveFalVideoModelCapabilities(model),
     catalogByModel: {
+      ...Object.fromEntries(textToVideoModels.map((id) => [id, { modes: ["generate"] as const }])),
+      ...Object.fromEntries(
+        imageToVideoModels.map((id) => [id, { modes: ["imageToVideo"] as const }]),
+      ),
       [DEFAULT_FAL_VIDEO_MODEL]: promptOnlyCatalogEntry,
       [HEYGEN_VIDEO_AGENT_MODEL]: { ...promptOnlyCatalogEntry, label: HEYGEN_VIDEO_AGENT_LABEL },
     },

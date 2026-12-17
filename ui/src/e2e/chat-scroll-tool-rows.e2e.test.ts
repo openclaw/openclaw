@@ -101,6 +101,70 @@ function history() {
 type Sample = { top: number; blocks: Record<string, number> };
 
 suite.define(() => {
+  it("keeps the reading line covered through fast touch scrolling and reversals", async () => {
+    await suite.withPage(
+      {
+        viewport: { width: 390, height: 844 },
+        hasTouch: true,
+        isMobile: true,
+        userAgent: IPHONE_UA,
+      },
+      async ({ page }) => {
+        await installMockGateway(page, { historyMessages: history() });
+        await page.goto(suite.server.baseUrl + "chat");
+        const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
+        await thread.getByText("Answer 280:", { exact: false }).waitFor();
+        await waitForTranscriptScrollIdle(thread);
+        const result = await thread.evaluate(async (element) => {
+          const touch = new Touch({ identifier: 2, target: element, clientX: 170, clientY: 350 });
+          const contact = (type: "touchstart" | "touchend") =>
+            element.dispatchEvent(
+              new TouchEvent(type, {
+                bubbles: true,
+                changedTouches: [touch],
+                touches: type === "touchstart" ? [touch] : [],
+              }),
+            );
+          const seen = new Set<string>();
+          let gaps = 0;
+          for (const delta of [-80, -180, -340, -560, 340, -420, 215, 400]) {
+            contact("touchstart");
+            for (let step = 0; step < 30; step++) {
+              if (step === 5) {
+                contact("touchend");
+              }
+              element.scrollTop += delta;
+              await new Promise<void>((resolve) => {
+                requestAnimationFrame(() => {
+                  const view = element.getBoundingClientRect();
+                  const row = document
+                    .elementsFromPoint(view.left + view.width / 2, view.top + view.height / 2)
+                    .find(
+                      (node) =>
+                        node.classList.contains("chat-virtual-row") &&
+                        getComputedStyle(node).opacity !== "0",
+                    );
+                  if (row) {
+                    seen.add(row.getAttribute("data-index") ?? "");
+                  } else {
+                    gaps++;
+                  }
+                  setTimeout(resolve, 0);
+                });
+              });
+            }
+            await new Promise<void>((resolve) => {
+              setTimeout(resolve, 300);
+            });
+          }
+          return { gaps, rows: seen.size };
+        });
+        expect(result.rows).toBeGreaterThan(30);
+        expect(result.gaps).toBe(0);
+      },
+    );
+  });
+
   it.each([
     { edge: "before the reply", side: "top", inset: 2 },
     { edge: "inside the reply", side: "bottom", inset: 2 },

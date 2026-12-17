@@ -2,6 +2,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  admitAgentWorkspaceMemoryResource,
+  registerAgentWorkspaceAccess,
+} from "../../src/agents/workspace-access.js";
 import { runCliProcessChild } from "../../src/cli/cli-process-child.test-helpers.js";
 import { resourceWorkspaceKey } from "../../src/memory/memory-artifact-identity.js";
 import { recordMemoryArtifactWriteProvenance } from "../../src/memory/memory-artifact-provenance.js";
@@ -14,7 +18,7 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe("Doctor JSON runtime failures", () => {
-  it("keeps memory provenance inspection read-only for uninitialized workspaces", async ({
+  it("keeps memory provenance inspection read-only for mapped and uninitialized workspaces", async ({
     onTestFinished,
   }) => {
     await withOpenClawTestState(
@@ -57,6 +61,20 @@ describe("Doctor JSON runtime failures", () => {
           originClass: "untrusted",
           observedAt: 1,
         });
+        const id = `doctor-mapped:${main}`;
+        const release = registerAgentWorkspaceAccess(state.path("workspaces", "remote"), {
+          memoryResource: { version: 1, id, hostRoot: main },
+          bridge: {
+            readFile: ({ filePath }) => fs.readFile(path.join(main, filePath)),
+            writeFile: async () => {},
+            stat: async () => null,
+          },
+        });
+        try {
+          await admitAgentWorkspaceMemoryResource(id);
+        } finally {
+          release();
+        }
         const markers = () =>
           createCorePluginStateKeyedStore<{ version: 1 }>({
             ownerId: "core:memory-artifact-provenance",

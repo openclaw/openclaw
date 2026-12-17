@@ -4,6 +4,7 @@ import {
   admitStoreSearch,
   type TextQuery,
 } from "openclaw/plugin-sdk/database-engine-worker-runtime";
+import { truncateUtf16Safe } from "openclaw/plugin-sdk/memory-core-host-engine-knn";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -18,6 +19,8 @@ import {
   buildMatchQueryFromTerms,
   planKeywordSearch,
   tokenizeFtsQuery,
+  unicode61SnippetPhrase,
+  unicode61SnippetQueryPhrases,
 } from "./keyword-query.js";
 import {
   projectMemorySearchRow,
@@ -87,6 +90,42 @@ function comparePathKeywordSearchResults(
 
 function normalizeSearchTokens(raw: string): string[] {
   return normalizeStringEntriesLower(tokenizeFtsQuery(raw.normalize("NFC")));
+}
+
+function selectKeywordSnippet(
+  text: string,
+  prefix: string,
+  maxChars: number,
+  phrases: string[][],
+): string {
+  if (text.length <= maxChars || phrases.length === 0 || !text.includes("\n")) {
+    return prefix;
+  }
+  const coverage = (snippet: string, source: string) => {
+    const next = source.slice(snippet.length, snippet.length + 2);
+    const whole = /^[\p{L}\p{M}\p{N}\p{Co}]/u.test(next)
+      ? snippet.replace(/[\p{L}\p{M}\p{N}\p{Co}]+$/u, "")
+      : snippet;
+    const passage = ` ${unicode61SnippetPhrase(whole)} `;
+    return phrases.filter((forms) => forms.some((phrase) => passage.includes(phrase))).length;
+  };
+  let best = prefix;
+  let bestCoverage = coverage(prefix, text);
+  if (bestCoverage === phrases.length) {
+    return prefix;
+  }
+  for (const line of text.split("\n")) {
+    if (bestCoverage === phrases.length) {
+      break;
+    }
+    const candidate = truncateUtf16Safe(line, maxChars);
+    const hits = coverage(candidate, line);
+    if (hits > bestCoverage) {
+      best = candidate;
+      bestCoverage = hits;
+    }
+  }
+  return best;
 }
 
 function literalSearchMatcher(value: string, whole = false): RegExp {
@@ -383,6 +422,10 @@ export async function searchKeyword(
         substring: literalSearchMatcher(token),
       }))
     : [];
+  const snippetPhrases =
+    usedMatch && params.ftsTokenizer !== "trigram"
+      ? unicode61SnippetQueryPhrases(plan.tokens)
+      : undefined;
   return rows.map((row) => {
     const textScore = usedMatch && row.rank !== null ? bm25RankToScore(row.rank) : 0;
     const score = params.boostFallbackRanking
@@ -393,7 +436,16 @@ export async function searchKeyword(
           ftsScore: textScore,
         })
       : textScore;
-    return Object.assign(projectMemorySearchRow(row, params.snippetMaxChars, score), {
+    const result = projectMemorySearchRow(row, params.snippetMaxChars, score);
+    if (snippetPhrases) {
+      result.snippet = selectKeywordSnippet(
+        row.text,
+        result.snippet,
+        params.snippetMaxChars,
+        snippetPhrases,
+      );
+    }
+    return Object.assign(result, {
       textScore,
       hasBodyMatch: true as const,
     });
