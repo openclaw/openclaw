@@ -497,6 +497,28 @@ function setHostPolicy(...args: Parameters<typeof createHostPolicy>) {
   hostPolicyMock.mockReturnValue(createHostPolicy(...args));
 }
 
+function useAllowlistedWindowsCommand(ask: ExecAsk = "on-miss") {
+  const executable = "C:\\Windows\\System32\\whoami.exe";
+  const command = `${executable} /user`;
+  const argv = ["cmd.exe", "/d", "/s", "/c", command];
+  const rule = { pattern: executable, argPattern: "^/user$" };
+  listNodesMock.mockResolvedValue([nodeInfo({ platform: "win32" })]);
+  usePlan(nodePlan(argv, `cmd.exe /d /s /c "${command}"`, command), {
+    security: "allowlist",
+    ask,
+  });
+  nodeApprovalsMock.mockReturnValue(createNodeApprovals([rule], { security: "allowlist", ask }));
+  allowlistMock.mockImplementation((params) => {
+    const matched = (params?.allowlist?.length ?? 0) > 0;
+    return analysis([segment([executable, "/user"], command)], {
+      allowlistSatisfied: matched,
+      segmentAllowlistEntries: matched ? [rule] : [null],
+      segmentSatisfiedBy: [matched ? "allowlist" : null],
+    });
+  });
+  return command;
+}
+
 describe("executeNodeHostCommand", () => {
   beforeEach(() => {
     gatewayMock.mockReset();
@@ -547,6 +569,53 @@ describe("executeNodeHostCommand", () => {
     await expect(runNode({ command: "echo ready\r\necho done" })).rejects.toThrow(
       /unsupported control characters/,
     );
+  });
+
+  it.each(["allow-once", "deny"] as const)(
+    "requests approval for an allowlisted Windows transport command before %s",
+    async (decision) => {
+      const command = useAllowlistedWindowsCommand();
+      approvalDecisionMock.mockResolvedValue(decision);
+
+      const execution = runNode({ command });
+
+      if (decision === "deny") {
+        await expect(execution).rejects.toThrow("exec denied: user-denied");
+        expectNoSystemRun();
+      } else {
+        expect((await execution).details?.status).toBe("completed");
+        expect(getRunParams()).toMatchObject({ approved: true, approvalDecision: "allow-once" });
+      }
+      expect(registerApprovalMock).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("reuses a durable Windows approval without requesting another decision", async () => {
+    const command = useAllowlistedWindowsCommand();
+    durableApprovalMock.mockReturnValue(true);
+
+    expect((await runNode({ command })).details?.status).toBe("completed");
+    expect(registerApprovalMock).not.toHaveBeenCalled();
+  });
+
+  it("denies a Windows wrapper before dispatch when the node disables prompts", async () => {
+    const command = useAllowlistedWindowsCommand("off");
+
+    await expect(runNode({ command })).rejects.toThrow("allowlist miss (ask=off)");
+    expect(registerApprovalMock).not.toHaveBeenCalled();
+    expectNoSystemRun();
+  });
+
+  it("does not turn a Windows allowlist match into approval after a prompt timeout", async () => {
+    const command = useAllowlistedWindowsCommand();
+    setHostPolicy("allowlist", "on-miss", "allowlist");
+    approvalDecisionMock.mockResolvedValue(null);
+
+    await expect(runNode({ command, security: "allowlist", ask: "on-miss" })).rejects.toThrow(
+      "approval-timeout",
+    );
+    expect(registerApprovalMock).toHaveBeenCalledOnce();
+    expectNoSystemRun();
   });
 
   it("denies non-interactive approval requests without creating operator events", async () => {
