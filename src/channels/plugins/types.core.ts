@@ -261,7 +261,7 @@ export type ChannelOutboundSessionRoute = {
 
 export type ChannelThreadingAdapter = {
   operations?: ChannelThreadOperations;
-  discovery?: { source:"native" | "known"; scope:"parent" | "guild" | "current" };
+  discovery?: { source: "native" | "known"; scope: "parent" | "guild" | "current" };
   threadAddressing?: "address" | "message";
   isThreadAddressedByTarget?: (params: { to: string; threadId: string | number }) => boolean;
   matchesToolContextTarget?: (params: {
@@ -287,6 +287,12 @@ export type ChannelThreadingAdapter = {
     context: ChannelThreadingContext;
     hasRepliedRef?: { value: boolean };
   }) => ChannelThreadingToolContext | undefined;
+  deliveryThreadIds?: Partial<
+    Record<
+      ChannelMessageActionName,
+      (args: Readonly<Record<string, unknown>>) => string | number | undefined
+    >
+  >;
   resolveAutoThreadId?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;
@@ -625,7 +631,9 @@ export type ChannelToolSend = {
 export type { ChannelThreadActions } from "./thread-actions.js";
 
 export type ChannelMessageActionAdapter = {
-  describeOperatorThreadActions?: (context: Pick<ChannelMessageActionDiscoveryContext, "cfg" | "accountId">) => readonly ChannelMessageActionName[];
+  describeOperatorThreadActions?: (
+    context: Pick<ChannelMessageActionDiscoveryContext, "cfg" | "accountId">,
+  ) => readonly ChannelMessageActionName[];
   describeMessageTool: (
     params: ChannelMessageActionDiscoveryContext,
   ) => ChannelMessageToolDiscovery | null | undefined;

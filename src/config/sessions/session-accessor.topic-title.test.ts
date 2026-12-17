@@ -6,11 +6,13 @@ import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { sessionDeliveryOrigin } from "../../utils/delivery-context.read.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import {
   loadSessionEntry,
   recordInboundSessionMeta,
   replaceSessionEntry,
 } from "./session-accessor.js";
+import { deliveryThreadTitleRoute } from "./thread-title.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(async () => {
@@ -66,6 +68,82 @@ it("shows an X root until the first addressed task, without replacing existing n
   }
 });
 
+it("matches the private topic peer after a reply uses a topic-qualified address", async () => {
+  const scope = {
+    storePath: path.join(tempDirs.make("openclaw-topic-peer-"), "sessions.json"),
+    sessionKey: "agent:main:main:thread:456:77",
+  };
+  await replaceSessionEntry(scope, { sessionId: "topic-peer", updatedAt: 123 });
+  const ctx = {
+    Provider: "telegram",
+    Surface: "telegram",
+    ChatType: "direct",
+    From: "telegram:direct:456",
+    To: "telegram:456",
+    AccountId: "default",
+    MessageThreadId: "77",
+  };
+  await recordInboundSessionMeta({
+    ...scope,
+    ctx: { ...ctx, ThreadLabel: "Saved", ThreadLabelSource: "explicit" },
+  });
+  const target = "telegram:456:topic:77";
+  await recordInboundSessionMeta({
+    ...scope,
+    ctx: {
+      ...ctx,
+      OriginatingTo: target,
+      To: target,
+      From: target,
+      NativeDirectUserId: "456",
+      MessageThreadId: 77,
+    },
+  });
+  const replied = loadSessionEntry(scope);
+  expect(replied?.topicName).toBe("Saved");
+  expect(sessionDeliveryOrigin(replied ?? undefined)?.to).toBe(target);
+  await recordInboundSessionMeta(
+    {
+      ...scope,
+      createIfMissing: false,
+      ctx: { ...ctx, ThreadLabel: "Renamed", ThreadLabelSource: "explicit" },
+    },
+    { keepDeliveryRoute: true },
+  );
+  expect(loadSessionEntry(scope)).toMatchObject({
+    topicName: "Renamed",
+    topicNameSource: "explicit",
+    updatedAt: 123,
+    delivery: replied?.delivery,
+  });
+});
+
+it("displays a scoped SDK title on its delivery without inbound chat metadata", () => {
+  const key = "agent:main:main";
+  const deliveryFor = (accountId: string) =>
+    normalizeSessionDeliveryState({
+      context: { channel: "telegram", to: "telegram:42001", accountId, threadId: 77 },
+    });
+  const delivery = deliveryFor("alerts");
+  const entry = {
+    sessionId: "sdk-edit",
+    updatedAt: 123,
+    chatType: "direct" as const,
+    delivery,
+    topicName: "Outlook",
+    topicNameRoute: deliveryThreadTitleRoute(delivery),
+  };
+  expect(entry.topicNameRoute).toBeDefined();
+  expect(resolveGatewaySessionDisplayName(key, entry)).toBe("Outlook");
+  expect(resolveGatewaySessionDisplayName(key, { ...entry, label: "Manual" })).toBe("Manual");
+  expect(
+    resolveGatewaySessionDisplayName(key, { ...entry, delivery: deliveryFor("work") }),
+  ).not.toBe("Outlook");
+  expect(resolveGatewaySessionDisplayName(key, { ...entry, topicNameRoute: null })).not.toBe(
+    "Outlook",
+  );
+});
+
 it("publishes private Telegram topic renames when conversation label is the sender", async () => {
   const storePath = path.join(tempDirs.make("openclaw-topic-title-"), "sessions.json");
   const sessionKey = "agent:main:telegram:direct:42001:thread:77";
@@ -97,21 +175,61 @@ it("publishes private Telegram topic renames when conversation label is the send
     ConversationLabel: "Synthetic Sender",
     SessionKey: sessionKey,
   };
-  const rename = (title: string) =>
-    recordInboundSessionMeta({ ...scope, ctx: { ...ctx, ThreadLabel: title } });
-  const first = await rename("Test 4");
+  const rename = (title: string, source?: "automatic" | "created" | "explicit" | "quoted") =>
+    recordInboundSessionMeta({
+      ...scope,
+      ctx: { ...ctx, ThreadLabel: title, ThreadLabelSource: source },
+    });
+  const first = await rename("Test 4", "automatic");
   expect(sessionDeliveryOrigin(first ?? undefined)?.label).toBe("Synthetic Sender");
   expect(first?.topicName).toBe("Test 4");
   expect(onCommittedRow).toHaveBeenCalledWith(expect.objectContaining({ sessionKey }));
   await rename("Test 4");
+  await rename("Original", "quoted");
+  expect(loadSessionEntry(scope)?.topicNameSource).toBe("automatic");
 
   expectedTitle = "Test 5";
-  await rename("Test 5");
+  await rename("Test 5", "explicit");
+  await rename("Initial title", "created");
+  await rename("New Thread", "automatic");
 
   expect(loadSessionEntry(scope)).toMatchObject({
     sessionId: "private-topic-rename",
     displayName: "New Chat",
     topicName: "Test 5",
+    topicNameSource: "explicit",
     updatedAt: 123,
+  });
+  const delivery = loadSessionEntry(scope)?.delivery;
+  for (const other of [{ AccountId: "work" }, { To: "telegram:42002" }, { MessageThreadId: 78 }]) {
+    await recordInboundSessionMeta(
+      {
+        ...scope,
+        createIfMissing: false,
+        ctx: { ...ctx, ...other, ThreadLabel: "Other title", ThreadLabelSource: "explicit" },
+      },
+      { keepDeliveryRoute: true },
+    );
+    expect(loadSessionEntry(scope)).toMatchObject({ topicName: expectedTitle, delivery });
+  }
+  expectedTitle = "Test 6";
+  await recordInboundSessionMeta(
+    {
+      ...scope,
+      createIfMissing: false,
+      ctx: {
+        ...ctx,
+        ThreadLabel: expectedTitle,
+        ThreadLabelSource: "explicit",
+      },
+    },
+    { keepDeliveryRoute: true },
+  );
+  expect(loadSessionEntry(scope)).toMatchObject({
+    sessionId: "private-topic-rename",
+    updatedAt: 123,
+    topicName: "Test 6",
+    topicNameSource: "explicit",
+    delivery,
   });
 });

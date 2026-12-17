@@ -2,7 +2,7 @@ import vm from "node:vm";
 import { build, transform } from "esbuild";
 import { Type } from "typebox";
 import { Build, type XSchema } from "typebox/schema";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   compileStandaloneValidators,
   emitStandaloneValidatorSource,
@@ -79,6 +79,31 @@ const cases: Array<[name: string, schema: XSchema, accepted: unknown[], rejected
     [{ word: "x" }, { word: 42 }, { word: "ok", extra: true }],
   ],
   [
+    "references into nested legacy resources",
+    {
+      $id: "https://example.test/root",
+      $defs: { word: { $id: "word", type: "string", minLength: 2 } },
+      type: "object",
+      properties: { word: { $ref: "word" } },
+      required: ["word"],
+      additionalProperties: false,
+    },
+    [{ word: "ok" }],
+    [{ word: "x" }, { word: 42 }, { word: "ok", extra: true }],
+  ],
+  [
+    "recursive resource references",
+    {
+      $id: "https://example.test/tree",
+      type: "object",
+      properties: { value: { type: "string" }, next: { $ref: "#" } },
+      required: ["value"],
+      additionalProperties: false,
+    },
+    [{ value: "leaf" }, { value: "root", next: { value: "leaf" } }],
+    [{ value: 42 }, { value: "root", next: { value: 42 } }],
+  ],
+  [
     "structural array uniqueness",
     Type.Array(Type.Object({ value: Type.Number() }), { uniqueItems: true }),
     [[{ value: 1 }, { value: 2 }]],
@@ -116,6 +141,29 @@ const cases: Array<[name: string, schema: XSchema, accepted: unknown[], rejected
 ];
 
 describe("standalone TypeBox checks", () => {
+  it("avoids rescanning the shared definition graph for every local reference", async () => {
+    const entries = Array.from({ length: 32 }, (_, index) => ({
+      name: `check${index}`,
+      schema: Type.Object({ kind: Type.Literal(index), value: Type.String() }),
+    }));
+    const ownNames = Object.getOwnPropertyNames;
+    let graphWalks = 0;
+    const names = vi.spyOn(Object, "getOwnPropertyNames").mockImplementation((value) => {
+      if (value && typeof value === "object" && "$defs" in value && "$ref" in value) {
+        graphWalks++;
+      }
+      return ownNames(value);
+    });
+    let source: string;
+    try {
+      source = await compileStandaloneValidators(entries, sharedOptions);
+    } finally {
+      names.mockRestore();
+    }
+    expect(source).toContain("check31");
+    expect(graphWalks).toBeLessThanOrEqual(2);
+  });
+
   it("emits the same shared module regardless of earlier compilations", async () => {
     const entries = [{ name: "check", schema: Type.Array(Type.Number(), { minItems: 1 }) }];
     const first = await compileStandaloneValidators(entries, sharedOptions);

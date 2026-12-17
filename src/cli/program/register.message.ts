@@ -8,7 +8,11 @@ import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { channelDisabledReason } from "../../channels/account-config-enabled.js";
 import { listExplicitlyDisabledChannelIdsForConfig } from "../../channels/config-presence.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
-import { isCliThreadAction, resolveCliThreadAction, type CliThreadAction } from "../../channels/plugins/thread-actions.js";
+import {
+  isCliThreadAction,
+  resolveCliThreadAction,
+  type CliThreadAction,
+} from "../../channels/plugins/thread-actions.js";
 import { CHANNEL_MESSAGE_ACTION_NAMES } from "../../channels/plugins/types.public.js";
 import { parseAccountSelector } from "../../commands/channels/account-selector.js";
 import { parseChannelSelector } from "../../commands/channels/channel-selector.js";
@@ -38,7 +42,7 @@ import { measureCliCommandStartup } from "../command-startup-timing.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
 import { formatHelpExamples } from "../help-format.js";
 import type { OwnerRequest } from "../local-state-owner.js";
-import { resolveMessageSecretScope } from "../message-secret-scope.js";
+import { resolveMessageSecretScope, resolveMessageTargetChannel } from "../message-secret-scope.js";
 import { requestExitAfterOneShotOutput } from "../one-shot-exit.js";
 import type { ProgramContext } from "./context.js";
 import { collectOption } from "./helpers.js";
@@ -162,32 +166,97 @@ function messageRegistryOptions(
   };
 }
 
-async function resolveCliThreadRequest(action: CliThreadAction, args: Record<string, unknown>) {
-  const { channel } = resolveMessageSecretScope(args);
-  if (channel) {
-    const request = resolveCliThreadAction(getChannelPlugin(channel), action, args);
-    if (!request.args.channel) {
-      return { action: request.action, args: { ...request.args, channel } };
+async function explicitGatewayConfigured() {
+  return (
+    Boolean(process.env.OPENCLAW_GATEWAY_URL?.trim()) ||
+    Boolean(process.env.OPENCLAW_GATEWAY_PORT?.trim()) ||
+    (await import("../../config/gateway-dispatch-config.js")).readGatewayDispatchConfig().gateway
+      ?.mode === "remote"
+  );
+}
+
+async function selectMessageChannel(
+  config: Awaited<ReturnType<typeof readCommandConfig>>,
+  channel?: string,
+) {
+  const named = normalizeMessageChannel(channel);
+  const disabled = named && channelDisabledReason(config, named);
+  if (named && disabled) {
+    return { disabled: [named], error: new Error(disabled) };
+  }
+  const { resolveMessageChannelSelection, NoConfiguredMessageChannelError } =
+    await import("../../infra/outbound/channel-selection.js");
+  try {
+    return await resolveMessageChannelSelection({
+      cfg: config,
+      channel,
+      accountResolution: "read_only",
+      allowBootstrap: false,
+    });
+  } catch (error) {
+    if (channel || !(error instanceof NoConfiguredMessageChannelError)) {
+      throw error;
     }
-    return request;
+    return { disabled: listExplicitlyDisabledChannelIdsForConfig(config), error };
+  }
+}
+
+async function resolveCliThreadRequest(action: CliThreadAction, args: Record<string, unknown>) {
+  const adapt = (selectedChannel: string, plugin: ReturnType<typeof getChannelPlugin>) => {
+    const request = resolveCliThreadAction(plugin, action, { ...args, channel: selectedChannel });
+    return {
+      action: request.action,
+      args: {
+        ...request.args,
+        channel: selectedChannel,
+        ...(args.account ? { account: args.account } : {}),
+        ...(args.dryRun === true ? { dryRun: true } : {}),
+        ...(args.json === true ? { json: true } : {}),
+        ...(args.verbose === true ? { verbose: true } : {}),
+      },
+    };
+  };
+  const channel =
+    typeof args.channel === "string"
+      ? normalizeMessageChannel(args.channel)
+      : resolveMessageSecretScope(args).channel;
+  const plugin = channel && getChannelPlugin(channel);
+  if (channel && plugin) {
+    return adapt(plugin.id, plugin);
   }
 
   const config = await captureRuntimeConfigAsyncReader()();
-  const [{ acquirePluginRegistryForInspection }, { resolveMessageChannelSelection }] =
-    await Promise.all([
-      import("../../plugins/loader.js"),
-      import("../../infra/outbound/channel-selection.js"),
-    ]);
-  const inspection = await acquirePluginRegistryForInspection(messageRegistryOptions(config));
+  const { acquirePluginRegistryForInspection } = await import("../../plugins/loader.js");
+  const inspection = await acquirePluginRegistryForInspection(
+    messageRegistryOptions(config, channel),
+  );
   try {
     return await withPluginRuntimeRegistryScope(inspection.registry, async () => {
-      const selected = await resolveMessageChannelSelection({
-        cfg: config,
-        channel: typeof args.channel === "string" ? args.channel : undefined,
-        accountResolution: "read_only",
-        allowBootstrap: false,
-      });
-      return resolveCliThreadAction(selected.plugin, action, { ...args, channel: selected.channel });
+      const requestedChannel =
+        channel ?? resolveMessageTargetChannel(args.target, inspection.registry);
+      const selected = await selectMessageChannel(config, requestedChannel);
+      if ("disabled" in selected) {
+        const [only] = selected.disabled;
+        if (
+          action !== "thread-reply" ||
+          args.dryRun === true ||
+          !only ||
+          selected.disabled.length !== 1 ||
+          !(await explicitGatewayConfigured())
+        ) {
+          throw selected.error;
+        }
+        const request = adapt(only, getChannelPlugin(only));
+        if (request.action !== "send") {
+          throw selected.error;
+        }
+        if (!requestedChannel) {
+          const { channel: _adapter, ...unscoped } = request.args;
+          return { action: request.action, args: unscoped };
+        }
+        return request;
+      }
+      return adapt(selected.channel, selected.plugin);
     });
   } finally {
     await inspection.release();
@@ -196,8 +265,8 @@ async function resolveCliThreadRequest(action: CliThreadAction, args: Record<str
 
 async function resolveCliRequest(requestedAction: string, options: Record<string, unknown>) {
   if (requestedAction === "thread-import") {
-    const {resolveThreadImport} = await import("./message/thread-import.js");
-    return { action:"thread-list", args:resolveThreadImport(options) };
+    const { resolveThreadImport } = await import("./message/thread-import.js");
+    return { action: "thread-list", args: resolveThreadImport(options) };
   }
   const { action, args }: { action: string; args: Record<string, unknown> } = isCliThreadAction(
     requestedAction,
@@ -276,15 +345,13 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
             throwExpectedCliError("--poll-anonymous and --poll-public are mutually exclusive.");
           }
           const sending = action === "send" && opts.dryRun !== true;
-          const explicitGateway =
-            sending &&
-            (Boolean(process.env.OPENCLAW_GATEWAY_URL?.trim()) ||
-              Boolean(process.env.OPENCLAW_GATEWAY_PORT?.trim()) ||
-              (await import("../../config/gateway-dispatch-config.js")).readGatewayDispatchConfig()
-                .gateway?.mode === "remote");
+          const explicitGateway = sending && (await explicitGatewayConfigured());
           const { account, ...rest } = opts;
           const commandOptions = {
             ...rest,
+            ...(opts.dryRun === true && isCliThreadAction(requestedAction)
+              ? { cliThreadAction: requestedAction }
+              : {}),
             accountId: typeof account === "string" ? account : rest.accountId,
             action,
           };
@@ -307,13 +374,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
             await ensureReady(true);
             explicitConfig = await readCommandConfig();
             const config = explicitConfig;
-            const [
-              { acquirePluginRegistryForInspection },
-              { resolveMessageChannelSelection, NoConfiguredMessageChannelError },
-            ] = await Promise.all([
-              import("../../plugins/loader.js"),
-              import("../../infra/outbound/channel-selection.js"),
-            ]);
+            const { acquirePluginRegistryForInspection } = await import("../../plugins/loader.js");
             const inspection = await acquirePluginRegistryForInspection(
               messageRegistryOptions(config, scopedChannel),
             );
@@ -322,46 +383,26 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
                 inspection.registry,
                 async (): Promise<SendRoute> => {
                   const channel = typeof opts.channel === "string" ? opts.channel : scopedChannel;
-                  const named = normalizeMessageChannel(channel);
                   const delegates = (plugin: ReturnType<typeof getChannelPlugin>) =>
                     plugin?.actions?.resolveExecutionMode?.({
                       action: "send",
                       args: commandOptions,
                     }) === "gateway" || plugin?.outbound?.deliveryMode === "gateway";
-                  const disabled = named && channelDisabledReason(config, named);
-                  const hasSelectedGateway = async () => {
-                    const { hasExplicitMessageGateway } =
-                      await import("../../infra/outbound/message-gateway-options.js");
-                    return hasExplicitMessageGateway({ config });
-                  };
-                  if (named && disabled) {
-                    if (!delegates(getChannelPlugin(named)) || !(await hasSelectedGateway())) {
-                      throw new Error(disabled);
-                    }
-                    return { allowedChannels: [named] };
-                  }
-                  try {
-                    const selection = await resolveMessageChannelSelection({
-                      cfg: config,
-                      channel,
-                      accountResolution: "read_only",
-                      allowBootstrap: false,
-                    });
+                  const selection = await selectMessageChannel(config, channel);
+                  if (!("disabled" in selection)) {
                     return delegates(selection.plugin) ? "gateway-with-local-account" : "local";
-                  } catch (error) {
-                    if (channel || !(error instanceof NoConfiguredMessageChannelError)) {
-                      throw error;
-                    }
-                    const candidates = listExplicitlyDisabledChannelIdsForConfig(config);
-                    if (
-                      !candidates.length ||
-                      !candidates.every((id) => delegates(getChannelPlugin(id))) ||
-                      !(await hasSelectedGateway())
-                    ) {
-                      throw error;
-                    }
-                    return { allowedChannels: candidates };
                   }
+                  const candidates = selection.disabled;
+                  const { hasExplicitMessageGateway } =
+                    await import("../../infra/outbound/message-gateway-options.js");
+                  if (
+                    !candidates.length ||
+                    !candidates.every((id) => delegates(getChannelPlugin(id))) ||
+                    !(await hasExplicitMessageGateway({ config }))
+                  ) {
+                    throw selection.error;
+                  }
+                  return { allowedChannels: candidates };
                 },
               );
             } finally {
@@ -457,7 +498,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
         .option("--delivery <json>", "Shared delivery preferences as JSON")
         .option("--pin", "Request that the delivered message be pinned when supported", false)
         .option("--reply-to <id>", "Reply-to message id")
-        .option("--thread-id <id>", "Thread id (Telegram forum thread)")
+        .option("--thread-id <id>", "Native thread ID for the target conversation, when supported")
         .option("--gif-playback", "Treat video media as GIF playback (WhatsApp only).", false)
         .option(
           "--force-document",
@@ -494,7 +535,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
       "Send poll silently without notification (Telegram + Discord where supported)",
       false,
     )
-    .option("--thread-id <id>", "Thread id (Telegram forum topic / Slack thread ts)")
+    .option("--thread-id <id>", "Native thread ID for channels that support polls in threads")
     .action((opts) => helpers.runMessageAction("poll", opts));
   helpers
     .withMessageBase(message.command("react").description("Add or remove a reaction"), "required")
@@ -600,20 +641,34 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
   register(thread, "reopen", "Reopen a thread", "thread-reopen", ["target"]);
   register(thread, "hide", "Hide a thread", "thread-hide", ["target"]);
   register(thread, "unhide", "Unhide a thread", "thread-unhide", ["target"]);
-  register(thread, "delete", "Delete a thread and all its messages permanently", "thread-delete", ["target"])
-    .option("--confirm-delete <address>", "Confirm permanent deletion, including every message, using the account and exact thread address");
+  register(thread, "delete", "Delete a thread and all its messages permanently", "thread-delete", [
+    "target",
+  ]).option(
+    "--confirm-delete <address>",
+    "Confirm permanent deletion, including every message, using the account and exact thread address",
+  );
 
-  register(thread, "import", "Preview known thread addresses or add them to the directory", "thread-import", ["target"])
+  register(
+    thread,
+    "import",
+    "Preview thread addresses by default (omit --dry-run) or add them with --apply",
+    "thread-import",
+    ["target"],
+  )
     .option("--topic <id-or-link>", "Thread ID or topic link (repeatable)", collectOption, [])
     .option("--snapshot <file>", "JSON snapshot for this account and parent")
-    .option("--apply", "Register the supplied addresses without overwriting existing entries", false);
+    .option(
+      "--apply",
+      "Register the supplied addresses without overwriting existing entries",
+      false,
+    );
 
   register(thread, "list", "List threads", "thread-list", [])
     .option("-t, --target <id>", "Parent conversation address")
     .option("--guild-id <id>", "Guild id (Discord)")
     .option("--page-token <token>", "Continue a known thread listing")
     .hook("preAction", (command) => {
-      const { target, guildId } = command.opts();
+      const { target, guildId, pageToken, channelId, includeArchived, before } = command.opts();
       if (!target && !guildId) {
         command.error("Provide --target for a conversation or --guild-id for a Discord server.", {
           code: "commander.missingMandatoryOptionValue",
@@ -621,6 +676,15 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
       }
       if (target && guildId) {
         command.error("Choose either --target or --guild-id.");
+      }
+      if (guildId && pageToken !== undefined) {
+        command.error("Use --page-token with --target. For archived guild threads, use --before.");
+      }
+      if (target && (channelId !== undefined || includeArchived || before !== undefined)) {
+        command.error("Use --channel-id, --include-archived and --before with --guild-id.");
+      }
+      if (before !== undefined && !includeArchived) {
+        command.error("Use --before with --include-archived.");
       }
     })
     .option("--channel-id <id>", "Parent channel id (required with --include-archived)")

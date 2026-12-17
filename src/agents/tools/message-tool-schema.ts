@@ -1,5 +1,8 @@
 import { Type, type TSchema } from "typebox";
-import { CHANNEL_MESSAGE_ACTION_NAMES, resolveChannelMessageActionFacts } from "../../channels/plugins/message-action-names.js";
+import {
+  CHANNEL_MESSAGE_ACTION_NAMES,
+  resolveChannelMessageActionFacts,
+} from "../../channels/plugins/message-action-names.js";
 import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import { POLL_CREATION_PARAM_DEFS, SHARED_POLL_CREATION_PARAM_NAMES } from "../../poll-params.js";
 import { createCachedToolSchema } from "../schema/cached-schema.js";
@@ -328,7 +331,19 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
       ),
       message_id: optionalStringSchema("snake_case alias of messageId; same defaults."),
     }),
-    actions: ["react","reactions","read","edit","delete","unsend","pin","unpin","reply","thread-create","thread-reply"],
+    actions: [
+      "react",
+      "reactions",
+      "read",
+      "edit",
+      "delete",
+      "unsend",
+      "pin",
+      "unpin",
+      "reply",
+      "thread-create",
+      "thread-reply",
+    ],
   },
   {
     build: () => ({
@@ -340,17 +355,7 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
       track_tool_calls: optionalBooleanSchema("snake_case alias of trackToolCalls."),
       groupId: optionalStringSchema(),
     }),
-    actions: [
-      "react",
-      "reactions",
-      "read",
-      "edit",
-      "delete",
-      "unsend",
-      "pin",
-      "unpin",
-      "reply",
-    ],
+    actions: ["react", "reactions", "read", "edit", "delete", "unsend", "pin", "unpin", "reply"],
   },
   {
     build: () => ({
@@ -414,7 +419,11 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
       kind: optionalStringSchema(),
     }),
     actions: CONVERSATION_ID_ACTIONS.filter(
-      (action) => !action.startsWith("thread-") && action !== "topic-create" && action !== "topic-edit" && action !== "emoji-list",
+      (action) =>
+        !action.startsWith("thread-") &&
+        action !== "topic-create" &&
+        action !== "topic-edit" &&
+        action !== "emoji-list",
     ),
   },
   {
@@ -494,7 +503,10 @@ export function buildMessageToolSchemaFromActions(
   actions: readonly string[],
   options: MessageToolSchemaOptions,
 ) {
-  return messageToolSchemas({ actions: actions.filter((name) => !resolveChannelMessageActionFacts(name)?.operatorOnly), options });
+  return messageToolSchemas({
+    actions: actions.filter((name) => !resolveChannelMessageActionFacts(name)?.operatorOnly),
+    options,
+  });
 }
 
 const messageToolSchemas = createCachedToolSchema({

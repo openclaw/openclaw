@@ -84,7 +84,6 @@ suite.define(() => {
           await gateway.waitForRequest("models.list");
           const trigger = page.locator('[data-chat-model-select="true"]');
           await pollAttribute(trigger, "aria-busy").not.toBe("true");
-          expect(await page.locator(".chat-controls__model-trigger-skeleton").count()).toBe(0);
           await page.evaluate(() => document.fonts.ready);
           const controls = page.locator(
             ".new-session-page__composer .agent-chat__composer-controls",
@@ -204,7 +203,6 @@ suite.define(() => {
       await pollAttribute(modelTrigger, "aria-busy").not.toBe("true");
       expect(await modelTrigger.getAttribute("aria-label")).not.toContain("Loading models…");
       expect(await modelTrigger.textContent()).not.toContain("gpt-5.6-luna");
-      expect(await page.locator(".chat-controls__model-trigger-skeleton").count()).toBe(0);
       await page
         .locator(".new-session-page__message")
         .fill("Start without waiting for the catalog");

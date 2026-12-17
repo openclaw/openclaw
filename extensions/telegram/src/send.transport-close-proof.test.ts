@@ -2,19 +2,32 @@ import type { Socket } from "node:net";
 import { Bot } from "grammy";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getOrCreateAccountThrottler, runReplaceableTelegramRequest } from "./account-throttler.js";
+import {
+  getOrCreateAccountThrottler,
+  releaseAccountThrottler,
+  runReplaceableTelegramRequest,
+} from "./account-throttler.js";
 import { asTelegramClientFetch } from "./client-fetch.js";
 import { createTelegramDraftStream } from "./draft-stream.js";
 import { TelegramRequestNotStartedError } from "./network-errors.js";
-import { resetTelegramAccountThrottlersForTest } from "./runtime.test-support.js";
+import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
 import {
+  resetTelegramAccountThrottlersForTest,
+  clearTelegramRuntimeForTest,
+} from "./runtime.test-support.js";
+import {
+  createForumTopicTelegram,
+  deleteForumTopicTelegram,
   deleteMessageTelegram,
   editMessageTelegram,
   resetTelegramClientOptionsCacheForTests,
   sendMessageTelegram,
 } from "./send.js";
 import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
+import { openTelegramTopicProgress, telegramTopicDeletionKey } from "./topic-discovery-state.js";
 
 describe("Telegram request contracts through real clients", () => {
   const fixture = useTelegramHttpFixture();
@@ -30,6 +43,82 @@ describe("Telegram request contracts through real clients", () => {
     vi.useRealTimers();
     resetTelegramAccountThrottlersForTest();
   });
+
+  it.each([
+    { method: "createForumTopic", chatId: "-1001", reason: "account retirement" },
+    { method: "deleteForumTopic", chatId: "123", reason: "account retirement" },
+    { method: "createForumTopic", chatId: "-1001", reason: "permission revocation" },
+    { method: "deleteForumTopic", chatId: "123", reason: "permission revocation" },
+  ])(
+    "retains a definite refusal for queued $method on $reason",
+    async ({ method, chatId, reason }) => {
+      await withOpenClawTestState({ prefix: "telegram-retired-topic-" }, async () => {
+        setTelegramPluginStateRuntimeForTests();
+        const bot = limitedClient();
+        const { cfg, requests } = fixture;
+        const held = { arrived: createDeferred<void>(), release: createDeferred<void>() };
+        const queued = createDeferred<void>();
+        let blocker: Promise<unknown> | undefined;
+        bot.api.config.use(async (prev, operation, payload, signal) => {
+          if (operation !== method) {
+            return prev(operation, payload, signal);
+          }
+          fixture.requestHold = held;
+          blocker = bot.api.sendMessage(chatId, "queue blocker");
+          await held.arrived.promise;
+          const pending = prev(operation, payload, signal);
+          queued.resolve();
+          return pending;
+        });
+        try {
+          const denial = new Error("Permission revoked");
+          let revoked = false;
+          const opts = {
+            cfg,
+            api: bot.api,
+            assertPlatformSendAuthorized() {
+              if (revoked) {
+                throw denial;
+              }
+            },
+          };
+          const action =
+            method === "createForumTopic"
+              ? createForumTopicTelegram(chatId, "Planning", opts)
+              : deleteForumTopicTelegram({ chatId, threadId: 7 }, opts);
+          const rejected = expect(action).rejects.toMatchObject({
+            name: "PlatformMessageNotDispatchedError",
+            retryable: false,
+            ...(reason === "permission revocation"
+              ? { cause: denial, message: denial.message }
+              : {}),
+          });
+          await queued.promise;
+          if (reason === "permission revocation") {
+            revoked = true;
+            held.release.resolve();
+            await rejected;
+          } else {
+            const releasing = releaseAccountThrottler(cfg.channels.telegram.botToken);
+            await rejected;
+            held.release.resolve();
+            await releasing;
+          }
+          await blocker;
+          expect(requests.map((r) => r.method)).toEqual(
+            method === "createForumTopic" ? ["sendMessage"] : ["getChat", "sendMessage"],
+          );
+          const key = telegramTopicDeletionKey("default", chatId, 7, 123456);
+          expect(await openTelegramTopicProgress().lookup(key)).toBeFalsy();
+        } finally {
+          held.release.resolve();
+          await Promise.allSettled([blocker]);
+          clearTelegramRuntimeForTest();
+          resetPluginStateStoreForTests();
+        }
+      });
+    },
+  );
 
   it.each(["current", "retired"] as const)(
     "queued unfinished preview retains network authority (%s writer)",

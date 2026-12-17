@@ -14,6 +14,7 @@ import {
   registerConversationAddresses,
   prepareConversationRegistryScope,
   type ConversationRecord,
+  type PreparedConversationRegistryScope,
 } from "../config/sessions/conversation-registry.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -28,23 +29,88 @@ import {
 
 const log = createSubsystemLogger("gateway/conversations");
 
+async function planThreadImport(
+  scope: PreparedConversationRegistryScope,
+  listing: ChannelThreadListing,
+  addresses: readonly ConversationIdentity[],
+  channel: string,
+  accountId: string,
+) {
+  const wanted = new Map<string, string>();
+  const targets = addresses.map((identity) => {
+    const entry = listing.resolve({ target: identity.deliveryTarget, threadId: identity.threadId });
+    if (!entry || wanted.has(entry.target)) {
+      throw new Error("The requested thread changed during import. Preview it again.");
+    }
+    wanted.set(entry.target, entry.threadId);
+    return entry.target;
+  });
+  // Sessions can carry the thread separately from the parent. Match the channel's
+  // resolved address so importing the embedded form preserves the original ref and label.
+  const known = new Set<string>();
+  // Configuration, bindings and the channel cache are visible before the
+  // first list. Import must give the same preview before and after that read.
+  for (const candidate of listing.entries) {
+    const entry = listing.resolve({ target: candidate.id.trim() });
+    if (entry && wanted.get(entry.target) === entry.threadId) {
+      known.add(entry.target);
+    }
+  }
+  const saved = (await listConversations(scope, { channel })).filter((row) => {
+    if (row.channel !== channel || row.accountId !== accountId) {
+      return false;
+    }
+    const entry = listing.resolve(row);
+    if (!entry || wanted.get(entry.target) !== entry.threadId) {
+      return false;
+    }
+    known.add(entry.target);
+    return true;
+  });
+  return {
+    targets,
+    saved,
+    alreadyKnown: known.size,
+    missing: addresses.filter((_, index) => !known.has(targets[index])),
+  };
+}
+
 function projectThreadPage(
   rows: readonly ConversationRecord[],
   listing: ChannelThreadListing,
   limit: number,
   pageToken?: string,
 ): ConversationListResult {
-  const byTarget = new Map<string, ConversationListResult["conversations"][number]>();
+  type ThreadAddress = NonNullable<ReturnType<ChannelThreadListing["resolve"]>>;
+  const byTarget = new Map<string, { row: ConversationRecord; entry: ThreadAddress }>();
   for (const row of rows) {
     const entry = listing.resolve(row);
     if (!entry) {
       continue;
     }
-    const previous = byTarget.get(entry.target);
-    if (previous && previous.lastSeenAt >= row.lastSeenAt) {
+    const previous = byTarget.get(entry.target)?.row;
+    if (
+      previous &&
+      (previous.observedFromSession === row.observedFromSession
+        ? previous.lastSeenAt >= row.lastSeenAt
+        : previous.observedFromSession)
+    ) {
       continue;
     }
-    byTarget.set(entry.target, {
+    byTarget.set(entry.target, { row, entry });
+  }
+  const sorted = [...byTarget.values()].toSorted(({ entry: a }, { entry: b }) =>
+    a.target < b.target ? -1 : a.target > b.target ? 1 : 0,
+  );
+  const start = pageToken
+    ? sorted.findIndex(({ row }) => row.conversationRef === pageToken) + 1
+    : 0;
+  if (pageToken && start === 0) {
+    throw new Error("This thread page token is no longer valid here. Start a new thread listing.");
+  }
+  const conversations = sorted
+    .slice(start, start + limit)
+    .map<ConversationListResult["conversations"][number]>(({ row, entry }) => ({
       conversationRef: row.conversationRef,
       channel: row.channel,
       accountId: row.accountId,
@@ -55,21 +121,16 @@ function projectThreadPage(
       firstSeenAt: row.firstSeenAt,
       lastSeenAt: row.lastSeenAt,
       thread: {
-        source: entry.source ?? (row.observedFromSession ? "session" : row.importedThread ? "imported" : "registry"),
-        observedAt: entry.observedAt ?? (row.observedFromSession ? row.lastSeenAt : undefined),
+        source:
+          entry.source ??
+          (row.observedFromSession ? "session" : row.importedThread ? "imported" : "registry"),
+        observedAt: row.observedFromSession
+          ? Math.max(row.lastSeenAt, entry.observedAt ?? row.lastSeenAt)
+          : entry.observedAt,
         closed: entry.closed,
         hidden: entry.hidden,
       },
-    });
-  }
-  const sorted = [...byTarget.values()].toSorted((a, b) =>
-    a.target < b.target ? -1 : a.target > b.target ? 1 : 0,
-  );
-  const start = pageToken ? sorted.findIndex((row) => row.conversationRef === pageToken) + 1 : 0;
-  if (pageToken && start === 0) {
-    throw new Error("This thread page token is no longer valid here. Start a new thread listing.");
-  }
-  const conversations = sorted.slice(start, start + limit);
+    }));
   const hasMore = start + limit < sorted.length;
   return {
     conversations,
@@ -122,7 +183,7 @@ export async function runGatewayConversationList(params: {
   };
   let discoveryChannel: string | undefined;
   let registeredConversations: ConversationRecord[] | undefined;
-  const discoveredConversationRefs = new Set<string>();
+  const discovery = { refs: new Set<string>(), routesComplete: true };
   if (params.channel) {
     const plugin = resolveOutboundChannelPlugin({
       channel: params.channel,
@@ -155,12 +216,29 @@ export async function runGatewayConversationList(params: {
           runtime: defaultRuntime,
         };
         const directory = plugin.directory;
+        if (threads?.notice === "acknowledge") {
+          if (!params.operatorId || threads.pageToken || !directory.acknowledgeThreadNotice) {
+            throw new Error(
+              "Acknowledge a thread notice as the same operator without a page token.",
+            );
+          }
+          assertMutationCurrent();
+          await directory.acknowledgeThreadNotice({
+            cfg: params.config,
+            accountId,
+            parent: threads.parent,
+            operatorId: params.operatorId,
+            assertCurrent: assertMutationCurrent,
+          });
+          return { conversations: [] };
+        }
         if (threads) {
           listing = await directory.prepareThreadListing?.({
             cfg: params.config,
             accountId,
             agentId: params.agentId,
             parent: threads.parent,
+            assertCurrent: assertMutationCurrent,
           });
           assertScopeCurrent();
           if (!listing) {
@@ -185,11 +263,13 @@ export async function runGatewayConversationList(params: {
             return [];
           }
         };
-        const imported = batch && await listing?.resolveImport?.(batch.entries);
+        const imported = batch && (await listing?.resolveImport?.(batch.entries));
         if (batch && (!imported?.length || imported.length !== batch.entries.length)) {
           throw new Error("This conversation cannot import the selected threads.");
         }
-        const discovered = imported ?? listing?.entries ??
+        const discovered =
+          imported ??
+          listing?.entries ??
           (
             await Promise.all([
               directory?.listPeers?.(input) ?? [],
@@ -208,11 +288,12 @@ export async function runGatewayConversationList(params: {
             }
             continue;
           }
-          entries.set(key,entry);
+          entries.set(key, entry);
         }
         for (const entry of entries.values()) {
           const target = entry.id.trim();
-          if (!target || (listing && !listing.resolve({ target }))) {
+          const expected = target ? listing?.resolve({ target }) : undefined;
+          if (!target || (listing && !expected)) {
             continue;
           }
           const display = entry.name?.trim() || entry.handle?.trim() || undefined;
@@ -232,6 +313,7 @@ export async function runGatewayConversationList(params: {
             },
           });
           if (!route) {
+            discovery.routesComplete = false;
             continue;
           }
           const identity = buildConversationIdentity({
@@ -244,16 +326,24 @@ export async function runGatewayConversationList(params: {
             ...(route.peer.kind === "direct"
               ? { nativeDirectUserId: route.peer.id }
               : { nativeChannelId: route.peer.id }),
-            ...(display ? { label: display } : {}),
-            ...(batch ? {metadata:{threadSource:"imported"}} : {}),
+            ...(display && (!listing || batch) ? { label: display } : {}),
+            ...(batch ? { metadata: { threadSource: "imported" } } : {}),
           });
-          if (
-            identity &&
-            (!listing ||
-              listing.resolve({ target: identity.deliveryTarget, threadId: identity.threadId }))
-          ) {
-            identities.set(identity.conversationRef, identity);
+          if (!identity) {
+            discovery.routesComplete = false;
+            continue;
           }
+          if (listing && expected) {
+            const resolved = listing.resolve({
+              target: identity.deliveryTarget,
+              threadId: identity.threadId,
+            });
+            if (resolved?.target !== expected.target || resolved.threadId !== expected.threadId) {
+              discovery.routesComplete = false;
+              continue;
+            }
+          }
+          identities.set(identity.conversationRef, identity);
         }
         if (batch && identities.size !== entries.size) {
           throw new Error("Some threads could not be routed. Check the parent and each thread ID.");
@@ -263,50 +353,61 @@ export async function runGatewayConversationList(params: {
       if (threads) {
         assertScopeCurrent();
       }
+      const plan = threads && batch && listing
+        ? await planThreadImport(scope, listing, discoveredIdentities, discoveryChannel, threads.accountId)
+        : undefined;
       const routeConfig = params.readCurrentConfig?.() ?? params.config;
       const prepared = await prepareConversationRouteEligibilitiesForAgent({
         config: routeConfig,
         agentId: params.agentId,
-        conversations: discoveredIdentities.map((identity) => ({
-          ...identity,
-          target: identity.deliveryTarget,
-        })),
+        conversations: [
+          ...discoveredIdentities.map((identity) => ({
+            ...identity,
+            target: identity.deliveryTarget,
+          })),
+          ...(plan?.saved ?? []),
+        ],
       });
       const indexes = new Map(
         discoveredIdentities.map((identity, index) => [identity.conversationRef, index]),
       );
       try {
-        if (batch && listing) {
-          const requested = discoveredIdentities.map((identity) => {
-            const target = listing?.resolve({target:identity.deliveryTarget,threadId:identity.threadId})?.target;
-            if (!target) {
-              throw new Error("The requested thread changed during import. Preview it again.");
-            }
-            return target;
-          });
-          const refs = [...indexes.keys()];
+        if (batch && listing && plan) {
           const verify = () => {
             assertScopeCurrent();
             if (prepared.read().some((item) => item !== "eligible")) {
-              throw new Error("An imported thread is unavailable to this agent. Check its account and routing.");
+              throw new Error(
+                "An imported thread is unavailable to this agent. Check its account and routing.",
+              );
             }
           };
           verify();
-          const known = await listConversations(scope,{conversationRefs:refs});
-          if (batch.apply) {
-            await registerConversationAddresses(scope,discoveredIdentities,Date.now(), (candidates) => {
-              assertMutationCurrent();
-              verify();
-              return candidates.map(()=>true);
-            },{query:{conversationRefs:refs},preserveExisting:true});
+          if (batch.apply && plan.missing.length) {
+            await registerConversationAddresses(
+              scope,
+              plan.missing,
+              Date.now(),
+              (candidates) => {
+                assertMutationCurrent();
+                verify();
+                return candidates.map(() => true);
+              },
+              { preserveExisting: true },
+            );
           }
           verify();
           return {
             conversations: [],
             threads: {
-              parent: listing.parent, partial: true, hasMore: false,
-              import: {targets:requested, duplicates:batch.entries.length-requested.length,
-                alreadyKnown:new Set(known.map(row=>row.conversationRef)).size, applied:batch.apply},
+              parent: listing.parent,
+              partial: true,
+              hasMore: false,
+              import: {
+                targets: plan.targets,
+                duplicates: batch.entries.length - plan.targets.length,
+                alreadyKnown: plan.alreadyKnown,
+                applied: batch.apply,
+              },
             },
           };
         }
@@ -334,7 +435,7 @@ export async function runGatewayConversationList(params: {
         prepared.dispose();
       }
       for (const identity of discoveredIdentities) {
-        discoveredConversationRefs.add(identity.conversationRef);
+        discovery.refs.add(identity.conversationRef);
       }
     }
   }
@@ -363,7 +464,7 @@ export async function runGatewayConversationList(params: {
     }
     return (
       !query ||
-      discoveredConversationRefs.has(entry.conversationRef) ||
+      discovery.refs.has(entry.conversationRef) ||
       [entry.conversationRef, entry.target, entry.label].some((value) =>
         value?.toLowerCase().normalize("NFC").includes(searchQuery),
       )
@@ -381,20 +482,37 @@ export async function runGatewayConversationList(params: {
   if (threads && listing) {
     assertScopeCurrent();
     const result = projectThreadPage(eligible, listing, params.limit, threads.pageToken);
-    const visible = new Set(eligible.map((row) => row.conversationRef));
-    if ([...discoveredConversationRefs].every((ref) => visible.has(ref))) {
-      await listing.onRegistered?.(assertMutationCurrent);
-    }
-    if (threads.notice && params.operatorId && listing.notice && result.threads) {
-      const notice = await listing.notice({
-        operatorId: params.operatorId,
-        acknowledge: threads.notice === "acknowledge",
-        assertCurrent: assertMutationCurrent,
+    const reportFailure = (message: string, error: unknown) => {
+      assertMutationCurrent();
+      log.warn(message, {
+        channel: discoveryChannel,
+        accountId: threads.accountId,
+        error: formatErrorMessage(error),
       });
-      if (notice) {
-        result.threads.notice = notice;
+    };
+    const visible = new Set(eligible.map((row) => row.conversationRef));
+    if (
+      listing.onRegistered &&
+      discovery.routesComplete &&
+      [...discovery.refs].every((ref) => visible.has(ref))
+    ) {
+      try {
+        await listing.onRegistered();
+      } catch (error) {
+        reportFailure("Failed to save thread directory progress", error);
       }
     }
+    if (threads.notice === "show" && params.operatorId && listing.notice && result.threads) {
+      try {
+        const notice = await listing.notice({ operatorId: params.operatorId });
+        if (notice) {
+          result.threads.notice = notice;
+        }
+      } catch (error) {
+        reportFailure("Failed to claim thread directory notice", error);
+      }
+    }
+    assertScopeCurrent();
     return result;
   }
   const selected = eligible.slice(0, params.limit);

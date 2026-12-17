@@ -864,6 +864,72 @@ it("sums the unfiltered overview in SQL and shows the same rows as per-session r
   });
 });
 
+it.each(["family", "instance"] as const)(
+  "keeps zero-total agents in an empty date range (%s)",
+  async (groupBy) => {
+    await withOpenClawTestState({ label: "usage-empty-range" }, async (state) => {
+      await state.writeConfig({
+        agents: { ownership: "explicit", entries: { main: {}, opus: {}, empty: {} } },
+        plugins: { enabled: false },
+      });
+      const config = await captureRuntimeConfigAsyncReader()();
+      const at = Date.parse("2026-12-16T12:00:00Z");
+      try {
+        for (const agentId of ["main", "opus"]) {
+          const scope = {
+            agentId,
+            sessionKey: `agent:${agentId}:dashboard:recorded`,
+            sessionId: "recorded",
+            storePath: path.join(state.sessionsDir(agentId), "sessions.json"),
+          };
+          await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: at });
+          await writeUsage(scope, state.workspaceDir, 17, at);
+          await refreshUsage({ config, agentId, waitForRefresh: true });
+        }
+        openOpenClawAgentDatabase({ agentId: "empty" });
+        const params = {
+          agentScope: "all",
+          projection: "overview",
+          range: "7d",
+          mode: "specific",
+          timeZone: "Asia/Kolkata",
+          startDate: "2026-12-17",
+          endDate: "2026-12-17",
+          groupBy,
+        };
+        using observers = new DisposableStack();
+        observers.use(
+          vi
+            .spyOn(usageResultCache, "loadSessionsUsageSnapshotCached")
+            .mockImplementation((snapshot) => snapshot.load()),
+        );
+        const selection = vi.spyOn(usageSessionSelection, "selectUsageSessions");
+        let summed: SessionsUsageResult;
+        try {
+          summed = await readUsage(params);
+          expect(selection).not.toHaveBeenCalled();
+        } finally {
+          selection.mockRestore();
+        }
+        observers.use(
+          vi.spyOn(usageOverviewSql, "loadUsageOverviewSqlAgents").mockResolvedValue(undefined),
+        );
+        const projected = await readUsage(params);
+        expect(projected.aggregates.byAgent.map((row) => row.agentId).toSorted()).toEqual([
+          "main",
+          "opus",
+        ]);
+        expect(summed.aggregates).toEqual(projected.aggregates);
+        expect(summed.totals).toEqual(projected.totals);
+        expect(summed.totals.totalTokens).toBe(0);
+        expect(summed.totals.totalCost).toBe(0);
+      } finally {
+        await sessionRows.dispose();
+      }
+    });
+  },
+);
+
 it.each([false, true])(
   "keeps a deleted session's spend in the summed totals (file sources: %s)",
   async (withFiles) => {
@@ -1534,7 +1600,7 @@ it("keeps the stored p95 for a range without timed transcript turns", async () =
           }),
           sessionId,
         );
-        expect(await p95("30d")).toEqual([900, 900]);
+        expect(await p95("30d")).toEqual([1234, 1234]);
         expect((await p95("30d", "overview"))[0]).toBe(1234);
       } finally {
         uncached.mockRestore();

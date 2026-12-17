@@ -41,7 +41,7 @@ embedded tabs and line breaks as visible escapes. JSON preserves the original la
 
 Disabling a plugin does not uninstall it. Its channels remain `installed: true` in the inventory; with `--all`, an installed channel without configured accounts has `origin: "available"` even when its plugin is disabled.
 
-When you set `channels.<id>.enabled` to `false`, the channel stays in the inventory. The agent skips its tools, actions and prompt hints. WebChat still offers the standard reply action.
+When you set `channels.<id>.enabled` to `false`, the channel stays in the inventory. Its saved settings no longer trigger automatic plugin activation, even if the plugin and channel have different IDs. The agent skips its tools, actions and prompt hints. WebChat still offers the standard reply action.
 
 In an explicit multi-agent setup, workspace-scoped channel plugins come from
 `agents.defaults.systemAgent.agentId`. Without that owner, `channels list`
@@ -317,11 +317,9 @@ Unlike this recovery path, `openclaw channels logout` clears the account's crede
 
 ## Capabilities check
 
-`channels capabilities --json` includes a `threadActions` object per account.
-Its keys are the available thread operations and its values are the matching
-message actions. For example, Telegram can map `reply` to `send` with an explicit
-topic target. An empty object means no dedicated operations were discovered.
-A channel may still support automatic replies in an existing thread.
+In `channels capabilities --json`, each account's `threadActions` maps thread operations to message actions.
+Telegram can map `reply` to `send` for a topic target.
+An empty map still allows automatic replies where supported.
 
 For accounts that report these details, `threadAddressing` distinguishes an
 addressed thread from one rooted in a message. `threadDiscovery` reports the

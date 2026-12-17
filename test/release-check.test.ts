@@ -2,11 +2,14 @@ import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { bundledDistPluginFile } from "openclaw/plugin-sdk/test-fixtures";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { collectBundledExtensionManifestErrors } from "../scripts/lib/bundled-extension-manifest.ts";
 import { listBundledPluginPackArtifacts } from "../scripts/lib/bundled-plugin-build-entries.mjs";
 import { resolveNpmJsonEntries } from "../scripts/lib/npm-json-output.mts";
-import { createWorkspaceBootstrapSmokeEnv } from "../scripts/lib/workspace-bootstrap-smoke.mts";
+import {
+  createWorkspaceBootstrapSmokeEnv,
+  runInstalledWorkspaceBootstrapSmoke,
+} from "../scripts/lib/workspace-bootstrap-smoke.mts";
 import {
   collectAppcastSparkleVersionErrors,
   collectForbiddenPackContentPaths,
@@ -173,6 +176,22 @@ describe("runReleaseCheckCommand", () => {
   it("bounds captured command output", () => {
     expect(() => runNode("process.stdout.write('x'.repeat(4096))", { maxBuffer: 1024 })).toThrow();
   });
+});
+
+it("reports the workspace child exit separately from clean-close output and cleanup", () => {
+  const packageRoot = fixture({
+    "openclaw.mjs": 'console.error("clean-close receipt: written"); process.exitCode = 23;',
+  });
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    expect(() => runInstalledWorkspaceBootstrapSmoke({ packageRoot })).toThrow(
+      /clean-close receipt/,
+    );
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/childMs=\d+ status=23 signal=none/));
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/cleanupMs=\d+/));
+  } finally {
+    log.mockRestore();
+  }
 });
 
 it("runs workspace bootstrap with a sterile env instead of maintainer credentials", () => {

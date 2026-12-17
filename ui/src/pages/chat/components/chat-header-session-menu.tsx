@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createProjection, createSignal, Errored, lazy, Loading, onSettled } from "solid-js";
+import { createSignal, Errored, lazy, Loading, onSettled } from "solid-js";
 import type { SessionBranch } from "../../../api/types.ts";
 import type { UiSettings } from "../../../app/settings.ts";
 import type { BoardWidgetPageMenu } from "../../../components/board/board-widget-cell-options.ts";
@@ -125,13 +125,15 @@ function ChatHeaderSessionMenuShell(
   const [open, setOpen] = createSignal(false);
   const presented = () => open() || (liveProps.mobilePageOpen ?? false);
   const presentation = createParkedProjection(() => ({ ...liveProps }), presented);
-  const props = createProjection(presentation, null, { key: "id" });
   const controls = createMenuControls();
   let menu: MenuHandle | undefined;
   let handlers: HeaderMenuHandlers | undefined;
   let openingFocus: Element | null | undefined;
   let focusLast = false;
-  const mobile = () => props.mobile === true && Boolean(props.mobileHost) && !props.boardWidgetMenu;
+  const mobile = () =>
+    presentation().mobile === true &&
+    Boolean(presentation().mobileHost) &&
+    !presentation().boardWidgetMenu;
   const focusReady = () => {
     const active = host.ownerDocument.activeElement;
     if (
@@ -207,7 +209,7 @@ function ChatHeaderSessionMenuShell(
             ])}
           >
             <Content
-              menuProps={props}
+              menuProps={presentation()}
               host={host}
               controls={controls}
               presented={presented()}
@@ -232,9 +234,11 @@ function ChatHeaderSessionMenuShell(
       class={[
         "session-menu chat-header-session-menu",
         {
-          "session-menu--compact chat-header-session-menu--compact": props.compact || mobile(),
+          "session-menu--compact chat-header-session-menu--compact":
+            presentation().compact || mobile(),
           "chat-header-session-menu--mobile": mobile(),
-          "chat-header-session-menu--compact-sharing": props.compact && compactView() === "sharing",
+          "chat-header-session-menu--compact-sharing":
+            presentation().compact && compactView() === "sharing",
         },
       ]}
       panelClass="chat-header-session-menu__panel"
@@ -257,7 +261,7 @@ function ChatHeaderSessionMenuShell(
         setOpen(isOpen);
         handlers?.openChange(isOpen);
         if (isOpen) {
-          props.onOpen();
+          presentation().onOpen();
         } else {
           openingFocus = undefined;
           focusLast = false;
