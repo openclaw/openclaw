@@ -137,6 +137,13 @@ export async function prepareSecretsRuntimeSnapshot(params: {
   /** Test override for discovered loadable plugins and their origins. */
   loadablePluginOrigins?: ReadonlyMap<string, PluginOrigin>;
 }): Promise<PreparedSecretsRuntimeSnapshot> {
+  return prepareSnapshot(params, "full");
+}
+
+async function prepareSnapshot(
+  params: Parameters<typeof prepareSecretsRuntimeSnapshot>[0],
+  scope: "full" | "provider-auth",
+): Promise<PreparedSecretsRuntimeSnapshot> {
   const runtimeEnv = mergeSecretsRuntimeEnv(params.env);
   await prepareSharedAuthStoreOwnership(runtimeEnv);
   const displaySnapshot =
@@ -309,19 +316,20 @@ export async function prepareSecretsRuntimeSnapshot(params: {
     assignmentResolution.resolvedValues,
   );
 
-  const webTools = includeConfigRefs
-    ? await resolveRuntimeWebTools({
-        sourceConfig,
-        resolvedConfig,
-        context,
-        allowUnavailableSecretOwners: params.allowUnavailableSecretOwners,
-        forceColdRefKeys: params.forceColdRefKeys,
-      })
-    : {
-        metadata: createEmptyRuntimeWebToolsMetadata(),
-        degradedOwners: [],
-        secretOwners: [],
-      };
+  const webTools =
+    includeConfigRefs && scope === "full"
+      ? await resolveRuntimeWebTools({
+          sourceConfig,
+          resolvedConfig,
+          context,
+          allowUnavailableSecretOwners: params.allowUnavailableSecretOwners,
+          forceColdRefKeys: params.forceColdRefKeys,
+        })
+      : {
+          metadata: createEmptyRuntimeWebToolsMetadata(),
+          degradedOwners: [],
+          secretOwners: [],
+        };
   const snapshot = {
     sourceConfig,
     config: resolvedConfig,
@@ -417,13 +425,12 @@ function coercePreflightRefresh(
 async function prepareActiveSecretsRuntimeRefresh(
   sourceConfig: OpenClawConfig,
   includeAuthStoreRefs?: boolean,
-  snapshotConfig: OpenClawConfig = sourceConfig,
+  providerAuthConfig?: OpenClawConfig,
 ): Promise<PreparedSecretsRuntimeRefresh | null> {
   const expectedRevision = getActiveSecretsRuntimeSnapshotRevisionState();
-  const displaySnapshot =
-    snapshotConfig === sourceConfig
-      ? prepareSecretsRuntimeDisplaySnapshot({ config: sourceConfig, includeAuthStoreRefs })
-      : null;
+  const displaySnapshot = !providerAuthConfig
+    ? prepareSecretsRuntimeDisplaySnapshot({ config: sourceConfig, includeAuthStoreRefs })
+    : null;
   if (displaySnapshot) {
     return { snapshot: displaySnapshot, expectedRevision };
   }
@@ -433,23 +440,26 @@ async function prepareActiveSecretsRuntimeRefresh(
     return null;
   }
   return {
-    snapshot: await prepareSecretsRuntimeSnapshot({
-      config: sourceConfig,
-      assignmentConfig: snapshotConfig,
-      env: activeRefreshContext.env,
-      agentDirs: resolveRefreshAgentDirs(sourceConfig, activeRefreshContext),
-      explicitAgentDirs: activeRefreshContext.explicitAgentDirs,
-      includeConfigRefs: activeRefreshContext.includeConfigRefs ?? true,
-      includeAuthStoreRefs: includeAuthStoreRefs ?? activeRefreshContext.includeAuthStoreRefs,
-      loadablePluginOrigins: activeRefreshContext.loadablePluginOrigins,
-      ...(activeRefreshContext.manifestRegistry
-        ? { manifestRegistry: activeRefreshContext.manifestRegistry }
-        : {}),
-      ...(activeRefreshContext.loadAuthStore
-        ? { loadAuthStore: activeRefreshContext.loadAuthStore }
-        : {}),
-      allowUnavailableSecretOwners: true,
-    }),
+    snapshot: await prepareSnapshot(
+      {
+        config: sourceConfig,
+        assignmentConfig: providerAuthConfig ?? sourceConfig,
+        env: activeRefreshContext.env,
+        agentDirs: resolveRefreshAgentDirs(sourceConfig, activeRefreshContext),
+        explicitAgentDirs: activeRefreshContext.explicitAgentDirs,
+        includeConfigRefs: activeRefreshContext.includeConfigRefs ?? true,
+        includeAuthStoreRefs: includeAuthStoreRefs ?? activeRefreshContext.includeAuthStoreRefs,
+        loadablePluginOrigins: activeRefreshContext.loadablePluginOrigins,
+        ...(activeRefreshContext.manifestRegistry
+          ? { manifestRegistry: activeRefreshContext.manifestRegistry }
+          : {}),
+        ...(activeRefreshContext.loadAuthStore
+          ? { loadAuthStore: activeRefreshContext.loadAuthStore }
+          : {}),
+        allowUnavailableSecretOwners: true,
+      },
+      providerAuthConfig === undefined ? "full" : "provider-auth",
+    ),
     expectedRevision,
   };
 }
