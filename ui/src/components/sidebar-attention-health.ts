@@ -49,6 +49,40 @@ function buildOpenClawIdKeyAttention(
   };
 }
 
+function buildOpenClawIdStandbyAttention(
+  status: OpenClawIdStatusResult,
+): SidebarAttentionItem | null {
+  const reason = status.status.reason;
+  if (
+    status.channel !== "local_operator" ||
+    status.status.state !== "standby" ||
+    (reason !== "held_elsewhere" && reason !== "stale" && reason !== "unreachable")
+  ) {
+    return null;
+  }
+  const label =
+    reason === "stale"
+      ? "standbyStale"
+      : reason === "unreachable"
+        ? "standbyUnreachable"
+        : "standbyHeldElsewhere";
+  return {
+    type: "attention",
+    category: "system",
+    kind: "openClawIdStandby",
+    severity: reason === "unreachable" ? "warning" : "error",
+    icon: "alertTriangle",
+    requiresAction: true,
+    dismissal: null,
+    signature: JSON.stringify([status.link.clawId, reason]),
+    label: t(`openclawId.${label}`),
+    detail: t(`openclawId.${label}Detail`, {
+      hostname: status.status.hostname ?? status.link.hostname ?? t("openclawId.thisClaw"),
+    }),
+    action: { kind: "openClawIdStandby" },
+  };
+}
+
 function listJoinRequests(link: OpenClawIdPeopleLink) {
   return [
     ...(link.invites ?? []).map((invite) => ({
@@ -170,7 +204,9 @@ async function readOpenClawIdAttention(
     status.link.linked
       ? (await client.request<{ link: OpenClawIdPeopleLink }>("openclawId.people", {})).link
       : null;
-  const key = buildOpenClawIdKeyAttention(status, link?.publication);
+  const key =
+    buildOpenClawIdStandbyAttention(status) ??
+    buildOpenClawIdKeyAttention(status, link?.publication);
   const requests = link ? listJoinRequests(link) : [];
   const browsers = link?.browserRequests ?? [];
   const pendingBrowsers = (nowMs: number) =>

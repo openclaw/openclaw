@@ -17,6 +17,7 @@ import { subscribeStoredChatOutboxChanges } from "../lib/chat/outbox-store.ts";
 import { resolveCronJobAttention } from "../lib/cron-status.ts";
 import { isCronInventoryInvalidation } from "../lib/cron/inventory-connection.ts";
 import { readCompactCronInventory } from "../lib/cron/inventory.ts";
+import { automationRecovery } from "../lib/cron/reset-recovery.ts";
 import { formatCompactTokenCount } from "../lib/format.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { modelAuthEventInvalidates } from "../lib/model-auth-request-state.ts";
@@ -146,6 +147,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     this.loadedClient = null;
     this.#stopSubscriptions = [
       sources.gateway.subscribe(() => this.#synchronizeGateway()),
+      automationRecovery(sources.gateway).subscribe(onChange),
       sources.config.subscribe(() => this.refreshOpenClawId()),
       sources.gateway.subscribeEvents((event) => {
         if (event.event === "openclawId.people.changed") {
@@ -352,6 +354,24 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         ];
       },
     );
+    const paused = automationRecovery(this.sources.gateway).state.jobs.length;
+    if (paused) {
+      attention.push({
+        type: "attention",
+        category: "system",
+        kind: "automationReset",
+        dismissal: null,
+        requiresAction: true,
+        severity: "warning",
+        icon: "automations",
+        label: t(paused === 1 ? "attention.resetPausedOne" : "attention.resetPaused", {
+          count: String(paused),
+        }),
+        detail: t("attention.resetReview"),
+        action: { kind: "navigate", routeId: "cron", search: "?paused" },
+        signature: "automationReset",
+      });
+    }
     const { items: mentions, dismissing } = this.mentions.snapshot;
     const pending = mentions.length && dismissing.length ? new Set(dismissing) : null;
     return buildSidebarInboxEntries({

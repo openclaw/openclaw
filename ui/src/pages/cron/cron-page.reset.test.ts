@@ -1,0 +1,171 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { createStore } from "../../components/sidebar-attention-store.test-support.ts";
+import { SidebarAttentionStoreOwner } from "../../components/sidebar-attention-store.ts";
+import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
+import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { operatorHello } from "./cron-page.test-support.tsx";
+import { cronRpc, mountCronPage } from "./cron-rpc.test-support.ts";
+
+const jobs = [
+  { id: "one", name: "Morning digest", revision: "rev1", wasEnabled: true },
+  { id: "two", name: "Travel report", revision: "rev2", wasEnabled: false },
+  { id: "three", name: "Expenses", revision: "rev3", wasEnabled: true },
+];
+
+function click(selector: string) {
+  const button = document.querySelector<HTMLButtonElement>(selector);
+  expect(button?.disabled).toBe(false);
+  button?.click();
+}
+
+const restore = '[data-test-id="automation-reset-restore"]';
+const confirm = ".confirm-dialog button.primary";
+const review = '[data-test-id="automation-reset-jobs"]';
+const shown = (selector: string) =>
+  waitForSolid(() => expect(document.querySelector(selector)).not.toBeNull());
+
+afterEach(() => {
+  cleanupSolid();
+  document.body.replaceChildren();
+  vi.restoreAllMocks();
+});
+
+it("shares the owner review with attention, confirms the exact revisions and reports skipped work", async () => {
+  let remaining = jobs;
+  const request = cronRpc({
+    "models.authStatus": () => ({ ts: 0, providers: [] }),
+    "cron.listSuspended": () => ({ jobs: remaining }),
+    "cron.reauthorize": () => {
+      remaining = [{ ...jobs[2]!, revision: "updated" }];
+      return {
+        restored: [
+          { id: "one", enabled: true },
+          { id: "two", enabled: false },
+        ],
+        skipped: [{ id: "three", reason: "changed" }],
+      };
+    },
+  });
+  const { page, gateway } = mountCronPage(request);
+  const attention = createStore(gateway);
+  attention.activate(SidebarAttentionStoreOwner);
+  try {
+    await shown(review);
+    expect(request.mock.calls.filter(([method]) => method === "cron.listSuspended")).toEqual([
+      ["cron.listSuspended", {}],
+    ]);
+    expect(attention.entries).toContainEqual(
+      expect.objectContaining({
+        label: "3 automations paused by the reset",
+        action: { kind: "navigate", routeId: "cron", search: "?paused" },
+      }),
+    );
+    expect([...page.querySelectorAll(`${review} li`)].map((row) => row.textContent)).toEqual([
+      "Morning digest — Previously on",
+      "Travel report — Previously off",
+      "Expenses — Previously on",
+    ]);
+    click(restore);
+    await shown(confirm);
+    expect(document.querySelector(".confirm-dialog")?.textContent).toContain("will stay off");
+    click(".confirm-dialog button[autofocus]");
+    await waitForSolid(() =>
+      expect(document.querySelector<HTMLButtonElement>(restore)?.disabled).toBe(false),
+    );
+    expect(request.mock.calls.some(([method]) => method === "cron.reauthorize")).toBe(false);
+    click(restore);
+    await shown(confirm);
+    click(confirm);
+    await waitForSolid(() =>
+      expect(page.textContent).toContain("Turned on: 1. Kept off: 1. Skipped: 1."),
+    );
+    expect(page.textContent).toContain("Expenses — Changed since you reviewed it");
+    expect(request.mock.calls.filter(([method]) => method === "cron.reauthorize")).toEqual([
+      ["cron.reauthorize", { jobs: jobs.map(({ id, revision }) => ({ id, revision })) }],
+    ]);
+    expect(attention.entries).toContainEqual(
+      expect.objectContaining({ label: "1 automation paused by the reset" }),
+    );
+    expect(page.querySelector(review)?.textContent).not.toContain("Travel report");
+    remaining = [];
+    gateway.emitRetiredEvent({ type: "event", event: "cron.inventory.changed" });
+    await waitForSolid(() => expect(page.querySelector(review)).toBeNull());
+    expect(
+      attention.entries.some(
+        (entry) => entry.type === "attention" && entry.kind === "automationReset",
+      ),
+    ).toBe(false);
+  } finally {
+    attention.dispose();
+    page.remove();
+  }
+});
+
+it("retires the review and its pending confirmation on access loss", async () => {
+  const request = cronRpc({ "cron.listSuspended": () => ({ jobs }) });
+  const { gateway, page } = mountCronPage(request);
+  gateway.emitSnapshot({ hello: operatorHello(["operator.write"]) });
+  await shown(review);
+  click(restore);
+  await shown(confirm);
+  gateway.emitSnapshot({ hello: operatorHello(["operator.read"]) });
+  await waitForSolid(() => expect(document.querySelector(confirm)).toBeNull());
+  expect(page.textContent).not.toContain("Morning digest");
+  expect(request.mock.calls.some(([method]) => method === "cron.reauthorize")).toBe(false);
+});
+
+it("ignores a delayed list from a previous owner on the same client", async () => {
+  const stale = Promise.withResolvers<{ jobs: typeof jobs }>();
+  const list = vi.fn().mockReturnValueOnce(stale.promise).mockResolvedValue({ jobs: [] });
+  const request = cronRpc({
+    "cron.listSuspended": list,
+    "models.authStatus": () => ({ ts: 0, providers: [] }),
+  });
+  const { gateway, page } = mountCronPage(request, { render: false });
+  gateway.emitSnapshot({ selfUser: { id: "alice", name: "Alice" } });
+  const attention = createStore(gateway);
+  try {
+    attention.activate(SidebarAttentionStoreOwner);
+    expect(list).toHaveBeenCalledOnce();
+    gateway.emitSnapshot({ selfUser: { id: "bob", name: "Bob" } });
+    expect(list).toHaveBeenCalledTimes(2);
+    stale.resolve({ jobs });
+    await page.settle();
+    expect(
+      attention.entries.some(
+        (entry) => entry.type === "attention" && entry.kind === "automationReset",
+      ),
+    ).toBe(false);
+  } finally {
+    attention.dispose();
+    page.remove();
+  }
+});
+
+it("retries a failed read and reconciles an uncertain restore without repeating it", async () => {
+  const list = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("unavailable"))
+    .mockResolvedValueOnce({ jobs })
+    .mockResolvedValue({ jobs: [] });
+  const request = cronRpc({
+    "cron.listSuspended": list,
+    "cron.reauthorize": () => {
+      throw new Error("lost response");
+    },
+  });
+  const { page } = mountCronPage(request);
+  const panel = '[data-test-id="automation-reset-review"]';
+  await shown(`${panel} [role=alert]`);
+  click(`${panel} button`);
+  await shown(restore);
+  click(restore);
+  await shown(confirm);
+  click(confirm);
+  await waitForSolid(() => {
+    expect(page.textContent).toContain("Couldn’t confirm the result");
+    expect(page.querySelector(review)).toBeNull();
+  });
+  expect(request.mock.calls.filter(([method]) => method === "cron.reauthorize")).toHaveLength(1);
+  expect(list).toHaveBeenCalledTimes(3);
+});

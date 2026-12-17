@@ -54,12 +54,16 @@ function status(overrides: Partial<OpenClawIdStatusResult> = {}): OpenClawIdStat
   };
 }
 
-function menu(current: OpenClawIdStatusResult | null, publication?: OpenClawIdPublication) {
+function menu(
+  current: OpenClawIdStatusResult | null,
+  publication?: OpenClawIdPublication,
+  canManageDevices = false,
+) {
   return createRoot((dispose) => {
     const flatten = (items: readonly MenuEntry[]): MenuEntry[] =>
       items.flatMap((item) => (item.kind === "group" ? flatten(item.items) : [item]));
     const entries = flatten([
-      ...openClawIdMenuEntries(current, publication),
+      ...openClawIdMenuEntries(current, publication, undefined, canManageDevices),
       ...openClawIdSignOutEntries(current),
     ]);
     const rows = entries.filter((entry): entry is MenuItem => !("kind" in entry));
@@ -127,6 +131,44 @@ describe("approved OpenClaw ID account menu", () => {
   });
 
   it.each([
+    ["local_operator", true, true, true],
+    ["local_operator", true, false, false],
+    ["local_operator", false, true, true],
+    ["local_operator", false, false, false],
+    ["tunnel", true, true, false],
+    [null, true, true, false],
+  ] as const)(
+    "shows reset only for a local v2 claw (channel %s, linked %s, v2 %s)",
+    (channel, isLinked, v2, visible) => {
+      const current = status({ channel, link: { ...linked, linked: isLinked } });
+      expect(menu(current, undefined, v2).labels.includes("Reset remote access")).toBe(visible);
+    },
+  );
+
+  it("offers reset to a signed-in local v2 operator instead of legacy key operations", async () => {
+    const current = status({ link: linked });
+    await signIn(current);
+    const { labels } = menu(current, undefined, true);
+    expect(labels).toContain("Reset remote access");
+    expect(labels).not.toContain("Move to new keys");
+  });
+
+  it("offers approval without a legacy link or local sign-in, including beside reset", async () => {
+    const local = status();
+    const tunnel = status({ channel: "tunnel", owner: false, connection: { kind: "none" } });
+    const approve = "Approve another device";
+    expect(menu(local, undefined, true).labels).toContain(approve);
+    expect(menu(tunnel, undefined, true).labels).toEqual([approve]);
+    expect(menu(tunnel).labels).not.toContain(approve);
+    await signIn(local);
+    expect(menu(local, undefined, true).labels).toEqual([
+      approve,
+      "Reset remote access",
+      "Sign out of OpenClaw ID",
+    ]);
+  });
+
+  it.each([
     { retirement: "client", code: "needs_link_code", label: "Publish", remedy: "Publish new keys" },
     {
       retirement: "revision",
@@ -137,7 +179,7 @@ describe("approved OpenClaw ID account menu", () => {
   ])(
     "keeps $code on a rejected refresh and discards it on $retirement retirement",
     async ({ retirement, code, label, remedy }) => {
-      const current = status({ link: linked });
+      const current = status({ link: { ...linked, rootPub: "fixture-root" } });
       await signIn(current);
       const pending = Promise.withResolvers<OpenClawIdPublication>();
       let publication: OpenClawIdPublication | Promise<OpenClawIdPublication> = {
@@ -247,13 +289,20 @@ describe("approved OpenClaw ID account menu", () => {
       expect(warning()).toBeNull();
       await waitForSolid(() => expect(replacement).toHaveBeenCalledWith("openclawId.people", {}));
       const replacementCalls = replacement.mock.calls.length;
-      const nonOwner = vi.fn(async () => ({ ...current, owner: false }));
+      const nonOwner = vi.fn(async (method: string) =>
+        method === "openclawId.reset"
+          ? { state: "idle" }
+          : { ...current, link: { linked: false }, owner: false },
+      );
       h.update({ client: createTestGatewayClient(nonOwner) });
       await waitForSolid(() => expect(stopEvents).toHaveBeenCalledTimes(2));
       h.emitEvent("openclawId.people.changed", {});
       flush();
       expect(warning()).toBeNull();
-      expect(nonOwner).toHaveBeenCalledExactlyOnceWith("openclawId.status", {});
+      await waitForSolid(() =>
+        expect(nonOwner).toHaveBeenCalledWith("openclawId.reset", { action: "status" }),
+      );
+      expect(nonOwner).toHaveBeenCalledWith("openclawId.status", {});
       const calls = request.mock.calls.length;
       view.unmount();
       expect(stopEvents).toHaveBeenCalledTimes(2);
@@ -261,7 +310,7 @@ describe("approved OpenClaw ID account menu", () => {
       flush();
       expect(request).toHaveBeenCalledTimes(calls);
       expect(replacement).toHaveBeenCalledTimes(replacementCalls);
-      expect(nonOwner).toHaveBeenCalledOnce();
+      expect(nonOwner).toHaveBeenCalledTimes(2);
     },
   );
 
@@ -378,6 +427,33 @@ describe("approved OpenClaw ID account menu", () => {
     expect(menu(status({ channel: null, link: linked })).labels).not.toContain(
       "Unlink from OpenClaw ID",
     );
+  });
+
+  it("puts a standby copy's explanation first, signed in or not", async () => {
+    const current = status({
+      status: { state: "standby", reason: "held_elsewhere", hostname: "studio-e61zr.crabd.xyz" },
+    });
+    const text = menu(current).text;
+    expect(text).toContain("Another copy of this claw is running");
+    expect(text).toContain("studio-e61zr.crabd.xyz");
+    expect(text).toContain("stop the Gateway on the old computer");
+    const ids = createRoot((dispose) => {
+      const flat = (items: readonly MenuEntry[]): string[] =>
+        items.flatMap((item) =>
+          "kind" in item && item.kind === "group" ? flat(item.items) : [item.id],
+        );
+      const result = flat(openClawIdMenuEntries(current));
+      dispose();
+      return result;
+    });
+    expect(ids.indexOf("openclaw-id-standby")).toBe(0);
+    expect(ids).toContain("openclaw-id:sign-in");
+    expect(menu(status({ status: { state: "standby", reason: "checking" } })).text).not.toContain(
+      "Another copy",
+    );
+    expect(
+      menu(status({ channel: "tunnel", status: { state: "standby", reason: "stale" } })).text,
+    ).not.toContain("out of date");
   });
 
   it.each([
