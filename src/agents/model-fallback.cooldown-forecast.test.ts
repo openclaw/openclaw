@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createOAuthRefreshCredential } from "./auth-profiles/credential-fixtures.test-support.js";
@@ -90,16 +91,21 @@ async function recoverPrimary(isFinalFallbackAttempt: boolean | undefined, obser
     runParams: { isFinalFallbackAttempt },
     runtime: { advanceAttemptAuthProfile: async () => ++index < ids.length },
   });
+  const recordCurrentAccount = () => {
+    const id = ids[index];
+    assert(id);
+    observations.push(id);
+  };
   const context = {
     failoverProvider: primary,
     failoverModel: "primary",
     logFallbackDecision: () => {},
   };
-  observations.push(ids[index]);
+  recordCurrentAccount();
   await controller.advanceAuthProfile("rate_limit", context);
-  observations.push(ids[index]);
+  recordCurrentAccount();
   await controller.advanceAuthProfile("rate_limit", context);
-  observations.push(ids[index]);
+  recordCurrentAccount();
   return "primary C reply";
 }
 
@@ -118,6 +124,10 @@ it.each([
     [primary, backupProvider],
     state === "none" ? [] : [`${backupProvider}/backup`],
   );
+  const backupConfig = cfg.models?.providers?.[backupProvider];
+  const backupModel = cfg.agents?.defaults?.models?.[`${backupProvider}/backup`];
+  assert(backupConfig);
+  assert(backupModel);
   accounts(primary);
   accounts(
     backupProvider,
@@ -129,8 +139,12 @@ it.each([
           ? "billing"
           : "auth",
   );
-  if (state === "healthy-peer") delete auth.store.usageStats?.[`${backupProvider}:two`];
-  if (state === "direct") cfg.models!.providers![backupProvider].apiKey = "synthetic-direct";
+  if (state === "healthy-peer") {
+    delete auth.store.usageStats?.[`${backupProvider}:two`];
+  }
+  if (state === "direct") {
+    backupConfig.apiKey = "synthetic-direct";
+  }
   if (state === "harness") {
     registerAgentHarness(
       {
@@ -143,12 +157,15 @@ it.each([
       },
       { ownerPluginId: "forecast-fixture" },
     );
-    cfg.agents!.defaults!.models![`${backupProvider}/backup`].agentRuntime = {
+    backupModel.agentRuntime = {
       id: "forecast-native",
     };
   }
   if (state === "quota") {
-    delete cfg.models!.providers![backupProvider].auth;
+    delete backupConfig.auth;
+    backupConfig.api = "openai-chatgpt-responses";
+    backupConfig.baseUrl = "https://chatgpt.com/backend-api/codex";
+    const usageStats = (auth.store.usageStats ??= {});
     for (const suffix of ["one", "two"]) {
       const id = `${backupProvider}:${suffix}`;
       auth.store.profiles[id] = createOAuthRefreshCredential({
@@ -157,7 +174,7 @@ it.each([
         refresh: "synthetic-refresh",
         expires: Date.now() + 60_000,
       });
-      auth.store.usageStats![id] = {
+      usageStats[id] = {
         blockedReason: "subscription_limit",
         blockedSource: "wham",
         blockedUntil: Date.now() + 3600_000,
@@ -182,7 +199,9 @@ it.each([
         expect(auth.quota).toHaveBeenCalledTimes(1);
         return recoverPrimary(options?.isFinalFallbackAttempt, observations);
       }
-      if (state === "transient") expect(options?.allowTransientCooldownProbe).toBe(true);
+      if (state === "transient") {
+        expect(options?.allowTransientCooldownProbe).toBe(true);
+      }
       observations.push(state === "healthy-peer" ? "healthy peer" : "backup");
       return "backup reply";
     },
@@ -218,8 +237,9 @@ it.each(["consumed-probe", "inline-switch"] as const)(
         : {}),
       run: async (provider, model, options) => {
         if (provider === primary && model === "primary") {
-          if (state === "inline-switch")
+          if (state === "inline-switch") {
             throw new LiveSessionModelSwitchError({ provider: primary, model: "recovery" });
+          }
           throw new FailoverError("Primary model unavailable", {
             reason: "model_not_found",
             provider,
