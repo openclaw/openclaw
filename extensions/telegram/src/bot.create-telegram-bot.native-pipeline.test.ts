@@ -135,17 +135,30 @@ it.each(["forum", "private topic", "private reply", "disabled forum"] as const)(
       autoTopicLabel: false,
       groups: { [String(groupChat.id)]: { enabled: !denied, requireMention: false } },
     };
-    const config = { commands: { native: true as const, allowFrom: { telegram: [String(from.id)] } } };
+    const config = {
+      commands: { native: true as const, allowFrom: { telegram: [String(from.id)] } },
+    };
     const bot = await configuredBot(telegram, config, direct);
     const scope = resolveTelegramTopicNameCacheScope({
-      cfg: { ...config, channels: {telegram} }, accountId: "default", defaultAgentId: "main",
+      cfg: { ...config, channels: { telegram } },
+      accountId: "default",
+      defaultAgentId: "main",
     });
     const parent = String(direct ? chat.id : groupChat.id);
     expect((await readTelegramTopicSnapshot(parent, scope)).has(77)).toBe(false);
-    await handleMessage(bot, nextTelegramTestMessageId(), direct ? {
-      ...commandMessage("/think"), message_thread_id: 77,
-      ...(kind === "private topic" ? { is_topic_message: true as const } : { reply_to_message: privateReplyTarget() }),
-    } : groupCommand("/think", 77));
+    await handleMessage(
+      bot,
+      nextTelegramTestMessageId(),
+      direct
+        ? {
+            ...commandMessage("/think"),
+            message_thread_id: 77,
+            ...(kind === "private topic"
+              ? { is_topic_message: true as const }
+              : { reply_to_message: privateReplyTarget() }),
+          }
+        : groupCommand("/think", 77),
+    );
     expect(harness.replySpy).not.toHaveBeenCalled();
     if (denied) {
       expect(apiPayloads("sendMessage")).toEqual([]);
