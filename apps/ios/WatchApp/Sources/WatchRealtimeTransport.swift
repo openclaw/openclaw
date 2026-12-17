@@ -29,12 +29,12 @@ enum WatchRealtimeMediaError: LocalizedError {
 
 /// The native engine, timer and Network callbacks have one serial queue owner.
 final class WatchRealtimeTransport: @unchecked Sendable {
-    private struct Route: Hashable, Sendable {
+    struct Route: Hashable, Sendable {
         let source: NWEndpoint
         let destination: NWEndpoint
     }
 
-    private enum Binding {
+    enum Binding {
         case discover(source: NWEndpoint, destination: NWEndpoint)
         case exact(Route)
 
@@ -55,6 +55,7 @@ final class WatchRealtimeTransport: @unchecked Sendable {
         let connection: NWConnection
         let binding: Binding
         var route: Route?
+        var path: Route?
         var pending: PendingCheck?
     }
 
@@ -380,8 +381,8 @@ final class WatchRealtimeTransport: @unchecked Sendable {
         connection.pathUpdateHandler = { [weak self] _ in
             guard let self else { return }
             self.queue.async {
-                guard let flow = self.flows[id], let route = flow.route else { return }
-                if !Self.matches(flow.connection, route: route) {
+                guard let flow = self.flows[id], let path = flow.path else { return }
+                if !Self.matches(flow.connection, path: path) {
                     self.flowFailed(id, message: String(localized: "Voice changed its network address."))
                 }
             }
@@ -394,10 +395,31 @@ final class WatchRealtimeTransport: @unchecked Sendable {
     }
 
     private func flowReady(_ id: UUID) {
+        guard let flow = self.flows[id], flow.route == nil else { return }
+        guard let remote = flow.connection.currentPath?.remoteEndpoint,
+              remote != flow.binding.requested.destination
+        else {
+            self.flowReady(id, proxy: nil)
+            return
+        }
+        flow.connection.requestEstablishmentReport(queue: self.queue) { [weak self] report in
+            self?.flowReady(id, proxy: report?.usedProxy == true ? report?.proxyEndpoint : nil)
+        }
+    }
+
+    private func flowReady(_ id: UUID, proxy: NWEndpoint?) {
         guard var flow = self.flows[id], flow.route == nil else { return }
         let route: Route
+        let path: Route
         do {
-            route = try self.readyRoute(flow)
+            guard let source = flow.connection.currentPath?.localEndpoint,
+                  let destination = flow.connection.currentPath?.remoteEndpoint
+            else {
+                throw WatchRealtimeMediaError.unavailable(String(localized: "Voice has no ready network address."))
+            }
+            path = Route(source: source, destination: destination)
+            route = try Self.readyRoute(
+                flow.binding, path: path, proxy: proxy, localCandidates: self.localCandidates)
         } catch { self.flowFailed(id, message: error.localizedDescription)
             return
         }
@@ -411,6 +433,7 @@ final class WatchRealtimeTransport: @unchecked Sendable {
             return
         }
         flow.route = route
+        flow.path = path
         let pending = flow.pending
         flow.pending = nil
         self.flows[id] = flow
@@ -426,34 +449,39 @@ final class WatchRealtimeTransport: @unchecked Sendable {
         } catch { self.fail(error) }
     }
 
-    private func readyRoute(_ flow: Flow) throws -> Route {
-        guard let source = flow.connection.currentPath?.localEndpoint,
-              let destination = flow.connection.currentPath?.remoteEndpoint
-        else {
-            throw WatchRealtimeMediaError.unavailable(String(localized: "Voice has no ready network address."))
-        }
-        _ = try Self.nativeAddress(source)
-        _ = try Self.nativeAddress(destination)
-        let requested = flow.binding.requested
-        guard destination == requested.destination else {
+    static func readyRoute(
+        _ binding: Binding,
+        path: Route,
+        proxy: NWEndpoint?,
+        localCandidates: Set<NWEndpoint>) throws -> Route
+    {
+        _ = try self.nativeAddress(path.source)
+        _ = try self.nativeAddress(path.destination)
+        let requested = binding.requested
+        let proxied = path.destination != requested.destination
+        guard !proxied || proxy == path.destination else {
             throw WatchRealtimeMediaError.unavailable(String(localized: "Voice changed its remote network address."))
         }
-        switch flow.binding {
+        switch binding {
         case .discover:
-            guard case let .hostPort(actualHost, actualPort) = source,
+            guard case let .hostPort(actualHost, actualPort) = path.source,
                   case let .hostPort(requestedHost, _) = requested.source,
-                  actualHost == requestedHost, actualPort.rawValue != 0
+                  proxied || actualHost == requestedHost, actualPort.rawValue != 0
             else {
                 throw WatchRealtimeMediaError
                     .unavailable(String(localized: "Voice could not bind its local network address."))
             }
+            guard proxied else { return path }
+            return Route(
+                source: .hostPort(host: requestedHost, port: actualPort),
+                destination: requested.destination)
         case .exact:
-            guard source == requested.source, self.localCandidates.contains(source) else {
+            guard proxied || path.source == requested.source, localCandidates.contains(requested.source) else {
                 throw WatchRealtimeMediaError
                     .unavailable(String(localized: "Voice could not retain its network address."))
             }
+            return requested
         }
-        return Route(source: source, destination: destination)
     }
 
     private func transmit(_ data: Data, route: Route) throws {
@@ -497,8 +525,8 @@ final class WatchRealtimeTransport: @unchecked Sendable {
     private func send(_ packet: PendingCheck, id: UUID) throws {
         let changed = try self.cancellationLock.withLock {
             guard !self.cancelled else { throw CancellationError() }
-            guard let flow = self.flows[id], let route = flow.route else { return false }
-            guard Self.matches(flow.connection, route: route) else { return true }
+            guard let flow = self.flows[id], let path = flow.path else { return false }
+            guard Self.matches(flow.connection, path: path) else { return true }
             let now = DispatchTime.now()
             guard packet.deadline > now else { return false }
             let remaining = max(1, (packet.deadline.uptimeNanoseconds - now.uptimeNanoseconds) / 1_000_000)
@@ -520,12 +548,12 @@ final class WatchRealtimeTransport: @unchecked Sendable {
     private func receive(_ id: UUID) throws {
         try self.cancellationLock.withLock {
             guard !self.cancelled else { throw CancellationError() }
-            guard let flow = self.flows[id], let route = flow.route else { return }
+            guard let flow = self.flows[id], let route = flow.route, let path = flow.path else { return }
             flow.connection.receiveMessage { [weak self] data, _, _, error in
                 guard let self else { return }
                 self.queue.async {
                     guard let current = self.flows[id], current.route == route else { return }
-                    guard error == nil, Self.matches(current.connection, route: route) else {
+                    guard error == nil, Self.matches(current.connection, path: path) else {
                         self.flowFailed(
                             id,
                             message: error?
@@ -603,8 +631,8 @@ final class WatchRealtimeTransport: @unchecked Sendable {
         pendingAnswer?.resume(throwing: error)
     }
 
-    private static func matches(_ connection: NWConnection, route: Route) -> Bool {
-        connection.currentPath?.localEndpoint == route.source && connection.currentPath?.remoteEndpoint == route
+    private static func matches(_ connection: NWConnection, path: Route) -> Bool {
+        connection.currentPath?.localEndpoint == path.source && connection.currentPath?.remoteEndpoint == path
             .destination
     }
 
