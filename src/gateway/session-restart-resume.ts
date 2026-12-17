@@ -652,6 +652,8 @@ async function resumeRestartStore(
             admissionStage = "target";
             const captured = await captureSessionEventTargetForHost(agentId, sessionKey, {
               operatorAuthority: authority?.authority,
+              // A run started by a restricted session resumes within that session's ceiling.
+              permissionCeiling: operatorSource.permissionCeiling,
               requiredQueuedStartScope,
               assertCurrent: () => signal.throwIfAborted(),
             });

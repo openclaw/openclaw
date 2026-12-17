@@ -636,7 +636,18 @@ export function createKnowledgeService(
           : agentChange("relink")(input, context),
       create_claim: authored("createClaim"),
       create_relationship: authored("createRelationship"),
-      correct: agentChange("correct"),
+      correct: (value, context) =>
+        context.source !== "tool"
+          ? Promise.reject(chatOnly())
+          : use(context, "write", (runtime, access) =>
+              runtime.client.call("correct", access, {
+                value,
+                authoredExcerpt:
+                  value.replacement?.userExcerpt && !context.tool.memoryFlush
+                    ? context.tool.resolveUserMessageExcerpt?.(value.replacement.userExcerpt)
+                    : undefined,
+              }),
+            ),
       withdraw: agentChange("withdraw"),
       supersede: agentChange("supersede"),
       merge: agentChange("merge"),

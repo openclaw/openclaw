@@ -213,7 +213,7 @@ export async function runDaemonUninstall(opts: DaemonLifecycleOptions = {}) {
     service: resolveGatewayService(),
     renderFailureHints: renderGatewayServiceUninstallHints,
     opts,
-    stopBeforeUninstall: process.platform !== "linux",
+    stopBeforeUninstall: process.platform !== "linux" && process.platform !== "darwin",
     assertNotLoadedAfterUninstall: true,
   });
 }

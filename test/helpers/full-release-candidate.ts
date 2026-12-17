@@ -122,6 +122,16 @@ export function fullReleaseCandidateManifestFixture(
   };
 }
 
+export function packageOnlyManifestFixture(overrides: Record<string, unknown> = {}) {
+  const manifest = fullReleaseCandidateManifestFixture({ ...overrides, packageOnly: true });
+  return {
+    ...manifest,
+    preparation: { ...manifest.preparation, requiredPrepublishPluginPackages: [] },
+    prepublishPluginRegistry: null,
+    sharedImage: null,
+  };
+}
+
 export function fullReleaseCandidateBindingFixture(requestOverrides: Record<string, unknown> = {}) {
   const manifest = fullReleaseCandidateManifestFixture(requestOverrides);
   const { schema: _schema, ...manifestFields } = manifest;

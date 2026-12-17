@@ -7,6 +7,7 @@ import { prepareOpenClawModelProfiles } from "../agents/model-profile.js";
 import type { ModelProfileSelection } from "../agents/model-profile.types.js";
 import { resolveBuiltInModelProfile } from "../agents/model-profiles/built-in.js";
 import { resolveCatalogOwnedModelCompat } from "../agents/model-thinking-compat.js";
+import * as claudeThinking from "../plugins/provider-claude-thinking.js";
 import { restoreProfileDefaultBindings } from "../plugins/provider-manifest-defaults.js";
 import type { ProviderDefaultThinkingPolicyContext } from "../plugins/provider-thinking.types.js";
 import type { ThinkingCatalogEntry, ThinkLevel } from "./thinking.shared.js";
@@ -640,6 +641,20 @@ describe("provider profiles", () => {
     expect(listThinkingLevels(params.provider, params.model, params.catalog, "demo-cli")).toEqual([
       "off",
     ]);
+  });
+
+  it("consults the Messages fallback only when the provider leaves reasoning unowned", () => {
+    const params = thinkingModel({ api: "anthropic-messages", reasoning: true });
+    const fallback = vi.spyOn(claudeThinking, "resolveClaudeThinkingProfile");
+    try {
+      mocks.profile.mockReturnValueOnce({ levels: [{ id: "low" }], defaultLevel: "low" });
+      expect(resolveThinkingProfile(params).defaultLevel).toBe("low");
+      expect(fallback).not.toHaveBeenCalled();
+      resolveThinkingProfile(params);
+      expect(fallback).toHaveBeenCalledTimes(1);
+    } finally {
+      fallback.mockRestore();
+    }
   });
 
   it("preserves known-empty efforts while offering only host Ultra", () => {

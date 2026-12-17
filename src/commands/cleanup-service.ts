@@ -37,14 +37,14 @@ export async function stopGatewayForCleanup(
     return false;
   }
   let stopped = true;
-  if (loaded && (!uninstall || process.platform !== "linux")) {
+  if (loaded && (!uninstall || (process.platform !== "linux" && process.platform !== "darwin"))) {
     try {
       await service.stop({ env: process.env, stdout: process.stdout });
     } catch (err) {
       stopped = false;
       reportFailure("Gateway stop failed", err, "before retrying uninstall");
     }
-  } else if (!loaded && uninstall) {
+  } else if (uninstall && !loaded) {
     runtime.log(`Gateway service ${service.notLoadedText}.`);
   }
   if (uninstall) {

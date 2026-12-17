@@ -87,6 +87,7 @@ import {
   applyEmbeddedAttemptToolsAllow,
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { applyEmbeddedToolGrant } from "../embedded-agent-runner/run/attempt-tool-grant.js";
 import { AgentHarnessToolPolicyError } from "../harness/errors.js";
 import { assertAgentHarnessExecutionEnvironment } from "../harness/execution-environment.js";
 import {
@@ -370,10 +371,9 @@ async function prepareCliRunContextWithinReadFence(
       cliToolAvailability: {
         native: params.cliToolAvailability.native,
         openClaw: runtimeToolsAllowPolicy
-          ? applyEmbeddedAttemptToolsAllow(
-              [{ name: "skill_library" }],
-              runtimeToolsAllowPolicy,
-            ).map(({ name }) => name)
+          ? applyEmbeddedToolGrant([{ name: "skill_library" }], runtimeToolsAllowPolicy).map(
+              ({ name }) => name,
+            )
           : params.cliToolAvailability.openClaw.filter((name) => name === "skill_library"),
       },
     };
@@ -988,23 +988,6 @@ async function prepareCliRunContextWithinReadFence(
       },
     };
   }
-  // Compact and fork may replay an older native prefix. Do not acknowledge a
-  // profile change until an ordinary turn can actually deliver it.
-  const extraSystemPromptHash =
-    isControlOperation && params.cliSessionBinding
-      ? params.cliSessionBinding.extraSystemPromptHash
-      : resolveCliBootstrapPromptHash({
-          promptContribution: canTransportSystemPrompt(backendResolved.config)
-            ? promptContribution
-            : undefined,
-          baseHash: resolveCliToolAvailabilityHash(
-            baseExtraSystemPromptHash,
-            params.cliMcpStartup?.implicit ? undefined : params.cliToolAvailability,
-          ),
-          bootstrapMode,
-          bootstrapTruncationNotice,
-          contextFiles,
-        });
   let activeWorkspaceCapture: ReturnType<typeof activateMcpLoopbackClientGrantCapture> = false;
   const prepareNativeWorktreeWorkspaceBinding = () => {
     if (!mcpLoopbackRuntime || !mcpGrant) {
@@ -1255,9 +1238,8 @@ async function prepareCliRunContextWithinReadFence(
       }
       throw error;
     }
-    const pluginExecutionConsumer = retainCliPluginExecutionConsumer(
-      preparedExecution?.executeV2 ?? preparedExecution?.execute,
-    );
+    const execute = preparedExecution?.executeV2 ?? preparedExecution?.execute;
+    const pluginExecutionConsumer = retainCliPluginExecutionConsumer(execute);
     const cleanupExecution = () => preparedExecution?.cleanup?.();
     const preparedBackendCleanup = sequenceCliCleanups(
       pluginExecutionConsumer
@@ -1364,7 +1346,7 @@ async function prepareCliRunContextWithinReadFence(
     const executionTarget = resolveCliExecutionTarget({
       params,
       backendId: backendResolved.id,
-      execute: preparedExecution?.executeV2 ?? preparedExecution?.execute,
+      execute,
     });
     const promptToolNamesHash = bundleMcpEnabled
       ? hashCliSessionText(
@@ -1374,6 +1356,36 @@ async function prepareCliRunContextWithinReadFence(
         )
       : undefined;
     const backend = preparedBackendFinal.backend;
+    const carriesSystem = canTransportSystemPrompt(backend);
+    const boundHook =
+      executionTarget.kind !== "plugin" &&
+      carriesSystem &&
+      (backend.systemPromptWhen ?? "first") === "first"
+        ? promptBuildHookResult
+        : undefined;
+    // Compact and fork may replay an older native prefix. Do not acknowledge a
+    // profile change until an ordinary turn can actually deliver it.
+    const extraSystemPromptHash =
+      isControlOperation && params.cliSessionBinding
+        ? params.cliSessionBinding.extraSystemPromptHash
+        : resolveCliBootstrapPromptHash({
+            promptContribution: carriesSystem ? promptContribution : undefined,
+            baseHash: resolveCliToolAvailabilityHash(
+              boundHook?.systemPrompt?.trim() ? undefined : baseExtraSystemPromptHash,
+              params.cliMcpStartup?.implicit ? undefined : params.cliToolAvailability,
+            ),
+            bootstrapMode,
+            hookResult: boundHook,
+            bootstrapTruncationNotice:
+              executionTarget.kind === "plugin" || carriesSystem
+                ? bootstrapTruncationNotice
+                : undefined,
+            untransportedBindingHash:
+              executionTarget.kind !== "plugin" && !carriesSystem
+                ? params.cliSessionBinding?.extraSystemPromptHash
+                : undefined,
+            contextFiles,
+          });
     const ignoreCliSessionCandidate = backend.sessionMode === "none";
     let reusableCliSession: CliReusableSession = { mode: "none" };
     if (!ignoreCliSessionCandidate) {
@@ -1396,7 +1408,7 @@ async function prepareCliRunContextWithinReadFence(
           mcpConfigHash: preparedBackendFinal.mcpConfigHash,
           mcpResumeHash: preparedBackendFinal.mcpResumeHash,
         });
-        if (reusableCliSession.mode === "reuse-with-drift" && !canTransportSystemPrompt(backend)) {
+        if (reusableCliSession.mode === "reuse-with-drift" && !carriesSystem) {
           reusableCliSession = { mode: "invalidate", invalidatedReason: "system-prompt" };
         }
       } else if (params.cliSessionId) {

@@ -55,12 +55,21 @@ describe("uninstallCommand", () => {
     expectDataPreserved();
   });
 
-  it.each(["isAbsent", "isLoaded", "stop", "uninstall", "nix"] as const)(
-    "preserves user data when gateway teardown is blocked by %s",
-    async (failure) => {
-      using _ = vi
-        .spyOn(process, "platform", "get")
-        .mockReturnValue(failure === "stop" ? "darwin" : "linux");
+  it.each([
+    ["host", "isAbsent"],
+    ["host", "isLoaded"],
+    ["host", "nix"],
+    ["darwin", "uninstall"],
+    ["linux", "uninstall"],
+    ["win32", "stop"],
+    ["win32", "uninstall"],
+  ] as const)(
+    "preserves user data when %s teardown is blocked by %s",
+    async (platform, failure) => {
+      using _ =
+        platform === "host"
+          ? undefined
+          : vi.spyOn(process, "platform", "get").mockReturnValue(platform);
       if (failure === "nix") {
         setCleanupNixMode(true);
       } else {
@@ -75,12 +84,25 @@ describe("uninstallCommand", () => {
       if (failure === "nix") {
         expect(gatewayService.stop).not.toHaveBeenCalled();
         expect(gatewayService.uninstall).not.toHaveBeenCalled();
+      } else {
+        expect(gatewayService[failure]).toHaveBeenCalledOnce();
       }
-      if (failure === "uninstall") {
+      if (failure === "uninstall" && (platform === "linux" || platform === "darwin")) {
         expect(gatewayService.stop).not.toHaveBeenCalled();
       }
     },
   );
+
+  it("preserves a loaded macOS job when uninstall refuses its ownership", async () => {
+    using _ = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    gatewayService.uninstall.mockRejectedValue(new Error("LaunchAgent was left unchanged"));
+
+    await expectFailure({ service: true, state: true });
+
+    expect(gatewayService.stop).not.toHaveBeenCalled();
+    expect(gatewayService.uninstall).toHaveBeenCalledOnce();
+    expectDataPreserved();
+  });
 
   it("blocks data removal while a legacy service is still running", async () => {
     gatewayService.uninstall.mockResolvedValue("legacy-running");

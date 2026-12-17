@@ -1171,7 +1171,7 @@ it.each([
         fs.stat(receipt),
         "ordinary restart must leave the rolled-back build alone",
       ).rejects.toMatchObject({ code: "ENOENT" });
-      await markForwarding(frontend, launcher, resolvePrefix());
+      await markForwarding(frontend, launcher);
       const failure = await waitForReleaseUpdateFailure();
       const retry = failure?.match(/Run (.+) to retry this build\./u)?.[1];
       expect(log).toHaveBeenCalledWith(
