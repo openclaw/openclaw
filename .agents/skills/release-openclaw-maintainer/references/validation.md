@@ -90,6 +90,25 @@ release-dispatched CI audits are warnings at every severity; only known malware
 blocks. Record them in the handoff and queue the bump on `main` after
 publication; never re-cut, change tooling, or rerun validation for them.
 
+For a focused installed-candidate smoke, start at the exact candidate root
+**after** the builds above. Raw root `npm pack` can leave `workspace:*`
+dependencies unresolved. Use the same product packer as install smoke and
+install its returned tarball in a disposable POSIX environment:
+
+```bash
+set -eu
+smoke=$(mktemp -d)
+tgz=$(node scripts/package-openclaw-for-docker.mjs --skip-build --output-dir "$smoke")
+npm install --global --prefix "$smoke/prefix" "$tgz"
+cd "$smoke"
+"$smoke/prefix/bin/openclaw" --version
+```
+
+Match the installed version to the candidate, then run the requested scenario
+through that same binary with isolated state. Record the source SHA, tarball
+digest and outcome. A direct adapter test does not prove the installed product,
+and this focused check does not replace the required install or update lanes.
+
 Install smoke also checks pack budget and direct npm global fresh/update paths;
 keep those enabled. `OPENCLAW_INSTALL_SMOKE_SKIP_NONROOT=1` is the existing
 non-root-skip mode, not permission to skip install proof. Published correction
