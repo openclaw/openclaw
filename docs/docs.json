@@ -12,7 +12,7 @@
     },
     {
       "source": "/channels/discord/events",
-      "destination": "/channels/discord/messaging#events-and-operations"
+      "destination": "/channels/discord/sessions-and-events#events-and-operations"
     },
     {
       "source": "/start/teams",
@@ -1685,6 +1685,7 @@
                       "channels/discord/setup",
                       "channels/discord/access-control",
                       "channels/discord/messaging",
+                      "channels/discord/sessions-and-events",
                       "channels/discord/voice-channels",
                       "channels/discord/voice-transcripts",
                       "channels/discord/voice-follow",

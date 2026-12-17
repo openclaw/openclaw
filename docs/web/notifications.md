@@ -293,7 +293,7 @@ For Discord:
 - **You don't share a server with it**: Discord bots can only message people in a server with them. Join a server the bot is in.
 - **Discord has no user with this ID** or **link the numeric Discord user ID**: the link is wrong or uses a username. Link your numeric Discord user ID instead.
 
-[Set up Discord notifications](/channels/discord/messaging#receive-openclaw-notifications) covers linking.
+[Set up Discord notifications](/channels/discord/sessions-and-events#receive-openclaw-notifications) covers linking.
 
 ### Tests arrive but approval requests do not
 
