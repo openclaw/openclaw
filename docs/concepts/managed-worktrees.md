@@ -148,9 +148,11 @@ after a successful accelerated create: once right after that create, and again i
 the existing idle pass. The Gateway remembers up to 32 active
 checkout recipes in memory for 24 hours, including source-only checkouts used by
 sandboxes. It discovers repositories serially, at most once per repository every
-two minutes, and defers for foreground work or host I/O pressure. Managed source
-preparation advances the existing template in place and creates no new tree.
-A create that arrives during that short advance uses the ordinary checkout path. Linux Git and native clone
+two minutes. The idle pass defers for foreground work or host I/O pressure; the
+refresh right after a create does not, so a busy Gateway still keeps templates
+current. Managed source preparation advances the existing template in place and
+creates no new tree. A create that arrives during that short advance waits for it
+and then snapshots the advanced template. Linux Git and native clone
 children use idle I/O priority, and macOS children use background task policy.
 Restarting the Gateway clears these recipes; the next successful create registers
 the repository again. A create that falls back to a cached default after its fetch

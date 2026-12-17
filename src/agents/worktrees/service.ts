@@ -555,7 +555,7 @@ export class ManagedWorktreeService {
           destination,
           publication.id,
           () => this.reserveRepositorySlot(current, pending, publication),
-          () => this.getConfig?.().worktreeAcceleration !== false,
+          () => (this.getConfig ?? getRuntimeConfig)(),
         );
         prepared = true;
         return created;

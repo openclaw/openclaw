@@ -20,6 +20,7 @@ import { DOCKER_SANDBOX_ENGINE } from "../sandbox/container-engine.js";
 import * as dependencies from "../sandbox/dependency-template.js";
 import { prepareLocalSandboxWorkspace } from "../sandbox/local-workspace.js";
 import { observeWorktreeBase, resolveWorktreeBase } from "./base-ref.js";
+import * as capacity from "./capacity.js";
 import * as materialize from "./checkout-materialize.js";
 import { detectWorktreeFilesystemBackend } from "./filesystem-backend.js";
 import { createCopyWorktreeBackend } from "./filesystem-backend.test-support.js";
@@ -209,6 +210,9 @@ it("creates from a ready template without fetching, advancing, checking out or r
   const second = await f.create("second");
 
   expect(await git(second.path, "rev-parse", "HEAD")).toBe(template!.sourceCommit);
+  expect(await git(second.path, "rev-parse", "--symbolic-full-name", "@{upstream}")).toBe(
+    "refs/remotes/origin/main",
+  );
   expect(await git(second.path, "status", "--porcelain")).toBe("");
   expect(vi.mocked(f.backend.cloneTemplate).mock.calls.length - clones).toBe(1);
   expect(f.backend.createTemplate).toHaveBeenCalledOnce();
@@ -224,6 +228,37 @@ it("creates from a ready template without fetching, advancing, checking out or r
   expect(commands.mock.calls.filter(([, args]) => args.some((arg) => slowPath.has(arg)))).toEqual(
     [],
   );
+});
+
+it("does not start a default create at a template built from another branch", async () => {
+  const f = await fixture();
+  const main = await git(f.repo, "rev-parse", "HEAD");
+  await git(f.repo, "checkout", "-b", "feature");
+  const feature = await advanceLocal(f.repo, "feature\n");
+  await git(f.repo, "push", "origin", "feature");
+  await git(f.repo, "checkout", "main");
+  await f.service.create({ repoRoot: f.repo, name: "seed", baseRef: "origin/feature" });
+  expect((await sourceTemplates()).map((row) => row.sourceCommit)).toEqual([feature]);
+
+  const next = await f.create("default");
+
+  expect(await git(next.path, "rev-parse", "HEAD")).toBe(main);
+  expect(await git(next.path, "rev-parse", "--symbolic-full-name", "@{upstream}")).toBe(
+    "refs/remotes/origin/main",
+  );
+});
+
+it("estimates the full checkout before admitting it when the template clone fails", async () => {
+  const f = await fixture();
+  await f.create("first");
+  const [template] = await sourceTemplates();
+  vi.mocked(f.backend.cloneTemplate).mockRejectedValueOnce(new Error("snapshot unavailable"));
+  const estimate = vi.spyOn(capacity, "estimateWorktreeGitBytes");
+
+  const next = await f.create("fallback");
+
+  expect(estimate.mock.calls.map(([, commit]) => commit)).toEqual([template!.sourceCommit]);
+  expect(await git(next.path, "status", "--porcelain")).toBe("");
 });
 
 it("clones a ready sandbox template when the session changed a dependency input", async () => {

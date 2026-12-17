@@ -113,7 +113,9 @@ const templateCacheKey = (
     .digest("hex");
 
 // The published template a create snapshots as-is. Background refresh owns its fetch,
-// advance and validation, so a create never waits for them.
+// advance and validation, so a create never waits for them. Only that owner writes a ready
+// template, and an advance unpublishes it first, so a create does not revalidate it.
+// Accepted: a template edited outside OpenClaw is copied as-is until the next advance.
 export async function readReadyManagedTemplate(
   options: Pick<
     CheckoutOptions,

@@ -197,6 +197,10 @@ export function startWorktreeMaintenance(params: {
     if (!isActive() || params.getRuntimeConfig().worktreeAcceleration === false) {
       return;
     }
+    // Bounded like the recent-recipe map it refreshes from.
+    if (!refreshPending.has(repoRoot) && refreshPending.size >= 32) {
+      return;
+    }
     refreshPending.add(repoRoot);
     scheduleTemplateRefresh();
   });
