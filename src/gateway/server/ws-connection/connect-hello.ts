@@ -12,6 +12,7 @@ import {
   redeemDeviceBootstrapTokenProfile,
   restoreGenericDeviceBootstrapToken,
 } from "../../../infra/device-bootstrap.js";
+import { preparePairedDeviceAccessPatch } from "../../../infra/device-pairing-access.js";
 import {
   finalizeNodePairingCleanupClaim,
   recordPairedNodeConnection,
@@ -456,7 +457,7 @@ export async function sendGatewayHello(
   }
   onHelloDelivered();
   const metadata = context.pendingDeviceMetadata;
-  if (metadata) {
+  if (metadata && preparePairedDeviceAccessPatch(metadata.identity, metadata.patch)) {
     context.runDetachedConnectWork(
       () => recordPairedDeviceAccess(metadata.deviceId, metadata.patch, metadata.identity),
       (err) =>
