@@ -114,6 +114,57 @@ describe("runMessageAction plugin dispatch", () => {
     setActivePluginRegistry(createTestRegistry([]));
     vi.clearAllMocks();
   });
+  it("keeps an explicitly selected account during directory-based inheritance", async () => {
+    const channel = "threadchat";
+    const resolveAutoThreadId = vi.fn(() => "77");
+    const handleAction = vi.fn<PluginOptions["handleAction"]>(async () => jsonResult({ ok: true }));
+    const listGroups = vi.fn(async () => [{ id: "parent", name: "Work", kind: "group" as const }]);
+    setTestPlugin({
+      ...createActionPlugin(channel, {
+        actions: ["send"],
+        gatewayActions: [],
+        messaging: { targetResolver: { looksLikeId: (raw) => raw === "parent" } },
+        threading: { resolveAutoThreadId, resolveCurrentChannelId: ({ to }) => to },
+        handleAction,
+      }),
+      directory: { listGroups },
+    }, channel);
+    await runDelegated(channel, "send", { target: "channel:Work", accountId: "default", message: "Update" });
+    expect(listGroups).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ accountId: "default" }));
+    expect(resolveAutoThreadId).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ to: "parent", accountId: "default" }),
+    );
+    expect(handleAction.mock.calls[0]?.[0]).toMatchObject({
+      accountId: "default",
+      params: { target: "parent", to: "parent", threadId: "77" },
+    });
+  });
+
+  it("refuses ambiguous directory recipients before thread selection or dispatch", async () => {
+    const channel = "threadchat";
+    const resolveAutoThreadId = vi.fn(() => "77");
+    const handleAction = vi.fn<PluginOptions["handleAction"]>(async () => jsonResult({ ok: true }));
+    const listGroups = vi.fn(async () =>
+      ["build-east", "build-west"].map((id) => ({ id, kind: "group" as const })),
+    );
+    setTestPlugin({
+      ...createActionPlugin(channel, {
+        actions: ["send"],
+        gatewayActions: [],
+        messaging: { targetResolver: { looksLikeId: () => false } },
+        threading: { resolveAutoThreadId, resolveCurrentChannelId: ({ to }) => to },
+        handleAction,
+      }),
+      directory: { listGroups },
+    }, channel);
+    await expect(runDelegated(channel, "send", { target: "channel:build", message: "Update" }, {
+      agentId: "main",
+      defaultAccountId: undefined,
+    })).rejects.toThrow(/ambiguous|multiple/i);
+    expect(listGroups).toHaveBeenCalledOnce();
+    expectUncalled(resolveAutoThreadId, handleAction, mocks.callGatewayLeastPrivilege);
+  });
+
   it.each(["send", "poll", "thread-reply", "gateway"] as const)(
     "keeps an empty automatic thread decision through %s dispatch",
     async (mode) => {
@@ -148,6 +199,7 @@ describe("runMessageAction plugin dispatch", () => {
         {
           target: "room",
           message: "Update",
+          ...(mode === "gateway" ? { thread_id: "   " } : {}),
           ...(action === "poll" ? { pollQuestion: "Ready?", pollOption: ["Yes", "No"] } : {}),
         },
         {

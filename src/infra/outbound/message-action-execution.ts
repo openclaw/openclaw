@@ -229,7 +229,7 @@ export async function executeGatewayAction(
       // Reply selection is complete. Carry a parent decision across the RPC
       // with the existing no-inheritance value without suppressing the local reply.
       params:
-        ctx.input.autoThreadResolved && ctx.params.threadId === undefined
+        ctx.input.preparedThreadTarget && ctx.params.threadId === undefined
           ? { ...ctx.params, threadId: null }
           : ctx.params,
       ...(params.reply ? { reply: params.reply } : {}),

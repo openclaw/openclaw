@@ -34,8 +34,8 @@ import {
   resolveAttachmentMediaPolicy,
 } from "../../infra/outbound/message-action-params.js";
 import { actionHasTarget } from "../../infra/outbound/message-action-spec.js";
-import { resolveMessageAgentBinding } from "../../infra/outbound/message-agent-binding.js";
-import { resolveActionContextTarget } from "../../infra/outbound/outbound-policy.js";
+import { prepareMessageAgentBinding } from "../../infra/outbound/message-action-routing.js";
+import type { ResolvedMessagingTarget } from "../../infra/outbound/target-resolver.js";
 import {
   ensureOutboundSessionEntry,
   resolveOutboundSessionRoute,
@@ -145,7 +145,7 @@ export const sendHandlers: GatewayRequestHandlers = {
       : undefined;
     const sourceReplySessionKey = trustedContext.sourceReplySessionKey;
     let actionParams = request.params;
-    let autoThreadResolved = false;
+    let preparedThreadTarget: ResolvedMessagingTarget | undefined;
     await withMessageOperationRoute({
       context,
       prefix: "message.action",
@@ -211,6 +211,14 @@ export const sendHandlers: GatewayRequestHandlers = {
           return undefined;
         }
         const sendAgentId = agentId ?? sourceReplyOwner?.agentId;
+        // Resolving an inherited thread can read an account directory before reservation.
+        if (request.action === "send") {
+          const agentAccessError = authorizeMessageActionSendAgent({ cfg, client, agentId: sendAgentId });
+          if (agentAccessError) {
+            respond(false, undefined, agentAccessError, { channel });
+            return undefined;
+          }
+        }
         const needsDefaultTarget =
           canonicalAction &&
           request.action === "send" &&
@@ -231,7 +239,7 @@ export const sendHandlers: GatewayRequestHandlers = {
           needsDefaultTarget,
         };
       },
-      routeAccountIds: (binding, { cfg, channel, plugin, sendAgentId, needsDefaultTarget }) => {
+      routeAccountIds: async (binding, { cfg, channel, plugin, sendAgentId, needsDefaultTarget }) => {
         const selected = messageAuthority.routeAccountId ?? scopedRead?.requesterAccountId;
         const reserved = binding?.reservedRoute?.accountId;
         const { action } = request;
@@ -249,29 +257,31 @@ export const sendHandlers: GatewayRequestHandlers = {
           args: { ...request.params, channel },
           directAdapter: true,
           toolContext: downstreamToolContext,
-          route: { cfg },
           threading: plugin.threading,
           targetAliasSpec: plugin.actions?.messageActionTargetAliases?.[action] ?? null,
         });
-        const { args } = normalized;
-        autoThreadResolved = normalized.autoThreadResolved;
-        // Direct controls and automatically threaded sends must reach the
-        // adapter with the same destination used to reserve the account.
-        if (action !== "send" || autoThreadResolved) {
-          actionParams = args;
+        if (action !== "send") {
+          actionParams = normalized.args;
         }
         if (!bindingAgent) {
           return accountIds;
         }
-        return [
-          resolveMessageAgentBinding(
-            cfg,
-            bindingAgent,
-            channel,
-            plugin,
-            resolveActionContextTarget({ action, args, channel, plugin }),
-          ),
-        ];
+        const route = await prepareMessageAgentBinding({
+          cfg,
+          channel,
+          action,
+          plugin,
+          agentId: bindingAgent,
+          normalized,
+          assertCurrent: assertDirectAdapterHandoff,
+          signal,
+          deferTarget: Boolean(downstreamMessageActionAuthorization?.scheduled),
+        });
+        preparedThreadTarget = route.preparedThreadTarget;
+        if (preparedThreadTarget) {
+          actionParams = normalized.args;
+        }
+        return [route.accountId];
       },
       work: async ({
         cfg,
@@ -280,7 +290,6 @@ export const sendHandlers: GatewayRequestHandlers = {
         canonicalAction,
         sessionKey,
         agentId,
-        sendAgentId,
         needsDefaultTarget,
         accountId,
         dedupeKey,
@@ -292,16 +301,6 @@ export const sendHandlers: GatewayRequestHandlers = {
               ? assertDirectAdapterHandoff
               : undefined,
             async () => {
-              if (request.action === "send") {
-                const agentAccessError = authorizeMessageActionSendAgent({
-                  cfg,
-                  client,
-                  agentId: sendAgentId,
-                });
-                if (agentAccessError) {
-                  return { ok: false, error: agentAccessError, meta: { channel } };
-                }
-              }
               if (accountId) {
                 actionParams.accountId = accountId;
               }
@@ -411,7 +410,7 @@ export const sendHandlers: GatewayRequestHandlers = {
                   ...actionContext,
                   sourceReplySessionKey,
                   gatewayOwnedDelivery: true,
-                  autoThreadResolved,
+                  preparedThreadTarget,
                   actionOrigin:
                     request.action === "send" && trustedContext.runtimeAgentId
                       ? ("message-tool" as const)

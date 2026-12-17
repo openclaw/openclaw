@@ -6,6 +6,7 @@ import { readToolStringParam } from "../../agents/tools/common.js";
 import { normalizeConversationReadInvocationOrigin } from "../../channels/plugins/conversation-read-origin.js";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import {
+  isFencedProviderReadAction,
   prepareExternalMessageActionTargetForResolution,
   shouldDeferExternalMessageActionTargetResolution,
 } from "../../channels/plugins/message-action-dispatch.js";
@@ -20,8 +21,11 @@ import type {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
+import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import { readTrimmedStringAlias } from "../../utils/string-readers.js";
+import { throwIfAborted } from "./abort.js";
 import { resolveMessageChannelSelection } from "./channel-selection.js";
+import { assertOutboundHandoffCurrent } from "./deliver-handoff.js";
 import { validateExplicitMessageAccountSelection } from "./message-account-selection.js";
 import {
   requiresCoreMessageDelivery,
@@ -35,6 +39,7 @@ import {
 import { hasPotentialPluginActionParam } from "./message-action-param-keys.js";
 import { applySendMediaPrecedence } from "./message-action-params.js";
 import { actionRequiresTarget } from "./message-action-spec.js";
+import { resolveAndApplyOutboundThreadId } from "./message-action-threading.js";
 import { addTargetCandidates, resolveMessageAgentBinding } from "./message-agent-binding.js";
 import { enforceCrossContextPolicy, resolveActionContextTarget } from "./outbound-policy.js";
 import {
@@ -134,8 +139,75 @@ function applyImplicitSourceReplySendPolicy(
   params.bestEffort = true;
 }
 
+export function withMessageTargetPreparation<T>(
+  assertCallerCurrent: (() => void) | undefined,
+  prepare: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  const assertCurrent = signal
+    ? () => {
+        throwIfAborted(signal);
+        assertCallerCurrent?.();
+      }
+    : assertCallerCurrent;
+  return withChannelReadAuthority(assertCurrent, prepare, signal).catch((error: unknown) => {
+    assertOutboundHandoffCurrent(assertCurrent);
+    throw error;
+  });
+}
+
+export async function prepareMessageAgentBinding(params: {
+  normalized: ReturnType<typeof normalizeMessageActionInput>;
+  cfg: OpenClawConfig;
+  agentId: string;
+  channel: ChannelId;
+  action: ChannelMessageActionName;
+  plugin: ChannelPlugin;
+  deferTarget?: boolean;
+  assertCurrent?: () => void;
+  signal?: AbortSignal;
+}) {
+  const { cfg, agentId, channel, action, plugin, normalized } = params;
+  const { args, automaticThread } = normalized;
+  const binding = () =>
+    resolveMessageAgentBinding(
+      cfg,
+      agentId,
+      channel,
+      plugin,
+      resolveActionContextTarget({ action, args, channel, plugin }),
+    );
+  let preparedThreadTarget: ResolvedMessagingTarget | undefined;
+  if (automaticThread && !params.deferTarget && !isFencedProviderReadAction(action)) {
+    const { toolContext } = automaticThread;
+    if (toolContext.currentChannelProvider && toolContext.currentChannelProvider !== channel) {
+      enforceCrossContextPolicy({ cfg, agentId, channel, action, args, plugin, toolContext });
+    }
+    // The original binding scopes directory reads. Only the resolved recipient
+    // and its inherited thread can select the account used for delivery.
+    preparedThreadTarget = await withMessageTargetPreparation(
+      params.assertCurrent,
+      () =>
+        resolveMessageTarget({
+          cfg,
+          agentId,
+          channel,
+          action,
+          args,
+          plugin,
+          toolContext,
+          directoryAccountId: binding(),
+          automaticThread,
+        }),
+      params.signal,
+    );
+  }
+  return { accountId: binding(), preparedThreadTarget };
+}
+
 type PreparedMessageRoute = {
-  autoThreadResolved: boolean;
+  preparedThreadTarget?: ResolvedMessagingTarget;
+  automaticThread?: ReturnType<typeof normalizeMessageActionInput>["automaticThread"];
   telegramPostingRestrictions?: MessageActionInput["telegramPostingRestrictions"];
   params: Record<string, unknown>;
   channel: ChannelId;
@@ -197,7 +269,6 @@ export async function prepareMessageRoute(params: {
     toolContext: input.toolContext,
     targetAliasSpec: channelPlugin.actions?.messageActionTargetAliases?.[action] ?? null,
     threading: channelPlugin.threading,
-    route: { cfg, accountId, autoThreadResolved: input.autoThreadResolved },
     allowResourceOnly: input.conversationReadOrigin === "direct-operator",
   });
   actionParams = normalized.args;
@@ -216,14 +287,27 @@ export async function prepareMessageRoute(params: {
     !dryRun &&
     input.conversationReadOrigin === "direct-operator" &&
     (action === "send" || isBoundThreadControl(action));
-  if (!accountId && agentId && !gatewaySelectsAccount) {
-    accountId = resolveMessageAgentBinding(
+  let preparedThreadTarget = input.preparedThreadTarget;
+  if (preparedThreadTarget && actionParams.to !== preparedThreadTarget.to) {
+    throw invalidMessageActionTargetError("The recipient changed after thread selection.");
+  }
+  if (!preparedThreadTarget && !accountId && agentId && !gatewaySelectsAccount) {
+    const binding = await prepareMessageAgentBinding({
       cfg,
       agentId,
       channel,
-      channelPlugin,
-      resolveActionContextTarget({ action, args: actionParams, channel, plugin: channelPlugin }),
-    );
+      action,
+      normalized,
+      plugin: channelPlugin,
+      // Scheduled access checks must precede any directory lookup.
+      deferTarget: Boolean(
+        input.messageActionAuthorization?.scheduled || input.telegramPostingRestrictions?.length
+      ),
+      assertCurrent: input.assertDirectAdapterHandoff,
+      signal: input.abortSignal,
+    });
+    accountId = binding.accountId;
+    preparedThreadTarget = binding.preparedThreadTarget;
   }
   if (
     !accountId &&
@@ -310,7 +394,8 @@ export async function prepareMessageRoute(params: {
 
   return {
     params: actionParams,
-    autoThreadResolved: normalized.autoThreadResolved,
+    preparedThreadTarget,
+    automaticThread: normalized.automaticThread,
     channel,
     channelPlugin,
     telegramPostingRestrictions,
@@ -332,6 +417,8 @@ export async function resolveMessageTarget(params: {
   toolContext?: ChannelThreadingToolContext;
   agentId?: string | null;
   deferExternalTargetResolution?: boolean;
+  directoryAccountId?: string;
+  automaticThread?: PreparedMessageRoute["automaticThread"];
   telegramPostingRestrictions?: PreparedMessageRoute["telegramPostingRestrictions"];
   plugin?: ChannelPlugin;
 }): Promise<ResolvedMessagingTarget | undefined> {
@@ -347,7 +434,7 @@ export async function resolveMessageTarget(params: {
         cfg: params.cfg,
         channel: params.channel,
         input,
-        accountId: params.accountId ?? undefined,
+        accountId: params.directoryAccountId ?? params.accountId ?? undefined,
         plugin: params.plugin,
         ...(key === "channelId" ? { preferredKind: "group" as const } : {}),
       });
@@ -363,6 +450,17 @@ export async function resolveMessageTarget(params: {
       }
       params.args[key] = key === "to" ? target.to : target.to.replace(/^(channel|group):/i, "");
     }
+  }
+
+  if (resolvedTarget && params.automaticThread) {
+    const { toolContext, resolveAutoThreadId, nativeTarget } = params.automaticThread;
+    resolveAndApplyOutboundThreadId(params.args, {
+      cfg: params.cfg,
+      accountId: params.accountId,
+      to: nativeTarget ?? resolvedTarget.to,
+      toolContext,
+      resolveAutoThreadId,
+    });
   }
 
   if (restrictions?.length) {
@@ -388,9 +486,10 @@ export async function resolveMessageTarget(params: {
       );
     }
   }
+  // A second normalization at the Gateway must see the resolved recipient.
   if (
     resolvedTarget &&
-    (restrictions?.length ||
+    (params.automaticThread || restrictions?.length ||
       resolveActionThreadTarget(params.action, params.plugin?.threading) === "explicit")
   ) {
     params.args.target = resolvedTarget.to;

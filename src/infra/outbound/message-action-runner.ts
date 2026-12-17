@@ -35,7 +35,7 @@ import {
   listConfiguredMessageChannels,
   resolveMessageChannelSelection,
 } from "./channel-selection.js";
-import { assertOutboundHandoffCurrent, OutboundHandoffRejectedError } from "./deliver-handoff.js";
+import { OutboundHandoffRejectedError } from "./deliver-handoff.js";
 import { shouldUseInternalSourceReplySink } from "./internal-source-reply.js";
 import { validateExplicitMessageAccountSelection } from "./message-account-selection.js";
 import {
@@ -63,7 +63,7 @@ import {
   resolveAttachmentMediaPolicy,
   resolveExtraActionMediaSourceParamKeysAsync,
 } from "./message-action-params.js";
-import { prepareMessageRoute, resolveMessageTarget } from "./message-action-routing.js";
+import { prepareMessageRoute, resolveMessageTarget, withMessageTargetPreparation } from "./message-action-routing.js";
 import { withSendNormalization } from "./message-action-send-payload.js";
 import { buildMessagePayload, executeMessageSend } from "./message-action-send.js";
 import {
@@ -89,23 +89,6 @@ export function getToolResult(result: MessageActionResult): AgentToolResult<unkn
     ...response,
     details: { ...asOptionalRecord(response.details), accountId: result.accountId },
   };
-}
-
-function withMessageTargetPreparation<T>(
-  assertCallerCurrent: (() => void) | undefined,
-  prepare: () => Promise<T>,
-  signal?: AbortSignal,
-): Promise<T> {
-  const assertCurrent = signal
-    ? () => {
-        throwIfAborted(signal);
-        assertCallerCurrent?.();
-      }
-    : assertCallerCurrent;
-  return withChannelReadAuthority(assertCurrent, prepare, signal).catch((error: unknown) => {
-    assertOutboundHandoffCurrent(assertCurrent);
-    throw error;
-  });
 }
 
 async function handleBroadcastAction(
@@ -593,7 +576,6 @@ export async function runMessageAction(
         route.assertTargetAuthorityCurrent ?? input.assertDirectAdapterHandoff,
         async (): Promise<ResolvedActionContext> => {
           params = route.params;
-          input.autoThreadResolved = route.autoThreadResolved;
           const { channel, channelPlugin, accountId, dryRun, defersExternalTargetResolution } =
             route;
 
@@ -684,7 +666,8 @@ export async function runMessageAction(
             await hydrateActionAttachmentParams();
           }
 
-          const resolvedTarget = await resolveMessageTarget({
+          const resolvedTarget = route.preparedThreadTarget ?? await resolveMessageTarget({
+            automaticThread: route.automaticThread,
             cfg,
             channel,
             action,
@@ -696,6 +679,10 @@ export async function runMessageAction(
             telegramPostingRestrictions: route.telegramPostingRestrictions,
             plugin: channelPlugin,
           });
+
+          if (route.automaticThread) {
+            input.preparedThreadTarget = resolvedTarget;
+          }
 
           if (stagesBuffer) {
             await hydrateActionAttachmentParams();

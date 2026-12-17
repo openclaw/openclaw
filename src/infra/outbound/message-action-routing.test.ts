@@ -224,6 +224,7 @@ describe("runMessageAction plugin dispatch", () => {
         agents: { entries: { alpha: {} } },
         channels: {
           telegram: {
+            groups: { "-1001": {}, "-1002": {} },
             accounts: {
               parent: { botToken: "123456:parent-fixture" },
               builds: { botToken: "123457:builds-fixture" },
@@ -286,6 +287,11 @@ describe("runMessageAction plugin dispatch", () => {
       };
       for (const action of ["send", "poll", "sticker"] as const) {
         expect.soft(await select(action, "-1001", undefined, undefined, "77")).toBe("builds");
+        expect.soft(await select(action, "-1001", { threadId: "  " }, undefined, "77")).toBe("builds");
+        expect.soft(await select(action, "channel:-1001", undefined, undefined, "77")).toBe("builds");
+        expect.soft(await select(action, "channel:-1001", { threadId: null }, undefined, "77")).toBe("parent");
+        expect.soft(await select(action, "channel:-1001", { topLevel: true }, undefined, "77")).toBe("parent");
+        expect.soft(await select(action, "channel:-1002", undefined, undefined, "77")).toBe("builds");
         expect
           .soft(await select(action, "-1001", { topLevel: true }, undefined, "77"))
           .toBe("parent");
