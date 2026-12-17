@@ -35,6 +35,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { runGatewayConversationList } from "./conversation-list.js";
 import {
   prepareConversationDeliveryRouteAuthorization,
   prepareConversationRouteEligibilitiesForAgent,
@@ -566,4 +567,50 @@ it("allows owned delivery, rejects another agent's conversation, and fences a re
     prepared.dispose();
     routeAuthority.dispose();
   }
+});
+
+it("lists a runtime-bound Telegram topic without assigning its sibling or a saved reply", async () => {
+  const cfg: OpenClawConfig = {
+    agents: { ownership: "explicit", entries: { main: {}, invoices: {} } },
+    channels: { telegram: { botToken: "123456:topic-fixture" } },
+  };
+  cfg.session = { store: state.statePath("topics", "{agentId}", "sessions.json") };
+  await installTelegramManager(cfg);
+  const scope = { channel: "telegram", accountId: "default" };
+  const service = getSessionBindingService();
+  const binding = await service.bind({
+    conversation: { ...scope, conversationId: "456:topic:77" },
+    targetSessionKey: "agent:invoices:acp:private-topic",
+    targetKind: "session",
+    placement: "current",
+  });
+  const conversations = ["456:topic:78", "456:topic:77", "456"].map((peerId) => ({
+    ...scope,
+    kind: "direct" as const,
+    peerId,
+    target: "telegram:456",
+    threadId: peerId.endsWith(":78") ? "78" : "77",
+  }));
+  const owners = (agentId: string) =>
+    resolveConversationRouteEligibilitiesForAgent({ config: cfg, agentId, conversations });
+  const list = (agentId: string) =>
+    runGatewayConversationList({
+      config: cfg,
+      agentId,
+      channel: scope.channel,
+      threads: { accountId: scope.accountId, parent: "456" },
+      limit: 10,
+    });
+  try {
+    expect(await owners("invoices")).toEqual(["denied", "eligible", "denied"]);
+    expect(await owners("main")).toEqual(["denied", "denied", "denied"]);
+    expect((await list("invoices")).conversations).toMatchObject([
+      { target: "456:topic:77", threadId: "77", thread: { source: "binding" } },
+    ]);
+    expect((await list("main")).conversations).toEqual([]);
+  } finally {
+    await service.unbind({ bindingId: binding.bindingId, scope, reason: "finished" });
+  }
+  expect(await owners("invoices")).toEqual(["denied", "denied", "denied"]);
+  expect((await list("invoices")).conversations).toEqual([]);
 });

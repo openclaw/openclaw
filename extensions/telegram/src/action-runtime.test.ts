@@ -32,7 +32,6 @@ import { getTelegramRuntime } from "./runtime.js";
 import {
   clearTelegramRuntimeForTest,
   resetTelegramMessageCacheForTest,
-  observeTelegramTopic,
   resetTelegramTopicNameCacheForTest,
 } from "./runtime.test-support.js";
 import {
@@ -58,12 +57,13 @@ import {
 import {
   forgetTelegramTopic,
   getTopicMetadata,
+  observeTelegramTopic,
   observeTelegramTopicForDeletion,
+  readTelegramTopicSnapshot,
   recordTopicCreation,
   resolveTelegramAccountTopicCacheScope,
   resolveTelegramTopicNameCacheScope,
   updateTopicMetadata,
-  readTelegramTopicSnapshot,
 } from "./topic-name-cache.js";
 
 describe("Telegram registered action authority and input contracts", () => {
