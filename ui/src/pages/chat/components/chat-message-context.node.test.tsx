@@ -101,3 +101,42 @@ it.each([
     expect(container.querySelector(".msg-meta__tokens")?.textContent).toBe("↑250k");
   },
 );
+
+it.each(["delivery-mirror", "automation-result"])(
+  "does not label an OpenClaw transcript row (%s) as the reply model",
+  (transcriptModel) => {
+    const container = renderHistory([
+      {
+        role: "assistant",
+        provider: "openclaw",
+        model: transcriptModel,
+        content: "Delivered answer.",
+        timestamp: 1000,
+        usage: { input: 0, output: 0 },
+      },
+    ]);
+    expect(container.querySelector(".msg-meta__model")).toBeNull();
+  },
+);
+
+it("keeps the real reply model while skipping OpenClaw transcript rows", () => {
+  const container = renderHistory([
+    {
+      role: "assistant",
+      provider: "openai",
+      model: "gpt-6.3-astra",
+      content: "model answer",
+      timestamp: 1000,
+      usage: { input: 1000, output: 10 },
+    },
+    {
+      role: "assistant",
+      provider: "openclaw",
+      model: "delivery-mirror",
+      content: "delivered copy",
+      timestamp: 2000,
+      usage: { input: 0, output: 0 },
+    },
+  ]);
+  expect(container.querySelector(".msg-meta__model")?.textContent).toBe("gpt-6.3-astra");
+});
