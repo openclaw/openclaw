@@ -106,6 +106,10 @@ it.each([
 
 it.each([
   ["telegram:staff:-100123", "group"],
+  ["tg:staff:channel:-100123:7", "group"],
+  ["telegram:staff:channel:-100123:direct-topic:77", "group"],
+  ["channel:77", "direct"],
+  ["tg:other:staff:channel:-100123:7", "direct"],
   ["telegram:staff:-100123:topic:7", "group"],
   ["telegram:-100123:direct-topic:77", "group"],
   ["-100123:direct-topic:77", "group"],

@@ -19,7 +19,7 @@ openclaw message thread list --channel telegram --account work --target=-1001 --
 openclaw message thread list --channel telegram --account work --target=456 --json
 ```
 
-The Gateway checks the selected account and agent before returning a page. It combines explicit topic settings, account-specific peer bindings, active bindings, saved conversations and topics the bot has observed. A wildcard binding does not add topic addresses. A title or status learned by one bot stays with that account. Older group cache entries without an account cannot supply a title. A saved address can still appear with no title. Use the returned target to reply.
+The Gateway checks the selected account and agent before returning a page. It combines explicit topic settings, account-specific peer bindings, active bindings, saved conversations and topics the bot has observed. A wildcard binding does not add topic addresses. A title or status learned by one bot stays with that account. Older group cache entries without an account cannot supply a title. A saved topic address can still appear with no title. In a DM, a reply ID on its own identifies a reply chain. Even if a known topic has the same number, the reply stays with its own agent. Use the returned target to reply.
 
 Choosing `--account` selects the bot. The CLI still lists topics for the current agent. If a topic is bound to another agent, an operator can list that agent's topics without changing the binding. For example, to check the `ops` agent on the `work` bot, run
 
@@ -140,7 +140,7 @@ Telegram's Bot API cannot list every topic in a chat.
     Disabling `threadBindings.enabled` globally, for Telegram, or for one account leaves ordinary Telegram messages working.
 
     Template context exposes `MessageThreadId` and `IsForum`. DM chats with `message_thread_id` use thread-aware session keys when Telegram reports topics enabled. Native private-topic messages and title updates also establish topic scope when startup `getMe` data is stale.
-    The retired `dm.threadReplies` and `direct.*.threadReplies` overrides are gone; BotFather threaded mode is the single source of truth. Run `openclaw doctor --fix` to remove stale config keys.
+    A reply ID alone does not activate a topic binding. An ordinary reply stays with the chat's agent unless you explicitly set `direct.<chatId>.topics.<id>.agentId`. With topics enabled, that agent uses a separate session for the reply ID. With topics disabled, the reply shares the chat session. Run `openclaw doctor --fix` to remove the retired `dm.threadReplies` and `direct.*.threadReplies` overrides.
 
     Observed private-topic creation and rename events update the existing session's name in the connected Control UI without starting an agent turn. A manually chosen session label keeps priority over the native topic name. Renaming an unmessaged topic does not create a session.
 

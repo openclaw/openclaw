@@ -197,7 +197,11 @@ async function initializeThreadBindingManager(
       mutate(async () => {
         const mutation = captureConversationMutation(conversationIdRaw);
         // A queued touch replaces the object without replacing the binding.
-        if (!mutation?.previous || (expected && telegramBindingRevision(mutation.previous) !== telegramBindingRevision(expected))) {
+        if (
+          !mutation?.previous ||
+          (expected &&
+            telegramBindingRevision(mutation.previous) !== telegramBindingRevision(expected))
+        ) {
           return null;
         }
         const removed = mutation.previous;
@@ -411,7 +415,10 @@ async function initializeThreadBindingManager(
           },
         });
         const address = telegramTargetForAccount(conversationId, accountId);
-        if (address && parseTelegramTopicConversation({ conversationId: address })?.thread.scope === "dm") {
+        if (
+          address &&
+          parseTelegramTopicConversation({ conversationId: address })?.thread.scope === "dm"
+        ) {
           // Capture the bot at bind time. Account names survive bot replacement.
           record.botUserId = resolveTelegramAccountBotId(params.cfg, accountId);
         }
@@ -550,24 +557,34 @@ function matchesTopicBinding(accountId: string, conversationId: string, revision
   };
 }
 
-export function observeTelegramTopicBindings(accountId: string, conversationId: string, botUserId?: number) {
+export function observeTelegramTopicBindings(
+  accountId: string,
+  conversationId: string,
+  botUserId?: number,
+) {
   return queueBindingWork(accountId, async () => {
     const matches = matchesTopicBinding(accountId, conversationId);
     const rows = await selectStoredTelegramBindings(getTelegramRuntime(), accountId, matches);
     const active = getTelegramThreadBindingManager(accountId)?.listBindings().filter(matches) ?? [];
-    const owned = [...rows, ...active].filter((binding) => botUserId && binding.botUserId === botUserId);
+    const owned = [...rows, ...active].filter(
+      (binding) => botUserId && binding.botUserId === botUserId,
+    );
     return [...new Set(owned.map(telegramBindingRevision))];
   });
 }
 
 export async function unbindDeletedTelegramTopic(
-  accountId: string, conversationId: string, revisions?: string[],
+  accountId: string,
+  conversationId: string,
+  revisions?: string[],
 ) {
   const matches = matchesTopicBinding(accountId, conversationId, revisions);
   const active = await queueBindingWork(accountId, async () => {
     const manager = getTelegramThreadBindingManager(accountId);
     const live = manager?.listBindings().filter(matches) ?? [];
-    const owned = new Set(manager?.shouldPersistMutations() ? live.map(telegramBindingRevision) : []);
+    const owned = new Set(
+      manager?.shouldPersistMutations() ? live.map(telegramBindingRevision) : [],
+    );
     const runtime = getTelegramRuntime();
     for (const row of await selectStoredTelegramBindings(runtime, accountId, matches)) {
       if (!owned.has(telegramBindingRevision(row))) {

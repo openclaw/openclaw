@@ -21,7 +21,21 @@ test("a Telegram topic keeps its address through operator actions and a General 
   const chat = { id: -1001, type: "supergroup", title: "QA forum", is_forum: true };
   const archive = { ...chat, id: -1002, title: "Archive forum" };
   const archiveParent = String(archive.id);
-  const api = createTelegramApi({ token, bot, chat, topicId: 77, otherChats: [archive] });
+  const api = createTelegramApi({
+    token,
+    bot,
+    chat,
+    topicId: 77,
+    getChat(chatId) {
+      if (chatId === archiveParent) {
+        return archive;
+      }
+      if (chatId === "-1004") {
+        throw new Error("Telegram unavailable");
+      }
+      return { ...chat, id: Number(chatId), is_forum: chatId === String(chat.id) };
+    },
+  });
   await withServer(telegramRequestHandler(api.handle), async (apiRoot) =>
     withTempDir("openclaw-telegram-forum-", async (workspace) => {
       const mock = await startQaMockOpenAiServer();
@@ -40,7 +54,7 @@ test("a Telegram topic keeps its address through operator actions and a General 
             telegram: telegramProofChannel(apiRoot, token, {
               commands: { native: false },
               actions: { manageForumTopics: true, deleteForumTopic: true },
-              groups: { "-1001": {}, [archiveParent]: {} },
+              groups: { "-1001": {}, [archiveParent]: {}, "-1005": { enabled: false } },
             }),
             mutateConfig: (cfg) => {
               bindTelegramProof(cfg);
@@ -101,6 +115,21 @@ test("a Telegram topic keeps its address through operator actions and a General 
             channel: "telegram",
             threads: { accountId: "proof", parent },
           });
+        const start = api.calls.length;
+        for (const parent of [`${to}:topic:7`, "-1005", "-1003"]) {
+          await expect(list("qa", parent)).rejects.toMatchObject({
+            cause: { gatewayCode: "INVALID_REQUEST" },
+          });
+        }
+        expect(
+          api.calls
+            .slice(start)
+            .filter(({ method }) => method === "getChat")
+            .map(({ body }) => String(body.chat_id)),
+        ).toEqual(["-1003"]);
+        await expect(list("qa", "-1004")).rejects.toMatchObject({
+          cause: { gatewayCode: "UNAVAILABLE" },
+        });
         const bound = {
           conversations: [
             { target: "-1001:topic:7", threadId: "7", thread: { source: "binding" } },

@@ -51,7 +51,7 @@ import {
 } from "./bot-processing-outcome.js";
 import {
   resolveTelegramForumFlag,
-  resolveTelegramBotHasTopicsEnabled,
+  resolveTelegramDmTopicMode,
   resolveTelegramMessageThreadSpec,
   withResolvedTelegramForumFlag,
 } from "./bot/helpers.js";
@@ -322,6 +322,28 @@ export function createTelegramCallbackRouter({
         await approvalRuntime.handleMalformedReserved();
         return;
       }
+      // A private button can refer to a confirmed send while omitting the topic
+      // flag. Match both IDs before projecting that evidence into a command.
+      let routedMessage = callbackMessage;
+      if (
+        threadSpec.scope === "dm" &&
+        threadSpec.id !== undefined &&
+        callbackMessage.chat.type === "private" &&
+        callbackMessage.date > 0 &&
+        !callbackMessage.is_topic_message
+      ) {
+        const cached = await messageRuntime.resolveCachedMessageThreadSpec({
+          chatId,
+          messageId: callbackMessage.message_id,
+        });
+        if (
+          cached?.isTopicMessage &&
+          cached.threadSpec.scope === "dm" &&
+          cached.threadSpec.id === threadSpec.id
+        ) {
+          routedMessage = { ...callbackMessage, is_topic_message: true };
+        }
+      }
       if (
         !nativeCallbackCommand &&
         !hasReservedModelPrefix &&
@@ -330,7 +352,7 @@ export function createTelegramCallbackRouter({
           accountId,
           callback,
           ctx,
-          callbackMessage,
+          callbackMessage: routedMessage,
           data,
           pluginCallbackData: opaqueCallbackData ?? agentCallbackData,
           callbackConversationId,
@@ -363,7 +385,7 @@ export function createTelegramCallbackRouter({
           chatId,
           isGroup,
           threadSpec,
-          botHasTopicsEnabled: resolveTelegramBotHasTopicsEnabled(ctx.me),
+          ...resolveTelegramDmTopicMode(ctx.me, routedMessage),
           senderId,
           runtimeCfg,
         });
@@ -635,7 +657,7 @@ export function createTelegramCallbackRouter({
         await clearRoutedCallbackButtons();
       }
       const syntheticMessage = buildSyntheticTextMessage({
-        base: withResolvedTelegramForumFlag(callbackMessage, isForum),
+        base: withResolvedTelegramForumFlag(routedMessage, isForum),
         from: callback.from,
         text: callbackCommandText,
         date: resolveTelegramUpdateReceivedAtSeconds(ctx.update),

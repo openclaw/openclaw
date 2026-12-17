@@ -36,6 +36,8 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { runGatewayConversationList } from "./conversation-list.js";
+import { conversationHandlers } from "./server-methods/conversations.js";
+import { callGatewayHandler } from "./server-methods/skills.test-helpers.js";
 
 function outboundRoute(
   channel: string,
@@ -732,6 +734,113 @@ describe("runGatewayConversationList", () => {
     await expect(fixture.run(query)).rejects.toThrow(/directory changed/);
     expect(onRegistered).toHaveBeenCalledTimes(2);
   });
+
+  const threadScope = { accountId: "default", parent: "chat" };
+  const listThreads = (params: Record<string, unknown> = {}) =>
+    callGatewayHandler(conversationHandlers, "conversations.list", {
+      agentId: "main",
+      channel: "reef",
+      threads: threadScope,
+      ...params,
+    });
+
+  it.each([
+    [
+      "a stale cursor",
+      { threads: { ...threadScope, pageToken: "old" } },
+      "Start a new thread listing",
+    ],
+    ["a search query", { query: "invoices" }, "Omit the search query"],
+    [
+      "an unknown account",
+      { threads: { ...threadScope, accountId: "other" } },
+      "configured and enabled account",
+    ],
+    [
+      "a paged acknowledgement",
+      { threads: { ...threadScope, notice: "acknowledge", pageToken: "old" } },
+      "without a page token",
+    ],
+  ] as const)(
+    "returns INVALID_REQUEST for a thread listing with %s",
+    async (_case, params, message) => {
+      const onRegistered = vi.fn(async () => {});
+      const acknowledgeThreadNotice = vi.fn(async () => {});
+      directoryFixture(
+        "reef",
+        {
+          acknowledgeThreadNotice,
+          prepareThreadListing: async ({ parent }) => ({
+            parent,
+            entries: [],
+            resolve: () => undefined,
+            onRegistered,
+          }),
+        },
+        async ({ target }) => outboundRoute("reef", target),
+      );
+      await expect(listThreads(params)).resolves.toMatchObject({
+        ok: false,
+        error: { code: "INVALID_REQUEST", message: expect.stringContaining(message) },
+      });
+      expect(onRegistered).not.toHaveBeenCalled();
+      expect(acknowledgeThreadNotice).not.toHaveBeenCalled();
+    },
+  );
+
+  it("returns INVALID_REQUEST for a thread listing without a listing adapter", async () => {
+    directoryFixture("reef", {}, async ({ target }) => outboundRoute("reef", target));
+    await expect(listThreads()).resolves.toMatchObject({
+      ok: false,
+      error: {
+        code: "INVALID_REQUEST",
+        message: expect.stringContaining("does not support listing"),
+      },
+    });
+  });
+
+  it("returns INVALID_REQUEST when the directory rejects the supplied parent", async () => {
+    directoryFixture(
+      "reef",
+      {
+        prepareThreadListing: async ({ inputError }) => {
+          throw inputError("Choose a parent without a thread suffix.");
+        },
+      },
+      async ({ target }) => outboundRoute("reef", target),
+    );
+    await expect(listThreads()).resolves.toMatchObject({
+      ok: false,
+      error: { code: "INVALID_REQUEST", message: "Choose a parent without a thread suffix." },
+    });
+    expect(conversationRegistry.registerConversationAddresses).not.toHaveBeenCalled();
+  });
+
+  it.each(["directory", "registry"])(
+    "keeps a thread listing retryable after a %s failure",
+    async (stage) => {
+      const failure = new Error("Listing temporarily unavailable");
+      directoryFixture(
+        "reef",
+        {
+          prepareThreadListing: async ({ parent }) => {
+            if (stage === "directory") {
+              throw failure;
+            }
+            return { parent, entries: [], resolve: () => undefined };
+          },
+        },
+        async ({ target }) => outboundRoute("reef", target),
+      );
+      if (stage === "registry") {
+        vi.mocked(listConversations).mockRejectedValueOnce(failure);
+      }
+      await expect(listThreads()).resolves.toMatchObject({
+        ok: false,
+        error: { code: "UNAVAILABLE", message: failure.message },
+      });
+    },
+  );
 
   it("merges live directory adapters with config-backed entries", async () => {
     const listPeers = directoryList("user", {

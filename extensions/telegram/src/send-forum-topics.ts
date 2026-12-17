@@ -1,12 +1,8 @@
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
-import {
-  recordSessionMetaFromInbound,
-  resolveStorePath,
-} from "openclaw/plugin-sdk/session-store-runtime";
+import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import type { TelegramThreadControl } from "./action-names.js";
-import { buildTelegramInboundOriginTarget } from "./bot/helpers.js";
 import {
   hasTelegramDmThreadSession,
   inspectTelegramConversationRouteAsync,
@@ -18,6 +14,7 @@ import {
   isTelegramClientRejection,
   isTelegramTopicNotModifiedError,
 } from "./network-errors.js";
+import { recordTelegramPrivateTopicTitle } from "./private-topic-title.js";
 import {
   createTelegramNonIdempotentRequestWithDiag,
   withTelegramApiContext,
@@ -28,7 +25,11 @@ import { prepareTelegramOutbound, withTelegramMessageAction } from "./send-outbo
 import { resolveTelegramTargetChatType } from "./targets.js";
 import { TELEGRAM_GENERAL_TOPIC_ID } from "./thread-spec.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
-import { openTelegramTopicProgress, telegramTopicDeletionKey, type TelegramTopicCleanup } from "./topic-discovery-state.js";
+import {
+  openTelegramTopicProgress,
+  telegramTopicDeletionKey,
+  type TelegramTopicCleanup,
+} from "./topic-discovery-state.js";
 import {
   forgetTelegramTopic,
   observeTelegramTopicForDeletion,
@@ -76,6 +77,7 @@ async function recordPrivateTopicRename(
     ...peer,
     accountId: account.accountId,
     threadSpec: { scope: "dm", id },
+    isDmTopic: true,
     topicAgentId: topicConfig?.agentId,
   });
   const target = { ...peer, route, bindingMode, dmThreadId: id, botHasTopicsEnabled: true };
@@ -83,20 +85,13 @@ async function recordPrivateTopicRename(
     return;
   }
   const sessionKey = resolveTelegramTargetSession(target);
-  await recordSessionMetaFromInbound({
+  await recordTelegramPrivateTopicTitle({
     sessionKey,
     storePath: resolveStorePath(cfg.session?.store, { agentId: route.agentId }),
-    createIfMissing: false,
-    keepDeliveryRoute: true,
-    ctx: {
-      Provider: "telegram",
-      ChatType: "direct",
-      AccountId: account.accountId,
-      To: buildTelegramInboundOriginTarget(chatId),
-      MessageThreadId: id,
-      ThreadLabel: name,
-      ThreadLabelSource: "explicit",
-    },
+    accountId: account.accountId,
+    chatId,
+    threadId: id,
+    name,
   });
 }
 
@@ -321,11 +316,17 @@ export async function deleteForumTopicTelegram(
           );
         }
       }
-      cleanup = { cache: await observeTelegramTopicForDeletion(chatId, threadId, topicScope(context)) };
+      cleanup = {
+        cache: await observeTelegramTopicForDeletion(chatId, threadId, topicScope(context)),
+      };
       if (direct) {
         // Another bot can reuse the same private topic address on this account.
         const { observeTelegramTopicBindings } = await import("./thread-bindings.js");
-        cleanup.bindings = await observeTelegramTopicBindings(account.accountId, conversationId, userId);
+        cleanup.bindings = await observeTelegramTopicBindings(
+          account.accountId,
+          conversationId,
+          userId,
+        );
       }
       const request = createTelegramNonIdempotentRequestWithDiag({
         cfg: context.cfg,

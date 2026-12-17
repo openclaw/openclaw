@@ -7,6 +7,7 @@ export { renderTelegramProgressDraftPreview } from "./src/progress-draft-preview
 export { telegramHtmlToPlainTextFallback } from "./src/format.js";
 export { resolveTelegramMessageCacheScope } from "./src/message-cache-persistence.js";
 export { createTelegramMessageCache } from "./src/message-cache.js";
+export { setTelegramPluginStateRuntimeForTests } from "./src/runtime-state.test-support.js";
 export {
   clearTelegramRuntimeForTest,
   resetTelegramMessageCacheForTest,

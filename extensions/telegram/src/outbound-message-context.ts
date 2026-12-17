@@ -30,6 +30,7 @@ export type TelegramOutboundPromptContextMessage = {
   text?: string;
   caption?: string;
   message_thread_id?: number;
+  is_topic_message?: boolean;
   direct_messages_topic?: { topic_id?: number };
 };
 
@@ -53,29 +54,34 @@ export async function recordOutboundMessageForPromptContext(params: {
   text?: string;
   messageThreadId?: number;
   successfulSendThread?: TelegramThreadSpec;
+  contextThread?: TelegramThreadSpec;
   promptContextProjection?: TelegramPromptContextProjection;
   ownerAgentId?: string;
 }): Promise<boolean> {
   try {
     const providerObservedThread = resolveTelegramProviderObservedThreadSpec({
       message: params.message,
-      successfulSendThread: params.successfulSendThread,
+      successfulSendThread: params.successfulSendThread ?? params.contextThread,
     });
     const messageThreadId = providerObservedThread?.id ?? params.messageThreadId;
     const chat = params.message.chat ?? {};
-    if (
-      providerObservedThread?.id != null &&
-      (providerObservedThread.scope === "forum" || providerObservedThread.scope === "dm") &&
-      String(chat.id) === String(params.chatId)
-    ) {
+    // An edit or contextual reply can echo a private reply-chain ID. Keep it for
+    // history, but only discover a topic from Telegram's flag or a matching targeted send.
+    const sameChat = String(chat.id) === String(params.chatId);
+    const confirmedDmTopic =
+      sameChat &&
+      providerObservedThread?.scope === "dm" &&
+      (params.message.is_topic_message === true || params.successfulSendThread?.scope === "dm");
+    if (sameChat && providerObservedThread) {
       await observeTelegramTopic({
         cfg: params.cfg,
         accountId: params.account.accountId,
         chatId: params.chatId,
-        threadId: providerObservedThread.id,
-      }).catch((error: unknown) =>
-        logVerbose(`telegram: could not record the confirmed topic: ${String(error)}`),
-      );
+        thread: providerObservedThread,
+        isDmTopic: confirmedDmTopic,
+        botUserId: params.botUserId,
+        defaultAgentId: params.ownerAgentId,
+      });
     }
     const text = params.message.text ?? params.message.caption ?? params.text;
     const rawSender = params.message.from;
@@ -128,6 +134,7 @@ export async function recordOutboundMessageForPromptContext(params: {
         ? { promptContextProjection: params.promptContextProjection }
         : {}),
       ...(providerObservedThread ? { providerObservedThread } : {}),
+      confirmedDmTopic,
       ...(messageThreadId !== undefined ? { threadId: messageThreadId } : {}),
     });
     return true;
