@@ -42,10 +42,14 @@ import {
   OPENAI_SUPPORTED_SIZES,
   OPENAI_TRANSPARENT_BACKGROUND_IMAGE_MODEL,
 } from "./image-generation-models.js";
+import {
+  DEFAULT_OPENAI_IMAGE_BASE_URL,
+  isPublicOpenAIImageBaseUrl,
+  resolveConfiguredOpenAIImageBaseUrl,
+} from "./image-generation-route.js";
 import { resolveModelAuthPolicy } from "./provider-policy-api.js";
 import { resolveConfiguredOpenAIBaseUrl } from "./shared.js";
 
-const DEFAULT_OPENAI_IMAGE_BASE_URL = "https://api.openai.com/v1";
 const DEFAULT_OPENAI_CODEX_IMAGE_BASE_URL = OPENAI_CODEX_RESPONSES_BASE_URL;
 const OPENAI_MODEL_REF_PREFIX = "openai/";
 const DEFAULT_OPENAI_CODEX_IMAGE_RESPONSES_MODEL = OPENAI_CODEX_DEFAULT_MODEL.slice(
@@ -66,24 +70,6 @@ function resolveOpenAIImageTimeoutMs(
   return (
     timeoutMs ??
     (options?.isAzure ? DEFAULT_AZURE_OPENAI_IMAGE_TIMEOUT_MS : DEFAULT_OPENAI_IMAGE_TIMEOUT_MS)
-  );
-}
-
-function isPublicOpenAIImageBaseUrl(baseUrl: string): boolean {
-  const parsed = URL.parse(baseUrl.trim());
-  if (!parsed) {
-    return false;
-  }
-  const pathName = parsed.pathname.replace(/\/+$/, "");
-  return (
-    parsed.protocol === "https:" &&
-    parsed.hostname.toLowerCase() === "api.openai.com" &&
-    parsed.port === "" &&
-    parsed.username === "" &&
-    parsed.password === "" &&
-    parsed.search === "" &&
-    parsed.hash === "" &&
-    (parsed.pathname === "/" || pathName === "/v1")
   );
 }
 
@@ -132,14 +118,6 @@ function resolveOpenAIImageRequestModel(
     return OPENAI_TRANSPARENT_BACKGROUND_IMAGE_MODEL;
   }
   return model;
-}
-
-function resolveConfiguredOpenAIImageBaseUrl(cfg: OpenClawConfig | undefined, model: string) {
-  const modelId = model.trim().replace(/^openai\//u, "");
-  const models = cfg?.models?.providers?.openai?.models;
-  const entry = models?.find((row) => row.id.trim().replace(/^openai\//u, "") === modelId);
-  const baseUrl = entry?.baseUrl?.trim() || resolveConfiguredOpenAIBaseUrl(cfg);
-  return isPublicOpenAIImageBaseUrl(baseUrl) ? DEFAULT_OPENAI_IMAGE_BASE_URL : baseUrl;
 }
 
 function resolveOpenAIImageRequestSize(
