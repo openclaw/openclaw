@@ -1,4 +1,5 @@
-import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import { createHash } from "node:crypto";
+import { createPluginStateKeyedStoreForTests, resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { resolveTelegramForumTopicMetadata } from "./forum-topic-metadata.js";
@@ -163,6 +164,34 @@ describe("topic-name-cache", () => {
       expect(await getTopicMetadata(42, 7, "expired")).toBeUndefined();
     },
   );
+
+  it("keeps existing General metadata across a visibility update and store reopen", async () => {
+    const scope = "general-upgrade";
+    const chat = { id: -1001, type: "supergroup" as const, title: "Build" };
+    // Use the previous store API and key format so the reader cannot seed its own fixture.
+    const hash = createHash("sha256").update(scope).digest("hex").slice(0, 16);
+    const cache = createPluginStateKeyedStoreForTests("telegram", {
+      namespace: `telegram.topic-name-cache.${hash}`,
+      maxEntries: 2048,
+    });
+    const saved = {
+      name: "Builds",
+      creatorUserId: 42,
+      iconColor: 7322096,
+      iconCustomEmojiId: "123",
+      closed: true,
+    };
+    await cache.register("-1001:1", { ...saved, updatedAt: 1 });
+    resetPluginStateStoreForTests();
+    await resolveTelegramForumTopicMetadata({
+      scope,
+      threadId: 1,
+      msg: { message_id: 2, date: 1, chat, general_forum_topic_hidden: {} },
+    });
+    resetTelegramTopicNameCacheForTest();
+    resetPluginStateStoreForTests();
+    expect(await getTopicMetadata(chat.id, 1, scope)).toMatchObject({ ...saved, hidden: true });
+  });
 
   it("records General visibility and closure independently from Telegram service events", async () => {
     const chat = { id: -1001, type: "supergroup" as const, title: "Build" };
