@@ -100,6 +100,9 @@ work or calling the affected surface complete.
 | GitHub Release / Latest   | `<release URL, draft/prerelease/latest readback>`                        | `<action>`             |
 | macOS                     | `<handoff, validation, notarized preflight, promotion run/attempts>`     | `<action>`             |
 | Stable appcast            | `<signed artifact, main commit/PR, public feed readback>`                | `<action>`             |
+| Linux                     | `<run/attempt, signed assets, public download readback>`                 | `<action>`             |
+| Windows / Microsoft Store | `<MSIX run/attempt, submission ID, Store status>`                        | `<action>`             |
+| Website                   | `<deployment run/attempt, live version and download links>`              | `<action>`             |
 | Other selected apps       | `<platform, exact source, publication proof>`                            | `<action>`             |
 | Stable main closeout      | `<PR, shipped metadata, immutable closeout manifest>`                    | `<action>`             |
 | Approved docs publication | `<source PR/merge SHA, ordered sources and digest, verified deployment>` | `<action>`             |
