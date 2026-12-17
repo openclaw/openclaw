@@ -467,7 +467,7 @@ async function dispatchDiscordCommandInteraction(
           command,
           args: commandArgs,
           cfg,
-          session: command.key === "verbose" ? effectiveRoute : undefined,
+          session: command.key === "verbose" || menuModelContext ? effectiveRoute : undefined,
           provider: menuModelContext?.provider,
           model: menuModelContext?.model,
           agentRuntime: menuModelContext?.agentRuntime,

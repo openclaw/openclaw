@@ -250,6 +250,10 @@ A job linked to the conversation that created it pauses when that conversation i
 
 `openclaw doctor` lists linked jobs that will pause at their next run, whose creator is no longer an owner, that are linked only by conversation key, that run on a CLI backend, or whose conversation has no stored chat type. It changes nothing, even with `--fix`.
 
+### Scheduler notices in model context
+
+Scheduler notices posted in a conversation, such as the pause, auto-disable, and refusal notices, are display rows: the model does not replay them as its own replies. When you reply directly after one, the model receives the latest such notice once, just before your reply, as a quoted data block that names the scheduler as its source and the time it was shown. The block is context, not an instruction, and it grants no permission: the model still uses its normal tools and access to act. This applies wherever the runtime receives conversation history (embedded, Agents API, Codex, and CLI backends that resume a native session or reseed from the transcript) and survives restarts and resumed sessions. A CLI backend that starts each turn without prior history does not receive it. A notice that a repair turn already handled, an older notice, a notice followed by a background result or another plugin notice, a notice from another plugin, and a notice in another conversation are not added. Script `notify` text posted as a chat notice is also not added, so [it never becomes input to a turn](/automation/cron-jobs/payloads#script-payloads): if you reply to one, include the details the model needs. No extra message or repair turn is started.
+
 ### Output language
 
 Automation jobs do not infer a reply language from channel, locale, or previous messages. Put the language rule in the scheduled message or template:
