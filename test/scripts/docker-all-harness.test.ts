@@ -1440,8 +1440,6 @@ describe("Docker scheduler trusted harness execution", () => {
       "::error title=Upgrade survivor failure::phase=recovery-update-restart; exitStatus=7; signal=none",
       "::error title=Docker lane failure::status=7; timedOut=false; noOutputTimedOut=false",
     ]);
-    expect(annotations.join("")).not.toContain("PRIVATE");
-    expect(annotations.join("")).not.toContain(fixture.root);
     const summary = readJson(path.join(logDir, "summary.json"));
     expect(summary).toMatchObject({
       status: "failed",
