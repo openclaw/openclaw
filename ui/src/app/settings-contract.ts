@@ -205,6 +205,7 @@ export type UiSettings = {
   dictationAudioEnabled?: boolean;
   dictationAudioSavePending?: boolean;
   dictationAudioEnableFailed?: boolean;
+  dictationAudioSavedOn?: boolean;
   talkChimeStart?: boolean;
   talkChimeEnd?: boolean;
   talkChimeReply?: boolean;

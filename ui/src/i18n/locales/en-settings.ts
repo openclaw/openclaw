@@ -465,6 +465,8 @@ const enSettings = {
     dictationAudio: "Transcript + audio",
     dictationAudioDisableFailed:
       "Audio sharing is off in this tab. Your browser couldn't save the change, so sharing may turn back on after you reload.",
+    dictationAudioSavedOn:
+      "Audio sharing is off in this tab but still saved as on. Reloading will turn it back on. Retry to turn it on now.",
     dictationAudioEnableFailed:
       "Audio sharing is off. Your browser couldn’t save the change. Retry to turn sharing on.",
     dictationAudioRetry: "Retry saving audio preference",

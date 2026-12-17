@@ -334,6 +334,29 @@ async function openAudioSettings(page: Page) {
 }
 
 suite.define(() => {
+  it("warns about a saved opt-in after both disabling and enabling fail before reload", () =>
+    suite.withPage({}, async ({ page }) => {
+      await installMockGateway(page);
+      const toggle = await openAudioSettings(page);
+      await toggle.press("Space");
+      await expect.poll(() => toggle.isChecked()).toBe(true);
+      await blockSettingsWrites(page);
+      await toggle.press("Space");
+      await expect.poll(() => toggle.isChecked()).toBe(false);
+      await toggle.press("Space");
+      const warning = page.getByRole("alert").filter({ hasText: "saved as on" });
+      await expect.poll(() => warning.isVisible()).toBe(true);
+      expect(await toggle.isChecked()).toBe(false);
+      await page
+        .locator(".settings-section")
+        .filter({ has: toggle })
+        .last()
+        .screenshot({ path: `${suite.artifactDir}/saved-on.png`, animations: "disabled" });
+      await page.reload();
+      await page.locator(".talk-page").getByText("Advanced", { exact: true }).click();
+      expect(await toggle.isChecked()).toBe(true);
+    }));
+
   it("does not restore a failed enable after another tab opts out", () =>
     suite.withPage({}, async ({ page }) => {
       const other = await page.context().newPage();

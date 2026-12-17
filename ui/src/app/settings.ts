@@ -87,6 +87,7 @@ type PersistedUiSettings = Omit<
   | "dictationAudioEnabled"
   | "dictationAudioSavePending"
   | "dictationAudioEnableFailed"
+  | "dictationAudioSavedOn"
   | "background"
 > &
   Partial<ProfileNavigation> & {
@@ -523,9 +524,10 @@ function dictationPreference(gatewayUrl: string, profiles?: string[]) {
   const pending = pendingDictationAudio.size
     ? pendingDictationAudio.get(gatewayCredentialScope(gatewayUrl))?.get(profile)
     : undefined;
+  const savedOn = normalizeUniqueTrimmedStringList(profiles).includes(profile);
   return {
-    dictationAudioEnabled:
-      pending === undefined && normalizeUniqueTrimmedStringList(profiles).includes(profile),
+    dictationAudioEnabled: pending === undefined && savedOn,
+    dictationAudioSavedOn: savedOn,
     dictationAudioEnableFailed: pending === true,
     dictationAudioSavePending: pending !== undefined,
   };

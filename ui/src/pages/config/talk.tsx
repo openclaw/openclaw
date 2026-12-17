@@ -728,7 +728,9 @@ export function Talk(props: TalkViewProps) {
                 }
               >
                 {chimes().dictationAudioEnableFailed
-                  ? t("talkPage.dictationAudioEnableFailed")
+                  ? chimes().dictationAudioSavedOn
+                    ? t("talkPage.dictationAudioSavedOn")
+                    : t("talkPage.dictationAudioEnableFailed")
                   : t("talkPage.dictationAudioDisableFailed")}
               </InlineAlert>
             </Show>
