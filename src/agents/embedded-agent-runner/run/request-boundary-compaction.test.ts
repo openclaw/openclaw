@@ -828,6 +828,26 @@ describe("history guard compaction at the request boundary", () => {
     });
   });
 
+  it.each([4, 5])(
+    "preserves saved history when the checkpoint cannot fit %s events",
+    async (maxEvents) => {
+      const { scope, writer } = await stored();
+      await appendTurn(writer, 0);
+      await appendTurn(writer, 1);
+      const manager = await open(scope, { maxBytes: 32_768, maxEvents });
+      const f = await run(manager);
+      const before = (await SessionManager.openAsync(scope)).getEntries();
+      replies = ["summary"];
+      await expect(f.prepareRequest(100)).rejects.toThrow(
+        "The checkpoint cannot fit within the stored history guard.",
+      );
+      expect(completedCompactions(f.events)).toHaveLength(0);
+      const saved = await SessionManager.openAsync(scope);
+      expect(saved.getEntries()).toEqual(before);
+      expect(requests).toHaveLength(0);
+    },
+  );
+
   it("does not send a normal request when guard summarization fails", async () => {
     const { scope, writer } = await stored();
     for (let i = 0; i < 16; i++) {

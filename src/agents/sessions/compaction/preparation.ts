@@ -127,6 +127,21 @@ function prepareAgentCompactionSource<
   source: WorkSource<E, P>,
 ): SkippedWork | PreparedWork<P> {
   const { requestBudget } = options;
+  const storedHistory =
+    options.historyGuard && source.storedEntryBytes
+      ? {
+          maxBytes:
+            Math.ceil(options.historyGuard.maxBytes * 0.8) -
+            1 -
+            options.historyGuard.checkpointBytes,
+          maxEvents: Math.ceil(options.historyGuard.maxEvents * 0.8) - 1 - 4,
+          entryBytes: source.storedEntryBytes,
+          emptyTailEntryId: options.itemId,
+        }
+      : undefined;
+  if (storedHistory && (storedHistory.maxBytes < 0 || storedHistory.maxEvents < 0)) {
+    throw new Error("The checkpoint cannot fit within the stored history guard.");
+  }
   const pendingUserIdempotencyKey = requestBudget?.pendingTokens
     ? requestBudget.pendingUserIdempotencyKey
     : undefined;
@@ -165,18 +180,7 @@ function prepareAgentCompactionSource<
       pendingUserIdempotencyKey && pendingEntryIndex < 0 ? undefined : options.requestState,
       requestBudget || requestBoundaryEntryId || options.historyGuard
         ? {
-            ...(options.historyGuard && source.storedEntryBytes
-              ? {
-                  storedHistory: {
-                    maxBytes:
-                      Math.floor(options.historyGuard.maxBytes * 0.8) -
-                      options.historyGuard.checkpointBytes,
-                    maxEvents: Math.floor(options.historyGuard.maxEvents * 0.8) - 4,
-                    entryBytes: source.storedEntryBytes,
-                    emptyTailEntryId: options.itemId,
-                  },
-                }
-              : {}),
+            ...(storedHistory ? { storedHistory } : {}),
             ...(requestBoundaryEntryId
               ? {
                   requestBoundary: {
