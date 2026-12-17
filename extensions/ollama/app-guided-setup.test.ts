@@ -6,6 +6,7 @@ import {
   capturePluginRegistration,
   createTestWizardPrompter,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { applyProviderAuthConfigPatch } from "openclaw/plugin-sdk/provider-auth";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -236,11 +237,13 @@ describe("Ollama app-guided setup HTTP discovery", () => {
         contextTokens: 16_384,
         params: { temperature: 0, ...(numCtx === undefined ? {} : { num_ctx: numCtx }) },
       };
-      const result = await setup.prepare(setupContext(baseUrl, selected, { models: [configured] }));
-      const providerConfig = expectDefined(
-        result?.configPatch?.models?.providers?.ollama,
-        "provider",
+      const ctx = setupContext(baseUrl, selected, { models: [configured] });
+      const result = await setup.prepare(ctx);
+      const applied = applyProviderAuthConfigPatch(
+        ctx.config,
+        expectDefined(result?.configPatch, "patch"),
       );
+      const providerConfig = expectDefined(applied.models?.providers?.ollama, "provider");
       const row = expectDefined(
         providerConfig.models.find((entry) => entry.id === selected),
         "model",
@@ -258,7 +261,7 @@ describe("Ollama app-guided setup HTTP discovery", () => {
       ]);
       expect(row).toMatchObject({
         id: selected,
-        contextWindow: configured.contextWindow,
+        contextWindow: 262_144,
         contextTokens: configured.contextTokens,
         params: configured.params,
       });
@@ -292,29 +295,32 @@ describe("Ollama app-guided setup HTTP discovery", () => {
     });
   });
 
-  it("caps generated defaults at the configured native window", async () => {
-    await withOllamaServer({}, async (baseUrl) => {
-      const result = await setup.prepare(
-        setupContext(baseUrl, selected, {
-          maxTokens: 32_768,
-          models: [{ ...model, id: selected, contextWindow: 20_480, maxTokens: undefined }],
-        }),
-      );
-      expect(result?.configPatch?.models?.providers?.ollama?.models[0]).toMatchObject({
-        contextWindow: 20_480,
-        contextTokens: 20_480,
-        maxTokens: 20_480,
-      });
-    });
+  it("caps generated defaults at the measured native window", async () => {
+    await withOllamaServer(
+      { show: { ...showInfo, model_info: { "model.context_length": 20_480 } } },
+      async (baseUrl) => {
+        const result = await setup.prepare(
+          setupContext(baseUrl, selected, {
+            maxTokens: 32_768,
+            models: [],
+          }),
+        );
+        expect(result?.configPatch?.models?.providers?.ollama?.models?.[0]).toMatchObject({
+          contextWindow: 20_480,
+          contextTokens: 20_480,
+          maxTokens: 20_480,
+        });
+      },
+    );
   });
 
   it.each([
     ["openai-completions", undefined, false],
-    ["ollama", "openai-completions", false],
+    ["ollama", "openai-completions", true],
     ["openai-completions", "ollama", true],
   ] as const)(
-    "retains native inputs for provider %s and model %s",
-    async (api, modelApi, native) => {
+    "keeps input options on the same adapter for provider %s and model %s",
+    async (api, modelApi, sameAdapter) => {
       await withOllamaServer({}, async (baseUrl) => {
         const configured = {
           ...model,
@@ -324,13 +330,17 @@ describe("Ollama app-guided setup HTTP discovery", () => {
           contextTokens: 49_152,
           params: { num_ctx: 65_536 },
         };
-        const result = await setup.prepare(
-          setupContext(baseUrl, selected, { api, models: [configured] }),
+        const ctx = setupContext(baseUrl, selected, { api, models: [configured] });
+        const result = await setup.prepare(ctx);
+        const applied = applyProviderAuthConfigPatch(
+          ctx.config,
+          expectDefined(result?.configPatch, "patch"),
         );
-        const row = result?.configPatch?.models?.providers?.ollama?.models[0];
-        expect(row?.contextWindow).toBe(native ? 98_304 : 262_144);
-        expect(row?.contextTokens).toBe(native ? 49_152 : 32_768);
-        expect(row?.params).toEqual(native ? configured.params : undefined);
+        const row = applied.models?.providers?.ollama?.models?.[0];
+        expect(row?.contextWindow).toBe(262_144);
+        expect(row?.api ?? applied.models?.providers?.ollama?.api).toBe(modelApi ?? "ollama");
+        expect(row?.contextTokens).toBe(sameAdapter ? 49_152 : 32_768);
+        expect(row?.params).toEqual(sameAdapter ? configured.params : undefined);
       });
     },
   );

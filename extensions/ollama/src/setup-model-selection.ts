@@ -128,19 +128,13 @@ export function applyOllamaSetupLimits(
   limits: OllamaSetupLimits,
 ): ModelDefinitionConfig {
   const { configuredModel, providerApi, providerMaxTokens } = limits;
-  // Setup writes a native route. Keep its request options and input budgets
-  // without copying stale capabilities or options from a different adapter.
-  const native =
-    (configuredModel?.api ?? providerApi ?? "ollama") === "ollama" ? configuredModel : undefined;
-  const capped = capLocalOllamaModelContext(
-    {
-      ...model,
-      ...(native?.contextWindow !== undefined ? { contextWindow: native.contextWindow } : {}),
-      ...(native?.params ? { params: native.params } : {}),
-    },
-    baseUrl,
-  );
-  const contextTokens = native?.contextTokens ?? capped.contextTokens;
+  // The provider switches to native, but an explicit adapter on the selected
+  // row still wins. Never transfer options between different transports.
+  const api = configuredModel?.id === model.id ? configuredModel.api : undefined;
+  const sameAdapter = (configuredModel?.api ?? providerApi ?? "ollama") === (api ?? "ollama");
+  const capped = capLocalOllamaModelContext(model, baseUrl);
+  const contextTokens =
+    (sameAdapter ? configuredModel?.contextTokens : undefined) ?? capped.contextTokens;
   // Setup persists discovery as model config. Apply the provider default
   // before that generated value could take precedence over it on the next run.
   const maxTokens =
@@ -154,7 +148,12 @@ export function applyOllamaSetupLimits(
         ));
   return {
     ...capped,
-    ...(contextTokens !== undefined ? { contextTokens } : {}),
+    // Auth patches merge by ID. Write even absent settings so a tag reused
+    // on another server cannot pick up its former endpoint or options.
+    api: api ?? capped.api,
+    baseUrl: configuredModel?.id === model.id ? configuredModel.baseUrl : capped.baseUrl,
+    params: sameAdapter ? (configuredModel?.params ?? capped.params) : undefined,
+    contextTokens,
     ...(maxTokens !== undefined ? { maxTokens } : {}),
   };
 }
