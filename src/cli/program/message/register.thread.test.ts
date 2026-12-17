@@ -48,11 +48,18 @@ describe("registerMessageThreadCommands", () => {
           plugin: createChannelTestPluginBase({ id: "plain-chat", label: "Plain chat" }),
         },
         {
-          pluginId:"root-chat",
-          source:"test",
-          plugin:{
-            ...createChannelTestPluginBase({id:"root-chat",label:"Root chat"}),
-            threading:{operations:{reply:{action:"send",resolveTarget:({target,threadId})=>({target,threadId})}}},
+          pluginId: "root-chat",
+          source: "test",
+          plugin: {
+            ...createChannelTestPluginBase({ id: "root-chat", label: "Root chat" }),
+            threading: {
+              operations: {
+                reply: {
+                  action: "send",
+                  resolveTarget: ({ target, threadId }) => ({ target, threadId }),
+                },
+              },
+            },
           },
         },
       ]),
@@ -60,13 +67,38 @@ describe("registerMessageThreadCommands", () => {
     messageCliMocks.command.mockClear();
   });
 
-  it("hands the selected adapter an opaque thread ID and keeps reply-to separate",async()=>{
+  it("hands the selected adapter an opaque thread ID and keeps reply-to separate", async () => {
     await createMessageCliProgram("root-chat").parseAsync(
-      ["message","thread","reply","--channel","root-chat","--account","work","--target","room","--thread-id","001.002","--reply-to","005","--message","Hello","--media","file.txt","--dry-run"],
-      {from:"user"},
+      [
+        "message",
+        "thread",
+        "reply",
+        "--channel",
+        "root-chat",
+        "--account",
+        "work",
+        "--target",
+        "room",
+        "--thread-id",
+        "001.002",
+        "--reply-to",
+        "005",
+        "--message",
+        "Hello",
+        "--media",
+        "file.txt",
+        "--dry-run",
+      ],
+      { from: "user" },
     );
     expect(messageCliMocks.command.mock.calls.at(-1)?.[0]).toMatchObject({
-      action:"send",accountId:"work",target:"room",threadId:"001.002",replyTo:"005",message:"Hello",mediaUrls:["file.txt"],
+      action: "send",
+      accountId: "work",
+      target: "room",
+      threadId: "001.002",
+      replyTo: "005",
+      message: "Hello",
+      mediaUrls: ["file.txt"],
     });
   });
 
@@ -99,6 +131,16 @@ describe("registerMessageThreadCommands", () => {
         threadImport: { entries: [{ id: "77" }, { id: "88" }], apply },
       });
     }
+  });
+
+  it("explains how to preview a thread import without invoking a dry run listing", async () => {
+    await expect(
+      createMessageCliProgram("topic-chat").parseAsync(
+        ["message", "thread", "import", "--channel", "topic-chat", "--account", "work", "--target", "room-1", "--topic", "77", "--dry-run"],
+        { from: "user" },
+      ),
+    ).rejects.toThrow(/Omit both --apply and --dry-run to preview/);
+    expect(messageCliMocks.command).not.toHaveBeenCalled();
   });
 
   it("preserves the inferred channel when a topic edit extracts the parent address", async () => {
@@ -148,6 +190,7 @@ describe("registerMessageThreadCommands", () => {
   );
 
   it.each([
+    [["--target", "room-1", "--guild-id", "guild"], /Choose either --target or --guild-id/],
     [["--guild-id", "guild", "--page-token", "opaque"], /--page-token with --target/],
     [["--target", "room-1", "--channel-id", "chan"], /with --guild-id/],
     [["--target", "room-1", "--include-archived"], /with --guild-id/],
@@ -325,6 +368,7 @@ describe("registerMessageThreadCommands", () => {
     );
     expect(messageCliMocks.command.mock.calls[0]?.[0]).toMatchObject({
       action,
+      cliThreadAction: "thread-reply",
       channel,
       target,
       message: "hello",

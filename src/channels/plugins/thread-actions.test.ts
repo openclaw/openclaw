@@ -17,81 +17,137 @@ describe("channel thread operations", () => {
     if(!threadId) {
       throw new Error("This channel requires a root message ID.");
     }
-    return { target,threadId };
+    return { target, threadId };
   };
-  const threading: NonNullable<ChannelPlugin["threading"]>={
-    threadAddressing:"message",
-    operations:{reply:{action:"send",resolveTarget}},
+  const threading: NonNullable<ChannelPlugin["threading"]> = {
+    threadAddressing: "message",
+    operations: { reply: { action: "send", resolveTarget } },
   };
-  it("keeps an opaque root message separate from a quoted reply and preserves account and media",()=>{
-    const args = { channel:"sample", account:"ops",target:"room",threadId:"001.002",replyTo:"003",media:"document.txt",dryRun:true };
-    expect(resolveCliThreadAction({threading},"thread-reply",args)).toEqual({action:"send",args});
-    expect(resolveThreadActions(["send"],threading.operations)).toEqual({reply:"send"});
+  it("keeps an opaque root message separate from a quoted reply and preserves account and media", () => {
+    const args = {
+      channel: "sample",
+      account: "ops",
+      target: "room",
+      threadId: "001.002",
+      replyTo: "003",
+      media: "document.txt",
+      dryRun: true,
+    };
+    expect(resolveCliThreadAction({ threading }, "thread-reply", args)).toEqual({
+      action: "send",
+      args,
+    });
+    expect(resolveThreadActions(["send"], threading.operations)).toEqual({ reply: "send" });
     expect(resolveThreadActions(["send"])).toEqual({});
-    expect(resolveThreadActions([],threading.operations)).toEqual({});
+    expect(resolveThreadActions([], threading.operations)).toEqual({});
   });
 
-  it("rejects an unsupported or invalid thread ID before falling through to a send",()=>{
-    for (const threadId of ["",undefined,"  "]) {
-      expect(()=>resolveCliThreadAction({threading},"thread-reply",{target:"room",threadId})).toThrow();
+  it("rejects an unsupported or invalid thread ID before falling through to a send", () => {
+    for (const threadId of ["", undefined, "  "]) {
+      expect(() =>
+        resolveCliThreadAction({ threading }, "thread-reply", { target: "room", threadId }),
+      ).toThrow();
     }
-    expect(()=>resolveCliThreadAction({},"thread-reply",{target:"room",threadId:"42"})).toThrow(/separate/);
+    expect(() =>
+      resolveCliThreadAction({}, "thread-reply", { target: "room", threadId: "42" }),
+    ).toThrow(/separate/);
   });
 
   it("requires a message ID when mapping thread replies to a native reply action", () => {
-    const operations = {reply:{
-      action:"reply" as const,
-      resolveTarget:({ target, threadId }:{target:string;threadId?:string})=>({target,messageId:threadId}),
-    }};
-    const plugin = {threading:{ operations }};
+    const operations = {
+      reply: {
+        action: "reply" as const,
+        resolveTarget: ({ target, threadId }: { target: string; threadId?: string }) => ({
+          target,
+          messageId: threadId,
+        }),
+      },
+    };
+    const plugin = { threading: { operations } };
     expect(resolveThreadActions(["reply"])).toEqual({});
     expect(resolveThreadActions([], operations)).toEqual({});
-    expect(resolveThreadActions(["reply"], operations)).toEqual({reply:"reply"});
-    expect(resolveCliThreadAction(plugin,"thread-reply",{target:"room",threadId:"root"})).toEqual({
-      action:"reply",args:{target:"room",messageId:"root"},
+    expect(resolveThreadActions(["reply"], operations)).toEqual({ reply: "reply" });
+    expect(
+      resolveCliThreadAction(plugin, "thread-reply", { target: "room", threadId: "root" }),
+    ).toEqual({
+      action: "reply",
+      args: { target: "room", messageId: "root" },
     });
-    expect(()=>resolveCliThreadAction(plugin,"thread-reply",{target:"room"})).toThrow(/destination/);
+    expect(() => resolveCliThreadAction(plugin, "thread-reply", { target: "room" })).toThrow(
+      /destination/,
+    );
   });
 
-  it("treats a validated embedded address as the entire destination",()=>{
+  it("treats a validated embedded address as the entire destination", () => {
     const reply = {
-      action:"thread-reply" as const,resolveTarget:({target,threadId}:{target:string;threadId?:string})=>({target:target+"/"+threadId}),
+      action: "thread-reply" as const,
+      resolveTarget: ({ target, threadId }: { target: string; threadId?: string }) => ({
+        target: target + "/" + threadId,
+      }),
     };
-    const plugin = {threading:{operations:{reply}}};
-    expect(resolveCliThreadAction(plugin,"thread-reply",{target:"room",threadId:"0003",message:"Hello"})).toEqual({
-      action:"thread-reply",args:{target:"room/0003",message:"Hello"},
+    const plugin = { threading: { operations: { reply } } };
+    expect(
+      resolveCliThreadAction(plugin, "thread-reply", {
+        target: "room",
+        threadId: "0003",
+        message: "Hello",
+      }),
+    ).toEqual({
+      action: "thread-reply",
+      args: { target: "room/0003", message: "Hello" },
     });
   });
 
-  it("routes creation through the advertised action and preserves native CLI options",()=>{
-    const operations = {create:"topic-create" as const};
-    const args = {target:"room",threadName:"Build"};
-    expect(resolveThreadActions(["topic-create"],operations)).toEqual({create:"topic-create"});
-    const plugin = {threading:{operations}};
-    expect(resolveCliThreadAction(plugin,"thread-create",args)).toEqual({action:"topic-create",args});
-    const actions = {describeMessageTool:()=>({actions:[]}), resolveCliActionRequest:()=>({
-      action:"thread-create" as const,args:{name:"Build",target:"room"},
-    })};
-    expect(resolveCliThreadAction({...plugin,actions},"thread-create",args)).toEqual({
-      action:"topic-create",args:{name:"Build",target:"room"},
+  it("routes creation through the advertised action and preserves native CLI options", () => {
+    const operations = { create: "topic-create" as const };
+    const args = { target: "room", threadName: "Build" };
+    expect(resolveThreadActions(["topic-create"], operations)).toEqual({ create: "topic-create" });
+    const plugin = { threading: { operations } };
+    expect(resolveCliThreadAction(plugin, "thread-create", args)).toEqual({
+      action: "topic-create",
+      args,
+    });
+    const actions = {
+      describeMessageTool: () => ({ actions: [] }),
+      resolveCliActionRequest: () => ({
+        action: "thread-create" as const,
+        args: { name: "Build", target: "room" },
+      }),
+    };
+    expect(resolveCliThreadAction({ ...plugin, actions }, "thread-create", args)).toEqual({
+      action: "topic-create",
+      args: { name: "Build", target: "room" },
     });
   });
 
-  it("passes a reply anchor to a channel whose native endpoint only takes a message ID",()=>{
+  it("passes a reply anchor to a channel whose native endpoint only takes a message ID", () => {
     const reply = {
-      action:"thread-reply" as const,
-      resolveTarget:({target,replyTo}:{target:string;replyTo?:string})=>({target,messageId:replyTo}),
+      action: "thread-reply" as const,
+      resolveTarget: ({ target, replyTo }: { target: string; replyTo?: string }) => ({
+        target,
+        messageId: replyTo,
+      }),
     };
-    const args={target:"room",replyTo:"opaque-001"};
-    expect(resolveCliThreadAction({threading:{operations:{reply}}},"thread-reply",args)).toEqual({
-      action:"thread-reply",args:{...args,messageId:"opaque-001"},
+    const args = { target: "room", replyTo: "opaque-001" };
+    expect(
+      resolveCliThreadAction({ threading: { operations: { reply } } }, "thread-reply", args),
+    ).toEqual({
+      action: "thread-reply",
+      args: { ...args, messageId: "opaque-001" },
     });
   });
 
-  it("still calls the shipped CLI hook for adapters without an operation declaration",()=>{
-    const resolveCliActionRequest = vi.fn(()=>({action:"send" as const,args:{target:"room/123"}}));
-    const plugin = {actions:{describeMessageTool:()=>({actions:[]}),resolveCliActionRequest}};
-    expect(resolveCliThreadAction(plugin,"thread-reply",{target:"room/123"}).action).toBe("send");
+  it("still calls the shipped CLI hook for adapters without an operation declaration", () => {
+    const resolveCliActionRequest = vi.fn(() => ({
+      action: "send" as const,
+      args: { target: "room/123" },
+    }));
+    const plugin = {
+      actions: { describeMessageTool: () => ({ actions: [] }), resolveCliActionRequest },
+    };
+    expect(resolveCliThreadAction(plugin, "thread-reply", { target: "room/123" }).action).toBe(
+      "send",
+    );
     expect(resolveCliActionRequest).toHaveBeenCalledOnce();
   });
 });

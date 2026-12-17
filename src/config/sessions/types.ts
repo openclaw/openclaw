@@ -458,7 +458,7 @@ type SessionEntryCore = SessionEntryProvenance &
     subject?: string;
     topicName?: string;
     topicNameSource?: "automatic" | "explicit" | "quoted";
-    topicNameRoute?: string;
+    topicNameRoute?: string | null;
     groupChannel?: string;
     space?: string;
     ambientTranscriptWatermarks?: Record<string, AmbientTranscriptWatermark>;
@@ -476,6 +476,13 @@ export type SessionProfileInvolvement = {
   hidden: boolean;
   updatedAt: number;
   lastMention?: { generation: string; sequence: number; timestamp: number };
+};
+
+/** Room identity only: never resolved permissions or a sender. */
+export type SessionConversationScope = {
+  channel: string;
+  kind: "group" | "channel";
+  id: string;
 };
 
 export type SessionScheduledMemoryParent = {
@@ -497,13 +504,27 @@ export type SessionParticipantToolGrants = {
   grants: SessionParticipantToolGrant[];
 };
 
-export type InternalSessionEntryCore = SessionEntryCore & {
+/** Fork lineage as stored. Public entries carry only the SessionEntry fields. */
+export type InternalSessionForkSource = NonNullable<SessionEntryCore["forkSource"]> & {
+  /**
+   * Room a Gateway fork belongs to, recorded once when the fork is created. Scheduled runs it
+   * owns apply that room's tool policy, as they do in the room's own session.
+   */
+  conversationScope?: SessionConversationScope;
+};
+
+export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
+  forkSource?: InternalSessionForkSource;
   pendingFirstRunWelcome?: {
     locale: import("../../shared/control-ui-locale.js").Locale;
     agentName: string;
     cards: import("../../shared/clawhub-recommendations.js").ClawHubRecommendation[];
   };
   titleFallbackReady?: true;
+  otherThreadTitles?: Record<
+    string,
+    { topicName: string; topicNameSource?: SessionEntryCore["topicNameSource"] } | null
+  >;
   skillLibraryAuthoringPresentation?: SavedSkillPresentation;
   scheduledMemoryParent?: SessionScheduledMemoryParent;
   localWorkspaceHandoff?: {

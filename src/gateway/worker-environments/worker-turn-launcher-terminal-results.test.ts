@@ -18,18 +18,21 @@ import {
   hasNewGeneratedMediaTaskForSessionKey,
 } from "../../agents/media-generation-activity.js";
 import { runWithModelFallback } from "../../agents/model-fallback-runner.js";
+import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
 import {
   MISSING_REPLY_NOTICE_TEXT,
   MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
   resolveReplyCompletion,
 } from "../../agents/reply-completion.js";
 import { installSessionPlacementAdmissionProvider } from "../../agents/session-placement-admission.js";
+import * as promptReports from "../../agents/system-prompt-report.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { buildExternalRunFailureReply } from "../../auto-reply/reply/agent-runner-failure-reply.js";
 import { resolveAutomationReplyState } from "../../auto-reply/reply/automation-reply-payloads.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../../infra/agent-run-registry.js";
+import * as providerRuntime from "../../plugins/provider-runtime.js";
 import type { SpawnResult } from "../../process/exec.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
@@ -63,6 +66,7 @@ import * as support from "./service.test-support.js";
 import { createWorkerEnvironmentStore } from "./store.js";
 import type { WorkerTunnelHandle } from "./tunnel-contract.js";
 import { success } from "./tunnel.test-support.js";
+import * as toolAuthority from "./worker-tool-authority.js";
 import {
   WorkerTurnExecutionError,
   WorkerWorkspaceReconciliationError,
@@ -1072,6 +1076,111 @@ describe("worker turn launcher terminal results", () => {
       expect(authoredSilence).toBe(true);
       expect(resolveReplyCompletion("required", "silent").outcome).toBe("silent");
       expect(resolveReplyCompletion("result-required", "silent").outcome).toBe("missing");
+    },
+  );
+
+  it.each([
+    ["openclaw/base", "openclaw/gpt-5", true],
+    ["openclaw/gpt-5", "openclaw/base", false],
+  ] as const)(
+    "uses the final worker profile after selection changes from %s to %s",
+    async (earlierProfile, profileId, hasOverlay) => {
+      await fx.seedActivePlacement();
+      const runId = "run-worker-profile";
+      const input = fx.turn(runId);
+      Object.assign(input.config.agents.defaults, { modelProfile: earlierProfile });
+      const previous = prepareCandidateModelProfile({
+        config: input.config,
+        agentId: input.agentId,
+        provider: input.provider,
+        modelId: input.model,
+        wireModelId: input.model,
+        runtime: "openclaw",
+      });
+      expect(previous.modelProfile.resolved.profileId).toBe(earlierProfile);
+      Object.assign(input.config.agents.defaults, { modelProfile: profileId });
+      const resolveAuthority = vi.spyOn(toolAuthority, "resolveWorkerToolAuthority");
+      const contribution = vi.spyOn(providerRuntime, "resolveProviderSystemPromptContribution");
+      const reports = vi.spyOn(promptReports, "buildSystemPromptReport");
+      let systemPrompt = "";
+      try {
+        const environments = environmentForTunnel({
+          startTunnel: vi.fn(async () =>
+            fx.createWorkerTurnTunnel({
+              launchTurn: async (request) => {
+                request.onDispatchReady?.();
+                systemPrompt = request.plan.assignment.systemPrompt ?? "";
+                const leaf = await (
+                  await fx.openSessionManager()
+                ).appendMessageAsync(completedWorkerMessage());
+                return fx.acknowledgeCompletedWorkerTurn(request.turnClaim, leaf);
+              },
+              reconcileWorkspace: fx.reconcileUnchangedLocalWorkspace,
+            }),
+          ),
+        });
+        const provider = fx.createWorkerSessionTurnPlacementProvider({
+          environments,
+          placements: fx.placements,
+        });
+        const result = await provider.executeTurn(
+          runIdentity(runId),
+          { ...input, preparedModelProfile: previous },
+          localResult,
+        );
+        expect(resolveAuthority).toHaveBeenCalledOnce();
+        const resolved = resolveAuthority.mock.results[0];
+        assert(resolved?.type === "return");
+        const { modelProfile } = await resolved.value;
+        expect(modelProfile).not.toBe(previous.modelProfile);
+        expect(modelProfile.resolved.profileId).toBe(profileId);
+        expect(contribution.mock.calls.length).toBeGreaterThan(0);
+        for (const [call] of contribution.mock.calls) {
+          expect(call.modelProfile).toBe(modelProfile);
+        }
+        const reportCalls = reports.mock.calls.filter(([call]) => call.sessionId === fx.SESSION_ID);
+        expect(reportCalls.length).toBeGreaterThan(0);
+        for (const [call] of reportCalls) {
+          expect(call.modelProfile).toBe(modelProfile);
+        }
+        const report = result.meta.systemPromptReport;
+        expect(report).toMatchObject({
+          source: "run",
+          sessionId: fx.SESSION_ID,
+          modelProfile: {
+            status: "resolved",
+            profileId,
+            selectionSource: "defaults-explicit",
+            ancestry: (hasOverlay ? ["openclaw/base", "openclaw/gpt-5"] : ["openclaw/base"]).map(
+              (id) => ({ profileId: id }),
+            ),
+          },
+        });
+        assert(report?.modelProfile?.status === "resolved");
+        expect(
+          report.modelProfile.origins.some(
+            (origin) =>
+              origin.field === "/behavior/chat/prompt/instructions" &&
+              origin.profileId === "openclaw/gpt-5",
+          ),
+        ).toBe(hasOverlay);
+        expect(systemPrompt.length).toBeGreaterThan(0);
+        expect(systemPrompt.includes("<persona_latch>")).toBe(hasOverlay);
+        for (const metadata of [
+          "openclaw/base",
+          "openclaw/gpt-5",
+          "defaults-explicit",
+          "modelProfile",
+          "/behavior/chat/prompt/instructions",
+        ]) {
+          expect(systemPrompt).not.toContain(metadata);
+        }
+        expect(JSON.stringify(report?.modelProfile)).not.toContain("<persona_latch>");
+      } finally {
+        resolveAuthority.mockRestore();
+        contribution.mockRestore();
+        reports.mockRestore();
+      }
     },
   );
 

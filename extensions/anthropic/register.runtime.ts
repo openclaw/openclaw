@@ -546,6 +546,8 @@ export function buildAnthropicProvider(): ProviderPlugin {
           classifyAnthropicFailoverDescriptor(code)),
     resolveThinkingProfile,
     resolveModelProfileClasses,
+    resolveRequestOutputTokens: (model, _options, transportLimit) =>
+      model.api === "anthropic-messages" ? transportLimit : undefined,
     wrapStreamFn: (ctx) => {
       const loadStream = createLazyRuntimeSurface(loadStreamRuntime, (runtime) =>
         runtime.wrapAnthropicProviderStream(ctx),

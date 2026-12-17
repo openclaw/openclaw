@@ -61,7 +61,7 @@ export function resolveAnthropicMessagesMaxTokens(params: {
 export function resolveAnthropicTransportOptions(
   model: Model<"anthropic-messages">,
   options: AnthropicTransportOptions | undefined,
-  apiKey: string,
+  apiKey?: string,
 ): AnthropicTransportOptions {
   const baseMaxTokens = resolveAnthropicMessagesMaxTokens({
     modelContextWindow: model.contextWindow,

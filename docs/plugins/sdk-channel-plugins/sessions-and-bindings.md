@@ -46,6 +46,34 @@ Owner-derived heartbeat routes pass `deliveryPurpose: "heartbeat-owner"` to this
 resolver. Plugins can use it to resolve missing operator delivery context without
 relaxing destination requirements for other outbound callers.
 
+## Private thread titles
+
+When bot accounts share a session, pass `threadTitleFor` with `channel`, `accountId`,
+`peerId` and `threadId` to `getSessionEntryAsync`. Use the native chat ID from
+`route.peer.id` for `peerId`. A delivery target such as `telegram:456:topic:77`
+already includes the thread. Its peer is `456` and its thread is `77`.
+
+If the saved title belongs to a different conversation or its owner is unknown,
+the result omits the topic name, its source and any matching display name.
+Changing the delivery account does not transfer ownership of a saved title.
+A separate local label stays available. Saving a label through a scoped view
+keeps the session's active topic and the other accounts' titles intact.
+
+Patch `topicName` to override a topic title locally. Set it to `undefined` to
+remove the override. Telegram keeps its own title, which can reappear on the
+next message to the same bot. If the patch also switches `delivery`, the change
+applies to the selected account even when both accounts have the same title.
+A private title is explicit unless you supply a different `topicNameSource`.
+This keeps a chosen name such as `New Thread` safe from automatic naming.
+
+The SDK includes `topicNameRoute` with a private title, or `null` when its
+owner is unknown. Saving that view preserves the stored private titles.
+For an intentional edit, send a patch with `topicName` and omit the read-only
+`topicNameRoute`. You can include `sessionId`, `updatedAt` and `delivery` in
+the same patch. The same rule applies to `upsertSessionEntry`. To clear a
+title, include `topicName: undefined` and omit `topicNameRoute`. Use
+`recordSessionMetaFromInbound` with the conversation owner for native title updates.
+
 ## Conversation route ownership
 
 Implement `messaging.prepareConversationRouteOwnersAsync(...)` when generic route
@@ -170,8 +198,9 @@ session copy, history cut, visible three-message recap, and literal outbound
 delivery. Reuse the session fork service; do not create a second transcript-copy
 engine or treat the child as an ACP session or subagent.
 
-The plugin qualifies the native source before the copy, then returns a
-create(targetSessionKey) operation. Create the sibling in the same parent
+The plugin qualifies the native source before the copy. Use `params.channelContext`
+for channel-owned facts when a reply ID alone does not establish a thread.
+Return a `create(targetSessionKey)` operation. Create the sibling in the same parent
 audience, bind its observed identity to that ordinary session through the
 existing binding service, and return the committed binding. The optional
 url is a continuation link, not an invitation; notice explains an explicit

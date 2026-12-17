@@ -428,9 +428,8 @@ async function deliverOwedNoticeAfterRestart(params: {
   createdActor?: InternalSessionEntry["createdActor"];
   requesterOperatorSource?: QueuedOperatorRecoverySource;
   context: GatewayRequestContext;
-  sessionKey?: string;
 }): Promise<WokenAs | undefined> {
-  const { sessionKey = "agent:main:dashboard:settled-requester" } = params;
+  const sessionKey = "agent:main:dashboard:settled-requester";
   const target = {
     agentId: "main",
     physicalAgentId: "main",

@@ -138,6 +138,83 @@ it("discovers Llama beside managed llama.cpp without changing its ownership or d
   );
 });
 
+it("refreshes Llama size for the same model and drops stale unloaded counts", async () => {
+  const app = appProvider();
+  const prepare = expectDefined(app.prepareDynamicModel, "dynamic model hook");
+  let status = "loaded";
+  const probes: string[] = [];
+  await withApp(
+    ({ url }) => {
+      if (url === "/models") {
+        return {
+          data: [
+            {
+              id: modelId,
+              status: { value: status },
+              meta: { n_params: status === "sleeping" ? 70_000_000_000 : 596_049_920 },
+            },
+          ],
+        };
+      }
+      if (url?.startsWith("/props")) {
+        probes.push(status);
+        return props;
+      }
+      return {};
+    },
+    async (baseUrl) => {
+      const providerConfig = { baseUrl, models: [], apiKey: "llama-app-local" };
+      const config: OpenClawConfig = {
+        models: {
+          providers: {
+            "llama-app": providerConfig,
+            "llama-cpp": {
+              baseUrl: "http://127.0.0.1:19432/v1",
+              models: [],
+              localService: { command: "/managed/llama-server" },
+            },
+          },
+        },
+      };
+      const snapshot = structuredClone(config);
+      for (const [value, expected] of [
+        ["loaded", 596_049_920],
+        ["unloaded", undefined],
+        ["sleeping", 70_000_000_000],
+      ] as const) {
+        status = value;
+        const listing = await catalog(app, config, "llama-app-local");
+        const model = await prepare({
+          config,
+          provider: "llama-app",
+          modelId,
+          modelRegistry: {} as never,
+          providerConfig,
+        });
+        expect(listing).toMatchObject({
+          provider: { baseUrl: baseUrl + "/v1", models: [{ id: modelId }] },
+        });
+        expect(model).toMatchObject({
+          provider: "llama-app",
+          id: modelId,
+          api: "openai-completions",
+          baseUrl: baseUrl + "/v1",
+        });
+        const row = listing && "provider" in listing ? listing.provider.models[0] : undefined;
+        for (const current of [row, model]) {
+          if (expected === undefined) {
+            expect(current).not.toHaveProperty("parameterCount");
+          } else {
+            expect(current).toHaveProperty("parameterCount", expected);
+          }
+        }
+      }
+      expect(config).toEqual(snapshot);
+      expect(probes).toEqual(["loaded", "loaded", "sleeping", "sleeping"]);
+    },
+  );
+});
+
 it("resolves Llama runtime SecretRefs without reading llama.cpp credentials and honors explicit private-network denial", async () => {
   vi.stubEnv("LLAMA_APP_TEST_KEY", "app-key");
   const app = appProvider();

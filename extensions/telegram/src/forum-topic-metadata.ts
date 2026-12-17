@@ -1,5 +1,6 @@
 import type { Message } from "grammy/types";
 import {
+  type TelegramTopicCacheScope,
   getTopicMetadata,
   recordTopicCreation,
   topicControlMetadata,
@@ -25,11 +26,12 @@ function resolveTopicControl(msg: Message) {
 export async function resolveTelegramForumTopicMetadata(params: {
   msg: Message;
   threadId: number;
-  scope: string;
+  scope: TelegramTopicCacheScope;
   observation?: "observe";
 }) {
   const { msg, threadId, scope } = params;
   const chatId = msg.chat.id;
+  const direct = msg.chat.type === "private";
   const recordCreation = (
     creation: NonNullable<Message["forum_topic_created"]>,
     creatorUserId?: number,
@@ -39,29 +41,39 @@ export async function resolveTelegramForumTopicMetadata(params: {
       chatId,
       threadId,
       {
-        name: creation.name,
-        nameSource: quoted ? "quoted" : creation.is_name_implicit ? "automatic" : "created",
+        name: quoted && creation.is_name_implicit ? undefined : creation.name,
+        nameSource: quoted
+          ? "quoted"
+          : !creation.is_name_implicit
+            ? "created"
+            : direct
+              ? "automatic"
+              : "forum-implicit",
         creatorUserId,
         iconColor: creation.icon_color,
         iconCustomEmojiId: creation.icon_custom_emoji_id,
       },
       scope,
+      "inbound",
     );
   const created = msg.forum_topic_created;
   if (created?.name) {
     await recordCreation(created, msg.from?.id);
   }
   const reply = msg.reply_to_message;
-  const replyCreated = reply?.forum_topic_created;
+  const replyCreated =
+    reply?.message_id === threadId && reply.chat.id === chatId
+      ? reply.forum_topic_created
+      : undefined;
   const historicalImplicit = replyCreated?.is_name_implicit === true;
   const current = replyCreated
     ? await getTopicMetadata(chatId, threadId, scope, params.observation)
     : undefined;
   let topic = current;
-  if (reply && replyCreated?.name && !historicalImplicit) {
-    const creator = reply.message_id === threadId ? reply.from?.id : undefined;
+  if (reply && replyCreated?.name && !(direct && historicalImplicit)) {
+    const creator = reply.from?.id;
     if (!current?.name || (current.creatorUserId === undefined && creator !== undefined)) {
-      await recordCreation(replyCreated, creator, msg.chat.type === "private");
+      await recordCreation(replyCreated, creator, true);
       topic = undefined;
     }
   }
@@ -78,9 +90,16 @@ export async function resolveTelegramForumTopicMetadata(params: {
   }
 
   topic ??= await getTopicMetadata(chatId, threadId, scope, params.observation);
+  const source = topic?.nameSource;
+  const nameSource =
+    source === "forum-implicit"
+      ? ("automatic" as const)
+      : !direct && source === "automatic"
+        ? undefined
+        : source;
   return {
     topicName: topic?.name,
-    nameSource: topic?.nameSource ?? (historicalImplicit ? ("quoted" as const) : undefined),
+    nameSource: historicalImplicit && !topic?.name ? ("quoted" as const) : nameSource,
     creatorUserId: topic?.creatorUserId,
   };
 }

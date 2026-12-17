@@ -23,12 +23,6 @@ quotes, notification flags, account state, ingress inspection and payload
 encoding, lane keys, non-retryable predicates, optional supersede
 authorization, and platform-specific side effects.
 
-If a native parameter can override `threadId`, expose your transport's parser
-as `threading.readDeliveryThreadId(args)`. Core uses that selection when
-checking the destination of a send, poll, sticker, file upload, or thread
-reply. Return `undefined` when no explicit ID is present. Keep automatic
-replies in `threading.resolveAutoThreadId`.
-
 ## Durable ingress monitors
 
 Use `createChannelIngressMonitor(...)` when a channel must persist accepted
@@ -515,6 +509,9 @@ Once the queue owns a delivery with completion retention, it must record the
 start of the send before calling the platform. If this write fails, the
 delivery stays pending so recovery can retry without a false success receipt.
 These durable helpers do not accept `durability: "disabled"`.
+
+Pass `signal` to cancel a durable send. Both helpers still accept the deprecated
+`abortSignal` option. If you pass both, only `signal` controls cancellation.
 
 `sendDurableMessageBatch(...)` returns one explicit outcome:
 

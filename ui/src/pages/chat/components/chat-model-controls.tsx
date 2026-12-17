@@ -464,6 +464,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         props.selectedSession.placement.inference === "worker"
       ) &&
       hasNoConnectedChatModel(props.modelCatalog, props.modelAuthStatusResult);
+    const modelSettingsPending = props.modelSwitching || props.modelSettingsPending;
     const thinking = resolveChatThinkingSelectState({
       catalog: props.modelCatalog,
       defaults: props.thinkingDefaults,
@@ -475,7 +476,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
     const presentedFastMode = props.fastModeDisplay
       ? { ...currentFastMode, ...props.fastModeDisplay }
       : currentFastMode;
-    const fastMode = props.modelSwitching
+    const fastMode = modelSettingsPending
       ? { ...presentedFastMode, disabled: true }
       : presentedFastMode;
     const catalogTriggerStatus =
@@ -502,7 +503,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       !retired &&
       (catalogState.status === "loading" || catalogState.status === "idle") &&
       props.sessionRowCurrent &&
-      !props.modelSwitching &&
+      !modelSettingsPending &&
       props.selectedSession?.thinkingLevels?.length &&
       (thinking.selection.kind === "anchored" ||
         thinking.defaultOnly ||
@@ -510,7 +511,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
     const busy = props.sending || Boolean(props.activeRunId) || props.stream !== null;
     const modelControlsDisabled =
       !props.connected || props.modelSwitching || !props.gatewayAvailable;
-    const commonDisabled = modelControlsDisabled || props.loading;
+    const commonDisabled = modelControlsDisabled || modelSettingsPending || props.loading;
     const effortMutationDisabled = Boolean(props.effortMutationDisabledReason);
     const modelDisabled = modelControlsDisabled || Boolean(props.modelMutationDisabledReason);
     const thinkingSelectable =
@@ -530,7 +531,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       triggerRuntime,
     );
     const effectiveAccessProgram =
-      !retired && !uninitialized && !props.modelSwitching
+      !retired && !uninitialized && !modelSettingsPending
         ? accessProgramModel?.cyberAccessProgramDefault
         : undefined;
     const accessPrograms =
@@ -539,7 +540,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       catalogState.status === "ready" &&
       !retired &&
       !uninitialized &&
-      !props.modelSwitching
+      !modelSettingsPending
         ? accessProgramModel?.availableAccessPrograms?.cyber
         : undefined;
     const daybreak = resolveDaybreakAccessProgram(
