@@ -100,7 +100,9 @@ export function normalizeMessageActionInput(params: {
 
   // A native channel ID can outrank the generic destination. Resolve it
   // before removing the legacy fields so binding and dispatch cannot diverge.
-  const nativeChannel = facts?.preferChannelId ? normalizeOptionalString(normalizedArgs.channelId) : undefined;
+  const nativeChannel = facts?.preferChannelId
+    ? normalizeOptionalString(normalizedArgs.channelId)
+    : undefined;
   if (nativeChannel) {
     normalizedArgs.target = nativeChannel;
   }

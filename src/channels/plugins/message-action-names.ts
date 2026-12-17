@@ -49,7 +49,11 @@ const GUARDED_ACTION = {
   crossContext: "guard",
 } as const;
 const BOUND_THREAD_ACTION = { ...GUARDED_ACTION, bindThreadAccount: true } as const;
-const THREAD_CREATE = { ...BOUND_THREAD_ACTION, threadTarget: "parent", preferChannelId: true } as const;
+const THREAD_CREATE = {
+  ...BOUND_THREAD_ACTION,
+  threadTarget: "parent",
+  preferChannelId: true,
+} as const;
 const THREAD_CONTROL = { ...BOUND_THREAD_ACTION, threadTarget: "explicit" } as const;
 const TARGETED_ACTION = { ...NO_CONVERSATION_READ, targetMode: "to" } as const;
 const CHANNEL_TARGETED_ACTION = { ...NO_CONVERSATION_READ, targetMode: "channelId" } as const;

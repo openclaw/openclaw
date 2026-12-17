@@ -82,7 +82,10 @@ describe("normalizeMessageActionInput", () => {
     (action) => {
       for (const channel of [{ channelId: "C2" }, { channel_id: "C2" }]) {
         for (const destination of [{ to: "C1" }, { target: "C1" }]) {
-          const result = normalizeMessageActionInput({ action, args: { ...destination, ...channel } });
+          const result = normalizeMessageActionInput({
+            action,
+            args: { ...destination, ...channel },
+          });
           expect(result).toMatchObject({ target: "C2", to: "C2" });
           expect(result).not.toHaveProperty("channelId");
           expect(result).not.toHaveProperty("channel_id");

@@ -589,7 +589,12 @@ describe("gateway send conversation ownership", () => {
               agentId: "qa",
               idempotencyKey: `native-destination-${accountId ?? "bound"}`,
               ...(accountId ? { accountId } : {}),
-              params: { to: "-1001", channelId: "-1002", name: "Builds", ...(action === "topic-edit" ? {threadId: "77"} : {}) },
+              params: {
+                to: "-1001",
+                channelId: "-1002",
+                name: "Builds",
+                ...(action === "topic-edit" ? { threadId: "77" } : {}),
+              },
             },
             directCliClient(),
             context,
