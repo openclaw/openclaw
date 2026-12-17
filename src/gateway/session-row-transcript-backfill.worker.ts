@@ -19,7 +19,7 @@ import {
 import { transcriptEventReadBytesSql } from "../config/sessions/session-transcript-read-bytes.js";
 import { transcriptPredicateSql } from "../config/sessions/transcript-payload.js";
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
-import { readSessionTranscriptTerminalModel } from "../sessions/transcript-terminal-model.js";
+import { readSessionTranscriptTerminalModelFromTail } from "../sessions/transcript-terminal-model.js";
 import type { OpenClawAgentDatabase } from "../state/openclaw-agent-db-contract.js";
 import { projectSessionDisplayMessage } from "./session-display-projection.js";
 import type { SessionRowTranscriptReadParams } from "./session-row-transcript-backfill.types.js";
@@ -119,19 +119,21 @@ export function readSessionRowTranscriptFieldsInDatabase(
           offset: 0,
         };
         const tail = readSessionTranscriptBoundedMessageTailPageFromProjection(projection, options);
-        const terminalEvent = tail.newestContiguousEventCount
-          ? tail.events.at(-1)?.event
-          : tail.totalMessages
-            ? readSessionTranscriptBoundedMessageTailPageFromProjection(projection, {
-                maxMessages: 1,
+        const terminalTail =
+          tail.newestContiguousEventCount >= Math.min(8, tail.totalMessages)
+            ? tail
+            : readSessionTranscriptBoundedMessageTailPageFromProjection(projection, {
+                maxMessages: 8,
                 maxBytes: SESSION_ROW_TRANSCRIPT_TERMINAL_MAX_BYTES,
                 offset: 0,
-              }).events[0]?.event
-            : undefined;
+              });
         const fields: SessionRowTranscriptProjection = {
           ...EMPTY_SESSION_ROW_TRANSCRIPT_PROJECTION,
           hasMessages: tail.totalMessages > 0,
-          terminalModel: readSessionTranscriptTerminalModel(terminalEvent),
+          terminalModel: readSessionTranscriptTerminalModelFromTail(
+            terminalTail.events,
+            Math.min(8, terminalTail.newestContiguousEventCount),
+          ),
           indexedSeq: projection.state.indexedSeq < 0 ? null : projection.state.indexedSeq,
         };
         const events = readSessionRowPreviewEventsFromProjection(projection, tail, options);
