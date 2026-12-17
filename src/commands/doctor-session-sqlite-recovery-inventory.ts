@@ -337,8 +337,6 @@ export function collectRecoveryInventory(params: {
       )
     ) {
       classify("protected", "awaiting-later-completed-update");
-    } else if (!runOutcome && refs.some((ref) => isRecoveryDestinationReplaced(ref))) {
-      classify("protected", "destination-replaced");
     } else if (refs.some(({ move }) => !move.artifact)) {
       classify("verification-required", "historical-manifest-without-import-proof");
     } else if (
@@ -373,6 +371,8 @@ export function collectRecoveryInventory(params: {
       )
     ) {
       classify("blocked", "unexpectedly-missing-artifact");
+    } else if (!runOutcome && refs.some((ref) => isRecoveryDestinationReplaced(ref))) {
+      classify("protected", "destination-replaced");
     } else if (refs.some(({ move }) => move.artifact?.disposal.state === "pending-disposal")) {
       item.reason = "resume-pending-disposal";
     }

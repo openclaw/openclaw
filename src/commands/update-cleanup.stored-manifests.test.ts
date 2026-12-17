@@ -196,6 +196,23 @@ it("does not offer originals whose destination database was replaced after the m
   expect(archives.filter((file) => fs.existsSync(file))).toEqual(archives);
 });
 
+it("still blocks a changed original whose destination was also replaced", async () => {
+  let stored!: ReturnType<typeof storedManifest>;
+  const report = await storedInstall((destinations, completedAt) => {
+    stored = storedManifest(destinations, completedAt);
+    const replaced = destinations[0]!;
+    fs.copyFileSync(replaced, `${replaced}.next`);
+    fs.renameSync(`${replaced}.next`, replaced);
+    fs.appendFileSync(stored.manifest.targets[0]!.completedMoves[0]!.archivePath, "changed");
+  });
+  const archive = stored.manifest.targets[0]!.completedMoves[0]!.archivePath;
+  expect(outcomes(report, [archive])[0]!.slice(0, 2)).toEqual([
+    "blocked",
+    "artifact-metadata-changed",
+  ]);
+  expect(fs.existsSync(archive)).toBe(true);
+});
+
 it("keeps originals whose stored manifest records an empty destination inode", async () => {
   let stored!: ReturnType<typeof storedManifest>;
   const report = await storedInstall((destinations, completedAt) => {
