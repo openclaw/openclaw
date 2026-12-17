@@ -19,7 +19,7 @@ export {
   shouldSpawnWithShell,
   type SpawnResult,
 } from "../process/exec.js";
-export { spawnProcess } from "../process/spawn-utils.js";
+export { spawnRetainedProcess } from "../process/spawn-utils.js";
 export { withCommandProcessScope } from "../process/exec-spawn.js";
 export { prepareOomScoreAdjustedSpawn, spawnOomScoreAdjusted } from "../process/linux-oom-score.js";
 export type { OomScoreAdjustedSpawn, OomWrapOptions } from "../process/linux-oom-score.js";

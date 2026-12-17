@@ -3,7 +3,7 @@ import type {
   AgentHarnessV2,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { finiteSecondsToTimerSafeMilliseconds } from "openclaw/plugin-sdk/number-runtime";
-import { spawnProcess } from "openclaw/plugin-sdk/process-runtime";
+import { spawnRetainedProcess } from "openclaw/plugin-sdk/process-runtime";
 import type { OpenClawPluginApi, OpenClawPluginServiceContext } from "../runtime-api.js";
 import { renderAgentCommand } from "./command-line.js";
 import { resolveAcpxPluginConfig } from "./config.js";
@@ -149,7 +149,7 @@ function agentInspectionOptions(
   const config = resolveAcpxPluginConfig({ rawConfig, workspaceDir });
   return {
     agentCommand,
-    launchProcess: spawnProcess,
+    launchProcess: spawnRetainedProcess,
     cwd: workspaceDir ?? config.cwd,
     signal,
     agentProcessEnvAllow: config.agentProcessEnvAllow,

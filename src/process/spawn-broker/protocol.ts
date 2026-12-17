@@ -28,7 +28,7 @@ export function childCapacityError(
     return `Spawn broker child capacity exceeded (${MAX_OWNED_CHILDREN}); close running processes before retrying`;
   }
   if (admission === "mcp" && mcp >= MAX_MCP_CHILDREN) {
-    return `Spawn broker MCP child capacity exceeded (${MAX_MCP_CHILDREN}); close unused MCP sessions before retrying`;
+    return `Spawn broker retained child capacity exceeded (${MAX_MCP_CHILDREN}); close unused MCP or ACP sessions before retrying`;
   }
   return undefined;
 }

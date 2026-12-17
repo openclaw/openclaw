@@ -147,8 +147,10 @@ requires [`uv`/`uvx`](https://docs.astral.sh/uv/getting-started/installation/).
 - Retained stdio MCP children do not consume the spawn broker's 256 concurrent
   startup slots once their startup handoff completes. Ordinary commands can
   continue starting while session servers stay alive. The broker also limits
-  pending and retained children to 512 total, with at most 448 MCP children,
-  leaving 64 slots available to ordinary commands. Both host and worker enforce
+  pending and retained children to 512 total, with at most 448 retained
+  children shared by MCP servers and bundled ACP agents, probes and terminals,
+  leaving 64 slots available to ordinary commands. Closing unused MCP or ACP
+  sessions releases retained capacity. Both host and worker enforce
   these limits; capacity errors direct you to close unused sessions or running
   processes before retrying. Reservations last until process cleanup settles.
   Unconfirmed launch outcomes keep their reservations across broker restarts;
