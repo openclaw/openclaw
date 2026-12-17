@@ -439,16 +439,24 @@ it("re-answers a durable callback after a new bot loses the prior admission stat
   }
 });
 
-it.each(["hello", "/status"])(
-  "distinguishes a private reply from a topic with the same ID for %s",
-  async (text) => {
+it.each([
+  ["hello", false],
+  ["/status", false],
+  ["hello", true],
+  ["/status", true],
+] as const)(
+  "distinguishes a private reply from a topic with the same ID for %s with agent override %s",
+  async (text, override) => {
     const binding = (agentId: string, id: string) => ({
       agentId,
       match: { channel: "telegram", peer: { kind: "direct" as const, id } },
     });
-    const bot = await configuredBot(openUnstreamed, {
+    const bot = await configuredBot({
+      ...openUnstreamed,
+      ...(override && { direct: { [chat.id]: { topics: { "77": { agentId: "support" } } } } }),
+    }, {
       commands: { native: true },
-      agents: { ownership: "explicit", entries: { main: {}, ops: {} } },
+      agents: { ownership: "explicit", entries: { main: {}, ops: {}, support: {} } },
       bindings: [binding("main", String(chat.id)), binding("ops", `${chat.id}:topic:77`)],
     });
     for (const topic of [false, true]) {
@@ -463,8 +471,8 @@ it.each(["hello", "/status"])(
       });
     }
     expect(harness.replySpy.mock.calls.map(([ctx]) => ctx.SessionKey)).toEqual([
-      "agent:main:main",
-      `agent:ops:main:thread:${chat.id}:77`,
+      override ? "agent:support:main" : "agent:main:main",
+      `agent:${override ? "support" : "ops"}:main:thread:${chat.id}:77`,
     ]);
   },
 );

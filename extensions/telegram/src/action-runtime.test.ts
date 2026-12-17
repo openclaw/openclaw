@@ -9,6 +9,7 @@ import {
   resetPluginRuntimeStateForTest,
   setActivePluginRegistry,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { captureEnv } from "openclaw/plugin-sdk/test-env";
 import { awaitGateBeforeSettlement, withinTest } from "openclaw/plugin-sdk/test-fixtures";
@@ -691,10 +692,19 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(dm.resolve({ target: "12345:7" })).toMatchObject({ target: "12345:topic:7" });
   });
 
-  it.each(["-100123", "456"])(
-    "lists an explicitly owned topic without a channel-wide owner for %s",
-    async (parent) => {
-      cfg.agents = { ownership: "explicit", entries: { main: {}, invoices: {} } };
+  it.each([
+    ["-100123", false],
+    ["456", false],
+    ["-100123", true],
+    ["456", true],
+  ] as const)(
+    "lists an explicitly owned topic without a channel-wide binding for %s with system owner %s",
+    async (parent, systemOwner) => {
+      cfg.agents = {
+        ownership: "explicit",
+        entries: { main: {}, invoices: {} },
+        ...(systemOwner && { defaults: { systemAgent: { agentId: "main" } } }),
+      };
       const accountId = "staff";
       const agentId = "invoices";
       const chat = { topics: { "7": { agentId } } };
@@ -707,7 +717,18 @@ describe("Telegram registered action authority and input contracts", () => {
         resolveStorePath(cfg.session?.store, { agentId }),
         accountId,
       );
-      await updateTopicMetadata(parent, 7, { name: "Invoices" }, scope, "edit", "observe");
+      await updateTopicMetadata(parent, 7, { name: systemOwner ? "Old name" : "Invoices" }, scope, "edit", "observe");
+      if (systemOwner) {
+        cfg.channels!.telegram!.actions = { editForumTopic: true };
+        await invoke("topic-edit", { chatId: parent, threadId: 7, name: "Invoices" }, { accountId });
+        expect(requests).toEqual([{
+          method: "editForumTopic",
+          fields: { chat_id: parent, message_thread_id: 7, name: "Invoices" },
+        }]);
+        resetTelegramTopicNameCacheForTest();
+        resetPluginStateStoreForTests();
+        expect((await getTopicMetadata(parent, 7, scope))?.name).toBe("Old name");
+      }
       const page = await prepareTelegramThreadListing({
         cfg,
         accountId,
@@ -718,7 +739,10 @@ describe("Telegram registered action authority and input contracts", () => {
       expect(page.entries).toEqual([
         { id: `${parent}:topic:7`, kind: parent === "456" ? "user" : "group", name: "Invoices" },
       ]);
-      expect(requests.map(({ method }) => method)).toEqual(parent === "456" ? [] : ["getChat"]);
+      expect(requests.map(({ method }) => method)).toEqual([
+        ...(systemOwner ? ["editForumTopic"] : []),
+        ...(parent === "456" ? [] : ["getChat"]),
+      ]);
       if (parent === "456") {
         const current = await invoke(
           "thread-list",

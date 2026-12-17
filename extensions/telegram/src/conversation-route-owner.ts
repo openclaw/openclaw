@@ -7,6 +7,7 @@ import { resolveThreadBindingSpawnPolicy } from "openclaw/plugin-sdk/conversatio
 import type { ChannelMessagingAdapter } from "openclaw/plugin-sdk/core";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { hasTelegramAccountConfig, mergeTelegramAccountConfig } from "./account-config.js";
+import { isAgentSelectionRequired } from "./account-owner.js";
 import { readTelegramThreadId } from "./action-params.js";
 import { resolveTelegramAutoThreadId } from "./action-threading.js";
 import { TELEGRAM_GENERAL_TOPIC_ID } from "./bot/helpers.js";
@@ -88,7 +89,7 @@ export async function prepareTelegramConversationRouteOwnersAsync(
     } catch (error) {
       // A multi-agent directory can mix owned and unassigned topics. Reject
       // just the unassigned candidate before batching the binding inspections.
-      if (error instanceof Error && "code" in error && error.code === "AGENT_SELECTION_REQUIRED") {
+      if (isAgentSelectionRequired(error)) {
         return null;
       }
       throw error;
