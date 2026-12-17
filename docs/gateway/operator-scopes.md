@@ -35,7 +35,7 @@ require the `node` role.
 | `operator.sessions.read`  | Read visible sessions, history, and session metadata without general Gateway read access.                                                         | none                                                                   |
 | `operator.sessions.write` | Read visible sessions, organize owned sessions, and start or continue the authenticated person's own work.                                        | `operator.sessions.read`                                               |
 | `operator.write`          | Mutating operator actions: sending messages, invoking tools, updating talk/voice settings, node command relay.                                    | `operator.read`, both session scopes, `operator.cron`, `operator.talk` |
-| `operator.cron`           | Manage owned automations in the Control UI; create conversation-owned automations through an authenticated agent turn. Not global administration. | none                                                                   |
+| `operator.cron` | Conversation-scoped automation access through an authenticated agent turn. Not direct human mutation or global administration. | none |
 | `operator.admin`          | Administrative access: config mutation, updates, native hooks, reserved namespaces, and high-risk approvals.                                      | every `operator.*` scope                                               |
 | `operator.pairing`        | Device and node pairing management: list, approve, reject, remove, rotate, revoke.                                                                | none                                                                   |
 | `operator.approvals`      | Approval APIs, with an own-request restriction for invited session access.                                                                        | none                                                                   |
@@ -62,9 +62,11 @@ with `raw` and `parsed` set to `null`.
 ### Automations
 
 `operator.cron` lets a fresh authenticated conversation turn create automations
-and manage jobs owned by that conversation and account. In the Control UI, a
-person with `operator.cron` can edit, pause, run, or delete their own
-automations; other people's automations stay read-only. It does not make the
+and manage jobs owned by that conversation and account. Editing, pausing,
+running, deleting, or changing scratch of your own automations through the
+Control UI, CLI, or Gateway API requires `operator.write` in both your role and
+your paired device grant; `operator.read`, `operator.cron`, or ownership alone
+is not enough. Other people's automations stay read-only without `operator.admin`. `operator.cron` does not make the
 requester a Gateway owner. Combine it with `operator.sessions.write` to also
 start conversations. Read-only and session-only scopes do not imply
 `operator.cron`.
@@ -400,7 +402,9 @@ participant can use (such as `openclaw`) is refused with
 `participation.status: "not_grantable"`. A tool another policy denies keeps
 that refusal. When the invitation is the only reason a listed tool is refused,
 the call is held and the session creator gets an access request in connected
-approval clients, showing the participant, tool, and arguments. Only the
+approval clients, showing the participant, tool, and arguments. The
+participant's turn tells the agent to make such calls rather than refuse them
+in advance. Only the
 creator can answer. Requests are not sent to chat channels or push
 notifications. Tools reached through tool search or `dispatch_action` are
 refused rather than held.
@@ -429,6 +433,28 @@ They are not copied to forks, and reinviting does not restore them.
 Removing membership or lowering it below `send` blocks new participant work;
 re-adding it does not revive cancelled input. Narrowing invitation tools or
 permission narrows retained work; widening does not.
+
+To keep a participant's grants beyond the session, a role administrator can
+select **Make permanent…** in People. If the participant is the only person
+explicitly assigned a role that is neither the default nor a GitHub login
+mapping target, **Add to their role** adds the tools to that role with
+`config.patch`. Otherwise the dialog copies the role for that person and
+assigns it with `users.setRole`, which reconnects them. The tools go into
+`sessions.invitedTools`, or `sessions.invitedAlsoAllow` when the role uses
+default tools. The dialog then removes the session grants with
+`session.members.revokeToolGrant` and `coveredByRole: true`, which does not
+stop running work. A failed step is reported and retried alone.
+`session.members.listEvidence` offers the `makePermanent` grant action only to
+viewers who can call `config.patch` and `users.setRole`.
+
+Participant turns use Code Mode only when the agent's
+[Code Mode executor](/tools/code-mode/executors) is QuickJS and available;
+under `node`, they run without Code Mode. Each tool call from a QuickJS cell is
+checked like a direct call. `catalog.search` needs `tool_search`, `API.read`
+needs `tool_describe`, and `skills.list` needs `skills_search`. `store` and
+`load` return a refusal, and a participant's `wait` cannot resume another
+turn's cell. The **Remote access** page names agents whose guests would run
+without Code Mode, and administrators can switch them to QuickJS there.
 
 ### Project grants
 
@@ -608,7 +634,9 @@ Creating an OpenClaw ID invite for the role, or changing a member to it, fails
 with `sandbox_unavailable` unless every allowed agent has a reachable Docker or
 Podman backend and sandbox image. The **Access** page disables unready roles;
 **Ask OpenClaw to set it up** starts a setup chat, then choose **Check again**.
-SSH and plugin backends do not block. `openclaw doctor` reports a missing
+SSH and plugin backends do not block. An advisory notice names agents whose
+guests would run without Code Mode; **Turn on for guests…** shows the config
+change and rechecks readiness after saving. `openclaw doctor` reports a missing
 engine or image for existing members and offers to build the default image.
 
 The requirement is recorded before a session first runs, follows forks,

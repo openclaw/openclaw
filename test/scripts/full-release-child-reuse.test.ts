@@ -966,6 +966,40 @@ else {
     ).toBeNull();
   });
 
+  it.each([7, 180])(
+    "honors the pinned waiver retry budget for a %is quota wait",
+    async (seconds) => {
+      const data = await fixture();
+      vi.useFakeTimers();
+      const start = Date.now();
+      const github = vi.fn(data.deps.github).mockRejectedValueOnce(
+        Object.assign(new Error("HTTP 429"), {
+          stdout: `HTTP/2 429\r\nRetry-After: ${seconds}\r\n\r\n{}`,
+        }),
+      );
+      const pin = `contents/scripts/lib/release-validation-waivers.json?ref=${data.request.workflowSha}`;
+      const pending = discoverReusableReleaseChild(
+        { ...data.request, policyTargetVersion: "2099.1.1" },
+        { ...data.deps, github },
+      );
+      if (seconds === 180) {
+        await expect(pending).rejects.toThrow(
+          `${pin} quota unavailable; retry at ${new Date(start + 180_000).toISOString()}`,
+        );
+        expect(github).toHaveBeenCalledOnce();
+        return;
+      }
+      await vi.runAllTimersAsync();
+      await expect(pending).resolves.toMatchObject({ runId: "101" });
+      expect(github.mock.calls.slice(0, 3)).toEqual([
+        [pin],
+        [pin],
+        [expect.stringContaining("actions/workflows/ci.yml/runs?")],
+      ]);
+      expect(Date.now() - start).toBe(7000);
+    },
+  );
+
   it.each([
     ["API rate limit exceeded for private-account", "primary-rate-limit"],
     ["You have exceeded a secondary rate limit", "secondary-rate-limit"],

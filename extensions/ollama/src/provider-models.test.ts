@@ -59,6 +59,12 @@ describe("ollama provider models", () => {
     },
   );
 
+  it("retains mixed completion and embedding models in chat discovery", async () => {
+    stubDiscovery([{ name: "mixed" }], { capabilities: ["embedding", "completion"] });
+    const { model } = await discoverModel();
+    expect(model.id).toBe("mixed");
+  });
+
   it("keeps incomplete cloud metadata discoverable with remote host metadata", async () => {
     const listed = {
       name: "acme-chat-r1:671b",

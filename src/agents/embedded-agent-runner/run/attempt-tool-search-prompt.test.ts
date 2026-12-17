@@ -1,3 +1,4 @@
+import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import { toToolDefinitions } from "../../agent-tool-definition-adapter.js";
@@ -32,12 +33,17 @@ beforeEach(() => Object.values(mocks).forEach((mock) => mock.mockReset()));
 
 async function promptFixture(
   codeMode = false,
-  mode: "tools" | "directory" = "tools",
+  mode: "tools" | "directory" | "direct" = "tools",
   skillsDeferred = false,
 ) {
   const config = {
     agents: { defaults: { experimental: { localModelLean: false } } },
-    tools: { codeMode, ...(!codeMode && { toolSearch: { enabled: true, mode } }) },
+    tools: {
+      codeMode,
+      ...(!codeMode && {
+        toolSearch: mode === "direct" ? (false as const) : { enabled: true, mode },
+      }),
+    },
   };
   const fixture = createFixture({ pendingImageCount: 0 });
   const runtime = createAgentHarnessToolSurfaceRuntimeCore({
@@ -56,16 +62,21 @@ async function promptFixture(
     runtime.cleanup();
   });
   const sourceTools = [
-    ...(codeMode ? ["sessions_create"] : ["fixture_allowed", "fixture_denied"]),
+    ...(codeMode
+      ? ["sessions_create"]
+      : mode === "direct"
+        ? ["read", "write"]
+        : ["fixture_allowed", "fixture_denied"]),
     ...(skillsDeferred ? ["skills_search", "skills_read"] : []),
   ].map(createStubTool);
   const surface = runtime.compactTools([
-    ...(!codeMode
+    ...(!codeMode && mode !== "direct"
       ? createToolSearchTools({ config: runtime.config, catalogRef: runtime.toolSearchCatalogRef })
       : []),
     ...sourceTools,
   ]);
   const capabilityToolNames = new Set(sourceTools.map((tool) => tool.name));
+  const visibleAllowedToolNames = new Set(surface.tools.map((tool) => tool.name));
   const attempt = {
     ...fixture.input.attempt,
     admittedRunContext: await admission.admit("embedded"),
@@ -95,21 +106,43 @@ async function promptFixture(
       }),
     }),
     capabilityToolNames,
+    visibleAllowedToolNames,
     effectiveTools: surface.tools,
     isRawModelRun: false,
     modelToolsEnabled: true,
-    skillsPrompt: "",
+    skillsPrompt:
+      mode === "direct"
+        ? [
+            "<available_skills>",
+            "  <skill>",
+            "    <name>weather</name>",
+            "    <description>Check the forecast.</description>",
+            "    <location>skills/weather/SKILL.md</location>",
+            "  </skill>",
+            "</available_skills>",
+          ].join("\n")
+        : "",
     codeModeActive: codeMode,
-    toolSearchDirectoryEnabled: !codeMode,
+    toolSearchDirectoryEnabled: !codeMode && mode !== "direct",
     deferredToolsDirectlyCallable: !codeMode && mode === "directory",
     toolSearchRuntimeConfig: runtime.config,
     toolSearchCatalogRef: runtime.toolSearchCatalogRef,
   });
-  return { fixture, runtime, surface, sourceTools, capabilityToolNames, attempt, prepared };
+  return {
+    fixture,
+    runtime,
+    surface,
+    sourceTools,
+    capabilityToolNames,
+    visibleAllowedToolNames,
+    attempt,
+    prepared,
+  };
 }
 
 it("keeps explicit task creation discoverable in Code Mode and removes revoked capability guidance", async () => {
-  const { runtime, surface, capabilityToolNames, prepared } = await promptFixture(true);
+  const { runtime, surface, capabilityToolNames, visibleAllowedToolNames, prepared } =
+    await promptFixture(true);
   expect(surface.tools.map((tool) => tool.name)).not.toContain("sessions_create");
   expect(prepared.systemPromptText).toContain("`sessions_create`");
   expect(prepared.systemPromptText).not.toContain("## Delegation");
@@ -117,6 +150,10 @@ it("keeps explicit task creation discoverable in Code Mode and removes revoked c
   const restricted = runtime.compactTools([createStubTool("sessions")]);
   capabilityToolNames.clear();
   capabilityToolNames.add("sessions");
+  visibleAllowedToolNames.clear();
+  for (const tool of restricted.tools) {
+    visibleAllowedToolNames.add(tool.name);
+  }
   if (!prepared.prepareToolPrompt) {
     throw new Error("Expected tool-capability prompt refresh");
   }
@@ -146,14 +183,23 @@ it.each(["tools", "directory"] as const)(
 
 it.each([
   { mode: "tools" as const, toolsAllow: undefined },
+  ...[undefined, ["write"], []].map((toolsAllow) => ({ mode: "direct" as const, toolsAllow })),
   ...(["tools", "directory"] as const).flatMap((mode) =>
     [["fixture_allowed"], []].map((toolsAllow) => ({ mode, toolsAllow })),
   ),
 ])(
   "submits only the current $mode catalog after hook allowlist $toolsAllow",
   async ({ mode, toolsAllow }) => {
-    const { fixture, runtime, surface, sourceTools, capabilityToolNames, attempt, prepared } =
-      await promptFixture(false, mode);
+    const {
+      fixture,
+      runtime,
+      surface,
+      sourceTools,
+      capabilityToolNames,
+      visibleAllowedToolNames,
+      attempt,
+      prepared,
+    } = await promptFixture(false, mode);
     const { sessionRuntime } = fixture.input.prepared;
     sessionRuntime.state.systemPromptText = prepared.systemPromptText;
     sessionRuntime.agentSession.setActiveSessionSystemPrompt = (prompt) =>
@@ -163,6 +209,7 @@ it.each([
     fixture.input.prepared.toolCatalog.toolSearchRunPlan.capabilityToolNames = capabilityToolNames;
     let activeToolNames = surface.tools.map((tool) => tool.name);
     const definitions = toToolDefinitions(surface.tools);
+    const schemas = JSON.stringify(definitions);
     fixture.input.prepared.promptToolPolicy = createPromptBuildToolPolicy({
       session: {
         getActiveToolNames: () => activeToolNames,
@@ -177,6 +224,10 @@ it.each([
       catalogRef: runtime.toolSearchCatalogRef,
       codeModeControlsEnabled: false,
       onApplied: (policy) => {
+        visibleAllowedToolNames.clear();
+        for (const name of policy.callableToolNames) {
+          visibleAllowedToolNames.add(name);
+        }
         capabilityToolNames.clear();
         for (const tool of policy.tools) {
           capabilityToolNames.add(tool.name);
@@ -185,8 +236,12 @@ it.each([
     });
     mocks.preparePromptAssembly.mockImplementation(async (input) => {
       const callableToolNames = input.applyPromptBuildToolsAllow(toolsAllow);
-      expect(callableToolNames.includes("fixture_allowed")).toBe(toolsAllow?.length !== 0);
-      expect(callableToolNames.includes("fixture_denied")).toBe(toolsAllow === undefined);
+      if (mode === "direct") {
+        expect(callableToolNames).toEqual(toolsAllow ?? ["read", "write"]);
+      } else {
+        expect(callableToolNames.includes("fixture_allowed")).toBe(toolsAllow?.length !== 0);
+        expect(callableToolNames.includes("fixture_denied")).toBe(toolsAllow === undefined);
+      }
       if (input.prepareSystemPrompt) {
         input.setActiveSessionSystemPrompt(
           await input.prepareSystemPrompt(sessionRuntime.state.systemPromptText),
@@ -201,6 +256,23 @@ it.each([
     await runEmbeddedAttemptPromptPhase(fixture.input, fixture.promptState);
     expect(fixture.readState().promptError).toBeNull();
     expect(submittedPrompt).not.toBe("");
+    if (mode === "direct") {
+      expect(prepared.systemPromptText).toContain("read exact `<location>`");
+      expect(submittedPrompt.includes("- read: Read files")).toBe(toolsAllow === undefined);
+      expect(submittedPrompt.includes("- write: Write files")).toBe(toolsAllow?.length !== 0);
+      expect(submittedPrompt.includes("read exact `<location>`")).toBe(toolsAllow === undefined);
+      expect(submittedPrompt.includes("skills/weather/SKILL.md")).toBe(toolsAllow === undefined);
+      expect(prepared.systemPromptReport?.skills.entries.map(({ name }) => name)).toEqual(
+        toolsAllow === undefined ? ["weather"] : [],
+      );
+      expect(prepared.systemPromptText).toContain(SYSTEM_PROMPT_CACHE_BOUNDARY);
+      expect(submittedPrompt.split(SYSTEM_PROMPT_CACHE_BOUNDARY)[0]).toBe(
+        prepared.systemPromptText.split(SYSTEM_PROMPT_CACHE_BOUNDARY)[0],
+      );
+      expect(activeToolNames).toEqual(["read", "write"]);
+      expect(JSON.stringify(toToolDefinitions(surface.tools))).toBe(schemas);
+      return;
+    }
     if (toolsAllow === undefined) {
       expect(submittedPrompt).toBe(prepared.systemPromptText);
       expect(submittedPrompt).toContain("fixture_denied");
@@ -209,7 +281,7 @@ it.each([
         toolsAllow,
       );
       expect(submittedPrompt).not.toContain("fixture_denied");
-      expect(submittedPrompt).not.toContain("## Permission change");
+      expect(submittedPrompt).not.toContain("## Workspace permissions");
     }
     expect(submittedPrompt.includes("fixture_allowed")).toBe(toolsAllow?.length !== 0);
     if (toolsAllow?.length === 0) {

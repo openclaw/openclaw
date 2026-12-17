@@ -210,7 +210,7 @@ async function digestSnapshotFileHandle(
       if (bytesRead === 0) {
         break;
       }
-      const chunk = Buffer.from(buffer.subarray(0, bytesRead));
+      const chunk = buffer.subarray(0, bytesRead);
       for (const [rangeStart, rangeEnd] of volatileRanges) {
         const overlapStart = Math.max(position, rangeStart);
         const overlapEnd = Math.min(position + bytesRead, rangeEnd);

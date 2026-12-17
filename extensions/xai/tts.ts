@@ -81,7 +81,7 @@ type XaiTtsRequest = {
 
 function prepareXaiTtsRequest({
   language: rawLanguage,
-  responseFormat = "mp3",
+  responseFormat = XAI_SPEECH_DEFAULTS.outputFormat,
   maxBytes = DEFAULT_TTS_MAX_BYTES,
   ...request
 }: XaiTtsRequest) {
