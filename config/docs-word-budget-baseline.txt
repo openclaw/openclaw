@@ -63,7 +63,7 @@ docs/cli/transcripts.md	42
 docs/cli/triage.md	33
 docs/cli/update.md	122
 docs/cli/update/how-updates-run.md	227
-docs/cli/update/repair-and-recovery.md	156
+docs/cli/update/repair-and-recovery.md	123
 docs/cli/update/status-and-history.md	59
 docs/concepts/agent-loop.md	60
 docs/concepts/context-engine.md	49
@@ -85,7 +85,7 @@ docs/concepts/queue-steering.md	45
 docs/concepts/queue.md	52
 docs/concepts/retry.md	33
 docs/concepts/session-controller.md	37
-docs/concepts/session-tool.md	113
+docs/concepts/session-tool.md	114
 docs/concepts/session.md	49
 docs/concepts/streaming.md	45
 docs/concepts/subagent-yield-handoff.md	44
@@ -147,10 +147,8 @@ docs/install/bun-compatibility.md	46
 docs/install/docker.md	53
 docs/install/installer.md	70
 docs/install/standalone.md	59
-docs/install/update-troubleshooting.md	70
 docs/install/updating.md	224
 docs/install/updating/implementation-background.md	148
-docs/install/updating/rollback-and-recovery.md	49
 docs/install/updating/update-methods.md	69
 docs/logging.md	127
 docs/nodes/computer-use.md	69
