@@ -108,7 +108,12 @@ export async function runReset(opts: ResetOpts) {
         "The reset outcome is unknown. Check openclaw id reset --status before retrying.",
       );
     }
-    if (next.state !== status.state || (next.code && next.code !== status.code)) {
+    if (
+      next.state !== status.state ||
+      next.error !== status.error ||
+      (next.code && next.code !== status.code) ||
+      (next.approveUrl && next.approveUrl !== status.approveUrl)
+    ) {
       write(next, describeStatus(next));
     }
     status = next;

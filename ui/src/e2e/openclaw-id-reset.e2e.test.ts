@@ -56,6 +56,7 @@ suite.define(() => {
           },
         };
         let status: ResetStatus = { state: "idle" };
+        let firstPreview = true;
         const preview = Promise.withResolvers<void>();
         const gateway = await installMockGateway(page, scenario, {
           requestHandlers: {
@@ -64,7 +65,13 @@ suite.define(() => {
                 case "status":
                   return status;
                 case "preview":
-                  await preview.promise;
+                  if (firstPreview) {
+                    firstPreview = false;
+                    await preview.promise;
+                    return {
+                      __mockError: { code: "UNAVAILABLE", message: "The Gateway is unavailable." },
+                    };
+                  }
                   return {
                     impact: {
                       hostname,
@@ -130,6 +137,8 @@ suite.define(() => {
         };
         await check("loading", "Checking remote access");
         preview.resolve();
+        await check("error", "Couldn’t confirm the reset status");
+        await dialog.getByRole("button", { name: "Check status" }).click();
         await check("impact", "Schedules stopped");
         const start = dialog.getByRole("button", { name: "Start reset" });
         expect(await start.isDisabled()).toBe(true);
