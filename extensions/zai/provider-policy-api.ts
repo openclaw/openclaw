@@ -3,6 +3,9 @@ import type {
   ProviderThinkingProfile,
   ProviderWrapStreamFnContext,
 } from "openclaw/plugin-sdk/plugin-entry";
+import { ZAI_GLM_52_DEFAULT_THINKING_LEVELS } from "./model-profiles/glm-5-2.generated.js";
+import { ZAI_GLM_53_DEFAULT_THINKING_LEVELS } from "./model-profiles/glm-5-3.generated.js";
+import { ZAI_GLM_BINARY_DEFAULT_THINKING_LEVELS } from "./model-profiles/glm-binary.generated.js";
 
 type ZaiReasoningEffort = "low" | "high" | "max";
 type ZaiThinkingLevel = NonNullable<ProviderWrapStreamFnContext["thinkingLevel"]>;
@@ -40,18 +43,17 @@ export function resolveZaiReasoningEffort(
   return version && thinkingLevel ? ZAI_REASONING_EFFORT_MAPS[version][thinkingLevel] : undefined;
 }
 
-const GLM_53_FLASH_MODEL_IDS = new Set(["glm-5.3-flash", "glm-5.3-flashx", "glm-5.3-flashx-legal"]);
-
 export function resolveThinkingProfile(
   ctx: ProviderDefaultThinkingPolicyContext,
 ): ProviderThinkingProfile & { defaultLevel: ZaiThinkingLevel } {
   const version = resolveGlmReasoningEffortVersion(ctx.modelId);
   if (version === "5.3") {
+    const profileLevel = ZAI_GLM_53_DEFAULT_THINKING_LEVELS.get(ctx.modelId);
     const requestedDefaultLevel =
       ctx.modelId.trim().toLowerCase() === "glm-5.3" ||
       // Flash variants have always used the first supported level when max
       // is excluded. A rejected max request would instead resolve to high.
-      (GLM_53_FLASH_MODEL_IDS.has(ctx.modelId) &&
+      (profileLevel !== undefined &&
         !(ctx.modelProfileDefaultThinkingLevel === "max" && ctx.thinkingLevelMap?.max === null))
         ? ctx.modelProfileDefaultThinkingLevel
         : undefined;
@@ -61,7 +63,8 @@ export function resolveThinkingProfile(
         { id: "high", label: "high" },
         { id: "max", label: "max" },
       ],
-      defaultLevel: "max",
+      // The transport also serves unregistered previews in this family.
+      defaultLevel: profileLevel ?? "max",
       ...(requestedDefaultLevel !== undefined ? { requestedDefaultLevel } : {}),
     };
   }
@@ -77,15 +80,24 @@ export function resolveThinkingProfile(
         { id: "high", label: "high" },
         { id: "max", label: "max" },
       ],
-      defaultLevel: "off",
+      defaultLevel: ZAI_GLM_52_DEFAULT_THINKING_LEVELS.get(ctx.modelId) ?? "off",
       ...(requestedDefaultLevel !== undefined ? { requestedDefaultLevel } : {}),
     };
   }
+  const profileLevel =
+    ctx.provider === "zai" ? ZAI_GLM_BINARY_DEFAULT_THINKING_LEVELS.get(ctx.modelId) : undefined;
+  const requested = ctx.modelProfileDefaultThinkingLevel;
+  // Unsupported requests change fallback selection. Keep the binary offer when the row excludes a level.
+  const canRequest =
+    profileLevel !== undefined &&
+    (requested === "off" || requested === "low") &&
+    ctx.thinkingLevelMap?.[requested] !== null;
   return {
     levels: [
       { id: "off", label: "off" },
       { id: "low", label: "on" },
     ],
-    defaultLevel: "off",
+    defaultLevel: profileLevel ?? "off",
+    ...(canRequest ? { requestedDefaultLevel: requested } : {}),
   };
 }

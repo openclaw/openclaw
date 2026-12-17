@@ -11,6 +11,7 @@ import {
 import {
   createMissingReplyNotice,
   MISSING_REPLY_NOTICE_TEXT,
+  isRequiredReplyExpectation,
   isSyntheticSourceReplyTurn,
   resolveClaimedReplyExpectation,
   resolveReplyCompletion,
@@ -56,6 +57,7 @@ import {
   resolveSourceReplyPolicy,
   resolveTerminalReplyDelivery,
 } from "./agent-runner-core.js";
+import { shouldAppendRefusalToMediaOnlyReply } from "./agent-runner-failure-reply.js";
 import { signalTypingIfNeeded } from "./agent-runner-helpers.js";
 import { buildReplyPayloads } from "./agent-runner-payloads.js";
 import {
@@ -573,18 +575,25 @@ export async function prepareReplyAgentPayloads(state: {
     : replyPayloads;
   const requireSourceDelivery =
     terminalNotice && followupRun.run.sourceReplyDeliveryMode === "message_tool_only";
+  const sourceTerminalCandidates = terminalCandidates.filter(
+    (payload) =>
+      isReplyPayloadTerminalContent(payload) &&
+      (!requireSourceDelivery ||
+        getReplyPayloadMetadata(payload)?.deliverDespiteSourceReplySuppression === true),
+  );
   const hasTerminalReply =
-    completion.outcome === "delivered" ||
-    terminalCandidates.some(
-      (payload) =>
-        isReplyPayloadTerminalContent(payload) &&
-        (!requireSourceDelivery ||
-          getReplyPayloadMetadata(payload)?.deliverDespiteSourceReplySuppression === true),
-    );
-  if (hasTerminalReply) {
+    completion.outcome === "delivered" || sourceTerminalCandidates.length > 0;
+  const appendRefusalToMedia =
+    (isRequiredReplyExpectation(terminalReplyExpectation) ||
+      !isSyntheticSourceReplyTurn(replyPolicy)) &&
+    completion.outcome !== "delivered" &&
+    completion.outcome !== "pending" &&
+    completion.outcome !== "blocked" &&
+    shouldAppendRefusalToMediaOnlyReply(terminalFailure, sourceTerminalCandidates);
+  if (hasTerminalReply && !appendRefusalToMedia) {
     replyPayloads = terminalCandidates;
   } else {
-    if (!waitingStatusPayload && !strandedFinal) {
+    if (!hasTerminalReply && !waitingStatusPayload && !strandedFinal) {
       recordMissingReply();
     }
     if (additionalPayload) {

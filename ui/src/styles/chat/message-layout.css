@@ -26,11 +26,11 @@
   opacity: 0;
   visibility: hidden;
   transition: opacity 240ms ease-out;
-}
 
-.chat-position-rail[data-overflow] {
-  opacity: 1;
-  visibility: inherit;
+  &[data-overflow] {
+    opacity: 1;
+    visibility: inherit;
+  }
 }
 
 .chat-thread[data-restoring] > .chat-position-rail {
@@ -267,17 +267,17 @@
   border: 0;
   background: transparent;
   cursor: zoom-in;
-}
 
-.chat-message-image-button:not(.chat-attachment-image-button)::before {
-  position: absolute;
-  z-index: 1;
-  inset: 0;
-  border: 1px solid color-mix(in srgb, var(--text) 4%, transparent);
-  border-radius: inherit;
-  corner-shape: inherit;
-  content: "";
-  pointer-events: none;
+  &:not(.chat-attachment-image-button)::before {
+    position: absolute;
+    z-index: 1;
+    inset: 0;
+    border: 1px solid color-mix(in srgb, var(--text) 4%, transparent);
+    border-radius: inherit;
+    corner-shape: inherit;
+    content: "";
+    pointer-events: none;
+  }
 }
 
 .chat-image-frame,

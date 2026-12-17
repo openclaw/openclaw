@@ -39,6 +39,30 @@ const enAccess = {
       "OpenClaw is working on this in the chat beside this page. When it's done, check again to invite people with this role.",
     sandboxAskFailed: "Couldn't start a chat with OpenClaw. Try again.",
     sandboxCheckAgain: "Check again",
+    codeModeOff: "Guests can't use Code Mode with {agent} yet",
+    codeModeOffBody:
+      "{agent} runs code directly on this computer, so guests can't use Code Mode. Switch {agent} to the sandboxed runner to let them.",
+    codeModeOffBodyPlural:
+      "{agents} run code directly on this computer, so guests can't use Code Mode. Switch them to the sandboxed runner to let guests use it.",
+    codeModeRunnerUnavailable:
+      "The sandboxed runner isn't available on this Gateway, so guests can't use Code Mode here.",
+    codeModeDetails: "Details",
+    codeModeSwitch: "Turn on for guests…",
+    codeModeSwitchTitle: "Let guests use Code Mode?",
+    codeModeSwitchBody:
+      "{agent} will run code in a sandbox (QuickJS) instead of directly on this computer. Your replies work the same way. Takes effect from the next reply.",
+    codeModeSwitchBodyPlural:
+      "{agents} will run code in a sandbox (QuickJS) instead of directly on this computer. Your replies work the same way. Takes effect from the next reply.",
+    codeModeSwitchShowChange: "Show config change",
+    codeModeSwitchConfirm: "Turn on",
+    codeModeSwitching: "Turning on…",
+    codeModeSwitchFailed: "The config wasn't saved. Try again.",
+    codeModeSwitchQuickjsUnavailable:
+      "The sandboxed runner isn't available on this Gateway, so nothing changed.",
+    codeModeSwitchCheckFailed:
+      "OpenClaw couldn't check QuickJS before saving, so nothing was saved. Try again.",
+    codeModeSwitchAgentsChanged:
+      "These agents changed since this page loaded. Close this and check again before switching.",
     noRoles:
       "No roles are defined on this claw. Add a role in gateway.roles.definitions before inviting someone.",
     invalidRoleName:

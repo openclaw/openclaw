@@ -352,6 +352,37 @@ process.exit(result.status ?? 1);
     },
   );
 
+  it("reports recorded phases and steps to onProgress while preparing", async () => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    const { checkout } = await repository(false, ">=1", true);
+    const observed: Array<{ phase: string; lastStep: string | undefined }> = [];
+    try {
+      openOpenClawStateDatabase({ env: process.env });
+      const run = await createUpdateRunAsync({
+        trigger: "cli",
+        before: { version: "2026.11.5" },
+      });
+      const outcome = await prepareUpdate({
+        runId: run.runId,
+        runningRoot: checkout,
+        runningVersion: "2026.11.5",
+        channel: "dev",
+        node,
+        onProgress: (record) => {
+          observed.push({ phase: record.phase, lastStep: record.steps.at(-1)?.step });
+        },
+      });
+      expect(outcome).toMatchObject({ status: "pending" });
+      expect(observed.some((entry) => entry.phase === "staging")).toBe(true);
+      expect(observed.some((entry) => entry.lastStep?.startsWith("prepare:"))).toBe(true);
+      expect(observed.some((entry) => entry.phase === "validating")).toBe(true);
+      expect(observed.at(-1)?.phase).toBe("activating");
+    } finally {
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+    }
+  });
+
   it("defers semver-lower candidate plugin maintenance with a newer schema before the trial", async () => {
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
     vi.stubEnv("GIT_COMMIT", "");
@@ -573,6 +604,7 @@ if (args[0] === 'pack') {
           OPENCLAW_UPDATE_IN_PROGRESS: "1",
           NODE_OPTIONS: `--no-deprecation --require=${JSON.stringify(countOpens)}`,
           NPM_CONFIG_ALLOW_SCRIPTS: "unrelated",
+          npm_config_ignore_scripts: "true",
           npm_config_global: "true",
           npm_config_location: "global",
           npm_config_package_lock: "false",
@@ -681,6 +713,149 @@ describe("Windows staging rename resilience", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("interrupted npm downloads", () => {
+  it.each([
+    {
+      stderr:
+        "\u001b[1mnpm\u001b[22m \u001b[31merror\u001b[39m \u001b[94mcode\u001b[39m ECONNRESET",
+      failures: 1,
+      steps: ["pack", "pack", "install", "install"],
+    },
+    {
+      stderr: "npm error code EIDLETIMEOUT",
+      failures: 1,
+      steps: ["pack", "pack", "install", "install"],
+    },
+    {
+      stderr: "npm error code ETIMEDOUT\nnpm error syscall read\nnpm error errno -110",
+      failures: 1,
+      steps: ["pack", "pack", "install", "install"],
+    },
+    {
+      stderr: "npm error code ETIMEDOUT\nnpm error syscall connect\nnpm error errno -110",
+      failures: 1,
+      steps: ["pack"],
+    },
+    { stderr: "npm ERR! code ECONNRESET", failures: 2, steps: ["pack", "pack"] },
+    { stderr: "npm error code E404", failures: 1, steps: ["pack"] },
+    { stderr: "npm error code EINTEGRITY", failures: 1, steps: ["pack"] },
+    {
+      stderr: "npm error code 1\nnpm error npm error code ECONNRESET",
+      failures: 1,
+      steps: ["pack"],
+    },
+  ])(
+    "runs $steps when npm fails $failures time(s) with $stderr",
+    async ({ stderr, failures, steps }) => {
+      const packed = path.join(root, "packed", "package");
+      const manifest = JSON.stringify({ name: "openclaw", version: "2026.11.21" });
+      await fs.mkdir(packed, { recursive: true });
+      await fs.writeFile(path.join(packed, "package.json"), manifest);
+      const archive = path.join(root, "openclaw.tgz");
+      await exec("tar", ["-czf", archive, "-C", path.dirname(packed), "package"]);
+      const staging = path.join(root, "staging");
+      await fs.mkdir(staging);
+      const started: string[] = [];
+      vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
+        const step = argv[1]!;
+        const versionProbe = step === "--version";
+        if (!versionProbe) {
+          expect(argv).toContain("--heading=npm");
+          started.push(step);
+        }
+        const interrupted =
+          !versionProbe && started.filter((name) => name === step).length <= failures;
+        const cwd = (options as processExec.CommandOptions).cwd!;
+        if (step === "install") {
+          const installed = path.join(cwd, "node_modules", "openclaw");
+          await fs.mkdir(installed, { recursive: true });
+          await fs.writeFile(
+            path.join(installed, interrupted ? "partial" : "package.json"),
+            manifest,
+          );
+        } else if (step === "pack" && !interrupted) {
+          await fs.copyFile(archive, path.join(cwd, "openclaw.tgz"));
+        }
+        return {
+          stdout: versionProbe ? "11.21.3\n" : "",
+          stderr: interrupted ? stderr : "",
+          code: interrupted ? 1 : 0,
+          signal: null,
+          killed: false,
+          termination: "exit",
+        };
+      });
+
+      const result = await preparePackage({
+        spec: "openclaw@2026.11.21",
+        staging,
+        npm: ["npm"],
+        node,
+        timeoutMs: 10_000,
+      });
+
+      expect(started).toEqual(steps);
+      if (steps.includes("install")) {
+        expect(result).toMatchObject({ ok: true, version: "2026.11.21" });
+        expect(await fs.readdir(path.join(staging, "openclaw"))).toEqual(["package.json"]);
+      } else {
+        expect(result).toMatchObject({ ok: false, stderrTail: stderr });
+      }
+    },
+  );
+});
+
+describe("package preparation npm freshness", () => {
+  it("lets npm pack and install the selected fresh release despite min-release-age", async () => {
+    const packedRoot = path.join(root, "packed", "package");
+    await fs.mkdir(packedRoot, { recursive: true });
+    await fs.writeFile(
+      path.join(packedRoot, "package.json"),
+      JSON.stringify({ name: "openclaw", version: "2026.11.21", type: "module" }),
+    );
+    const archive = path.join(root, "openclaw.tgz");
+    await exec("tar", ["-czf", archive, "-C", path.dirname(packedRoot), "package"]);
+    await fs.writeFile(path.join(root, ".npmrc"), "min-release-age=7\n");
+    const staging = path.join(root, "staging");
+    await fs.mkdir(staging);
+    const npmEnvs: Record<string, NodeJS.ProcessEnv | undefined> = {};
+    const runCommand = processExec.runCommandWithTimeout;
+    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
+      const command = argv.find((arg) => arg === "pack" || arg === "install");
+      if (command && typeof options === "object") {
+        npmEnvs[command] = options.baseEnv;
+      }
+      return runCommand(argv, options);
+    });
+    const result = await preparePackage({
+      spec: `file:${archive}`,
+      staging,
+      npm: [requireNodeTool("npm")],
+      node,
+      timeoutMs: 10_000,
+      env: {
+        HOME: root,
+        PATH: process.env.PATH,
+        SystemRoot: process.env.SystemRoot,
+        npm_config_offline: "true",
+        npm_config_cache: path.join(root, "cache"),
+      },
+    });
+    if (!result.ok) {
+      throw new Error(result.stderrTail);
+    }
+    const bypass = {
+      // nosemgrep: security.opengrep.ghsa-j425-whc4-4jgc.openclaw-dangerous-host-env-override-pivots -- Test-only expectation of the env the fake npm received; no host env is overridden.
+      [process.platform === "win32" ? "NPM_CONFIG_MIN_RELEASE_AGE" : "npm_config_min_release_age"]:
+        "0",
+    };
+    expect(npmEnvs).toEqual({
+      pack: expect.objectContaining(bypass),
+      install: expect.objectContaining(bypass),
+    });
   });
 });
 

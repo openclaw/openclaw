@@ -309,7 +309,7 @@ A user message that starts a new run clears the previous run's marker.
 Retrying or steering an active run keeps its marker for later writes.
 Existing file trust records still apply.
 
-A record applies only to the exact content it hashed. A Control UI save, a
+A settled curated-file record applies only to the exact content it hashed. A Control UI save, a
 shell command, an editor, git, or a sync client changes the file without a
 tracked write, so the record no longer matches and counts as no record: the
 file is owner-controlled again. A tracked write on top of unchanged
@@ -320,6 +320,45 @@ Automatic context excludes one of these files while its content is exactly
 what an `untrusted` write produced. To restore it, review the file and save
 any edit in the Control UI or an editor. Saving identical content does not
 restore it; a one-character change does.
+
+Sandbox writes update these records only when they change the actual file on
+the Gateway host. Shared mounts keep the same provenance behavior. Writing,
+renaming, or deleting a separate remote copy leaves the local file's record
+unchanged, even when the paths match. Supported imports and synchronization
+continue to record local changes through their existing rules.
+
+A configured canonical remote workspace has its own durable provenance records.
+Gateway freezes the workspace's legacy records before a local mutation can
+replace them. Canonical resources inherit that snapshot, preserving
+quarantine during an upgrade or workspace move. Each remote resource has its own
+bounded ledger, so inheritance does not consume the local ledger's remaining
+capacity. Rebinding that workspace to a different resource does not copy later
+host-only records into it. Subsequent remote writes,
+deletions, and restarts do not change the local copy's records. Automatic context
+classifies the bytes served by the current workspace binding.
+Previously selected canonical remote resources remain identifiable after a
+Gateway restart. OpenShell continues to record authorized memory mutations to
+those resources; retaining their identities does not grant access to them.
+When a provider declares that its resource shares a physical Gateway directory,
+host writes update both ledgers, including while the remote reader is disconnected.
+Tracked host-file deletions retain a recovery cutoff for that physical file.
+The provenance owner orders observations independently of caller timestamps, so
+a reconnecting shared resource cannot revive older quarantine after tracked
+deletion and owner recreation. A new untrusted write still creates quarantine.
+Writes that begin during recovery retain their classification; repeat the tracked
+recovery if a concurrent write leaves the file quarantined.
+Separate remote copies retain their own history.
+Canonical sandbox writes use the sandbox transport for provenance reads and
+settlement. Older releases
+without these resource identities retain their earlier remote-memory behavior;
+use a matching pre-upgrade state backup when rolling back to one of those builds.
+An unresolved untrusted write keeps changed bytes quarantined even if an
+interruption left only part of the intended content. An external edit cannot
+prove which bytes that interrupted write published, so the usual edit-and-save
+recovery does not apply until the write is settled. To recover, keep a reviewed
+copy outside the affected workspace, use a tracked file deletion to remove the
+affected file, and recreate it in a new owner-directed run from the reviewed
+copy. The confirmed absent file receives the new writer's provenance.
 
 Daily `memory/*.md` files stay quarantined: once a memory flush records a
 daily file as `untrusted`, its lines stay out of promotion even after an edit.
