@@ -158,11 +158,23 @@ final class OpenClawIDSettingsModel {
         }
     }
 
-    func updateRoute() {
+    enum RouteSource { case discovery, file }
+
+    func updateRoute(from source: RouteSource) {
         self.run {
-            guard let device = self.store.load(), device.approvedWith == .recoveryV2,
-                  let data = try await OnboardingOpenClawIDSignInService.chooseV2File(.route),
-                  let text = String(bytes: data, encoding: .utf8) else { return }
+            guard let device = self.store.load(), device.approvedWith == .recoveryV2 else { return }
+            let text: String
+            switch source {
+            case .discovery:
+                text = try await OpenClawIDDiscoveryAccount(origin: device.discoveryOrigin)
+                    .signedRoute(clawID: device.clawID)
+            case .file:
+                guard let data = try await OnboardingOpenClawIDSignInService.chooseV2File(.route) else { return }
+                guard let route = String(bytes: data, encoding: .utf8) else {
+                    throw OpenClawIDNodeEnrollmentError.malformed
+                }
+                text = route
+            }
             let id = try await OpenClawIDV2Credential.updateRoute(
                 text,
                 enrollmentID: device.deviceEnrollmentID,
@@ -266,6 +278,10 @@ final class OpenClawIDSettingsModel {
             "The claw changed while this was saved. Try again."
         case is OpenClawIDOwnerDeviceActionError:
             "The claw refused the change. Check that this Mac is still your device."
+        case OpenClawIDNodeEnrollmentError.rollback:
+            "This route does not follow your saved route. Import any missing signed routes in order."
+        case OpenClawIDNodeEnrollmentError.badSignature, OpenClawIDNodeEnrollmentError.rootMismatch:
+            "This route could not be verified against your saved Gateway."
         case OpenClawIDDeviceRouteError.signInRequired:
             "Sign in to OpenClaw ID again to reach your claw."
         default:
@@ -317,7 +333,10 @@ struct OpenClawIDSettingsSection: View {
                     icon: "checkmark.seal.fill")
                 HStack {
                     Button("Open Dashboard") { self.model.retryPrimarySelection() }
-                    Button("Update signed route…") { self.model.updateRoute() }
+                    Menu("Update signed route…") {
+                        Button("Check Discovery") { self.model.updateRoute(from: .discovery) }
+                        Button("Choose route file…") { self.model.updateRoute(from: .file) }
+                    }
                     Button("Recover after a reset…") { MacOpenClawIDSignInPresenter.shared.present() }
                 }.disabled(self.model.busy)
             case let .owner(claw, device, runsTools, approvedWith, needsSignIn):

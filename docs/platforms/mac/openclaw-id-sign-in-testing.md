@@ -226,8 +226,11 @@ The v2 enrollment relay currently accepts only the owner.
    `openclaw/tunnel/2` exchange before opening the dashboard proxy.
 4. Interrupt the response after the Gateway commits the device. Reopen sign-in
    and choose **Check access**. The same device must authenticate without another
-   kit submission. Use **Update signed route** in Settings with the exact signed
-   successor route. Confirm a stale or skipped revision is refused.
+   kit submission. In Settings, choose **Update signed route… > Check Discovery**.
+   Confirm the Mac reads `/v2/claws/:clawId/route` without a bearer or registration
+   holder and verifies the Gateway signature against its saved binding. A stale or
+   skipped revision must be refused. If the Mac missed a revision, use **Choose
+   route file…** to import the missing signed routes in order, then check again.
 5. Confirm the remote dashboard loads and chat works. Quit and reopen the app
    and verify the same device reconnects. Repeat with the old kit, a changed
    route, and a missing device key. None may open a dashboard or try tunnel/1.

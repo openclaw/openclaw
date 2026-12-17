@@ -182,6 +182,15 @@ public struct OpenClawIDV2Enrollment: Sendable {
     }
 }
 
+extension OpenClawIDDiscoveryAccount {
+    public func signedRoute(clawID: String) async throws -> String {
+        let path = try "/v2/claws/\(OpenClawIDV2Relay.segment(clawID))/route"
+        let data = try await self.call("GET", path, bearer: nil, expectedStatus: 200)
+        let fields = try OpenClawIDCanonicalJSON.parse(data).fields(["route"])
+        return try fields["route"]!.text()
+    }
+}
+
 private struct OpenClawIDV2Relay: Sendable {
     typealias JSON = OpenClawIDCanonicalJSON
     let discovery: OpenClawIDDiscoveryAccount
@@ -234,7 +243,7 @@ private struct OpenClawIDV2Relay: Sendable {
         }
     }
 
-    private static func segment(_ value: String) throws -> String {
+    static func segment(_ value: String) throws -> String {
         guard OpenClawIDNodeEnrollmentLink.matches(value, "^[a-zA-Z0-9_-]{1,256}$") else {
             throw OpenClawIDNodeEnrollmentError.malformed
         }

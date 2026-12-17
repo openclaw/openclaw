@@ -6132,6 +6132,8 @@
     {"path":"apps/macos/Sources/OpenClaw/OpenClawIDSettingsSection.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.fe3f0ff1fa169c28","source":"Your assistant can use this Mac’s commands, screen, camera and notifications, within the permissions you grant."},
     {"path":"apps/macos/Sources/OpenClaw/OpenClawIDSettingsSection.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.6fe2dfc2fd44902a","source":"Your assistant can’t use this Mac. You can still chat and use the dashboard."},
     {"path":"apps/macos/Sources/OpenClaw/OpenClawIDSettingsSection.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.a303aad9d02911cb","source":"a Gateway token"},
+    {"path":"apps/macos/Sources/OpenClaw/OpenClawIDSettingsSection.swift","kind":"ui-call","surface":"apple","id":"native.apple.5e96cf2abd2d56f0","source":"Check Discovery"},
+    {"path":"apps/macos/Sources/OpenClaw/OpenClawIDSettingsSection.swift","kind":"ui-call","surface":"apple","id":"native.apple.78a9f0cee9f14ba3","source":"Choose route file…"},
     {"path":"apps/macos/Sources/OpenClaw/OpenClawIDSettingsSection.swift","kind":"ui-call","surface":"apple","id":"native.apple.ceecd9ecdac40c87","source":"Devices this Mac approved lose access too."},
     {"path":"apps/macos/Sources/OpenClaw/OpenClawIDSettingsSection.swift","kind":"ui-call","surface":"apple","id":"native.apple.3579ba91760a8d42","source":"Open Dashboard"},
     {"path":"apps/macos/Sources/OpenClaw/OpenClawIDSettingsSection.swift","kind":"ui-call","surface":"apple","id":"native.apple.d8ff2d3cb263dd51","source":"OpenClaw ID"},

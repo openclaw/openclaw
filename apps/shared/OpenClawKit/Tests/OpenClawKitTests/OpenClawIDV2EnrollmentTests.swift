@@ -52,6 +52,32 @@ struct OpenClawIDV2EnrollmentTests {
     }
 
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+    private struct RouteRead: OpenClawIDNodeEnrollmentHTTP {
+        let status: Int
+        let body: Data
+
+        func send(_ request: URLRequest) throws -> OpenClawIDNodeEnrollmentHTTPResponse {
+            #expect(request.url?.absoluteString == "https://discovery.example.test/v2/claws/test/route")
+            #expect(request.httpMethod == "GET")
+            #expect(request.httpBody == nil)
+            #expect(request.value(forHTTPHeaderField: "authorization") == nil)
+            #expect(request.value(forHTTPHeaderField: "x-openclaw-registration-holder") == nil)
+            return .init(status: self.status, body: self.body)
+        }
+    }
+
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+    @Test func `route reads require the exact route envelope and a successful GET`() async throws {
+        let origin = try #require(URL(string: "https://discovery.example.test"))
+        let rejected = OpenClawIDDiscoveryAccount(origin: origin, http: RouteRead(status: 404, body: Data()))
+        await #expect(throws: Failure.discoveryRejected(404)) { try await rejected.signedRoute(clawID: "test") }
+        await #expect(throws: Failure.malformed) { try await rejected.signedRoute(clawID: "../test") }
+        let head = JSON.object(["route": .string("unverified"), "checkpoint": .null])
+        let wrong = OpenClawIDDiscoveryAccount(origin: origin, http: RouteRead(status: 200, body: head.encoded))
+        await #expect(throws: Failure.malformed) { try await wrong.signedRoute(clawID: "test") }
+    }
+
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
     private actor Relay: OpenClawIDNodeEnrollmentHTTP {
         enum Mode { case accept, differentGrant, changedRequest, badRoute, wrongStatus, lostResult }
         let mode: Mode
@@ -199,7 +225,11 @@ struct OpenClawIDV2EnrollmentTests {
                 "predecessorDigest": .string(credential.channel.route.routeDigest),
                 "serverKey": .string("iroh:" + String(repeating: "0\(revision)", count: 32)),
             ])
-            evidence = try credential.updatingRoute(next, evidence: evidence)
+            let origin = try #require(URL(string: "https://discovery.example.test"))
+            let http = RouteRead(status: 200, body: JSON.object(["route": .string(next)]).encoded)
+            let discovery = OpenClawIDDiscoveryAccount(origin: origin, http: http)
+            let fetched = try await discovery.signedRoute(clawID: enrollment.clawID)
+            evidence = try credential.updatingRoute(fetched, evidence: evidence)
             credential = try restore(evidence)
             #expect(credential.channel.route.revision == Int64(revision))
             #expect(credential.channel.device.keys == enrollment.device.keys)

@@ -184,7 +184,7 @@ public struct OpenClawIDDiscoveryAccount: Sendable {
         _ method: String,
         _ path: String,
         body: Data? = nil,
-        bearer: String,
+        bearer: String?,
         device: OpenClawIDNodeIdentity? = nil,
         expectedStatus: Int? = nil) async throws -> Data
     {
@@ -195,7 +195,7 @@ public struct OpenClawIDDiscoveryAccount: Sendable {
         request.httpMethod = method
         request.httpBody = body
         request.setValue("application/json", forHTTPHeaderField: "content-type")
-        request.setValue("Bearer \(bearer)", forHTTPHeaderField: "authorization")
+        if let bearer { request.setValue("Bearer \(bearer)", forHTTPHeaderField: "authorization") }
         if let device {
             try request.setValue(
                 OpenClawIDNodeEnrollmentClient.discoverySignature(
