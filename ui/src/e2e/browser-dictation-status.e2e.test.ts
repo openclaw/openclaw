@@ -480,6 +480,9 @@ suite.define(() => {
   it.each([
     "unchanged",
     "no-op-backspace",
+    "history-local",
+    "history-fetched",
+    "history-missing",
     "revoked-after-support",
     "revoked-rejected",
     "direct",
@@ -511,7 +514,23 @@ suite.define(() => {
           });
         });
       }
+      const words = "That’s exactly what I wanted.";
+      const history = mode.startsWith("history-");
+      const fetched = history && mode !== "history-local";
       const { gateway, textarea, admit, emit, close } = await openDictation(page, {
+        ...(history
+          ? {
+              sessionKey: "agent:main:main",
+              sessions: [{ key: "agent:main:main", sessionId: "recall-session" }],
+              historyMessages: [
+                {
+                  role: "user",
+                  content: fetched ? "That’s…" : words,
+                  __openclaw: { id: "prior", seq: 1, truncated: fetched },
+                },
+              ],
+            }
+          : {}),
         ...(mode === "busy-start"
           ? {
               sessionInfo: {
@@ -522,10 +541,19 @@ suite.define(() => {
               inFlightRun: { runId: "busy-dictation", text: "Working on it." },
             }
           : {}),
-        methodResponses: { "chat.dictationSupport": { supported: mode !== "unsupported" } },
+        methodResponses: {
+          "chat.dictationSupport": { supported: mode !== "unsupported" },
+          ...(fetched
+            ? {
+                "chat.message.get":
+                  mode === "history-missing"
+                    ? { ok: false }
+                    : { ok: true, message: { role: "user", content: words } },
+              }
+            : {}),
+        },
         deferredMethods: ["talk.session.create", "chat.send"],
       });
-      const words = "That’s exactly what I wanted.";
       if (mode !== "off") {
         const toggle = await openAudioSettings(page);
         await toggle.press("Space");
@@ -564,6 +592,15 @@ suite.define(() => {
         await expect.poll(() => textarea.isEditable()).toBe(true);
         await expectDraft(textarea, draft);
         await textarea.selectText();
+        if (history) {
+          await textarea.press("ArrowLeft");
+          await textarea.press("ArrowUp");
+          if (fetched) {
+            await gateway.waitForRequest("chat.message.get");
+            await expect.poll(() => button(page, "Send message", true).isEnabled()).toBe(true);
+          }
+          await expectDraft(textarea, words);
+        }
         if (mode === "no-op-backspace") {
           await textarea.press("ArrowLeft");
           await textarea.press("Backspace");
@@ -603,7 +640,12 @@ suite.define(() => {
       await gateway.waitForRequest("chat.send");
       const sent = asOptionalRecord((await gateway.getRequests("chat.send"))[0]?.params);
       expect(sent).toMatchObject({ message: mode === "edited" ? "Revised." : draft });
-      if (mode === "unchanged" || mode === "direct" || mode === "no-op-backspace") {
+      if (
+        mode === "unchanged" ||
+        mode === "direct" ||
+        mode === "no-op-backspace" ||
+        mode === "history-missing"
+      ) {
         const wav = Buffer.concat([
           Buffer.from(
             "524946462402000057415645666d74201000000001000100401f0000803e0000020010006461746100020000",
