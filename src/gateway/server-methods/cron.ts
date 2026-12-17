@@ -362,6 +362,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         takingOwnership,
       );
       if (
+        !callerScope &&
         nextJob.payload.kind === "agentTurn" &&
         nextJob.ownerProfileId &&
         operatorCapture?.operatorSource &&

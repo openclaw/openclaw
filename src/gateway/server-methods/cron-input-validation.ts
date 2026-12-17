@@ -380,7 +380,10 @@ export async function captureCronCreatorSession(
   const directControlUi =
     directGatewayRequester && caller.client?.internal?.authenticatedControlUi === true;
   const admittedToolCaller = Boolean(
-    !callerScope && inheritedAuthority && caller.client?.internal?.agentToolCaller,
+    !callerScope &&
+    !caller.client?.internal?.agentRuntimeIdentity &&
+    inheritedAuthority &&
+    caller.client?.internal?.agentToolCaller,
   );
   const independent =
     !caller.retainExecutionSource &&
