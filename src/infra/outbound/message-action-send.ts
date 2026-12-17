@@ -393,7 +393,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     actionParams: params,
     input,
     channel,
-    target: contextTarget,
+    target: contextTarget ?? to,
     accountId,
     agentId,
   });
