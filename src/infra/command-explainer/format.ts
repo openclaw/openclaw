@@ -40,6 +40,9 @@ export function formatCommandSpans(explanation: CommandExplanation): ExecApprova
   const commandSpans: ExecApprovalCommandSpan[] = [];
 
   for (const command of [...explanation.topLevelCommands, ...explanation.nestedCommands]) {
+    if (command.omitExecutableHighlight) {
+      continue;
+    }
     const commandSpan = spanToCommandSpan(command.executableSpan);
     if (commandSpan) {
       commandSpans.push(commandSpan);

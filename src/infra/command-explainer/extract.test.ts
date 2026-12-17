@@ -311,6 +311,50 @@ describe("command explainer tree-sitter runtime", () => {
     });
   });
 
+  it.each([
+    "env -S 'sh -c echo\\_demo'",
+    "env --split-string='sh -c echo\\_demo'",
+    "env -S 'sh -c \"echo\\_demo\"'",
+    "env -S 'env -S \"sh -c echo\\\\_demo\"'",
+  ])("omits the nested highlight for an unsupported split separator in %s", async (source) => {
+    const explanation = await expectSourceRisk(source, { kind: "shell-wrapper-through-carrier" });
+    expect(formatCommandSpans(explanation)).toEqual([{ startIndex: 0, endIndex: 3 }]);
+  });
+
+  it("keeps an ordinary underscore highlighted before a separate split separator", async () => {
+    const source = "env -S 'sh -c echo_demo other\\_word'";
+    const explanation = await explainShellCommand(source);
+    expectCommand(explanation.nestedCommands, ["echo_demo"]);
+    const startIndex = source.indexOf("echo_demo");
+    expect(formatCommandSpans(explanation)).toContainEqual({
+      startIndex,
+      endIndex: startIndex + "echo_demo".length,
+    });
+  });
+
+  it.each([
+    ["env -S \"sh -c 'echo\\_demo'\"", "echo\\_demo"],
+    ["env -S 'sh -c echo\\\\_demo'", "echo\\\\_demo"],
+  ])("keeps a literal backslash distinct from a split separator in %s", async (source, word) => {
+    const explanation = await explainShellCommand(source);
+    const startIndex = source.indexOf(word);
+    expect(formatCommandSpans(explanation)).toContainEqual({
+      startIndex,
+      endIndex: startIndex + word.length,
+    });
+  });
+
+  it("retains incomplete input and command inspection across a split separator", async () => {
+    const source = "env -S 'sh -c \"true \\\\ # note\"\\_demo'";
+    const explanation = await expectSourceRisk(source, { kind: "unparsed-source" }, "\\\\ ");
+    expectCommand(explanation.nestedCommands, ["true"]);
+    const startIndex = source.indexOf("true");
+    expect(formatCommandSpans(explanation)).toContainEqual({
+      startIndex,
+      endIndex: startIndex + 4,
+    });
+  });
+
   it("keeps an empty split script separate from its positional arguments", async () => {
     const split = 'sh -c "" "echo \\"hi\\""';
     const source = "env -S '" + split + "'";

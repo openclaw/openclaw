@@ -78,6 +78,7 @@ const MAX_COMMAND_EXPLANATION_NODES = 50_000;
 export class CommandExplanationWorkLimitError extends Error {}
 
 type SpanBase = {
+  highlightEnd: number;
   mapOffset?: (offset: number, edge: "start" | "end") => number;
   positionAt: (index: number) => SourceSpan["startPosition"];
 };
@@ -85,6 +86,7 @@ type SpanBase = {
 function rootSpanBase(source: string): SpanBase {
   const lineStarts: number[] = [];
   return {
+    highlightEnd: source.length,
     positionAt(index) {
       if (lineStarts.length === 0) {
         lineStarts.push(0);
@@ -398,7 +400,15 @@ function payloadBaseFromArguments(
   if (rawPayloadOffset === undefined) {
     return null;
   }
+  let highlightEnd = parentBase.highlightEnd;
+  if (splitToken?.separatorStart !== undefined) {
+    const index =
+      argument.node.startIndex +
+      (sourceOffsets.start[splitToken.separatorStart] ?? rawPayloadOffset);
+    highlightEnd = Math.min(highlightEnd, parentBase.mapOffset?.(index, "start") ?? index);
+  }
   return {
+    highlightEnd,
     positionAt: parentBase.positionAt,
     mapOffset(offset, edge) {
       const decodedOffset = payloadOffset + offset;
@@ -591,6 +601,9 @@ function visitNode(
       }
       if (state.parentCommandId) {
         step.parentCommandId = state.parentCommandId;
+      }
+      if (step.executableSpan.endIndex > state.spanBase.highlightEnd) {
+        step.omitExecutableHighlight = true;
       }
       if (step.executable) {
         output.commands.push(step);

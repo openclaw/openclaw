@@ -371,12 +371,15 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
   it.each(["darwin", "linux"])(
     "keeps complete prepared coverage bound to the canonical command in %s node preflight",
     async (platform) => {
-      const command = "/usr/bin/printf %s \\\\ # note";
+      const command = "sample %s \\\\ # note";
       const params = await prepareNodePreflight(platform, command);
       const cwd = params.prepared.cwd;
-      const { segments } = await evaluate(command, { cwd, platform });
-      const coverage = await resolveAllowAlwaysPatternCoverage({ segments, cwd, platform });
-      expect(coverage.complete).toBe(true);
+      const bin = makeExecApprovalsTempDir();
+      const pattern = makeExecutable(bin, "sample");
+      const env = makePathEnv(bin);
+      const { segments } = await evaluate(command, { cwd, env, platform });
+      const coverage = await resolveAllowAlwaysPatternCoverage({ segments, cwd, env, platform });
+      expect(coverage).toMatchObject({ complete: true, patterns: [{ pattern }] });
       params.prepared.allowAlwaysCoverage = coverage;
       const result = await analyzeNodeApprovalRequirement(params);
       expect(result).toMatchObject({
@@ -395,7 +398,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
   it.each(["darwin", "linux"])(
     "keeps %s node preflight one-shot without complete prepared coverage",
     async (platform) => {
-      const params = await prepareNodePreflight(platform, "/usr/bin/printf %s \\\\ # note");
+      const params = await prepareNodePreflight(platform, "sample %s \\\\ # note");
       params.prepared.allowAlwaysCoverage = { complete: false, patterns: [] };
       const result = await analyzeNodeApprovalRequirement(params);
       expect(result.allowAlwaysPersistence.kind).toBe("one-shot");

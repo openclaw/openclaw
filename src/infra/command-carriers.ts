@@ -154,16 +154,29 @@ function resolveEnvSplitPayload(
 ): { argv: string[]; assignmentKeys: string[] } | null {
   const parent = sourcesByTrailingCount?.[trailingArgv.length];
   const tokens: EnvSplitToken[] = [];
+  let previousEnd = 0;
+  let singleQuoted = false;
   const innerArgv = splitShellArgs(payload, {
     preserveEmptyQuotes: true,
     onCharacter: sourcesByTrailingCount
       ? (index, start, end) => {
+          for (let cursor = previousEnd; cursor < start; cursor++) {
+            if (payload[cursor] === "'") {
+              singleQuoted = !singleQuoted;
+            }
+          }
+          previousEnd = end;
           const token: EnvSplitToken = (tokens[index] ??= {
             trailing: parent?.trailing ?? trailingArgv.length,
             start: [],
             end: [],
+            separatorStart: parent?.separatorStart,
           });
-          token.start.push(parent?.start[offset + start] ?? offset + start);
+          const sourceStart = parent?.start[offset + start] ?? offset + start;
+          if (!singleQuoted && payload.startsWith("\\_", start)) {
+            token.separatorStart = Math.min(token.separatorStart ?? sourceStart, sourceStart);
+          }
+          token.start.push(sourceStart);
           token.end[token.start.length] = parent?.end[offset + end] ?? offset + end;
         }
       : undefined,
@@ -195,7 +208,12 @@ type ParsedEnvInvocationPrelude = {
   usesModifiers: boolean;
 };
 
-export type EnvSplitToken = { trailing: number; start: number[]; end: number[] };
+export type EnvSplitToken = {
+  trailing: number;
+  start: number[];
+  end: number[];
+  separatorStart?: number;
+};
 
 export function parseEnvInvocationPrelude(
   argv: string[],

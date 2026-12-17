@@ -34,6 +34,7 @@ export type CommandStep = {
   text: string;
   span: SourceSpan;
   executableSpan: SourceSpan;
+  omitExecutableHighlight?: true;
   argvSpans?: SourceSpan[];
 };
 
