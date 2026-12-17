@@ -663,7 +663,7 @@ export function recoverPreparationFiles(
         error.message += readyToRetry
           ? "\nThe staged file is ready to retry. Free space, then repeat the same sealed plan."
           : "\nRecovery could not confirm a safe retry. Preserve the checkout and inspect the retained backup at " +
-            dir;
+            resolve(dir);
       }
       throw error;
     }

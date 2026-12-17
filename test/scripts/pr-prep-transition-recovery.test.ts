@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -438,9 +439,9 @@ fs.renameSync = function(path, dest) {
     const attempted = join(backup, "target/0");
     authority();
     if (state === "blocked") {
-      expect(stopped.stderr).toContain("Recovery could not confirm a safe retry.");
-      expect(stopped.stderr).toContain(
-        "Preserve the checkout and inspect the retained backup at " + relative(f.worktree, backup),
+      expect(stopped.stderr.split("\n")).toContain(
+        "Recovery could not confirm a safe retry. Preserve the checkout and inspect the retained backup at " +
+          realpathSync(backup),
       );
       expect(stopped.stderr).not.toContain("repeat the same sealed plan");
       expect(existsSync(ready)).toBe(false);
