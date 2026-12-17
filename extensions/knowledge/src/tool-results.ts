@@ -12,23 +12,23 @@ import type { Receipt } from "./mutation-contract.js";
 import type { RememberOutput } from "./remember-contract.js";
 import type { FullHit, LookupOutput, SearchOutput } from "./retrieval-contract.js";
 import { snippetBounds, splitsPair } from "./text-window.js";
-import {
-  type LeanChronicleItem,
-  type LeanChronicleOutput,
-  type LeanEvidence,
-  type LeanEvidenceReadOutput,
-  type LeanHit,
-  type LeanLastSeenOutput,
-  type LeanLookupOutput,
-  type LeanOntologyOutput,
-  type LeanReceipt,
-  type LeanRecordOutput,
-  type LeanRecordsOutput,
-  type LeanRememberOutput,
-  type LeanSearchOutput,
-  type LeanSourceCheckOutput,
-  type LeanStatusOutput,
-  type LeanVerifyOutput,
+import type {
+  LeanChronicleItem,
+  LeanChronicleOutput,
+  LeanEvidence,
+  LeanEvidenceReadOutput,
+  LeanHit,
+  LeanLastSeenOutput,
+  LeanLookupOutput,
+  LeanOntologyOutput,
+  LeanReceipt,
+  LeanRecordOutput,
+  LeanRecordsOutput,
+  LeanRememberOutput,
+  LeanSearchOutput,
+  LeanSourceCheckOutput,
+  LeanStatusOutput,
+  LeanVerifyOutput,
 } from "./tool-result-contract.js";
 import {
   inactive,
