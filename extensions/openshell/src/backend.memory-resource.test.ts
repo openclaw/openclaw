@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import * as workspaceRuntime from "openclaw/plugin-sdk/agent-workspace-runtime";
 import {
   admitAgentWorkspaceMemoryResource,
@@ -73,9 +74,10 @@ it("publishes the exact single-file bytes handed to the provenance owner", () =>
       .spyOn(workspaceRuntime, "withAgentWorkspaceMemoryCopy")
       .mockImplementation(async ({ copies, publish }) => {
         expect(copies).toHaveLength(1);
-        expect(Buffer.from(copies[0].content).toString()).toBe("reviewed bytes");
+        const content = expectDefined(copies[0], "single-file memory copy").content;
+        expect(Buffer.from(content).toString()).toBe("reviewed bytes");
         await publish();
-        expect(uploaded).toEqual(Buffer.from(copies[0].content));
+        expect(uploaded).toEqual(Buffer.from(content));
       });
     try {
       const factory = createOpenShellSandboxBackendFactory({
