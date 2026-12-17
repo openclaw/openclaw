@@ -28,7 +28,7 @@ import {
 import { redactSensitiveText } from "../logging/redact.js";
 import { NODE_HOST_STATS_EVENT, NODE_HOST_STATS_INTERVAL_MS } from "../shared/node-host-stats.js";
 import type { NodeHostClient } from "./client.js";
-import { sampleNodeHostStats } from "./host-stats.js";
+import { sampleNodeHostStats, sampleNodeHostStatsDetails } from "./host-stats.js";
 import { buildNodeEventParams } from "./node-event-params.js";
 import type { prepareNodeHostRuntime, NodeHostInventory } from "./runtime.js";
 
@@ -130,11 +130,15 @@ export function startNodeHostConnection({
     const connectionClient = publicationClient;
     let failureLogged = false;
     const publish = async () => {
-      if (generation !== gatewayConnectionGeneration || !gatewayHelloReceived) {
-        return;
-      }
       try {
-        const params = buildNodeEventParams(NODE_HOST_STATS_EVENT, sampleNodeHostStats());
+        // Sample first so the single ownership check below also covers the detail read's await.
+        const stats = gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_HOST_STATS_DETAILS)
+          ? await sampleNodeHostStatsDetails()
+          : sampleNodeHostStats();
+        if (generation !== gatewayConnectionGeneration || !gatewayHelloReceived) {
+          return;
+        }
+        const params = buildNodeEventParams(NODE_HOST_STATS_EVENT, stats);
         await connectionClient.request("node.event", params);
       } catch (error) {
         if (generation === gatewayConnectionGeneration && !failureLogged) {
@@ -473,11 +477,11 @@ export function startNodeHostConnection({
         publicationClient = connectionClient;
         runtime.updateGatewayConnection(connection);
         gatewayHelloReceived = true;
+        connectedGatewayProtocol = connection.protocol;
+        gatewayCapabilities = new Set(connection.capabilities);
         if (!prepared.restrictedSurface) {
           startHostStatsPublication();
         }
-        connectedGatewayProtocol = connection.protocol;
-        gatewayCapabilities = new Set(connection.capabilities);
         publishRunnerInventory();
         publishInventory();
       };

@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { AuthProfileStore } from "./types.js";
@@ -10,6 +11,10 @@ export function buildAuthProfileId(params: {
   const profilePrefix = normalizeOptionalString(params.profilePrefix) ?? params.providerId;
   const profileName = normalizeOptionalString(params.profileName) ?? "default";
   return `${profilePrefix}:${profileName}`;
+}
+
+export function resolveDefaultTokenProfileId(provider: string): string {
+  return `${normalizeProviderId(provider)}:manual`;
 }
 
 export function resolveAuthProfileMetadata(params: {

@@ -24,14 +24,6 @@ const PDF_PREVIEW_MAX_BYTES = 16 * 1024 * 1024;
 const PDF_PREVIEW_TIMEOUT_MS = 10_000;
 const PDF_VIEWER_FRAGMENT = "#view=FitH&navpanes=0&zoom=page-width&pagemode=none";
 
-export function isPdfAttachment(rawMimeType: string, filename: string): boolean {
-  const mimeType = rawMimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-  return (
-    mimeType === "application/pdf" ||
-    ((!mimeType || mimeType === "application/octet-stream") && /\.pdf$/i.test(filename))
-  );
-}
-
 export function ChatPdfPreview(props: {
   src: string;
   sourceIdentity: string;
@@ -84,10 +76,17 @@ export function ChatPdfPreview(props: {
     if (sizeBytes !== undefined && sizeBytes > PDF_PREVIEW_MAX_BYTES) {
       return unavailable();
     }
+    // A media-resource notification republishes the attachment model as a new
+    // object even when its source values are unchanged. Key the byte read on
+    // those values so churn does not re-download a `no-store` document; a
+    // renewed ticket or file grant still reads the new bytes.
+    const readSrc = createMemo(() => props.src);
+    const readFile = createMemo(() => props.file);
+
     const result = createMemo<{ ok: true; bytes: ArrayBuffer } | { ok: false; cause: unknown }>(
       async () => {
-        const src = props.src;
-        const file = props.file;
+        const src = readSrc();
+        const file = readFile();
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), PDF_PREVIEW_TIMEOUT_MS);
         onCleanup(() => {

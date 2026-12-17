@@ -1,3 +1,4 @@
+import type { Static } from "typebox";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
 import { withExecRequestTurn } from "../infra/exec-request-context.js";
@@ -10,6 +11,7 @@ import { getFinishedSession, getSession, waitForExecScope } from "./bash-process
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createRunExit } from "./bash-tools.exec-runtime.test-support.js";
 import { createProcessTool } from "./bash-tools.process.js";
+import type { execSchema } from "./bash-tools.schemas.js";
 import { waitForPendingBridgeSettlement } from "./code-mode-state.js";
 import { applyCodeModeCatalog } from "./code-mode.js";
 import {
@@ -126,7 +128,7 @@ function runningSession(details: ReturnType<typeof resultDetails>) {
 async function yieldExec(
   tool: ReturnType<typeof createLazyExecTool>,
   runId: string,
-  args: Parameters<typeof tool.execute>[1],
+  args: Static<typeof execSchema>,
   signal: AbortSignal,
   codeMode = false,
   scopeKey?: string,

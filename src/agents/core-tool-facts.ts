@@ -192,6 +192,13 @@ export function resolveCoreToolFacts(toolId: string): Readonly<CoreToolFacts> | 
   return CORE_TOOL_BY_ID.get(toolId) ?? RUNTIME_ONLY_TOOL_FACTS.get(toolId);
 }
 
+/** Core tools without side effects: the ones whose calls are safe to replay. */
+export function listReadOnlyCoreToolIds(): string[] {
+  return [...CORE_TOOL_BY_ID, ...RUNTIME_ONLY_TOOL_FACTS]
+    .filter(([, facts]) => facts.replay !== undefined)
+    .map(([id]) => id);
+}
+
 export type OpenClawCodingToolConstructionPlan = {
   includeBaseCodingTools: boolean;
   includeShellTools: boolean;

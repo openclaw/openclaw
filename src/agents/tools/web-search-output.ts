@@ -254,7 +254,9 @@ export function normalizeWebSearchOutput(params: {
           : typeof row.description === "string"
             ? row.description
             : Array.isArray(row.snippets)
-              ? row.snippets.find((value): value is string => typeof value === "string")
+              ? row.snippets
+                  .filter((value): value is string => typeof value === "string")
+                  .join("\n\n") || undefined
               : undefined;
       let published: string | undefined;
       if (typeof row.published === "string" && PUBLISHED_RE.test(row.published)) {

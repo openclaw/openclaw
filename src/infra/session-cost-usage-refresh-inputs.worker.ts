@@ -179,6 +179,11 @@ export function createUsageCostCollectionAccess(params: {
   };
   const access: UsageCostCollectionAccess = {
     env,
+    archiveScope: {
+      agentId: location.agentId,
+      storePath: location.storePath,
+      includePrimaryAliases: operation.kind === "refresh",
+    },
     listSqliteMetadataStores: () => input.archiveStorePaths,
     resolveSqliteStorePath: (agentId, storePath) => target(agentId, storePath).path,
     readSqliteArchives: (agentId, storePath, archiveNames) => {
@@ -239,6 +244,7 @@ export function createUsageCostCollectionAccess(params: {
         }
       }
       const mutations = checkpoints.some(Boolean) ? await readFreshness(markers) : [];
+      const scanned = new Map<string, TranscriptStats>();
       for (const [index, marker] of markers.entries()) {
         const checkpoint = checkpoints[index];
         const mutation = mutations[index];
@@ -251,6 +257,12 @@ export function createUsageCostCollectionAccess(params: {
             generation: mutation.generation,
             cold: mutation.cold,
           };
+          continue;
+        }
+        const key = transcriptKey(marker);
+        const previous = scanned.get(key);
+        if (previous) {
+          result[index] = previous;
           continue;
         }
         const database = target(marker.agentId, marker.storePath);
@@ -316,7 +328,8 @@ export function createUsageCostCollectionAccess(params: {
             generation: header.generation,
             cold,
           };
-          transcriptFacts.set(transcriptKey(marker), facts);
+          scanned.set(key, facts);
+          transcriptFacts.set(key, facts);
           result[index] = facts;
         } catch (error) {
           if (operation.kind === "refresh" || !(error instanceof SessionMetadataUnavailableError)) {

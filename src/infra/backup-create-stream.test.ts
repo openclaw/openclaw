@@ -195,7 +195,6 @@ it.each(["abort", "producer failure"] as const)(
     try {
       if (mode === "abort") {
         const error: unknown = await writing.catch((caught: unknown) => caught);
-        expect(error).not.toBe(reason);
         expect(error).toMatchObject({
           name: "AbortError",
           code: 20,

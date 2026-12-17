@@ -9,7 +9,6 @@ import {
   disposeAllSessionMcpRuntimes,
   setSessionMcpRuntimeScheduler,
 } from "../src/agents/agent-bundle-mcp-manager-api.js";
-import { runBtwSideQuestion } from "../src/agents/btw.js";
 import {
   createModelGenerationFixture,
   publishCurrentModelGeneration,
@@ -17,6 +16,7 @@ import {
 import { preparePluginHarnessParams } from "../src/agents/harness/plugin-attempt-params.js";
 import { registerAgentHarness } from "../src/agents/harness/registry.js";
 import * as preparedRuntime from "../src/agents/prepared-model-runtime.js";
+import { runSessionSideFork } from "../src/agents/session-side-fork.js";
 import {
   createSubagentSessionStore,
   withPreparedSessionCapabilityRead,
@@ -495,7 +495,7 @@ it.each([
           modelRegistry: params.modelRegistry,
         },
       };
-      let coreRun: ReturnType<typeof runBtwSideQuestion> | undefined;
+      let coreRun: ReturnType<typeof runSessionSideFork> | undefined;
       let coreInput: Parameters<NonNullable<typeof harness.runSideQuestion>>[0] | undefined;
       let coreToolOptions: unknown;
       if (coreDispatch) {
@@ -559,8 +559,12 @@ it.each([
           },
         );
         registerAgentHarness({ ...harness, runSideQuestion: dispatch });
-        coreRun = runBtwSideQuestion({
+        coreRun = runSessionSideFork({
           ...sideContext,
+          owner: "btw",
+          prompt: "Synthetic core side question.",
+          tools: [],
+          optionalTools: ["read"],
           model: "search-outer",
           question: "Synthetic core side question.",
           sessionEntry: {

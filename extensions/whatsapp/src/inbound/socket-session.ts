@@ -103,6 +103,18 @@ function isRetryableSendDisconnectError(error: unknown): boolean {
   return /closed|reset|timed\s*out|disconnect|no active socket/i.test(formatError(error));
 }
 
+const BAILEYS_MEDIA_UPLOAD_FAILED = "Media upload failed on all hosts";
+
+function markMediaUploadNotDispatched(error: unknown, earlierSendMayHaveRelayed: boolean): unknown {
+  return !earlierSendMayHaveRelayed &&
+    error instanceof Error &&
+    error.message === BAILEYS_MEDIA_UPLOAD_FAILED
+    ? new PlatformMessageNotDispatchedError(`WhatsApp ${BAILEYS_MEDIA_UPLOAD_FAILED}`, {
+        cause: error,
+      })
+    : error;
+}
+
 function shouldClearSocketRefAfterSendFailure(error: unknown): boolean {
   return /closed|reset|disconnect|no active socket/i.test(formatError(error));
 }
@@ -214,12 +226,13 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
     );
   };
 
-  const currentSocketOperations = (currentSock: WASocket) =>
+  const currentSocketOperations = (currentSock: WASocket, onProviderCall?: () => void) =>
     createWhatsAppSocketOperationTimeoutAdapter(currentSock, sendOperationTimeoutMs, {
       assertCurrent: () => {
         if (getCurrentSock() !== currentSock) {
           throw new Error(RECONNECT_IN_PROGRESS_ERROR);
         }
+        onProviderCall?.();
       },
       onSendMessageTimeout: ({ jid, promise }) => trackLateAcceptedSend(jid, promise),
     });
@@ -307,22 +320,23 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
       messageId: sendOptions?.messageId || generateMessageIDV2(getCurrentSock()?.user?.id),
     };
     let lastError: unknown = new Error(RECONNECT_IN_PROGRESS_ERROR);
+    let earlierSendMayHaveRelayed = false;
     for (let attempt = 1; ; attempt += 1) {
       const currentSock = getCurrentSock();
       if (currentSock) {
+        let reachedBaileys = false;
         try {
           await assertCanSendToJid(jid, currentSock, { useVerifiedReady: true });
-          const result = await currentSocketOperations(currentSock).sendMessage(
-            jid,
-            content,
-            trackedOptions,
-          );
+          const result = await currentSocketOperations(currentSock, () => {
+            reachedBaileys = true;
+          }).sendMessage(jid, content, trackedOptions);
           rememberOutboundMessage(jid, result);
           return result;
         } catch (error) {
           if (!shouldRetryDisconnect() || !isRetryableSendDisconnectError(error)) {
-            throw error;
+            throw markMediaUploadNotDispatched(error, earlierSendMayHaveRelayed);
           }
+          earlierSendMayHaveRelayed ||= reachedBaileys;
           lastError = error;
           if (
             shouldClearSocketRefAfterSendFailure(error) &&

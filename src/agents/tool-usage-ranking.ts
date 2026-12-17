@@ -38,7 +38,7 @@ export function hasToolUsageRanking(
   return Boolean(snapshot && snapshot.orderedToolIds.length > 0);
 }
 
-type ToolUsageRankingRow = { id: string; line: string; pinned: boolean };
+type ToolUsageRankingRow = { id: string; line: string; pinned: boolean; minLineChars?: number };
 
 function compareRowIds(left: ToolUsageRankingRow, right: ToolUsageRankingRow): number {
   return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
@@ -53,8 +53,12 @@ export function selectUsageRankedToolRows<T extends ToolUsageRankingRow>(
   let included = 0;
   let lineChars = 0;
   const selected = visitUsageRankedToolRows(rows, snapshot, maxChars, (row) => {
+    const remaining = maxChars - lineChars - overheadChars(included + 1);
+    if (row.minLineChars !== undefined && row.minLineChars + 1 > remaining) {
+      return false;
+    }
     const chars = row.line.length + 1;
-    if (lineChars + chars + overheadChars(included + 1) > maxChars) {
+    if (chars > remaining) {
       return false;
     }
     included += 1;

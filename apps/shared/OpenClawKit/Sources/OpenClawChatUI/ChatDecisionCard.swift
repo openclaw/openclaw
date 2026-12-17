@@ -65,14 +65,7 @@ public struct OpenClawDecisionCard<Trailing: View, Content: View, Footer: View>:
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            Color(uiColor: OpenClawIOSBrand.raisedSurface),
-            in: RoundedRectangle(cornerRadius: OpenClawDecisionCardMetrics.cornerRadius, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: OpenClawDecisionCardMetrics.cornerRadius, style: .continuous)
-                .strokeBorder(Color(uiColor: OpenClawIOSBrand.border), lineWidth: 1)
-                .allowsHitTesting(false)
-        }
+        .openClawDecisionSurface()
     }
 }
 
@@ -87,6 +80,17 @@ public enum OpenClawDecisionCardMetrics {
 }
 
 extension View {
+    func openClawDecisionSurface() -> some View {
+        self.background(
+            Color(uiColor: OpenClawIOSBrand.raisedSurface),
+            in: RoundedRectangle(cornerRadius: OpenClawDecisionCardMetrics.cornerRadius, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: OpenClawDecisionCardMetrics.cornerRadius, style: .continuous)
+                    .strokeBorder(Color(uiColor: OpenClawIOSBrand.border), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+    }
+
     /// The card's inner cell: the choices, the command or the request.
     public func openClawDecisionWell() -> some View {
         self.background(

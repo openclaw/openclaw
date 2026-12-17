@@ -24,6 +24,20 @@ enum PhotoAlbumFixture {
     private static let prefix = "artifact_managed_image_album-"
     private static let inbound = "media://inbound/album-"
     private static let failedCover = Mutex(false)
+    private static let failedOriginal = Mutex(false)
+
+    static func original(id: String) throws -> OpenClawChatMediaData? {
+        if id == self.prefix + "4",
+           ProcessInfo.processInfo.arguments.contains("--openclaw-photo-album-fail-original-once"),
+           self.failedOriginal.withLock({ failed in
+               defer { failed = true }
+               return !failed
+           })
+        {
+            throw URLError(.timedOut)
+        }
+        return self.image(id: id, side: 768)
+    }
 
     static func thumbnail(id: String) throws -> OpenClawChatMediaData? {
         if ProcessInfo.processInfo.arguments.contains("--openclaw-photo-album-fail-cover-once"),
@@ -145,9 +159,7 @@ extension LocalFixtureChatTransport {
     {
         if let media = try await ResourceTileFixture.media(id: artifactId) { return media }
         guard kind == .image else { return nil }
-        let image = SinglePhotoFixture.current?.image(id: artifactId) ?? PhotoAlbumFixture.image(
-            id: artifactId,
-            side: 768)
+        let image = try SinglePhotoFixture.current?.image(id: artifactId) ?? PhotoAlbumFixture.original(id: artifactId)
         return image.map(OpenClawChatLoadedMedia.data)
     }
 }

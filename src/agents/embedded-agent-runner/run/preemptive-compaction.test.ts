@@ -40,6 +40,14 @@ function makeAssistantHistory(text: string): AgentMessage {
   } as AgentMessage;
 }
 
+function continuationPrompt(messages: AgentMessage[]) {
+  return { messages, systemPrompt: "sys", prompt: "continue" };
+}
+
+function continuationInput(messages: AgentMessage[], contextTokenBudget: number) {
+  return { ...continuationPrompt(messages), contextTokenBudget, reserveTokens: 20_000 };
+}
+
 function shortHistoryInput() {
   return {
     messages: [makeAssistantHistory("short history")],
@@ -261,14 +269,25 @@ describe("preemptive-compaction", () => {
   const verboseHistory =
     "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu ".repeat(40);
 
-  it("prices a model-switch request locally instead of another model's measured request", () => {
-    const model = makeProviderModelFixture({
+  function makeSwitchModel() {
+    return makeProviderModelFixture({
       id: "gpt-5.5",
       provider: "openai",
       api: "openai-responses",
       baseUrl: "https://api.openai.com/v1",
       contextWindow: 272_000,
     });
+  }
+
+  const switchBudget = {
+    systemPrompt: "sys",
+    prompt: "",
+    contextTokenBudget: 272_000,
+    reserveTokens: 20_000,
+  };
+
+  it("prices a model-switch request locally instead of another model's measured request", () => {
+    const model = makeSwitchModel();
     // The view replays the previous model's last reply, measured over its full 257k request.
     const measured = (provider: string, id: string): AgentMessage =>
       Object.assign(makeProviderAssistant({ promptTokens: 257_000, totalTokens: 257_100 }), {
@@ -283,10 +302,7 @@ describe("preemptive-compaction", () => {
           { role: "user", content: "switch now", timestamp: timestamp++ } as AgentMessage,
         ],
         model,
-        systemPrompt: "sys",
-        prompt: "",
-        contextTokenBudget: 272_000,
-        reserveTokens: 20_000,
+        ...switchBudget,
       });
 
     const switched = decide(measured("anthropic", "claude-opus-5-5"));
@@ -312,10 +328,7 @@ describe("preemptive-compaction", () => {
       shouldPreemptivelyCompactBeforePrompt({
         messages: returning,
         model,
-        systemPrompt: "sys",
-        prompt: "",
-        contextTokenBudget: 272_000,
-        reserveTokens: 20_000,
+        ...switchBudget,
       }),
     ).toMatchObject({ pressureSource: "transcript_estimate", route: "fits" });
     expect(resolvePersistedRequestAnchor(returning, model)).toBeUndefined();
@@ -328,10 +341,7 @@ describe("preemptive-compaction", () => {
           { role: "user", content: "switch now", timestamp: timestamp++ } as AgentMessage,
         ],
         route: { provider: "openai", id: "gpt-5.5" },
-        systemPrompt: "sys",
-        prompt: "",
-        contextTokenBudget: 272_000,
-        reserveTokens: 20_000,
+        ...switchBudget,
       }),
     ).toMatchObject({ pressureSource: "transcript_estimate", route: "fits" });
   });
@@ -339,13 +349,7 @@ describe("preemptive-compaction", () => {
   it.each(["empty", "reasoning"] as const)(
     "keeps this model's measurement past another model's failed attempt (%s)",
     (output) => {
-      const model = makeProviderModelFixture({
-        id: "gpt-5.5",
-        provider: "openai",
-        api: "openai-responses",
-        baseUrl: "https://api.openai.com/v1",
-        contextWindow: 272_000,
-      });
+      const model = makeSwitchModel();
       const failed = {
         role: "assistant",
         api: "anthropic-messages",
@@ -373,10 +377,7 @@ describe("preemptive-compaction", () => {
         shouldPreemptivelyCompactBeforePrompt({
           messages,
           model,
-          systemPrompt: "sys",
-          prompt: "",
-          contextTokenBudget: 272_000,
-          reserveTokens: 20_000,
+          ...switchBudget,
         }),
       ).toMatchObject({ pressureSource: "provider_context_usage", route: "compact_only" });
       expect(resolvePersistedRequestAnchor(messages, model)).toMatchObject({
@@ -403,18 +404,22 @@ describe("preemptive-compaction", () => {
     expect(result.route).toBe("compact_only");
   });
 
-  it("uses the later assistant boundary when distinct responses have equal totals", () => {
-    const result = shouldPreemptivelyCompactBeforePrompt({
-      messages: [
-        makeProviderAssistant({ promptTokens: 179_900, totalTokens: 180_000, text: "first" }),
-        makeToolResultMessage("x".repeat(100_000)),
-        makeProviderAssistant({ promptTokens: 179_900, totalTokens: 180_000, text: "second" }),
-        { role: "user", content: "small tail", timestamp: timestamp++ } as AgentMessage,
-      ],
+  function checkProviderBoundary(messages: AgentMessage[]) {
+    return shouldPreemptivelyCompactBeforePrompt({
+      messages,
       prompt: "continue",
       contextTokenBudget: 210_000,
       reserveTokens: 20_000,
     });
+  }
+
+  it("uses the later assistant boundary when distinct responses have equal totals", () => {
+    const result = checkProviderBoundary([
+      makeProviderAssistant({ promptTokens: 179_900, totalTokens: 180_000, text: "first" }),
+      makeToolResultMessage("x".repeat(100_000)),
+      makeProviderAssistant({ promptTokens: 179_900, totalTokens: 180_000, text: "second" }),
+      { role: "user", content: "small tail", timestamp: timestamp++ } as AgentMessage,
+    ]);
 
     expect(result.estimatedPromptTokens).toBeGreaterThan(180_000);
     expect(result.estimatedPromptTokens).toBeLessThan(190_000);
@@ -422,51 +427,33 @@ describe("preemptive-compaction", () => {
   });
 
   it("still compacts when content after the provider boundary exceeds the budget", () => {
-    const result = shouldPreemptivelyCompactBeforePrompt({
-      messages: [
-        makeProviderAssistant({ promptTokens: 179_900, totalTokens: 180_000 }),
-        makeToolResultMessage("x".repeat(40_000)),
-      ],
-      prompt: "continue",
-      contextTokenBudget: 210_000,
-      reserveTokens: 20_000,
-    });
+    const result = checkProviderBoundary([
+      makeProviderAssistant({ promptTokens: 179_900, totalTokens: 180_000 }),
+      makeToolResultMessage("x".repeat(40_000)),
+    ]);
 
     expect(result.estimatedPromptTokens).toBeGreaterThan(190_000);
     expect(result.route).not.toBe("fits");
   });
 
   it("does not scan past a zero unavailable context marker", () => {
-    const result = shouldPreemptivelyCompactBeforePrompt({
-      messages: createUnavailableUsageHistory({ totalTokens: 0 }),
-      prompt: "continue",
-      contextTokenBudget: 210_000,
-      reserveTokens: 20_000,
-    });
+    const result = checkProviderBoundary(createUnavailableUsageHistory({ totalTokens: 0 }));
 
     expect(result.pressureSource).toBe("transcript_estimate");
     expect(result.route).toBe("compact_only");
   });
 
   it("treats legacy CLI usage without context provenance as a barrier", () => {
-    const result = shouldPreemptivelyCompactBeforePrompt({
-      messages: createUnavailableUsageHistory({ totalTokens: 1_000, legacyCli: true }),
-      prompt: "continue",
-      contextTokenBudget: 210_000,
-      reserveTokens: 20_000,
-    });
+    const result = checkProviderBoundary(
+      createUnavailableUsageHistory({ totalTokens: 1_000, legacyCli: true }),
+    );
 
     expect(result.pressureSource).toBe("transcript_estimate");
     expect(result.route).toBe("compact_only");
   });
 
   it("can reuse an older provider boundary past nonzero unavailable billing usage", () => {
-    const result = shouldPreemptivelyCompactBeforePrompt({
-      messages: createUnavailableUsageHistory({ totalTokens: 927_907 }),
-      prompt: "continue",
-      contextTokenBudget: 210_000,
-      reserveTokens: 20_000,
-    });
+    const result = checkProviderBoundary(createUnavailableUsageHistory({ totalTokens: 927_907 }));
 
     expect(result.pressureSource).toBe("provider_context_usage");
     expect(result.route).toBe("fits");
@@ -587,21 +574,11 @@ describe("preemptive-compaction", () => {
       })),
     };
     const messages = [makeJsonToolResultMessage(objectPayload)];
-    const estimatedPromptTokens = estimateLlmBoundaryTokenPressure({
-      messages,
-      systemPrompt: "sys",
-      prompt: "continue",
-    });
+    const estimatedPromptTokens = estimateLlmBoundaryTokenPressure(continuationPrompt(messages));
 
     expect(estimatedPromptTokens).toBeGreaterThan(40_000);
 
-    const result = shouldPreemptivelyCompactBeforePrompt({
-      messages,
-      systemPrompt: "sys",
-      prompt: "continue",
-      contextTokenBudget: 40_000,
-      reserveTokens: 20_000,
-    });
+    const result = shouldPreemptivelyCompactBeforePrompt(continuationInput(messages, 40_000));
 
     expect(result.route).not.toBe("fits");
     expect(result.estimatedPromptTokens).toBe(estimatedPromptTokens);
@@ -618,11 +595,7 @@ describe("preemptive-compaction", () => {
         })),
       }),
     ];
-    const estimatedPromptTokens = estimateLlmBoundaryTokenPressure({
-      messages,
-      systemPrompt: "sys",
-      prompt: "continue",
-    });
+    const estimatedPromptTokens = estimateLlmBoundaryTokenPressure(continuationPrompt(messages));
 
     expect(estimatedPromptTokens).toBeGreaterThan(30_000);
   });
@@ -644,23 +617,15 @@ describe("preemptive-compaction", () => {
 
   it("estimates CJK tool results at roughly one token per character", () => {
     const cjkText = "中".repeat(85_000);
-    const toolResultTokens = estimateLlmBoundaryTokenPressure({
-      messages: [makeToolResultMessage(cjkText)],
-      systemPrompt: "sys",
-      prompt: "continue",
-    });
-    const assistantTokens = estimateLlmBoundaryTokenPressure({
-      messages: [makeAssistantHistory(cjkText)],
-      systemPrompt: "sys",
-      prompt: "continue",
-    });
-    const result = shouldPreemptivelyCompactBeforePrompt({
-      messages: [makeToolResultMessage(cjkText)],
-      systemPrompt: "sys",
-      prompt: "continue",
-      contextTokenBudget: 128_000,
-      reserveTokens: 20_000,
-    });
+    const toolResultTokens = estimateLlmBoundaryTokenPressure(
+      continuationPrompt([makeToolResultMessage(cjkText)]),
+    );
+    const assistantTokens = estimateLlmBoundaryTokenPressure(
+      continuationPrompt([makeAssistantHistory(cjkText)]),
+    );
+    const result = shouldPreemptivelyCompactBeforePrompt(
+      continuationInput([makeToolResultMessage(cjkText)], 128_000),
+    );
 
     expect(toolResultTokens).toBeGreaterThanOrEqual(assistantTokens);
     expect(toolResultTokens - assistantTokens).toBeLessThanOrEqual(5);
@@ -673,16 +638,8 @@ describe("preemptive-compaction", () => {
 
   it("includes tool schema tokens in the precheck estimate so large catalogs trigger overflow", () => {
     const messages = [makeAssistantHistory("short conversation text")];
-    const contextTokenBudget = 128_000;
-    const reserveTokens = 20_000;
-
-    const withoutTools = shouldPreemptivelyCompactBeforePrompt({
-      messages,
-      systemPrompt: "sys",
-      prompt: "continue",
-      contextTokenBudget,
-      reserveTokens,
-    });
+    const input = continuationInput(messages, 128_000);
+    const withoutTools = shouldPreemptivelyCompactBeforePrompt({ ...input });
 
     const toolSchemaTokens = estimateToolSchemaTokenPressure(
       Array.from({ length: 79 }, (_, i) => ({
@@ -693,16 +650,8 @@ describe("preemptive-compaction", () => {
     );
 
     expect(toolSchemaTokens).toBeGreaterThanOrEqual(317_977);
-    expect(toolSchemaTokens).toBeGreaterThan(contextTokenBudget - reserveTokens);
 
-    const withTools = shouldPreemptivelyCompactBeforePrompt({
-      messages,
-      systemPrompt: "sys",
-      prompt: "continue",
-      contextTokenBudget,
-      reserveTokens,
-      toolSchemaTokens,
-    });
+    const withTools = shouldPreemptivelyCompactBeforePrompt({ ...input, toolSchemaTokens });
 
     expect(withoutTools.route).toBe("fits");
     expect(withTools.route).not.toBe("fits");
@@ -717,25 +666,9 @@ describe("preemptive-compaction", () => {
       makeAssistantHistory("additional conversation after boundary"),
     ];
     const toolSchemaTokens = 40_000;
-    const contextTokenBudget = 150_000;
-    const reserveTokens = 20_000;
-
-    const withoutToolSchema = shouldPreemptivelyCompactBeforePrompt({
-      messages,
-      systemPrompt: "sys",
-      prompt: "continue",
-      contextTokenBudget,
-      reserveTokens,
-    });
-
-    const withToolSchema = shouldPreemptivelyCompactBeforePrompt({
-      messages,
-      systemPrompt: "sys",
-      prompt: "continue",
-      contextTokenBudget,
-      reserveTokens,
-      toolSchemaTokens,
-    });
+    const input = continuationInput(messages, 150_000);
+    const withoutToolSchema = shouldPreemptivelyCompactBeforePrompt({ ...input });
+    const withToolSchema = shouldPreemptivelyCompactBeforePrompt({ ...input, toolSchemaTokens });
 
     expect(withToolSchema.estimatedPromptTokens).toBe(withoutToolSchema.estimatedPromptTokens);
     expect(withToolSchema.pressureSource).toBe("provider_context_usage");
@@ -753,13 +686,7 @@ describe("preemptive-compaction", () => {
       timestamp: timestamp++,
     } as unknown as AgentMessage;
 
-    const result = shouldPreemptivelyCompactBeforePrompt({
-      messages: [message],
-      systemPrompt: "sys",
-      prompt: "continue",
-      contextTokenBudget: 128_000,
-      reserveTokens: 20_000,
-    });
+    const result = shouldPreemptivelyCompactBeforePrompt(continuationInput([message], 128_000));
 
     expect(Number.isFinite(result.estimatedPromptTokens)).toBe(true);
   });

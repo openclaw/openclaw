@@ -281,6 +281,7 @@ export async function runFallbackAttempt<T>(
         reason: chainStopReason,
         ...context,
         error: err,
+        abortSignal: params.abortSignal,
       });
       throw err;
     }
@@ -509,6 +510,7 @@ function resolveModelFallbackCandidateAgentRuntime(
 function buildFailedCandidateAttempt(
   candidate: ModelCandidate,
   described: ReturnType<typeof describeFailoverError>,
+  authProfileReason?: FallbackAttempt["authProfileReason"],
 ): FallbackAttempt {
   const rawError =
     !described.provider ||
@@ -522,7 +524,10 @@ function buildFailedCandidateAttempt(
     error: rawError || described.message,
     ...(rawError ? { errorIsProviderDiagnostic: true } : {}),
     reason: described.reason ?? "unknown",
+    timeout: described.timeout,
+    cliTimeout: described.cliTimeout,
     rateLimitRetriesExhausted: described.rateLimitRetriesExhausted,
+    ...(authProfileReason ? { authProfileReason } : {}),
     rateLimitResetAt: described.rateLimitResetAt,
     rateLimitAccounts: described.rateLimitAccounts,
     authMode: described.authMode,
@@ -535,6 +540,7 @@ export function recordFailedCandidateAttempt(params: {
   attempts: FallbackAttempt[];
   candidate: ModelCandidate;
   error: unknown;
+  authProfileReason?: FallbackAttempt["authProfileReason"];
   runId?: string;
   sessionId?: string;
   lane?: string;
@@ -549,7 +555,11 @@ export function recordFailedCandidateAttempt(params: {
 }): ModelFallbackStepFields | undefined {
   const { attempts, error, ...observation } = params;
   const described = describeFailoverError(error);
-  const attempt = buildFailedCandidateAttempt(params.candidate, described);
+  const attempt = buildFailedCandidateAttempt(
+    params.candidate,
+    described,
+    params.authProfileReason,
+  );
   attempts.push(attempt);
   return logModelFallbackDecision({
     ...observation,
@@ -567,9 +577,12 @@ export function appendFailedCandidateAttempt(params: {
   attempts: FallbackAttempt[];
   candidate: ModelCandidate;
   error: unknown;
+  authProfileReason?: FallbackAttempt["authProfileReason"];
 }): void {
   const described = describeFailoverError(params.error);
-  params.attempts.push(buildFailedCandidateAttempt(params.candidate, described));
+  params.attempts.push(
+    buildFailedCandidateAttempt(params.candidate, described, params.authProfileReason),
+  );
 }
 
 export function resolveLiveSessionModelSwitchRedirectIndex(params: {
