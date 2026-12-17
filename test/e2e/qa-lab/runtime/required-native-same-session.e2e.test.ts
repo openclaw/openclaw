@@ -201,7 +201,7 @@ it.skipIf(process.platform === "win32")(
         };
         const gateway = await startPairedNodeWorkerGateway({
           owner: gatewayOwner,
-          providerBaseUrl: "http://127.0.0.1:1",
+          providerBaseUrl: baseUrl.replace(/\/v1$/u, ""),
           nativeWorkerDeviceId: identity.deviceId,
           requiredProfile: "native",
           mockAuthAgentIds: [],
@@ -537,7 +537,12 @@ it.skipIf(process.platform === "win32")(
             finishReleased = true;
             continueResume.resolve();
             const aSnapshot = await aWait;
-            expect(aSnapshot, JSON.stringify(aSnapshot)).toMatchObject({ status: "ok" });
+            expect(
+              aSnapshot,
+              JSON.stringify({ aSnapshot, requests, providerErrors }),
+            ).toMatchObject({
+              status: "ok",
+            });
             observeSettlement();
             await checkpoint(changedClear.promise, `${creation} ${timing} changedClear`);
             if (timing === "after-agent-wait") {
