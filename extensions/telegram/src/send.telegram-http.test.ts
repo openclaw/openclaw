@@ -820,8 +820,12 @@ describe("Telegram physical send acceptance over HTTP", () => {
       });
       const check = async () => {
         const page = await prepareTelegramThreadListing(input);
-        expect(page.entries).toMatchObject([{ id: "123:topic:77", name: "Releases" }]);
-        expect(page.resolve({ target: "123", threadId: "77" })).toMatchObject({
+        const target = "123:topic:77";
+        expect(page.entries).toMatchObject([{ id: target, name: "Releases" }]);
+        expect(page.resolve({ target: "123", threadId: "77" })).toBeUndefined();
+        expect(page.resolve({ target })).toMatchObject({
+          target,
+          threadId: "77",
           name: "Releases",
           source: "observed",
         });
