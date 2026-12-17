@@ -152,7 +152,6 @@ describe("registerMessageThreadCommands", () => {
     [["--target", "room-1", "--channel-id", "chan"], /with --guild-id/],
     [["--target", "room-1", "--include-archived"], /with --guild-id/],
     [["--target", "room-1", "--before", "timestamp"], /with --guild-id/],
-    [["--guild-id", "guild", "--before", "timestamp"], /--before with --include-archived/],
   ] as const)("rejects incompatible thread filters %j", async (options, error) => {
     await expect(
       createMessageCliProgram("topic-chat").parseAsync(
@@ -163,8 +162,10 @@ describe("registerMessageThreadCommands", () => {
     expect(messageCliMocks.command).not.toHaveBeenCalled();
   });
 
-  it("preserves native archived thread paging", async () => {
-    const before = "2026-04-01T00:00:00Z";
+  it.each([
+    { mode: "active", before: "55", includeArchived: false },
+    { mode: "archived", before: "2026-04-01T00:00:00Z", includeArchived: true },
+  ])("preserves native $mode thread paging", async ({ before, includeArchived }) => {
     await createMessageCliProgram("topic-chat").parseAsync(
       [
         "message",
@@ -176,7 +177,7 @@ describe("registerMessageThreadCommands", () => {
         "guild",
         "--channel-id",
         "chan",
-        "--include-archived",
+        ...(includeArchived ? ["--include-archived"] : []),
         "--before",
         before,
       ],
@@ -186,7 +187,7 @@ describe("registerMessageThreadCommands", () => {
       action: "thread-list",
       guildId: "guild",
       channelId: "chan",
-      includeArchived: true,
+      includeArchived,
       before,
     });
   });
