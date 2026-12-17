@@ -92,7 +92,7 @@ it.each([false, true])(
       .flatMap((part) => (part.type === "text" ? [part.text] : []))
       .join("\n");
     expect(text).toContain("Model: child/chosen");
-    expect(text).toContain("Fallbacks: backup/rescue, origin/default");
+    expect(text).toContain("Fallback chain: backup/rescue, origin/default");
     expect(text).not.toContain("child/default");
   },
 );
@@ -127,14 +127,14 @@ it("shows chat backups for a direct human pin without relaxing host or tool stat
     });
   const human = await render(false);
   expect(human?.text).toContain("Model: child/chosen");
-  expect(human?.text).toContain("Fallbacks: backup/rescue");
+  expect(human?.text).toContain("Fallback chain: backup/rescue");
   const host = await render(true);
-  expect(host?.text).not.toContain("Fallbacks:");
+  expect(host?.text).not.toContain("Fallback chain:");
   const tool = createSessionStatusTool({ config: cfg, agentSessionKey: sessionKey });
   const status = await tool.execute("strict-status", {});
   expect(status.content).not.toEqual(
     expect.arrayContaining([
-      expect.objectContaining({ text: expect.stringContaining("Fallbacks:") }),
+      expect.objectContaining({ text: expect.stringContaining("Fallback chain:") }),
     ]),
   );
   const target = { agentId: "main", sessionKey, env: state.env };
@@ -151,7 +151,7 @@ it("shows chat backups for a direct human pin without relaxing host or tool stat
   });
   expect(loadExactSessionEntryReadOnly(target)?.entry).toEqual(before);
   expect(direct?.text).toContain("Model: child/chosen");
-  expect(direct?.text).toContain("Fallbacks: backup/rescue");
+  expect(direct?.text).toContain("Fallback chain: backup/rescue");
 });
 
 it.each([
@@ -192,7 +192,7 @@ it.each([
       .join("\n");
     expect(loadExactSessionEntryReadOnly(target)?.entry).toEqual(before);
     expect(text).toContain("Model: child/chosen");
-    expect(text.match(/Fallbacks: ([^\n]+)/)?.[1]).toBe(expected);
+    expect(text.match(/Fallback chain: ([^\n]+)/)?.[1]).toBe(expected);
   },
 );
 
@@ -266,6 +266,6 @@ it.each([
     });
     expect(loadExactSessionEntryReadOnly(target)?.entry).toEqual(before);
     expect(reply?.text).toContain(`Model: ${provider}/chosen`);
-    expect(reply?.text?.includes("Fallbacks: backup/rescue")).toBe(backups);
+    expect(reply?.text?.includes("Fallback chain: backup/rescue")).toBe(backups);
   },
 );

@@ -36,6 +36,7 @@ export type SessionManagerBoundedView = Pick<
   | "parents"
   | "firstKeptRanges"
   | "cacheTtlProjectionPrefixes"
+  | "completeActivePath"
 >;
 export type SessionManagerBoundedContext = SessionManagerBoundedView &
   Pick<

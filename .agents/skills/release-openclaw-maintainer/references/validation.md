@@ -19,8 +19,18 @@ the exact registry tarball URL, verifies its published `dist.integrity`, and
 unpacks it without npm installation or freshness policy. For an already
 downloaded and verified artifact, use
 `--release '<unpacked-dir>=<verified-integrity>'`; both input modes may be mixed.
-Generation appends; omission never retires a release. Keep empty entries. When a
-version leaves the supported window, separately run `pnpm update:compat:gen
+Generation appends; omission never retires a release. Keep empty entries.
+Starting with `2026.12.1-beta.1`, the recorder keeps identity and schema metadata
+but no hashed aliases for releases with the resident launcher, staged updater and
+retained import hooks. Their first-hop lanes still run. Older branches and builds
+missing those markers use the historical scanner. Do not clear those rows by date.
+If a new release unexpectedly records aliases, inspect the shipped updater before
+changing the cutoff or its detection. Before accepting a metadata-only row, require its
+`update-first-hop-compat-<version>` lane to pass with the published source and
+a bridge-free first target. Verify the running build ID and service restart.
+File markers alone are not qualification.
+
+When a version leaves the supported window, separately run `pnpm update:compat:gen
 --expire-release <version>` (repeat the flag for each expired version) and remove
 its obsolete recorder corrections. Never hand-edit surviving origins.
 Build the candidate with `pnpm build`, then run
