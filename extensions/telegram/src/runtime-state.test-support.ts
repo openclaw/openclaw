@@ -10,9 +10,12 @@ import {
   createChannelIngressQueueForTests,
   createPluginStateKeyedStoreForTests,
   createPluginStateSyncKeyedStoreForTests,
+  resetPluginStateStoreForTests,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import type { TelegramPollRegistryEntry } from "./poll-registry.js";
 import { setTelegramRuntime } from "./runtime.js";
+import { clearTelegramRuntimeForTest, resetTelegramTopicNameCacheForTest } from "./runtime.test-support.js";
 import type { TelegramRuntime } from "./runtime.types.js";
 
 export function setTelegramPluginStateRuntimeForTests(): void {
@@ -30,6 +33,22 @@ export function setTelegramPluginStateRuntimeForTests(): void {
       },
     }),
   );
+}
+
+export async function setupTelegramTopicCacheForTest() {
+  const state = await createOpenClawTestState({
+    prefix: "telegram-topic-names-",
+    layout: "state-only",
+    applyEnv: true,
+  });
+  setTelegramPluginStateRuntimeForTests();
+  resetTelegramTopicNameCacheForTest();
+  return async () => {
+    resetTelegramTopicNameCacheForTest();
+    clearTelegramRuntimeForTest();
+    resetPluginStateStoreForTests();
+    await state.cleanup();
+  };
 }
 
 export function installTelegramIngressQueueRuntime(
