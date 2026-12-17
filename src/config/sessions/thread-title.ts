@@ -48,31 +48,25 @@ export function resolveSessionDeliveryDisplayName(
     SessionEntry,
     "delivery" | "chatType" | "topicName" | "topicNameRoute" | "displayName"
   >,
+  fallback = entry?.displayName,
 ) {
   const topicName = normalizeOptionalString(entry?.topicName);
-  if (!entry || !topicName || entry.chatType === "group" || entry.chatType === "channel") {
-    return entry?.displayName;
+  const kind = entry?.chatType ?? sessionDeliveryOrigin(entry)?.chatType;
+  if (!entry || !topicName || (kind && kind !== "direct")) {
+    return fallback;
   }
-  const channel = sessionDeliveryChannel(entry);
-  const privateTitle = supportsPrivateThreadTitles(channel);
-  const origin = sessionDeliveryOrigin(entry);
-  // SDK writes may lack inbound metadata. A recorded owner takes precedence
-  // over the origin, and null means that no destination may claim the title.
-  if (
-    privateTitle &&
-    (entry.topicNameRoute === undefined
-      ? origin?.provider === channel && origin?.chatType === "direct" && origin.threadId != null
-      : entry.topicNameRoute !== null &&
-        entry.topicNameRoute === deliveryThreadTitleRoute(entry.delivery))
-  ) {
+  // Legacy rows may still have an inbound owner from before a delivery
+  // change. Use the same attribution as SDK reads, including unknown owners.
+  const privateTitle = supportsPrivateThreadTitles(sessionDeliveryChannel(entry));
+  const route = privateTitle ? deliveryThreadTitleRoute(entry.delivery) : undefined;
+  if (route && route === sessionThreadTitleRoute(entry)) {
     return topicName;
   }
-  // Reply initialization mirrors ThreadLabel into displayName. Every title
-  // reader, including transcript fallback, must discard the same stale copy.
+  // Both displayName and the origin label can mirror the previous title.
   return (privateTitle || entry.topicNameRoute !== undefined) &&
-    normalizeOptionalString(entry.displayName) === topicName
+    normalizeOptionalString(fallback) === topicName
     ? undefined
-    : entry.displayName;
+    : fallback;
 }
 
 export function deliveryWithoutMirroredTitle(

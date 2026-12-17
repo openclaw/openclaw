@@ -381,7 +381,23 @@ describe("Telegram recorded session destinations", () => {
         .mockResolvedValue("Invoice review");
       onTestFinished(() => generate.mockRestore());
       const bot = await createBot(false, true, cfg, true);
-      await seedLegacyPrivateTitle(title);
+      // A public SDK title write now means an explicit name. Seed the
+      // unattributed inbound title that an upgraded session actually has.
+      const saved = await recordSessionMetaFromInbound({
+        storePath,
+        sessionKey: privateTopicKey,
+        ctx: {
+          AccountId: "default",
+          Provider: "telegram",
+          ChatType: "direct",
+          From: "telegram:direct:42001",
+          To: "telegram:42001",
+          MessageThreadId: 77,
+          ThreadLabel: title,
+        },
+      });
+      expect(saved?.topicName).toBe(title);
+      expect(saved?.topicNameSource).toBeUndefined();
       const topic = { message_thread_id: 77, is_topic_message: true };
       await receive(
         bot,

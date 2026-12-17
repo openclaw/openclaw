@@ -868,6 +868,45 @@ describe("session-store-runtime", () => {
     },
   );
 
+  it.each(["apply", "prepare"])(
+    "applies standalone topic name intent with %s",
+    async (operation) => {
+      const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+      await seedMirroredTopic(scope.sessionKey);
+      const read = () => getSessionEntryAsync({ ...scope, readConsistency: "latest" });
+      await applySessionEntryPatch({
+        ...scope,
+        patch: { topicName: "New Thread", topicNameSource: "automatic" },
+      });
+      const stale = await read();
+      const other = await getSessionEntryAsync({
+        ...scope,
+        readConsistency: "latest",
+        threadTitleFor: { channel: "telegram", accountId: "work", peerId: "456", threadId: 77 },
+      });
+      if (!stale || !other) {
+        throw new Error("Missing topic views");
+      }
+      const patch = { topicNameSource: "explicit" } as const;
+      if (operation === "apply") {
+        await applySessionEntryPatch({ ...scope, patch });
+      } else {
+        await prepareSessionEntryPatch({ ...scope, prepare: () => patch });
+      }
+      const title = {
+        topicName: "New Thread",
+        topicNameSource: "explicit",
+        topicNameRoute: stale.topicNameRoute,
+      };
+      expect.soft(await read()).toMatchObject(title);
+      await applySessionEntryPatch({ ...scope, patch: { ...stale, label: "Planning" } });
+      await expect(
+        applySessionEntryPatch({ ...scope, patch: { ...other, topicNameSource: "automatic" } }),
+      ).rejects.toThrow("Select the requested topic");
+      expect(await read()).toMatchObject({ ...title, label: "Planning" });
+    },
+  );
+
   it("records a deliberate placeholder title as explicit and respects a supplied source", async () => {
     const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
     await seedMirroredTopic(scope.sessionKey);
