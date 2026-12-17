@@ -1,7 +1,10 @@
 import path from "node:path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { getAgentWorkspaceMemoryResource } from "../agents/workspace-access.js";
+import {
+  getAgentWorkspaceMemoryResource,
+  getAgentWorkspaceMemoryResources,
+} from "../agents/workspace-access.js";
 import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
@@ -79,6 +82,7 @@ export async function listHistoricalMemoryArtifactWrites(params: {
   return withArtifactPreservingStateReads(async () => {
     const localKey = resourceWorkspaceKey(params.workspaceDir, null);
     const declared = getAgentWorkspaceMemoryResource(params.workspaceDir);
+    const currentResources = getAgentWorkspaceMemoryResources();
     const resourceId = params.resourceId === undefined ? declared?.id : params.resourceId;
     const resourceKey = resourceId ? resourceWorkspaceKey("", resourceId) : undefined;
     const sources: Array<{ namespace: string; key: string; physicalRoot?: string }> = resourceKey
@@ -93,8 +97,9 @@ export async function listHistoricalMemoryArtifactWrites(params: {
       const stored = asNullableRecord(
         await historyStore("workspace-resource-identities").lookup(resourceKey),
       );
-      const declaredHostRoot =
-        declared && declared.id === resourceId ? declared.hostRoot : undefined;
+      const declaredHostRoot = currentResources.find(
+        (resource) => resource.id === resourceId,
+      )?.hostRoot;
       const storedHostRoot =
         stored?.version === 1 && stored.id === resourceId ? stored.hostRoot : undefined;
       const physicalRoot = declaredHostRoot === undefined ? storedHostRoot : declaredHostRoot;
@@ -150,7 +155,18 @@ export async function listHistoricalMemoryArtifactWrites(params: {
           !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`)
         );
       };
-      for (const { key, value } of await historyStore("workspace-resource-identities").entries()) {
+      const identities = new Map(
+        (await historyStore("workspace-resource-identities").entries()).map(({ key, value }) => [
+          key,
+          value,
+        ]),
+      );
+      for (const resource of currentResources) {
+        if (resource.hostRoot !== undefined) {
+          identities.set(resourceWorkspaceKey("", resource.id), resource);
+        }
+      }
+      for (const [key, value] of identities) {
         const record = asNullableRecord(value);
         if (
           record?.version !== 1 ||
@@ -188,7 +204,14 @@ export async function listHistoricalMemoryArtifactWrites(params: {
       }
     }
     const result = new Map<string, { relativePath: string; provenance: HistoricalProvenance }>();
+    const seenSources = new Set<string>();
     for (const source of sources) {
+      const projection = targetRoot ? (source.physicalRoot ?? targetRoot) : undefined;
+      const sourceIdentity = JSON.stringify([source.namespace, source.key, projection]);
+      if (seenSources.has(sourceIdentity)) {
+        continue;
+      }
+      seenSources.add(sourceIdentity);
       for (const entry of await entries(source.namespace, source.key)) {
         const record = asNullableRecord(entry.value);
         const storedPath =

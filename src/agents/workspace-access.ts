@@ -73,6 +73,7 @@ type WorkspaceBinding = {
   memoryResource?: AgentWorkspaceMemoryResourceV1;
 };
 const bindings = new Map<string, WorkspaceBinding>();
+const memoryResources = new Map<string, AgentWorkspaceMemoryResourceV1>();
 
 function assertBindingCurrent(key: string, binding: WorkspaceBinding): void {
   if (!binding.active || bindings.get(key) !== binding) {
@@ -117,7 +118,7 @@ function memoryResourceIdentity(key: string, resource?: AgentWorkspaceMemoryReso
   ) {
     throw new Error("Invalid workspace memory host root");
   }
-  return Object.freeze({
+  const normalized = Object.freeze({
     version: 1 as const,
     id,
     ...(resource?.hostRoot === null
@@ -126,6 +127,10 @@ function memoryResourceIdentity(key: string, resource?: AgentWorkspaceMemoryReso
         ? { hostRoot: resolveIdentityPathViaExistingAncestorSync(resource.hostRoot) }
         : {}),
   });
+  const retained = memoryResources.get(id);
+  const current = normalized.hostRoot === undefined && retained ? retained : normalized;
+  memoryResources.set(id, current);
+  return current;
 }
 
 export function declareAgentWorkspaceAccess(
@@ -151,7 +156,12 @@ export function declareAgentWorkspaceAccess(
 export function getAgentWorkspaceMemoryResource(
   workspaceDir: string,
 ): AgentWorkspaceMemoryResourceV1 | undefined {
-  return bindings.get(path.resolve(workspaceDir))?.memoryResource;
+  const resource = bindings.get(path.resolve(workspaceDir))?.memoryResource;
+  return resource && (memoryResources.get(resource.id) ?? resource);
+}
+
+export function getAgentWorkspaceMemoryResources(): readonly AgentWorkspaceMemoryResourceV1[] {
+  return [...memoryResources.values()];
 }
 
 export function registerAgentWorkspaceAccess(
@@ -164,7 +174,7 @@ export function registerAgentWorkspaceAccess(
   }
   const memoryResource = memoryResourceIdentity(
     key,
-    access.memoryResource ?? bindings.get(key)?.memoryResource,
+    access.memoryResource ?? getAgentWorkspaceMemoryResource(key),
   );
   const binding: WorkspaceBinding = { active: true, memoryResource };
   const lifetime = new AbortController();

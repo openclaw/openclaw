@@ -279,3 +279,54 @@ it("includes local history under overlapping mapped roots", () =>
     expect(mapped).toHaveLength(expected.length);
     expect(await archive.entries()).toEqual(before);
   }));
+
+it.each([false, true])(
+  "uses a shared resource's current mapping with stored mapping=%s",
+  (stored) =>
+    withStateDirEnv("memory-history-", async ({ stateDir }) => {
+      const workspaceDir = path.join(stateDir, "workspace");
+      const currentRoot = path.join(workspaceDir, "memory", "current");
+      const previousRoot = path.join(stateDir, "previous");
+      const resourceId = `shared-history-${stateDir}`;
+      const resourceKey = resourceWorkspaceKey("", resourceId);
+      const currentKey = resourceWorkspaceKey(currentRoot, null);
+      const alias = path.join(stateDir, "alias");
+      if (stored) {
+        await store("workspace-resource-identities").register(resourceKey, {
+          version: 1,
+          id: resourceId,
+          hostRoot: previousRoot,
+        });
+      }
+      declareAgentWorkspaceAccess(path.join(stateDir, "primary"), {
+        version: 1,
+        id: resourceId,
+        hostRoot: currentRoot,
+      });
+      declareAgentWorkspaceAccess(alias, { version: 1, id: resourceId });
+      const archive = store("workspace-files");
+      await archive.register(key(currentKey, "MEMORY.md"), row(currentKey, "MEMORY.md", "current"));
+      const before = await archive.entries();
+      expect(await listHistoricalMemoryArtifactWrites({ workspaceDir: alias })).toContainEqual({
+        relativePath: "MEMORY.md",
+        provenance: observation("current"),
+      });
+      expect(
+        await listHistoricalMemoryArtifactWrites({ workspaceDir, resourceId: null }),
+      ).toContainEqual({
+        relativePath: "memory/current/MEMORY.md",
+        provenance: observation("current"),
+      });
+      declareAgentWorkspaceAccess(path.join(stateDir, "retired"), {
+        version: 1,
+        id: resourceId,
+        hostRoot: null,
+      });
+      declareAgentWorkspaceAccess(path.join(stateDir, "later"), { version: 1, id: resourceId });
+      expect(await listHistoricalMemoryArtifactWrites({ workspaceDir: alias })).toEqual([]);
+      expect(await listHistoricalMemoryArtifactWrites({ workspaceDir, resourceId: null })).toEqual(
+        [],
+      );
+      expect(await archive.entries()).toEqual(before);
+    }),
+);
