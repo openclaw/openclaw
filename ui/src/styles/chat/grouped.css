@@ -197,6 +197,11 @@
 
 .chat-group-footer--persistent-identity {
   opacity: var(--chat-persistent-footer-opacity, 1);
+
+  &:has(.msg-meta[open]) {
+    --chat-footer-open-detail-opacity: 1;
+    --chat-footer-open-detail-pointer-events: auto;
+  }
 }
 
 .chat-group-footer--persistent-identity
@@ -207,11 +212,6 @@
     --chat-footer-open-detail-pointer-events,
     var(--chat-footer-disclosure-pointer-events, none)
   );
-}
-
-.chat-group-footer--persistent-identity:has(.msg-meta[open]) {
-  --chat-footer-open-detail-opacity: 1;
-  --chat-footer-open-detail-pointer-events: auto;
 }
 
 .chat-group-footer__meta {

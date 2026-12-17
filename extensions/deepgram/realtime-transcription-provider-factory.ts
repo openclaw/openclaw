@@ -83,7 +83,10 @@ function normalizeDeepgramRealtimeBaseUrl(value?: string): string {
   return resolved;
 }
 
-function normalizeProviderConfig(config: RealtimeTranscriptionProviderConfig) {
+function normalizeProviderConfig(
+  config: RealtimeTranscriptionProviderConfig,
+  requestedModel?: string,
+) {
   const raw = readNestedDeepgramConfig(config);
   return {
     apiKey: normalizeResolvedSecretInputString({
@@ -91,7 +94,7 @@ function normalizeProviderConfig(config: RealtimeTranscriptionProviderConfig) {
       path: "plugins.entries.voice-call.config.streaming.providers.deepgram.apiKey",
     }),
     baseUrl: normalizeOptionalString(raw.baseUrl),
-    model: normalizeOptionalString(raw.model ?? raw.sttModel),
+    model: requestedModel ?? normalizeOptionalString(raw.model ?? raw.sttModel),
     language: normalizeOptionalString(raw.language),
     sampleRate: readFiniteNumber(raw.sampleRate ?? raw.sample_rate),
     encoding: normalizeDeepgramEncoding(raw.encoding),
@@ -133,7 +136,8 @@ export function buildDeepgramRealtimeTranscriptionProvider({
     aliases: ["deepgram-realtime", "nova-3-streaming"],
     defaultModel: DEFAULT_DEEPGRAM_AUDIO_MODEL,
     autoSelectOrder: 35,
-    resolveConfig: ({ rawConfig }) => normalizeProviderConfig(rawConfig),
+    resolveConfig: ({ rawConfig, requestedModel }) =>
+      normalizeProviderConfig(rawConfig, requestedModel),
     isConfigured,
     isConfiguredAsync: async (ctx) =>
       isConfigured(ctx) ||

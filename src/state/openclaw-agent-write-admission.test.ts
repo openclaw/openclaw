@@ -442,6 +442,7 @@ it("reserves an admitted database without filesystem probes and refuses a replac
     import fs from "node:fs";
     import { syncBuiltinESMExports } from "node:module";
     import { openNodeSqliteDatabase } from ${JSON.stringify(new URL("../infra/node-sqlite.ts", import.meta.url).href)};
+    import { runWithSqliteDatabaseAdmissionTurn } from ${JSON.stringify(new URL("../infra/sqlite-database-admission-turn.ts", import.meta.url).href)};
     import { admitSqliteSchema } from ${JSON.stringify(new URL("../infra/sqlite-schema-facts.ts", import.meta.url).href)};
     import { readDatabasePathIdentitySync } from ${JSON.stringify(new URL("../infra/sqlite-worker-identity.ts", import.meta.url).href)};
     import { runOpenClawAgentPathWriteAdmission, runOpenClawAgentWriteAdmissions, runOpenClawAgentPreparedWriteAdmission } from ${JSON.stringify(new URL("./openclaw-agent-write-admission.ts", import.meta.url).href)};
@@ -450,6 +451,26 @@ it("reserves an admitted database without filesystem probes and refuses a replac
     database.exec("CREATE TABLE proof(value INTEGER)");
     admitSqliteSchema(database);
     const expected = readDatabasePathIdentitySync(pathname);
+    const other = { agentId: "other", path: pathname + ".other" };
+    using otherDatabase = openNodeSqliteDatabase(other.path);
+    otherDatabase.exec("CREATE TABLE proof(value INTEGER)");
+    admitSqliteSchema(otherDatabase);
+    const agent = { agentId: "usage", path: pathname };
+    async function assertFollowerStart(immediate, message) {
+      let started = false;
+      const follower = runWithSqliteDatabaseAdmissionTurn([pathname], async () => {
+        started = true;
+      });
+      assert.equal(started, immediate, message);
+      await follower;
+      assert.ok(started);
+    }
+    const warm = runOpenClawAgentWriteAdmissions([agent, other], () => "warm");
+    await assertFollowerStart(true, "warm batch must not enqueue discovery");
+    assert.equal(await warm, "warm");
+    const explicit = runOpenClawAgentWriteAdmissions([{ ...agent, readIdentity: expected }, other], () => "prepared");
+    await assertFollowerStart(false, "explicit read identity must still enqueue discovery");
+    assert.equal(await explicit, "prepared");
     let calls = 0;
     for (const [owner, name] of [[fs, "statSync"], [fs.realpathSync, "native"]]) {
       const original = owner[name];

@@ -1172,6 +1172,7 @@ AFTER_CD
     const collect = requiredWorkflowStep(steps, "Collect measured test timings");
     const initial = requiredWorkflowStep(steps, "Refit and publish collected timings");
     const retry = requiredWorkflowStep(steps, "Retry refit after source changes");
+    const exhausted = requiredWorkflowStep(steps, "Report exhausted stale-input retry");
     expect(steps.filter((step) => step.uses === "./.github/actions/ci-test-timings-refit")).toEqual(
       [initial, retry],
     );
@@ -1206,7 +1207,16 @@ AFTER_CD
           steps: { initial: { outcome, outputs: { "deferred-reason": reason } } },
         }),
       ).toBe(expected);
+      expect(
+        runInNewContext(exhausted.if!, {
+          steps: { retry: { outcome, outputs: { "deferred-reason": reason } } },
+        }),
+      ).toBe(expected);
     }
+    expect(exhausted["continue-on-error"]).not.toBe(true);
+    const exhaustedResult = runWorkflowShellScript(exhausted.run!, {});
+    expect(exhaustedResult.status).toBe(1);
+    expect(exhaustedResult.stdout).toContain("rerun CI Test Timings Refit");
     const attemptSteps = readWorkflow(CI_TEST_TIMINGS_REFIT_ACTION).runs.steps as WorkflowStep[];
     const refit = requiredWorkflowStep(attemptSteps, "Refit measured test timings");
     const admission = requiredWorkflowStep(attemptSteps, "Validate refit planner admission");
@@ -1270,7 +1280,8 @@ AFTER_CD
         }),
       ).toBe(expected);
     }
-    expect(steps.indexOf(failedReport)).toBeGreaterThan(steps.indexOf(retry));
+    expect(steps.indexOf(exhausted)).toBeGreaterThan(steps.indexOf(retry));
+    expect(steps.indexOf(failedReport)).toBeGreaterThan(steps.indexOf(exhausted));
     expect(failedReport.with?.path).not.toContain("capture.jsonl");
   });
 

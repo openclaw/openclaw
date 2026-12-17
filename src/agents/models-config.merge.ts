@@ -11,6 +11,7 @@ import type {
   ModelDefinitionConfig,
   ModelProviderConfig as ProviderConfig,
 } from "../config/types.models.js";
+import type { PluginMetadataSnapshotOwnerMaps } from "../plugins/plugin-metadata-snapshot.types.js";
 import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
 import { mergeConfiguredRequestThinking } from "./model-catalog-metadata.js";
 import {
@@ -78,6 +79,7 @@ type ProviderModelMergeOptions = {
   providerId: string;
   modelIdMatching?: "exact";
   sourceModelFields?: SourceModelFields;
+  owners?: PluginMetadataSnapshotOwnerMaps;
 };
 
 export function buildSourceModelFields(
@@ -193,7 +195,11 @@ export function mergeProviderModels(
       configuredRoute,
       configuredCompat: configured.compat,
     });
-    const catalogRouteMatches = modelTransportRoutesMatch(catalogRoute, configuredRoute);
+    const catalogRouteMatches = modelTransportRoutesMatch(
+      catalogRoute,
+      configuredRoute,
+      options?.owners,
+    );
     const parameterCount =
       explicitModel.parameterCount ??
       (catalogRouteMatches ? implicitModel.parameterCount : undefined);
@@ -280,7 +286,27 @@ export function mergeProviderModels(
       continue;
     }
     seen.add(id);
-    mergedModels.push(implicitModel);
+    // A provider override can move even an unlisted row. Keep its tool restrictions,
+    // but never classify the new server's model from the old server's size or family.
+    if (
+      (implicitModel.parameterCount !== undefined || implicitModel.family !== undefined) &&
+      !modelTransportRoutesMatch(
+        {
+          api: implicitModel.api ?? implicit?.api,
+          baseUrl: implicitModel.baseUrl ?? implicit?.baseUrl,
+        },
+        {
+          api: implicitModel.api ?? mergedProvider.api,
+          baseUrl: implicitModel.baseUrl ?? mergedProvider.baseUrl,
+        },
+        options?.owners,
+      )
+    ) {
+      const { parameterCount: _count, family: _family, ...inventory } = implicitModel;
+      mergedModels.push(inventory);
+    } else {
+      mergedModels.push(implicitModel);
+    }
   }
 
   return {
@@ -293,12 +319,14 @@ export function mergeProviders(params: {
   implicit?: Record<string, ProviderConfig> | null;
   explicit?: Record<string, ProviderConfig> | null;
   sourceModelFields?: SourceModelFields;
+  owners?: PluginMetadataSnapshotOwnerMaps;
 }): Record<string, ProviderConfig> {
   const out = normalizeProviderMapKeys(params.implicit);
   for (const [providerKey, explicit] of Object.entries(normalizeProviderMapKeys(params.explicit))) {
     out[providerKey] = mergeProviderModels(out[providerKey], explicit, {
       providerId: providerKey,
       sourceModelFields: params.sourceModelFields,
+      owners: params.owners,
     });
   }
   return out;
@@ -417,8 +445,11 @@ function isWritableProviderConfig(entry: ProviderConfig): boolean {
 export function modelForChangedRoute(
   model: ProviderConfig["models"][number],
   declared?: ProviderConfig["models"][number],
+  sizeSource = declared,
 ) {
   const {
+    parameterCount: _count,
+    family: _family,
     thinkingLevelMap: _map,
     catalogReasoningEfforts: _efforts,
     compat: _compat,
@@ -427,6 +458,10 @@ export function modelForChangedRoute(
   const authored = declared && authoredModelThinking(declared);
   return {
     ...inventory,
+    ...(sizeSource?.parameterCount !== undefined
+      ? { parameterCount: sizeSource.parameterCount }
+      : {}),
+    ...(sizeSource?.family !== undefined ? { family: sizeSource.family } : {}),
     ...(authored?.thinkingLevelMap ? { thinkingLevelMap: authored.thinkingLevelMap } : {}),
     ...(authored?.compat ? { compat: authored.compat } : {}),
   };
@@ -437,6 +472,7 @@ export function mergeWithExistingProviderSecrets(params: {
   nextProviders: Record<string, ProviderConfig>;
   existingProviders: Record<string, ExistingProviderConfig>;
   secretRefManagedProviders: ReadonlySet<string>;
+  owners?: PluginMetadataSnapshotOwnerMaps;
 }): Record<string, ProviderConfig> {
   const { nextProviders, existingProviders, secretRefManagedProviders } = params;
   const normalizedExistingProviders = normalizeProviderMapKeys(existingProviders);
@@ -480,7 +516,16 @@ export function mergeWithExistingProviderSecrets(params: {
           const source = { api: model.api ?? newEntry.api, baseUrl: newEntry.baseUrl };
           return model.baseUrl || modelTransportRoutesPhysicallyMatch(source, target)
             ? model
-            : modelForChangedRoute(model, declared.get(model.id));
+            : modelForChangedRoute(
+                model,
+                declared.get(model.id),
+                // Declared regions share catalog metadata. Observed limits and
+                // endpoint-specific reasoning still follow the physical route.
+                (model.parameterCount !== undefined || model.family !== undefined) &&
+                  modelTransportRoutesMatch(source, target, params.owners)
+                  ? model
+                  : undefined,
+              );
         });
       }
     }

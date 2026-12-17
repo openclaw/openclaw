@@ -40,6 +40,7 @@ import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
+import { projectToolGrant } from "../../shared/tool-grant.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
@@ -72,6 +73,7 @@ import {
   getSessionEventRuntimeConfig,
   hasSessionEventOriginatingCaller,
   readSessionEventTargetOperatorAuthority,
+  readSessionEventTargetPermissionCeiling,
   readSessionEventTargetScheduledOrigin,
   readSessionEventTargetProducingRunModel,
   readSessionEventTargetRequesterOrigin,
@@ -686,7 +688,8 @@ export function enqueueSessionEventForHost(
         ...resolveSessionEventReplyOptions(options),
         operatorAuthority: options.scheduledAutomation?.operatorAuthority ?? operatorAuthority,
         admittedSessionSettings: settings,
-        toolsAllow,
+        senderPermissionMode: readSessionEventTargetPermissionCeiling(target),
+        ...projectToolGrant(toolsAllow),
         onDeliberateSilentTerminalReply: () => {
           deliverySuppressionReason = "silent";
         },

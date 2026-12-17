@@ -658,6 +658,29 @@ describe("Telegram registered plugin delivery", () => {
     expect(harness.replySpy).not.toHaveBeenCalled();
   });
 
+  it("exposes a typed target only after the first command creates its transcript", async () => {
+    const cfg = pluginConfig();
+    const hasTarget: boolean[] = [];
+    registerCommand(
+      async (ctx) => {
+        hasTarget.push(Boolean(ctx.sessionTarget));
+        if (!ctx.sessionTarget) {
+          return { text: "First command" };
+        }
+        const latest = await readLatestAssistantTextByIdentity(ctx.sessionTarget);
+        return { text: `Previous reply was ${latest?.text}` };
+      },
+      { progress: false },
+    );
+    await dispatchCommand(cfg, "/plug", 3207, { message_id: 32107 });
+    await dispatchCommand(cfg, "/plug", 3208, { message_id: 32108 });
+    expect(hasTarget).toEqual([false, true]);
+    expect(effects().map(({ payload }) => payload.text)).toEqual([
+      "First command",
+      "Previous reply was First command",
+    ]);
+  });
+
   it("lets a plugin read the persisted forum transcript despite a stale legacy file", async () => {
     const cfg = pluginConfig({
       groupAllowFrom: [String(from.id)],
@@ -684,15 +707,21 @@ describe("Telegram registered plugin delivery", () => {
     }
     registerCommand(
       async (ctx) => {
-        const marker = parseSqliteSessionFileMarker(ctx.sessionFile);
-        if (!marker || !ctx.sessionId || !ctx.sessionKey) {
+        if (!ctx.sessionTarget) {
           return { text: "No usable transcript identity" };
         }
-        const latest = await readLatestAssistantTextByIdentity({
-          ...marker,
-          sessionId: ctx.sessionId,
-          sessionKey: ctx.sessionKey,
+        expect(ctx.sessionTarget).toEqual({
+          agentId: "main",
+          sessionId: "plugin-forum-current-session",
+          sessionKey,
+          storePath: cfg.session!.store!,
         });
+        expect(parseSqliteSessionFileMarker(ctx.sessionFile)).toEqual({
+          agentId: ctx.sessionTarget.agentId,
+          sessionId: ctx.sessionId,
+          storePath: ctx.sessionTarget.storePath,
+        });
+        const latest = await readLatestAssistantTextByIdentity(ctx.sessionTarget);
         return { text: latest?.text ?? "No transcript found" };
       },
       { progress: false },
