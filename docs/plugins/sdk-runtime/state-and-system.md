@@ -70,9 +70,11 @@ available for failed-open and process-exit cleanup.
     (`completed`, `failed`, or `cancelled`) separately from reply delivery.
 
     Call `captureSessionEventTarget(agentId, sessionKey)` before asynchronous
-    work. Pass the original opaque handle as `expectedTarget`. It binds the
-    session generation and authority. The runtime rechecks plugin and Gateway
-    ownership and rejects copied, fabricated, revoked, or reset targets.
+    work. Pass the original opaque handle as `expectedTarget`. It identifies
+    the agent and chat by key. When the runtime admits the event, it acquires
+    the current chat lease. If the session ID changed after capture, the
+    event can run in the replacement session. The runtime rechecks plugin
+    and Gateway ownership and rejects copied, fabricated, or revoked handles.
 
     Plugins cannot supply a sender to this API. For [Slack interactions](/channels/slack#interaction-permissions),
     the host binds the verified sender during channel admission. The Slack

@@ -1,3 +1,4 @@
+import { WebAPIHTTPError } from "@slack/web-api";
 import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
@@ -13,7 +14,9 @@ export function createSlackShortcut(params: {
   cfg: OpenClawConfig;
   stateDir: string;
   actionTs: string;
+  senderId: string;
   initialName?: string;
+  profileFailure?: "once" | "ongoing";
 }) {
   const queue = createChannelIngressQueueForTests<Parameters<SlackIngressQueue["enqueue"]>[1]>({
     channelId: "slack",
@@ -43,12 +46,23 @@ export function createSlackShortcut(params: {
   });
   const lookup = vi.spyOn(app.client.users, "info").mockResolvedValue({
     ok: true,
-    user: { id: "U5", name: "Ada" },
+    user: { id: params.senderId, name: "Ada" },
   });
   if (params.initialName) {
-    lookup.mockResolvedValueOnce({ ok: true, user: { id: "U5", name: params.initialName } });
+    lookup.mockResolvedValueOnce({
+      ok: true,
+      user: { id: params.senderId, name: params.initialName },
+    });
   } else {
     lookup.mockRejectedValueOnce(new Error("Profile unavailable"));
+  }
+  if (params.profileFailure) {
+    const outage = new WebAPIHTTPError(503, "Service Unavailable", {}, "outage");
+    if (params.profileFailure === "once") {
+      lookup.mockRejectedValueOnce(outage);
+    } else {
+      lookup.mockRejectedValue(outage);
+    }
   }
   registerSlackInteractionEvents({ ctx, handleSlackMessage: async () => false });
   const register = () => registerSlackInstallationState(ctx.accountId, "workspace", ctx.teamId);
@@ -74,7 +88,7 @@ export function createSlackShortcut(params: {
           callback_id: "inspect",
           team: { id: "T1" },
           channel: { id: "C1" },
-          user: { id: "U5" },
+          user: { id: params.senderId },
           message: { ts: "1700000000.000001", user: "U2" },
         },
         ack: async () => {

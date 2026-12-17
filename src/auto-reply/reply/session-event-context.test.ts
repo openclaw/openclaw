@@ -210,7 +210,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
     withOpenClawTestState({ label: "channel-interaction" }, async ({ env, stateDir }) => {
       let config: OpenClawConfig = {
         agents: { entries: { main: {} } },
-        channels: { slack: { groupPolicy: "open", allowFrom: ["U5"] } },
+        channels: { slack: { groupPolicy: "open", allowFrom: ["U5", "U1"] } },
         tools: { toolsBySender: { "id:U1": { deny: ["write"] } } },
       };
       openOpenClawStateDatabase({ env });
@@ -389,14 +389,20 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       if (!instance) {
         throw new Error("Missing registered Slack instance");
       }
+      type ShortcutProfile = {
+        senderId: string;
+        initialName?: string;
+        profileFailure?: "once" | "ongoing";
+      };
       const { createSlackShortcut } = await loadBundledPluginFacade<{
-        createSlackShortcut: (params: {
-          runtime: typeof runtime;
-          cfg: OpenClawConfig;
-          stateDir: string;
-          actionTs: string;
-          initialName?: string;
-        }) => {
+        createSlackShortcut: (
+          params: {
+            runtime: typeof runtime;
+            cfg: OpenClawConfig;
+            stateDir: string;
+            actionTs: string;
+          } & ShortcutProfile,
+        ) => {
           receive: () => Promise<void>;
           stop: () => void;
           replace: () => void;
@@ -416,27 +422,35 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       };
       const retired = { ...stopped, error: expect.stringContaining("interaction access ended") };
       const outcomes = [];
-      for (const scenario of ["recover", "rename", "stop", "replace"] as const) {
+      const scenarios: (ShortcutProfile & { retire?: "stop" | "replace"; refuse?: boolean })[] = [
+        { senderId: "U5" },
+        { senderId: "U5", initialName: "Grace" },
+        { senderId: "U5", initialName: "Grace", retire: "stop" },
+        { senderId: "U5", initialName: "Grace", retire: "replace" },
+        { senderId: "U1", initialName: "Ada", profileFailure: "ongoing" },
+        { senderId: "U5", initialName: "Ada", profileFailure: "once" },
+        { senderId: "U5", initialName: "Ada", profileFailure: "ongoing", refuse: true },
+      ];
+      for (const { retire, refuse, ...profile } of scenarios) {
         const shortcut = instance.run(() =>
           createSlackShortcut({
             runtime: api.runtime,
             cfg: config,
             stateDir,
             actionTs: `1700000000.${String(attempts.length).padStart(6, "0")}`,
-            initialName: scenario === "recover" ? undefined : "Grace",
+            ...profile,
           }),
         );
         try {
           enqueue.mockClear();
-          const retiring = scenario === "stop" || scenario === "replace";
-          beforeShortcutStart = retiring ? shortcut[scenario] : undefined;
+          beforeShortcutStart = retire ? shortcut[retire] : undefined;
           await instance.run(shortcut.receive);
           expect(enqueue).toHaveBeenCalledOnce();
           const receipt = enqueue.mock.results[0];
           if (receipt?.type !== "return") {
             throw new Error("Missing Slack shortcut receipt");
           }
-          if (retiring) {
+          if (retire || refuse) {
             outcomes.push(await receipt.value.settled);
           } else {
             await expectCompleted(receipt.value);
@@ -450,9 +464,11 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       profiles.set("U1", "Grace");
       await expectCompleted(byId());
       expect({ outcomes, started: starts.slice(beforeRecovery) }).toMatchObject({
-        outcomes: [retired, retired],
+        outcomes: [retired, retired, stopped],
         started: [
           { sender: "U5", roomPolicy: ["web_search"] },
+          { sender: "U5", roomPolicy: ["web_search"] },
+          { sender: "U1", senderPolicy: ["read"], roomPolicy: ["edit"] },
           { sender: "U5", roomPolicy: ["web_search"] },
           { sender: "U1", senderPolicy: ["read"], roomPolicy: ["edit"] },
         ],

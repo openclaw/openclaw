@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { SessionPermissionMode } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import {
   assertAdmittedRunOperatorAuthority,
@@ -14,6 +15,7 @@ import {
   requesterCreatorProfileId,
   type RequesterOrigin,
 } from "../../agents/requester-origin.js";
+import { resolveSenderToolPolicy } from "../../agents/sender-tool-policy.js";
 import { intersectRuntimeToolGrants as intersectSessionEventToolsAllow } from "../../agents/tool-policy-match.js";
 import {
   getGatewayToolCallerIdentity,
@@ -75,6 +77,10 @@ import {
 } from "../command-owner-facts.js";
 import { readChannelOperatorRefusal, readVerifiedChannelRequester } from "../requester-profile.js";
 import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
+import {
+  captureInboundRequesterOrigin,
+  resolveInboundConversationToolPolicy,
+} from "./reply-tool-authority-inbound.js";
 import type { SessionEventTarget } from "./session-event-contract.js";
 import { narrowSessionEventSettings } from "./session-event-policy-inheritance.js";
 
@@ -646,13 +652,38 @@ export function readSessionEventInteraction(target: SessionEventTarget) {
   return interaction;
 }
 
+function interactionNeedsSenderName(context: BuiltChannelInboundEventContext, name: string) {
+  const config = getSessionEventRuntimeConfig();
+  const policies = (senderName?: string) => {
+    const ctx = { ...context, SenderName: senderName };
+    return {
+      sender: resolveSenderToolPolicy({
+        ...captureInboundRequesterOrigin(ctx),
+        config,
+        agentId: context.AgentId,
+      }),
+      conversation: resolveInboundConversationToolPolicy({ ctx, config }),
+    };
+  };
+  return !isDeepStrictEqual(policies(name), policies());
+}
+
 export async function reauthorizeSessionEventInteraction(
   interaction: CapturedSessionEventInteraction,
 ) {
   const { context } = interaction;
   const refreshed = await interaction.reauthorize();
-  if (!refreshed || (interaction.senderName && !refreshed.senderName)) {
+  if (!refreshed) {
     throw new Error("Channel interaction access ended before execution");
+  }
+  if (
+    interaction.senderName &&
+    !refreshed.senderName &&
+    interactionNeedsSenderName(context, interaction.senderName)
+  ) {
+    throw new Error(
+      "OpenClaw couldn't confirm the sender's tool policy. Try the interaction again.",
+    );
   }
   const owner = getCommandOwnerAuthority(context);
   if (owner?.channelPrincipal) {

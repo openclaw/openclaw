@@ -345,11 +345,14 @@ export async function authorizeSlackSystemEventSender(params: {
     }
   }
 
-  const senderInfo = params.retryNameLookup
+  let senderInfo = params.retryNameLookup
     ? undefined
     : params.refreshSender
       ? await params.ctx.resolveUserName(senderId, params.eventScope, "fresh")
       : await params.ctx.resolveUserName(senderId, params.eventScope);
+  if (params.refreshSender && senderInfo?.error && isTransientSlackApiError(senderInfo.error)) {
+    senderInfo = await params.ctx.resolveUserName(senderId, params.eventScope, "fresh");
+  }
   const ingressChannelType = channelType ?? "channel";
 
   if (ingressChannelType === "im") {

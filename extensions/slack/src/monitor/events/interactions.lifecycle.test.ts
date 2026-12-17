@@ -140,21 +140,6 @@ describe("Slack interaction lifecycle", () => {
     await expect(source?.reauthorize()).resolves.toBe(false);
   });
 
-  it("refreshes a missing profile for the same ID-allowed sender at start", async () => {
-    let available = false;
-    const { getHandler } = setupInteractions({
-      allowFrom: ["U123"],
-      resolveUserName: async () =>
-        available ? { name: "Ada" } : { error: new Error("Profile temporarily unavailable") },
-    });
-    await getHandler()(interaction());
-    const source = captureInteraction.mock.calls[0]?.[2];
-    expect(source?.context.SenderId).toBe("U123");
-    expect(source?.context.SenderName).toBeUndefined();
-    available = true;
-    await expect(source?.reauthorize()).resolves.toEqual({ senderName: "Ada" });
-  });
-
   it("drops an interaction when its policy retires during plugin dispatch", async () => {
     const { started, dispatch } = pauseDispatch();
     const { ctx, app, getHandler } = setupInteractions();
