@@ -742,15 +742,20 @@ export function redactDiagnosticSupportBundleFile(
   if (file.mediaType !== "application/json" && file.mediaType !== "application/x-ndjson") {
     return { ...file, content: redactToolPayloadText(file.content) };
   }
-  const { patterns } = resolveRedactOptions(resolveToolPayloadRedaction());
+  const loggingConfig = readLoggingConfig();
+  const { patterns } = resolveRedactOptions(resolveToolPayloadRedaction(loggingConfig ?? {}));
+  const configured = new Set((loggingConfig?.redactPatterns ?? []).map(parsePattern));
+  const configuredPatterns = patterns.filter((pattern) => configured.has(pattern));
+  const builtinPatterns = patterns.filter((pattern) => !configured.has(pattern));
   const isValuePattern = (pattern: ResolvedRedactPattern) =>
     pattern === BARE_PASS_ASSIGNMENT_MATCHER || pattern === CONFIG_ASSIGNMENT_MATCHER;
-  const valuePatterns = patterns.filter(isValuePattern);
-  const recordPatterns = patterns.filter((pattern) => !isValuePattern(pattern));
-  return {
-    ...file,
-    content: redactJsonRecord(
-      file.content,
+  const redact = (
+    content: string,
+    valuePatterns: ResolvedRedactPattern[],
+    recordPatterns: ResolvedRedactPattern[],
+  ) =>
+    redactJsonRecord(
+      content,
       { value: { structured: false, primitiveMask: false }, children: new Map() },
       [
         [{ patterns: valuePatterns, visitMatches: visitTextPatternMatches }],
@@ -761,6 +766,16 @@ export function redactDiagnosticSupportBundleFile(
       () => [],
       (field) => getTextRecordEdits(field, "tools", false),
       () => false,
+    );
+  const content = configuredPatterns.length
+    ? redact(file.content, [], configuredPatterns)
+    : file.content;
+  return {
+    ...file,
+    content: redact(
+      content,
+      builtinPatterns.filter(isValuePattern),
+      builtinPatterns.filter((pattern) => !isValuePattern(pattern)),
     ),
   };
 }

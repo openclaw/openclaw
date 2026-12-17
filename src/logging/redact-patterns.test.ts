@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { compileConfigRegex } from "../security/config-regex.js";
+import * as loggingConfig from "./config.js";
 import { parseRedactPatternSource } from "./redact-pattern-runtime.js";
 import { AWS_SECRET_ACCESS_KEY_MATCHER, DEFAULT_REDACT_PATTERNS } from "./redact-patterns.js";
 import {
@@ -10,6 +11,68 @@ import {
 } from "./redact.js";
 
 describe("default pattern table", () => {
+  it.each(["\n", "\r\n"])("bounds line scans across repeated assignments with %j", (newline) => {
+    for (const line of [
+      "token = opaque-credential-1234567890",
+      "token = lexicon.tokens[token_id]",
+    ]) {
+      const input = `${line}${newline}`.repeat(1_000);
+      const original = String.prototype.lastIndexOf;
+      let scannedUnits = 0;
+      const scan = vi.spyOn(String.prototype, "lastIndexOf").mockImplementation(function (
+        this: string,
+        search,
+        position,
+      ) {
+        const result = original.call(this, search, position);
+        if (this === input && (search === "\n" || search === "\r")) {
+          scannedUnits += Math.max(
+            0,
+            Math.min(position ?? input.length, input.length - 1) - result,
+          );
+        }
+        return result;
+      });
+      let output: string;
+      try {
+        output = redactSensitiveText(input, { mode: "tools" });
+      } finally {
+        scan.mockRestore();
+      }
+      expect(scannedUnits).toBeLessThanOrEqual(input.length * 4);
+      expect(output.split(newline)).toHaveLength(1_001);
+      if (line.includes("lexicon")) {
+        expect(output).toBe(input);
+      } else {
+        expect(output).not.toContain("opaque-credential-1234567890");
+      }
+    }
+  });
+
+  it.each(["application/json", "application/x-ndjson"])(
+    "applies configured contextual masks before built-ins in %s",
+    (mediaType) => {
+      const pattern = String.raw`token = opaque-first-secret\\nmarker: (opaque-context-secret)`;
+      const config = vi.spyOn(loggingConfig, "readLoggingConfig").mockReturnValue({
+        redactPatterns: [pattern],
+      });
+      try {
+        const content = JSON.stringify({
+          message: "token = opaque-first-secret\nmarker: opaque-context-secret",
+        });
+        const exported = redactDiagnosticSupportBundleFile({
+          path: "fixture.json",
+          mediaType,
+          content,
+        });
+        expect(JSON.parse(exported.content).message).not.toContain("opaque-context-secret");
+        expect(JSON.parse(exported.content).message).not.toContain("opaque-first-secret");
+      } finally {
+        config.mockRestore();
+      }
+    },
+  );
+
   it.each(["\n", "\r\n"])("preserves indexed source assignments across %j exports", (newline) => {
     const message = `    token = lexicon.id_to_token[int(token_id)]${newline}    return token${newline}`;
     expect(redactSensitiveText(message, { mode: "tools" })).toBe(message);

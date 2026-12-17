@@ -315,22 +315,23 @@ const CONFIG_KEY_PROBE = new RegExp(
 );
 
 function* matchConfigAssignments(text: string): Iterable<RedactMatch> {
+  const lineBreaks = text.matchAll(/[\r\n]/gu);
+  let lineStart = 0;
+  let lineEnd = -1;
   for (const match of text.matchAll(CONFIG_ASSIGNMENT_RE)) {
     const value = match[2]!;
-    const start = match.index + match[0].length - value.length;
-    const lineStart =
-      Math.max(text.lastIndexOf("\n", start - 1), text.lastIndexOf("\r", start - 1)) + 1;
-    const lineEnd = text.slice(start + value.length).search(/[\r\n]/u);
-    const tail = text.slice(
-      start + value.length,
-      lineEnd < 0 ? undefined : start + value.length + lineEnd,
-    );
-    if (
-      INDEXED_SOURCE_VALUE_RE.test(value) &&
-      /^[ \t]*[A-Za-z_]\w*[ \t]*=[ \t]*$/u.test(text.slice(lineStart, start)) &&
-      /^[ \t]*$/u.test(tail)
-    ) {
-      continue;
+    if (INDEXED_SOURCE_VALUE_RE.test(value)) {
+      const start = match.index + match[0].length - value.length;
+      while (lineEnd < start) {
+        lineStart = lineEnd + 1;
+        lineEnd = lineBreaks.next().value?.index ?? text.length;
+      }
+      if (
+        /^[ \t]*[A-Za-z_]\w*[ \t]*=[ \t]*$/u.test(text.slice(lineStart, start)) &&
+        /^[ \t]*$/u.test(text.slice(start + value.length, lineEnd))
+      ) {
+        continue;
+      }
     }
     yield { match: match[0], groups: match.slice(1), input: text, offset: match.index };
   }
