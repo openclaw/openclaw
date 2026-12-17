@@ -42,6 +42,7 @@ import { admitScheduledOccurrence } from "../../cron/execution-context-admission
 import { CronService } from "../../cron/service.js";
 import { makeCronStreamOperatorSnapshot } from "../../cron/stream-sandbox.test-support.js";
 import type { CronJobCreate } from "../../cron/types.js";
+import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
@@ -2296,45 +2297,6 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
       serverKey: transport.serverKey,
       checkpoint: published.delivery!.accepted!.route,
     };
-    const profile = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
-    const context = createContext([], () => ({ gateway: { openclawId: { enabled: true } } }));
-    const principal = {
-      kind: "owner" as const,
-      peerKey: transport.clientKey,
-      authority: {
-        v: 2 as const,
-        clawId: f.identity.clawId,
-        generation: f.identity.generation,
-        grantId: request.grantId,
-      },
-    };
-    const snapshot = makeCronStreamOperatorSnapshot({
-      profileId: profile.id,
-      scopes: ["operator.admin"],
-      openclawIdPrincipal: principal,
-    });
-    const resume = (saved = principal) =>
-      restoreScheduledAutomationOperator({
-        source: {
-          kind: "gateway",
-          snapshot: { ...snapshot, openclawIdPrincipal: structuredClone(saved) },
-        },
-        context,
-        assertCurrent() {},
-      });
-    (await resume()).release();
-    await expect(
-      restoreGatewayOperatorSource({ snapshot, context, assertCurrent() {} }),
-    ).rejects.toMatchObject({ refusal: "sign-in-ended" });
-    await expect(resume({ ...principal, peerKey: peer(20) })).rejects.toMatchObject({
-      refusal: "sign-in-ended",
-    });
-    await expect(
-      resume({ ...principal, authority: { ...principal.authority, grantId: "different" } }),
-    ).rejects.toMatchObject({ refusal: "sign-in-ended" });
-    await expect(
-      resume({ ...principal, authority: { ...principal.authority, generation: "retired" } }),
-    ).rejects.toMatchObject({ refusal: "sign-in-ended" });
     const browser = () =>
       beginBrowserChannel(
         {
@@ -2389,7 +2351,6 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
     expect(tunnel.push).toHaveBeenLastCalledWith(2, []);
     expect(capture).toHaveBeenCalledWith([peer(19)]);
     expect(close).toHaveBeenCalledWith(["browser"]);
-    await expect(resume()).rejects.toMatchObject({ refusal: "sign-in-ended" });
     expect(session.isCurrent()).toBe(false);
     expect(await live.answerBrowserChannel(probe)).toBeNull();
     f.rotate();
@@ -2410,9 +2371,48 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
       admitted: [peer(19)],
     });
     expect(session.isCurrent()).toBe(false);
+    const profile = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
+    const context = createContext([], () => ({ gateway: { openclawId: { enabled: true } } }));
+    const principal = {
+      kind: "owner" as const,
+      peerKey: transport.clientKey,
+      authority: {
+        v: 2 as const,
+        clawId: f.identity.clawId,
+        generation: f.identity.generation,
+        grantId: request.grantId,
+      },
+    };
+    const snapshot = makeCronStreamOperatorSnapshot({
+      profileId: profile.id,
+      scopes: ["operator.admin"],
+      openclawIdPrincipal: principal,
+    });
+    const resume = (saved = principal) =>
+      restoreScheduledAutomationOperator({
+        source: {
+          kind: "gateway",
+          snapshot: { ...snapshot, openclawIdPrincipal: structuredClone(saved) },
+        },
+        context,
+        assertCurrent() {},
+      });
     (await resume()).release();
+    await expect(
+      restoreGatewayOperatorSource({ snapshot, context, assertCurrent() {} }),
+    ).rejects.toMatchObject({ refusal: "sign-in-ended" });
+    await expect(resume({ ...principal, peerKey: peer(20) })).rejects.toMatchObject({
+      refusal: "sign-in-ended",
+    });
+    await expect(
+      resume({ ...principal, authority: { ...principal.authority, grantId: "different" } }),
+    ).rejects.toMatchObject({ refusal: "sign-in-ended" });
+    await expect(
+      resume({ ...principal, authority: { ...principal.authority, generation: "retired" } }),
+    ).rejects.toMatchObject({ refusal: "sign-in-ended" });
     const starts = tunnel.start.mock.calls.length;
     f.release();
+    await expect(resume()).rejects.toBeInstanceOf(GatewayOperatorAccessUnavailableError);
     await service.reconcileRuntimePolicy();
     expect(service.status()).toEqual({
       state: "standby",

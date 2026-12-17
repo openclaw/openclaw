@@ -478,6 +478,9 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
           facts.originStartGrant === "operator.cron"
             ? isOpenClawIdScheduledPrincipalCurrent(principal)
             : isOpenClawIdTunnelPrincipalCurrent(principal);
+        if (current === null) {
+          throw new GatewayOperatorAccessUnavailableError();
+        }
         if (!current) {
           throw new OperatorRefusalError("sign-in-ended");
         }

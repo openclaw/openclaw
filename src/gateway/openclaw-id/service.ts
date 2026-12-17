@@ -639,9 +639,13 @@ export function createOpenClawIdService(params: {
     enabled,
     scheduledOwner(peerKey) {
       const current = admittedBrowser;
-      return enabled() && current?.admitted.some((key) => key === peerKey) && current.isCurrent()
-        ? current.authority
-        : undefined;
+      if (!enabled() || !live) {
+        return undefined;
+      }
+      if (!current?.isCurrent()) {
+        return null;
+      }
+      return current.admitted.some((key) => key === peerKey) ? current.authority : undefined;
     },
     status: () => status,
     warn: (message) => params.log.warn(message),
