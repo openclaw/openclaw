@@ -27,7 +27,9 @@ struct OnboardingOpenClawIDSignInEnvironment {
         try await OnboardingOpenClawIDSignInService.chooseV2File(kind)
     }
 
-    var confirmRecovery: (MacOpenClawIDDevice, URL, String) async throws -> Void = { device, databaseURL, accountID in
+    var confirmRecovery: @MainActor (MacOpenClawIDDevice, URL, String) async throws -> Void = Self.confirmAccess
+
+    private static func confirmAccess(device: MacOpenClawIDDevice, databaseURL: URL, accountID: String) async throws {
         let store = OpenClawIDNodeNativeTrustStore(
             databaseURL: databaseURL,
             enrollmentID: device.deviceEnrollmentID,
