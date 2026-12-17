@@ -34,6 +34,8 @@ When disabled, the plugin contributes no reader, hovercard or agent tools, and
 GitHub links open externally. Capability updates remove the reader without a
 browser reconnect.
 
+## Upgrading with an existing plugin allowlist
+
 A nonempty `plugins.allow` list is authoritative: if it omits `github`,
 hovercards and the reader stay unavailable. OpenClaw does **not** add a plugin
 to an existing allowlist during an upgrade or Doctor repair. Append `github` to
