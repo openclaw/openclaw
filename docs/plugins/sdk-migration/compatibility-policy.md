@@ -498,22 +498,22 @@ migration warnings. Schemas, retained data, and update behavior are unchanged.
 
 ### Mention Inbox persistence
 
-The `mention-inbox-sync-persistence` record retains the TypeScript signatures of
-`mentionInbox.list(client)`, `mentionInbox.dismiss(client, ids)`,
-`mentionInbox.recordCommittedInput(input)`, and `mentionInbox.invalidate(sessionKey)`
-until their separately announced ordinary stable removal release. Their native synchronous persistence adapters
-were retired on October 11, 2026 so Gateway database work runs only in workers.
-`list` and `dismiss` now return an `UNAVAILABLE` result with migration guidance;
-`invalidate` throws an error with the same guidance. These rejected calls do not
-read, mutate, or schedule database work. Legacy `recordCommittedInput` queues the
-worker operation after any enclosing transaction commits; rollback discards it.
-Await `recordCommittedInputAsync` for completion. Queued recording drains during
-orderly shutdown; abrupt termination can lose an accepted legacy submission.
+The `mention-inbox-sync-persistence` record keeps five synchronous signatures
+until a separately announced ordinary stable release. `validateRecipients`
+still checks recipients. OpenClaw retired the native persistence adapters in
+October 2026. `list` and `dismiss` return `UNAVAILABLE`. `invalidate` throws.
+None of these three calls schedules database work.
 
-Use `listAsync` and `dismissAsync` with their synchronous result-publication
-callbacks, and await `recordCommittedInputAsync` and `invalidateAsync`; see
-[awaited Mention Inbox operations](/plugins/sdk-migration/how-to-migrate#await-mention-inbox-operations).
-Core and bundled callers use these worker-backed methods. Legacy calls emit one
+Legacy `recordCommittedInput` defers submission only during a managed transaction
+on the Inbox database connection. A rollback there discards the request.
+An unrelated transaction cannot cancel it. Orderly shutdown drains queued
+recordings. An abrupt exit can lose them.
+
+Use the [awaited Mention Inbox operations](/plugins/sdk-migration/how-to-migrate#await-mention-inbox-operations),
+including `validateRecipientsAsync`. Publish `listAsync` and `dismissAsync` results
+synchronously in the callback. Await `invalidateAsync` for refreshed views and
+`recordCommittedInputAsync` after the source message commits. Core and bundled
+callers use worker-backed persistence. Legacy calls emit one
 `DEP_SESSION_PERSISTENCE` warning per plugin and capability family per process,
 with one SDK-level family warning for unscoped calls. Awaited operations retain
 exact-ID matching and complete persistence before resolving. Schemas, retained
@@ -1030,9 +1030,14 @@ Discord packages also import `createLegacyCompatChannelDmPolicy` and
 
 Those exports remain available as deprecated runtime compatibility adapters.
 New and republished plugins should own their config schemas and setup policy
-locally, using generic primitives from `channel-config-schema` and
-`setup-runtime`. The compatibility exports can be removed only after the
-minimum supported published package versions no longer import them.
+locally. Build the schema with `buildChannelConfigSchema` from
+`openclaw/plugin-sdk/channel-config-schema`. Replace `createLegacyCompatChannelDmPolicy`
+with `createChannelDmPolicy` from `openclaw/plugin-sdk/channel-dm-policy` and
+`promptLegacyChannelAllowFromForAccount` with `promptResolvedAllowFrom` from
+`openclaw/plugin-sdk/setup-runtime`.
+
+Keep all six exports until the minimum supported published versions of these
+plugins no longer import them.
 
 ### Channel setup input field compatibility
 

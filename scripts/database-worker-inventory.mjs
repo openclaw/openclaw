@@ -3638,11 +3638,9 @@ const reviewedOperations = new Map([
         operations: [
           "appendSqliteTrajectoryRuntimeEventsWithWriter",
           "prepareSqliteTrajectoryRuntimeWindow",
-          "trimGuardedTrajectoryWindow",
-          "trajectoryWindowBytes",
         ],
         evidence:
-          "Durable sinks dispatch trajectory.events.append through openclaw-agent-execution-operations.ts. Its append kernel is the sole caller of the private window preparation helper. Incognito sinks append through the session actor memory backend without SQLite. Synchronous fixture append and retention exist only in runtime-store.test-support.ts.",
+          "PostgreSQL sinks dispatch trajectory.events.append through openclaw-agent-execution-operations.ts. SQLite capture and retention use session logs. SQL fixtures seed legacy events in runtime-store.test-support.ts.",
       },
       {
         tier: "T3",
@@ -3688,7 +3686,6 @@ const workerModules = new Set([
   "src/config/sessions/session-cold-storage-payload-read.ts",
   "src/boards/sqlite-board-store.kernel.ts",
   "src/infra/session-cost-usage-cache.kernel.ts",
-  "src/trajectory/runtime-retention.sqlite.ts",
   "src/config/sessions/session-reaction-store.read.ts",
   "src/config/sessions/session-sharing-store.native.ts",
   "src/config/sessions/session-participation-queue.kernel.ts",
@@ -4140,7 +4137,8 @@ function findCalls(source) {
   return calls;
 }
 
-export function loadInventorySources(root = defaultRoot, ref = "", staged = false) {
+/** @param {{ captured?: ReadonlyMap<string, string> }} options */
+export function loadInventorySources(root = defaultRoot, ref = "", staged = false, options = {}) {
   const roots = ["src", "extensions", "packages", "scripts"];
   const snapshot = ref !== "" || staged;
   const result = spawnSync(
@@ -4174,7 +4172,7 @@ export function loadInventorySources(root = defaultRoot, ref = "", staged = fals
         !testSuites.has(file),
     );
   return snapshot
-    ? loadRatchetSources(root, sourceFiles, ref)
+    ? loadRatchetSources(root, sourceFiles, ref, options.captured)
     : new Map(sourceFiles.map((file) => [file, fs.readFileSync(path.join(root, file), "utf8")]));
 }
 

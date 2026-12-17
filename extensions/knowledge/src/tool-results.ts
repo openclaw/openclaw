@@ -7,28 +7,28 @@ import type { ReconcileEvidenceOutput } from "./evidence-reconciliation-contract
 import { hashPrefix } from "./hash-fence.js";
 import type { SourceCheckOutput, VerifyOutput } from "./ingestion-contract.js";
 import type { OntologyOutput, RecordOutput } from "./inspection-contract.js";
+import { COMPACT_SNIPPET_CHARS, COMPACT_SNIPPET_LEAD_IN } from "./limits.js";
 import type { Receipt } from "./mutation-contract.js";
 import type { RememberOutput } from "./remember-contract.js";
 import type { FullHit, LookupOutput, SearchOutput } from "./retrieval-contract.js";
-import { splitsPair } from "./text-window.js";
-import {
-  COMPACT_SNIPPET_CHARS,
-  type LeanChronicleItem,
-  type LeanChronicleOutput,
-  type LeanEvidence,
-  type LeanEvidenceReadOutput,
-  type LeanHit,
-  type LeanLastSeenOutput,
-  type LeanLookupOutput,
-  type LeanOntologyOutput,
-  type LeanReceipt,
-  type LeanRecordOutput,
-  type LeanRecordsOutput,
-  type LeanRememberOutput,
-  type LeanSearchOutput,
-  type LeanSourceCheckOutput,
-  type LeanStatusOutput,
-  type LeanVerifyOutput,
+import { snippetBounds, splitsPair } from "./text-window.js";
+import type {
+  LeanChronicleItem,
+  LeanChronicleOutput,
+  LeanEvidence,
+  LeanEvidenceReadOutput,
+  LeanHit,
+  LeanLastSeenOutput,
+  LeanLookupOutput,
+  LeanOntologyOutput,
+  LeanReceipt,
+  LeanRecordOutput,
+  LeanRecordsOutput,
+  LeanRememberOutput,
+  LeanSearchOutput,
+  LeanSourceCheckOutput,
+  LeanStatusOutput,
+  LeanVerifyOutput,
 } from "./tool-result-contract.js";
 import {
   inactive,
@@ -41,8 +41,7 @@ import {
 
 const AGENT_HIT_LIMIT = 10;
 const AGENT_RECORD_MAX_CHARS = 12000;
-const MATCH_OFFSET = 100,
-  LEAD_IN = 40;
+const MATCH_OFFSET = 100;
 const MIN_BODY_PROGRESS = 256;
 
 const nextOffset = (value: number | null) => (value === null ? {} : { nextOffset: value });
@@ -243,12 +242,9 @@ const claimText = (output: RecordOutput, text: string, requestedOffset?: number)
 
 function snippet(hit: FullHit) {
   const value = hit.snippet.text;
-  const from = hit.snippet.start > 0 ? Math.max(0, MATCH_OFFSET - LEAD_IN) : 0;
-  let to = Math.min(value.length, from + COMPACT_SNIPPET_CHARS);
-  if (splitsPair(value, to)) {
-    to--;
-  }
-  return stripComments(value.slice(from, to));
+  const from = hit.snippet.start > 0 ? Math.max(0, MATCH_OFFSET - COMPACT_SNIPPET_LEAD_IN) : 0;
+  const { start, end } = snippetBounds(value, from, COMPACT_SNIPPET_CHARS);
+  return stripComments(value.slice(start, end));
 }
 
 function leanHit(hit: FullHit, withSnippet: boolean): LeanHit {
@@ -267,6 +263,7 @@ function leanHit(hit: FullHit, withSnippet: boolean): LeanHit {
 }
 
 const leanSearch = (o: SearchOutput): Static<typeof LeanSearchOutput> => ({
+  ...(o.writeFences ? { writeFences: o.writeFences } : {}),
   ...(o.queryMode === "any" ? { queryMode: o.queryMode } : {}),
   hits: o.hits.map((h) => leanHit(h, true)),
   resultCount: o.resultCount,
