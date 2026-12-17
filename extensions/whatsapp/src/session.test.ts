@@ -207,11 +207,18 @@ describe("web session", () => {
     expect(passed.connectTimeoutMs).toBe(DEFAULT_WHATSAPP_SOCKET_TIMING.connectTimeoutMs);
     expect(passed.defaultQueryTimeoutMs).toBe(DEFAULT_WHATSAPP_SOCKET_TIMING.defaultQueryTimeoutMs);
     const passedLogger = (passed as { logger?: { level?: string; trace?: unknown } }).logger;
-    expect(passedLogger?.level).toBe("silent");
+    expect(passedLogger?.level).toBe("warn");
     if (typeof passedLogger?.trace !== "function") {
       throw new Error("expected WhatsApp socket logger trace no-op");
     }
     passedLogger.trace("ignored");
+  });
+
+  it("sets Baileys logger level to info when verbose is enabled", async () => {
+    await createWaSocket(false, true, { authDir: createTempAuthDir("openclaw-wa-verbose-log") });
+    const passed = readLastSocketOptions();
+    const passedLogger = (passed as { logger?: { level?: string } }).logger;
+    expect(passedLogger?.level).toBe("info");
   });
 
   it("advertises WhatsApp's live version over a stale Baileys pin, else logs the fallback", async () => {

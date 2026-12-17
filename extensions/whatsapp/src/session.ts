@@ -142,10 +142,10 @@ async function createWaSocketInternal(
   const baseLogger = getChildLogger(
     { module: "baileys" },
     {
-      level: verbose ? "info" : "silent",
+      level: verbose ? "info" : "warn",
     },
   );
-  const logger = toPinoLikeLogger(baseLogger, verbose ? "info" : "silent");
+  const logger = toPinoLikeLogger(baseLogger, verbose ? "info" : "warn");
   const authDir = resolveUserPath(opts.authDir ?? resolveDefaultWebAuthDir());
   await rejectUnsafeWebCredsPath(authDir);
   await opts.beforeCredentialPersistence?.();
