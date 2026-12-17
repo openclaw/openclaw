@@ -1,8 +1,13 @@
+import type { DatabaseSync } from "node:sqlite";
 import { sql, type ExpressionBuilder } from "kysely";
 import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../state/openclaw-agent-db.generated.js";
-import { hasSessionUsageTables } from "../state/openclaw-agent-session-usage-schema.js";
-import { tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
+import {
+  hasSessionUsageTables,
+  SESSION_USAGE_TABLES,
+  type UsageTablesDatabase,
+} from "../state/openclaw-agent-session-usage-schema.js";
+import { tableExists, tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import { chunkItems } from "../utils/chunk-items.js";
 import {
   executeSqliteQuerySync,
@@ -332,6 +337,56 @@ export function readSessionCostUsageRollupBodyInDatabase(
   ).rows[0];
 }
 
+function refreshUsagePruneEstimates(
+  db: DatabaseSync,
+  tables: readonly (keyof UsageTablesDatabase)[],
+): void {
+  if (!tableExists(db, "sqlite_stat1")) {
+    return;
+  }
+  const kysely = getNodeSqliteKysely<
+    UsageTablesDatabase & { sqlite_stat1: { tbl: string; stat: string } }
+  >(db);
+  const estimates = executeSqliteQuerySync(
+    db,
+    kysely
+      .selectFrom("sqlite_stat1")
+      .select("tbl")
+      .where("tbl", "in", tables)
+      .groupBy("tbl")
+      .having(sql<number>`max(cast(stat as integer))`, "=", 1),
+  ).rows;
+  const sample = 1000;
+  const grown = tables.filter(
+    (table) =>
+      estimates.some((row) => row.tbl === table) &&
+      executeSqliteQuerySync(
+        db,
+        kysely.selectFrom(table).select(sql.lit(1).as("present")).limit(1).offset(sample - 1),
+      ).rows.length > 0,
+  );
+  if (grown.length === 0) {
+    return;
+  }
+  const limit = Number(db.prepare("PRAGMA analysis_limit").get()?.analysis_limit); // sqlite-allow-raw: connection-local planner budget
+  if (!Number.isSafeInteger(limit) || limit < 0) {
+    return;
+  }
+  const bound = limit === 0 || limit > sample;
+  try {
+    if (bound) {
+      db.exec(`PRAGMA analysis_limit=${sample}`); // sqlite-allow-raw: bound SQLite analysis
+    }
+    for (const table of grown) {
+      db.exec(`ANALYZE main."${table}"`); // sqlite-allow-raw: usage tables selected by the prune owner
+    }
+  } finally {
+    if (bound) {
+      db.exec(`PRAGMA analysis_limit=${limit}`); // sqlite-allow-raw: restore the prior planner budget
+    }
+  }
+}
+
 export function pruneSessionCostUsageRollupsInDatabase(
   db: EngineConnection,
   existing: readonly SessionCostUsageRollupSnapshot[],
@@ -342,12 +397,16 @@ export function pruneSessionCostUsageRollupsInDatabase(
         .map((row) => row.key)
         .filter((key) => !parseSqliteSessionFileMarker(key));
       if (jsonlKeys.length > 0) {
+        refreshUsagePruneEstimates(db, SESSION_USAGE_TABLES);
         deleteSessionUsageSourcesInDatabase(db, jsonlKeys);
       }
       return;
     }
     const kysely = getNodeSqliteKysely<AgentCacheDatabase>(db);
     if (existing.length > 0) {
+      if (!isPostgresSqlConnection(db)) {
+        refreshUsagePruneEstimates(db, ["cache_entries"]);
+      }
       pruneSessionCostUsagePartitionsInDatabase(db, existing);
     }
     for (const batch of chunkItems(existing, ROLLUP_PRUNE_BATCH_SIZE)) {
