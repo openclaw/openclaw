@@ -72,14 +72,13 @@ function postedResult(
   routeKey: string,
   threadId?: string,
   deliveredText = "Summarize",
-  handledBy: "core" | "plugin" = "core",
 ): MessageActionResult {
   return {
     kind: "send",
     channel: "slack",
     action: "send",
     to: "channel:C42",
-    handledBy,
+    handledBy: "core",
     payload: {},
     sendResult: {
       channel: "slack",
@@ -238,7 +237,7 @@ describe("message send with run", () => {
 
   it.each([
     { name: "failed post", deliveryStatus: "failed" as const, posted: false },
-    { name: "post whose final text is unknown", handledBy: "plugin" as const, posted: true },
+    { name: "post whose final text is unknown", deliveredText: "", posted: true },
     { name: "partial post", deliveryStatus: "partial_failed" as const, posted: true },
     {
       name: "post to another conversation",
@@ -251,8 +250,7 @@ describe("message send with run", () => {
         scenario.deliveryStatus ?? "sent",
         scenario.routeKey ?? targetSessionKey,
         undefined,
-        "Summarize",
-        scenario.handledBy,
+        scenario.deliveredText ?? "Summarize",
       ),
     );
     const details = await executeRun();
