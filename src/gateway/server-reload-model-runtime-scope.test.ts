@@ -246,6 +246,43 @@ it.each(["native", "explicit", "automatic"] as const)(
   },
 );
 
+it("replaces prepared runtimes for provider reordering alone or with a preference edit", () => {
+  const first = providerEntry("https://first.example/v1", { models: [modelDefinition("one")] });
+  const second = providerEntry("https://second.example/v1", { models: [modelDefinition("two")] });
+  const config = (reverse: boolean, timeoutSeconds: number): OpenClawConfig => ({
+    models: { providers: reverse ? { second, first } : { first, second } },
+    agents: { defaults: { timeoutSeconds } },
+  });
+  const initial = config(false, 30);
+  const reversed = config(true, 30);
+  for (const reload of [
+    prepareReload(initial, reversed),
+    prepareReload(reversed, config(false, 45)),
+  ]) {
+    expect(reload.required).toBe(true);
+    expect(reload.agentIds).toBeUndefined();
+    expect(reload.scope.preservePluginGenerations).not.toBe(true);
+  }
+  expect(prepareReload(initial, config(false, 45)).required).toBe(false);
+});
+
+it("checks the expanded default spawn when the main agent is implicit", () => {
+  const config = (alias: string): OpenClawConfig => ({
+    agents: {
+      defaults: {
+        model: "quick",
+        models: { "audit/backup": { alias: "quick" }, "audit/alternate": { alias } },
+      },
+    },
+  });
+  const active = config("backup");
+  const renamed = config("other");
+  for (const reload of [prepareReload(active, renamed), prepareReload(renamed, active)]) {
+    expect(reload.refreshContextWindows).toBe(true);
+    expect(reload.scope.preservePluginGenerations).not.toBe(true);
+  }
+});
+
 it.each(["configured", "inherited"] as const)(
   "refreshes the expanded model for a %s subagent spawn",
   (mode) => {

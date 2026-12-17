@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configured-model-refs";
-import { resolveNativeModelPrimary } from "../agents/agent-scope-config.js";
+import { listAgentIds, resolveNativeModelPrimary } from "../agents/agent-scope-config.js";
 import { hasConfiguredProviderModelRef } from "../agents/configured-provider-model.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
@@ -238,7 +238,7 @@ function aliasSelectionChanged(
     const previous = modelTargets(before, agentId);
     return !previous || !isDeepStrictEqual(previous, modelTargets(after, agentId));
   };
-  return changed() || Object.keys(after.agents?.entries ?? {}).some(changed);
+  return changed() || listAgentIds(after).some(changed);
 }
 
 export function compareCatalogInputs(before: OpenClawConfig, after: OpenClawConfig) {
