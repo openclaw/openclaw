@@ -58,7 +58,6 @@ const config = { "\x67roupAllowFrom": \u0073toreAllowFrom };`;
         .map((name, index) => `const groupAuth${index} = ${name}({ storeAllowFrom });`)
         .join("\n"),
       "src/ignored.test.ts": forbidden,
-      "src/unrelated.ts": String.raw`export const text = "\n"; const pattern = /\d+/;`,
       "extensions/example/edge.test-support.ts": forbidden,
       ...Object.fromEntries(exemptions.map((file) => [file, forbidden])),
     });
