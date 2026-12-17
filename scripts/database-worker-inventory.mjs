@@ -2217,9 +2217,10 @@ const reviewedOperations = new Map([
           "selectUserPreferenceValues",
           "readPreferenceKeys",
           "mergeUserPreferences",
+          "resetNewSessionDevicePreferences",
         ],
         evidence:
-          "Preference read/write dispatch at user-preferences.worker.ts:52,74; merge/GitHub helpers only in user-profile-writes.worker.ts:375,425,482 and openclaw-state-read.worker.ts:616; acknowledgements and profile merges share the same worker-owned preference upsert",
+          "Preference read/write dispatch at user-preferences.worker.ts:52,74; merge/GitHub helpers only in user-profile-writes.worker.ts:375,425,482 and openclaw-state-read.worker.ts:616; device removal cleanup only in device-pairing-core.worker.ts via device-pairing-store.ts; acknowledgements and profile merges share the same worker-owned preference upsert",
       },
     ],
   ],

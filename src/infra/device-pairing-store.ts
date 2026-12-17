@@ -15,6 +15,7 @@ import {
   type OpenClawStateDatabase,
   type OpenClawStateDatabaseOptions,
 } from "../state/openclaw-state-db.js";
+import { resetNewSessionDevicePreferences } from "../state/user-preferences.store.js";
 import { sha256Base64Url } from "./crypto-digest.js";
 import { resolveDeviceBootstrapTokenExpiresAtMs } from "./device-bootstrap.worker-types.js";
 import { bindCloudWorkerSetupCompletion } from "./device-pairing-cloud-worker.js";
@@ -69,6 +70,7 @@ const boundDatabase = new AsyncLocalStorage<{
   database: OpenClawStateDatabase;
   paired?: Record<string, PairedDevice>;
   revision?: { value: string };
+  preferenceChanges?: Map<string, Set<string>>;
 }>();
 
 export function withDevicePairingStoreDatabase<T>(
@@ -76,8 +78,9 @@ export function withDevicePairingStoreDatabase<T>(
   operate: () => T,
   paired?: Record<string, PairedDevice>,
   revision?: { value: string },
+  preferenceChanges?: Map<string, Set<string>>,
 ): T {
-  return boundDatabase.run({ database, paired, revision }, operate);
+  return boundDatabase.run({ database, paired, revision, preferenceChanges }, operate);
 }
 
 function transactionPairedRecords(db: EngineConnection): Record<string, PairedDevice> | undefined {
@@ -320,6 +323,7 @@ export function persistDevicePairingStoreState(
   target: "pending" | "paired" | "both",
   options?: {
     clearApnsNodeIds?: readonly string[];
+    clearPreferenceDeviceIds?: readonly string[];
   },
 ): void {
   runDevicePairingStoreMutation(baseDir, ({ db }) => {
@@ -341,6 +345,22 @@ export function persistDevicePairingStoreState(
     }
     for (const nodeId of new Set(options?.clearApnsNodeIds ?? [])) {
       clearApnsRegistrationFromDatabase(db, nodeId);
+    }
+    if (options?.clearPreferenceDeviceIds?.length) {
+      const updated = resetNewSessionDevicePreferences(db, options.clearPreferenceDeviceIds);
+      const recorded = boundDatabase.getStore()?.preferenceChanges;
+      if (recorded) {
+        for (const change of updated) {
+          let keys = recorded.get(change.profileId);
+          if (!keys) {
+            keys = new Set();
+            recorded.set(change.profileId, keys);
+          }
+          for (const key of change.keys) {
+            keys.add(key);
+          }
+        }
+      }
     }
     const paired = transactionPairedRecords(db);
     if (paired && pairedRows) {

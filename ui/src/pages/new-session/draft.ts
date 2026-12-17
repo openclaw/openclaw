@@ -32,15 +32,17 @@ export class NewSessionDraft {
   private readonly changed: () => void;
   private modelDefaultsPolicy: "last-used" | "configured" | null | undefined;
 
+  private get hasContent() {
+    return Boolean(
+      this.submission.message ||
+      this.submission.mentions.length ||
+      this.submission.attachmentDraft.attachments.length ||
+      this.submission.attachmentDraft.reads.pendingReads,
+    );
+  }
+
   private protectPrivateDraftFromReload() {
-    const hasDraft = () =>
-      this.submission.visibility === "incognito" &&
-      Boolean(
-        this.submission.message ||
-        this.submission.mentions.length ||
-        this.submission.attachmentDraft.attachments.length ||
-        this.submission.attachmentDraft.reads.pendingReads,
-      );
+    const hasDraft = () => this.submission.visibility === "incognito" && this.hasContent;
     const showBlocked = (changed = false) =>
       showToast({
         severity: "error",
@@ -178,6 +180,8 @@ export class NewSessionDraft {
             preserveSelectedAgent: true,
             preserveSelectedFolder: true,
           }),
+        onExternalPreferencesChanged: () =>
+          this.place.reconcileExternalPreferences(this.hasContent),
       },
     );
     this.browser = new DraftPlaceBrowser(
@@ -272,6 +276,10 @@ export class NewSessionDraft {
           if (this.read().context?.gateway !== gateway) {
             return;
           }
+          if (event.event === "users.prefs.changed") {
+            this.gateway.handlePreferencesChanged(event.payload);
+            return;
+          }
           const next = event.event === "presence" ? readPresenceEntries(event.payload) : null;
           const signature = next ? nodePresenceStateSignature(next) : presence;
           if (isPlaceTopologyEvent(event.event) || signature !== presence) {
@@ -328,6 +336,7 @@ export class NewSessionDraft {
       this.submission.draftPersistence.noteSelectionMutation("model");
     }
     this.modelDefaultsPolicy = this.place.modelControl.modelDefaultsPolicy;
+    this.place.synchronizeDraftDestination(this.hasContent);
     this.place.restorePreferenceSelections();
     this.place.synchronizeTerminalHosts();
   }

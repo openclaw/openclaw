@@ -53,6 +53,7 @@ export function devicePairingMutation<Input, Result>(
           const before = snapshot?.pairedByDeviceId;
           const after = before ? structuredClone(before) : undefined;
           const revision = { value: snapshot?.revision ?? "0" };
+          const preferenceChanges = new Map<string, Set<string>>();
           return withDevicePairingStoreDatabase(
             database,
             () => {
@@ -107,6 +108,9 @@ export function devicePairingMutation<Input, Result>(
                   }
                 }
               }
+              const committedPreferences = [...preferenceChanges.entries()].map(
+                ([profileId, keys]) => ({ profileId, keys: [...keys] }),
+              );
               deferSqliteWorkerCommitReceipt(database.db, {
                 kind: "devicePairing",
                 beforeRevision: snapshot!.revision,
@@ -117,11 +121,13 @@ export function devicePairingMutation<Input, Result>(
                 ...(retiredNodeToken ? { retiredNodeToken } : {}),
                 ...(workerEnvironment ? { workerEnvironment } : {}),
                 ...(nodeApproval ? { nodeApproval } : {}),
+                ...(committedPreferences.length ? { preferenceChanges: committedPreferences } : {}),
               } satisfies DevicePairingCommitReceipt);
               return result;
             },
             after,
             revision,
+            preferenceChanges,
           );
         }),
       { database, env: getSqliteWorkerStateContext().environment },

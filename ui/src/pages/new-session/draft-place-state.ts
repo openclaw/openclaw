@@ -22,6 +22,7 @@ import {
   createDraftPlaceRestoreState,
   draftPlacePreferenceReady,
   markDraftPlaceProjectChoice,
+  reconcileDraftPlacePreferredWhere,
   restoreDraftPlacePreferences,
   resolveDraftPlacePreferenceSelection,
 } from "./draft-place-restore.ts";
@@ -734,9 +735,67 @@ export class DraftPlaceState {
     return this.repositoryState.captureSubmittedName(params, { agentId, recovered });
   }
 
+  synchronizeDraftDestination(hasContent: boolean) {
+    if (!hasContent || (this.agentsHydrated && !this.gateway.preferenceLoading)) {
+      this.selection.keepDraftDestination = hasContent;
+    }
+  }
+
+  reconcileExternalPreferences(hasPrompt = false, paletteSelection?: NewSessionPreference) {
+    const snapshot = this.read();
+    if (
+      snapshot.submitting ||
+      snapshot.pendingPlacementSessionKey ||
+      !this.agentIdValue ||
+      catalog.isTarget(snapshot.data) ||
+      snapshot.data?.group
+    ) {
+      return false;
+    }
+    const where = (paletteSelection ?? this.gateway.readPreference(this.agentIdValue))?.where;
+    const previousDeviceId = this.selection.deviceId;
+    const restoringDevice = this.selection.preferredWhereRestore?.kind === "device";
+    if (hasPrompt || this.selection.whereSelectedByUser) {
+      if (where?.kind === "local" && (previousDeviceId || restoringDevice)) {
+        void this.gateway.inventory.refresh();
+      }
+      return false;
+    }
+    if (
+      !previousDeviceId &&
+      !restoringDevice &&
+      !this.selection.localAfterDeviceReset &&
+      where?.kind !== "device"
+    ) {
+      return false;
+    }
+    if (!reconcileDraftPlacePreferredWhere(this.selection, where, "external")) {
+      return false;
+    }
+    if (this.selection.deviceId !== previousDeviceId) {
+      this.deviceFolderValue = null;
+    }
+    this.repositoryState.synchronize();
+    this.restorePreferenceSelections();
+    this.callbacks.changed();
+    return true;
+  }
+
   restorePreferenceSelections() {
     if (this.hostedEnvironment) {
       return;
+    }
+    const { deviceId, preferredWhereRestore } = this.selection;
+    if (deviceId && !preferredWhereRestore && !this.requiredPlacement) {
+      const snapshot = this.read();
+      if (
+        !snapshot.submitting &&
+        !snapshot.pendingPlacementSessionKey &&
+        this.gateway.inventory.verifyMissingDevice(deviceId) === "deleted"
+      ) {
+        this.selection.whereSelectedByUser = false;
+        this.selection.preferredWhereRestore = { kind: "device", id: deviceId };
+      }
     }
     restoreDraftPlacePreferences({
       state: this.selection,
@@ -747,6 +806,9 @@ export class DraftPlaceState {
       repositoryState: this.repositoryState,
       isAdmin: () => this.isAdmin(),
       persistPreference: (patch) => this.persistPreference(patch),
+      onDeviceChanged: () => {
+        this.deviceFolderValue = null;
+      },
       changed: this.callbacks.changed,
       requiredPlacement: this.requiredPlacement,
       loadConfiguredDefaults: (configuredDefaults) => {

@@ -1,7 +1,28 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { CLOUD_PROFILE_RETRY_DELAYS_MS } from "./cloud-profile-discovery.ts";
 import { requestPlaceCatalog } from "./cloud-target.ts";
 import type { DraftEnvironment } from "./discovery.ts";
+
+type MissingDeviceVerification = "paired" | "deleted" | "pending" | "unknown";
+
+function parsePairedNodeIds(result: unknown): ReadonlySet<string> | null {
+  if (!isRecord(result) || !Array.isArray(result.nodes)) {
+    return null;
+  }
+  const paired = new Set<string>();
+  for (const entry of result.nodes) {
+    if (!isRecord(entry) || (entry.paired !== true && entry.connected !== true)) {
+      continue;
+    }
+    const id = normalizeOptionalString(entry.nodeId);
+    if (id) {
+      paired.add(id);
+    }
+  }
+  return paired;
+}
 
 export class DraftEnvironmentInventory {
   environments: DraftEnvironment[] | null = null;
@@ -12,12 +33,16 @@ export class DraftEnvironmentInventory {
   #refresh: Promise<void> | undefined;
   #retryAttempt = 0;
   #retryTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
+  #skipped = false;
+  #pairedNodeIds: ReadonlySet<string> | "error" | null = null;
+  #nodeVerification: Promise<void> | undefined;
 
   constructor(
     private readonly input: () => {
       client: Pick<GatewayBrowserClient, "request"> | null;
       runtimeId: string | undefined;
       skip: boolean;
+      canVerifyPairedDevice?: boolean;
     },
     private readonly changed: () => void,
   ) {}
@@ -27,6 +52,53 @@ export class DraftEnvironmentInventory {
   }
   get read() {
     return this.#status === "initial" ? undefined : this.#complete;
+  }
+
+  verifyMissingDevice(deviceId: string): MissingDeviceVerification {
+    const normalized = deviceId.trim();
+    if (!normalized) {
+      return "unknown";
+    }
+    if (this.#status === "initial" || this.#status === "pending") {
+      return "pending";
+    }
+    if (this.#status !== "complete" || this.#skipped) {
+      return "unknown";
+    }
+    if (
+      this.environments?.some(
+        (environment) => environment.type === "node" && environment.id === `node:${normalized}`,
+      )
+    ) {
+      return "paired";
+    }
+    if (this.#pairedNodeIds === "error") {
+      return "unknown";
+    }
+    if (this.#pairedNodeIds !== null) {
+      return this.#pairedNodeIds.has(normalized) ? "paired" : "deleted";
+    }
+    if (this.#nodeVerification) {
+      return "pending";
+    }
+    const { client, canVerifyPairedDevice } = this.input();
+    if (!client || canVerifyPairedDevice !== true) {
+      return "unknown";
+    }
+    const request = this.#request;
+    const verification = client
+      .request("node.list", {})
+      .then(parsePairedNodeIds, () => null)
+      .then((paired) => {
+        if (this.#request !== request || this.#nodeVerification !== verification) {
+          return;
+        }
+        this.#pairedNodeIds = paired ?? "error";
+        this.#nodeVerification = undefined;
+        this.changed();
+      });
+    this.#nodeVerification = verification;
+    return "pending";
   }
 
   start(): Promise<void> {
@@ -39,6 +111,9 @@ export class DraftEnvironmentInventory {
     const request = {};
     this.#request = request;
     this.#refresh = undefined;
+    this.#skipped = skip;
+    this.#pairedNodeIds = null;
+    this.#nodeVerification = undefined;
     globalThis.clearTimeout(this.#retryTimer);
     this.#retryTimer = undefined;
     this.#status = "pending";
@@ -102,6 +177,9 @@ export class DraftEnvironmentInventory {
     this.#request = undefined;
     this.#refresh = undefined;
     this.#status = "initial";
+    this.#skipped = false;
+    this.#pairedNodeIds = null;
+    this.#nodeVerification = undefined;
     this.ready = false;
     if (clear) {
       this.environments = null;

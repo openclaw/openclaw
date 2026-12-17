@@ -1,6 +1,6 @@
 import { USER_PREFS_ENTRY_LIMIT } from "../../../../packages/gateway-protocol/src/schema/user-profile-constants.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import { saveUserPreferences } from "../../app/user-prefs-cache.ts";
+import { invalidateUserPreferences, saveUserPreferences } from "../../app/user-prefs-cache.ts";
 import { t } from "../../i18n/index.ts";
 import { registerNewSessionRuntimeEnglish } from "../../i18n/locales/en-new-session-runtime.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
@@ -58,6 +58,7 @@ export class DraftPreferenceState {
   private preferenceModeValue: "local" | "loading" | "remote" = "local";
   private identityPreferences: Record<string, NewSessionPreference> = {};
   private preferenceLoad: Promise<void> = Promise.resolve();
+  private preferenceLoadRevision = 0;
   private stopPreferencePublication: (() => void) | undefined;
 
   constructor(
@@ -65,6 +66,7 @@ export class DraftPreferenceState {
     private readonly callbacks: DraftPreferenceOptions & {
       changed: () => void;
       onAdoptAgentDefaults: () => void;
+      onExternalPreferencesChanged?: () => void;
     },
   ) {}
 
@@ -145,12 +147,45 @@ export class DraftPreferenceState {
       isGatewayMethodAdvertised(gateway.snapshot, "users.prefs.get") === true &&
       isGatewayMethodAdvertised(gateway.snapshot, "users.prefs.set") === true;
     this.preferenceModeValue = remote ? "loading" : "local";
+    const loadRevision = ++this.preferenceLoadRevision;
     this.preferenceLoad = remote
-      ? this.loadIdentityPreferences({ client, profileId, gatewayUrl: state.gatewayUrl, scope })
+      ? this.loadIdentityPreferences({
+          client,
+          profileId,
+          gatewayUrl: state.gatewayUrl,
+          scope,
+          loadRevision,
+          externalChange: false,
+        })
       : Promise.resolve();
   }
 
+  refreshRemote(): boolean {
+    const scope = this.preferenceScope;
+    const state = this.read();
+    if (
+      !scope?.client ||
+      !scope.connected ||
+      !scope.profileId ||
+      this.preferenceModeValue === "local"
+    ) {
+      return false;
+    }
+    const loadRevision = ++this.preferenceLoadRevision;
+    invalidateUserPreferences(scope.client);
+    this.preferenceLoad = this.loadIdentityPreferences({
+      client: scope.client,
+      profileId: scope.profileId,
+      gatewayUrl: state.gatewayUrl,
+      scope,
+      loadRevision,
+      externalChange: this.preferenceModeValue === "remote",
+    });
+    return true;
+  }
+
   disconnect() {
+    this.preferenceLoadRevision += 1;
     this.stopPreferencePublication?.();
     this.stopPreferencePublication = undefined;
     this.preferenceScope = undefined;
@@ -375,10 +410,14 @@ export class DraftPreferenceState {
     gatewayUrl: string;
     scope: PreferenceScope;
     profileId: string;
+    loadRevision: number;
+    externalChange: boolean;
   }): Promise<void> {
     const source = this.read().source;
     const writes = source ? this.preferenceWrites(source) : undefined;
     const revision = writes?.revision;
+    const isCurrentLoad = () =>
+      this.preferenceScope === params.scope && this.preferenceLoadRevision === params.loadRevision;
     let conflicts = 0;
     try {
       const { loadUserPreferences } = await import("../../app/user-prefs-request.ts");
@@ -389,17 +428,17 @@ export class DraftPreferenceState {
         }
         return result.entries;
       };
-      if (this.preferenceScope !== params.scope) {
+      if (!isCurrentLoad()) {
         return;
       }
       let entries = await readEntries();
       const browserPreferences = loadBrowserPreferences(params.gatewayUrl);
-      while (this.preferenceScope === params.scope) {
+      while (isCurrentLoad()) {
         if (writes?.revision !== revision) {
           return this.loadIdentityPreferences(params);
         }
         let preferences = decodeIdentityPreferences(entries);
-        if (entries[PREFS_MIGRATION_KEY] !== true && conflicts < 3) {
+        if (!params.externalChange && entries[PREFS_MIGRATION_KEY] !== true && conflicts < 3) {
           const missing = Object.fromEntries(
             Object.entries(browserPreferences).filter(
               ([agentId]) => !Object.hasOwn(preferences, agentId),
@@ -417,7 +456,7 @@ export class DraftPreferenceState {
               [PREFS_MIGRATION_KEY]: entries[PREFS_MIGRATION_KEY] ?? null,
             },
           }).catch(() => null);
-          if (this.preferenceScope !== params.scope) {
+          if (!isCurrentLoad()) {
             return;
           }
           if (response?.status === "conflict") {
@@ -436,17 +475,32 @@ export class DraftPreferenceState {
         if (writes?.revision !== revision) {
           return this.loadIdentityPreferences(params);
         }
+        if (
+          params.externalChange &&
+          JSON.stringify(preferences) === JSON.stringify(this.identityPreferences)
+        ) {
+          return;
+        }
         this.identityPreferences = preferences;
         this.preferenceModeValue = "remote";
         for (const [agentId, preference] of Object.entries(preferences)) {
           replaceBrowserPreference(params.gatewayUrl, agentId, preference);
         }
-        this.adoptPreferences();
+        if (params.externalChange) {
+          if (this.read().agentsHydrated) {
+            this.callbacks.onExternalPreferencesChanged?.();
+          }
+          this.callbacks.changed();
+        } else {
+          this.adoptPreferences();
+        }
         return;
       }
     } catch {
-      if (this.preferenceScope === params.scope) {
-        this.preferenceModeValue = conflicts > 0 ? "remote" : "local";
+      if (isCurrentLoad()) {
+        if (!params.externalChange) {
+          this.preferenceModeValue = conflicts > 0 ? "remote" : "local";
+        }
         this.callbacks.changed();
       }
     }

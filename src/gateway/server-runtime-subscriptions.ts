@@ -27,6 +27,7 @@ import {
   getAgentRunContextOwnerStatus,
 } from "../infra/agent-run-registry.js";
 import { captureAgentRunTerminalPersistence } from "../infra/agent-run-terminal-writes.js";
+import { onDevicePairingPreferenceChanges } from "../infra/device-pairing-worker.js";
 import { onTrustedToolExecutionEvent } from "../infra/diagnostic-events.js";
 import { heartbeatNotifications } from "../infra/heartbeat-events.js";
 import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
@@ -59,7 +60,10 @@ import {
   createLazyRuntimeModule,
   createLazyRuntimeSurface,
 } from "../shared/lazy-runtime.js";
+import { openClawStateDatabaseCache } from "../state/openclaw-state-db-cache.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { onUserProfilesChanged } from "../state/user-profile-events.js";
+import { readUserProfileIdentity } from "../state/user-profile-list.js";
 import {
   bindChatAbortTerminalDispatch,
   captureChatAbortRegistrationGuard,
@@ -70,6 +74,7 @@ import {
 import { bumpGatewayAccessRevision } from "./gateway-access-revision.js";
 import { projectLifecycleChatErrorDetail } from "./server-chat-error-kind.js";
 import { resolveVisibleActiveSessionRunState } from "./server-methods/session-active-runs.js";
+import { publishUserPreferencesChanged } from "./server-methods/user-preference-events.js";
 import { dispatchEventHandler } from "./server-runtime-event-dispatch.js";
 import type { GatewayEventSubscriptionParams } from "./server-runtime-subscriptions.types.js";
 import { createGatewayTerminalTracking } from "./server-runtime-terminal-tracking.js";
@@ -703,6 +708,25 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
   });
 
   const unsubscribeSessionIdentity = onSessionIdentityMutation(() => bumpGatewayAccessRevision());
+  const statePath = resolveOpenClawStateSqlitePath();
+  const unsubscribeDevicePairingPreferences = onDevicePairingPreferenceChanges((event) => {
+    if (
+      params.signal.aborted ||
+      openClawStateDatabaseCache.getKnownOpenClawStateDatabaseIdentity(statePath)?.key !==
+        event.databaseKey
+    ) {
+      return;
+    }
+    const context = params.resolveGatewayContext?.();
+    if (!context) {
+      return;
+    }
+    for (const change of event.changes) {
+      if (readUserProfileIdentity(change.profileId, { path: statePath })) {
+        publishUserPreferencesChanged(context, change.profileId, change.keys);
+      }
+    }
+  });
   const unsubscribeProfileChanges = onUserProfilesChanged(() => {
     params.refreshConnectedUserProfiles();
     params.broadcastToConnIds(
@@ -764,6 +788,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
     lifecycleUnsub() {
       unsubscribeProcesses();
       unsubscribeSessionIdentity();
+      unsubscribeDevicePairingPreferences();
       unsubscribeSuspension();
       unsubscribeProfileChanges();
       unsubscribeLifecycle();
