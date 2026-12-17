@@ -65,6 +65,21 @@ it.each([false, true])("refines a native terminal report once, normalized=%s", (
   });
 });
 
+it("keeps terminal cached input without publishing a per-call context size", () => {
+  const output = parse(start, {
+    type: "turn.completed",
+    usage: { input_tokens: 10, cached_input_tokens: 8, output_tokens: 2 },
+  });
+  expect(output.usage).toBeUndefined();
+  expect(resolveCliTranscriptUsage(output.usage, output.diagnosticUsage)).toMatchObject({
+    input: 2,
+    cacheRead: 8,
+    output: 2,
+    contextUsage: { state: "unavailable" },
+  });
+  expect(resolveSettledSessionGoalTokens(output.diagnosticUsage)).toBe(12);
+});
+
 it("refines only the latest native turn without losing earlier measured spend", () => {
   const output = parse(start, complete(10, 2), start, complete(2, 1), {
     type: "result",
@@ -85,6 +100,12 @@ it("fills missing native usage without hiding an earlier incomplete turn", () =>
   );
   expect(output.diagnosticUsage?.total).toBe(12);
   expect(resolveSettledSessionGoalTokens(output.diagnosticUsage)).toBeUndefined();
+  expect(resolveCliTranscriptUsage(output.usage, output.diagnosticUsage)).toMatchObject({
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    contextUsage: { state: "unavailable" },
+  });
 });
 
 it("allows a normalized summary to fill the same unmetered native turn", () => {

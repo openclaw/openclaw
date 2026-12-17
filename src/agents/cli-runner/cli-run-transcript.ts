@@ -46,7 +46,7 @@ import type {
   CliPreToolText,
   CliUsage,
 } from "../cli-output-contracts.js";
-import { resolveCliTranscriptUsage, type CliTranscriptUsage } from "../cli-transcript-usage.js";
+import { buildCliTranscriptCounters, resolveCliTranscriptUsage } from "../cli-transcript-usage.js";
 import type { EmbeddedAgentMeta } from "../embedded-agent-runner/result.types.js";
 import {
   awaitAgentEndSideEffects,
@@ -176,8 +176,10 @@ export async function buildCliAssistantTranscriptUsage(params: {
   turnUsage?: CliUsage;
   childUsage?: Awaited<ReturnType<typeof readClaudeChildUsage>>;
 }): Promise<{ usage: Usage; costUsd?: number }> {
-  const counters = buildCliTranscriptCounters(params.usage, params.turnUsage);
   const reported = params.turnUsage ?? params.usage;
+  const counters = buildCliTranscriptCounters(
+    params.turnUsage ? resolveCliTranscriptUsage(params.usage, params.turnUsage) : reported,
+  );
   const parentMeasured =
     reported && USAGE_COST_COMPONENTS.some((key) => reported[key] !== undefined);
   if (params.childUsage) {
@@ -228,26 +230,6 @@ export async function buildCliAssistantTranscriptUsage(params: {
   });
   const cost = rates ? estimateTranscriptUsageCost(counters, rates) : undefined;
   return cost ? { usage: { ...counters, cost }, costUsd: cost.total } : { usage: counters };
-}
-
-function buildCliTranscriptCounters(
-  lastCallUsage: CliUsage | undefined,
-  turnUsage: CliUsage | undefined,
-): Usage {
-  const usage: CliTranscriptUsage | undefined = turnUsage
-    ? resolveCliTranscriptUsage(lastCallUsage, turnUsage)
-    : lastCallUsage;
-  const counters = buildUsageWithNoCost({
-    input: usage?.input,
-    output: usage?.output,
-    cacheRead: usage?.cacheRead,
-    cacheWrite: usage?.cacheWrite,
-    totalTokens: usage?.total,
-  });
-  if (usage?.cacheWrite1h) {
-    counters.cacheWrite1h = usage.cacheWrite1h;
-  }
-  return usage?.contextUsage ? { ...counters, contextUsage: usage.contextUsage } : counters;
 }
 
 export async function persistCliAssistantTranscript(params: {

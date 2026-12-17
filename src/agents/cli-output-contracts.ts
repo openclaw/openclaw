@@ -15,7 +15,7 @@ import type { ToolSummaryTrace } from "./embedded-agent-runner/types.js";
 import type { McpConnectAction } from "./mcp-connect-action.js";
 import type { NormalizedUsage } from "./usage.js";
 
-export type CliUsage = CliBackendJsonlUsage;
+export type CliUsage = CliBackendJsonlUsage & Pick<NormalizedUsage, "cacheTelemetry">;
 
 export type CliTerminalFailure =
   | {
