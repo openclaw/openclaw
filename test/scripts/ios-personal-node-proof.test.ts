@@ -153,6 +153,7 @@ describe.skipIf(process.platform === "win32")("iPhone proof inputs", () => {
     "prep-failed",
     "prep-timeout",
     "gateway-missing",
+    "trace-write-failed",
     "gateway-at-deadline",
     "gateway-late",
   ])("separates compiled worker preparation from Gateway readiness: %s", (mode) => {
@@ -184,7 +185,11 @@ class Child:
         child_envs.append(env.get("OPENCLAW_VITEST_WORKER_CACHE"))
         self.start, self.stopped = clock, False
         self.directory = pathlib.Path(env["OPENCLAW_NATIVE_PERSONAL_PROOF_DIR"])
-        if not self.prep: proof.time.sleep = self.sleep
+        self.log = kwargs["stdout"]
+        print("[vitest-workers] reused local compiler outputs", file=self.log, flush=True)
+        if not self.prep:
+            proof.time.sleep = self.sleep
+            print("[ios-proof-stage] ignored-value", file=self.log, flush=True)
     def wait(self, timeout=None):
         global clock
         if self.stopped: return -15
@@ -204,7 +209,9 @@ class Child:
     def sleep(self, seconds):
         global clock
         clock += 2 if mode == "gateway-late" and clock - self.start == 119 else 1
-        if clock - self.start == {"ready": 119, "gateway-at-deadline": 120, "gateway-late": 121}.get(mode):
+        if clock - self.start == 1:
+            print("[ios-proof-stage] suite-imported", file=self.log, flush=True)
+        if clock - self.start == {"ready": 119, "trace-write-failed": 119, "gateway-at-deadline": 120, "gateway-late": 121}.get(mode):
             (self.directory / "gateway.json").write_text("{}")
             events.append("publish-manifest")
 def run(args, **kwargs):
@@ -223,12 +230,19 @@ proof.apple.selected_target = lambda document: {
 proof.subprocess.Popen = Child
 proof.start_preparation_observer = lambda log: None
 proof.time.monotonic = lambda: clock
+if mode == "trace-write-failed":
+    def diagnostic_write_fails(*args, **kwargs):
+        if str(args[0]).startswith("[ios-readiness "): raise OSError("closed log")
+        print(*args, **kwargs)
+    proof.print = diagnostic_write_fails
 with tempfile.TemporaryDirectory() as scratch:
     os.chdir(scratch)
     error = None
     try: proof.main("simulator")
     except RuntimeError as failure: error = str(failure)
-print(json.dumps({"error":error, "events":events, "env":child_envs, "elapsed":clock}))
+    lines = next(pathlib.Path(".").rglob("gateway.log")).read_text().splitlines()
+    stages = [line for line in lines if line.startswith("[ios-readiness ")]
+print(json.dumps({"error":error, "events":events, "env":child_envs, "elapsed":clock, "stages":stages}))
 `,
         path.resolve("scripts/ios-personal-node-proof.py"),
         mode,
@@ -241,6 +255,7 @@ print(json.dumps({"error":error, "events":events, "env":child_envs, "elapsed":cl
       events: string[];
       env: string[];
       elapsed: number;
+      stages: string[];
     };
     const prepared = !mode.startsWith("prep-");
     const published = prepared && mode !== "gateway-missing";
@@ -252,7 +267,17 @@ print(json.dumps({"error":error, "events":events, "env":child_envs, "elapsed":cl
           : ["prepare"],
     );
     expect(observed.env).toEqual(prepared ? ["1", "1"] : ["1"]);
-    if (mode === "ready") {
+    expect(observed.stages).toEqual(
+      prepared && mode !== "trace-write-failed"
+        ? [
+            "[ios-readiness +0.000s] consumer-launch",
+            "[ios-readiness +0.000s] cache-restored",
+            "[ios-readiness +1.000s] suite-imported",
+            ...(mode === "ready" ? ["[ios-readiness +119.000s] manifest-observed"] : []),
+          ]
+        : [],
+    );
+    if (mode === "ready" || mode === "trace-write-failed") {
       expect(observed.error).toBe("reached native setup");
       expect(observed.elapsed).toBe(299);
     } else if (prepared) {

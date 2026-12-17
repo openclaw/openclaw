@@ -1,4 +1,5 @@
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { writeSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import {
   createServer as createHttpServer,
@@ -10,7 +11,17 @@ import { createServer as createHttpsServer } from "node:https";
 import { connect as connectSocket, type Socket } from "node:net";
 import nodePath from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterAll, afterEach, assert, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  assert,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test,
+  vi,
+} from "vitest";
 import { WebSocket } from "ws";
 import { buildDeviceAuthPayloadV3 } from "../../packages/gateway-client/src/device-auth.js";
 import {
@@ -91,6 +102,22 @@ import {
   withGatewayServer,
 } from "./test-helpers.js";
 
+const iosReadinessProof =
+  process.env.OPENCLAW_NATIVE_PERSONAL_PLATFORM === "ios" &&
+  Boolean(process.env.OPENCLAW_NATIVE_PERSONAL_PROOF_DIR);
+
+function iosProofStage(stage: string) {
+  if (iosReadinessProof) {
+    try {
+      writeSync(2, `[ios-proof-stage] ${stage}\n`);
+    } catch {}
+  }
+}
+
+if (iosReadinessProof) {
+  iosProofStage("suite-imported");
+  beforeAll(() => iosProofStage("suite-setup"));
+}
 installGatewayTestHooks({ scope: "suite" });
 
 const makeIdentityPath = useAuthIdentityFixture();
@@ -2867,6 +2894,7 @@ const nativeProofDirectory = process.env.OPENCLAW_NATIVE_PERSONAL_PROOF_DIR;
 test.skipIf(!nativeProofDirectory)(
   "proves personal enrollment through a real native app",
   async () => {
+    iosProofStage("case-entered");
     const directory = nodePath.resolve(nativeProofDirectory!);
     const platform = process.env.OPENCLAW_NATIVE_PERSONAL_PLATFORM;
     expect(["android", "ios"]).toContain(platform);
@@ -2886,6 +2914,7 @@ test.skipIf(!nativeProofDirectory)(
       },
     });
     const port = await sharedProxyPort();
+    iosProofStage("gateway-listening");
     const nonce = process.env.OPENCLAW_NATIVE_PERSONAL_PROOF_NONCE;
     assert(platform !== "ios" || nonce, "missing iPhone proof nonce");
     const ios = platform === "ios" && nonce ? createIosProofIngress(nonce) : undefined;
@@ -2929,6 +2958,7 @@ test.skipIf(!nativeProofDirectory)(
             });
             expect(otherSession.ok).toBe(true);
             await mkdir(directory, { recursive: true });
+            iosProofStage("sessions-created");
             const metadataParams = { agentId: "main", sessionKey: ownSession.payload!.key };
             const diagnostics = [];
             for (const [method, params] of [
@@ -2949,6 +2979,7 @@ test.skipIf(!nativeProofDirectory)(
               JSON.stringify(diagnostics),
               { flag: "wx" },
             );
+            iosProofStage("rpc-preflights-complete");
             const readyFile = nodePath.join(directory, "gateway.json");
             const readyWrite = ios ? readyFile + ".tmp" : readyFile;
             await writeFile(
@@ -2966,6 +2997,7 @@ test.skipIf(!nativeProofDirectory)(
             );
             if (ios) {
               await rename(readyWrite, readyFile);
+              iosProofStage("manifest-renamed");
             }
             let iosOrder: ReturnType<typeof proxy.assertIosOrder> | undefined;
             let pairingRecorded = false;

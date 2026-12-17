@@ -354,6 +354,34 @@ def prepare_gateway_workers(environment, log):
           file=log, flush=True)
 
 
+def observe_readiness(log, position, elapsed, event=None):
+    stages = {
+        b"[vitest-workers] reused local compiler outputs": "cache-restored",
+        **{b"[ios-proof-stage] " + name.encode(): name for name in (
+            "suite-imported", "suite-setup", "case-entered", "gateway-listening",
+            "sessions-created", "rpc-preflights-complete", "manifest-renamed")},
+    }
+    try:
+        with open(log.name, "rb") as reader:
+            if position is None:
+                reader.seek(0, os.SEEK_END)
+                position = reader.tell()
+            else:
+                reader.seek(position)
+                for line in reader:
+                    if not line.endswith(b"\n"):
+                        break
+                    position += len(line)
+                    stage = stages.get(line.rstrip(b"\r\n"))
+                    if stage:
+                        print(f"[ios-readiness +{elapsed:.3f}s] {stage}", file=log, flush=True)
+        if event:
+            print(f"[ios-readiness +{elapsed:.3f}s] {event}", file=log, flush=True)
+    except (OSError, ValueError):
+        pass
+    return position
+
+
 def main(simulator):
     apple.require(sys.platform == "darwin", "iOS proof requires a permitted Mac simulator runner")
     source = apple.run(["git", "rev-parse", "HEAD"], capture=True).strip()
@@ -392,6 +420,7 @@ def main(simulator):
         gateway_environment = dict(environment, OPENCLAW_VITEST_WORKER_CACHE="1")
         prepare_gateway_workers(gateway_environment, log)
         start = time.monotonic()
+        position = observe_readiness(log, None, 0, "consumer-launch")
         gateway = subprocess.Popen([
             "node", "scripts/run-vitest.mjs",
             GATEWAY_TEST,
@@ -402,8 +431,10 @@ def main(simulator):
             while True:
                 ready = manifest_file.exists()
                 elapsed = time.monotonic() - start
+                position = observe_readiness(log, position, elapsed)
                 apple.require(elapsed < 120, "Gateway readiness deadline expired")
                 if ready:
+                    observe_readiness(log, position, elapsed, "manifest-observed")
                     break
                 apple.require(gateway.poll() is None, f"Gateway exited; inspect {log.name}")
                 time.sleep(0.2)

@@ -342,10 +342,21 @@ console.log("relocated file log persisted");
     });
 
     it("denies workspace exec without the Gateway approval transport", async () => {
+      const started = performance.now();
+      const mark = (stage: string) => {
+        try {
+          fs.writeSync(
+            2,
+            `portable-denial stage=${stage} elapsed_ms=${Math.floor(performance.now() - started)}\n`,
+          );
+        } catch {}
+      };
       const root = tempDirs.make("openclaw-worker-exec-permission-");
       const relocated = path.join(root, "bundle");
       fs.mkdirSync(relocated);
+      mark("extract-start");
       await tar.extract({ file: preparedArchive, cwd: relocated });
+      mark("extract-end");
       expect(fs.existsSync(path.join(relocated, "session-transcript.worker.mjs"))).toBe(true);
       const result = await runNodeScript(
         [
@@ -354,9 +365,11 @@ console.log("relocated file log persisted");
           `
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
+console.error("portable-denial:child-entry");
 const entry = process.argv[1];
 process.argv = [process.execPath, entry, "--internal-worker-prewarm"];
 const { createWorkerPlacementTools, closeOpenClawStateDatabaseAsync } = await import(pathToFileURL(entry).href);
+console.error("portable-denial:worker-imported");
 try {
   const exec = createWorkerPlacementTools({
     policy: {
@@ -374,9 +387,11 @@ try {
   // Without the Gateway approval transport, workers fail closed before review or execution.
   assert.match(JSON.stringify(result), /approval_required.*Worker exec approval is unavailable/is);
   assert.equal(result.details?.approvalReviewOutcome, "denied");
+  console.error("portable-denial:denial-observed");
   console.log("relocated worker exec permission denied without Gateway approval transport");
 } finally {
   await closeOpenClawStateDatabaseAsync();
+  console.error("portable-denial:database-closed");
 }
 `,
           path.join(relocated, "worker.mjs"),
@@ -386,8 +401,31 @@ try {
           OPENCLAW_STATE_DIR: path.join(root, "state"),
         },
         30_000,
-        { cwd: root },
+        {
+          cwd: root,
+          onReady(child, readOutput) {
+            mark("child-created");
+            const pending = new Set([
+              "child-entry",
+              "worker-imported",
+              "denial-observed",
+              "database-closed",
+            ]);
+            child.stderr?.on("data", () => {
+              const lines = new Set(readOutput().stderr.split(/\r?\n/u).slice(0, -1));
+              for (const stage of pending) {
+                if (lines.has(`portable-denial:${stage}`)) {
+                  pending.delete(stage);
+                  mark(stage);
+                }
+              }
+            });
+            child.once("exit", () => mark("child-exit"));
+            child.once("close", () => mark("child-close"));
+          },
+        },
       );
+      mark("managed-return");
       expect(result.error, result.stderr).toBeUndefined();
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout.trim()).toBe(
