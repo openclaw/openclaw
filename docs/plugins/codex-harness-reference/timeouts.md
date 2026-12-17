@@ -110,6 +110,12 @@ Silence, completed tool output, and a completed-looking assistant message do
 not prove that the turn has finished. Partial output remains available on
 failure, but OpenClaw does not upgrade a timeout or lost client into success.
 
+When Stop cannot confirm interruption, the debug log records whether the last
+interrupt request was not sent, rejected, acknowledged, or unconfirmed. It
+distinguishes a failed request from a missing terminal notification and a closed
+client. An acknowledgment alone does not prove that the turn finished. Check
+the original work before repeating a tool with side effects.
+
 The existing `agents.defaults.timeoutSeconds` setting supplies one elapsed
 execution budget per attempt, defaulting to 48 hours. Progress does not reset
 that budget, including during long tool execution. Set it to `0`, or use a

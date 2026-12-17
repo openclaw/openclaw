@@ -363,6 +363,11 @@ type AfterTurnRuntimeContextAttempt = Pick<
   | "skillsSnapshot"
   | "toolsAllow"
   | "exactToolGrant"
+  | "disableTools"
+  | "conversationToolPolicy"
+  | "runtimePluginToolGrant"
+  | "scheduledToolPolicy"
+  | "senderIsOwner"
   | "senderId"
   | "provider"
   | "modelId"
@@ -428,6 +433,11 @@ export function buildAfterTurnRuntimeContext(params: {
         // The attempt projects exact grants onto a closed list for array consumers.
         // The compactor understands the original typed grant, including literal names.
         toolsAllow: readToolGrant(params.attempt),
+        disableTools: params.attempt.disableTools,
+        conversationToolPolicy: params.attempt.conversationToolPolicy,
+        runtimePluginToolGrant: params.attempt.runtimePluginToolGrant,
+        scheduledToolPolicy: params.attempt.scheduledToolPolicy,
+        senderIsOwner: params.attempt.senderIsOwner,
         skillsSnapshot: params.attempt.skillsSnapshot,
         senderId: params.attempt.senderId,
         provider: params.attempt.provider,
