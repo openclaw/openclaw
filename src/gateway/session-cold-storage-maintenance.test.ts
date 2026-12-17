@@ -14,10 +14,14 @@ import {
   startSessionColdStorageMaintenance,
 } from "./session-cold-storage-maintenance.js";
 
-const { sweep, inventory, warnings } = vi.hoisted(() => ({
+const { sweep, inventory, warnings, pressure } = vi.hoisted(() => ({
   sweep: vi.fn(),
   inventory: vi.fn(),
   warnings: vi.fn(),
+  pressure: vi.fn(),
+}));
+vi.mock("../infra/host-io-pressure.js", () => ({
+  createHostIoPressureProbe: () => pressure,
 }));
 vi.mock("../config/sessions/session-cold-storage.js", () => ({
   runSessionColdStorageMaintenance: sweep,
@@ -48,6 +52,7 @@ beforeEach(() => {
   clock = createGatewaySchedulerClock();
   scheduler = createTestGatewayScheduler(clock.clock);
   resetGatewayWorkAdmission();
+  pressure.mockReset().mockResolvedValue(false);
   sweep.mockReset().mockResolvedValue({ archivedTranscripts: 2, externalizedTranscripts: 0 });
   inventory.mockReset().mockResolvedValue([]);
   warnings.mockReset().mockResolvedValue([]);
@@ -92,6 +97,27 @@ function expectProgress(respond: ReturnType<typeof vi.fn>, progress: Record<stri
     undefined,
   );
 }
+
+it("defers only scheduled idle reclamation while the host reports I/O pressure", async () => {
+  pressure.mockResolvedValueOnce(true);
+  await clock.wake();
+  expect(sweep).toHaveBeenLastCalledWith(
+    expect.objectContaining({ deferIdlePageReclamation: true }),
+  );
+
+  await maintenance.run();
+  expect(pressure).toHaveBeenCalledOnce();
+  expect(sweep).toHaveBeenLastCalledWith(
+    expect.objectContaining({ deferIdlePageReclamation: false }),
+  );
+
+  await clock.advanceBy(60_000);
+  expect(pressure).toHaveBeenCalledTimes(2);
+  expect(sweep).toHaveBeenCalledTimes(3);
+  expect(sweep).toHaveBeenLastCalledWith(
+    expect.objectContaining({ deferIdlePageReclamation: false }),
+  );
+});
 
 it("picks up enabled and changed age settings without recreating the scheduler", async () => {
   config = {};
