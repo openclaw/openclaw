@@ -417,9 +417,11 @@ function respondMessageOperationAdmissionError(params: {
   channel: string;
   error: unknown;
 }): void {
-  // Preserve the runner's wire error when a policy denial moves ahead of reservation.
+  // Only the allowlist check moved out of the runner. Account selection
+  // also throws MessageActionDeniedError and remains a request error.
   const code =
-    params.error instanceof MessageActionDeniedError
+    params.error instanceof MessageActionDeniedError &&
+    params.error.reasonCode === "message_action_disabled"
       ? ErrorCodes.UNAVAILABLE
       : ErrorCodes.INVALID_REQUEST;
   const error =
