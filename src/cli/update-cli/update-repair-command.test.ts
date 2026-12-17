@@ -593,17 +593,20 @@ describe("update repair ledger recovery", () => {
     expect(handoff.rows()).toEqual(family);
   });
 
-  it.each(["skipped", "failed"] as const)(
-    "acknowledges a recently abandoned update after a %s dry run without maintenance",
-    async (status) => {
+  it.each([1, 3])(
+    "acknowledges a recently abandoned update after %s dry runs without maintenance",
+    async (previews) => {
       const run = seedRun({ phase: "staging" });
       vi.mocked(Date.now).mockReturnValue(now - 60_000);
       finishUpdateRun(run.runId, { status: "failed", reason: "abandoned" });
       vi.mocked(Date.now).mockReturnValue(now);
-      const preview = createUpdateRun({ trigger: "cli" });
-      recordUpdateRunPhase(preview.runId, "staging");
-      finishUpdateRun(preview.runId, { status, reason: "dry-run" });
-      const recorded = getUpdateRun(preview.runId);
+      const recordPreviews = Array.from({ length: previews }, () => {
+        const preview = createUpdateRun({ trigger: "cli" });
+        recordUpdateRunPhase(preview.runId, "staging");
+        finishUpdateRun(preview.runId, { status: "skipped", reason: "dry-run" });
+        return preview.runId;
+      });
+      const recorded = recordPreviews.map((runId) => getUpdateRun(runId));
 
       await updateRepairCommand({});
 
@@ -611,9 +614,26 @@ describe("update repair ledger recovery", () => {
       expect(getUpdateRun(run.runId)?.steps).toContainEqual(
         expect.objectContaining({ step: "reconcile:acknowledged", status: "completed" }),
       );
-      expect(getUpdateRun(preview.runId)).toEqual(recorded);
+      expect(recordPreviews.map((runId) => getUpdateRun(runId))).toEqual(recorded);
     },
   );
+
+  it("leaves an abandoned update behind 100 previews outside repair", async () => {
+    const run = seedRun({ phase: "staging" });
+    vi.mocked(Date.now).mockReturnValue(now - 60_000);
+    finishUpdateRun(run.runId, { status: "failed", reason: "abandoned" });
+    vi.mocked(Date.now).mockReturnValue(now);
+    for (let i = 0; i < 100; i += 1) {
+      const preview = createUpdateRun({ trigger: "cli" });
+      finishUpdateRun(preview.runId, { status: "skipped", reason: "dry-run" });
+    }
+    const recorded = getUpdateRun(run.runId);
+
+    await updateRepairCommand({});
+
+    expect(mocks.finalize).toHaveBeenCalledExactlyOnceWith({}, [], undefined, undefined);
+    expect(getUpdateRun(run.runId)).toEqual(recorded);
+  });
 
   it.each([
     ["skipped", "already-current"],

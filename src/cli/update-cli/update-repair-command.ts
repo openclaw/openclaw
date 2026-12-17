@@ -295,7 +295,9 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
   const lastAttempt = listUpdateRuns({ limit: 1, excludeReason: "dry-run" }, options)[0];
   const recoveryRuns = activeRuns.length
     ? activeRuns
-    : lastAttempt && isFreshUnacknowledgedAbandonedUpdateRun(lastAttempt)
+    : lastAttempt &&
+        recentRuns.some((run) => run.runId === lastAttempt.runId) &&
+        isFreshUnacknowledgedAbandonedUpdateRun(lastAttempt)
       ? [lastAttempt]
       : [];
   const recoverySinceMs = recoveryRuns.length
