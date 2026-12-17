@@ -271,7 +271,9 @@ async function runIsolatedCompletionOwned(
       }
       if (request.nativeWebSearch) {
         const binding = request.nativeWebSearch;
-        const backend = cliOwner && resolveCliBackendConfig(cliOwner, config, { agentId });
+        const backend = cliOwner
+          ? resolveCliBackendConfig(cliOwner, config, { agentId })
+          : undefined;
         const managed = backend?.resolveManagedNativeTools?.({ config, agentId }) ?? [];
         if (
           !backend ||
@@ -358,7 +360,7 @@ async function runIsolatedCompletionOwned(
                   executionMode: "side-question",
                   nativeWebSearch: request.nativeWebSearch ? true : undefined,
                   cliToolAvailability: {
-                    native: request.nativeWebSearch?.tools ?? [],
+                    native: request.nativeWebSearch ? [...request.nativeWebSearch.tools] : [],
                     openClaw: [],
                   },
                   disableTools: !request.nativeWebSearch,
