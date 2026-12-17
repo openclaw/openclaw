@@ -443,6 +443,15 @@ describe("createOpenClawCodingTools", () => {
   toolConstruction.registerExplicitMediaToolConstructionTest(expectToolSurface);
 
   it("preserves runtime allowlist groups containing message through restrictive profiles", () => {
+    expectToolSurface(
+      {
+        config: { tools: { profile: "minimal" } },
+        runtimeToolAllowlist: ["mess*"],
+        toolConstructionPlan: openClawOnlyPlan,
+      },
+      [],
+      ["message"],
+    );
     for (const runtimeToolAllowlist of [["group:messaging"], ["group:openclaw"], ["*"]]) {
       expectToolSurface(
         {

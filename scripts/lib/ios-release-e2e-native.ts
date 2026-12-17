@@ -17,6 +17,7 @@ import {
   MODEL_REF,
   OperationError,
   operationError,
+  summarizeXcodeFailure,
   testRunnerEnv,
   type Mode,
   type Operation,
@@ -31,7 +32,12 @@ import {
   summarizeIOSBuildTiming,
 } from "./ios-release-e2e-diagnostics.js";
 import { prepareIOSReleaseGateway } from "./ios-release-gateway.js";
+import {
+  IOS_SIMULATOR_CAPABILITY_SUITE,
+  IOS_SIMULATOR_CAPABILITY_TESTS,
+} from "./ios-simulator-capabilities.js";
 import { waitForIOSSimulatorHeadroom } from "./ios-simulator-headroom.js";
+import { summarizeTestResultShape } from "./ios-test-results.mjs";
 import { hasUnjoinedWork, runManagedCommand } from "./managed-child-process.mjs";
 
 const DEVICE_TYPE = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro";
@@ -56,12 +62,16 @@ export async function createNativeDependencies(options: {
   gatewaySelectionDir?: string;
   buildOnly?: boolean;
   gatewayOnly?: boolean;
+  capabilitySuite?: true;
   onProgress?: () => Promise<void>;
 }): Promise<{
   dependencies: TrialDependencies;
   assertCurrentSource: () => Promise<void>;
   cleanup: () => Promise<void>;
 }> {
+  if (options.capabilitySuite && (options.gatewayOnly || options.buildOnly)) {
+    throw new OperationError("native-test", "unsupported");
+  }
   const cwd = process.cwd();
   const candidateRoot = path.resolve(options.candidateRoot ?? cwd);
   const harnessSha = options.harnessSha ?? options.targetSha;
@@ -95,7 +105,7 @@ export async function createNativeDependencies(options: {
   }[] = [];
   options.proof.phases = phases;
   let currentTrial: number | undefined;
-  let currentTest: "live-chat" | "reader" | undefined;
+  let currentTest: "live-chat" | "reader" | "capabilities" | undefined;
   const phase = async <T>(operation: Operation, action: () => Promise<T>): Promise<T> => {
     const entry: (typeof phases)[number] = {
       operation,
@@ -213,12 +223,18 @@ export async function createNativeDependencies(options: {
           preserveResources();
         }
         const failure = operationError(operation, error, `${stderr}\n${stdout}`);
+        if (options.capabilitySuite && operation === "native-test") {
+          failure.diagnostic.context.push(...summarizeXcodeFailure(`${stderr}\n${stdout}`));
+        }
         failure.diagnostic.context.push(...((await failureContext) ?? []));
         throw failure;
       }
       const context = (await failureContext) ?? [];
       if (code !== 0) {
         const failure = new OperationError(operation, "exit", code, `${stderr}\n${stdout}`);
+        if (options.capabilitySuite && operation === "native-test") {
+          failure.diagnostic.context.push(...summarizeXcodeFailure(`${stderr}\n${stdout}`));
+        }
         failure.diagnostic.context.push(...context);
         throw failure;
       }
@@ -324,11 +340,18 @@ export async function createNativeDependencies(options: {
     await rm(root, { recursive: true, force: true });
   };
   try {
-    const { createOpenClawTestInstance } =
-      await import("../../test/helpers/openclaw-test-instance.js");
-    const { callGateway } = await import("../../src/gateway/call.js");
+    const gatewayTools = options.capabilitySuite
+      ? undefined
+      : {
+          createOpenClawTestInstance: (await import("../../test/helpers/openclaw-test-instance.js"))
+            .createOpenClawTestInstance,
+          callGateway: (await import("../../src/gateway/call.js")).callGateway,
+        };
     let gateway: Awaited<ReturnType<typeof prepareIOSReleaseGateway>> | undefined;
-    if (!options.buildOnly) {
+    if (options.capabilitySuite) {
+      options.proof.gateway = { kind: "not-required", reason: "functional-capability-suite" };
+    }
+    if (!options.buildOnly && gatewayTools) {
       const installStarted = performance.now();
       gateway = await phase("gateway-install", async () => {
         if (!options.clientRoot && !options.gatewaySelectionDir) {
@@ -358,7 +381,7 @@ export async function createNativeDependencies(options: {
         let preflight: OpenClawTestInstance | undefined;
         let failure: OperationError | undefined;
         try {
-          preflight = await createOpenClawTestInstance({
+          preflight = await gatewayTools.createOpenClawTestInstance({
             name: "ios-release-e2e-preflight",
             cwd: installedGateway.cwd,
             entrypoint: installedGateway.entrypoint,
@@ -367,7 +390,7 @@ export async function createNativeDependencies(options: {
             signal: options.signal,
           });
           await preflight.startGateway();
-          await callGateway({
+          await gatewayTools.callGateway({
             config: {},
             configPath: preflight.configPath,
             url: preflight.url,
@@ -429,9 +452,14 @@ export async function createNativeDependencies(options: {
       const developerDir = await realpath(
         await command("xcode-version", "xcode-select", ["--print-path"]),
       );
-      const build = await phase("native-build-reuse", () =>
+      const selectors = options.capabilitySuite
+        ? [`-only-testing:${IOS_SIMULATOR_CAPABILITY_SUITE}`]
+        : IOS_RELEASE_TESTS.map((test) => `-only-testing:${test}`);
+      const prepareBuild = () =>
         prepareIOSReleaseNativeBuild({
-          buildDir: options.buildDir ?? path.join(root, "native-build"),
+          buildDir: options.capabilitySuite
+            ? path.join(root, "capability-build")
+            : (options.buildDir ?? path.join(root, "native-build")),
           identity: {
             sourceSha: clientSha,
             checkoutPath: clientRoot,
@@ -441,7 +469,7 @@ export async function createNativeDependencies(options: {
             platform: process.platform,
             arch: process.arch,
             developerDir,
-            buildArgs,
+            buildArgs: options.capabilitySuite ? [...buildArgs, ...selectors] : buildArgs,
             generatorArgs: ["ios:gen"],
           },
           assertCurrentSource,
@@ -456,17 +484,25 @@ export async function createNativeDependencies(options: {
                 destination,
                 "-destination",
                 "generic/platform=iOS Simulator",
-                ...IOS_RELEASE_TESTS.map((test) => `-only-testing:${test}`),
+                ...selectors,
                 "build-for-testing",
               ],
               { cwd: clientRoot, timeoutMs: 1_800_000 },
             );
           },
-        }),
-      );
+        });
+      const build = options.capabilitySuite
+        ? await prepareBuild().catch((error: unknown) => {
+            throw error instanceof OperationError ? error : operationError("native-build", error);
+          })
+        : await phase("native-build-reuse", prepareBuild);
       derivedDataPath = build.derivedDataPath;
       xctestrunPath = build.xctestrunPath;
-      options.proof.nativeBuildReused = build.reused;
+      if (options.capabilitySuite) {
+        options.proof.nativeBuildKind = "uncached-capabilities";
+      } else {
+        options.proof.nativeBuildReused = build.reused;
+      }
       options.proof.nativeBuildMs = performance.now() - nativeStarted;
     }
     return {
@@ -480,10 +516,9 @@ export async function createNativeDependencies(options: {
         },
         measure: Boolean(binary),
         async create(arm, index) {
-          if (!gateway) {
+          if (!gateway && !options.capabilitySuite) {
             throw new OperationError("gateway-install", "not-found");
           }
-          const installedGateway = gateway;
           currentTrial = index;
           const fixtureEvidence: Record<string, unknown> = { trial: index };
           const fixtures = (options.proof.fixtures ??= []) as Record<string, unknown>[];
@@ -491,6 +526,7 @@ export async function createNativeDependencies(options: {
           let udid: string | undefined;
           let instance: OpenClawTestInstance | undefined;
           let setupCode = "";
+          let mockHealthUrl = "";
           const mockAbort = new AbortController();
           let mockDone: Promise<void> | undefined;
           let mockFailed = false;
@@ -528,8 +564,8 @@ export async function createNativeDependencies(options: {
             const live = child && child.exitCode === null && child.signalCode === null;
             const [resources, lanes] = await Promise.allSettled([
               collectGatewayProcessDiagnostics(live ? child.pid : undefined, { sample }),
-              sample && live && active
-                ? callGateway<unknown>({
+              sample && live && active && gatewayTools
+                ? gatewayTools.callGateway<unknown>({
                     config: {},
                     configPath: active.configPath,
                     url: active.url,
@@ -610,6 +646,68 @@ export async function createNativeDependencies(options: {
               throw new OperationError("cleanup", "cleanup-unconfirmed");
             }
           };
+          const prepareSimulator = async () => {
+            try {
+              if (!options.gatewayOnly) {
+                udid = await command("simulator-create", "xcrun", [
+                  "simctl",
+                  "create",
+                  `openclaw-ios-e2e-${index}`,
+                  DEVICE_TYPE,
+                  runtime.identifier,
+                ]);
+                if (!UUID.test(udid)) {
+                  udid = undefined;
+                  preserveResources();
+                  throw new OperationError("simulator-create", "failed");
+                }
+                requireLiveFixture();
+                if (arm === "simslim") {
+                  await command(
+                    "simulator-slim",
+                    "/bin/bash",
+                    ["scripts/ios-simulator-prepare.sh", udid],
+                    {
+                      env: { CI: "true", OPENCLAW_CI_SIMSLIM_BINARY: binary },
+                      timeoutMs: 900_000,
+                      signal: fixtureSignal,
+                    },
+                  );
+                } else {
+                  await command("simulator-boot", "xcrun", ["simctl", "boot", udid], {
+                    signal: fixtureSignal,
+                  });
+                  await command("simulator-ready", "xcrun", ["simctl", "bootstatus", udid, "-b"], {
+                    timeoutMs: 600_000,
+                    signal: fixtureSignal,
+                  });
+                }
+                if (options.capabilitySuite) {
+                  fixtureEvidence.simulatorHeadroom = {
+                    status: "not-required",
+                    reason: "functional-capability-suite",
+                  };
+                } else {
+                  await phase("simulator-headroom", async () => {
+                    const readiness = await waitForIOSSimulatorHeadroom(fixtureSignal).catch(
+                      (error: unknown) => {
+                        throw operationError("simulator-headroom", error);
+                      },
+                    );
+                    fixtureEvidence.simulatorHeadroom = readiness;
+                    if (readiness.status !== "ready") {
+                      throw new OperationError("simulator-headroom", "timeout");
+                    }
+                  });
+                }
+              }
+            } catch (error) {
+              if (!options.signal.aborted) {
+                requireLiveFixture();
+              }
+              throw error;
+            }
+          };
           return {
             async prepare() {
               let resolvePort!: (port: number) => void;
@@ -681,6 +779,19 @@ export async function createNativeDependencies(options: {
               } finally {
                 readinessAbort.abort();
               }
+              mockHealthUrl = `http://127.0.0.1:${port}/health`;
+              if (options.capabilitySuite) {
+                requireLiveFixture();
+                await captureSetupDiagnostics("before-simulator");
+                await prepareSimulator();
+                await captureSetupDiagnostics("after-simulator");
+                return;
+              }
+              if (!gateway || !gatewayTools) {
+                throw new OperationError("gateway-install", "not-found");
+              }
+              const installedGateway = gateway;
+              const { createOpenClawTestInstance, callGateway } = gatewayTools;
               const config = { gateway: { controlUi: { enabled: false } } };
               applyMockOpenAiModelConfig(config, {
                 mockPort: port,
@@ -852,64 +963,7 @@ export async function createNativeDependencies(options: {
               };
               await callSetupRpc("setup-status", { setupId: randomUUID() });
               await captureSetupDiagnostics("before-simulator");
-              try {
-                if (!options.gatewayOnly) {
-                  udid = await command("simulator-create", "xcrun", [
-                    "simctl",
-                    "create",
-                    `openclaw-ios-e2e-${index}`,
-                    DEVICE_TYPE,
-                    runtime.identifier,
-                  ]);
-                  if (!UUID.test(udid)) {
-                    udid = undefined;
-                    preserveResources();
-                    throw new OperationError("simulator-create", "failed");
-                  }
-                  requireLiveFixture();
-                  if (arm === "simslim") {
-                    await command(
-                      "simulator-slim",
-                      "/bin/bash",
-                      ["scripts/ios-simulator-prepare.sh", udid],
-                      {
-                        env: { CI: "true", OPENCLAW_CI_SIMSLIM_BINARY: binary },
-                        timeoutMs: 900_000,
-                        signal: fixtureSignal,
-                      },
-                    );
-                  } else {
-                    await command("simulator-boot", "xcrun", ["simctl", "boot", udid], {
-                      signal: fixtureSignal,
-                    });
-                    await command(
-                      "simulator-ready",
-                      "xcrun",
-                      ["simctl", "bootstatus", udid, "-b"],
-                      {
-                        timeoutMs: 600_000,
-                        signal: fixtureSignal,
-                      },
-                    );
-                  }
-                  await phase("simulator-headroom", async () => {
-                    const readiness = await waitForIOSSimulatorHeadroom(fixtureSignal).catch(
-                      (error: unknown) => {
-                        throw operationError("simulator-headroom", error);
-                      },
-                    );
-                    fixtureEvidence.simulatorHeadroom = readiness;
-                    if (readiness.status !== "ready") {
-                      throw new OperationError("simulator-headroom", "timeout");
-                    }
-                  });
-                }
-              } catch (error) {
-                if (!options.signal.aborted) {
-                  requireLiveFixture();
-                }
-                throw error;
-              }
+              await prepareSimulator();
               await captureSetupDiagnostics("after-simulator");
               const setup = await callSetupRpc<DevicePairSetupCodeResult>("setup-code", {
                 publicUrl: readyInstance.url,
@@ -920,9 +974,72 @@ export async function createNativeDependencies(options: {
                 throw new OperationError("setup-code", "failed");
               }
             },
+            async testCapabilities() {
+              if (!options.capabilitySuite || !udid || !mockHealthUrl) {
+                throw new Error("capability-trial-not-prepared");
+              }
+              currentTest = "capabilities";
+              requireLiveFixture();
+              const resultBundle = path.join(root, `trial-${index}-capabilities.xcresult`);
+              const readResults = async () =>
+                JSON.parse(
+                  await command("test-results", "xcrun", [
+                    "xcresulttool",
+                    "get",
+                    "test-results",
+                    "tests",
+                    "--path",
+                    resultBundle,
+                    "--compact",
+                  ]),
+                );
+              try {
+                await command(
+                  "native-test",
+                  "xcodebuild",
+                  [
+                    "-xctestrun",
+                    xctestrunPath,
+                    "-parallel-testing-enabled",
+                    "NO",
+                    "-destination",
+                    `platform=iOS Simulator,id=${udid}`,
+                    "-resultBundlePath",
+                    resultBundle,
+                    "-collect-test-diagnostics",
+                    "never",
+                    `-only-testing:${IOS_SIMULATOR_CAPABILITY_SUITE}`,
+                    "test-without-building",
+                  ],
+                  {
+                    cwd: clientRoot,
+                    env: {
+                      TEST_RUNNER_OPENCLAW_SIMULATOR_FIDELITY: "1",
+                      TEST_RUNNER_OPENCLAW_FIDELITY_LOOPBACK_URL: mockHealthUrl,
+                    },
+                    timeoutMs: 600_000,
+                    signal: fixtureSignal,
+                  },
+                );
+              } catch (error) {
+                if (error instanceof OperationError && error.diagnostic.code === "exit") {
+                  try {
+                    fixtureEvidence.capabilityResults = summarizeTestResultShape(
+                      await readResults(),
+                      IOS_SIMULATOR_CAPABILITY_TESTS,
+                    );
+                  } catch {
+                    fixtureEvidence.capabilityResultsUnavailable = true;
+                  }
+                }
+                throw error;
+              }
+              requireLiveFixture();
+              return readResults();
+            },
             async test(test) {
               currentTest = test === IOS_RELEASE_TESTS[0] ? "live-chat" : "reader";
-              if (!instance || !udid || !setupCode) {
+              if (!instance || !udid || !setupCode || !gatewayTools) {
                 throw new Error("trial-not-prepared");
               }
               if (test === IOS_RELEASE_TESTS[1]) {
@@ -934,6 +1051,7 @@ export async function createNativeDependencies(options: {
                 `trial-${index}-${IOS_RELEASE_TESTS.indexOf(test)}.xcresult`,
               );
               const fixture = instance;
+              const fixtureGateway = gatewayTools;
               if (test === IOS_RELEASE_TESTS[0]) {
                 requireLiveFixture();
               }
@@ -978,7 +1096,7 @@ export async function createNativeDependencies(options: {
                             }
                             const [requests, history, appLog] = await Promise.allSettled([
                               readFile(requestLog, "utf8"),
-                              callGateway<unknown>({
+                              fixtureGateway.callGateway<unknown>({
                                 config: {},
                                 configPath: fixture.configPath,
                                 url: fixture.url,

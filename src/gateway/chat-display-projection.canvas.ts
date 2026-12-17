@@ -95,7 +95,7 @@ export function projectToolResultDetails(
   if (isDisplayRouteIdentifier(record.sessionKey, maxChars)) {
     projected.sessionKey = record.sessionKey;
   }
-  for (const key of ["ok", "changed", "created"] as const) {
+  for (const key of ["ok", "changed", "created", "bridgeDispatchStarted"] as const) {
     if (typeof record[key] === "boolean") {
       projected[key] = record[key];
     }

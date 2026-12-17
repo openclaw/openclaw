@@ -159,6 +159,16 @@ describe("native OpenAI Responses WebSocket transport", () => {
     ).toBe(false);
   });
 
+  it("keeps managed Responses outside raw native endpoint admission", () => {
+    expect(
+      supportsNativeOpenAIResponsesEndpoint({
+        provider: "openai",
+        api: "openclaw-openai-responses-transport",
+        baseUrl: "https://api.openai.com/v1",
+      }),
+    ).toBe(false);
+  });
+
   it("rejects an effective SDK client endpoint that is not the official API", () => {
     expect(() =>
       createStream(request(), {

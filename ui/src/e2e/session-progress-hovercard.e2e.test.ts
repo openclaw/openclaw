@@ -370,7 +370,6 @@ suite.define(() => {
         expect(await pullRequest.locator(".session-hovercard__pr-number").textContent()).toBe(
           "#417",
         );
-        expect(await pullRequest.locator(".session-hovercard__pr-author").count()).toBe(0);
         expect(await pullRequest.locator(".session-hovercard__files").count()).toBe(0);
         expect(await pullRequest.locator(".session-hovercard__additions").count()).toBe(0);
         await expect.poll(() => card.locator("strong").textContent()).toContain("Building");

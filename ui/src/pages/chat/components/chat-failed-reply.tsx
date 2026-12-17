@@ -1,5 +1,8 @@
 import { createMemo, Show } from "solid-js";
-import { describeRunFailureRecovery } from "../../../../../src/shared/provider-run-failure-presentation.js";
+import {
+  describeRunFailureRecovery,
+  ERROR_DETAILS_SEPARATOR,
+} from "../../../../../src/shared/provider-run-failure-presentation.js";
 import {
   HARNESS_UPDATE_REQUIRED_CODE,
   requestedFailureRecoveries,
@@ -24,6 +27,25 @@ export { createChatPaneRetryTimer } from "./chat-scheduled-retry.tsx";
 registerEnglishCatalog(registerChatSystemNoticeEnglish);
 
 export function ChatFailedReply(props: ChatNoticeProps) {
+  return (
+    <Show when={props.item.failure} fallback={<RunFailure {...props} />}>
+      <div
+        class="chat-group chat-run-failure-row"
+        data-chat-row-key={props.item.key}
+        data-ts={String(props.item.timestamp)}
+      >
+        <ChatRunFailureNotice
+          title={props.item.text}
+          description={props.item.description}
+          files={props.item.files}
+          actions={[]}
+        />
+      </div>
+    </Show>
+  );
+}
+
+function RunFailure(props: ChatNoticeProps) {
   const failure = () => props.item.runError!;
   const retirement = () => props.recovery?.failureRetirement?.(failure().runId);
   const retired = () => retirement() !== undefined;
@@ -100,8 +122,11 @@ export function ChatFailedReply(props: ChatNoticeProps) {
     const deadline = notice.cause?.rateLimitResetAt;
     const retry = () => activeRecovery()?.onRetryRun?.(initialRunId);
     const resetRetry = deadline !== undefined && Boolean(recovery.onRetryRun);
+    const presentation = resolvedPresentation();
     const requested: readonly RunFailureRecovery[] =
-      requestedFailureRecoveries(resolvedPresentation());
+      notice.summaryAsTitle && !notice.cause && !presentation
+        ? []
+        : requestedFailureRecoveries(presentation);
     const handler = {
       retry:
         !canRecoverWithModel && recovery.onRetryRun && isSingleFailure(props.item.repeatCount)
@@ -180,6 +205,7 @@ export function ChatFailedReply(props: ChatNoticeProps) {
           feedback={feedback()}
           title={retiredTitle() ?? readChatFailureTitle(failure(), resolvedPresentation())}
           description={description()}
+          details={failure().summary.split(ERROR_DETAILS_SEPARATOR)[1]}
           repeatCount={props.item.repeatCount}
           actions={actions()}
           waiting={waiting()}

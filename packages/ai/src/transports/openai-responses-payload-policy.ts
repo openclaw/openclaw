@@ -6,9 +6,11 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { supportsOpenAIReasoningEffort } from "../providers/openai-reasoning-effort.js";
 import { readSerializedModelRequestProperty } from "./model-request-body.js";
-import { isNativeOpenAIEndpoint } from "./openai-completions-compat.js";
 import { OPENAI_RESPONSES_APIS } from "./openai-responses-contracts.js";
-import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
+import {
+  resolveOfficialOpenAIResponsesApi,
+  supportsNativeOpenAIResponsesEndpoint,
+} from "./openai-responses-endpoint.js";
 
 type OpenAIResponsesPayloadModel = {
   api?: unknown;
@@ -76,6 +78,16 @@ export function isOpenAIResponsesApi(api: string | null | undefined): boolean {
   return api != null && OPENAI_RESPONSES_APIS.has(api);
 }
 
+function isPlatformResponsesApi(api: string | undefined): boolean {
+  return api === "openai-responses" || api === "openclaw-openai-responses-transport";
+}
+
+export function resolveOpenAIResponsesProfileCachePolicy(
+  model: Parameters<typeof resolveOfficialOpenAIResponsesApi>[0],
+) {
+  return isPlatformResponsesApi(resolveOfficialOpenAIResponsesApi(model));
+}
+
 export function readCompatPayloadBoolean(
   compat: unknown,
   key:
@@ -97,6 +109,7 @@ function resolveOpenAIResponsesPayloadCapabilities(model: OpenAIResponsesPayload
   const provider = normalizeOptionalLowercaseString(model.provider);
   const api = normalizeOptionalLowercaseString(model.api);
   const isOpenAIProvider = provider === "openai";
+  const platformResponses = isPlatformResponsesApi(api);
   const endpointClass = resolveOpenAIResponsesEndpointClass(model.baseUrl);
   const isResponsesApi = isOpenAIResponsesApi(api);
   const usesConfiguredBaseUrl = endpointClass !== "default";
@@ -105,11 +118,11 @@ function resolveOpenAIResponsesPayloadCapabilities(model: OpenAIResponsesPayload
     endpointClass === "openai" ||
     endpointClass === "azure-openai";
   const usesKnownNativeOpenAIRoute =
-    endpointClass === "default" ? provider === "openai" : usesKnownNativeOpenAIEndpoint;
+    endpointClass === "default" ? isOpenAIProvider : usesKnownNativeOpenAIEndpoint;
   const usesExplicitProxyLikeEndpoint = usesConfiguredBaseUrl && !usesKnownNativeOpenAIEndpoint;
   const usesVerifiedNativeOpenAIRoute =
     endpointClass === "default"
-      ? provider === "openai"
+      ? isOpenAIProvider
       : endpointClass === "openai-public" || endpointClass === "openai";
   const usesVerifiedInstructionsEndpoint =
     usesVerifiedNativeOpenAIRoute || endpointClass === "xai-native";
@@ -123,7 +136,7 @@ function resolveOpenAIResponsesPayloadCapabilities(model: OpenAIResponsesPayload
   const supportsResponsesStoreField =
     readCompatPayloadBoolean(model.compat, "supportsStore") !== false && isResponsesApi;
   const explicitContinuationOptIn =
-    (api === "openai-responses" || api === "openclaw-openai-responses-transport") &&
+    platformResponses &&
     supportsResponsesStoreField &&
     provider !== "azure-openai" &&
     provider !== "azure-openai-responses" &&
@@ -131,8 +144,7 @@ function resolveOpenAIResponsesPayloadCapabilities(model: OpenAIResponsesPayload
 
   return {
     allowsOpenAIServiceTier:
-      (provider === "openai" &&
-        (api === "openai-responses" || api === "openclaw-openai-responses-transport")) ||
+      (isOpenAIProvider && platformResponses) ||
       (isOpenAIProvider &&
         (api === "openai-chatgpt-responses" ||
           api === "openclaw-openai-chatgpt-responses-transport") &&
@@ -195,9 +207,11 @@ export function resolveOpenAIResponsesNativePricing(
   baseUrl = model.baseUrl,
 ): boolean {
   const capabilities = resolveOpenAIResponsesPayloadCapabilities({ ...model, baseUrl });
-  return (
-    isNativeOpenAIEndpoint({ ...model, baseUrl }) || capabilities.usesVerifiedNativeOpenAIRoute
-  );
+  if (capabilities.usesVerifiedNativeOpenAIRoute) {
+    return true;
+  }
+  const url = URL.parse(baseUrl?.trim() ?? "");
+  return url?.protocol === "https:" && url.hostname.endsWith(".api.openai.com");
 }
 
 function resolveOpenAIRequestedServiceTier(

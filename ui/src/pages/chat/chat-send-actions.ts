@@ -22,6 +22,7 @@ import type { QueuedChatSendOptions } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
 import { mutateChatPendingInput } from "./chat-pending-inputs.ts";
+import { isQueuedSendInlineState } from "./chat-progress.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import {
   parkedChatQueueRows,
@@ -98,7 +99,7 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
     setChatError(host, chatOfflineQueueStorageError());
     return;
   }
-  await retryQueuedChatMessage(host, id);
+  await retryQueuedChatMessage(host, id, { source: "user" });
 }
 
 type ChatQueueMoveResult = "moved" | "rejected" | "noop";
@@ -113,6 +114,7 @@ export function clearChatQueue(host: ChatHost): void {
   for (const item of host.chatQueue) {
     if (
       parked?.has(item.id) &&
+      !isQueuedSendInlineState(item) &&
       !isQueuedMessageBeingEdited(host, item.id) &&
       removeQueuedMessage(host, item.id, { discard: true }) === "rejected"
     ) {
@@ -190,9 +192,10 @@ export function moveQueuedChatMessage(
 export async function retryQueuedChatMessage(
   host: ChatHost,
   id: string,
-  automatic?: { canDispatch: () => boolean },
+  intent: { source: "user" } | { source: "automatic"; canDispatch: () => boolean },
 ) {
-  const canDispatch = automatic?.canDispatch;
+  const userInitiated = intent.source === "user";
+  const canDispatch = userInitiated ? undefined : intent.canDispatch;
   if (
     chatProviderReviewRow(host)?.providerReview ||
     isInitialChatHistoryUnavailable(host) ||
@@ -225,7 +228,7 @@ export async function retryQueuedChatMessage(
   if (!located) {
     return;
   }
-  if (automatic && parkedChatQueueRows(host, located.scope)?.has(id)) {
+  if (!userInitiated && parkedChatQueueRows(host, located.scope)?.has(id)) {
     return;
   }
   const needsReviewedBinding =
@@ -262,7 +265,7 @@ export async function retryQueuedChatMessage(
           setChatError(host, chatOfflineQueueStorageError());
           return;
         }
-        if (!automatic) {
+        if (userInitiated) {
           resumeParkedChatQueueItem(host, located.scope, id);
         }
         await deliverChatQueueItem(host, retry, {
@@ -289,7 +292,7 @@ export async function retryQueuedChatMessage(
     return;
   }
   const outbox = retried.scope;
-  if (!automatic) {
+  if (userInitiated) {
     resumeParkedChatQueueItem(host, outbox, id);
   }
   const explicitAdmission = retry.queueMode || retriesFailedDelivery || retriesAttempted;

@@ -18,6 +18,8 @@ minimumReleaseAgeExclude:
   - "@solidjs/*"
   # Reviewed acpx 0.26.0 release for ACP steering and session controls; remove after 2026-12-21T19:32:18.175Z.
   - "acpx@0.26.0"
+  # Verified signed Crabline v0.2.4 and npm provenance (3daf0c625c8e); remove after 2026-12-22T15:18:56.119Z.
+  - "@openclaw/crabline@0.2.4"
 
 # Isolated installs let pnpm reuse whole-package APFS clones instead of relinking every file.
 nodeLinker: isolated
@@ -122,7 +124,6 @@ packageExtensions:
 patchedDependencies:
   "@discord/embedded-app-sdk@2.5.0": patches/@discord__embedded-app-sdk@2.5.0.patch
   "@shinyoshiaki/binary-data@0.6.1": patches/@shinyoshiaki__binary-data@0.6.1.patch
-  "@openclaw/crabline@0.2.0": patches/@openclaw__crabline@0.2.0.patch
   playwright-core@1.64.1: patches/playwright-core@1.64.1.patch
   "baileys@7.0.0-rc14": patches/baileys@7.0.0-rc14.patch
   "matrix-js-sdk@44.0.0": patches/matrix-js-sdk@44.0.0.patch

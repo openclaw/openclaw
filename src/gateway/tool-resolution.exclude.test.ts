@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
 import type { createOpenClawCodingToolsInternalAsync } from "../agents/agent-tools.async.js";
+import { prepareCliMcpGrant } from "../agents/cli-runner/prepare-mcp.js";
 import type { createLazyExecTool } from "../agents/lazy-exec-tool.js";
 import type { createOpenClawTools } from "../agents/openclaw-tools.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -63,7 +64,7 @@ import { resolveGatewayScopedTools } from "./tool-resolution.js";
 type ToolOverrides = Partial<Parameters<typeof resolveGatewayScopedTools>[0]>;
 const toolNames = (result: { tools: { name: string }[] }) => result.tools.map(({ name }) => name);
 
-async function resolveTools(overrides: ToolOverrides = {}) {
+async function resolveTools(overrides: ToolOverrides) {
   return await resolveGatewayScopedTools({
     cfg: {},
     sessionKey: "agent:main:direct:test",
@@ -93,7 +94,7 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
     return args;
   }
 
-  async function resolveNodeExecTools(overrides: ToolOverrides = {}) {
+  async function resolveNodeExecTools(overrides: ToolOverrides) {
     return await resolveTools({
       senderIsOwner: true,
       includeNodeExecTool: true,
@@ -267,7 +268,7 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
             content: [
               {
                 type: "text",
-                text: "I did not run sessions. It needs the Gateway owner's authority, and this turn does not run with it. Ask the Gateway owner to do it. Do not retry sessions.",
+                text: "OpenClaw did not run sessions. It needs the Gateway owner's authority, and this turn does not run with it. Ask the Gateway owner to do it. Do not retry sessions.",
               },
             ],
           });
@@ -648,6 +649,39 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
       expect(readCreateToolsArgs().inheritedToolAllowlist).toEqual(inherited);
     },
   );
+
+  it("does not turn an unrestricted CLI transport catalog into a child tool cap", async () => {
+    const names = ["sessions_spawn", "read"];
+    mockTools(...names);
+    const { mcpGrant } = prepareCliMcpGrant(
+      {
+        sessionId: "cli-parent",
+        sessionFile: "fixture.jsonl",
+        workspaceDir: "/workspace",
+        prompt: "delegate",
+        provider: "claude-cli",
+        model: "fixture",
+        runId: "cli-parent-run",
+        timeoutMs: 1000,
+      },
+      {
+        context: { sessionKey: "agent:main:direct:test", senderIsOwner: true },
+        tools: names.map(makeTool),
+        hostOwnedTools: ["read"],
+        runtimeToolsAllowPolicy: ["*"],
+        promptBuildRestrictsTools: false,
+        nativeAuthorityAllowed: false,
+        projectNativeToolAuthority: undefined,
+      },
+    );
+    expect(mcpGrant?.context.toolsAllow).toEqual(names);
+    const result = await resolveTools({
+      ...mcpGrant?.context,
+      nativeCronCreatorToolAllowlist: mcpGrant?.context.nativeCronCreatorToolAllowlist ?? undefined,
+    });
+    result.captureFinalToolAllowlists?.(new Set(names));
+    expect(readCreateToolsArgs().inheritedToolAllowlist).toEqual([]);
+  });
 
   it("lets children, not cron jobs, inherit a harness parent's allowed native tools", async () => {
     mockTools("sessions_spawn", "automations");

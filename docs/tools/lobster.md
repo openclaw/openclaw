@@ -408,6 +408,12 @@ pointer to that state, not the full pipeline state.
 - **No secrets** - Lobster doesn't manage OAuth; it calls OpenClaw tools that
   do.
 - **Sandbox-aware** - disabled when the tool context is sandboxed.
+- **Runs its own commands** - enabling Lobster and allowing the `lobster` tool
+  lets the model run the shell commands in its pipelines on the Gateway host.
+  Exec approvals, `tools.exec`, and the exec rules of
+  [session permission modes](/gateway/permission-modes) apply to the `exec`
+  tool, not to Lobster. To keep an agent from running commands, leave `lobster`
+  out of its tool allowlist.
 - **Hardened** - timeouts and output caps enforced by the embedded runner.
 
 ## Troubleshooting

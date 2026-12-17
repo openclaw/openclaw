@@ -1,15 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { getApprovalReviewerId } from "../infra/approval-decision-events.js";
 import { sanitizeApprovalScope } from "../infra/approval-scope.js";
 import {
   sanitizeExecApprovalDisplayText,
   sanitizeExecApprovalWarningText,
+  truncateExecApprovalCommand,
 } from "../infra/exec-approval-text-sanitize.js";
 import { resolveCanonicalPluginApprovalRequestAllowedDecisions } from "../infra/plugin-approval-canonical-decisions.js";
-import type { PluginApprovalRequestPayload } from "../infra/plugin-approvals.js";
-import { resolvePluginApprovalTimeoutMs } from "../infra/plugin-approvals.js";
+import {
+  PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH,
+  PLUGIN_APPROVAL_TITLE_MAX_LENGTH,
+  type PluginApprovalRequestPayload,
+  resolvePluginApprovalTimeoutMs,
+} from "../infra/plugin-approvals.js";
 import type { PluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.types.js";
 import type { OpenClawPluginNodeInvokePolicyContext } from "../plugins/types.js";
 import type { AgentRuntimeIdentity } from "./agent-runtime-identity-token.js";
@@ -119,13 +123,14 @@ export function createPluginNodeInvokeApprovalRuntime(params: {
       const { allowedDecisions, binding: placementGrant } = placementGrantResolution;
       const request: PluginApprovalRequestPayload = {
         pluginId: params.pluginId,
-        title: truncateUtf16Safe(
+        // Cut long text in the middle so the end of a path or command stays visible.
+        title: truncateExecApprovalCommand(
           sanitizeExecApprovalDisplayText(normalizeOptionalString(input.title) ?? ""),
-          80,
+          PLUGIN_APPROVAL_TITLE_MAX_LENGTH,
         ),
-        description: truncateUtf16Safe(
+        description: truncateExecApprovalCommand(
           sanitizeExecApprovalWarningText(normalizeOptionalString(input.description) ?? ""),
-          256,
+          PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH,
         ),
         scope: input.scope ? sanitizeApprovalScope(input.scope) : null,
         severity: input.severity ?? "warning",

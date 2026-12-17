@@ -30,7 +30,6 @@ import { isInternalMessageChannel } from "../../../utils/message-channel.js";
 import { wrapPromptDataBlock } from "../../sanitize-for-prompt.js";
 import { reserveSubagentControllerSource } from "../announce/subagent-announce-controller-source.js";
 import { loadRequesterSessionEntry } from "../announce/subagent-announce-delivery.runtime.js";
-import { sendSubagentAnnounceDirectly } from "../announce/subagent-announce-direct-delivery.js";
 import { readSubagentRunFinalAnswerEvidence } from "../announce/subagent-announce-output.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
 import { isSubagentCompletionCancelled } from "./subagent-control-kill-intent.js";
@@ -404,6 +403,8 @@ export async function deliverLateExecCompletion(
     if (!frozenMessage || current.delivery?.requesterDelivery?.state !== "consumed") {
       return;
     }
+    const { sendSubagentAnnounceDirectly } =
+      await import("../announce/subagent-announce-direct-delivery.js");
     parentCurrent = await acquireTranscriptLease(
       chatRef({
         agentId: requester.agentId,

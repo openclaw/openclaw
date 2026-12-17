@@ -256,6 +256,7 @@
     }
   },
   "configContracts": {
+    "argvPaths": ["mcpServers.*.args", "agents.*.args"],
     "dangerousFlags": [
       {
         "path": "permissionMode",

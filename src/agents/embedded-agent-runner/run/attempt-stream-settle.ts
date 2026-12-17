@@ -501,10 +501,12 @@ export async function prepareEmbeddedAttemptTransport(input: {
   const {
     streamFn,
     strategy: streamStrategy,
+    resolveOutputTokens: transportOutputTokens,
     wrapApiKey,
   } = selectEmbeddedAgentStream({
     currentStreamFn: defaultSessionStreamFn,
     providerStreamFn,
+    providerOutputTokens: input.getProviderRuntimeHandle().plugin?.resolveRequestOutputTokens,
     sessionId: attempt.sessionId,
     promptCacheKey: attempt.promptCacheKey,
     signal: input.abortSignal,
@@ -572,7 +574,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
     }
     const providerOptions = {
       ...options,
-      openclawThinkingExplicit: attempt.thinkingExplicit,
       ...(providerInput ? { [PROVIDER_MODEL_INPUT]: providerInput } : {}),
       ...(deferredToolNames ? { [PROVIDER_DEFERRED_TOOL_NAMES]: deferredToolNames } : {}),
       ...(attempt.providerStateScope ? { [PROVIDER_STATE_SCOPE]: attempt.providerStateScope } : {}),
@@ -676,7 +677,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
         : undefined,
     );
   }
-  const { nativeWebSearchAllowedByToolPolicy } = await withPreparedSessionCapabilityRead(() =>
+  const applied = await withPreparedSessionCapabilityRead(() =>
     applyExtraParamsToAgent(
       session.agent,
       attempt.config,
@@ -690,7 +691,13 @@ export async function prepareEmbeddedAttemptTransport(input: {
       input.agentDir,
       resolvedTransport,
       {
+        resolveOutputTokens: transportOutputTokens,
         preparedExtraParams: effectiveExtraParams,
+        cachePreference: attempt.runtimePlan?.transport?.resolveCachePreference?.({
+          provider: attempt.provider,
+          modelId: attempt.modelId,
+          model: policyModel,
+        }),
         transportConfig: attempt.transportConfig,
         modelCallUrgency: resolveModelCallUrgency(attempt),
         fallbackActive: attempt.fallbackActive,
@@ -699,6 +706,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
       },
     ),
   );
+  const { nativeWebSearchAllowedByToolPolicy, resolveOutputTokens } = applied;
   if (input.codeModeControlsEnabled) {
     session.agent.streamFn = createCodexNativeWebSearchWrapper(session.agent.streamFn, {
       config: attempt.config,
@@ -732,7 +740,13 @@ export async function prepareEmbeddedAttemptTransport(input: {
       return baseStreamFn(model, context, requestOptions);
     };
   }
-  session.agent.streamFn = wrapApiKey(session.agent.streamFn);
+  // Wrappers must distinguish a default effort from the same level selected
+  // explicitly before turning the level into provider-specific request fields.
+  const configuredStream = session.agent.streamFn;
+  session.agent.streamFn = wrapApiKey((model, context, options) => {
+    const providerOptions = { ...options, openclawThinkingExplicit: attempt.thinkingExplicit };
+    return configuredStream(model, context, providerOptions);
+  });
   return {
     serverToolClearingEnabled,
     effectiveAgentTransport,
@@ -740,6 +754,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
     effectivePromptCacheRetention,
     providerTextTransforms,
     streamStrategy,
+    ...(resolveOutputTokens ? { resolveOutputTokens } : {}),
     ultrafastFallback,
   };
 }

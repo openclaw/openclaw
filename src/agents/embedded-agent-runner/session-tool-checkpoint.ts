@@ -3,6 +3,7 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { AnyAgentTool } from "../agent-tools.types.js";
+import type { CodeModeExecBudget } from "../code-mode-config.types.js";
 import { readGitHubPublicationToolSelection } from "../github-tool-identity-config.js";
 import { isKnowledgeScribeScope } from "../knowledge-scribe-scope.js";
 import {
@@ -77,12 +78,17 @@ export function resolveSessionToolPolicyDigest(
   agentId: string,
   toolBindings?: Readonly<Record<string, unknown>>,
   participantSeries?: ParticipationCeiling,
+  advertisedLimits?:
+    | { codeModeExecBudget: CodeModeExecBudget }
+    | { toolSearchDefaultLimit: number },
 ) {
   const binding = toolBindings?.knowledge_scribe;
   const scribe = isKnowledgeScribeScope(binding) ? binding : null;
+  const tools = config?.tools;
   return sha256Hex(
     stableStringify([
-      config?.tools,
+      // Grants use membership. Reordering an allowlist must not replace the pinned prompt prefix.
+      tools?.allow?.length ? { ...tools, allow: tools.allow.toSorted() } : tools,
       config?.agents?.entries?.[agentId]?.tools,
       config?.plugins,
       config?.mcp,
@@ -99,6 +105,7 @@ export function resolveSessionToolPolicyDigest(
             },
           ]
         : []),
+      ...(advertisedLimits ? [advertisedLimits] : []),
     ]),
   );
 }

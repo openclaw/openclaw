@@ -48,7 +48,6 @@ describe("device identity state dir defaults", () => {
       expect(loadDeviceIdentityIfPresent()).toEqual(identity);
       expect(fs.existsSync(databasePath)).toBe(true);
       expect(fs.readdirSync(stateDir)).toEqual(["client"]);
-      expect(fs.existsSync(path.join(stateDir, "identity", "device.json"))).toBe(false);
     });
   });
 

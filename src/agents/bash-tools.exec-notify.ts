@@ -26,7 +26,7 @@ import {
   enqueueSystemEventWithReceipt,
   SystemEventQueueFullError,
 } from "../infra/system-events.js";
-import { logWarn } from "../logger.js";
+import { logInfo, logWarn } from "../logger.js";
 import {
   bindGatewayContextResolver,
   getInProcessGatewayRequestContext,
@@ -52,6 +52,7 @@ import {
 } from "./bash-process-registry.js";
 import {
   appendExecTimeoutRetryGuidance,
+  hasExitWake,
   renderExecDroppedOutputNote,
   renderExecExitLabel,
   renderExecOutputFile,
@@ -118,9 +119,20 @@ const processChat = (session: ProcessSession) =>
     ? execChatKey({ agentId: session.agentId, sessionKey: session.sessionKey })
     : undefined;
 
-export async function awaitExecsForYield(sessions: readonly ProcessSession[], runId?: string) {
+function notificationOwners(session: ProcessSession) {
+  return session.wakeOwners ?? readExecRequestOwners(session);
+}
+
+export async function awaitExecsForYield(
+  sessions: readonly ProcessSession[],
+  runId?: string,
+  wakeOwners?: ProcessSession["wakeOwners"],
+) {
   const writes: Promise<void>[] = [];
   for (const session of sessions) {
+    if (session.independentService && runId) {
+      session.wakeOwners = wakeOwners;
+    }
     const write = markProcessAwaitedByYield(session, runId);
     if (write) {
       writes.push(write);
@@ -180,7 +192,7 @@ export function armExecStallNotice(session: ProcessSession, subagentSession: boo
       execStallNoticed.has(session) ||
       session.durable ||
       session.exitWakeAfterYield ||
-      session.resumesYieldedRun ||
+      session.resumesYieldedRun !== undefined ||
       session.exited ||
       session.exitNotified ||
       !session.notifyOnExit
@@ -231,7 +243,7 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
               deliveryContext: session.notifyDeliveryContext,
               expectedTarget: target,
             },
-            readExecRequestOwners(session),
+            notificationOwners(session),
           ),
         ).settled.then((outcome) => {
           if (outcome.status === "failed") {
@@ -280,19 +292,37 @@ function prepareExecExitWake(
   if (session.exitNotified) {
     return undefined;
   }
-  if (
-    !session.backgrounded ||
-    !session.notifyOnExit ||
-    session.resumesYieldedRun === false ||
-    session.requestCancelled ||
-    readExecRequestOwners(session)?.some((owner) => owner.signal.aborted) ||
-    session.terminalPollObserved ||
-    !session.sessionKey?.trim()
-  ) {
+  const skipped = !session.backgrounded
+    ? "not backgrounded"
+    : !session.notifyOnExit
+      ? "notify off"
+      : session.resumesYieldedRun === false
+        ? "yield wake retired"
+        : session.requestCancelled
+          ? "request cancelled"
+          : notificationOwners(session)?.some((owner) => owner.signal.aborted)
+            ? "request owner stopped"
+            : session.terminalPollObserved
+              ? "result already polled"
+              : !session.sessionKey?.trim()
+                ? "no session"
+                : undefined;
+  // Log only wakes that were promised: awaited by a yield, or a backgrounded exec whose
+  // result told the model its exit wakes the conversation.
+  const logSkipped = (reason: string) => {
+    if (session.resumesYieldedRun !== undefined || (session.backgrounded && hasExitWake(session))) {
+      logInfo(
+        `exec: armed exit wake for ${session.id} skipped (${sessionKind(session.sessionKey)} session; ${reason}).`,
+      );
+    }
+  };
+  if (skipped) {
+    logSkipped(skipped);
     return undefined;
   }
   session.exitNotified = true;
   if (session.exitReason === "manual-cancel" && session.finalizationFailed !== true) {
+    logSkipped("stopped by request");
     return undefined;
   }
   const tail = session.tail;
@@ -418,6 +448,10 @@ async function settleOwedExecWake(
     logWarn(
       `exec: completion delivery failed (${sessionKind(owed.to.sessionKey)} session; ${outcome.error}); inspect the process result.`,
     );
+  } else if (outcome.status === "cancelled") {
+    logInfo(
+      `exec: completion ${owed.id} wake cancelled (${sessionKind(owed.to.sessionKey)} session; turn ${outcome.executionStarted ? "started" : "not started"}).`,
+    );
   }
   try {
     const stored = isGatewayRestartDraining() ? undefined : await readPendingOwed(owed);
@@ -458,7 +492,7 @@ async function notifyOnExit(
       contextKey: `exec:${session.id}`,
       deliveryContext: session.notifyDeliveryContext,
     },
-    readExecRequestOwners(session),
+    notificationOwners(session),
   );
   if (session.resumesYieldedRun || (!subagentSession && !isSubagentSessionKey(sessionKey))) {
     const agentId = session.agentId ?? parseAgentSessionKey(eventSessionKey)?.agentId;
