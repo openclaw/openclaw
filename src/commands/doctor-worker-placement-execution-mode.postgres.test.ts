@@ -25,15 +25,15 @@ function kysely() {
 function seedEnvironment(
   environmentId: string,
   executionMode: string,
-  profileSnapshot = JSON.stringify({ provider: "node", settings: {}, executionMode }),
+  profileSnapshot = JSON.stringify({ provider: "device", settings: {}, executionMode }),
 ) {
   const { db, query } = kysely();
   executeSqliteQuerySync(
     db,
     query.insertInto("worker_environments").values({
       environment_id: environmentId,
-      provider_id: "node",
-      profile_id: "device",
+      provider_id: "device",
+      profile_id: "laptop",
       profile_snapshot_json: profileSnapshot,
       provision_operation_id: `op-${environmentId}`,
       state: "failed",
@@ -120,7 +120,7 @@ describe.skipIf(!mixedAgentConnection)(
       seedPlacement("claimed", "worker-turn", true);
 
       expect(await hasWorkerPlacementExecutionModeWork(process.env)).toBe(true);
-      const first = await migrateWorkerPlacementExecutionMode(process.env);
+      const first = await migrateWorkerPlacementExecutionMode(process.env, { config: {} });
       expect(first.changes).toHaveLength(3);
       expect(first.warnings).toEqual([
         "Left 1 worker environment(s) with an unreadable profile snapshot unchanged; reclaim or destroy them from the session placement.",
@@ -140,7 +140,7 @@ describe.skipIf(!mixedAgentConnection)(
 
       const settled = snapshot();
       expect(await hasWorkerPlacementExecutionModeWork(process.env)).toBe(false);
-      expect(await migrateWorkerPlacementExecutionMode(process.env)).toEqual({
+      expect(await migrateWorkerPlacementExecutionMode(process.env, { config: {} })).toEqual({
         changes: [],
         warnings: first.warnings,
         warningDisposition: "recoverable",
