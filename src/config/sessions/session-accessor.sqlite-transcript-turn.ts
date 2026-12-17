@@ -64,6 +64,25 @@ export async function appendExpectedSessionTranscriptTurn(
   requestedOptions: SqliteSessionTurnOptions,
   ownerScope: SessionTranscriptWriteScope = scope,
 ): Promise<SqliteExpectedSessionTranscriptTurnResult> {
+  const release = getDatabaseEngineInput("agent")
+    ? beginLifecycleWriteCustody("session-transcript")
+    : undefined;
+  let failure: unknown;
+  try {
+    return await appendOwnedSessionTranscriptTurn(scope, requestedOptions, ownerScope);
+  } catch (error) {
+    failure = error;
+    throw error;
+  } finally {
+    release?.(failure);
+  }
+}
+
+async function appendOwnedSessionTranscriptTurn(
+  scope: SessionTranscriptWriteScope,
+  requestedOptions: SqliteSessionTurnOptions,
+  ownerScope: SessionTranscriptWriteScope,
+): Promise<SqliteExpectedSessionTranscriptTurnResult> {
   const assertOwnedWrite = captureOwnedTranscriptWriteAssertion({
     ...ownerScope,
     sessionId: requestedOptions.expectedSessionId,
@@ -84,7 +103,7 @@ export async function appendExpectedSessionTranscriptTurn(
           lifetime: { assertCurrent, assertReadable: assertCurrent },
           create: Boolean(requestedOptions.initialSessionEntry),
         },
-        () => appendExpectedSessionTranscriptTurn(scope, requestedOptions, ownerScope),
+        () => appendOwnedSessionTranscriptTurn(scope, requestedOptions, ownerScope),
       );
       if (!result) {
         throw new IncognitoSessionMissingError();
@@ -204,21 +223,7 @@ async function appendPreparedSessionTranscriptTurn(
           true,
         ),
       );
-    if (inputActor || !getDatabaseEngineInput("agent")) {
-      return append();
-    }
-    // An async PostgreSQL transcript writer can outlive the run that was
-    // stopped. Drain must observe it until native settlement and publication.
-    const release = beginLifecycleWriteCustody("session-transcript");
-    let failure: unknown;
-    try {
-      return await append();
-    } catch (error) {
-      failure = error;
-      throw error;
-    } finally {
-      release(failure);
-    }
+    return append();
   }
   if (memory || inputActor) {
     throw new Error("Actor transcript turns require preparation outside the transaction");

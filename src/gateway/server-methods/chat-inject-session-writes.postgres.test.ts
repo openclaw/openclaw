@@ -4,8 +4,15 @@ import { dirname, join } from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Client } from "pg";
 import { describe, expect, it, vi } from "vitest";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../../test/helpers/promise.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import { appendExpectedSessionTranscriptTurn } from "../../config/sessions/session-accessor.sqlite-transcript-turn.js";
 import { loadTranscriptEvents } from "../../config/sessions/session-accessor.transcript.js";
+import type { PreparedSessionSourceAuthority } from "../../config/sessions/session-source-authority.js";
 import { createSessionWorkerExecutionSource } from "../../config/sessions/session-worker-execution-source.js";
 import { withEngineStoreAdmission } from "../../infra/database-engine/admission-scope.js";
 import {
@@ -13,6 +20,7 @@ import {
   useMixedAgentPair,
 } from "../../infra/database-engine/mixed-agent.conformance.test-support.js";
 import { getPostgresPhysicalFacts } from "../../infra/database-engine/physical-facts.js";
+import { readLifecycleWriteCustody } from "../../infra/lifecycle-write-custody.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import type { createSqliteWorkerLifecycle } from "../../infra/sqlite-worker-broker-lifecycle.js";
 import { SqliteWorkerBroker } from "../../infra/sqlite-worker-broker.js";
@@ -72,6 +80,86 @@ function messageCount(target: ReturnType<typeof prepareWindow>) {
 
 describe.skipIf(!mixedAgentConnection)("PostgreSQL injected transcript writes", () => {
   useMixedAgentPair("postgres", "postgres");
+
+  it.for([
+    ["prepare", false],
+    ["prepare", true],
+    ["publication", false],
+    ["publication", true],
+    ["release", false],
+    ["release", true],
+  ] as const)(
+    "retains transcript custody through owner %s (failure=%s)",
+    async ([phase, fails], { signal }) => {
+      const target = prepareWindow();
+      const entered = createDeferred();
+      const resume = createDeferred();
+      const failure = new Error(`synthetic ${phase} failure`);
+      const eventId = randomUUID();
+      const pause = async (boundary: typeof phase) => {
+        if (boundary !== phase) {
+          return;
+        }
+        entered.resolve();
+        await resume.promise;
+        if (fails) {
+          throw failure;
+        }
+      };
+      const source = Object.assign(() => {}, {
+        prepareSessionSource: async (): Promise<PreparedSessionSourceAuthority> => {
+          await pause("prepare");
+          return {
+            assertCurrent() {},
+            checks: [],
+            release: () => pause("release"),
+          };
+        },
+      });
+      expect(readLifecycleWriteCustody()).toEqual([]);
+      const pending = appendExpectedSessionTranscriptTurn(target.scope, {
+        sessionFile: target.scope.sessionKey,
+        expectedSessionId: target.scope.sessionId,
+        expectedLifecycleRevision: "current",
+        assertCurrent: source,
+        messages: [{ eventId, message: { role: "assistant", content: "custody fixture" } }],
+        onMessageCommitted: (_message, accept) => {
+          accept(() => pause("publication"));
+        },
+      });
+      const outcome = pending.then(
+        (value) => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+      try {
+        await withinTest(
+          awaitGateBeforeSettlement(
+            entered.promise,
+            pending,
+            "append settled before held boundary",
+          ),
+          signal,
+        );
+        expect(readLifecycleWriteCustody()).toEqual([{ phase: "session-transcript", count: 1 }]);
+        expect(await messageCount(target)).toBe(phase === "prepare" ? 0 : 1);
+        resume.resolve();
+        const settled = await withinTest(outcome, signal);
+        if (fails) {
+          expect(settled).toMatchObject({ ok: false, error: { message: failure.message } });
+        } else {
+          expect(settled).toMatchObject({
+            ok: true,
+            value: { appendedMessages: [{ appended: true, messageId: eventId }] },
+          });
+        }
+        expect(await messageCount(target)).toBe(phase === "prepare" && fails ? 0 : 1);
+        expect(readLifecycleWriteCustody()).toEqual([]);
+      } finally {
+        resume.resolve();
+        await outcome;
+      }
+    },
+  );
 
   it.each([
     ["different", "persistence"],
