@@ -84,7 +84,7 @@ function buildSandboxInnerPortBridgeHtml(): string {
       }catch{}
     };
     endpoint.onmessage=(event)=>defer(()=>handlePacket(event),0);
-    parentRef.postMessage({type:"openclaw:sandbox-inner-port",token:"OPENCLAW_INNER_PORT_TOKEN"},"*",[channel.port2]);
+    parentRef.postMessage({type:"openclaw:sandbox-inner-port",token:"__sandboxInnerPortToken__"},"*",[channel.port2]);
   }catch{}
 })();</script>`;
 }
@@ -399,7 +399,7 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
       throw new Error("sandbox descendant browsing contexts are disabled");
     }
     const doctypeEnd = resolveLeadingDoctypeEnd(html);
-    return html.slice(0, doctypeEnd) + documentGuard.replace("OPENCLAW_INNER_PORT_TOKEN", innerPortToken) + html.slice(doctypeEnd);
+    return html.slice(0, doctypeEnd) + documentGuard.replace("__sandboxInnerPortToken__", innerPortToken) + html.slice(doctypeEnd);
   };
   const admission = (${SANDBOX_RELAY_ADMISSION_SOURCE})(
     id => innerPort.postMessage({type:"openclaw:relay-delivery",origin:location.origin,data:{

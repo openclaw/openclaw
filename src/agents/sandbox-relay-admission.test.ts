@@ -8,7 +8,9 @@ function message(data: Record<string, unknown>) {
 describe("sandbox relay admission", () => {
   it("forwards once and ignores stale acknowledgments after discard or render replacement", () => {
     const queue = createRelayAdmission(vi.fn(), vi.fn());
-    const [sent, failed, old] = [1, 2, 3].map((id) => message({ id, method: "ping" }));
+    const sent = message({ id: 1, method: "ping" });
+    const failed = message({ id: 2, method: "ping" });
+    const old = message({ id: 3, method: "ping" });
     queue.enqueue(1, sent);
     queue.enqueue(2, failed);
     queue.enqueue(3, old);
