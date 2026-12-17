@@ -44,6 +44,7 @@ export function createQaGatewayChild() {
       }
       started = true;
       lifetime.repoRoot = params.repoRoot;
+      lifetime.onProcessSpawn = params.onProcessSpawn;
       return lifetime.run(() => startOwnedGatewayChild(params, lifetime));
     },
     stop: (opts?: QaGatewayStopOptions) => lifetime.stop(opts),
@@ -174,6 +175,7 @@ async function startOwnedGatewayChild(
       token: gatewayToken,
       password: params.rpcPassword,
       logs,
+      onEvent: params.onGatewayEvent,
     });
     await lifetime.rpcClient.request("config.get", {}, { timeoutMs: 30_000 });
     throwActiveChildFailure();
@@ -248,10 +250,9 @@ async function startOwnedGatewayChild(
       ? (options?: { deadlineMs?: number }) =>
           requireRpcClient().request("qa-lab.update.trial", {}, options)
       : undefined,
-    cliCommand:
-      params.command && !params.command.processBoundary
-        ? { executablePath: nodeExecPath, argsPrefix: [...cliArgsPrefix], cwd: gatewayCwd }
-        : undefined,
+    cliCommand: params.command
+      ? { executablePath: nodeExecPath, argsPrefix: [...cliArgsPrefix], cwd: gatewayCwd }
+      : undefined,
     logs,
     ...createQaGatewayChildLogAccess(output),
     runCli(args: readonly string[]) {

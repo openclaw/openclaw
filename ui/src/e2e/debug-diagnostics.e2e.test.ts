@@ -76,9 +76,10 @@ async function exerciseDiagnostics({ page }: { page: Page }) {
     sessionId: `active-session-${index}`,
     kind: index === 0 ? "global" : index === 1 ? "unknown" : "direct",
     updatedAt: 1000 - index,
-    hasActiveRun: true,
-    status: index === 1 ? "queued" : "running",
-    activeRunIds: [`active-run-${index}`],
+    hasActiveRun: index !== 3,
+    status: index === 3 ? undefined : index === 1 ? "queued" : "running",
+    activeRunIds: index === 3 ? [] : [`active-run-${index}`],
+    ...(index === 3 ? { waitingForBackgroundProcess: true } : {}),
     archived: index === 2,
   }));
   const recentIdleRows = Array.from({ length: 100 }, (_, index) => ({
@@ -330,16 +331,21 @@ async function exerciseDiagnostics({ page }: { page: Page }) {
     ),
   ).toEqual(snapshotCounts);
   const activeRuns = overlay.locator("section", {
-    has: page.getByRole("heading", { name: "Active runs", exact: true }),
+    has: page.getByRole("heading", { name: "Working sessions", exact: true }),
   });
   const activeCount = activeRuns.locator(".debug-overlay__count").first();
   await activeCount.waitFor();
   await activeCount.scrollIntoViewIfNeeded();
-  expect((await activeCount.textContent())?.trim()).toBe("101 active");
+  expect((await activeCount.textContent())?.trim()).toBe("101 working");
   expect(await activeRuns.getByText("Showing 100 of 101", { exact: true }).count()).toBe(1);
   expect(await activeRuns.locator("li").count()).toBe(100);
   expect(await activeRuns.getByText("active-session-100", { exact: true }).count()).toBe(0);
-  for (const sessionId of ["active-session-0", "active-session-1", "active-session-2"]) {
+  for (const sessionId of [
+    "active-session-0",
+    "active-session-1",
+    "active-session-2",
+    "active-session-3",
+  ]) {
     expect(await activeRuns.getByText(sessionId, { exact: true }).count()).toBe(1);
   }
   expect(
@@ -347,8 +353,8 @@ async function exerciseDiagnostics({ page }: { page: Page }) {
   ).toHaveLength(0);
   await gateway.setMethodResponse("sessions.list", listing([]));
   await page.clock.runFor(10_000);
-  await activeRuns.getByText("No active runs.", { exact: true }).waitFor();
-  expect((await activeCount.textContent())?.trim()).toBe("0 active");
+  await activeRuns.getByText("No working sessions.", { exact: true }).waitFor();
+  expect((await activeCount.textContent())?.trim()).toBe("0 working");
   expect(await activeRuns.locator("li").count()).toBe(0);
   expect(await activeRuns.getByText("Showing 100 of 101", { exact: true }).count()).toBe(0);
   await overlay.getByRole("button", { name: "Minimize system busyness" }).click();
@@ -407,6 +413,62 @@ async function exerciseDiagnostics({ page }: { page: Page }) {
 }
 
 suite.define(() => {
+  it("restores Debug and its Models pane after the returning diagnostics are accepted", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const models = Array.from({ length: 26 }, (_, i) =>
+        catalogModel("example-ai", "example-text-" + i, "Example Text " + i),
+      );
+      const lanes = Array.from({ length: 18 }, (_, i) => ({
+        lane: "agent:worker-" + i,
+        activeCount: 0,
+        queuedCount: 0,
+        maxConcurrent: 4,
+        draining: false,
+        generation: 1,
+      }));
+      const gateway = await installMockGateway(page, {
+        methodResponses: {
+          status: { version: "2026.12.0" },
+          health: { ok: true },
+          "last-heartbeat": { status: "ok" },
+          "diagnostics.lanes": { lanes, dynamic: null },
+          "models.list": { models },
+        },
+      });
+      const main = page.locator("main#control-ui-main");
+      const pane = main.getByRole("group", { name: "Models", exact: true });
+      const top = (element: Locator) => element.evaluate((node) => node.scrollTop);
+      const position = async () => ({
+        page: await top(main),
+        models: await top(pane),
+        paneY: (await pane.boundingBox())?.y,
+      });
+      await page.goto(suite.server.baseUrl + "debug");
+      await contains(pane, "example-text-25");
+      const mainBox = (await main.boundingBox())!;
+      await page.mouse.move(mainBox.x + mainBox.width - 20, mainBox.y + 100);
+      await page.mouse.wheel(0, 4000);
+      await expect.poll(() => top(main)).toBeGreaterThan(1_000);
+      const modelsBox = (await pane.boundingBox())!;
+      await page.mouse.move(modelsBox.x + modelsBox.width / 2, modelsBox.y + 100);
+      await page.mouse.wheel(0, 585);
+      await expect.poll(() => top(pane)).toBe(585);
+      const before = await position();
+
+      await page.locator('.settings-sidebar__item[href="/settings/about"]').click();
+      await page.locator("openclaw-about-page").waitFor();
+      const after = await gateway.deferNext("status");
+      await page.goBack();
+      await page.waitForURL("**/debug");
+      await gateway.waitForRequest("status", { after });
+      await expect.poll(() => pane.textContent()).not.toContain("example-text-25");
+      expect(await top(pane)).toBe(0);
+      await gateway.resolveDeferred("status");
+      await contains(pane, "example-text-25");
+      await expect.poll(position).toEqual(before);
+    });
+  });
+
   it("renders Gateway diagnostics and current work independently of session history", async () => {
     const viewport = { height: 1000, width: 1280 };
     await suite.withPage(

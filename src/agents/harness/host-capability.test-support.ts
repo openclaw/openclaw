@@ -85,6 +85,7 @@ export async function createAdmittedHostCapabilityTestFixture(
     }),
     closeHost: host.close,
     setToolPolicyScope: host.setToolPolicyScope,
+    runWithScope: host.runWithScope,
     closeAdmission: admission.close,
     runWithGatewayScope,
     closeGateway,

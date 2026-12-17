@@ -403,7 +403,7 @@ describe("Mattermost DM retries", () => {
       Object.assign(new Error("transport unavailable"), { code: "ENETDOWN" }),
     ],
     ["legacy timeout diagnostic", new Error("request timed out")],
-  ] as const)("retries %s with capped exponential jitter", async (_name, failure) => {
+  ] as const)("retries %s within bounded delays", async (_name, failure) => {
     fetchImpl
       .mockRejectedValueOnce(failure)
       .mockRejectedValueOnce(failure)
@@ -415,16 +415,21 @@ describe("Mattermost DM retries", () => {
       maxDelayMs: 250,
       onRetry,
     });
-    await vi.runAllTimersAsync();
-    await expect(run).resolves.toMatchObject({ id: "dm1" });
+    await vi.advanceTimersByTimeAsync(99);
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(99);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(101);
     expect(fetchImpl).toHaveBeenCalledTimes(3);
-    expect(onRetry).toHaveBeenCalledTimes(2);
-    expect(onRetry).toHaveBeenNthCalledWith(1, 1, expect.any(Number), failure);
-    expect(onRetry).toHaveBeenNthCalledWith(2, 2, expect.any(Number), failure);
-    expect(onRetry.mock.calls[0]?.[1]).toBeGreaterThanOrEqual(100);
-    expect(onRetry.mock.calls[0]?.[1]).toBeLessThanOrEqual(200);
-    expect(onRetry.mock.calls[1]?.[1]).toBeGreaterThanOrEqual(200);
-    expect(onRetry.mock.calls[1]?.[1]).toBeLessThanOrEqual(250);
+    await expect(run).resolves.toMatchObject({ id: "dm1" });
+    expect(onRetry.mock.calls).toEqual([
+      [1, 100, failure],
+      [2, expect.any(Number), failure],
+    ]);
+    expect(onRetry.mock.calls[1]?.[1]).toBeGreaterThanOrEqual(100);
+    expect(onRetry.mock.calls[1]?.[1]).toBeLessThanOrEqual(200);
   });
 
   it("does not retry HTTP 400 with misleading provider details", async () => {

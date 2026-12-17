@@ -11,6 +11,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { evaluateShellAllowlistWithAuthorization } from "./exec-approvals-allowlist.js";
 import { updateExecApprovals } from "./exec-approvals-store.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
@@ -66,5 +67,37 @@ it.each(readers)(
       { id: "added", pattern: "/usr/bin/true" },
     ]);
     expect(retained.defaults?.security).toBe("allowlist");
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "reuses a stored v1 grant only in its approved directory",
+  async () => {
+    const grant = {
+      pattern: "**/pwd",
+      source: "allow-always" as const,
+      argPattern:
+        "sha256:cwd-argv:v1:228bb99df892c8b9d3665ea681772168d500cd289b648a6241036d9b010c2310",
+    };
+    await updateExecApprovals({
+      update: { kind: "replace", file: { version: 1, agents: { main: { allowlist: [grant] } } } },
+    });
+    await closeOpenClawStateDatabaseAsync();
+    openOpenClawStateDatabase();
+    const saved = await loadExecApprovalsReadOnlyAsync();
+    const allowlist = saved.agents?.main?.allowlist ?? [];
+    expect(allowlist).toMatchObject([grant]);
+    for (const [cwd, expected] of [
+      ["/tmp", true],
+      ["/", false],
+    ] as const) {
+      const result = await evaluateShellAllowlistWithAuthorization({
+        command: "/bin/pwd",
+        cwd,
+        allowlist,
+        safeBins: new Set(),
+      });
+      expect(result.allowlistSatisfied).toBe(expected);
+    }
   },
 );

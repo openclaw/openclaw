@@ -120,6 +120,13 @@ it.each([
   [2, 1, 100, 250, 0.5, 250],
   [2, 1, 100, 450, 0.5, 300],
   [1_016, 0, 1_000, 30_000, 0, 30_000],
+  [7, 0, 2_000, 30_000, 0.25, 24_000],
+  [7, 0.25, 2_000, 30_000, 0.25, 25_500],
+  [7, 0.5, 2_000, 30_000, 0.25, 27_000],
+  [7, 0.75, 2_000, 30_000, 0.25, 28_500],
+  [7, 1, 2_000, 30_000, 0.25, 30_000],
+  [1, 0.5, 100, 110, 0.25, 105],
+  [7, 0.5, 100, 100, 0.25, 100],
 ])("backoff case %#", (attempt, draw, initialMs, maxMs, jitter, expected) => {
   vi.spyOn(Math, "random").mockReturnValue(draw);
   expect(retry.computeBackoff({ initialMs, maxMs, factor: 2, jitter }, attempt)).toBe(expected);
@@ -208,9 +215,7 @@ it.each([
   [1.4, 0, 10, 0, 2],
   [1.4, 0, 10, 0.5, 2],
   [1_000, 1, 1_000, 0.5, 1_000],
-  [10_000, 1, 1_000, 0.5, 500],
   [500, 0, 1_000, 0, 500],
-  [500, 0, 100, 0, 100],
   [50, 250, 1_000, 0, 250],
 ])("Retry-After case %#", async (hint, min, max, jitter, expected) => {
   const sleep = vi.fn(async (_ms: number) => undefined);
@@ -285,14 +290,56 @@ it.each<{
     options: { minDelayMs: 500, jitter: 0 },
     delays: [500, 1_000],
   },
-  { name: "full jitter midpoint", draw: 0.5, delays: [150, 300] },
-  { name: "full jitter floor", draw: 0, delays: [100, 200] },
-  { name: "full jitter ceiling", draw: 0.999, delays: [200, 400] },
   {
-    name: "cap after the full-jitter draw",
+    name: "numeric jitter within the floor and capped exponential windows",
+    draw: 0.25,
+    options: { jitter: 0.1, maxDelayMs: 200 },
+    delays: [103, 185],
+  },
+  {
+    name: "numeric jitter below a capped explicit delay",
+    draw: 0.75,
+    options: { jitter: 0.1, delayMs: 500, maxDelayMs: 200 },
+    delays: [195],
+  },
+  {
+    name: "numeric jitter above a fractional server floor within its separate allowance",
+    draw: 0.5,
+    options: {
+      jitter: 0.1,
+      retryAfterMs: () => 295.25,
+      maxDelayMs: 200,
+      retryAfterMaxDelayMs: 300,
+    },
+    delays: [298],
+  },
+  {
+    name: "an uncapped finite hint when its jitter ceiling overflows",
+    draw: 0,
+    options: { jitter: 1, minDelayMs: 0, maxDelayMs: 0, retryAfterMs: () => Number.MAX_VALUE },
+    delays: [Number.MAX_VALUE],
+  },
+  {
+    name: "the server floor for an invalid random fraction",
+    draw: Number.NaN,
+    options: { jitter: 0.1, retryAfterMs: () => 150 },
+    delays: [150],
+  },
+  { name: "full jitter midpoint", draw: 0.5, delays: [100, 150] },
+  { name: "full jitter floor", draw: 0, delays: [100, 100] },
+  { name: "full jitter ceiling", draw: 0.999, delays: [100, 200] },
+  { name: "full jitter rounds to the nearest millisecond", draw: 0.124, delays: [100, 112] },
+  {
+    name: "upper-quartile draw from a capped exponential window",
     draw: 0.75,
     options: { minDelayMs: 1_000, maxDelayMs: 2_500 },
-    delays: [1_750, 2_500, 2_500],
+    delays: [1_000, 1_750, 2_125],
+  },
+  {
+    name: "lower-quartile draw from a capped exponential window",
+    draw: 0.25,
+    options: { minDelayMs: 1_000, maxDelayMs: 2_500 },
+    delays: [1_000, 1_250, 1_375],
   },
   {
     name: "full jitter above the Retry-After minimum",
@@ -301,10 +348,16 @@ it.each<{
     delays: [375],
   },
   {
-    name: "full jitter below an unsatisfiable Retry-After cap",
+    name: "full jitter rounds a fractional Retry-After draw up",
     draw: 0.5,
-    options: { maxDelayMs: 1_000, retryAfterMs: () => 5_000 },
-    delays: [750],
+    options: { maxDelayMs: 1_000, retryAfterMs: () => 800.25 },
+    delays: [901],
+  },
+  {
+    name: "full jitter above an explicit delay within the cap",
+    draw: 0.5,
+    options: { maxDelayMs: 1_000, delayMs: ({ attempt }) => [300, 800][attempt - 1] ?? 0 },
+    delays: [450, 900],
   },
 ])("preserves $name", async ({ draw, options, delays }) => {
   const operation = createRetryOperation(delays.length);
@@ -326,6 +379,93 @@ it.each<{
   expect(slept).toEqual(delays);
   expect(operation).toHaveBeenCalledTimes(delays.length + 1);
 });
+
+it("keeps a zero full-jitter backoff at zero when the exponent overflows", async () => {
+  const delays = new Set<number>();
+  await expect(
+    retry.retryAsync(createRetryOperation(1_025), {
+      attempts: 1_026,
+      minDelayMs: 0,
+      jitter: "full",
+      onRetry: ({ delayMs }) => delays.add(delayMs),
+    }),
+  ).resolves.toBe("ok");
+  expect([...delays]).toEqual([0]);
+});
+
+it.each<retry.RetryOptions["jitter"]>([0, 0.1, "full"])(
+  "stops instead of shortening an unsatisfiable Retry-After floor with jitter=%s",
+  async (jitter) => {
+    const error = new Error("429 Too Many Requests");
+    const operation = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValueOnce(error)
+      .mockResolvedValue("ok");
+    const sleep = vi.fn(async () => undefined);
+    const onRetry = vi.fn();
+    await expect(
+      retry.retryAsync(operation, {
+        attempts: 3,
+        minDelayMs: 100,
+        maxDelayMs: 1_000,
+        jitter,
+        retryAfterMs: () => 5_000,
+        sleep,
+        onRetry,
+      }),
+    ).rejects.toBe(error);
+    expect(operation).toHaveBeenCalledOnce();
+    expect(sleep).not.toHaveBeenCalled();
+    expect(onRetry).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  { minimumMs: 1_000.1, retryAfterMaxDelayMs: undefined },
+  { minimumMs: Number.MAX_VALUE, retryAfterMaxDelayMs: undefined },
+  { minimumMs: 500, retryAfterMaxDelayMs: 100 },
+])(
+  "preserves server minimum $minimumMs with retry allowance $retryAfterMaxDelayMs",
+  async ({ minimumMs, retryAfterMaxDelayMs }) => {
+    const error = new Error("retryable");
+    const operation = vi.fn<() => Promise<string>>().mockRejectedValue(error);
+    const sleep = vi.fn(async () => undefined);
+    await expect(
+      retry.retryAsync(operation, {
+        attempts: 2,
+        minDelayMs: 0,
+        maxDelayMs: 1_000,
+        retryAfterMs: () => minimumMs,
+        retryAfterMaxDelayMs,
+        sleep,
+      }),
+    ).rejects.toBe(error);
+    expect(operation).toHaveBeenCalledOnce();
+    expect(sleep).not.toHaveBeenCalled();
+  },
+);
+
+it.each([1_000, 5_000])(
+  "allows a server minimum at its separate retry allowance: %s",
+  async (minimumMs) => {
+    const sleep = vi.fn(async () => undefined);
+    const operation = createRetryOperation();
+    await expect(
+      retry.retryAsync(operation, {
+        attempts: 2,
+        minDelayMs: 0,
+        maxDelayMs: 1_000,
+        retryAfterMaxDelayMs: minimumMs,
+        retryAfterMs: () => minimumMs,
+        jitter: "full",
+        random: () => 0.5,
+        sleep,
+      }),
+    ).resolves.toBe("ok");
+    expect(sleep).toHaveBeenCalledExactlyOnceWith(minimumMs);
+    expect(operation).toHaveBeenCalledTimes(2);
+  },
+);
 
 it("supports custom schedules and async retry hooks", async () => {
   const events: string[] = [];

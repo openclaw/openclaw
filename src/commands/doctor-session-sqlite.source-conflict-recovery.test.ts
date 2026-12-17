@@ -258,7 +258,12 @@ it("keeps a truncated shared index until every owner is selected", () =>
     const entries = JSON.parse(fs.readFileSync(storePath, "utf8"));
     entries["agent:ops:waiting"] = { sessionId: "legacy-ops", updatedAt: 20 };
     writeJson(storePath, entries);
-    const options = { cfg, env: state.env, mode: "import" as const };
+    const options = {
+      cfg,
+      env: state.env,
+      mode: "import" as const,
+      integrityCheck: "quick" as const,
+    };
     const importMain = () =>
       runDoctorSessionSqlite({ ...options, store: storePath, agent: "main" });
     await importMain();

@@ -460,6 +460,10 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
             agentDraft: "hatch",
           };
         }
+        if (options.method === "openclaw.setup.welcome") {
+          expect(options.scopes).toEqual(["operator.admin"]);
+          return { sessionKey: "agent:remote:dashboard:welcome" };
+        }
         throw new Error(`unexpected Gateway method ${options.method}`);
       });
       const runTui = vi.fn(async (options: Record<string, unknown>) => {
@@ -471,7 +475,7 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
             }),
           }),
           deliver: false,
-          message: "Wake up, my friend!",
+          session: "agent:remote:dashboard:welcome",
           boundGateway: {
             url: gatewayUrl,
             ...(configuredRemote ? { configuredRemote: true } : {}),
@@ -497,6 +501,7 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
         ...activationMethods,
         "openclaw.setup.verify",
         "openclaw.chat",
+        "openclaw.setup.welcome",
         "tui",
       ]);
       expect(remoteConfig.modelRef).toBe("claude-cli/opus");
@@ -646,6 +651,9 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
   });
   it("hands an auth-free Gateway to the TUI as the exact bound route", async () => {
     const callGatewayMock = vi.fn(async (options: CallGatewayCliOptions): Promise<unknown> => {
+      if (options.method === "openclaw.setup.welcome") {
+        return { sessionKey: null };
+      }
       if (options.method === "openclaw.chat") {
         return {
           sessionId: (options.params as { sessionId: string }).sessionId,

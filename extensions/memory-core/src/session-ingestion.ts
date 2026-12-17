@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import {
   loadMemorySessionMetadataBatchAsync,
@@ -12,30 +11,17 @@ import {
   type SessionTranscriptCorpusEntry,
 } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import type { MemorySearchResult } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
-import {
-  formatMemoryDreamingDay,
-  resolveMemoryDreamingWorkspaces,
-} from "openclaw/plugin-sdk/memory-core-host-status";
-import {
-  appendRegularFile,
-  assertNoSymlinkParentsSync,
-  root,
-} from "openclaw/plugin-sdk/security-runtime";
+import { formatMemoryCalendarDay } from "openclaw/plugin-sdk/memory-core-host-status";
 import {
   asNullableRecord,
   normalizeTrimmedStringList,
-  uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   SESSION_INGESTION_MAX_TRACKED_MESSAGES_PER_SESSION,
   type SessionIngestionFileState,
-} from "./dreaming-ingestion-state.js";
-import { normalizeMemoryCoreWorkspaceKey } from "./dreaming-state.js";
-import { captureMemoryMutationAuthority } from "./memory-mutation-authority.js";
-import { getMemoryWorkspaceMaintenance } from "./memory-workspace-files.js";
+} from "./session-backfill-state.js";
 
 export const SESSION_CORPUS_RELATIVE_DIR = "memory/.dreams/session-corpus";
-export const SESSION_INGESTION_SCORE = 0.58;
 export const SESSION_INGESTION_MAX_MESSAGES_PER_SWEEP = 240;
 const SESSION_INGESTION_MAX_MESSAGES_PER_FILE = 80;
 const SESSION_INGESTION_MIN_MESSAGES_PER_FILE = 12;
@@ -44,7 +30,7 @@ const SESSION_INGESTION_MAX_SNIPPET_CHARS = 280;
 const SESSION_INGESTION_MAX_TRACKED_SCOPES = 2048;
 type BuildSessionEntryOptions = NonNullable<Parameters<typeof streamSessionEntry>[1]>;
 
-export type SessionEntryOrigin = {
+type SessionEntryOrigin = {
   agentId: string;
   sessionId: string;
   sessionKey?: string;
@@ -80,7 +66,6 @@ export type SessionIngestionSource = {
 export type SessionIngestionCandidate = SessionIngestionMessage & {
   contentIndex: number;
   released: { hashes: readonly [string, string?]; timestampMs: number; sqliteScope?: string };
-  alreadySeen?: true;
   hash: string;
   lineNumber: number;
   scope: string;
@@ -97,22 +82,6 @@ type SessionIngestionScan = {
 
 type DayDisposition = "include" | "skip" | "block";
 
-export function resolveSessionAgentsForWorkspace(params: {
-  cfg: OpenClawConfig;
-  workspaceDir: string;
-}): string[] {
-  const { cfg, workspaceDir } = params;
-  const target = normalizeMemoryCoreWorkspaceKey(workspaceDir);
-  const workspaces = resolveMemoryDreamingWorkspaces(cfg);
-  const match = workspaces.find(
-    (entry) => normalizeMemoryCoreWorkspaceKey(entry.workspaceDir) === target,
-  );
-  if (!match) {
-    return [];
-  }
-  return uniqueStrings(match.agentIds.filter((agentId) => agentId.trim().length > 0)).toSorted();
-}
-
 export function resolveSessionIngestionFileCap(sourceCount: number): number {
   return Math.min(
     SESSION_INGESTION_MAX_MESSAGES_PER_FILE,
@@ -123,8 +92,11 @@ export function resolveSessionIngestionFileCap(sourceCount: number): number {
   );
 }
 
-function buildSessionScope(agentId: string, sessionId: string): string {
-  return `${agentId}:${sessionId}`;
+export function sessionIngestionScopes(agentId: string, sessionId: string) {
+  return {
+    scope: `${agentId}:${sessionId}`,
+    legacyScope: `${agentId}:sessions/${agentId}/${sessionId}`,
+  };
 }
 
 function sessionPathFromCorpus(entry: SessionTranscriptCorpusEntry): string {
@@ -135,19 +107,15 @@ function sessionPathFromCorpus(entry: SessionTranscriptCorpusEntry): string {
 
 export function sessionIngestionSourceFromCorpus(
   entry: SessionTranscriptCorpusEntry,
-  purpose: "dreaming" | "backfill",
 ): SessionIngestionSource | null {
   const sessionPath = sessionPathFromCorpus(entry);
   if (
     entry.sessionKind !== "interactive" ||
-    (purpose === "dreaming"
-      ? entry.artifactKind !== "active-session" ||
-        /\.checkpoint\..+\.jsonl$/i.test(path.basename(entry.sessionFile))
-      : entry.generatedByDreamingNarrative || entry.generatedByCronRun)
+    entry.generatedByDreamingNarrative ||
+    entry.generatedByCronRun
   ) {
     return null;
   }
-  const scope = buildSessionScope(entry.agentId, entry.sessionId);
   return {
     agentId: entry.agentId,
     absolutePath: entry.sessionFile,
@@ -155,13 +123,12 @@ export function sessionIngestionSourceFromCorpus(
     contentRevision: entry.contentRevision,
     sessionPath,
     stateKey: `${entry.agentId}:${sessionPath}`,
-    scope,
+    ...sessionIngestionScopes(entry.agentId, entry.sessionId),
     sessionOrigin: {
       agentId: entry.agentId,
       sessionId: entry.sessionId,
       ...(entry.sessionKey ? { sessionKey: entry.sessionKey } : {}),
     },
-    legacyScope: `${entry.agentId}:sessions/${entry.agentId}/${entry.sessionId}`,
     buildOptions: {
       sessionKind: "interactive",
       ...(entry.transcriptSource === "sqlite"
@@ -262,10 +229,6 @@ export async function sessionExclusionReasons(
     }
   }
   return reasons;
-}
-
-export function sessionIngestionStateKeyFromCorpus(entry: SessionTranscriptCorpusEntry): string {
-  return `${entry.agentId}:${sessionPathFromCorpus(entry)}`;
 }
 
 export function foreignSessionIngestionSource(
@@ -494,7 +457,7 @@ async function scanSessionEntryLines(
     if (params.acceptProvenance && !params.acceptProvenance(provenance)) {
       return;
     }
-    const day = formatMemoryDreamingDay(timestampMs || provenance.observedAt, params.timezone);
+    const day = formatMemoryCalendarDay(timestampMs || provenance.observedAt, params.timezone);
     const disposition = params.classifyDay(day);
     if (disposition !== "include") {
       if (disposition === "block") {
@@ -528,7 +491,10 @@ async function scanSessionEntryLines(
     if (state.seen.has(hash) || (alreadySeen && !params.includePreviouslySeen)) {
       return;
     }
-    if (!alreadySeen && (recent.has(physicalHash) || (legacyHash && legacySeen?.has(legacyHash)))) {
+    if (
+      !params.includePreviouslySeen &&
+      (recent.has(physicalHash) || (legacyHash && legacySeen?.has(legacyHash)))
+    ) {
       state.progressBlockIndex ??= index;
       state.legacyMatch ??= { firstLine: lineNumber, count: 0 };
       state.legacyMatch.count++;
@@ -536,7 +502,6 @@ async function scanSessionEntryLines(
     }
     state.candidates.push({
       contentIndex: index,
-      ...(alreadySeen ? { alreadySeen: true } : {}),
       released: {
         hashes: legacyHash
           ? params.source.buildOptions.agentId
@@ -603,85 +568,4 @@ export function trimTrackedSessionScopes(seenMessages: Record<string, string[]>)
     Object.keys(seenMessages).toSorted().slice(-SESSION_INGESTION_MAX_TRACKED_SCOPES),
   );
   return Object.fromEntries(Object.entries(seenMessages).filter(([scope]) => keep.has(scope)));
-}
-
-export async function appendSessionCorpusLines(params: {
-  workspaceDir: string;
-  day: string;
-  lines: Array<SessionIngestionMessage & { existingCorpusLine?: { day: string; line: number } }>;
-}): Promise<Array<MemorySearchResult & { sessionOrigin?: SessionEntryOrigin }>> {
-  const appends = params.lines.flatMap((entry) =>
-    entry.existingCorpusLine ? [] : [entry.rendered],
-  );
-  let nextLine = 0;
-  if (appends.length) {
-    const absolutePath = path.join(
-      params.workspaceDir,
-      SESSION_CORPUS_RELATIVE_DIR,
-      `${params.day}.txt`,
-    );
-    const content = appends.join("\n") + "\n";
-    const files = getMemoryWorkspaceMaintenance(params.workspaceDir);
-    const assertCurrent = captureMemoryMutationAuthority();
-    assertCurrent?.();
-    nextLine = files
-      ? await files.appendCorpus(absolutePath, content, assertCurrent)
-      : await appendSessionCorpusText(absolutePath, content);
-  }
-  return params.lines.map((entry) => {
-    const { day, line } = entry.existingCorpusLine ?? { day: params.day, line: ++nextLine };
-    return {
-      path: `${SESSION_CORPUS_RELATIVE_DIR}/${day}.txt`,
-      startLine: line,
-      endLine: line,
-      score: SESSION_INGESTION_SCORE,
-      snippet: entry.snippet,
-      source: "memory",
-      provenance: entry.provenance,
-      ...(entry.sessionOrigin ? { sessionOrigin: entry.sessionOrigin } : {}),
-    };
-  });
-}
-
-export async function appendSessionCorpusText(filePath: string, content: string): Promise<number> {
-  const assertCurrent = captureMemoryMutationAuthority();
-  assertCurrent?.();
-  await fs.mkdir(path.dirname(filePath), { recursive: true });
-  const existing = await fs.readFile(filePath, "utf-8").catch((error: unknown) => {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return "";
-    }
-    throw error;
-  });
-  const normalized = existing.replace(/\r\n/g, "\n");
-  const existingLines = normalized
-    ? (normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized).split("\n").length
-    : 0;
-  if (assertCurrent) {
-    const assertAppendCurrent = () => {
-      assertCurrent();
-      assertNoSymlinkParentsSync({
-        rootDir: path.parse(path.resolve(filePath)).root,
-        targetPath: path.dirname(filePath),
-        allowMissing: false,
-        allowRootChildSymlink: true,
-        requireDirectories: true,
-        messagePrefix: "Refusing to append under",
-      });
-    };
-    assertAppendCurrent();
-    const directory = await root(path.dirname(filePath), {
-      hardlinks: "reject",
-      symlinks: "reject",
-      mode: 0o600,
-      assertBeforeMutation: assertAppendCurrent,
-    });
-    await directory.append(path.basename(filePath), content, {
-      assertBeforeMutation: assertAppendCurrent,
-      durable: false,
-    });
-  } else {
-    await appendRegularFile({ filePath, content, rejectSymlinkParents: true });
-  }
-  return existingLines;
 }

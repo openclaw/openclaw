@@ -472,7 +472,7 @@ export class ComposerDictationOwner extends EventTarget {
         return;
       }
       this.cancellationListeners = new AbortController();
-      const options = { signal: this.cancellationListeners.signal };
+      const options = { signal: this.cancellationListeners.signal, capture: true };
       listen(document, "keydown", this.handleDocumentKeyDown, options);
     } else {
       this.cancellationListeners?.abort();

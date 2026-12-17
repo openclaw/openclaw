@@ -22,7 +22,6 @@ it.each([
     const latest = "2026.10.9";
     const beta = "2026.10.10-beta.5";
     const floor = ">=24.22.1 <25 || >=26.12.1";
-    // Above the running native Node: reaching package installation would violate admission.
     const strictEngine = `>=${Number(process.versions.node.split(".")[0]) + 1}.0.0`;
     const projectRequests: string[] = [];
     const archiveVersion = "2026.10.10-beta.5.TAR";

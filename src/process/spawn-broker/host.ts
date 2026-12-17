@@ -68,6 +68,10 @@ export type { SpawnBrokerHost };
 
 const RESTART_DELAYS = [100, 250, 500, 1000, 2000];
 const MAX_BOOTSTRAP_BYTES = 1024;
+type HostRequest =
+  | BrokerRequest
+  | Buffer
+  | Exclude<BrokerResourceRequest, { type: "resource-attach" }>;
 
 class BrokerHost implements SpawnBrokerHost {
   private readonly unregisterExitCleanup: () => void;
@@ -75,7 +79,13 @@ class BrokerHost implements SpawnBrokerHost {
   private readonly workerUrl: URL;
   private readonly runInContext = AsyncLocalStorage.snapshot();
   private process: ChildProcess | undefined;
-  private sendMessage: ReturnType<typeof createBrokerSender> | undefined;
+  private sendMessage:
+    | ((
+        message: HostRequest,
+        handle?: SendHandle,
+        initiateSpawn?: SpawnInitiation,
+      ) => Promise<void>)
+    | undefined;
   private readiness = createDeferredCore();
   private available = false;
   private hasBeenReady = false;
@@ -324,7 +334,7 @@ class BrokerHost implements SpawnBrokerHost {
   }
 
   private transmit(
-    message: BrokerRequest | Buffer | Exclude<BrokerResourceRequest, { type: "resource-attach" }>,
+    message: HostRequest,
     handle?: SendHandle,
     initiateSpawn?: SpawnInitiation,
   ): Promise<void> {
@@ -655,9 +665,19 @@ class BrokerHost implements SpawnBrokerHost {
       fail(toErrorObject(error, "Spawn broker bootstrap delivery failed"));
     }
     if (!ended) {
-      this.sendMessage = createBrokerSender((message, handle, callback) =>
+      const send = createBrokerSender((message, handle, callback) =>
         child.send(message, handle, { keepOpen: true }, callback),
       );
+      this.sendMessage = (message, handle, initiateSpawn) => {
+        const delivery = send(message, handle, initiateSpawn);
+        if (Buffer.isBuffer(message) || message.type !== "kill") {
+          return delivery;
+        }
+        return delivery.catch((error: unknown) => {
+          fail(toErrorObject(error, "Spawn broker signal delivery failed"));
+          throw error;
+        });
+      };
     }
     this.refreshNativeReference();
   }

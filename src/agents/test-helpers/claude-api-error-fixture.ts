@@ -13,7 +13,6 @@ export function createClaudeApiErrorFixture() {
 
   return {
     message: CLAUDE_API_ERROR_MESSAGE,
-    apiError,
     jsonl: [
       JSON.stringify({ type: "system", subtype: "init", session_id: "session-api-error" }),
       JSON.stringify({

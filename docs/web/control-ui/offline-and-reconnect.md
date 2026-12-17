@@ -578,15 +578,16 @@ over a silently dead link. A connected, visible tab checks once a second. After
 two advertised heartbeat intervals of inbound silence (60 seconds by default),
 or about five seconds with an outbound request and no response, it sends a
 read-only `health` request without active integration probing. A local request
-timeout does not cancel this check. Only a reply to that probe, including a
-Gateway error, confirms the round trip. Ticks and replies to other requests
-do not retire an outstanding probe.
+timeout does not cancel this check. A reply to the probe, including a Gateway
+error, confirms the round trip. So does a reply to the tab's latest request
+if the tab sent it on the same connection after the check began. Ticks and
+replies to older requests do not count.
 
 The browser uses a 10-second probe window, or three times the last measured
 probe round trip on a slower connection (up to the idle heartbeat window when
 that window is longer than 10 seconds). If the first probe hasn't answered
 halfway through, the browser sends one confirmation. Either probe can answer.
-After one more window without either reply, the browser replaces the socket
+After one more window without a confirmed round trip, the browser replaces the socket
 without waiting for the WebSocket closing handshake.
 Hidden tabs do not probe; a suspended tab can still reconnect on wake after
 two advertised heartbeat intervals of silence.
@@ -715,6 +716,10 @@ chat stops receiving updates during a run, it checks the run status on the
 same connection. While the Gateway confirms that run is still active, the chat
 does not download the transcript again. Otherwise, it checks for a saved reply
 without resending your message or requiring a page reload.
+
+After a rewind, the chat removes a reply only when a complete history read confirms
+it no longer belongs to the conversation. If the Gateway returns only part of the
+history, the chat keeps the reply and any earlier pages you loaded.
 
 Transient history and live-subscription reads retry with backoff while their
 conversation and connection remain current. The bottom-left connection indicator

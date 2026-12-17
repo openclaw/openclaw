@@ -9,7 +9,6 @@ import type { SqliteMigrationObservation } from "../../scripts/e2e/lib/upgrade-s
 import { installSqliteMigrationObserver } from "../../scripts/e2e/lib/upgrade-survivor/sqlite-migration-observer.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
-// Loading-boundary test: static owner imports would capture native APIs before instrumentation.
 const observer = installSqliteMigrationObserver();
 await observer.qualifyNativeBindings().catch((error: unknown) => {
   writeMigrationFailure(error, { stage: "native-bindings" });
@@ -141,9 +140,7 @@ beforeEach(() => {
     if (fixtureBulkStep === "unsupported") {
       try {
         args[0].createTagStore();
-      } catch {
-        // Deliberately caught: observation must still fail and retain its evidence.
-      }
+      } catch {}
     }
     const assertMigration = args[6];
     args[6] = () =>
@@ -183,20 +180,22 @@ async function migrate(bulk: FixtureStep | undefined, baseline: number, schemaSq
           VALUES ('test',1,'{"type":"message","message":{"role":"user","content":"retained"}}',1);
         ANALYZE;`);
     }
-    // Lease admission is outside SQL observation; the real migration retains that lease throughout.
     let observation: SqliteMigrationObservation;
     try {
       ({ observation } = await withAgentDatabaseMaintenanceLease(options, async (maintenance) => {
         const scope = createOpenClawDatabaseMaintenanceScope({
           schemaMaintenance: true,
-          // The lease's own storage retains its independent custody, like Doctor's root lock.
           assertOwnerCurrent: () =>
             runOutsideOpenClawDatabaseMaintenanceScope(() => maintenance.assertOwned()),
         });
         try {
           return await scope.run(() =>
             observer.observe(() =>
-              migrateOpenClawAgentDatabaseForMaintenance({ ...options, pathname }, maintenance),
+              // Doctor requests the check; automatic migrations no longer scan.
+              migrateOpenClawAgentDatabaseForMaintenance(
+                { ...options, pathname, integrityCheck: "quick" },
+                maintenance,
+              ),
             ),
           );
         } finally {

@@ -17,12 +17,15 @@ export type ModelAuthStatusProfile = Pick<
   logoutSupported?: boolean;
   externallyManaged?: boolean;
   source?: "config" | "external" | "inherited" | "saved";
+  configuredForProvider?: true;
   displayName?: string;
   planLabel?: string;
   renameSupported?: true;
   nameManagedByConfig?: true;
   email?: string;
   lastUsedAt?: number;
+  reconnectRequired?: true;
+  shared?: true;
   cooldownUntil?: number;
   cooldownReason?: string;
   cooldownClassification?: string;
@@ -77,9 +80,23 @@ export type ModelProviderCapability = {
   loginOptions?: import("../../plugins/provider-login-options.js").ProviderLoginOption[];
 };
 
+export type PersonalModelAccountStatus = {
+  profileId: string;
+  reconnectUnavailable?: true;
+  reconnect?: {
+    provider: string;
+    displayName: string;
+    account?: string;
+    lastUsedAt?: number;
+    type: ModelAuthStatusProfile["type"];
+  };
+};
+
 export type ModelAuthStatusResult = {
   ts: number;
   providers: ModelAuthStatusProvider[];
+  personalAccounts?: PersonalModelAccountStatus[];
+  personalExpiryAt?: number;
   usageRefreshAt?: number;
   unavailable?: {
     code: "PREPARED_MODEL_AUTH_UNAVAILABLE";
