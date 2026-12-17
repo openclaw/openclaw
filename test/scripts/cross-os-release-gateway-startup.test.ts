@@ -218,6 +218,7 @@ it.each([0, 1, null])(
     const logPrefix = join(rootDir, "gateway");
     try {
       const result = exerciseManagedGatewayLifecycle({
+        candidateTgz: join(rootDir, "unused.tgz"),
         lane,
         cliPath: "C:\\fixture\\openclaw.exe",
         env: {},
@@ -257,6 +258,84 @@ it.each([0, 1, null])(
       vi.mocked(spawnSync).mockReset();
       pidProbe.mockRestore();
       vi.useRealTimers();
+      platform.mockRestore();
+    }
+  },
+);
+
+it.each([true, false])(
+  "captures Windows evidence without retrying a refused restart (lease readable: %s)",
+  async (readable) => {
+    const rootDir = tempDirs.make("cross-os-restart-refused-");
+    const lane = makeReleaseLane(rootDir, { name: "installer-fresh", gatewayPort: 18789 });
+    const candidateTgz = join(rootDir, "candidate.tgz");
+    writeFileSync(candidateTgz, "fixture");
+    const logPrefix = join(rootDir, "gateway");
+    const platform = mockProcessPlatform("win32");
+    const commands: string[][] = [];
+    vi.mocked(spawn).mockImplementation((_command, args) => {
+      const argv = Array.isArray(args) ? args : [];
+      commands.push(argv);
+      const { child, finish } = makeChild();
+      queueMicrotask(() => {
+        if (argv.includes("--help")) {
+          emit(child.stdout, "--require-rpc");
+        } else if (argv[1] === "restart") {
+          finish(1, "ownership refused");
+          return;
+        } else if (argv.includes("--no-probe")) {
+          emit(
+            child.stdout,
+            JSON.stringify({
+              service: {
+                runtime: { pid: 42, state: "Running", status: "running", lastRunResult: "0" },
+                command: "private",
+              },
+            }),
+          );
+        } else if (argv[1] === "recover-lock") {
+          if (!readable) {
+            finish(1, "private inspection failure");
+            return;
+          }
+          emit(
+            child.stdout,
+            JSON.stringify({
+              holders: [
+                "SQLite Gateway owner lease: holder 43 at private, last renewed 2 s ago. Stop the holder before retrying.",
+              ],
+              confirmation: "private",
+            }),
+          );
+        }
+        finish(0);
+      });
+      return child;
+    });
+    try {
+      await expect(
+        exerciseManagedGatewayLifecycle({
+          lane,
+          cliPath: "C:\\fixture\\openclaw.exe",
+          env: {},
+          logPrefix,
+          candidateTgz,
+        }),
+      ).rejects.toThrow("ownership refused");
+      const report = readFileSync(`${logPrefix}-restart-evidence.json`, "utf8");
+      expect(report).not.toContain("private");
+      expect(JSON.parse(report)).toMatchObject({
+        candidateSha256: "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+        service: { pid: 42, state: "Running", status: "running", lastRunResult: 0 },
+        holders: readable ? [{ kind: "lease", pid: 43, ageSeconds: 2 }] : null,
+      });
+      expect(commands.slice(commands.findIndex((args) => args[1] === "restart"))).toEqual([
+        ["gateway", "restart"],
+        ["gateway", "status", "--json", "--no-probe"],
+        ["gateway", "recover-lock", "--json"],
+      ]);
+    } finally {
+      vi.mocked(spawn).mockReset();
       platform.mockRestore();
     }
   },

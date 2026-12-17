@@ -674,6 +674,7 @@ export async function runInstallerFreshSuite(
 
     if (usesManagedGateway) {
       await exerciseManagedGatewayLifecycle({
+        candidateTgz: params.build.candidateTgz,
         lane,
         cliPath: freshShell.cliPath,
         env,
