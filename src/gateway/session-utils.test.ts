@@ -1372,6 +1372,41 @@ describe("session list selected model display", () => {
 });
 
 describe("deriveSessionTitle", () => {
+  test.each([
+    { accountId: "alerts", threadId: 77, visible: false },
+    { accountId: undefined, threadId: 77, visible: false },
+    { accountId: "work", threadId: 78, visible: false },
+    { accountId: "work", threadId: 77, visible: true },
+    { accountId: undefined, threadId: undefined, visible: true },
+  ])("checks legacy topic ownership for $accountId / $threadId", async ({ accountId, threadId, visible }) => {
+    const delivery = normalizeSessionDeliveryState({
+      context: { channel: "telegram", to: "telegram:42001", accountId: "work", threadId: 77 },
+    });
+    if (delivery.kind !== "external") {
+      throw new Error("Missing private thread delivery");
+    }
+    // Set origin after normalization to represent incomplete pre-upgrade rows.
+    const legacy = makeSession("legacy-title", {
+      chatType: "direct",
+      topicName: "Outlook",
+      displayName: "Outlook",
+      delivery: {
+        ...delivery,
+        origin: { provider: "telegram", chatType: "direct", to: "telegram:42001", accountId, threadId, label: "Outlook" },
+      },
+    });
+    const key = "agent:main:main";
+    const { sessions: [row] } = await listSessions(mainAgentConfig, { [key]: legacy }, { includeDerivedTitles: true });
+    expect(row?.key).toBe(key);
+    expect.soft(row.displayName).toBe(visible ? "Outlook" : undefined);
+    expect.soft(row.derivedTitle).toBe(visible ? "Outlook" : undefined);
+    expect.soft(deriveSessionTitle(legacy, "new conversation")).toBe(visible ? "Outlook" : "New conversation");
+    expect.soft(needsSessionRowFallbackTitle({ ...legacy, titleFallbackReady: true })).toBe(!visible);
+    if (!visible) {
+      expect(deriveSessionTitle({ ...legacy, displayName: "Local" })).toBe("Local");
+    }
+  });
+
   test.each(["other account", "unknown owner"])(
     "excludes inactive topic mirrors from derived rows for %s",
     async (owner) => {

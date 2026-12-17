@@ -78,7 +78,7 @@ export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEnt
   if (parseAgentSessionKey(key)?.rest.startsWith("dashboard:")) {
     return undefined;
   }
-  const originLabel = origin?.label;
+  const originLabel = isGroupSession ? origin?.label : resolveSessionDeliveryDisplayName(entry, origin?.label);
   const originIsRouteIdentity = isRouteIdentityOriginLabel(originLabel, origin?.from);
   const originIsGenericGroupFallback =
     channel === "imessage" &&

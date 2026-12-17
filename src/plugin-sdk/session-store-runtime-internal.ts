@@ -171,7 +171,8 @@ export function projectPluginSessionEntryPatch(
   const patch = projectPublicSessionEntryPatch(fields);
   if (
     !snapshot ||
-    !Object.hasOwn(patch, "topicName") ||
+    (!Object.hasOwn(patch, "topicName") &&
+      (!Object.hasOwn(patch, "topicNameSource") || patch.topicNameSource === snapshot.source)) ||
     (snapshot.name !== undefined &&
       patch.topicName === snapshot.name &&
       patch.topicNameSource === snapshot.source)

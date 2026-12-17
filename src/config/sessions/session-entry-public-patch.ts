@@ -120,7 +120,15 @@ export function preserveGenerationPrivateFields(
       : {}),
     ...sameSessionPrivateFields(persistedEntry),
     ...(keepTitle
-      ? { topicName, topicNameRoute, topicNameSource, displayName: presentation.displayName }
+      ? {
+          topicName,
+          topicNameRoute,
+          displayName: presentation.displayName,
+          // An unchanged snapshot cannot undo a newer source-only edit.
+          ...(scopedSnapshot || !Object.hasOwn(publicPatch, "topicNameSource")
+            ? { topicNameSource }
+            : {}),
+        }
       : {}),
   };
   if (editScopedTitle) {
