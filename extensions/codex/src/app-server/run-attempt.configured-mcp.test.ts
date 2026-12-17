@@ -2,6 +2,7 @@ import "./run-attempt.configured-mcp.test-support.js";
 import { getEventListeners } from "node:events";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import type { ToolGrantOptions } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { openFileBackedSessionManagerForTest } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
@@ -40,7 +41,7 @@ function createMcpParams(toolsAllow?: string[]) {
 }
 
 async function startMcpAttempt(
-  params: ReturnType<typeof createMcpParams>,
+  params: ReturnType<typeof createMcpParams> & ToolGrantOptions,
   options?: Parameters<typeof runCodexAppServerAttempt>[1],
 ) {
   const harness = createStartedThreadHarness();

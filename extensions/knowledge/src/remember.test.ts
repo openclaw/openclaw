@@ -253,6 +253,23 @@ it.each([
   },
 );
 
+it("asks for the source capitalization when a quoted passage starts mid-sentence", async () => {
+  const f = await fixture();
+  const message = "Please remember that my preferred color is green.";
+  const context = withUserMessage(f.owner, message);
+  const input = {
+    attribution: "User",
+    excerpt: "My preferred color is green.",
+    items: [{ kind: "preference", text: "Preferred color is green." }],
+  } satisfies RememberInput;
+  await expect(f.service.remember(input, context)).rejects.toThrow(/preserving capitalization/);
+  const saved = await f.service.remember(
+    { ...input, excerpt: "my preferred color is green." },
+    context,
+  );
+  expect(saved.items[0]?.status).toBe("inserted");
+});
+
 it("remember links a claim to a uniquely matching page and cites the retained excerpt", async () => {
   const f = await fixture();
   const project = await f.page("Garden Pilot", { aliases: ["pilot"] });

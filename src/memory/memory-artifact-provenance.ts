@@ -17,21 +17,24 @@ import { MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES } from "../agents/workspace-bootstra
 import { isMissingPathError, readErrorCause } from "../infra/errors.js";
 import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { enqueueKeyedTask } from "../plugin-sdk/keyed-async-queue.js";
+import { isArtifactPreservingStateRead } from "../state/artifact-preserving-state-reads.js";
 import {
   isCuratedMemoryArtifactPath,
   normalizeMemoryArtifactRelativePath,
 } from "./memory-artifact-path.js";
 import {
+  inspectMemoryArtifactProvenance,
+  listMemoryArtifactProvenanceForInspection,
+} from "./memory-artifact-provenance-inspection.js";
+import {
   normalizeStoredProvenance,
+  memoryArtifactProvenanceForHash as provenanceForHash,
   prepareLegacyMemoryArtifactSnapshot,
   allocateMemoryArtifactObservationSequence,
-  isMemoryArtifactObservationCurrent,
   readMemoryArtifactHostRecoverySequence,
   prepareMemoryArtifactHostProvenanceRetirement,
   openMemoryArtifactProvenanceStore as openStore,
   resourceWorkspaceKey,
-  resolveMemoryArtifactQuarantineScope,
-  toMemoryArtifactProvenanceObservation,
   toPublicProvenance,
   type MemoryArtifactOriginClass,
   type MemoryArtifactProvenance,
@@ -316,75 +319,6 @@ async function reserveMemoryArtifactWrite(
   };
 }
 
-function provenanceForHash(
-  stored: StoredMemoryArtifactProvenance,
-  currentHash: string | null | undefined,
-  recoverySequence = -1,
-): MemoryArtifactProvenanceObservation | undefined {
-  if ((stored.pendingWrite || stored.inheritedQuarantines) && currentHash === null) {
-    return undefined;
-  }
-  let inheritedMatch: MemoryArtifactProvenanceObservation | undefined;
-  for (const inherited of stored.inheritedQuarantines ?? []) {
-    if (!isMemoryArtifactObservationCurrent(inherited, recoverySequence)) {
-      continue;
-    }
-    if (inherited.pendingBeforeHash !== undefined && currentHash === inherited.pendingBeforeHash) {
-      continue;
-    }
-    const scope = resolveMemoryArtifactQuarantineScope(inherited, stored.relativePath, true);
-    if (
-      inherited.pendingBeforeHash !== undefined ||
-      scope === "path" ||
-      currentHash === inherited.fileHash
-    ) {
-      const matched = {
-        ...toMemoryArtifactProvenanceObservation(inherited),
-        quarantineMatchScope: scope,
-        ...(currentHash ? { fileHash: currentHash } : {}),
-      };
-      if (scope === "path") {
-        return matched;
-      }
-      inheritedMatch ??= matched;
-    }
-  }
-  const own = (() => {
-    if (stored.pendingWrite && currentHash === stored.pendingWrite.beforeHash) {
-      const previous = stored.pendingWrite.previous;
-      return previous && isMemoryArtifactObservationCurrent(previous, recoverySequence)
-        ? previous
-        : undefined;
-    }
-    if (
-      stored.ownProvenanceAbsent ||
-      !isMemoryArtifactObservationCurrent(stored, recoverySequence)
-    ) {
-      return undefined;
-    }
-    if (stored.pendingWrite && stored.originClass === "untrusted" && currentHash) {
-      return { ...stored, fileHash: currentHash };
-    }
-    if (
-      resolveMemoryArtifactQuarantineScope(stored, stored.relativePath) === "hash" &&
-      currentHash &&
-      currentHash !== stored.fileHash
-    ) {
-      return undefined;
-    }
-    return stored;
-  })();
-  const matched = own && {
-    ...toMemoryArtifactProvenanceObservation(own),
-    ...(own.originClass === "untrusted"
-      ? {
-          quarantineMatchScope: resolveMemoryArtifactQuarantineScope(own, stored.relativePath),
-        }
-      : {}),
-  };
-  return matched?.quarantineMatchScope === "path" ? matched : (inheritedMatch ?? matched);
-}
-
 export async function recordCuratedMemoryArtifactRewrite(
   params: {
     workspaceDir: string;
@@ -562,6 +496,9 @@ export async function readMemoryArtifactProvenanceObservation(
     fileHash?: string;
   } & MemoryArtifactResource,
 ): Promise<MemoryArtifactProvenanceObservation | undefined> {
+  if (isArtifactPreservingStateRead()) {
+    return inspectMemoryArtifactProvenance(params);
+  }
   const address = await resolveAddress(params);
   if (!address) {
     return undefined;
@@ -603,6 +540,9 @@ export async function listMemoryArtifactProvenance(
     workspaceDir: string;
   } & MemoryArtifactResource,
 ): Promise<Array<{ relativePath: string; provenance: MemoryArtifactProvenance }>> {
+  if (isArtifactPreservingStateRead()) {
+    return listMemoryArtifactProvenanceForInspection(params);
+  }
   const resourceId = await resolveResourceId(params);
   if (resourceId === null) {
     await prepareAgentWorkspaceMemoryHostResources(params.workspaceDir);

@@ -59,12 +59,16 @@ export const buildKnowledgeMemoryPrompt: Prompt = (params) => {
   }
   if (tools.has("knowledge_correct")) {
     lines.push(
-      "When the user explicitly replaces a saved claim, including lifting a hold, use knowledge-correct: identify the exact claim for the same task and subject, then use knowledge_correct with its current revision/hash. For a plain source statement, replacement {kind:'claim',userExcerpt} saves the user's exact words and keeps only the prior kind and subject links. Use a full replacement for beliefs, deadlines, owners or other structured fields; a date-only occurrence change can use occurred_at. Ask if the target is ambiguous.",
+      "When the user explicitly replaces a saved fact, such as changing an assignment or preference or lifting a hold, use knowledge-correct. For each change, find the currently active claim for that subject and task, even if it replaced an earlier claim. Verify its ID, revision and hash, then use knowledge_correct. If you cannot verify one match, ask which claim they mean. Do not save a second claim. For a plain statement, copy the new words directly from the message into replacement {kind:'claim',userExcerpt}, preserving capitalization even on the first letter. If the quote is rejected, recopy it and retry the correction. This keeps the prior kind and subject links. Use a full replacement for beliefs or structured fields such as owners and deadlines; a date-only change can use occurred_at.",
+    );
+  } else if (tools.has("knowledge_remember")) {
+    lines.push(
+      "If the user replaces a saved fact and the replacement still needs to be written, explain that direct correction is unavailable. Do not save a second claim.",
     );
   }
   if (tools.has("knowledge_supersede")) {
     lines.push(
-      "If the lift or other replacement is already saved, retire only the exact hold it ends with knowledge_supersede, using both claims' current revisions and hashes. A shared subject page is required but does not by itself identify the target.",
+      "If the replacement is already saved, use knowledge_supersede to retire the exact active claim it replaces, using both claims' current revisions and hashes. A shared subject page is required but does not by itself identify the target.",
     );
   }
   // A prior verified read can supply revision and vault details even if this turn cannot fetch them.
@@ -78,7 +82,7 @@ export const buildKnowledgeMemoryPrompt: Prompt = (params) => {
   }
   if (tools.has("knowledge_remember")) {
     lines.push(
-      `Save new claims with knowledge_remember before your final reply: one call shaped knowledge_remember({ attribution, excerpt, items: [{ kind: "fact" | "preference" | "decision" | "commitment" | "event" | "belief", text, subject?, about?, occurred_at? }] }): one attribution identifying the source of the words (speaker name for the active user message, including steering; file locator with workspace filePath or retained source ID and inclusive start_line/end_line for a file), one shared excerpt copied unchanged from that source, one item per fact supported by that passage, subject the exact page title or alias when you know it (otherwise omit it; one named entity page is inferred), and about naming what the new claim concerns in your own words. For a known event, use occurred_at at the source’s precision. Resolve relative timing against the source date. Only new information takes this fast path, with no prior lookup or page needed. For an explicit replacement, correct the saved claim or explain why it is still current. Omit requestId for ordinary new saves. If acceptance is uncertain, retry with the original requestId and identical input. Skip guesses, secrets, and anything marked ‘don’t save.’ ${pages ? "Record your own conclusions on pages instead (below)." : "Skip your own inference."} Recording a commitment does not execute it.`,
+      `For a genuinely new fact, use knowledge_remember before your final reply: one call shaped knowledge_remember({ attribution, excerpt, items: [{ kind: "fact" | "preference" | "decision" | "commitment" | "event" | "belief", text, subject?, about?, occurred_at? }] }): one attribution identifying the source of the words (speaker name for the active user message, including steering; file locator with workspace filePath or retained source ID and inclusive start_line/end_line for a file), one continuous excerpt copied from that source with its original capitalization, one item per fact supported by that passage, subject the exact page title or alias when you know it (otherwise omit it; one named entity page is inferred), and about naming what the new claim concerns in your own words. For a known event, use occurred_at at the source’s precision. Resolve relative timing against the source date. New facts need no prior lookup or page. Omit requestId for ordinary new saves. If acceptance is uncertain, retry with the original requestId and identical input. Skip guesses, secrets, and anything marked ‘don’t save.’ ${pages ? "Record your own conclusions on pages instead (below)." : "Skip your own inference."} Recording a commitment does not execute it.`,
     );
   }
   const repoKey =
