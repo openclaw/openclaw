@@ -70,7 +70,9 @@ export function preserveGenerationPrivateFields(
   const copiedTitle =
     scopedSnapshot && publicPatch.topicName && publicPatch.displayName === publicPatch.topicName;
   const presentation =
-    !copiedTitle && Object.hasOwn(publicPatch, "displayName") && publicPatch.displayName !== persistedEntry.displayName
+    !copiedTitle &&
+    Object.hasOwn(publicPatch, "displayName") &&
+    publicPatch.displayName !== persistedEntry.displayName
       ? { ...persistedEntry, displayName: publicPatch.displayName }
       : persistedEntry;
   const writesTitle = Object.hasOwn(publicPatch, "topicName");
@@ -91,7 +93,9 @@ export function preserveGenerationPrivateFields(
       ? { lifecycleRevision: persistedEntry.lifecycleRevision }
       : {}),
     ...sameSessionPrivateFields(persistedEntry),
-    ...(keepTitle ? { topicName, topicNameRoute, topicNameSource, displayName: presentation.displayName } : {}),
+    ...(keepTitle
+      ? { topicName, topicNameRoute, topicNameSource, displayName: presentation.displayName }
+      : {}),
     ...(editTitle
       ? {
           topicNameSource: publicPatch.topicName ? publicPatch.topicNameSource : undefined,
