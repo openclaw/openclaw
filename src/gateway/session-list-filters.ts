@@ -23,7 +23,11 @@ import {
   normalizeSessionSearchLiteral,
   normalizeSessionSearchTitleFromLiteral,
 } from "../shared/session-search-text.js";
-import type { SessionActivityPulse, SessionOwnerFacetIdentity } from "../shared/session-types.js";
+import type {
+  SessionActivityPulse,
+  SessionAgentActivity,
+  SessionOwnerFacetIdentity,
+} from "../shared/session-types.js";
 import { deriveSessionUnread } from "../shared/session-unread.js";
 import { readPreparedGatewayModelCatalogMetadata } from "./server-model-catalog-view.js";
 import {
@@ -71,6 +75,7 @@ export type SessionListFilteredEntries = {
   ownerFacet: SessionOwnerFacetIdentity[];
   ownerSessionCounts?: SessionOwnerSessionCount[];
   unreadAgentIds?: string[];
+  agentActivity?: SessionsListResult["agentActivity"];
   ownerSessionProfiles?: ReadonlyMap<string, string>;
   people?: SessionsListResult["people"];
   peopleCandidates?: ReadonlyMap<string, NonNullable<SessionsListResult["people"]>[number]>;
@@ -99,6 +104,7 @@ export type SessionListFilterParams = {
   personalPinRank?: SessionPinRank;
   personalPins?: ReadonlyMap<string, number>;
   getTarget: SessionListTargetLookup;
+  agentReplyFor?: (key: string) => SessionAgentActivity["reply"];
   getModelFacts?: SessionListModelFactsLookup;
   modelSearchMayMatch?: (search: string) => boolean;
   modelCatalog?: SessionListModelCatalog | ModelCatalogEntry[];
@@ -223,6 +229,25 @@ function createActivityPulse(opts: SessionsListParams): SessionActivityPulse | u
   };
 }
 
+export function addAgentActivity(
+  activity: Map<string, SessionAgentActivity>,
+  agentId: string,
+  reply?: SessionAgentActivity["reply"],
+  workingKey?: string,
+) {
+  if (!reply && !workingKey) {
+    return;
+  }
+  const item = activity.get(agentId) ?? { agentId };
+  if (reply && (!item.reply || reply.timestamp > item.reply.timestamp)) {
+    item.reply = reply;
+  }
+  if (workingKey) {
+    (item.activeKeys ??= []).push(workingKey);
+  }
+  activity.set(agentId, item);
+}
+
 export function filterSessionEntries(
   params: SessionListFilterParams,
   window?: { offset: number; limit?: number; ownerLimit: number },
@@ -246,6 +271,9 @@ export function filterSessionEntries(
   let totalCount = 0;
   const ownerEntries: SessionEntryPair[] = [];
   const ownerFacet = new Map<string, SessionOwnerFacetIdentity>();
+  const agentActivity = opts.includeAgentActivity
+    ? new Map<string, SessionAgentActivity>()
+    : undefined;
   const unread = opts.unreadAgentsOnly ? new Set<string>() : undefined;
   const ownerSessionCounts = opts.includeOwnerSessionCounts
     ? new Map<string, SessionOwnerSessionCount>()
@@ -723,6 +751,14 @@ export function filterSessionEntries(
       ownerSessionProfiles!.set(key, profileId);
       ownerSessionCounts.set(profileId, counts);
     }
+    if (agentActivity && entry.archivedAt === undefined) {
+      addAgentActivity(
+        agentActivity,
+        target.agentId,
+        selection.isSystem || selection.isSubagent ? undefined : params.agentReplyFor?.(key),
+        opts.activeOnly ? storeKey : undefined,
+      );
+    }
     if (activityPulse) {
       const agentId = target.agentId;
       activityPulse.sessions += 1;
@@ -784,6 +820,7 @@ export function filterSessionEntries(
     ownerEntries,
     totalCount,
     ownerFacet: sortSessionOwnerFacet(ownerFacet),
+    ...(agentActivity ? { agentActivity: [...agentActivity.values()] } : {}),
     ...(unread ? { unreadAgentIds: [...unread].toSorted() } : {}),
     ...(ownerSessionCounts
       ? {

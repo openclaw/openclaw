@@ -26,6 +26,70 @@ export function getAgentRunRegistryState(): AgentRunRegistryState {
   return registryState;
 }
 
+export function collectAgentRunRegistryMetrics() {
+  const metrics = (registryState.metrics ??= {
+    subscribers: 0,
+    startedAt: performance.now(),
+    installs: 0,
+    replacements: 0,
+    clears: 0,
+    sweeps: 0,
+  });
+  metrics.subscribers++;
+  let stopped = false;
+  return {
+    read: () => {
+      if (stopped) {
+        return undefined;
+      }
+      const { contexts, owners, queuedRunContextLeases } = registryState;
+      let claims = 0;
+      let deferred = 0;
+      let queuedLeases = 0;
+      const now = performance.now();
+      let oldest = now;
+      for (const [runId, owner] of owners) {
+        claims += owner.claimIds.size;
+        if (
+          owner.clearRequested &&
+          owner.claimIds.size &&
+          contexts.get(runId)?.lifecycleGeneration === owner.lifecycleGeneration
+        ) {
+          deferred++;
+          oldest = Math.min(
+            oldest,
+            Math.max(metrics.startedAt, owner.clearRequestedAt ?? metrics.startedAt),
+          );
+        }
+      }
+      if (queuedRunContextLeases) {
+        for (const context of contexts.values()) {
+          queuedLeases += queuedRunContextLeases.get(context) ?? 0;
+        }
+      }
+      return {
+        contexts: contexts.size,
+        claims,
+        queuedLeases,
+        deferred,
+        oldestDeferredSeconds: (now - oldest) / 1000,
+        installs: metrics.installs,
+        replacements: metrics.replacements,
+        clears: metrics.clears,
+        sweeps: metrics.sweeps,
+      };
+    },
+    stop: () => {
+      if (!stopped) {
+        stopped = true;
+        if (--metrics.subscribers === 0) {
+          registryState.metrics = undefined;
+        }
+      }
+    },
+  };
+}
+
 export function storeRunContext(
   runId: string,
   context: AgentRunContext,
@@ -41,6 +105,12 @@ export function storeRunContext(
   context.reactivelyRefreshedAccounts = undefined;
   context.registeredAt ??= Date.now();
   registryState.contexts.set(runId, context);
+  if (registryState.metrics) {
+    registryState.metrics.installs++;
+    if (predecessor) {
+      registryState.metrics.replacements++;
+    }
+  }
   recordAgentEventRouting(runId, context, predecessor);
 }
 
