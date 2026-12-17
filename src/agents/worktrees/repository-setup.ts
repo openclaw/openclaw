@@ -17,6 +17,7 @@ import { selectWarmWorktree, isWarmWorktreeClean } from "./checkout-pool.js";
 import { resolveWorktreeSourceProfile } from "./checkout-profiles.js";
 import { addManagedWorktree, prepareManagedWorktreeTemplate } from "./checkout.js";
 import { commandError, worktreePathExists } from "./git.js";
+import { importSessionWorktreeBase, resolveSessionBranchRepository } from "./local-source.js";
 import { timeWorktreePreparationPhase } from "./preparation-timing.js";
 import { provisionIncludedFiles } from "./provisioned-files.js";
 import type { ResolvedRepository } from "./repository-paths.js";
@@ -143,10 +144,25 @@ export async function materializeRepositoryWorktree(
   params.commitGuard?.();
   await requireAllocationSpace(params, env, worktreePath, repository);
   params.commitGuard?.();
-  const base = await timeWorktreePreparationPhase("base", () =>
-    resolveWorktreeCreationBase(repository.repoRoot, params),
+  const { source } = repository;
+  const base = await timeWorktreePreparationPhase("base", async () =>
+    resolveWorktreeCreationBase(
+      source
+        ? ((await resolveSessionBranchRepository(
+            env,
+            async () => source.repoRoot,
+            params.baseRef,
+          )) ?? source.repoRoot)
+        : repository.repoRoot,
+      params,
+    ),
   );
   await reserveCheckout();
+  const operand = source
+    ? await timeWorktreePreparationPhase("baseHydration", () =>
+        importSessionWorktreeBase({ ...repository, source }, base, params),
+      )
+    : base.gitOperand;
   params.onProgress?.("checkout");
   let gitBytes = 0;
   const provisionedBytes =
@@ -180,7 +196,7 @@ export async function materializeRepositoryWorktree(
     runRepositorySetup ? Math.max(WORKTREE_SETUP_HEADROOM_BYTES, gitBytes + provisionedBytes) : 0;
   params.signal?.throwIfAborted();
   params.commitGuard?.();
-  const gitBase = params.profiles?.length ? base.commit : base.gitOperand;
+  const gitBase = params.profiles?.length ? base.commit : operand;
   const addCheckout = async () => {
     const sourceProfile = params.profiles?.length
       ? await resolveWorktreeSourceProfile(repository.repoRoot, gitBase, params.profiles, {

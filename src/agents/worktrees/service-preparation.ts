@@ -31,6 +31,7 @@ import {
   requireGit,
   runGit,
 } from "./git.js";
+import { isWorktreeRepositoryForSource } from "./local-source.js";
 import { appendWorktreeIdSuffix, validateName } from "./name.js";
 import {
   admitWorktreeCreation,
@@ -93,13 +94,21 @@ export async function prepareWorktreeRepository(
   return repository;
 }
 
-export async function readWorktreeGitInventory(repoRoot: string, suppliedName?: string) {
-  const [branches, worktrees] = await Promise.all([
-    requireGit(repoRoot, ["for-each-ref", "--format=%(refname)", "refs/heads/openclaw/"]),
+export async function readWorktreeGitInventory(
+  repoRoot: string,
+  suppliedName?: string,
+  pairedRepoRoot?: string,
+) {
+  const branchArgs = ["for-each-ref", "--format=%(refname)", "refs/heads/openclaw/"];
+  const [branches, pairedBranches, worktrees] = await Promise.all([
+    requireGit(repoRoot, branchArgs),
+    // Names stay unique across the user's repository, where sessions see their branch, and its
+    // backing repository, whichever one this checkout uses.
+    pairedRepoRoot ? requireGit(pairedRepoRoot, branchArgs) : "",
     suppliedName === undefined ? readGitWorktreePathInventory(repoRoot) : undefined,
   ]);
   return {
-    branches: new Set(branches.split("\n")),
+    branches: new Set(`${branches}\n${pairedBranches}`.split("\n")),
     paths: worktrees,
   };
 }
@@ -616,7 +625,16 @@ async function createOwnedWorktree<T>(
     if (existing && (await worktreePathExists(existing.path))) {
       return await withWorktreeSource(params, async (current) => {
         const validated = await rebindLiveWorktreeRepository(env, existing, current);
-        assertOwnerWorktreeReuse(validated, current, repository.repoRoot);
+        // A worktree created before the backing repository stays in the user's repository; one
+        // created in it stays there after the sandbox policy changes.
+        const sourceRoot = repository.source?.repoRoot ?? repository.repoRoot;
+        assertOwnerWorktreeReuse(validated, current, [
+          repository.repoRoot,
+          sourceRoot,
+          ...((await isWorktreeRepositoryForSource(env, validated.repoRoot, sourceRoot))
+            ? [validated.repoRoot]
+            : []),
+        ]);
         current.commitGuard?.();
         return { record: validated, materialized: false };
       });

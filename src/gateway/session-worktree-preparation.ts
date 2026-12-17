@@ -31,6 +31,10 @@ import {
 } from "../agents/worktrees/errors.js";
 import { insideGitCheckout } from "../agents/worktrees/git.js";
 import {
+  isWorktreeRepositoryForSource,
+  resolveSessionBranchRepository,
+} from "../agents/worktrees/local-source.js";
+import {
   captureWorktreeRegistryReadGuard,
   readRegistryWorktree,
   readSessionWorktreeBinding,
@@ -107,7 +111,13 @@ export async function resolveSessionWorktreeBase(
   commitGuard?: () => void,
 ): Promise<Result<string, ErrorShape>> {
   try {
-    return ok((await resolveWorktreeBase(workspace, baseRef, signal, commitGuard)).commit);
+    const root =
+      (await resolveSessionBranchRepository(
+        process.env,
+        async () => (await resolveRepositoryPaths(workspace)).canonicalRoot,
+        baseRef,
+      )) ?? workspace;
+    return ok((await resolveWorktreeBase(root, baseRef, signal, commitGuard)).commit);
   } catch (error) {
     commitGuard?.();
     return err(
@@ -186,7 +196,11 @@ export async function prepareSessionWorktree(params: {
       commitGuard?.();
       const filesystem = await captureWorkspaceFilesystemEvidence(workspace);
       const root = filesystem.canonical;
-      if (!source || source.ownerKind !== "session" || source.repoRoot !== root) {
+      if (
+        !source ||
+        source.ownerKind !== "session" ||
+        !(await isWorktreeRepositoryForSource(env, source.repoRoot, root))
+      ) {
         throw new SessionWorktreeSourceChangedError(
           "Accepted managed source is no longer available",
         );
@@ -209,7 +223,8 @@ export async function prepareSessionWorktree(params: {
                 kind: "source-record",
                 id: source.id,
                 ownerId: source.ownerId,
-                repoRoot: root,
+                // A Gateway-owned backing repository is recorded instead of the folder.
+                repoRoot: source.repoRoot,
                 repoFingerprint: source.repoFingerprint,
               },
             ],
@@ -291,7 +306,10 @@ export async function prepareSessionWorktree(params: {
       } catch {}
     }
     if (existing && existingDirectory) {
-      if (repository && existing.repoRoot !== repository.canonicalRoot) {
+      if (
+        repository &&
+        !(await isWorktreeRepositoryForSource(env, existing.repoRoot, repository.canonicalRoot))
+      ) {
         return invalidSessionRequest("session worktree belongs to a different repository");
       }
       if (

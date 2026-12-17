@@ -427,6 +427,7 @@ src/agents/worktrees/checkout-git-config.ts
 src/agents/worktrees/checkout-inputs.ts
 src/agents/worktrees/checkout-materialize.ts
 src/agents/worktrees/checkout-policy-key.ts
+src/agents/worktrees/checkout-policy.ts
 src/agents/worktrees/checkout-pool.ts
 src/agents/worktrees/checkout.ts
 src/agents/worktrees/errors.ts
@@ -440,6 +441,7 @@ src/agents/worktrees/git-lock.ts
 src/agents/worktrees/git-path-inventory.ts
 src/agents/worktrees/git-worktree-operations.runtime.ts
 src/agents/worktrees/git.ts
+src/agents/worktrees/local-source.ts
 src/agents/worktrees/name.ts
 src/agents/worktrees/object-hydration.ts
 src/agents/worktrees/owner.ts

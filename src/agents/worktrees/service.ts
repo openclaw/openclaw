@@ -25,6 +25,11 @@ import {
 import { createWorktreeGcPrefilter, lockState, unlockWorktree } from "./git-lock.js";
 import { createWorktreeGitMaintenance } from "./git-maintenance.js";
 import { worktreePathExists } from "./git.js";
+import {
+  collectUnusedLocalWorktreeSources,
+  existingLocalWorktreeSourceBacking,
+  selectSessionWorktreeRepository,
+} from "./local-source.js";
 import { validateName } from "./name.js";
 import {
   admitWorktreeCreation,
@@ -223,36 +228,53 @@ export class ManagedWorktreeService {
     return withManagedWorktreeOwnerGit(params, () =>
       withWorktreePreparationTiming("managed", () =>
         withWorktreeRunEnd(this.env, async () => {
-          const repository = await prepareWorktreeRepository(params, this.env);
-          const outcome = await withWorktreeBasePreparation(repository, async (prepareBase) =>
-            createWithWorktreeAllocation(
-              { ...params, env: this.env },
-              async (guard, publication) =>
-                await withWorktreeSources(this.env, async (retainRepository) => {
-                  const retainSources = await retainRepository({ ...params, ...guard, repository });
-                  const gitInventory = await readWorktreeGitInventory(
-                    repository.repoRoot,
-                    params.name,
-                  );
-                  const owned = { ...params, ...guard, retainSources, prepareBase, gitInventory };
-                  const creation = await reserveOwnedWorktree(
-                    owned,
-                    repository,
-                    this.env,
-                    (current, name, slots) =>
-                      this.reserveForRepository(
-                        owned,
-                        current,
-                        repository,
-                        name,
-                        publication,
-                        slots,
-                      ),
-                  );
-                  return typeof creation === "function" ? await creation() : creation;
-                }),
-              (record) => this.rollbackPreparation(record, params.withRollback),
-            ),
+          const repository = await selectSessionWorktreeRepository({
+            env: this.env,
+            config: (this.getConfig ?? getRuntimeConfig)(),
+            source: await prepareWorktreeRepository(params, this.env),
+            ownerKind: params.ownerKind,
+            baseRef: params.baseRef,
+            commitGuard: params.commitGuard,
+          });
+          const outcome = await withWorktreeBasePreparation(
+            repository.source ?? repository,
+            async (prepareBase) =>
+              createWithWorktreeAllocation(
+                { ...params, env: this.env },
+                async (guard, publication) =>
+                  await withWorktreeSources(this.env, async (retainRepository) => {
+                    const retainSources = await retainRepository({
+                      ...params,
+                      ...guard,
+                      repository: repository.source ?? repository,
+                    });
+                    const gitInventory = await readWorktreeGitInventory(
+                      repository.repoRoot,
+                      params.name,
+                      repository.source?.repoRoot ??
+                        (params.ownerKind === "session"
+                          ? await existingLocalWorktreeSourceBacking(this.env, repository.repoRoot)
+                          : undefined),
+                    );
+                    const owned = { ...params, ...guard, retainSources, prepareBase, gitInventory };
+                    const creation = await reserveOwnedWorktree(
+                      owned,
+                      repository,
+                      this.env,
+                      (current, name, slots) =>
+                        this.reserveForRepository(
+                          owned,
+                          current,
+                          repository,
+                          name,
+                          publication,
+                          slots,
+                        ),
+                    );
+                    return typeof creation === "function" ? await creation() : creation;
+                  }),
+                (record) => this.rollbackPreparation(record, params.withRollback),
+              ),
           );
           return { ...outcome, sourceRoot: repository.sourceRoot };
         }),
@@ -412,7 +434,8 @@ export class ManagedWorktreeService {
     const collision = slots.find(
       ({ record, state }) =>
         (params.name &&
-          record.repoFingerprint === repository.fingerprint &&
+          (record.repoFingerprint === repository.fingerprint ||
+            record.repoFingerprint === repository.source?.fingerprint) &&
           record.name === params.name) ||
         (state === "pending" && params.ownerId && worktreeOwnerMatches(record, params)),
     );
@@ -428,8 +451,12 @@ export class ManagedWorktreeService {
       );
     }
     const suppliedName = params.name === undefined ? undefined : validateName(params.name);
+    // Worktrees created before the backing repository stay bound to the user's repository.
     const existing = suppliedName
-      ? await findWorktreeByName(this.env, repository.fingerprint, suppliedName)
+      ? ((await findWorktreeByName(this.env, repository.fingerprint, suppliedName)) ??
+        (repository.source
+          ? await findWorktreeByName(this.env, repository.source.fingerprint, suppliedName)
+          : undefined))
       : undefined;
     if (existing && params.profiles?.length) {
       throw new Error("Source profiles require a new worktree; choose an unused --name.");
@@ -1026,6 +1053,17 @@ export class ManagedWorktreeService {
       assertCurrent();
       if (!params.deferArtifacts) {
         await this.collectArtifactsInto(params, records, progress, now);
+      }
+      try {
+        await collectUnusedLocalWorktreeSources({
+          env: this.env,
+          now,
+          signal: params.signal,
+          commitGuard: assertCurrent,
+        });
+      } catch (error) {
+        assertCurrent();
+        progress.error("orphans", error);
       }
       try {
         await reapWorktreeRunLeases(this.env, leases.staleScopes, assertCurrent);

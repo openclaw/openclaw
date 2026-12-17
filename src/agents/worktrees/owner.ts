@@ -109,9 +109,9 @@ export async function admitWorktreeCreation(
 export function assertOwnerWorktreeReuse(
   record: ManagedWorktreeRecord,
   params: Pick<CreateManagedWorktreeParams, "ownerKind" | "ownerId" | "baseRef">,
-  repoRoot: string,
+  repoRoots: readonly string[],
 ): void {
-  if (record.repoRoot !== repoRoot) {
+  if (!repoRoots.includes(record.repoRoot)) {
     throw new Error(
       `worktree owner ${params.ownerKind ?? "manual"} ${params.ownerId} is already bound to another repository`,
     );
