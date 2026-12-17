@@ -8,6 +8,7 @@ import { getTrackedWorkerLifecycleSnapshot } from "../../infra/worker-cpu.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawAgentDatabaseWrite } from "../../state/openclaw-agent-db-write.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
+import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { loadSqliteTrajectoryRuntimeEvents } from "../../trajectory/runtime-store.sqlite.js";
 import {
@@ -32,6 +33,74 @@ import {
 import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
 
 afterEach(() => vi.restoreAllMocks());
+
+it("lets a foreground write pass a cold batch waiting for the same writer", async () =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const fixture = await createSessionColdStorageFixture(state.statePath("archive-order.sqlite"));
+    const expected = fixture.snapshot();
+    const writerScope = { ...fixture.scope, sessionId: currentId };
+    const trace = createTrajectoryEvent({
+      type: "archive-interleave",
+      sessionId: currentId,
+      seq: 0,
+    });
+    trace.sessionKey = writerScope.sessionKey;
+    const order: string[] = [];
+    const original = archiveWorkers.runSqliteTranscriptArchiveWorkerOperation;
+    vi.spyOn(archiveWorkers, "runSqliteTranscriptArchiveWorkerOperation").mockImplementation(
+      (params) => {
+        if (
+          params.expectedMessageType !== "reclaimed" ||
+          params.diagnostics?.kind !== "cold-batch"
+        ) {
+          return original(params);
+        }
+        return original({
+          ...params,
+          withWriteAdmission: async (run, diagnostics, operation) => {
+            if (order.length > 0) {
+              return params.withWriteAdmission(run, diagnostics, operation);
+            }
+            const entered = createDeferredCore();
+            const release = createDeferredCore();
+            const held = runOpenClawAgentWorkerWrite(fixture.options, async () => {
+              entered.resolve();
+              await release.promise;
+            });
+            await entered.promise;
+            const archive = params.withWriteAdmission(
+              async (refusal) => {
+                order.push("archive");
+                await run(refusal);
+              },
+              diagnostics,
+              operation,
+            );
+            const foreground = withOpenClawAgentDatabaseWrite(
+              fixture.options,
+              () => {
+                order.push("foreground");
+                appendSqliteTrajectoryRuntimeEvents(writerScope, [trace]);
+              },
+              fixture.database(),
+            );
+            release.resolve();
+            await Promise.all([held, archive, foreground]);
+          },
+        });
+      },
+    );
+    const result = await runSessionColdStorageMaintenance({
+      config: maintenanceConfig(fixture.options.path),
+    });
+    expect(order).toEqual(["foreground", "archive"]);
+    expect(result.archivedTranscripts).toBe(1);
+    await restoreSessionColdTranscript(fixture.scope);
+    expect(fixture.snapshot()).toEqual(expected);
+    expect((await loadSqliteTrajectoryRuntimeEvents(writerScope)).map((row) => row.type)).toEqual([
+      "archive-interleave",
+    ]);
+  }));
 
 it("bounds restore reservations and lets a foreground writer finish before hot publication", async () =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {
