@@ -243,6 +243,9 @@ export function copyPluginSourceFile(
             ? {
                 ...hashPluginSourceDescriptor(copied.fd),
                 sourceIdentity: pluginSourceStatIdentity(admitted),
+                capturedIdentity: pluginSourceStatIdentity(
+                  fs.fstatSync(copied.fd, { bigint: true }),
+                ),
               }
             : undefined;
         }
@@ -262,6 +265,7 @@ export function copyPluginSourceFile(
           ? {
               ...hashPluginSourceDescriptor(copied.fd),
               sourceIdentity: pluginSourceStatIdentity(admitted, copied.sourceIdentity),
+              capturedIdentity: pluginSourceStatIdentity(fs.fstatSync(copied.fd, { bigint: true })),
             }
           : undefined;
       } catch (error) {

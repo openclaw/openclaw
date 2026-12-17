@@ -114,7 +114,8 @@ export function createNativeWorkerResource(
             directory: source.directory,
             managedRoot: source.managedRoot,
           },
-          copiedBytes: step.value,
+          copiedBytes: step.value.copiedBytes,
+          capturedIdentities: step.value.capturedIdentities,
         };
       } catch (error) {
         try {

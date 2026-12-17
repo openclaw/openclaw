@@ -5,6 +5,10 @@ import * as fsSafe from "@openclaw/fs-safe/advanced";
 import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import {
+  createPluginGenerationMetrics,
+  withPluginGenerationMetrics,
+} from "./plugin-generation-metrics.js";
 import { createPluginGenerationReceipt } from "./plugin-generation-receipt.js";
 import { copyPluginSourceFile, pluginSourceStatIdentity } from "./plugin-source-file.js";
 
@@ -33,6 +37,7 @@ it("copies small files through owned descriptors with the same bytes, identity a
     contentHash: createHash("sha256").update(bytes).digest("hex"),
     sizeBytes: bytes.length,
     sourceIdentity: pluginSourceStatIdentity(admitted),
+    capturedIdentity: pluginSourceStatIdentity(fs.lstatSync(target, { bigint: true })),
   });
   expect(fs.statSync(target).ino).not.toBe(fs.statSync(source).ino);
   if (process.platform !== "win32") {
@@ -97,6 +102,32 @@ it.each(["capture", "receipt"])(
     expect(nativeDescriptors.size).toBe(0);
   },
 );
+
+it("admits an unchanged copy by identity and rereads a copy changed after hashing", () => {
+  const { root, target, copy } = fixture();
+  const content = copy()!;
+  const record = (receipt: ReturnType<typeof createPluginGenerationReceipt>) =>
+    receipt.file({
+      target,
+      boundary: root,
+      sizeBytes: content.sizeBytes,
+      native: false,
+      onContent() {},
+      prepared: content,
+    });
+  const first = createPluginGenerationReceipt();
+  record(first);
+  const prepared = first.finish();
+  const metrics = createPluginGenerationMetrics();
+  const unchanged = createPluginGenerationReceipt(prepared);
+  record(unchanged);
+  expect(withPluginGenerationMetrics(metrics, () => unchanged.finish())).toEqual(prepared);
+  expect(metrics.receiptFileReads).toBe(0);
+  fs.writeFileSync(target, "tampered");
+  const changed = createPluginGenerationReceipt(prepared);
+  record(changed);
+  expect(() => changed.finish()).toThrow("Plugin source changed while preparing its reload");
+});
 
 it("refuses source growth during the bounded transfer", () => {
   const { source, copy } = fixture();

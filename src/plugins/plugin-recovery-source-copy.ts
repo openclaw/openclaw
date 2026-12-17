@@ -11,12 +11,16 @@ import type {
   PluginNativeNamespaceFact,
 } from "./plugin-source-admission.types.js";
 import type { pluginSourceCaptureDirectory } from "./plugin-source-capture-context.js";
+import { pluginSourceStatIdentity } from "./plugin-source-file.js";
+import type { PluginCapturedSourceFact } from "./plugin-source-verification.js";
 
 export type PluginRecoveryCopyInput = {
   rootDir: string;
   boundaryRoot: string;
   references?: ReadonlyMap<string, PluginNativeArtifactFact>;
   namespaces?: ReadonlyMap<string, PluginNativeNamespaceFact>;
+  /** Hashed files keyed relative to boundaryRoot; their copies inherit stat-verified trust. */
+  files?: ReadonlyMap<string, PluginCapturedSourceFact>;
   measureBytes: boolean;
 };
 export type PluginRecoveryCaptureInput = PluginRecoveryCopyInput & {
@@ -26,7 +30,11 @@ export type PluginRecoveryCaptureInput = PluginRecoveryCopyInput & {
 export function* copyPluginRecoveryFiles(
   input: PluginRecoveryCopyInput,
   directory: string,
-): Generator<Parameters<typeof fs.cpSync>, number, void> {
+): Generator<
+  Parameters<typeof fs.cpSync>,
+  { copiedBytes: number; capturedIdentities: Map<string, string> },
+  void
+> {
   const { rootDir, boundaryRoot, references, namespaces } = input;
   const fileReferenceTargets = new Map<string, PluginNativeArtifactFact>();
   let copiedBytes = 0;
@@ -74,5 +82,26 @@ export function* copyPluginRecoveryFiles(
   for (const [target, fact] of fileReferenceTargets) {
     assertReference(target, fact, namespaces!.get(fact.namespace)!);
   }
-  return copiedBytes;
+  // A copy of a file still at the identity it was hashed at carries those bytes; the receipt
+  // checks the copy's identity instead of rereading it.
+  const capturedIdentities = new Map<string, string>();
+  for (const [file, fact] of input.files ?? []) {
+    const copied = fs.lstatSync(path.join(directory, file), {
+      bigint: true,
+      throwIfNoEntry: false,
+    });
+    const source = fs.lstatSync(path.join(boundaryRoot, file), {
+      bigint: true,
+      throwIfNoEntry: false,
+    });
+    if (
+      copied?.isFile() &&
+      source &&
+      fact.capturedIdentity !== undefined &&
+      pluginSourceStatIdentity(source) === fact.capturedIdentity
+    ) {
+      capturedIdentities.set(file, pluginSourceStatIdentity(copied));
+    }
+  }
+  return { copiedBytes, capturedIdentities };
 }

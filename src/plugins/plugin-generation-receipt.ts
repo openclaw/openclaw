@@ -1,4 +1,5 @@
 import { createHash, type Hash } from "node:crypto";
+import fs from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import {
   createRootFileOpenBatchSync,
@@ -6,7 +7,7 @@ import {
 } from "@openclaw/fs-safe/advanced";
 import { getPluginGenerationMetrics } from "./plugin-generation-metrics.js";
 import { drainPluginGenerationSteps } from "./plugin-generation-steps.js";
-import { hashPluginSourceFile } from "./plugin-source-file.js";
+import { hashPluginSourceFile, pluginSourceStatIdentity } from "./plugin-source-file.js";
 import type { PluginCapturedSourceFact as PluginSourceContent } from "./plugin-source-verification.js";
 
 type PluginGenerationReceipt = { signature: string; sourceDigest: string };
@@ -18,6 +19,16 @@ type PluginReceiptFile = {
   onContent: (fact: PluginSourceContent) => void;
   onSource?: (source: string) => void;
   content?: PluginSourceContent;
+};
+
+// Copies keep the identity of the descriptor their bytes were hashed through; an unchanged
+// pathname identity admits those bytes without rereading them.
+const isUnchangedCapture = (file: PluginReceiptFile, content: PluginSourceContent) => {
+  if (content.capturedIdentity === undefined || file.onSource) {
+    return false;
+  }
+  const stat = fs.lstatSync(file.target, { bigint: true, throwIfNoEntry: false });
+  return stat !== undefined && pluginSourceStatIdentity(stat) === content.capturedIdentity;
 };
 
 export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt) {
@@ -133,7 +144,11 @@ export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt
           for (const event of events.slice(offset, offset + 32)) {
             if (typeof event === "string") {
               receipt?.update(event);
-            } else if (receipt || !event.content || !event.native) {
+            } else if (
+              receipt ||
+              !event.content ||
+              (!event.native && !isUnchangedCapture(event, event.content))
+            ) {
               readContent(event, receipt, event.content, openFile);
             }
           }
