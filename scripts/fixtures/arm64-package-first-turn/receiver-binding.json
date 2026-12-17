@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "fixtureBase": "fe905175189ab55a4c744da1f2422b9bbed9c021",
-  "templateSha256": "53471b2daf802637c1d7a96506b5862722ed0a9e4c57abda492399d539b53bf4",
+  "templateSha256": "ce4cceeb844b3e4d5ce8633f67674f3cb9b5a9a08e7708330f3bd10a462399b5",
   "helperSha256": {
     "Dockerfile": "79b7a555cb91d26e12a1f9acd27364e72ca65b49ab44cedb4e4e641d73d0c708",
     "attest-installed.mjs": "51d9f9c0cc2baa5cfc9927745cfe32722b50d42a073c1a17fabb49b297b0a927",
@@ -24,18 +24,18 @@
   "candidate": {
     "schema": 1,
     "repository": "openclaw/openclaw",
-    "commit": "0e9c56d1fc86b656720ba6fc3aee06c7676536cb",
+    "commit": "57f9e967d670d73b3932d5863fc00fbf58b8dd6a",
     "version": "2026.12.13",
-    "tgzSha256": "5c703b30b2faaed0cbda83e032e3167cecaee97cdc4fbad7bfb38621dda4b55c",
+    "tgzSha256": "464c68abe207c575d4c0865a1d81d62e79a5dc42dbff134f73a9560f4a0c60a8",
     "producer": {
-      "runId": 49936227427,
+      "runId": 49959535785,
       "runAttempt": 1,
-      "artifactId": 17062673363,
-      "artifactName": "package-under-test-49936227427-1",
-      "artifactDigest": "sha256:04f9df5c30bfe02179e5da255b5611753286a3c0f86a118204c63113e624513d",
-      "artifactBytes": 154970071,
-      "url": "https://github.com/openclaw/openclaw/actions/runs/49936227427",
-      "toolingCommit": "0e9c56d1fc86b656720ba6fc3aee06c7676536cb",
+      "artifactId": 17073697706,
+      "artifactName": "package-under-test-49959535785-1",
+      "artifactDigest": "sha256:79d99c518577740d348fffb4a3dcc95d9b5296c81a9a96b374466f43b1470a89",
+      "artifactBytes": 155304542,
+      "url": "https://github.com/openclaw/openclaw/actions/runs/49959535785",
+      "toolingCommit": "38b79b8c5ab8c49d6f76ddb64ade59dbff49df6c",
       "packageFileName": "openclaw-current.tgz"
     },
     "requiredAncestors": [
@@ -46,7 +46,8 @@
       "96f801ec04d9ee392a91c74a353da2f2f5f9d321",
       "e621fb892f2929446dd4979213e6692d22028f52",
       "0f19bdea0c74b06011b7fbf6c7d4eddc1de00602",
-      "0e9c56d1fc86b656720ba6fc3aee06c7676536cb"
+      "0e9c56d1fc86b656720ba6fc3aee06c7676536cb",
+      "57f9e967d670d73b3932d5863fc00fbf58b8dd6a"
     ],
     "requiredFiles": [
       "dist/entry.js",
@@ -58,21 +59,20 @@
       "dist/infra/sqlite-readonly-location.worker.js"
     ],
     "comparison": {
-      "productPr": "https://github.com/openclaw/openclaw/pull/225370",
-      "additionalProductPr": "https://github.com/openclaw/openclaw/pull/225217",
-      "finalCommit": "0e9c56d1fc86b656720ba6fc3aee06c7676536cb",
-      "finalDelta": "The package source contains the merged manifest bridge and empty-scheduler worker changes after the six earlier fixes.",
-      "priorPackageCommit": "e621fb892f2929446dd4979213e6692d22028f52",
+      "productPr": "https://github.com/openclaw/openclaw/pull/225464",
+      "finalCommit": "57f9e967d670d73b3932d5863fc00fbf58b8dd6a",
+      "finalDelta": "The package source contains the merged lean Gateway boot-plugin advisory admission change after the eight earlier fixes.",
+      "priorPackageCommit": "0e9c56d1fc86b656720ba6fc3aee06c7676536cb",
       "limitation": "Intervening unrelated source changes prevent isolated performance attribution.",
       "fixtureBase": "fe905175189ab55a4c744da1f2422b9bbed9c021"
     }
   },
   "producerChecksumEvidence": {
-    "jobId": 153912324516,
-    "jobUrl": "https://github.com/openclaw/openclaw/actions/runs/49936227427/job/153912324516",
+    "jobId": 153991108520,
+    "jobUrl": "https://github.com/openclaw/openclaw/actions/runs/49959535785/job/153991108520",
     "step": "Summarize package candidate",
     "field": "PACKAGE_SHA256",
-    "logBytes": 1732303,
-    "logSha256": "4a90961f9532538d4dd7b9a4e1fb9ed7935d54507709e21e78e24f50ef29b8c1"
+    "logBytes": 1733087,
+    "logSha256": "025e9200986b76d0b64044bf832a23e9e6d93a847f28518d25aaef1e75dd22d0"
   }
 }

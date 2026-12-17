@@ -2302,7 +2302,7 @@ jobs:
 
   arm64_package_first_turn:
     name: Synthetic installed-package first turn (ARM64)
-    if: ${{ github.event_name == 'workflow_dispatch' && github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/bench/arm64-package-cumulative-20261217' && github.run_attempt == 1 && inputs.mode == 'arm64-package-first-turn' && inputs.target_ref == github.sha && inputs.live_openai_candidate != true && inputs.publish_reports != true }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/bench/arm64-package-lean-advisory-20261217' && github.run_attempt == 1 && inputs.mode == 'arm64-package-first-turn' && inputs.target_ref == github.sha && inputs.live_openai_candidate != true && inputs.publish_reports != true }}
     permissions:
       contents: read
       actions: read
@@ -2330,8 +2330,8 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 5
         with:
-          artifact-ids: "17062673363"
-          run-id: "49936227427"
+          artifact-ids: "17073697706"
+          run-id: "49959535785"
           github-token: ${{ github.token }}
           repository: openclaw/openclaw
           merge-multiple: true

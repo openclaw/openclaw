@@ -79,16 +79,20 @@ Only the external fixtures are bundled using installed esbuild 0.28.2 and
 ws 8.23.0. No bundled dependency source is committed.
 
 This candidate targets the exact merged package source
-`0e9c56d1fc86b656720ba6fc3aee06c7676536cb` after
-the manifest bridge change [#225370](https://github.com/openclaw/openclaw/pull/225370)
-and empty-scheduler worker release [#225217](https://github.com/openclaw/openclaw/pull/225217).
-All eight required fix commits are recorded in `candidate.json`. The 13 original
+`57f9e967d670d73b3932d5863fc00fbf58b8dd6a` after
+lean Gateway boot-plugin advisory admission [#225464](https://github.com/openclaw/openclaw/pull/225464).
+All nine required fix commits are recorded in `candidate.json`. The 13 original
 runtime/build/observer helpers remain byte-identical to signed
-`fe905175189ab55a4c744da1f2422b9bbed9c021`; the receiver admission is external to
-the measured workload. Intervening unrelated changes prevent this single run
-from isolating either fix's performance effect. Sampled command identities do
-not establish whether the maintenance child reached bridge materialization or
-whether the cron worker had started before the cutoff.
+`fe905175189ab55a4c744da1f2422b9bbed9c021`; the receiver and its tests remain
+byte-identical to signed `bce7a774fd0c1b5241e21d3c9f4d0eb93d76f2d8`.
+Receiver admission remains external to the measured workload.
+
+The preceding stock source `0e9c56d1fc86b656720ba6fc3aee06c7676536cb`
+failed the unchanged workload in [run 49939387635](https://github.com/openclaw/openclaw/actions/runs/49939387635).
+The new source is 66 commits and 506 changed paths beyond that package, including
+unrelated changes; this single run qualifies the cumulative product and cannot
+isolate this fix's performance effect. Sampled command identities do not establish
+exact advisory admission/release timing or the maintenance child's operation.
 
 The existing external sampler additionally retains the first positive command
 classification for each observed host PID and process birth: command enum `21`
