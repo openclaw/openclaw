@@ -151,7 +151,9 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
         const id = parseTelegramTopicImport(value, chatId, group?.username);
         if (!id || !allowed(id)) {
           throw new Error(
-            "Choose an enabled topic ID or a Telegram topic link from the selected chat. Check for deleted topics.",
+            direct
+              ? "Choose an enabled numeric topic ID from this private chat. Check for deleted topics."
+              : "Choose an enabled topic ID or a Telegram topic link from the selected chat. Check for deleted topics.",
           );
         }
         return { kind: direct ? "user" : "group", id: address(id), name };
@@ -186,9 +188,13 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
         action: "set",
         value: { displayUntil: now + NOTICE_DISPLAY_WINDOW_MS },
       });
-      return claim.status === "applied"
-        ? "OpenClaw can only list known Telegram topics. Send a command in a missing topic or use message thread import with its ID or link."
-        : undefined;
+      if (claim.status !== "applied") {
+        return undefined;
+      }
+      const guidance = inbox
+        ? "For a missing inbox conversation, check that this bot received a message there."
+        : `Send a command in a missing topic or use message thread import with its ${direct ? "numeric ID" : "ID or link"}.`;
+      return `OpenClaw can only list known Telegram topics. ${guidance}`;
     },
   };
 };
