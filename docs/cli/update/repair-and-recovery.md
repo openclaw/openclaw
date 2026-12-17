@@ -1453,19 +1453,20 @@ same volume a new device number. When the recorded device differs, cleanup accep
 the original stored beside the destination, or its interrupted `.cleanup-*` claim,
 as proof of a remount: it must be on the destination's current device with its
 recorded inode, modification time, and size, and the destination must keep its
-recorded inode. Cleanup then restamps the device in the existing manifest without
-recording a new fingerprint, so destinations written since the migration still
-qualify. A destination with a different inode always keeps its originals. Without
-remount proof, for example when the original is on another device, cleanup needs
-independent content evidence: it can re-verify a closed destination against a
+recorded inode. Cleanup then restamps the device without recording a new
+fingerprint, so destinations written since the migration still qualify. A
+destination with a different inode always keeps its originals; for historical
+originals with no update-run owner, the preview reports `protected` /
+`destination-replaced`. Without remount proof, cleanup needs independent content
+evidence: it can re-verify a closed destination against a
 producer-verified full original or an earlier verified destination fingerprint.
 That check restamps the device and records an optional `databaseIdentity.sha256`
 fingerprint. Older manifests remain readable. Scoped backups and destinations with
 data-bearing WAL or rollback journals cannot supply this full-image proof.
 If the contents differ or proof is unavailable, cleanup retains the originals
 with `destination-verification-failed` and names the device change. Run
-`openclaw doctor --fix` to check current state; Doctor does not automatically
-re-certify an old backup's destination identity. Preserve those originals for
+`openclaw doctor --fix` to check current state; Doctor does not re-certify an
+old backup's destination identity. Keep those originals for
 manual verification. If cleanup reports `Recovery destination
 database changed; preview cleanup again.`, stop those readers, preview again,
 and retry. Manual cleanup requires exclusive offline state ownership and never stops
