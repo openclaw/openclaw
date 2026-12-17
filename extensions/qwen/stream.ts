@@ -1,5 +1,10 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
-import { streamSimple } from "openclaw/plugin-sdk/llm";
+import {
+  clampThinkingLevel,
+  resolveOpenAIModelReasoningEfforts,
+  resolveOpenAIRequestReasoning,
+  streamSimple,
+} from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
   normalizeProviderId,
@@ -208,6 +213,39 @@ function patchTokenPlanGlmPayload(
   }
 }
 
+// Resolve configured effort once. Replacement payloads may choose another allowed
+// wire value but must not restore a disabled scalar or an excluded downgrade.
+function configuredGlm5Effort(model: Parameters<StreamFn>[0], level: QwenThinkingLevel) {
+  const efforts = resolveOpenAIModelReasoningEfforts({ compat: model.compat });
+  const map = model.thinkingLevelMap;
+  if (!efforts && !map && !asOptionalObjectRecord(model.compat)?.reasoningEffortMap) {
+    return undefined;
+  }
+  const logical = model.id === "glm-5" ? model : { ...model, id: "glm-5" };
+  const requested =
+    level && level !== "adaptive" && map?.[level] === null
+      ? clampThinkingLevel(logical, level)
+      : level;
+  const resolved = resolveOpenAIRequestReasoning(logical, requested);
+  const selected = normalizeQwenThinkingLevel(resolved.effort);
+  const excluded = (value: QwenThinkingLevel) =>
+    value && value !== "adaptive" && value !== selected && map?.[value] === null;
+  return {
+    selected,
+    enabled: resolved.thinkingEnabled,
+    constrain(payload: Record<string, unknown>, raw: unknown) {
+      const effort = payload.reasoning_effort;
+      if (
+        excluded(normalizeQwenThinkingLevel(raw)) ||
+        excluded(normalizeQwenThinkingLevel(effort)) ||
+        (efforts && (typeof effort !== "string" || !efforts.includes(effort)))
+      ) {
+        delete payload.reasoning_effort;
+      }
+    },
+  };
+}
+
 function readQwenThinkingFormatFromModel(
   model: Parameters<StreamFn>[0],
   sourceApi?: ProviderWrapStreamFnContext["sourceApi"],
@@ -349,9 +387,15 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
       ) {
         return underlying(model, context, options);
       }
-      const requestedThinkingLevel = resolveQwenThinkingLevel(thinkingLevel, options);
+      const level = resolveQwenThinkingLevel(thinkingLevel, options);
+      const glm5 =
+        tokenPlanContract?.family === "glm" && ctx.modelId === "glm-5"
+          ? configuredGlm5Effort(model, level)
+          : undefined;
+      const requestedThinkingLevel = glm5 ? glm5.selected : level;
       const requestedEnableThinking =
-        forceThinking || isOpenAICompatibleThinkingEnabled({ thinkingLevel, options });
+        glm5?.enabled ??
+        (forceThinking || isOpenAICompatibleThinkingEnabled({ thinkingLevel, options }));
       return underlying(model, context, {
         ...options,
         onPayload: wrapProviderPayloadHook(
@@ -425,6 +469,7 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
                     tokenPlanContract.supportsMax,
                   );
                 }
+                glm5?.constrain(payload, rawThinkingLevel);
               } else {
                 delete payload.thinking;
                 delete payload.reasoning_effort;
@@ -438,6 +483,11 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
             const payloadObj = asPayloadRecord(payload);
             if (payloadObj) {
               patchPayload({ payload: payloadObj, model, context, options });
+              if (glm5) {
+                payloadObj.enable_thinking = requestedEnableThinking;
+                patchTokenPlanGlmPayload(payloadObj, glm5.selected, requestedEnableThinking, false);
+                glm5.constrain(payloadObj, glm5.selected);
+              }
             }
           },
         ),

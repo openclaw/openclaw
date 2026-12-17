@@ -350,6 +350,89 @@ describe("Qwen streams", () => {
     );
   });
 
+  it.each(["glm-5"])(
+    "keeps %s thinking binary when the model disallows scalar effort",
+    async (id) => {
+      for (const compat of [
+        { supportsReasoningEffort: false },
+        { supportedReasoningEfforts: [] },
+      ]) {
+        const model = tokenPlanModel(id, { compat });
+        const capture = createAsyncPayloadCapture(model, "high", () => ({
+          reasoning_effort: "high",
+        }));
+        const enabled = { enable_thinking: true };
+        expect(
+          await capture(async (payload) => {
+            expect(payload).toEqual(enabled);
+            return { reasoning_effort: "max" };
+          }),
+        ).toEqual(enabled);
+        expect(captureProviderPayload(model, "off")).toEqual({ enable_thinking: false });
+      }
+    },
+  );
+
+  it.each([["glm-5", "high", "low"]] as const)(
+    "maps %s effort once across payload hooks",
+    async (id, requested, expected) => {
+      const map = { [requested]: expected, [expected]: requested };
+      for (const fields of [{ thinkingLevelMap: map }, { compat: { reasoningEffortMap: map } }]) {
+        const model = tokenPlanModel(id, fields);
+        const capture = createAsyncPayloadCapture(model, requested, () => ({}));
+        const mapped = { enable_thinking: true, reasoning_effort: expected };
+        expect(
+          await capture((payload) => {
+            expect(payload).toEqual(mapped);
+            return payload;
+          }),
+        ).toEqual(mapped);
+        expect(await capture(async () => ({}))).toEqual(mapped);
+      }
+    },
+  );
+
+  it("honors the declared GLM effort ladder and allowed caller replacements", async () => {
+    const model = tokenPlanModel("glm-5", {
+      compat: { supportedReasoningEfforts: ["low", "medium"] },
+    });
+    const capture = createAsyncPayloadCapture(model, "max", () => ({}));
+    expect(
+      await capture(async (payload) => {
+        expect(payload).toEqual({ enable_thinking: true, reasoning_effort: "medium" });
+        return { reasoning_effort: "low" };
+      }),
+    ).toEqual({ enable_thinking: true, reasoning_effort: "low" });
+  });
+
+  it.each(["glm-5"])("checks %s downgrade targets while preserving mapped aliases", async (id) => {
+    const model = tokenPlanModel(id, { thinkingLevelMap: { xhigh: null, max: "max" } });
+    const capture = createAsyncPayloadCapture(model, "high", () => ({}));
+    expect(await capture(async () => ({ reasoning_effort: "max" }))).toEqual({
+      enable_thinking: true,
+    });
+    const mapped = tokenPlanModel(id, { thinkingLevelMap: { high: "xhigh", xhigh: null } });
+    expect(captureProviderPayload(mapped, "high")).toEqual({
+      enable_thinking: true,
+      reasoning_effort: "xhigh",
+    });
+  });
+
+  it("uses the logical GLM-5 policy only on compatible Token Plan routes", () => {
+    const model = tokenPlanModel("proxy/physical", { compat: { supportsReasoningEffort: false } });
+    expect(captureProviderPayload(model, "high", {}, {}, "glm-5")).toEqual({
+      enable_thinking: true,
+    });
+    expect(captureProviderPayload(model, "high", {}, {}, "glm-5.1")).toEqual({
+      enable_thinking: true,
+      reasoning_effort: "high",
+    });
+    expect(wrap(tokenPlanModel("glm-5", { api: "anthropic-messages" }))).toBeUndefined();
+    expect(captureProviderPayload(tokenPlanModel("glm-5", { reasoning: false }), "high")).toEqual(
+      {},
+    );
+  });
+
   it("forces GLM tool streaming after caller hooks", () => {
     const tools = [{ type: "function", function: { name: "read", parameters: {} } }];
     const captured = captureProviderPayload(
