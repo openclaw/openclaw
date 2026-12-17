@@ -439,6 +439,57 @@ it("re-answers a durable callback after a new bot loses the prior admission stat
   }
 });
 
+it.each([
+  ["hello", false],
+  ["/status", false],
+  ["hello", true],
+  ["/status", true],
+] as const)(
+  "distinguishes a private reply from a topic with the same ID for %s with agent override %s",
+  async (text, override) => {
+    const binding = (agentId: string, id: string) => ({
+      agentId,
+      match: { channel: "telegram", peer: { kind: "direct" as const, id } },
+    });
+    const bot = await configuredBot(
+      {
+        ...openUnstreamed,
+        ...(override && { direct: { [chat.id]: { topics: { "77": { agentId: "support" } } } } }),
+      },
+      {
+        commands: { native: true },
+        agents: { ownership: "explicit", entries: { owner: {}, main: {}, ops: {}, support: {} } },
+        bindings: [
+          { agentId: "owner", match: { channel: "telegram", accountId: "default" } },
+          binding("main", String(chat.id)),
+          binding("ops", `${chat.id}:topic:77`),
+        ],
+      },
+    );
+    for (const topic of [false, true]) {
+      const message = commandMessage(text);
+      await handleMessage(bot, nextTelegramTestMessageId(), {
+        ...message,
+        entities: text.startsWith("/") ? message.entities : [],
+        message_thread_id: 77,
+        ...(topic
+          ? { is_topic_message: true as const }
+          : { reply_to_message: { ...messageBase, message_id: 77, text: "earlier" } }),
+      });
+    }
+    expect(
+      harness.replySpy.mock.calls.map(([ctx]) => [ctx.OriginatingTo, String(ctx.MessageThreadId)]),
+    ).toEqual([
+      [`telegram:${chat.id}`, "77"],
+      [`telegram:${chat.id}:topic:77`, "77"],
+    ]);
+    expect(harness.replySpy.mock.calls.map(([ctx]) => ctx.SessionKey)).toEqual([
+      override ? "agent:support:main" : "agent:main:main",
+      `agent:${override ? "support" : "ops"}:main:thread:${chat.id}:77`,
+    ]);
+  },
+);
+
 it("reloads native command routing bindings without recreating the registered bot", async () => {
   const config: OpenClawConfig = {
     commands: { native: true },

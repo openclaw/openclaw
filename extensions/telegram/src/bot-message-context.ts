@@ -30,7 +30,7 @@ import {
   buildTypingThreadParams,
   extractTelegramForumFlag,
   resolveTelegramForumFlag,
-  resolveTelegramBotHasTopicsEnabled,
+  resolveTelegramDmTopicMode,
   resolveTelegramMessageThreadSpec,
   resolveTelegramThreadSpec,
 } from "./bot/helpers.js";
@@ -40,8 +40,6 @@ import {
   resolveTelegramConversationRoute,
 } from "./conversation-route.js";
 import { enforceTelegramDmAccess } from "./dm-access.js";
-import { getTelegramAdoptedDmThreadId } from "./dm-topic-adopt.js";
-import { isTelegramForumServiceMessage } from "./forum-service-message.js";
 import { resolveTelegramForumTopicMetadata } from "./forum-topic-metadata.js";
 import { evaluateTelegramGroupBaseAccess } from "./group-access.js";
 import { resolveTelegramNativeCommandAdmission } from "./ingress.js";
@@ -155,18 +153,6 @@ export const buildTelegramMessageContext = async ({
       : undefined;
   const replyThreadId = threadSpec.id;
   const dmThreadId = threadSpec.scope === "dm" ? threadSpec.id : undefined;
-  const resolveTopicMetadata = async (threadId: number) => {
-    const scope = resolveTelegramTopicNameCacheScope({
-      cfg,
-      accountId: account.accountId,
-    });
-    return resolveTelegramForumTopicMetadata({
-      msg,
-      threadId,
-      scope,
-      observation: "observe",
-    });
-  };
   let topicName: string | undefined;
   let topicNameSource: TelegramTopicNameSource | undefined;
   let isBotOwnedThread = false;
@@ -181,7 +167,12 @@ export const buildTelegramMessageContext = async ({
     groupConfig,
     dmPolicy,
   });
+  const { isTopicMessage: isDmTopic, botHasTopicsEnabled } = resolveTelegramDmTopicMode(
+    primaryCtx.me,
+    msg,
+  );
   const conversationRoute = await resolveTelegramConversationRoute({
+    botHasTopicsEnabled,
     cfg,
     accountId: account.accountId,
     chatId,
@@ -192,6 +183,19 @@ export const buildTelegramMessageContext = async ({
   });
   const { bindingMode } = conversationRoute;
   let { route } = conversationRoute;
+  const resolveTopicMetadata = async (threadId: number) => {
+    const scope = resolveTelegramTopicNameCacheScope({
+      cfg,
+      accountId: account.accountId,
+      defaultAgentId: route.agentId,
+    });
+    return resolveTelegramForumTopicMetadata({
+      msg,
+      threadId,
+      scope,
+      observation: "observe",
+    });
+  };
   const isNamedAccountFallback =
     normalizeAccountId(route.accountId) !==
       normalizeAccountId(resolveDefaultTelegramAccountId(cfg)) && route.matchedBy === "default";
@@ -304,11 +308,6 @@ export const buildTelegramMessageContext = async ({
     return null;
   }
 
-  const isDmTopic =
-    threadSpec.scope === "dm" &&
-    (msg.is_topic_message === true ||
-      isTelegramForumServiceMessage(msg) ||
-      getTelegramAdoptedDmThreadId(msg) !== undefined);
   if (isForum && threadSpec.scope === "forum" && resolvedThreadId != null) {
     const topic = await resolveTopicMetadata(resolvedThreadId);
     topicName = topic.topicName;
@@ -320,7 +319,6 @@ export const buildTelegramMessageContext = async ({
     topicNameSource = topic.nameSource;
   }
 
-  const botHasTopicsEnabled = isDmTopic || resolveTelegramBotHasTopicsEnabled(primaryCtx.me);
   route = applyTelegramTargetSession({
     cfg,
     route,
@@ -435,8 +433,7 @@ export const buildTelegramMessageContext = async ({
     promptContext: senderMedia?.promptContext ?? promptContext,
     isForum,
     dmThreadId,
-    // Ordinary reply threads can carry a transport id without being private topics.
-    dmTopicId: botHasTopicsEnabled ? dmThreadId : undefined,
+    dmTopicId: isDmTopic ? dmThreadId : undefined,
     dmThreadHasOwnSession: hasTelegramDmThreadSession({
       bindingMode,
       dmThreadId,

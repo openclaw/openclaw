@@ -12,11 +12,17 @@ import {
 
 type TelegramThreadBindingStore = PluginStateKeyedStore<TelegramThreadBindingRecord, 2>;
 
-function openThreadBindingStore(runtime: TelegramRuntime, assertCurrent?: () => void): TelegramThreadBindingStore {
-  return runtime.state.openKeyedStoreV2<TelegramThreadBindingRecord>({
-    namespace: TELEGRAM_THREAD_BINDINGS_NAMESPACE,
-    maxEntries: TELEGRAM_THREAD_BINDINGS_MAX_ENTRIES,
-  }, assertCurrent && { assertCurrent });
+function openThreadBindingStore(
+  runtime: TelegramRuntime,
+  assertCurrent?: () => void,
+): TelegramThreadBindingStore {
+  return runtime.state.openKeyedStoreV2<TelegramThreadBindingRecord>(
+    {
+      namespace: TELEGRAM_THREAD_BINDINGS_NAMESPACE,
+      maxEntries: TELEGRAM_THREAD_BINDINGS_MAX_ENTRIES,
+    },
+    assertCurrent && { assertCurrent },
+  );
 }
 
 export async function selectStoredTelegramBindings(
@@ -54,8 +60,11 @@ export async function removeDeletedTopicBinding(
     operation: "delete",
     action: "delete",
   });
-  if (removed.status === "conflict" && removed.current.value &&
-      telegramBindingRevision(removed.current.value) === telegramBindingRevision(binding)) {
+  if (
+    removed.status === "conflict" &&
+    removed.current.value &&
+    telegramBindingRevision(removed.current.value) === telegramBindingRevision(binding)
+  ) {
     throw new Error("Telegram topic binding changed during cleanup");
   }
 }

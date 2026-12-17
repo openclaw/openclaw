@@ -47,6 +47,7 @@ import { isTelegramMediaKind } from "./message-cache-persistence.js";
 import { TELEGRAM_REPLY_CHAIN_MAX_DEPTH } from "./message-cache.js";
 import { resolveTelegramPromptMediaPath } from "./prompt-media-path.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
+import { isAutomaticTelegramTopicName } from "./topic-name-cache.js";
 
 type TelegramInboundContextPayload = BuiltChannelInboundEventContext & {
   From: string;
@@ -383,9 +384,16 @@ export async function buildTelegramInboundContextPayload(
         threadTitleFor: telegramPrivateTopicRoute(route.accountId, chatId, threadSpec),
       })
     : undefined;
-  const privateLabel = prior?.topicName
-    ? { ThreadLabel: prior.topicName, ThreadLabelSource: prior.topicNameSource }
-    : { ThreadLabel: topicName, ThreadLabelSource: topicNameSource };
+  // An accepted rename may have reached only the account's topic cache.
+  // Recover the name and its source together without displacing a saved manual title.
+  const recoverRename =
+    topicName &&
+    topicNameSource === "explicit" &&
+    isAutomaticTelegramTopicName(prior?.topicName, prior?.topicNameSource);
+  const privateLabel =
+    prior?.topicName && !recoverRename
+      ? { ThreadLabel: prior.topicName, ThreadLabelSource: prior.topicNameSource }
+      : { ThreadLabel: topicName, ThreadLabelSource: topicNameSource };
   const previousTimestamp = useSavedTitle
     ? prior?.updatedAt
     : await sessionRuntime.readSessionUpdatedAtAsync(scope);
@@ -562,6 +570,12 @@ export async function buildTelegramInboundContextPayload(
     },
     reply: {
       to: telegramTo,
+      // Keep the delivery chat stable. Only native topics qualify the
+      // origin consumed by delegated tools and the saved conversation.
+      originatingTo:
+        params.dmTopicId != null
+          ? `telegram:${buildTelegramConversationId({ chatId, thread: threadSpec })}`
+          : undefined,
       replyToId: replyHead?.messageId ?? visibleReplyTarget?.id,
       messageThreadId: threadSpec.id,
     },

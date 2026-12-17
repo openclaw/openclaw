@@ -126,7 +126,7 @@ export function createDraftState(params: TurnConfig): TelegramDraftStateSlice {
           ...(params.context.threadSpec.id !== undefined
             ? { messageThreadId: params.context.threadSpec.id }
             : {}),
-          successfulSendThread: params.context.threadSpec,
+          contextThread: params.context.threadSpec,
         });
       },
       warn: (message) =>

@@ -55,7 +55,9 @@ export type TelegramThreadBindingManager = {
 /** Bind cleanup to the captured generation, without persisting the session key in progress. */
 export function telegramBindingRevision(record: TelegramThreadBindingRecord) {
   const { accountId, conversationId, botUserId, boundAt, targetKind, targetSessionKey } = record;
-  return sha256Hex(JSON.stringify([accountId, conversationId, botUserId, boundAt, targetKind, targetSessionKey]));
+  return sha256Hex(
+    JSON.stringify([accountId, conversationId, botUserId, boundAt, targetKind, targetSessionKey]),
+  );
 }
 
 export function resolveStoredBindingKey(params: {
@@ -106,7 +108,11 @@ export function sanitizeStoredBinding(
     boundAt,
     lastActivityAt,
   };
-  if (entry?.botUserId !== undefined && Number.isSafeInteger(entry.botUserId) && entry.botUserId > 0) {
+  if (
+    entry?.botUserId !== undefined &&
+    Number.isSafeInteger(entry.botUserId) &&
+    entry.botUserId > 0
+  ) {
     record.botUserId = entry.botUserId;
   }
   if (typeof entry?.idleTimeoutMs === "number" && Number.isFinite(entry.idleTimeoutMs)) {

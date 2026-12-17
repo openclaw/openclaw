@@ -9,6 +9,7 @@ import {
 } from "../../routing/conversation-ref.js";
 import {
   deliveryContextFromSession,
+  sessionDeliveryChannel,
   sessionDeliveryOrigin,
 } from "../../utils/delivery-context.read.js";
 import { telegramDirectTopicPeerId } from "./telegram-general-topic-identity.js";
@@ -40,6 +41,37 @@ export function directThreadTitleRef(owner: Partial<DirectThreadTitleOwner>) {
   return peerId
     ? buildConversationRef({ channel, accountId, peerId, threadId, kind: "direct" })
     : undefined;
+}
+
+// Older private sessions can have a title before their first recorded origin.
+export function mayHavePrivateThreadTitle(entry: Pick<SessionEntry, "chatType" | "delivery">) {
+  const kind = entry.chatType ?? sessionDeliveryOrigin(entry)?.chatType;
+  return !kind || kind === "direct";
+}
+
+export function resolveSessionDeliveryDisplayName(
+  entry?: Pick<
+    SessionEntry,
+    "delivery" | "chatType" | "topicName" | "topicNameRoute" | "displayName"
+  >,
+  fallback = entry?.displayName,
+) {
+  const topicName = normalizeOptionalString(entry?.topicName);
+  if (!entry || !topicName || !mayHavePrivateThreadTitle(entry)) {
+    return fallback;
+  }
+  // Legacy rows may still have an inbound owner from before a delivery
+  // change. Use the same attribution as SDK reads, including unknown owners.
+  const privateTitle = supportsPrivateThreadTitles(sessionDeliveryChannel(entry));
+  const route = privateTitle ? deliveryThreadTitleRoute(entry.delivery) : undefined;
+  if (route && route === sessionThreadTitleRoute(entry)) {
+    return topicName;
+  }
+  // Both displayName and the origin label can mirror the previous title.
+  return (privateTitle || entry.topicNameRoute !== undefined) &&
+    normalizeOptionalString(fallback) === topicName
+    ? undefined
+    : fallback;
 }
 
 export function deliveryWithoutMirroredTitle(

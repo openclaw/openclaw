@@ -37,6 +37,10 @@ import {
 import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
 import { recordSentMessage, wasSentByBot } from "./sent-message-cache.js";
 import type * as SentMessageCache from "./sent-message-cache.js";
+import {
+  readTelegramTopicSnapshot,
+  resolveTelegramTopicNameCacheScope,
+} from "./topic-name-cache.js";
 
 describe("Telegram outbound history over HTTP and SQLite", () => {
   const fixture = useTelegramHttpFixture();
@@ -283,6 +287,47 @@ describe("Telegram outbound history over HTTP and SQLite", () => {
     expect(hasProviderObservedTelegramThreadBinding(await getCached("902", -100123), 77)).toBe(
       true,
     );
+  });
+
+  it.each([
+    { editMode: "text", isTopic: false },
+    { editMode: "caption", isTopic: false },
+    { editMode: "text", isTopic: true },
+    { editMode: "caption", isTopic: true },
+  ] as const)(
+    "requires private topic evidence for a $editMode edit (topic $isTopic)",
+    async ({ editMode, isTopic }) => {
+      const text = "edited private reply";
+      fixture.responseFor = () =>
+        providerMessage(123, text, {
+          message_thread_id: 77,
+          ...(isTopic ? { is_topic_message: true } : {}),
+          ...(editMode === "caption" ? { text: undefined, caption: text } : {}),
+        });
+      await editMessageTelegram("123", 902, text, { ...sendOptions(), editMode });
+      resetTelegramMessageCacheForTest();
+      const cached = await getCached("902");
+      expect(cached).toMatchObject({ threadId: "77", body: text });
+      expect(hasProviderObservedTelegramThreadBinding(cached, 77)).toBe(true);
+      const history = await cache().readHistory({
+        accountId: "default",
+        chatId: 123,
+        threadId: 77,
+        limit: 50,
+      });
+      expect(history.messages).toMatchObject([{ messageId: "902", body: text }]);
+      const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
+      const snapshot = await readTelegramTopicSnapshot("123", scope);
+      expect(Boolean(snapshot.get(77)?.observedAt)).toBe(isTopic);
+    },
+  );
+
+  it("discovers an independently targeted private topic when Telegram confirms its ID", async () => {
+    fixture.responseFor = () => providerMessage(123, "hello", { message_thread_id: 77 });
+    await sendMessageTelegram("123:topic:77", "hello", sendOptions());
+    const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
+    const snapshot = await readTelegramTopicSnapshot("123", scope);
+    expect(snapshot.get(77)?.observedAt).toEqual(expect.any(Number));
   });
 
   it("keeps an edited non-forum reply-chain message in unthreaded group history", async () => {

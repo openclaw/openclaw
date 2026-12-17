@@ -2,6 +2,7 @@ import type { ChannelDirectoryAdapter } from "openclaw/plugin-sdk/channel-contra
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
+import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import {
   configuredTopicIds,
   resolveTelegramDirectoryConfig,
@@ -56,12 +57,19 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   if (resolveTelegramScopedGroupConfig(config, chatId).groupConfig?.enabled === false) {
     throw new Error("This Telegram conversation is disabled for the selected account.");
   }
-  const kind = direct ? "dm" : await resolveTelegramGroupThreadKind({ cfg, accountId }, chatId);
+  const ownerAgentId = resolveTelegramAccountOwnerAgentId({
+    cfg,
+    accountId,
+    defaultAgentId: agentId,
+  });
+  const kind = direct
+    ? "dm"
+    : await resolveTelegramGroupThreadKind({ cfg, accountId }, chatId, ownerAgentId);
   if (!kind) {
     throw new Error("Select a Telegram forum or a private chat with topics.");
   }
   const inbox = kind === "direct-messages";
-  const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId });
+  const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, ownerAgentId });
   const progress = openTelegramTopicProgress(assertCurrent);
   const deleted = inbox
     ? new Set<number>()
@@ -72,21 +80,30 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
     resolveTelegramScopedGroupConfig(config, chatId, id).topicConfig?.enabled !== false;
   const address = (id: number) =>
     buildTelegramConversationId({ chatId, thread: { id, scope: kind } });
+  const sources = new Map<number, "binding" | "observed" | "configured">();
   function match(target: string, threadId?: string) {
     const conversationId = telegramTargetForAccount(target, accountId);
-    // Route ownership treats a separate ID on a group as a forum topic.
-    // Only an explicit inbox address can select the channel's direct messages.
-    const parsed = conversationId ? resolveTelegramConversationRef({ conversationId, threadId }) : null;
+    const separateId = parseStrictPositiveInteger(threadId);
+    // Private replies have delivery IDs too. A bare DM needs independent topic
+    // evidence, including legacy titles already registered on a previous page.
+    const useSeparateId =
+      !direct ||
+      (separateId !== undefined && (sources.has(separateId) || snapshot?.has(separateId)));
+    const parsed = conversationId
+      ? resolveTelegramConversationRef({
+          conversationId,
+          threadId: useSeparateId ? separateId : undefined,
+        })
+      : null;
     if (parsed?.chatId !== chatId || parsed.thread.scope !== kind) {
       return undefined;
     }
     const id = parsed.thread.id;
-    if (!id || (threadId && id !== parseStrictPositiveInteger(threadId))) {
+    if (!id || (threadId && id !== separateId)) {
       return undefined;
     }
     return allowed(id) ? id : undefined;
   }
-  const sources = new Map<number, "binding" | "observed" | "configured">();
   for (const id of configuredTopicIds(config, chatId)) {
     if (allowed(id)) {
       sources.set(id, "configured");
@@ -110,14 +127,15 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   for (const [id, topic] of snapshot ?? []) {
     if (topic.observedAt && allowed(id)) {
       sources.set(id, "observed");
-    } else if (direct && !topic.observedAt) {
+    } else if (direct && !topic.observedAt && !deleted.has(id)) {
       legacy.push(id);
     }
   }
   let onRegistered: (() => Promise<void>) | undefined;
   if (legacy.length) {
     const store = resolveStorePath(cfg.session?.store, { agentId });
-    const key = sha256Hex(`backfill.v1\0${scope}\0${chatId}\0${agentId}\0${store}`);
+    // Keep the original store and account key across the cache metadata upgrade.
+    const key = sha256Hex(`backfill.v1\0${scope.accountScope}\0${chatId}\0${agentId}\0${store}`);
     if (!(await progress.lookup(key))) {
       const enabled = legacy.filter(allowed);
       for (const id of enabled) {

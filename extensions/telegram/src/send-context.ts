@@ -14,7 +14,6 @@ import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { getOrCreateAccountThrottler, runAuthorizedTelegramRequest } from "./account-throttler.js";
-import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
 import { type ResolvedTelegramAccount, resolveTelegramAccount } from "./accounts.js";
 import { formatTelegramTransportDiagnostics, withTelegramApiErrorLogging } from "./api-logging.js";
 import { normalizeTelegramApiRoot } from "./api-root.js";
@@ -39,6 +38,7 @@ import {
   normalizeTelegramLookupTarget,
   TELEGRAM_INVALID_TOPIC_ID_MESSAGE,
 } from "./targets.js";
+import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
 
 export type TelegramApi = Bot["api"];
 export type TelegramApiOverride = Partial<TelegramApi>;
@@ -274,6 +274,7 @@ export async function withTelegramApiContext<T>(
     assertPlatformSendAuthorized?: () => void;
   },
   operation: (context: TelegramApiContext) => Promise<T>,
+  preparedOwnerAgentId?: string,
 ): Promise<T> {
   const cfg = requireRuntimeConfig(opts.cfg, "Telegram API context");
   const account = resolveTelegramAccount({
@@ -283,7 +284,9 @@ export async function withTelegramApiContext<T>(
   const token = resolveToken(opts.token, account);
   let ownerAgentId: string;
   try {
-    ownerAgentId = resolveTelegramAccountOwnerAgentId({ cfg, accountId: account.accountId });
+    ownerAgentId =
+      preparedOwnerAgentId ??
+      resolveTelegramAccountOwnerAgentId({ cfg, accountId: account.accountId });
   } catch (error) {
     throw new PlatformMessageNotDispatchedError(formatErrorMessage(error), {
       cause: error,

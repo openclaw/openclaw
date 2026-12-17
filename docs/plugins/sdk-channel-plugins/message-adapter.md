@@ -94,17 +94,25 @@ Use `actions.describeOperatorThreadActions` to report enabled administrator oper
 
 ### Selecting the thread account
 
-For each action that accepts a native thread parameter, register a parser
-in `threading.deliveryThreadIds`. Return the effective ID or `undefined`
-when absent. Follow transport precedence. A Telegram poll with
-`messageThreadId: 88` and `threadId: 77` goes to topic 88. Reject conflicting
-IDs for explicit controls like closing a forum topic.
+Use `threading.deliveryThreadIds` for delivery actions and explicit thread
+controls. A parser implies delivery unless a built-in policy takes precedence.
+OpenClaw skips parsers for `thread-create` and `topic-create` (parent chat)
+and for `thread-list` and `download-file` (no inheritance).
+
+Return the effective ID or `undefined`. A Telegram poll with
+`messageThreadId: 88` and `threadId: 77` targets topic 88. Reject conflicting
+IDs for explicit controls.
+
+Chat-scoped parsers can return a function that validates the resolved
+recipient and returns the ID. This requires `threading.resolveCurrentChannelId`
+and a single `to` target.
 
 If `threading.resolveCurrentChannelId` projects topic addresses, OpenClaw
 calls `threading.resolveAutoThreadId` before choosing a delivery account.
 The account ID can be unset. The inherited thread determines binding,
-policy and delivery. Set `topLevel: true` or `threadId: null` to suppress
-inheritance.
+policy and delivery, including scheduled posts. The directory lookup uses
+the original account. Posting limits apply to the selected sender and topic.
+Set `topLevel: true` or `threadId: null` to suppress inheritance.
 
 Creation uses the parent returned by
 `conversationBindings.resolveConversationRef`. An explicit account

@@ -60,6 +60,7 @@ type ResolveTelegramConversationRouteParams = {
   threadSpec: TelegramThreadSpec;
   senderId?: string | number | null;
   topicAgentId?: string | null;
+  botHasTopicsEnabled?: boolean;
 };
 
 const routeConfigs = new WeakMap<
@@ -171,7 +172,13 @@ function resolveTelegramAgentRoute(
 }
 
 function prepareTelegramConversationRoute(params: ResolveTelegramConversationRouteParams) {
-  const { route, peerId, conversationId } = resolveTelegramAgentRoute(params);
+  // A reply-chain ID can address delivery, but must not match a native topic
+  // binding. Explicit direct-chat routing policy still applies to the parent.
+  const replyChain =
+    params.threadSpec.scope === "dm" && params.threadSpec.id != null && !params.botHasTopicsEnabled;
+  const { route, peerId, conversationId } = resolveTelegramAgentRoute(
+    replyChain ? { ...params, threadSpec: { scope: "dm" } } : params,
+  );
   const configuredRoute = resolveConfiguredBindingRoute({
     cfg: params.cfg,
     route,

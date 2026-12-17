@@ -33,15 +33,15 @@ import {
   hydrateAttachmentParamsForAction,
   resolveAttachmentMediaPolicy,
 } from "../../infra/outbound/message-action-params.js";
+import { prepareMessageAgentBinding } from "../../infra/outbound/message-action-routing.js";
 import { actionHasTarget } from "../../infra/outbound/message-action-spec.js";
-import { resolveMessageAgentBinding } from "../../infra/outbound/message-agent-binding.js";
-import { resolveActionContextTarget } from "../../infra/outbound/outbound-policy.js";
 import {
   ensureOutboundSessionEntry,
   resolveOutboundSessionRoute,
 } from "../../infra/outbound/outbound-session.js";
 import { buildOutboundSessionContext } from "../../infra/outbound/session-context.js";
 import { maybeResolvePluginMessagingTarget } from "../../infra/outbound/target-normalization.js";
+import type { ResolvedMessagingTarget } from "../../infra/outbound/target-resolver.js";
 import { resolveOutboundTarget } from "../../infra/outbound/targets.js";
 import { getAgentScopedMediaLocalRoots } from "../../media/local-roots.js";
 import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
@@ -144,6 +144,8 @@ export const sendHandlers: GatewayRequestHandlers = {
       ? { ...trustedContext.messageActionAuthorization, toolContext: downstreamToolContext }
       : undefined;
     const sourceReplySessionKey = trustedContext.sourceReplySessionKey;
+    let actionParams = request.params;
+    let preparedThreadTarget: ResolvedMessagingTarget | undefined;
     await withMessageOperationRoute({
       context,
       prefix: "message.action",
@@ -209,6 +211,18 @@ export const sendHandlers: GatewayRequestHandlers = {
           return undefined;
         }
         const sendAgentId = agentId ?? sourceReplyOwner?.agentId;
+        // A thread address may require an account directory lookup before reservation.
+        if (request.action === "send") {
+          const agentAccessError = authorizeMessageActionSendAgent({
+            cfg,
+            client,
+            agentId: sendAgentId,
+          });
+          if (agentAccessError) {
+            respond(false, undefined, agentAccessError, { channel });
+            return undefined;
+          }
+        }
         const needsDefaultTarget =
           canonicalAction &&
           request.action === "send" &&
@@ -229,37 +243,52 @@ export const sendHandlers: GatewayRequestHandlers = {
           needsDefaultTarget,
         };
       },
-      routeAccountIds: (binding, { cfg, channel, plugin, sendAgentId, needsDefaultTarget }) => {
+      routeAccountIds: async (
+        binding,
+        { cfg, channel, plugin, sendAgentId, needsDefaultTarget },
+      ) => {
         const selected = messageAuthority.routeAccountId ?? scopedRead?.requesterAccountId;
         const reserved = binding?.reservedRoute?.accountId;
         const { action } = request;
+        const accountIds = [selected, request.params.accountId, reserved];
+        const bindingAgent = selected || reserved || needsDefaultTarget ? undefined : sendAgentId;
         if (
-          selected ||
-          reserved ||
-          !sendAgentId ||
-          needsDefaultTarget ||
+          (action === "send" && !bindingAgent) ||
           (action !== "send" &&
             (conversationReadOrigin !== "direct-operator" || !isBoundThreadControl(action)))
         ) {
-          return [selected, request.params.accountId, reserved];
+          return accountIds;
         }
-        const args = normalizeMessageActionInput({
+        const normalized = normalizeMessageActionInput({
           action,
           args: { ...request.params, channel },
+          directAdapter: true,
           toolContext: downstreamToolContext,
-          route: { cfg },
           threading: plugin.threading,
           targetAliasSpec: plugin.actions?.messageActionTargetAliases?.[action] ?? null,
         });
-        return [
-          resolveMessageAgentBinding(
-            cfg,
-            sendAgentId,
-            channel,
-            plugin,
-            resolveActionContextTarget({ action, args, channel, plugin }),
-          ),
-        ];
+        if (action !== "send") {
+          actionParams = normalized.args;
+        }
+        if (!bindingAgent) {
+          return accountIds;
+        }
+        const route = await prepareMessageAgentBinding({
+          cfg,
+          channel,
+          action,
+          plugin,
+          agentId: bindingAgent,
+          normalized,
+          assertCurrent: assertDirectAdapterHandoff,
+          signal,
+          deferTarget: Boolean(messageAuthority.assertScheduledWriteCurrent),
+        });
+        preparedThreadTarget = route.preparedThreadTarget;
+        if (preparedThreadTarget) {
+          actionParams = normalized.args;
+        }
+        return [route.accountId];
       },
       work: async ({
         cfg,
@@ -268,7 +297,6 @@ export const sendHandlers: GatewayRequestHandlers = {
         canonicalAction,
         sessionKey,
         agentId,
-        sendAgentId,
         needsDefaultTarget,
         accountId,
         dedupeKey,
@@ -280,25 +308,15 @@ export const sendHandlers: GatewayRequestHandlers = {
               ? assertDirectAdapterHandoff
               : undefined,
             async () => {
-              if (request.action === "send") {
-                const agentAccessError = authorizeMessageActionSendAgent({
-                  cfg,
-                  client,
-                  agentId: sendAgentId,
-                });
-                if (agentAccessError) {
-                  return { ok: false, error: agentAccessError, meta: { channel } };
-                }
-              }
               if (accountId) {
-                request.params.accountId = accountId;
+                actionParams.accountId = accountId;
               }
               if (needsDefaultTarget) {
                 const target = await resolveOutboundTarget({ channel, plugin, cfg, accountId });
                 if (!target.ok) {
                   throw target.error;
                 }
-                request.params.to = target.to;
+                actionParams.to = target.to;
               }
               const resolvedMediaAccess = resolveAgentScopedOutboundMediaAccess({
                 cfg,
@@ -327,7 +345,7 @@ export const sendHandlers: GatewayRequestHandlers = {
                   cfg,
                   channel,
                   accountId,
-                  args: request.params,
+                  args: actionParams,
                   action: "send",
                   assertClientUploadAllowed,
                   mediaPolicy: resolveAttachmentMediaPolicy({
@@ -338,7 +356,7 @@ export const sendHandlers: GatewayRequestHandlers = {
               const sourceReplyMirror = {
                 action: request.action,
                 channel,
-                actionParams: request.params,
+                actionParams,
                 cfg,
                 accountId,
                 currentAccountId: trustedContext.requesterAccountId,
@@ -362,7 +380,7 @@ export const sendHandlers: GatewayRequestHandlers = {
                 channel,
                 action: request.action as never,
                 cfg,
-                params: request.params,
+                params: actionParams,
                 abortSignal: signal,
                 reply: request.reply,
                 accountId,
@@ -399,12 +417,13 @@ export const sendHandlers: GatewayRequestHandlers = {
                   ...actionContext,
                   sourceReplySessionKey,
                   gatewayOwnedDelivery: true,
+                  preparedThreadTarget,
                   actionOrigin:
                     request.action === "send" && trustedContext.runtimeAgentId
                       ? ("message-tool" as const)
                       : undefined,
                   params: {
-                    ...request.params,
+                    ...actionParams,
                     channel,
                     ...(accountId ? { accountId } : {}),
                     idempotencyKey: request.idempotencyKey,
