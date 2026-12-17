@@ -355,7 +355,9 @@ it("edits the README but protects Git files when a stale commondir names the wor
 it.each(["separate directory", "regular worktree marker", "symlinked worktree marker"])(
   "edits a nested checkout README and protects Git storage with a %s",
   async (layout) => {
-    const fixture = tempDirs.make("openclaw-workspace-enclosing-storage-");
+    const parent = await fs.realpath(tempDirs.make("openclaw-workspace-enclosing-storage-"));
+    const fixture = path.join(parent, "workspace");
+    await fs.mkdir(fixture);
     const storage = path.join(fixture, "repo.git");
     const root = path.join(storage, "checkout");
     if (layout === "separate directory") {
@@ -376,9 +378,14 @@ it.each(["separate directory", "regular worktree marker", "symlinked worktree ma
     await fs.symlink(storage, alias, "dir");
     await fs.writeFile(path.join(storage, "description"), "created\n");
     const bindings = [root];
-    if (layout === "regular worktree marker") {
+    if (layout !== "separate directory") {
       await fs.symlink(storage, path.join(fixture, ".git"), "dir");
       bindings.unshift(fixture);
+      if (process.platform !== "win32") {
+        const workspaceAlias = path.join(parent, "workspace-alias");
+        await fs.symlink(fixture, workspaceAlias, "dir");
+        bindings.unshift(workspaceAlias);
+      }
     }
     for (const workspace of bindings) {
       await fs.writeFile(readme, "draft\n");

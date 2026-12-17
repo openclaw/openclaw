@@ -118,10 +118,11 @@ function* readGitPath(
     const absolute = path.isAbsolute(target)
       ? target
       : `${path.dirname(filePath)}${path.sep}${target}`;
+    if (kind === "backlink") {
+      return absolute;
+    }
     const resolved = yield* realpath(absolute, synchronous);
-    return kind === "backlink" || (yield* statPath(resolved, synchronous))?.isDirectory()
-      ? resolved
-      : undefined;
+    return (yield* statPath(resolved, synchronous))?.isDirectory() ? resolved : undefined;
   } catch {
     return undefined;
   }
@@ -213,15 +214,22 @@ function* isRegisteredWorktree(
   repository: Repository,
   synchronous: boolean,
 ): WorkspaceReads<boolean> {
-  if (
-    repository.kind !== "linked" ||
-    path.dirname(repository.gitDir) !== path.join(repository.commonDir, "worktrees")
-  ) {
+  if (path.dirname(repository.gitDir) !== path.join(repository.commonDir, "worktrees")) {
     return false;
   }
   try {
     const backpointer = path.join(repository.gitDir, "gitdir");
-    const registeredGitFile = yield* readGitPath(backpointer, synchronous, "backlink");
+    const backlink = yield* readGitPath(backpointer, synchronous, "backlink");
+    if (!backlink) {
+      return false;
+    }
+    if (
+      repository.kind === "metadata" &&
+      (yield* realpath(path.dirname(backlink), synchronous)) !== repository.directory
+    ) {
+      return false;
+    }
+    const registeredGitFile = yield* realpath(backlink, synchronous);
     const gitFile = yield* realpath(repository.gitFile, synchronous);
     return registeredGitFile === gitFile;
   } catch {
@@ -267,6 +275,7 @@ function* isGitMetadata(
   return (
     !nested ||
     !isPathStrictlyInside(commonDir, nested.directory) ||
+    target === nested.gitFile ||
     isPathInside(nested.gitDir, target)
   );
 }
@@ -283,7 +292,10 @@ function* selectHostWorkspaceRoot(
   const canonicalTarget = path.join(canonicalParent, path.basename(target));
   const canonicalRoot = yield* canonicalPath(resolvedRoot, synchronous);
   const repository = yield* findRepository(canonicalRoot, synchronous);
-  const containingRoot = isPathInside(resolvedRoot, target) ? canonicalRoot : undefined;
+  const containingRoot =
+    isPathInside(resolvedRoot, target) || isPathInside(canonicalRoot, target)
+      ? canonicalRoot
+      : undefined;
   if (
     [target, canonicalTarget].some((entry) =>
       entry.split(path.sep).some((segment) => segment.toLowerCase() === ".git"),
@@ -296,7 +308,8 @@ function* selectHostWorkspaceRoot(
     strictWorkspaceRoot ||
     containingRoot ||
     !repository ||
-    (repository.kind !== "primary" && !(yield* isRegisteredWorktree(repository, synchronous)))
+    repository.kind === "metadata" ||
+    (repository.kind === "linked" && !(yield* isRegisteredWorktree(repository, synchronous)))
   ) {
     return resolvedRoot;
   }
@@ -305,7 +318,7 @@ function* selectHostWorkspaceRoot(
     repository.commonDir,
     synchronous,
   );
-  return candidate?.directory ?? resolvedRoot;
+  return candidate?.kind === "linked" ? candidate.directory : resolvedRoot;
 }
 
 export function resolveHostWorkspaceRoot(

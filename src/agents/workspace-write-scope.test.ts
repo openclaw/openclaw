@@ -72,29 +72,48 @@ it.each(["regular", "symlinked"])(
   },
 );
 
-it("preserves registered checkout content inside an enclosing workspace until unregistration", async () => {
-  const root = tempDirs.make("openclaw-enclosing-workspace-");
-  const storage = path.join(root, "storage");
-  const checkout = path.join(storage, "checkout");
-  const marker = path.join(checkout, ".git");
-  const admin = path.join(storage, "worktrees", "checkout");
-  const readme = path.join(checkout, "README.md");
-  await fs.mkdir(admin, { recursive: true });
-  await fs.mkdir(checkout);
-  await fs.writeFile(path.join(root, ".git"), "gitdir: storage\n");
-  await fs.writeFile(path.join(storage, "HEAD"), "ref: refs/heads/main\n");
-  await fs.writeFile(marker, `gitdir: ${admin}\n`);
-  await fs.writeFile(path.join(admin, "commondir"), "../..\n");
-  await fs.writeFile(path.join(admin, "gitdir"), `${marker}\n`);
-  await expectRoot(root, readme, root);
-  await expectRoot(root, readme, root, true);
-  await expectRoot(checkout, readme, checkout);
-  await expectProtected(root, marker);
-  await expectProtected(root, path.join(storage, "HEAD"));
-  await expectProtected(root, path.join(admin, "HEAD"));
-  await fs.unlink(path.join(admin, "gitdir"));
-  await expectProtected(root, readme);
-});
+it.each(["regular", "symlinked"])(
+  "preserves registered checkout content inside an enclosing workspace with a %s marker until unregistration",
+  async (layout) => {
+    const parent = await fs.realpath(tempDirs.make("openclaw-enclosing-workspace-"));
+    const root = path.join(parent, "workspace");
+    const alias = path.join(parent, "alias");
+    const storage = path.join(root, "storage");
+    const checkout = path.join(storage, "checkout");
+    const marker = path.join(checkout, ".git");
+    const pointer = layout === "regular" ? marker : path.join(checkout, "pointer");
+    const admin = path.join(storage, "worktrees", "checkout");
+    const readme = path.join(checkout, "README.md");
+    await fs.mkdir(admin, { recursive: true });
+    await fs.symlink(root, alias, "dir");
+    await fs.mkdir(checkout);
+    await fs.writeFile(path.join(root, ".git"), "gitdir: storage\n");
+    await fs.writeFile(path.join(storage, "HEAD"), "ref: refs/heads/main\n");
+    await fs.writeFile(pointer, `gitdir: ${admin}\n`);
+    if (layout === "symlinked") {
+      await fs.symlink(pointer, marker, "file");
+    }
+    await fs.writeFile(path.join(admin, "commondir"), "../..\n");
+    await fs.writeFile(path.join(admin, "gitdir"), `${marker}\n`);
+    await expectRoot(root, readme, root);
+    await expectRoot(root, readme, root, true);
+    await expectRoot(alias, readme, alias);
+    await expectRoot(alias, readme, alias, true);
+    await expectRoot(checkout, readme, checkout);
+    await expectProtected(root, marker);
+    await expectProtected(root, path.join(storage, "HEAD"));
+    await expectProtected(root, path.join(admin, "HEAD"));
+    await expectProtected(alias, pointer);
+    await expectProtected(alias, path.join(admin, "HEAD"));
+    const other = path.join(storage, "unregistered");
+    await fs.mkdir(other);
+    await fs.symlink(marker, path.join(other, ".git"), "file");
+    await expectProtected(root, path.join(other, "README.md"));
+    await fs.unlink(path.join(admin, "gitdir"));
+    await expectProtected(root, readme);
+    await expectProtected(alias, readme);
+  },
+);
 
 it("keeps separate and symlinked markers out of sibling worktree admission", async () => {
   const root = tempDirs.make("openclaw-workspace-registration-");
@@ -123,6 +142,7 @@ it("keeps separate and symlinked markers out of sibling worktree admission", asy
   await fs.symlink(marker, gitFile, "file");
   await expectProtected(workspace, path.join(admin, "HEAD"));
   await expectProtected(workspace, path.join(common, "config"));
+  await expectRoot(workspace, target, workspace);
   await expectRoot(linked, path.join(workspace, "note.txt"), linked);
   await fs.unlink(gitFile);
   const peer = path.join(common, "worktrees", "peer");
