@@ -1,4 +1,4 @@
-import { sql } from "kysely";
+import { expressionBuilder, type Expression, type ExpressionBuilder, type SqlBool } from "kysely";
 import {
   jsonFirstStringValue,
   jsonNativeFieldsValid,
@@ -12,36 +12,79 @@ import type { DB as StateDatabase } from "../state/openclaw-state-db.generated.j
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 
 type MigrationDatabase = Pick<StateDatabase, "worker_session_placements" | "worker_environments">;
-
-const legacyPlacementMode = sql<boolean>`(execution_mode = 'worker-turn' OR execution_mode IS NULL)`;
-const environmentPinnedByClaim = (environmentId: ReturnType<typeof sql.ref>) =>
-  sql<boolean>`EXISTS (
-    SELECT 1 FROM worker_session_placements AS claimed
-    WHERE claimed.environment_id = ${environmentId}
-      AND claimed.turn_claim_owner IS NOT NULL
-      AND (claimed.execution_mode = 'worker-turn' OR claimed.execution_mode IS NULL)
-  )`;
-const UNSETTLED_ENVIRONMENT_STATES = ["requested", "provisioning"] as const;
-const environmentHeld = (environmentId: ReturnType<typeof sql.ref>, hasEnvironments: boolean) =>
-  hasEnvironments
-    ? sql<boolean>`(${environmentPinnedByClaim(environmentId)} OR EXISTS (
-    SELECT 1 FROM worker_environments AS pending
-    WHERE pending.environment_id = ${environmentId}
-      AND pending.state IN (${sql.join(UNSETTLED_ENVIRONMENT_STATES)})
-  ))`
-    : environmentPinnedByClaim(environmentId);
-const migratablePlacement = (hasEnvironments: boolean) =>
-  sql<boolean>`(turn_claim_owner IS NULL AND ${legacyPlacementMode} AND (
-  environment_id IS NULL OR NOT ${environmentHeld(sql.ref("worker_session_placements.environment_id"), hasEnvironments)}
-))`;
+type PlacementBuilder = ExpressionBuilder<MigrationDatabase, "worker_session_placements">;
+type EnvironmentBuilder = ExpressionBuilder<MigrationDatabase, "worker_environments">;
+type EnvironmentPredicate = (eb: EnvironmentBuilder) => Expression<SqlBool>;
 type MigrationConnection = Parameters<typeof jsonFirstStringValue>[0];
-const executionModePath = sql<string>`${"$.executionMode"}`;
-const migratableEnvironment = (db: MigrationConnection) =>
-  sql<boolean>`(${jsonFirstStringValue(db, sql.ref("profile_snapshot_json"), ["executionMode"])} = 'worker-turn'
-  AND state NOT IN (${sql.join(UNSETTLED_ENVIRONMENT_STATES)})
-  AND NOT ${environmentPinnedByClaim(sql.ref("worker_environments.environment_id"))})`;
-const malformedEnvironment = (db: MigrationConnection) =>
-  sql<boolean>`NOT ${jsonNativeFieldsValid(db, sql.ref("profile_snapshot_json"))}`;
+
+const LEGACY_EXECUTION_MODE = "worker-turn";
+const UNSETTLED_ENVIRONMENT_STATES = ["requested", "provisioning"];
+
+function environmentPinnedByClaim(environmentId: Expression<string | null>): Expression<SqlBool> {
+  const eb = expressionBuilder<MigrationDatabase, never>();
+  return eb.exists(
+    eb
+      .selectFrom("worker_session_placements as claimed")
+      .select((inner) => inner.lit(1).as("one"))
+      .where("claimed.environment_id", "=", environmentId)
+      .where("claimed.turn_claim_owner", "is not", null)
+      .where((inner) =>
+        inner.or([
+          inner("claimed.execution_mode", "=", LEGACY_EXECUTION_MODE),
+          inner("claimed.execution_mode", "is", null),
+        ]),
+      ),
+  );
+}
+
+function environmentHeld(
+  environmentId: Expression<string | null>,
+  hasEnvironments: boolean,
+): Expression<SqlBool> {
+  const pinned = environmentPinnedByClaim(environmentId);
+  if (!hasEnvironments) {
+    return pinned;
+  }
+  const eb = expressionBuilder<MigrationDatabase, never>();
+  return eb.or([
+    pinned,
+    eb.exists(
+      eb
+        .selectFrom("worker_environments as pending")
+        .select((inner) => inner.lit(1).as("one"))
+        .where("pending.environment_id", "=", environmentId)
+        .where("pending.state", "in", UNSETTLED_ENVIRONMENT_STATES),
+    ),
+  ]);
+}
+
+const migratablePlacement = (hasEnvironments: boolean) => (eb: PlacementBuilder) =>
+  eb.and([
+    eb("turn_claim_owner", "is", null),
+    eb.or([eb("execution_mode", "=", LEGACY_EXECUTION_MODE), eb("execution_mode", "is", null)]),
+    eb.or([
+      eb("environment_id", "is", null),
+      eb.not(environmentHeld(eb.ref("worker_session_placements.environment_id"), hasEnvironments)),
+    ]),
+  ]);
+
+const migratableEnvironment =
+  (db: MigrationConnection): EnvironmentPredicate =>
+  (eb) =>
+    eb.and([
+      eb(
+        jsonFirstStringValue(db, eb.ref("profile_snapshot_json"), ["executionMode"]),
+        "=",
+        LEGACY_EXECUTION_MODE,
+      ),
+      eb("state", "not in", UNSETTLED_ENVIRONMENT_STATES),
+      eb.not(environmentPinnedByClaim(eb.ref("worker_environments.environment_id"))),
+    ]);
+
+const malformedEnvironment =
+  (db: MigrationConnection): EnvironmentPredicate =>
+  (eb) =>
+    eb.not(jsonNativeFieldsValid(db, eb.ref("profile_snapshot_json")));
 
 async function inspectRows(env: NodeJS.ProcessEnv): Promise<{ work: number; malformed: number }> {
   const counts = await withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync(
@@ -58,7 +101,7 @@ async function inspectRows(env: NodeJS.ProcessEnv): Promise<{ work: number; malf
           .select((eb) => eb.fn.countAll<number>().as("count"))
           .where(migratablePlacement(hasEnvironments)),
       ).rows[0]!.count;
-      const environmentCount = (predicate: ReturnType<typeof malformedEnvironment>) =>
+      const environmentCount = (predicate: EnvironmentPredicate) =>
         hasEnvironments
           ? Number(
               executeSqliteQuerySync(
@@ -127,14 +170,14 @@ export async function migrateWorkerPlacementExecutionMode(
             db,
             kysely
               .updateTable("worker_environments")
-              .set({
+              .set((eb) => ({
                 profile_snapshot_json: jsonSetPath(
                   db,
-                  sql.ref("profile_snapshot_json"),
-                  executionModePath,
-                  sql<string>`${"remote-exec"}`,
+                  eb.ref("profile_snapshot_json"),
+                  eb.val("$.executionMode"),
+                  eb.val("remote-exec"),
                 ),
-              })
+              }))
               .where(migratableEnvironment(db)),
           ).numAffectedRows
         : 0;
