@@ -15,6 +15,7 @@ import {
   withSetupMigrationTargetLock,
 } from "../../wizard/setup.migration-snapshot.js";
 import {
+  readGatewayDeviceReconnectSourceIdentity,
   readGatewayDeviceRevocationSignal,
   retainGatewayDeviceRevocation,
 } from "../device-revocation.js";
@@ -29,6 +30,7 @@ let wizardSessionInProgress = false;
 const wizardSessionAdmissionSettlements = new WeakMap<object, Promise<unknown>>();
 
 const externalUrlHandoffs = new WeakSet<WizardSession>();
+const detachedLogins = new WeakMap<object, { target: string; session: WizardSession }>();
 
 export function noteWizardExternalUrlHandoff(session: WizardSession) {
   externalUrlHandoffs.add(session);
@@ -130,7 +132,7 @@ export async function createAdmittedWizardSession(
 export async function startGatewayWizard(params: {
   request: GatewayRequestOptions;
   sessionId: string;
-  connectionBound?: boolean | "untilExternalUrl";
+  connectionBound?: boolean | { externalUrlTarget: string };
   closeInputOnDisconnect?: boolean;
   lockSetupTarget?: boolean;
   assertCurrent?: () => void;
@@ -159,15 +161,24 @@ export async function startGatewayWizard(params: {
     releaseDevice?.();
     continuation?.release();
   };
-  const device =
-    params.connectionBound === "untilExternalUrl"
-      ? readGatewayDeviceRevocationSignal(params.request.hasCurrentClientAuthority)
+  const target =
+    typeof params.connectionBound === "object"
+      ? params.connectionBound.externalUrlTarget
       : undefined;
+  const source =
+    target && connection
+      ? readGatewayDeviceReconnectSourceIdentity(
+          params.request.hasCurrentClientAuthority,
+          connection,
+        )
+      : undefined;
+  const device = target
+    ? readGatewayDeviceRevocationSignal(params.request.hasCurrentClientAuthority)
+    : undefined;
   let session: WizardSession | undefined;
   // A mobile browser can suspend the UI socket while the provider handles sign-in.
   // Only the work outlives that socket; wizard access stays bound to the original client.
   const handedOff = () =>
-    params.connectionBound === "untilExternalUrl" &&
     continuation &&
     device &&
     session &&
@@ -184,6 +195,13 @@ export async function startGatewayWizard(params: {
   try {
     releaseDevice = retainGatewayDeviceRevocation(params.request.hasCurrentClientAuthority);
     continuation = await captureOperatorToolGatewayContinuationContext();
+    const previous = source && detachedLogins.get(source);
+    if (previous && previous.target === target) {
+      assertCurrent();
+      if (previous.session.cancel()) {
+        await whenAdmittedWizardSessionSettled(previous.session);
+      }
+    }
     const create = () => {
       assertCurrent();
       const createSession = () => params.createSession(assertCurrent);
@@ -218,6 +236,8 @@ export async function startGatewayWizard(params: {
     const cancel = () => {
       if (!handedOff()) {
         started.close(new Error("Setup connection closed."));
+      } else if (source && target) {
+        detachedLogins.set(source, { target, session: started });
       }
     };
     const authority =
@@ -226,6 +246,9 @@ export async function startGatewayWizard(params: {
     authority?.addEventListener("abort", revoke, { once: true });
     signal?.addEventListener("abort", cancel, { once: true });
     const settled = () => {
+      if (source && detachedLogins.get(source)?.session === started) {
+        detachedLogins.delete(source);
+      }
       signal?.removeEventListener("abort", cancel);
       authority?.removeEventListener("abort", revoke);
       if (signal?.aborted || connection.invalidated) {

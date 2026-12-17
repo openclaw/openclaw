@@ -126,7 +126,7 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
     await startGatewayWizard({
       request,
       sessionId: params.sessionId,
-      connectionBound: "untilExternalUrl",
+      connectionBound: { externalUrlTarget: identity.storeKey },
       assertCurrent: assertServerCurrent,
       createSession: (assertCurrent) =>
         new WizardSession(async (prompter, signal, runner) => {

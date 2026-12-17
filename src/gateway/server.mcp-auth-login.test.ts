@@ -36,7 +36,7 @@ import { installMcpAuthLoginSuite } from "./server.mcp-auth-login.test-support.j
 import { rpcReq } from "./test-helpers.server.js";
 
 describe("registered mcp.authLogin", () => {
-  const suite = installMcpAuthLoginSuite();
+  const suite = installMcpAuthLoginSuite({ token: "fixture-gateway" });
   const {
     identity,
     store,
@@ -729,6 +729,53 @@ describe("registered mcp.authLogin", () => {
       }
     },
   );
+
+  it("allows only a matching browser retry to replace a detached sign-in", async () => {
+    await clearMcpOAuthCredentials(identity());
+    await writeConfigFile({
+      gateway: { port: gatewayPort, reload: { mode: "off" } },
+      mcp: { servers: { docs: config, calendar: config } },
+    });
+    const browser = {
+      identityPath: path.join(resolveStateDir(), randomUUID(), "client", "credentials.sqlite"),
+    };
+    const open = () => connect(["operator.admin"], undefined, browser);
+    (await open()).close();
+    const client = await open();
+    const started = await begin(client);
+    const session = getSession(started.sessionId);
+    const signal = expectDefined(getInvocation().client?.connectionSignal, "connection lifetime");
+    expect(getInvocation().client?.isDeviceTokenAuth).toBe(true);
+    const retry = await open();
+    try {
+      expect((await login(retry)).ok).toBe(false);
+      const closed = new Promise<void>((resolve) => {
+        signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+      client.terminate();
+      await closed;
+      const busy = { ok: false, error: { details: { code: "SETUP_ADMISSION_BUSY" } } };
+      expect(await login(other)).toMatchObject(busy);
+      expect(await login(retry, randomUUID(), { serverName: "calendar" })).toMatchObject(busy);
+      expect((await rpcReq(retry, "wizard.cancel", { sessionId: started.sessionId })).ok).toBe(
+        false,
+      );
+      expect(session.getStatus()).toBe("running");
+      const replacement = await begin(retry);
+      expect(session.getStatus()).toBe("cancelled");
+      expect(getInvocation().context.wizardSessions.has(started.sessionId)).toBe(false);
+      expect((await callback(started.state)).status).toBe(410);
+      expect((await callback(replacement.state)).status).toBe(200);
+      expect(await terminal(replacement.sessionId, retry)).toMatchObject({ status: "done" });
+      expect((await store()).tokens?.access_token).toBe("fixture-access");
+    } finally {
+      session.cancel();
+      await whenAdmittedWizardSessionSettled(session);
+      client.close();
+      retry.close();
+      await configure();
+    }
+  });
 
   it("does not save a browser sign-in after the disconnected device loses access", async () => {
     await clearMcpOAuthCredentials(identity());
