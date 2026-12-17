@@ -54,7 +54,12 @@ import {
   hasReplyTargetContext,
 } from "./get-reply-run-helpers.js";
 import type { RunPreparedReplyParams } from "./get-reply-run.types.js";
-import { buildInboundDeliveryGuidance, buildSourceConversationContexts } from "./groups.js";
+import {
+  buildInboundDeliveryGuidance,
+  buildSourceConversationContexts,
+  defaultGroupActivation,
+  resolveGroupRequireMention,
+} from "./groups.js";
 import { CURRENT_MESSAGE_MARKER } from "./history.js";
 import { markInboundContextLabel } from "./inbound-context-marker.js";
 import { hasInboundMedia } from "./inbound-media.js";
@@ -67,6 +72,7 @@ import {
   resolveInboundUserContextPromptJoiner,
 } from "./inbound-meta.js";
 import { normalizeInboundTextNewlines } from "./inbound-text.js";
+import { prepareReplyConversation } from "./prompt-session-context.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 import { readReplySourceInput } from "./reply-source-binding.js";
@@ -151,12 +157,35 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     inputProvenance: promptSessionCtx.InputProvenance,
     scheduledAutomation: opts?.scheduledAutomation !== undefined,
   });
+  // An internal turn carries its producer's route. The session-stable prompt describes the
+  // session's recorded conversation, so every turn in the session renders the same bytes;
+  // the event's own route still decides delivery.
+  const storedConversation =
+    isSyntheticTurn && sessionEntry
+      ? prepareReplyConversation({
+          sessionEntry,
+          ctx: {
+            InternalTurnSource: "event",
+            ChatType:
+              sessionEntry.delivery?.kind === "internal" ? sessionEntry.chatType : undefined,
+          },
+        })
+      : undefined;
+  const stored = storedConversation?.fields.ChatType ? storedConversation : undefined;
+  const stableConversationCtx = stored
+    ? {
+        ...promptSessionCtx,
+        ...stored.fields,
+        Provider: stored.fields.Provider ?? promptSessionCtx.Provider,
+        Surface: stored.fields.Surface ?? promptSessionCtx.Surface,
+      }
+    : promptSessionCtx;
   const sessionPromptSourceReplyDeliveryMode =
-    opts?.sessionPromptSourceReplyDeliveryMode ??
+    (stored ? undefined : opts?.sessionPromptSourceReplyDeliveryMode) ??
     (isSyntheticTurn && sessionEntry
       ? await resolveSessionStableReplyMode({
           cfg,
-          ctx: { ...promptSessionCtx, CommandAuthorized: false },
+          ctx: { ...stableConversationCtx, CommandAuthorized: false },
           sessionEntry,
           sessionAgentId: agentId,
           sessionKey,
@@ -222,10 +251,22 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       cfg,
       scheduledAutomation: opts?.scheduledAutomation !== undefined,
     });
+  const isStableGroupChat =
+    stableConversationCtx.ChatType === "group" || stableConversationCtx.ChatType === "channel";
+  const stableGroup = !isStableGroupChat
+    ? undefined
+    : stored
+      ? {
+          activation: stored.activation,
+          defaultActivation: defaultGroupActivation(
+            await resolveGroupRequireMention({ cfg, group: stored.group }),
+          ),
+        }
+      : { activation: conversation.activation, defaultActivation };
   const { sourceConversationContextByMode, assessedConversationContextByMode } =
     buildSourceConversationContexts({
-      sessionCtx: promptSessionCtx,
-      group: isGroupChat ? { activation: conversation.activation, defaultActivation } : undefined,
+      sessionCtx: stableConversationCtx,
+      group: stableGroup,
       participationEligible: Boolean(groupParticipation),
     });
   const sessionPromptMode = sessionPromptSourceReplyDeliveryMode ?? "automatic";
