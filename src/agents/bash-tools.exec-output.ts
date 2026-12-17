@@ -57,12 +57,14 @@ type ExitWakeFacts = {
   notifySessionTarget?: object;
   sessionKey?: string;
   exitWakeAfterYield?: true;
+  resumesYieldedRun?: boolean;
   requiredSubagentHandoff?: true;
   processActivity?: { deadlineAtMs?: number };
 };
 
 export function hasExitWake(session: ExitWakeFacts): boolean {
   return (
+    session.resumesYieldedRun !== false &&
     session.notifyOnExit === true &&
     session.notifyOnExitEmptySuccess === true &&
     session.notifySessionTarget !== undefined &&

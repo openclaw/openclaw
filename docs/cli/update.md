@@ -16,8 +16,10 @@ channels.
 
 Git checkouts and npm, pnpm, and Bun global installs use the same release
 updater: prepare the new release beside the serving one, check it with the new
-code, maintain plugins, then start it under a resident launcher. A release that
-cannot start rolls back automatically. [How an update runs](/cli/update/how-updates-run)
+code, then start it under a resident launcher. A release that cannot start rolls
+back automatically. On a normal update, plugin maintenance runs after the new
+Gateway is ready. Node-only package installs without a local Gateway keep
+updating through their package manager. [How an update runs](/cli/update/how-updates-run)
 describes each phase. [Repair and recovery](/cli/update/repair-and-recovery)
 covers failed updates.
 
@@ -247,6 +249,11 @@ Adopted immutable installs refresh without `refreshCheckout: true`.
 Every admitted update has a durable `runId`, including updates from chat, the
 Control UI, the CLI, and automatic campaigns. The same ID follows the detached
 updater and the restarted Gateway.
+
+The run settles when the new core is ready, so the CLI and completion notice can
+come before plugin maintenance finishes. Plugin maintenance records its result
+on the same run without a second notice; `openclaw update status` shows any
+failed plugin step and its recovery command.
 
 | Phase        | Status        |
 | ------------ | ------------- |
@@ -598,9 +605,14 @@ Use `openclaw update status` to check availability first.
 ## `update plugins`
 
 Plugin maintenance for the release this command runs from: channel sync, plugin
-updates, and repair. `openclaw update` runs it from the new release before the
-restart. A plugin problem is a warning and never fails the update; retry with
-`openclaw plugins update`. You do not normally run this command yourself.
+updates, and repair. `openclaw update` runs it from the new release after the
+restarted Gateway is ready, reloading changed plugins without a restart when
+possible. A schema-compatible downgrade runs it from the prepared release before
+the restart. An already-current update runs it from the serving release and
+restarts when plugins changed, unless `--no-restart` is set. A plugin problem is
+a warning and never fails the update; run the recovery command shown by
+`openclaw update status`, such as `openclaw plugins update` or
+`openclaw plugins reload`. You do not normally run this command yourself.
 
 | Flag                    | Default  | Description                                |
 | ----------------------- | -------- | ------------------------------------------ |

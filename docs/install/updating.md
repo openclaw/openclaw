@@ -90,6 +90,9 @@ does not change `update.channel` (omit `--allow-scripts=openclaw` on npm 11.15
 and earlier). Plugins follow the installed core version where compatibility
 requires it; see [Plugin sync details](/cli/update/how-updates-run#plugin-sync-details).
 See [Release channels](/install/development-channels) for channel semantics.
+`stable`, `beta`, and `--tag` lookups use `npm view`, so `.npmrc` registries,
+scopes, and credentials (such as a mirror) apply; `extended-stable` reads the
+public npm registry.
 
 On the first switch to `--channel dev`, OpenClaw builds the current dev commit
 and starts it as a trial. If that commit does not build, does not support
@@ -107,7 +110,9 @@ the next command and the package stays installed.
 - After conversion to the resident launcher, `npm i -g openclaw@<version>`
   replaces the npm package, not the running Gateway. Run `openclaw update`, or
   `openclaw gateway start` / `openclaw gateway restart`, to apply it through the
-  same checks and trial. `openclaw update --dry-run` from that CLI previews it.
+  same checks and trial. `openclaw update --dry-run` from that CLI previews it;
+  before the first conversion it lists the managed release and the PATH
+  forwarding entry it adds.
   If the Gateway is already running, `gateway start` leaves it running and reports
   both versions; run `openclaw gateway restart` to apply the prepared release.
 - An older npm package does not downgrade a newer managed Gateway. Use

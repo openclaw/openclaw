@@ -225,7 +225,7 @@ failed.
     Selects the channel's tag or branch and fetches only the tracking remote. A failed fetch reports `fetch-failed`. Transient fetch errors retry after 1, 5, and 15 seconds. A verified release that already matches the target reports `already-current`.
   </Step>
   <Step id="build-a-candidate" title="Build the update">
-    Builds a detached release worktree at `<state>/git-install/releases/<id>/openclaw` while the old Gateway serves. Dev replays local commits and can walk back up to 10 commits to find a buildable one. pnpm checkouts bootstrap `pnpm` through `corepack` when needed. Out of disk space stops with `preflight-insufficient-space`. Set `OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=0` to build type declarations, or `OPENCLAW_UPDATE_PREFLIGHT_LINT=1` to run lint.
+    Builds a detached release worktree at `<state>/git-install/releases/<id>/openclaw` while the old Gateway serves. Under Bun, the updater picks a compatible Node from `PATH` or system installations for pnpm and build scripts; the Gateway stays on Bun. Dev replays local commits and can walk back up to 10 commits to find a buildable one. pnpm checkouts bootstrap `pnpm` through `corepack` when needed. Out of disk space stops with `preflight-insufficient-space`. Set `OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=0` to build type declarations, or `OPENCLAW_UPDATE_PREFLIGHT_LINT=1` to run lint.
   </Step>
   <Step id="validate-the-candidate" title="Check the update">
     Runs the checks described in [Validation and activation](#validation-and-activation). A failure leaves the old Gateway serving.
@@ -234,7 +234,7 @@ failed.
     Checks that the service Node can run the release, then points `<state>/git-install/openclaw` at it (a symlink, or a junction on Windows). The service and `openclaw` on PATH start through `<state>/git-install/openclaw-launcher.mjs`. The next Gateway start loads the release and migrates state. With `--no-restart`, the release stays pending.
   </Step>
   <Step title="Sync plugins">
-    Syncs plugins to the channel before restart: bundled for dev, npm or ClawHub for stable and beta. Changed plugins run a fresh Doctor.
+    Syncs plugins to the channel: bundled for dev, npm or ClawHub for stable and beta. A normal update runs this from the new release after the restarted Gateway is ready and reloads changed plugins without a restart when possible. A schema-compatible downgrade runs it before the restart. Changed plugins run a fresh Doctor.
   </Step>
 </Steps>
 
@@ -244,7 +244,9 @@ Each release is a detached worktree under `<stateDir>/git-install/releases/`.
 An update builds the target, switches the link, and arms a trial in
 `releases/.trial`. If the Gateway fails to start twice, the launcher switches
 back to the previous release. A ready Gateway ends the trial. Releases are
-removed by a later update once deselected for 24 hours.
+removed by a later update once deselected for 24 hours. A `.staging-*`
+directory left by a killed update is removed by the first Gateway start after
+24 hours.
 
 If the serving commit cannot be proven, the update fails with
 `git-release-fallback-unavailable`; run `openclaw triage`, then `openclaw update`,
@@ -255,7 +257,9 @@ note names the releases involved.
 ## Plugin sync details
 
 - Stable updates repair a configured official plugin that lost its install
-  record. Unavailable targets are warnings.
+  record during plugin maintenance. Unavailable targets are warnings.
+- Each updated plugin's settings migration runs. A failed migration keeps the
+  plugin's settings with a warning; run `openclaw doctor --fix` to retry.
 - Eligible official release pins resume the catalog default after an update.
   Other pins, ranges, and explicit tags keep their selector.
 - Beta channel npm and ClawHub plugins take the newer of `beta` and `latest`.
@@ -270,7 +274,9 @@ note names the releases involved.
 Plugin problems never fail a successful core update. JSON keeps `status: "ok"`
 with `postUpdate.plugins.status: "warning"`; follow
 `postUpdate.plugins.warnings[].guidance`. An invalid config snapshot returns
-`postUpdate.plugins.status: "error"` and exits nonzero. For config conflicts,
+`postUpdate.plugins.status: "error"`: in-place updates exit nonzero, and the
+release updater records it on the run's `plugins` step and keeps the core
+result. For config conflicts,
 run `openclaw plugins doctor` and `openclaw doctor --fix`.
 
 ## Package-manager installs
@@ -278,7 +284,15 @@ run `openclaw plugins doctor` and `openclaw doctor --fix`.
 npm global installs stage the package in a `.openclaw.update-stage-*` directory
 inside the global `node_modules`, let its `preinstall` check Node, and verify the
 packaged `dist` before swapping it in. If an interrupted update leaves a stage,
-remove that exact directory only after no updater is running.
+remove that exact directory only after no updater is running. An npm download
+that stops with `ECONNRESET`, `EIDLETIMEOUT`, or `read ETIMEDOUT` runs once more
+for the same version within the update deadline; other npm failures are not
+repeated.
+
+On Linux, a package service still starting the old package is staged onto the
+release launcher without a restart. If the user unit has settings OpenClaw does
+not manage, staging changes only `ExecStart` and the warning lists the kept
+settings.
 
 pnpm and Bun on macOS and Linux stage their owning global project. Windows Bun
 updates are refused; use a [manual update](/install/updating#alternative-manual-npm-pnpm-or-bun).
@@ -329,7 +343,8 @@ openclaw update --reapply-local-overrides
 
 Replay needs the new package's baseline to match. A conflict keeps the whole set
 in the bundle. Packages without a content inventory keep edits for manual
-inspection only.
+inspection only. Git checkouts follow the [Git checkout flow](#git-checkout-flow)
+instead.
 
 ## Related
 

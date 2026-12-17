@@ -127,7 +127,7 @@ For an explicit repair using configured inference, run `openclaw triage --run` i
 
 ### Interrupted during an update
 
-A signal such as Ctrl-C or `SIGTERM` during `activating`, `restarting`, or `verifying` stops forward work. The updater then recovers and reports the interruption before it exits: an update that has not finished activating rolls back and restarts the previous Gateway; a Gateway that already came up on the new version stays running.
+A signal such as Ctrl-C or `SIGTERM` during `activating`, `restarting`, or `verifying` stops forward work. If a running Gateway owns the update, the signal stops only the progress display. Otherwise the updater recovers and reports the interruption: an update that has not finished activating rolls back and restarts the previous Gateway; a Gateway that already came up on the new version stays running.
 
 If the updater itself is killed, run `openclaw update status`, then `openclaw update repair`. Repair restarts the Gateway the update stopped. It may first report that state is undergoing offline maintenance while a surviving Doctor process finishes; retry when that process exits.
 
