@@ -307,9 +307,7 @@ export async function dispatchNodeSystemRun(params: {
   const exitCode = typeof payloadObj.exitCode === "number" ? payloadObj.exitCode : null;
   const timedOut = payloadObj.timedOut === true;
   const outcomeNote = timedOut
-    ? params.request.machine
-      ? "SSH timed out. The command may still be running. Check the machine before retrying."
-      : appendExecTimeoutRetryGuidance("Command timed out.", "overall-timeout")
+    ? appendExecTimeoutRetryGuidance("Command timed out.", "overall-timeout")
     : !success && exitCode !== null && exitCode !== 0
       ? `(Command exited with code ${exitCode})`
       : "";

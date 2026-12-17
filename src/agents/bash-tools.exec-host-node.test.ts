@@ -876,6 +876,25 @@ describe("executeNodeHostCommand", () => {
     expectNoSystemRun();
   });
 
+  it.each([
+    { success: false, timedOut: true },
+    { success: false, hostKeyFailed: true, exitCode: null },
+  ])("keeps SSH outcome uncertain after approval for %j", async (payload) => {
+    const ssh = await import("./bash-tools.exec-ssh.js");
+    using run = vi.spyOn(ssh, "runSshMachineCommand");
+    run.mockResolvedValue(payload);
+    setHostPolicy("full", "always");
+    const observe = vi.fn();
+    await runNode({
+      machine: { name: "Lab", settings: { host: "lab.example", user: "dev", port: 22 } },
+      approvalFollowupMode: "agent",
+      admitShellDispatch: async () => observe,
+    });
+    await vi.waitFor(() => expect(followupMock).toHaveBeenCalled());
+    expect(followupMock.mock.calls[0]?.[1]).toContain("Exec outcome unknown (node=ssh:Lab");
+    expect(observe).not.toHaveBeenCalled();
+  });
+
   it("keeps multiline direct node approval follow-up output intact", async () => {
     const observe = vi.fn();
     setHostPolicy("full", "always");

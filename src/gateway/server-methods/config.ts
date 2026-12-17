@@ -427,6 +427,27 @@ async function commitGatewayConfigWriteOrRespond(
     respondError(params.respond, ErrorCodes.INVALID_REQUEST, lockout);
     return null;
   }
+  for (const [name, settings] of Object.entries(params.nextConfig.tools?.exec?.machines ?? {})) {
+    if (isDeepStrictEqual(settings, params.snapshot.config.tools?.exec?.machines?.[name])) {
+      continue;
+    }
+    const { runSshMachineCommand } = await import("../../agents/bash-tools.exec-ssh.js");
+    const checked = await runSshMachineCommand({
+      machine: { name, settings },
+      argv: ["/bin/sh", "-c", ":"],
+      timeoutMs: 10_000,
+    }).catch(() => undefined);
+    if (!checked?.success) {
+      respondError(
+        params.respond,
+        ErrorCodes.INVALID_REQUEST,
+        checked?.hostKeyFailed
+          ? "SSH host key verification failed. Check the saved host key before retrying."
+          : "Couldn’t connect over SSH. Check the address, username, and SSH access.",
+      );
+      return null;
+    }
+  }
   const gateway = params.context.configRevisionProjector;
   const recoveryAtStart = configWriteRecovery.get(gateway);
   try {
@@ -715,27 +736,6 @@ export const configHandlers: GatewayRequestHandlers = {
     });
     if (!preparedSecretsSnapshot) {
       return;
-    }
-    for (const [name, settings] of Object.entries(validatedConfig.tools?.exec?.machines ?? {})) {
-      if (isDeepStrictEqual(settings, snapshot.config.tools?.exec?.machines?.[name])) {
-        continue;
-      }
-      const { runSshMachineCommand } = await import("../../agents/bash-tools.exec-ssh.js");
-      const checked = await runSshMachineCommand({
-        machine: { name, settings },
-        argv: ["/bin/sh", "-c", ":"],
-        timeoutMs: 10_000,
-      }).catch(() => undefined);
-      if (!checked?.success) {
-        respondError(
-          respond,
-          ErrorCodes.INVALID_REQUEST,
-          checked?.hostKeyFailed
-            ? "SSH host key verification failed. Check the saved host key before retrying."
-            : "Couldn’t connect over SSH. Check the address, username, and SSH access.",
-        );
-        return;
-      }
     }
     const allowedAgentRosterRemovals: string[] = [];
     const sourceEntries = sourceConfig.agents?.entries;

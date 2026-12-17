@@ -42,20 +42,18 @@ export async function runSshMachineCommand(params: {
           : (timeout ?? params.signal),
     });
     const errorOutput = stderr.toString("utf8");
-    const hostKeyFailed = code === 255 && errorOutput.includes("Host key verification failed");
-    if (code === 255 && !hostKeyFailed) {
-      throw new Error(
-        "SSH couldn’t confirm the command’s exit status. Check the machine before retrying.",
-      );
+    if (code === 255) {
+      return {
+        success: false,
+        exitCode: null,
+        hostKeyFailed: errorOutput.includes("Host key verification failed"),
+      };
     }
     return {
       success: code === 0,
-      exitCode: hostKeyFailed ? null : code,
+      exitCode: code,
       stdout: stdout.toString("utf8"),
-      hostKeyFailed,
-      stderr: hostKeyFailed
-        ? "SSH host key verification failed. Check the saved host key before retrying."
-        : errorOutput,
+      stderr: errorOutput,
     };
   } catch (error) {
     if (!timeout?.aborted || params.signal?.aborted) {

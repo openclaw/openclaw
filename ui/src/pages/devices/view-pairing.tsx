@@ -146,7 +146,9 @@ function PairingOutcome(props: { lifecycle: PairingOutcomeLifecycle; description
 }
 
 export function DevicePairSetup(props: DevicePairSetupProps) {
-  const [ssh, setSsh] = createSignal(false);
+  const [sshSelected, setSsh] = createSignal(false);
+  const canChooseSsh = () => props.sshConfig !== undefined && props.lifecycle.phase === "selection";
+  const ssh = () => canChooseSsh() && sshSelected();
   const [refreshing, setRefreshing] = createOptimistic(false);
   const presentRefresh = action(function* (
     operation: Promise<void>,
@@ -255,7 +257,7 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
               />
             </div>
             {}
-            <Show when={props.sshConfig && props.lifecycle.phase === "selection"}>
+            <Show when={canChooseSsh()}>
               <SettingsSegmented
                 class="device-connection-method"
                 ariaLabel={t("devices.pairing.title")}
