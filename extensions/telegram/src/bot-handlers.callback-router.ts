@@ -273,7 +273,8 @@ export function createTelegramCallbackRouter({
         routedMessage = await resolveRoutedMessage();
         const dispatch = await nativeCommandCallbackDispatcher({
           botUser: ctx.me,
-          callbackQuery: routedMessage === callbackMessage ? callback : { ...callback, message: routedMessage },
+          callbackQuery:
+            routedMessage === callbackMessage ? callback : { ...callback, message: routedMessage },
           commandText: nativeCallbackCommand,
         });
         if (dispatch.handled) {

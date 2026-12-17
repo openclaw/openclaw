@@ -468,7 +468,11 @@ export async function prepareTelegramCommandDispatch(
     ...(auth.isDmTopic && auth.threadSpec.scope === "dm" && auth.threadSpec.id !== undefined
       ? {
           onMenuMessage: async (message) => {
-            if (message.chat?.type !== "private" || message.chat.id !== auth.chatId || message.message_thread_id !== auth.threadSpec.id) {
+            if (
+              message.chat?.type !== "private" ||
+              message.chat.id !== auth.chatId ||
+              message.message_thread_id !== auth.threadSpec.id
+            ) {
               return;
             }
             // Keep only the routing receipt. Login menus and command arguments

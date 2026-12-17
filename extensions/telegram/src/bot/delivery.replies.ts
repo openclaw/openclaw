@@ -110,7 +110,10 @@ function createReplyDeliverer(
   sender: TelegramPreparedSender,
   progress: DeliveryProgress,
 ) {
-  const reportAcceptedPart = async (part: TelegramPreparedSender["parts"][number], kind?: "media") => {
+  const reportAcceptedPart = async (
+    part: TelegramPreparedSender["parts"][number],
+    kind?: "media",
+  ) => {
     await reportTelegramProviderDelivery({
       message: part.result,
       messageId: part.messageId,
@@ -211,16 +214,18 @@ function createReplyDeliverer(
         await replyProgress.promptContext?.accept({
           messageId,
           text: plainText,
-          ...(config.thread?.id !== undefined ? {
-            message: {
-              message_id: messageId,
-              date: part.result.date,
-              chat: part.result.chat,
-              message_thread_id: part.result.message_thread_id,
-              is_topic_message: part.result.is_topic_message,
-              direct_messages_topic: part.result.direct_messages_topic,
-            },
-          } : {}),
+          ...(config.thread?.id !== undefined
+            ? {
+                message: {
+                  message_id: messageId,
+                  date: part.result.date,
+                  chat: part.result.chat,
+                  message_thread_id: part.result.message_thread_id,
+                  is_topic_message: part.result.is_topic_message,
+                  direct_messages_topic: part.result.direct_messages_topic,
+                },
+              }
+            : {}),
         });
       },
     });

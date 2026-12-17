@@ -693,11 +693,18 @@ it("keeps routing evidence without private text for a directly sent native menu"
   const messageId = nextTelegramTestMessageId();
   apiResponses.set("sendMessage", {
     ok: true,
-    result: { chat, message_id: messageId, date: messageBase.date, message_thread_id: 77, text: "Choose a level" },
+    result: {
+      chat,
+      message_id: messageId,
+      date: messageBase.date,
+      message_thread_id: 77,
+      text: "Choose a level",
+    },
   });
   await handleMessage(bot, nextTelegramTestMessageId(), {
     ...commandMessage("/think"),
-    message_thread_id: 77, is_topic_message: true,
+    message_thread_id: 77,
+    is_topic_message: true,
   });
   expect(apiPayloads("sendMessage")).toHaveLength(1);
   const receipt = await cachedPrivateMenu(messageId);
@@ -709,52 +716,75 @@ it("keeps routing evidence without private text for a directly sent native menu"
 it.each([
   [true, "ops"],
   [false, "main"],
-] as const)("keeps the native login continuation on its original agent with topic evidence %s", async (topic, expected) => {
-  const cfg = privateTopicRoutes();
-  cfg.commands = { native: true, ownerAllowFrom: [String(from.id)], allowFrom: { telegram: [String(from.id)] } };
-  const bot = await configuredBot({ ...openUnstreamed, richMessages: false }, cfg, true);
-  const messageId = nextTelegramTestMessageId();
-  const choice = "/login oauth/sample/sample";
-  const menu = loginRuntime.buildProviderLoginChoicesReply({
-    status: "providers",
-    providers: [{ pluginId: "sample", providerId: "sample", label: "Sample" }],
-  });
-  const prepare = vi.spyOn(loginRuntime, "prepareProviderChannelLogin")
-    .mockResolvedValueOnce({ status: "reply", reply: menu })
-    .mockResolvedValue({ status: "reply", reply: { text: "Done" } });
-  try {
-    apiResponses.set("sendMessage", {
-      ok: true,
-      result: { chat, message_id: messageId, date: messageBase.date, message_thread_id: 77, text: "Choose a provider" },
+] as const)(
+  "keeps the native login continuation on its original agent with topic evidence %s",
+  async (topic, expected) => {
+    const cfg = privateTopicRoutes();
+    cfg.commands = {
+      native: true,
+      ownerAllowFrom: [String(from.id)],
+      allowFrom: { telegram: [String(from.id)] },
+    };
+    const bot = await configuredBot({ ...openUnstreamed, richMessages: false }, cfg, true);
+    const messageId = nextTelegramTestMessageId();
+    const choice = "/login oauth/sample/sample";
+    const menu = loginRuntime.buildProviderLoginChoicesReply({
+      status: "providers",
+      providers: [{ pluginId: "sample", providerId: "sample", label: "Sample" }],
     });
-    await handleMessage(bot, nextTelegramTestMessageId(), {
-      ...commandMessage("/login"),
-      message_thread_id: 77,
-      ...(topic ? { is_topic_message: true as const } : { reply_to_message: privateReplyTarget() }),
-    });
-    const reply_markup = { inline_keyboard: [[{ text: "Sample", callback_data: `tgcmd:${choice}` }]] };
-    expect(apiPayloads("sendMessage")).toEqual([
-      expect.objectContaining({ message_thread_id: 77, reply_markup }),
-    ]);
-    apiResponses.delete("sendMessage");
-    const pressed = callback("choose-login", `tgcmd:${choice}`, "dm", messageId);
-    await bot.handleUpdate({
-      update_id: nextTelegramTestMessageId(),
-      callback_query: { ...pressed, message: { ...pressed.message, message_thread_id: 77, reply_markup } },
-    });
-    expect(prepare.mock.calls.map(([{ commandText, agentId }]) => [commandText, agentId])).toEqual([
-      ["/login", expected],
-      [choice, expected],
-    ]);
-    expect(harness.replySpy).not.toHaveBeenCalled();
-    const receipt = await cachedPrivateMenu(messageId);
-    expect(Boolean(receipt?.threadBinding?.confirmedDmTopic)).toBe(topic);
-    expect(receipt?.historyEligible).toBeUndefined();
-    expect(receipt?.sourceMessage.text).toBeUndefined();
-  } finally {
-    prepare.mockRestore();
-  }
-});
+    const prepare = vi
+      .spyOn(loginRuntime, "prepareProviderChannelLogin")
+      .mockResolvedValueOnce({ status: "reply", reply: menu })
+      .mockResolvedValue({ status: "reply", reply: { text: "Done" } });
+    try {
+      apiResponses.set("sendMessage", {
+        ok: true,
+        result: {
+          chat,
+          message_id: messageId,
+          date: messageBase.date,
+          message_thread_id: 77,
+          text: "Choose a provider",
+        },
+      });
+      await handleMessage(bot, nextTelegramTestMessageId(), {
+        ...commandMessage("/login"),
+        message_thread_id: 77,
+        ...(topic
+          ? { is_topic_message: true as const }
+          : { reply_to_message: privateReplyTarget() }),
+      });
+      const reply_markup = {
+        inline_keyboard: [[{ text: "Sample", callback_data: `tgcmd:${choice}` }]],
+      };
+      expect(apiPayloads("sendMessage")).toEqual([
+        expect.objectContaining({ message_thread_id: 77, reply_markup }),
+      ]);
+      apiResponses.delete("sendMessage");
+      const pressed = callback("choose-login", `tgcmd:${choice}`, "dm", messageId);
+      await bot.handleUpdate({
+        update_id: nextTelegramTestMessageId(),
+        callback_query: {
+          ...pressed,
+          message: { ...pressed.message, message_thread_id: 77, reply_markup },
+        },
+      });
+      expect(
+        prepare.mock.calls.map(([{ commandText, agentId }]) => [commandText, agentId]),
+      ).toEqual([
+        ["/login", expected],
+        [choice, expected],
+      ]);
+      expect(harness.replySpy).not.toHaveBeenCalled();
+      const receipt = await cachedPrivateMenu(messageId);
+      expect(Boolean(receipt?.threadBinding?.confirmedDmTopic)).toBe(topic);
+      expect(receipt?.historyEligible).toBeUndefined();
+      expect(receipt?.sourceMessage.text).toBeUndefined();
+    } finally {
+      prepare.mockRestore();
+    }
+  },
+);
 
 it.each(["mdl_prov", "cmd:option_a"])(
   "recovers only the confirmed private message for an unflagged callback %s",
