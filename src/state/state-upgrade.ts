@@ -402,10 +402,15 @@ export async function upgradeStateDirectory(params: {
           const { closeOpenClawStateDatabaseAsync } = await import("./openclaw-state-db-cache.js");
           await closeOpenClawStateDatabaseAsync();
         }
+        const migrationPaths = new Set(
+          dataMigrations.flatMap((owner) => (owner.prepareBackup ? owner.databasePaths : [])),
+        );
         const restoreTargets = skipMigration
           ? []
           : [
-              ...protectedTargets,
+              ...inventory.targets.filter(
+                (target) => protectedTargets.includes(target) || migrationPaths.has(target.path),
+              ),
               ...dataMigrations.flatMap((owner) => owner.fileTargets ?? []),
               ...(configWritePending || includeRepair || restampConfig
                 ? [{ path: snapshot.path, engine: "file" as const }]

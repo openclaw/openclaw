@@ -40,4 +40,5 @@ export type ForgetIndexReadInput = {
   excludedSessionIds: readonly string[];
   entryKeys: readonly string[];
   corpusSnippets: readonly string[];
+  quotations: readonly (readonly [length: number, hashes: readonly string[]])[];
 };
