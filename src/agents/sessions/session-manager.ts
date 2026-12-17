@@ -15,6 +15,11 @@ import {
   assertCurrentSessionTranscriptHeader,
   findSessionTranscriptHeader,
 } from "../../config/sessions/session-entry-codec.js";
+import type {
+  SessionModelContextForkFacts,
+  SessionModelContextForkRead,
+  SessionModelContextTokenPressure,
+} from "../../config/sessions/session-history-read.types.js";
 import {
   resolveSessionTranscriptReadFence,
   withSessionContextAdmission,
@@ -38,6 +43,10 @@ import type { Message } from "../../llm/types.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../usage.js";
 import type { BashExecutionMessage, CustomMessage } from "./messages.js";
+import {
+  measureSessionForkTokenPressure,
+  prepareSessionForkContext,
+} from "./session-fork-context.js";
 import { SessionManagerBranching } from "./session-manager-branching.js";
 import { buildInitialContext, projectSessionModelContextEntries } from "./session-manager-codec.js";
 import {
@@ -651,6 +660,7 @@ export class SessionManager extends SessionManagerBranching {
       signal?: AbortSignal;
       through?: TranscriptEntryAnchor;
       limits?: SessionModelContextLimits;
+      forkRead?: "token-pressure";
     } = {},
   ): Promise<SessionManager> {
     return readSessionManagerModelContextAsync(target, options, (context) => {
@@ -660,8 +670,33 @@ export class SessionManager extends SessionManagerBranching {
         context.version,
       );
       registerTurnObject("session_manager", manager);
+      manager.modelContextTokenPressure = context.forkFacts?.tokenPressure;
       return manager;
     });
+  }
+
+  private modelContextTokenPressure?: SessionModelContextTokenPressure;
+
+  static readModelContextForkFactsAsync(
+    target: SessionTranscriptRuntimeTarget,
+    options: {
+      signal?: AbortSignal;
+      through?: TranscriptEntryAnchor;
+      limits?: SessionModelContextLimits;
+      forkRead: Exclude<SessionModelContextForkRead, "token-pressure">;
+    },
+  ): Promise<SessionModelContextForkFacts> {
+    return readSessionManagerModelContextAsync(
+      target,
+      options,
+      (context) => context.forkFacts ?? prepareSessionForkContext(context.events, options.forkRead),
+    );
+  }
+
+  takeModelContextTokenPressure() {
+    const measured = this.modelContextTokenPressure;
+    this.modelContextTokenPressure = undefined;
+    return measured ?? measureSessionForkTokenPressure(this[sessionManagerReadTranscriptBranch]());
   }
 
   private static fromSelectedEntries(
@@ -682,10 +717,7 @@ export class SessionManager extends SessionManagerBranching {
       undefined,
       version,
     );
-    manager.adoptSelectedTranscriptPath(
-      manager.appendParentId,
-      [...manager.byId].map(([id, entry]) => [id, entry.parentId]),
-    );
+    manager.adoptLoadedTranscriptPath();
     return manager;
   }
 
