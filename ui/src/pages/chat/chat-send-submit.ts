@@ -408,10 +408,6 @@ async function submitChatDraft(
       parsed?.command.key === "approve" &&
       (isChatBusy(host) || isInitialChatHistoryUnavailable(host))
     ) {
-      const recovered = afterAttachmentRecovery("known");
-      if (recovered) {
-        return recovered;
-      }
       const submitKey = chatSubmitKey(host, "detached", message, attachmentsToSend);
       await withChatSubmitGuard(host, submitKey, submitGuardOptions, async () => {
         if (

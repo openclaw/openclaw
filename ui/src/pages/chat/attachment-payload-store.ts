@@ -151,15 +151,16 @@ export function getChatAttachmentPreviewUrl(attachment: ChatAttachment): string 
   return objectUrl ?? getChatAttachmentDataUrl(attachment);
 }
 
+export function cloneChatAttachmentForIndependentOwner(attachment: ChatAttachment): ChatAttachment {
+  const { id: _id, previewUrl: _previewUrl, ...metadata } = attachment;
+  const dataUrl = getChatAttachmentDataUrl(attachment);
+  return { ...metadata, id: generateAttachmentId(), ...(dataUrl ? { dataUrl } : {}) };
+}
+
 export function cloneChatAttachmentsForIndependentOwner(
   attachments: readonly ChatAttachment[],
-  copyId: (source: string) => string = generateAttachmentId,
 ): ChatAttachment[] {
-  return attachments.map((attachment) => {
-    const { id: _id, previewUrl: _previewUrl, ...metadata } = attachment;
-    const dataUrl = getChatAttachmentDataUrl(attachment);
-    return { ...metadata, id: copyId(attachment.id), ...(dataUrl ? { dataUrl } : {}) };
-  });
+  return attachments.map(cloneChatAttachmentForIndependentOwner);
 }
 
 function snapshotChatAttachment(attachment: ChatAttachment): ChatAttachment {

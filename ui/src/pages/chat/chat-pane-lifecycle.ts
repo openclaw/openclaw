@@ -222,7 +222,8 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         state,
         this.active && this.presented,
         event,
-        this.chatState.attachmentReads.pendingBytes(
+        this.chatState.attachmentReads.stagedBytes(
+          state.chatAttachments,
           resolveChatAttachmentLimits(state.hello?.policy),
         ),
         this.chatState.attachmentInputProps(state).onAttachmentsChange,

@@ -1,6 +1,6 @@
 import type { ChatAttachment, ChatGoalDraftMode } from "../../lib/chat/chat-types.ts";
 import {
-  cloneChatAttachmentsForIndependentOwner,
+  cloneChatAttachmentForIndependentOwner,
   generateAttachmentId,
 } from "./attachment-payload-store.ts";
 
@@ -12,17 +12,17 @@ export function copyGoalComposerAttachments(
   attachments: readonly ChatAttachment[],
   goalMode: ChatGoalDraftMode | null | undefined,
 ) {
-  const ids = new Map<string, string>();
-  const copyId = (source: string) => {
-    const existing = ids.get(source);
+  const copies = new Map<string, ChatAttachment>();
+  const copyAttachment = (source: ChatAttachment) => {
+    const existing = copies.get(source.id);
     if (existing) {
       return existing;
     }
-    const id = generateAttachmentId();
-    ids.set(source, id);
-    return id;
+    const copy = cloneChatAttachmentForIndependentOwner(source);
+    copies.set(source.id, copy);
+    return copy;
   };
-  const visible = cloneChatAttachmentsForIndependentOwner(attachments, copyId);
+  const visible = attachments.map(copyAttachment);
   if (goalMode?.action !== "edit") {
     return { attachments: visible, ...(goalMode ? { goalMode: { ...goalMode } } : {}) };
   }
@@ -31,16 +31,18 @@ export function copyGoalComposerAttachments(
     ...goalMode,
     previousDraft: {
       ...previousInput,
-      ...(chatAttachments
-        ? { chatAttachments: cloneChatAttachmentsForIndependentOwner(chatAttachments, copyId) }
-        : {}),
+      ...(chatAttachments ? { chatAttachments: chatAttachments.map(copyAttachment) } : {}),
     },
   };
   const reads = goalEditAttachmentReads.get(goalMode);
   if (reads) {
     goalEditAttachmentReads.set(
       copy,
-      reads.map(({ id, file, reservedBytes }) => ({ id: copyId(id), file, reservedBytes })),
+      reads.map(({ id, file, reservedBytes }) => ({
+        id: copies.get(id)?.id ?? generateAttachmentId(),
+        file,
+        reservedBytes,
+      })),
     );
   }
   return { attachments: visible, goalMode: copy };

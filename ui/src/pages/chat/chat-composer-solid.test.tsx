@@ -302,6 +302,7 @@ it.each(["mention", "recall", "reopen", "reload", "reload during recall"])(
 it.each([
   { exit: "Cancel goal entry", pending: false, withPaste: true, keepReading: false },
   { exit: "Save goal", pending: false, withPaste: true, keepReading: false },
+  { exit: "Cancel goal entry", pending: false, withPaste: false, keepReading: false },
   { exit: "Cancel goal entry", pending: true, withPaste: true, keepReading: false },
   { exit: "Cancel goal entry", pending: true, withPaste: false, keepReading: false },
   { exit: "Cancel goal entry", pending: true, withPaste: true, keepReading: true },

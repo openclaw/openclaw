@@ -90,8 +90,8 @@ export function createChatState<TState extends ChatPageHost>(
     }
     publishStateEffects();
   };
-  const readComposer = () => stateValue;
-  let attachmentReadsValue = new ChatAttachmentReadLifecycle(attachmentChanged, readComposer);
+  const readGoalMode = () => stateValue?.chatGoalDraftMode;
+  let attachmentReadsValue = new ChatAttachmentReadLifecycle(attachmentChanged, readGoalMode);
   let attachmentDestination: ReturnType<typeof captureAttachmentDestination> | undefined;
   let publishedDraft: ReturnType<typeof composerDraft.read> | undefined;
   let publishedAttachmentReads: ChatAttachmentReadLifecycle | undefined;
@@ -228,14 +228,14 @@ export function createChatState<TState extends ChatPageHost>(
 
     takeAttachmentReads(): ChatAttachmentReadLifecycle {
       const reads = attachmentReadsValue;
-      attachmentReadsValue = new ChatAttachmentReadLifecycle(attachmentChanged, readComposer);
+      attachmentReadsValue = new ChatAttachmentReadLifecycle(attachmentChanged, readGoalMode);
       return reads;
     },
 
     adoptAttachmentReads(reads: ChatAttachmentReadLifecycle, state: TState): void {
       attachmentReadsValue.abortReads();
       attachmentReadsValue = reads;
-      reads.retarget(api.attachmentInputProps(state), attachmentChanged, readComposer);
+      reads.retarget(api.attachmentInputProps(state), attachmentChanged, readGoalMode);
     },
 
     attachmentInputProps(state: TState) {

@@ -7,10 +7,7 @@ import { showToast } from "../../lib/toast.ts";
 import { uploadsEnabled, uploadsDisabledMessage } from "../../lib/uploads.ts";
 import { canAdmitBrowserAnnotation } from "./browser-annotation-admission.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
-import {
-  chatAttachmentBatchBytes,
-  resolveChatAttachmentLimits,
-} from "./components/chat-attachment-admission.ts";
+import { resolveChatAttachmentLimits } from "./components/chat-attachment-admission.ts";
 import { chatAttachmentFromDataUrl } from "./components/chat-attachments.ts";
 
 export function focusBrowserAnnotationComposerAfterUpdate(host: {
@@ -28,7 +25,7 @@ export function receiveBrowserAnnotation(
   state: ChatPageHost | null | undefined,
   active: boolean,
   event: Event,
-  pendingReadBytes: number,
+  stagedBytes: number,
   replaceAttachments: (attachments: ChatPageHost["chatAttachments"]) => void,
 ): boolean {
   if (!state || !active || event.defaultPrevented || !(event instanceof CustomEvent)) {
@@ -55,7 +52,7 @@ export function receiveBrowserAnnotation(
     detail.dataUrl,
     detail.fileName || "annotation",
     resolveChatAttachmentLimits(state.hello?.policy),
-    chatAttachmentBatchBytes(state.chatAttachments) + pendingReadBytes,
+    stagedBytes,
   );
   if (!attachment) {
     return false;

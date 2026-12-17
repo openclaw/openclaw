@@ -63,8 +63,8 @@ export function stagedAttachmentBytes(
   attachments: readonly ChatAttachment[] = currentAttachments(props),
 ): number {
   return (
-    chatAttachmentBatchBytes(attachments) +
-    (props.attachmentReads?.pendingBytes(props.attachmentLimits) ?? 0)
+    props.attachmentReads?.stagedBytes(attachments, props.attachmentLimits) ??
+    chatAttachmentBatchBytes(attachments)
   );
 }
 

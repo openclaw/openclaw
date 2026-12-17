@@ -29,9 +29,7 @@ type ChatAttachmentReadDestination = {
   onPendingReadsChange?: (delta: 1 | -1) => void;
 };
 
-type ReadComposer = () =>
-  | { chatGoalDraftMode?: ChatGoalDraftMode | null; chatAttachments: readonly ChatAttachment[] }
-  | undefined;
+type ReadGoalMode = () => ChatGoalDraftMode | null | undefined;
 
 export type ChatAttachmentRead = {
   attachment: ChatAttachment;
@@ -55,17 +53,17 @@ export class ChatAttachmentReadLifecycle {
 
   constructor(
     private onChange: () => void,
-    private readComposer?: ReadComposer,
+    private readGoalMode?: ReadGoalMode,
   ) {}
 
   retarget(
     destination: ChatAttachmentReadDestination,
     notify: () => void,
-    readComposer?: ReadComposer,
+    readGoalMode?: ReadGoalMode,
   ): void {
     this.onChange = notify;
     this.ownerDestination = destination;
-    this.readComposer = readComposer;
+    this.readGoalMode = readGoalMode;
   }
 
   get destination(): ChatAttachmentReadDestination | undefined {
@@ -91,37 +89,37 @@ export class ChatAttachmentReadLifecycle {
     return undefined;
   }
 
-  pendingBytes(limits: ChatAttachmentLimits | undefined): number {
-    const reading = this.entries.filter((entry) => entry.state === "reading");
-    const bytes = reading.reduce(
-      (total, entry) =>
-        total +
-        (entry.reservedBytes ??
-          attachmentReservationBytes(
-            entry.attachment.sizeBytes ?? 0,
-            entry.attachment.mimeType,
-            limits,
-          )),
-      0,
-    );
-    const composer = this.readComposer?.();
-    const goal = composer?.chatGoalDraftMode;
-    const slots = goal?.action === "edit" ? goalEditAttachmentReads.get(goal) : undefined;
-    if (!composer || !slots) {
-      return bytes;
+  stagedBytes(
+    attachments: readonly ChatAttachment[],
+    limits: ChatAttachmentLimits | undefined,
+  ): number {
+    const goal = this.readGoalMode?.();
+    const ready = new Map(attachments.map((attachment) => [attachment.id, attachment]));
+    if (goal?.action === "edit") {
+      for (const original of goal.previousDraft.chatAttachments ?? []) {
+        if (!ready.has(original.id)) {
+          ready.set(original.id, original);
+        }
+      }
     }
-    const live = new Set([
-      ...composer.chatAttachments.map(({ id }) => id),
-      ...reading.map(({ attachment }) => attachment.id),
-    ]);
-    return slots.reduce(
-      (total, { id, file, reservedBytes }) =>
-        total +
-        (file && !live.has(id)
-          ? (reservedBytes ?? attachmentReservationBytes(file.size, file.type, limits))
-          : 0),
-      bytes,
-    );
+    const admitted = new Set(ready.keys());
+    let bytes = chatAttachmentBatchBytes([...ready.values()]);
+    for (const { attachment, state, reservedBytes } of this.entries) {
+      if (state === "reading" && !admitted.has(attachment.id)) {
+        bytes +=
+          reservedBytes ??
+          attachmentReservationBytes(attachment.sizeBytes ?? 0, attachment.mimeType, limits);
+        admitted.add(attachment.id);
+      }
+    }
+    const slots = goal?.action === "edit" ? goalEditAttachmentReads.get(goal) : undefined;
+    for (const { id, file, reservedBytes } of slots ?? []) {
+      if (file && !admitted.has(id)) {
+        bytes += reservedBytes ?? attachmentReservationBytes(file.size, file.type, limits);
+        admitted.add(id);
+      }
+    }
+    return bytes;
   }
 
   updatePending(readSignal: AbortSignal, delta: 1 | -1): void {
@@ -184,7 +182,7 @@ export class ChatAttachmentReadLifecycle {
     const ready = new Map(attachments.map((attachment) => [attachment.id, attachment]));
     const current = new Map(this.project(attachments).map((entry) => [entry.attachment.id, entry]));
     const restart: Array<{ entry: ChatAttachmentRead; file: File }> = [];
-    let bytes = chatAttachmentBatchBytes(attachments) + this.pendingBytes(props.attachmentLimits);
+    let bytes = this.stagedBytes(attachments, props.attachmentLimits);
     this.ownerDestination ??= props;
     const select = (id: string) => {
       const entry = current.get(id);
@@ -330,8 +328,7 @@ export class ChatAttachmentReadLifecycle {
     if (!destination || !this.entries.includes(entry) || entry.state !== "error") {
       return false;
     }
-    const stagedBytes =
-      chatAttachmentBatchBytes(destination.getAttachments()) + this.pendingBytes(limits);
+    const stagedBytes = this.stagedBytes(destination.getAttachments(), limits);
     if (admitAttachmentFiles([file], limits, stagedBytes, { compressVideos: true }).length === 0) {
       return false;
     }

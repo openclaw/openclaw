@@ -13,6 +13,7 @@ import {
   replacePaneStagedAttachmentGatewayOwner,
   restorePaneStagedAttachments,
 } from "../../pages/chat/chat-pane-attachment-handoff.ts";
+import { createCapturedChatSession } from "../../pages/chat/chat-pane-session-operations.runtime.ts";
 import { createTestChatPane, getPaneTestRuntime } from "../../pages/chat/chat-pane.test-support.ts";
 import { handleSendChat } from "../../pages/chat/chat-send-submit.ts";
 import { appendChatAttachmentFiles } from "../../pages/chat/components/chat-attachments.ts";
@@ -20,7 +21,7 @@ import { persistChatComposerState } from "../../pages/chat/composer-draft-storag
 import * as composer from "../../pages/chat/composer-persistence.ts";
 import * as chatPersistence from "../../pages/chat/durable-composer-persistence.ts";
 import { recordNonTranscriptInputHistory } from "../../pages/chat/input-history.ts";
-import { readPastedText } from "../../pages/chat/pasted-text-card.ts";
+import { foldPastedTextAttachments, readPastedText } from "../../pages/chat/pasted-text-card.ts";
 import * as newSession from "../../pages/new-session/draft-persistence.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import * as sessionKeys from "../sessions/session-key.ts";
@@ -186,6 +187,7 @@ const pendingRecoveryCases = [
   "live goal exit order",
   "staged Goal read restart",
   "commands without draft storage",
+  "ordinary creation and durable reload",
 ] as const;
 
 it.each(pendingRecoveryCases)(
@@ -220,6 +222,79 @@ it.each(pendingRecoveryCases)(
     const first = open();
     await first.persistence.restoring;
     const scope = first.persistence.durableScope!;
+    if (flow === "ordinary creation and durable reload") {
+      const pasted = "original notes";
+      const pastedUrl = "data:text/plain;base64," + btoa(pasted);
+      first.state.chatAttachments = [
+        { id: "original-card", mimeType: "text/plain", origin: "paste", dataUrl: pastedUrl },
+      ];
+      first.state.handleChatDraftChange("Review these notes");
+      enterGoal(first);
+      expect(
+        appendChatAttachmentFiles(
+          [new File(["added bytes"], "added.png", { type: "image/png" })],
+          first.owner.attachmentInputProps(first.state),
+        ),
+      ).toBe(1);
+      await expect
+        .poll(() => first.state.chatAttachments.map(getChatAttachmentDataUrl))
+        .toEqual([pastedUrl, added]);
+      const nextKey = "agent:main:created-goal-draft";
+      const sessions = first.pane.context.sessions;
+      const create = vi.spyOn(sessions, "create").mockResolvedValue(nextKey);
+      onTestFinished(() => create.mockRestore());
+      const onSessionChange = vi.fn();
+      await expect(
+        createCapturedChatSession({
+          state: first.state,
+          context: first.pane.context,
+          sessions,
+          paneId: first.pane.paneId,
+          previousSessionKey: first.state.sessionKey,
+          expiredIncognito: false,
+          preservesBoard: false,
+          createParams: { agentId: "main", currentSessionKey: first.state.sessionKey },
+          readCreateAccess: () => ({ allowed: true, requiredScope: "operator.write" }),
+          confirmReset: async () => true,
+          isCurrent: () => true,
+          signal: new AbortController().signal,
+          onSessionChange,
+        }),
+      ).resolves.toBe(true);
+      expect(onSessionChange).toHaveBeenCalledExactlyOnceWith(nextKey);
+      first.pane.sessionKey = nextKey;
+      getPaneTestRuntime(first.pane).synchronizeInputs({ sessionKey: true });
+      expect(first.state.sessionKey).toBe(nextKey);
+      const destination = first.persistence.durableScope!;
+      expect(destination.scopeKey).not.toBe(scope.scopeKey);
+      first.persistence.persistChangedState();
+      await expect
+        .poll(() => draftApi.readDurableComposerDraft(destination))
+        .toMatchObject({
+          status: "found",
+          draft: { text: "Goal objective", goalMode: { action: "edit" } },
+        });
+      first.persistence.stop();
+      sessionStorage.removeItem(storageTargetForComposer(first.state).key);
+      const reopened = open(false);
+      reopened.state.sessionKey = nextKey;
+      reopened.persistence.restore();
+      reopened.persistence.start();
+      await reopened.persistence.restoring;
+      expect(reopened.state.chatGoalDraftMode?.action).toBe("edit");
+      reopened.owner.setGoalDraftMode(null);
+      const submitted = foldPastedTextAttachments(
+        reopened.state.chatMessage,
+        reopened.state.chatAttachments,
+      );
+      expect(submitted.text).toBe("Review these notes\n\n" + pasted);
+      expect(submitted.attachments.map(getChatAttachmentDataUrl)).toEqual([added]);
+      expect(reopened.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([
+        pastedUrl,
+        added,
+      ]);
+      return;
+    }
     if (flow === "commands without draft storage") {
       first.persistence.stop();
       const saved = await draftApi.writeDurableComposerDraft(
@@ -339,7 +414,21 @@ it.each(pendingRecoveryCases)(
       await handleSendChat(reopened.state);
       expect(openSessionCompanion).toHaveBeenCalledTimes(2);
       expect(forkChatSession).toHaveBeenCalledOnce();
-      expect(request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(2);
+      reopened.state.handleChatDraftChange("An ordinary send with known missing files");
+      await handleSendChat(reopened.state);
+      expect(reopened.state.chatMessage).toBe("An ordinary send with known missing files");
+      reopened.state.chatRunId = "active-run-with-unread-files";
+      reopened.state.handleChatDraftChange("/approve approval-2 allow-once");
+      await handleSendChat(reopened.state);
+      expect(request).toHaveBeenCalledWith(
+        "chat.send",
+        expect.objectContaining({
+          message: "/approve approval-2 allow-once",
+          attachments: undefined,
+        }),
+        expect.anything(),
+      );
+      expect(request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(3);
       blockedKnown.mockRestore();
       reopened.persistence.persistChangedState();
       await reopened.persistence.restoring;
