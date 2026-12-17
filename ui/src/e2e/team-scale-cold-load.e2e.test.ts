@@ -604,11 +604,68 @@ suite.define(() => {
           ).flush();
         });
         const requests = http.requests.length;
+        await page.addInitScript(() => {
+          const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+          // oxlint-disable-next-line typescript/unbound-method -- call(this) preserves the native image receiver.
+          const decode = HTMLImageElement.prototype.decode;
+          let next = 0;
+          HTMLImageElement.prototype.decode = async function () {
+            if (this.matches(".chat-message-image") && this.src.startsWith("blob:")) {
+              await gates[next++]?.promise;
+            }
+            return decode.call(this);
+          };
+          Reflect.set(window, "settleThumbnail", (index: number) => {
+            if (index === 0) {
+              gates[0]!.resolve();
+            } else {
+              gates[1]!.reject(new Error("Cached decode rejected"));
+            }
+          });
+        });
         await page.reload();
         await gateway.waitForRequest("connect");
-        await thread.locator(".chat-group--inter-session .chat-bubble").last().waitFor();
+        const text = thread.locator(".chat-group--inter-session .chat-bubble").last();
+        await text.waitFor({ state: "attached" });
+        await waitForLayoutSettled(page, ".chat-thread-inner");
+        await page.screenshot({ path: `${suite.artifactDir}/pending-cached-${route}.png` });
+        expect(await text.isVisible()).toBe(true);
+        expect(await text.textContent()).toMatch(/\S/);
+        const geometry = () =>
+          thread.evaluate((node) => ({
+            scrollTop: node.scrollTop,
+            height: node.scrollHeight,
+            frames: [...node.querySelectorAll(".chat-image-frame")].map((frame) =>
+              frame.getBoundingClientRect().toJSON(),
+            ),
+          }));
+        const positioned = await geometry();
+        expect(positioned.frames).toHaveLength(2);
+        for (const frame of positioned.frames) {
+          expect(frame.width).toBeGreaterThan(0);
+          expect(frame.height).toBeGreaterThan(0);
+        }
+        const thumbnails = thread.locator(".chat-image-frame img");
+        const visibleImages = () =>
+          thumbnails.evaluateAll(
+            (images) =>
+              images.filter((image) =>
+                image.checkVisibility({ visibilityProperty: true, opacityProperty: true }),
+              ).length,
+          );
+        expect(await visibleImages()).toBe(0);
+        for (const index of [0, 1]) {
+          await page.evaluate((i) => Reflect.get(window, "settleThumbnail")(i), index);
+          await expect.poll(visibleImages).toBe(index + 1);
+          expect(await geometry()).toEqual(positioned);
+          expect(await text.isVisible()).toBe(true);
+        }
         await page.screenshot({ path: `${suite.artifactDir}/cached-session-updates.png` });
+        // The first paint reserves each frame; the browser must eventually decode both blobs.
         await complete();
+        await thumbnails.evaluateAll((images) =>
+          Promise.all(images.map((image) => (image as HTMLImageElement).decode())),
+        );
         const firstRows = await page.evaluate(
           () => Reflect.get(window, "__warmReload").read().rowFacts.firstRowFacts,
         );
@@ -646,7 +703,9 @@ suite.define(() => {
         expect(proof.maximumHeightChange).toBeLessThanOrEqual(0.5);
         expect(proof.firstFrame.images).toHaveLength(2);
         for (const frame of proof.firstFrame.images) {
-          expect(JSON.parse(frame)[2]).toEqual([[expect.stringMatching(/^blob:/), true, 480, 240]]);
+          const [, style, sources] = JSON.parse(frame);
+          expect(style).toContain("--chat-image-ratio:");
+          expect(sources).toEqual([expect.stringMatching(/^blob:/)]);
         }
         for (const kind of ["links", "images", "notices", "avatars"]) {
           expect(proof.firstFrame[kind].length).toBeGreaterThan(0);

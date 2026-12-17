@@ -2,7 +2,6 @@
 
 import { expectDefined } from "@openclaw/normalization-core";
 import { Virtualizer } from "@tanstack/virtual-core";
-import { useContext } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   handleMarkdownCodeBlockClick,
@@ -39,7 +38,6 @@ import {
   readConnectedTranscriptRows,
 } from "./chat-transcript-geometry.ts";
 import { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
-import { TranscriptMedia } from "./chat-transcript-media-lifecycle.ts";
 import { TranscriptRowRefs } from "./chat-transcript-row-refs.ts";
 import { ChatSessionVirtualizerHost } from "./chat-transcript-virtualizer-host.ts";
 import {
@@ -414,41 +412,6 @@ it("settles retained rows only after their measured size commits", () => {
   expect(isTranscriptRangeCommitted(container, virtualizer)).toBe(false);
   row.remove();
   expect(isTranscriptRangeCommitted(container, virtualizer)).toBe(false);
-});
-
-it("reveals the initial range only after every cached thumbnail settles", async () => {
-  const first = Promise.withResolvers<void>();
-  const second = Promise.withResolvers<void>();
-  function Thumbnails() {
-    const media = useContext(TranscriptMedia);
-    for (const pending of [first, second]) {
-      const image = document.createElement("img");
-      image.decode = () => pending.promise;
-      media?.prepareThumbnail?.(image);
-    }
-    return <div>Cached row</div>;
-  }
-  const { container, transcript } = await mountTestTranscript("cached-thumbnails", [
-    {
-      kind: "content",
-      key: "images",
-      get content() {
-        return <Thumbnails />;
-      },
-    },
-  ]);
-  try {
-    const inner = requireElement(container, ".chat-thread-inner");
-    expect(inner.style.visibility).toBe("hidden");
-    first.resolve();
-    await Promise.resolve();
-    expect(inner.style.visibility).toBe("hidden");
-    second.reject(new Error("Invalid cached image"));
-    await Promise.resolve();
-    expect(inner.style.visibility).toBe("");
-  } finally {
-    transcript.dispose();
-  }
 });
 
 it("keeps fractional observer sizes as the sole skipped-row sizing input", async () => {

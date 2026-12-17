@@ -41,7 +41,7 @@ import {
 } from "./chat-message-media.ts";
 import type { ImageBlock, ImageRenderOptions } from "./chat-message-media.ts";
 import { ChatRowDisplayContext } from "./chat-row-display-context.ts";
-import { TranscriptMedia } from "./chat-transcript-media-lifecycle.ts";
+import { TranscriptMediaDisconnect } from "./chat-transcript-media-lifecycle.ts";
 
 registerEnglishCatalog(registerChatComposerEnglish);
 
@@ -427,6 +427,7 @@ export function createMessageImagePresentation(props: MessageImageProps) {
         stop: () => listeners.forEach((stop) => stop()),
       };
     }
+    const changed = element.getAttribute("src") !== url;
     updateImagePreview(
       element,
       url,
@@ -434,8 +435,18 @@ export function createMessageImagePresentation(props: MessageImageProps) {
       knownImageSize(image),
       retainedImage?.status === "retaining",
     );
-    if (thumbnail?.url === url) {
-      media?.prepareThumbnail?.(element);
+    if (changed) {
+      element.style.visibility = "";
+      if (thumbnail?.url === url && element.decode) {
+        // Keep the reserved surface visible; only this preview waits for its pixels.
+        element.style.visibility = "hidden";
+        const reveal = () => {
+          if (element.getAttribute("src") === url) {
+            element.style.visibility = "";
+          }
+        };
+        void element.decode().then(reveal, reveal);
+      }
     }
     return element;
   }
@@ -507,10 +518,10 @@ export function createMessageImagePresentation(props: MessageImageProps) {
       ...placeholder,
     };
   });
-  const media = useContext(TranscriptMedia);
-  media?.disconnect.add(retireHandoff);
+  const disconnect = useContext(TranscriptMediaDisconnect);
+  disconnect?.add(retireHandoff);
   onCleanup(() => {
-    media?.disconnect.delete(retireHandoff);
+    disconnect?.delete(retireHandoff);
     active = false;
     if (thumbnail) {
       URL.revokeObjectURL(thumbnail.url);
