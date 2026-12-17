@@ -12,6 +12,7 @@ import {
   sqliteExtendedResultCode,
 } from "../infra/sqlite-error-diagnostics.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
+import { setSqliteWalAutoCheckpoint } from "../infra/sqlite-wal-write-admission.js";
 import { exchangeSqliteDatabaseAdmissions } from "../infra/sqlite-worker-database-admission-relay.js";
 import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
 import { serveWorkerMemorySamples } from "../infra/worker-memory.js";
@@ -115,6 +116,13 @@ async function startHeartbeat(
       existingOnly: true,
       expectedIdentity: params.expectedIdentity,
     });
+    try {
+      // SQLite applies its checkpoint threshold per connection, including the heartbeat writer.
+      setSqliteWalAutoCheckpoint(database);
+    } catch (error) {
+      closeTrackedStateDatabase(database);
+      throw error;
+    }
     return { database, close: () => closeTrackedStateDatabase(database) };
   }
   function openHeartbeatDatabase() {

@@ -59,6 +59,7 @@ describe("usage-accumulator", () => {
         cacheRead: 0,
         cacheWrite: 120,
         total: 240,
+        cacheUnmeasuredInput: 100,
         cacheTelemetry: { state: "unavailable" },
       });
     }
@@ -71,6 +72,24 @@ describe("usage-accumulator", () => {
           other === missing ? missing.cacheTelemetry : undefined,
         );
       }
+    }
+  });
+
+  it.each([0, 30])("preserves the unmeasured share across retries with %i reads", (cacheRead) => {
+    const gap = { input: 40, output: 2, cacheWrite: 60 };
+    const measured = { input: 10, cacheRead, output: 2 };
+    for (const calls of [
+      [gap, measured],
+      [measured, gap],
+    ]) {
+      const run = normalizedAttempt(...calls);
+      expect(normalizedAttempt(run, measured)).toMatchObject({
+        input: 60,
+        cacheRead: cacheRead * 2,
+        cacheWrite: 60,
+        cacheUnmeasuredInput: 100,
+        total: 126 + cacheRead * 2,
+      });
     }
   });
 
