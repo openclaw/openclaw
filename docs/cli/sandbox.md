@@ -78,46 +78,45 @@ broaden to `--all`, or rewrite its recorded target to bypass validation.
 For `ssh` and OpenShell `remote`, recreate matters more than with Docker: the remote workspace becomes the source of truth after the initial seed, `recreate` deletes that remote workspace for the selected scope, and the next run reseeds it from the current local workspace.
 
 Shared workspaces use their own directory beside agent and session workspaces.
-On first use, including opening Files for an existing shared sandbox, OpenClaw copies ordinary files from the old shared root into that
-directory without overwriting existing files. The originals stay in place.
-Managed private workspace directories, workspace setup metadata, and links whose confinement
-cannot be established are not copied. Migration does not inspect file
-contents for historical compromise. Completed file migrations are not replayed.
-Directories that only resemble old managed-workspace names remain in the old root
-and are listed in the migration receipt's skipped paths for selective recovery.
+After the Gateway starts, sandbox maintenance prepares older shared workspaces
+in bounded batches. Opening Files or using an affected sandbox can also finish
+its preparation. `openclaw doctor` reports pending work; `openclaw doctor --fix`
+retries it through the same owner.
+
+OpenClaw moves ordinary files from the old shared root into the new directory
+without overwriting existing files or copying their contents. Their paths inside
+the sandbox remain unchanged; host-side scripts using the old paths need to use
+the new directory. Private workspace directories, setup metadata, conflicting
+destination paths, and links whose confinement cannot be established remain in
+the old root. The migration receipt lists skipped paths for selective recovery.
+The migration does not inspect file contents for historical compromise, and a
+completed migration is not replayed.
 
 When an older runtime can still expose the requested workspace, including through
 a read-only mount, OpenClaw identifies its registered owner and physical container
-on the configured or recorded engine. It waits for admitted work to settle, saves
-its writable layer and tmpfs files under the state directory's `workspace-recovery`
-directory, and retires that exact runtime. The original request then continues;
-the next use recreates the runtime with current config. Interrupted recovery
-resumes on retry. Only a relevant runtime whose ownership, engine, or data recovery
-cannot be established requires operator intervention.
+on the configured or recorded engine. It waits for admitted work to settle,
+disables automatic restart, and stops and retains that exact runtime. The request
+then continues with the secure workspace, and the next sandbox use creates a
+runtime with current config. The old container's writable layer remains available
+through its original engine. Temporary files in `tmpfs` mounts and running process
+state are lost when it stops. Bind mounts and volumes stay with their external
+owner.
 
-Recovery uses a temporary, network-disabled helper from a pinned image. If the
-engine cannot start the helper or capture the files, OpenClaw keeps the original
-runtime and resumes it if this recovery paused it.
-Bind and volume contents stay with their original external owner. Recover the
-runtime's files manually through its original engine if it uses a tmpfs-backed
-volume, or if aliased, stacked, or unreported nested mounts prevent OpenClaw from
-establishing mount ownership. Remove it only after verifying the recovered data,
-then confirm stale cleanup.
-A stopped runtime with a writable root must be started on its original engine
-before recovery can independently capture those files. If it cannot be started,
-leave it intact, recover its files through that engine, and remove it only after
-you have verified the recovered data.
+Retained runtimes are excluded from normal use. Once the replacement workspace is
+ready, the configured sandbox pruning policy governs their eventual removal.
+Recover any container-only files you need before that cleanup; external Docker or
+Podman pruning can also remove stopped containers. Interrupted preparation resumes
+on retry. Only a relevant runtime whose ownership, engine, or safe stopping cannot
+be established requires operator intervention.
 
-If automatic recovery identifies a blocker, select the original engine and run
+If automatic preparation identifies a blocker, select the original engine and run
 `sandbox recreate --runtime <name>` (add `--browser` for a browser runtime).
-The command shows the selected engine, immutable container ID, and recovery
-directory. Confirming that exact runtime authorizes recovery and removal;
+The command shows the selected engine and immutable container ID. Confirming that
+exact runtime authorizes its retirement;
 `--force` supplies the same confirmation without a prompt. If it is already
 absent on the confirmed original engine, the command removes only its stale
 registry entry. A changed recorded identity still refuses cleanup. Bulk, agent,
 and session selectors show the individual recovery commands for legacy runtimes.
-Routine idle stopping and pruning retain legacy runtimes until recovery has
-preserved their data.
 
 Automatic discovery checks the configured sandbox backend and recorded legacy
 runtime targets, including browser runtimes. An unrelated unavailable engine or
@@ -127,10 +126,8 @@ workspace separation or recover it. If an unrecorded older runtime
 lives on another engine, select that original engine and remove its obsolete
 parent-workspace mount before using the new layout.
 
-Recovery files remain available until you remove them. Inspect an archive with
-`tar -tf <archive>` and restore any additional runtime-layer files you need.
-Ordinary shared-root files are copied automatically; do not move or mount the
-whole old root, which can still contain private agent and session directories.
+Ordinary shared-root files move automatically; do not mount the whole old root,
+which can still contain private agent and session directories.
 Other runtimes and configured sharing stay intact. Generated workspace
 directories cannot be symlinks; a configured `workspaceRoot` alias remains
 supported.

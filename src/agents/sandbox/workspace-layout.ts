@@ -27,6 +27,7 @@ import {
   createManagedSandboxWorkspaceDirectory,
   createSharedWorkspaceMigrationInventory,
 } from "./shared-workspace-migration.js";
+import { markRetainedSharedWorkspaceReplaced } from "./shared-workspace-retirement.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
 import { captureSandboxStateOwner } from "./state-owner.js";
 
@@ -38,6 +39,7 @@ const loadSyncWorkspaceSkills = createLazyRuntimeNamedExport(
 type WorkspaceSelection = NonNullable<Awaited<ReturnType<typeof resolveSandboxSession>>>;
 export type SandboxWorkspaceAdmission = ReturnType<typeof resolveSandboxWorkspaceLayoutPaths> & {
   legacyPrivateWorkspaceDirs?: string[];
+  retainedWorkspaceRoots?: string[];
 };
 
 export async function prepareSharedSandboxWorkspaceFileAccess(
@@ -84,6 +86,9 @@ export async function prepareSharedSandboxWorkspaceFileAccess(
     guard,
     assertCurrent,
   });
+  for (const rootDir of admitted.retainedWorkspaceRoots ?? []) {
+    await markRetainedSharedWorkspaceReplaced(rootDir, guard, assertCurrent);
+  }
   assertCurrent();
 }
 
@@ -172,7 +177,11 @@ export async function admitSandboxWorkspaceLayout(
     inventory,
   );
   assertCurrent();
-  return { ...paths, legacyPrivateWorkspaceDirs };
+  return {
+    ...paths,
+    legacyPrivateWorkspaceDirs,
+    retainedWorkspaceRoots: inventory.retainedRoots(),
+  };
 }
 
 export async function ensureSandboxWorkspaceLayout(
@@ -205,6 +214,7 @@ export async function ensureSandboxWorkspaceLayout(
   const {
     agentWorkspaceDir,
     legacyPrivateWorkspaceDirs,
+    retainedWorkspaceRoots,
     workspaceRoot,
     sandboxWorkspaceDir,
     skillsWorkspaceRoot,
@@ -343,6 +353,10 @@ export async function ensureSandboxWorkspaceLayout(
     phases.mark("attempt.setup.sandbox.layout.checkpoint");
     await localWorkspace.checkpoint({ knownMutation: true });
     assertCurrent?.();
+  }
+
+  for (const rootDir of retainedWorkspaceRoots ?? []) {
+    await markRetainedSharedWorkspaceReplaced(rootDir, guard, assertCurrent ?? (() => {}));
   }
 
   return {

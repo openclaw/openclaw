@@ -683,6 +683,20 @@ export function resolveInitialDoctorHealthContributions(params: {
         noteSandboxScopeWarnings(ctx.cfg);
       },
     }),
+    createDoctorHealthContribution("doctor:sandbox-workspaces", "Sandbox workspaces", {
+      updateWork: { kind: "standalone" },
+      async pending(ctx) {
+        const { checkSharedSandboxWorkspaceRepairPending } =
+          await import("../commands/doctor-sandbox-workspaces.js");
+        return checkSharedSandboxWorkspaceRepairPending(ctx.cfg, ctx.prompter);
+      },
+      async run(ctx) {
+        const { maybeRepairSharedSandboxWorkspaces } =
+          await import("../commands/doctor-sandbox-workspaces.js");
+        const warnings = await maybeRepairSharedSandboxWorkspaces(ctx.cfg, ctx.prompter);
+        recordDoctorHealthWarnings(ctx, [], warnings);
+      },
+    }),
     createDoctorHealthContribution("doctor:codex-bwrap", "Codex bwrap sandbox", {
       pending: "diagnostic-only",
       placement: "after-restart",

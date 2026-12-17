@@ -1,0 +1,126 @@
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { formatErrorMessage } from "../../infra/errors.js";
+import { defaultRuntime } from "../../runtime.js";
+import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
+import { resolveSandboxConfigForAgent } from "./config.js";
+import { execContainer } from "./container-engine.js";
+import { containerState } from "./container-inspect.js";
+import { withSandboxContainerLifecycle } from "./container-lifecycle.js";
+import { resolveSandboxHostPathViaExistingAncestor } from "./host-paths.js";
+import { bindPodmanSandboxEngine } from "./podman-runtime.js";
+import { readSharedWorkspaceMigrations, writeSharedWorkspaceMigration } from "./registry.js";
+import { shouldPruneSandboxRegistryEntry } from "./registry.kernel.js";
+import {
+  bindSharedWorkspaceDockerTarget,
+  captureSharedWorkspaceEngineStore,
+  createSharedWorkspaceProbeSignal,
+  validateSharedWorkspaceEngineTarget,
+} from "./shared-workspace-engine.js";
+import { assertRetainedSharedWorkspaceRuntimeStopped } from "./shared-workspace-retained.js";
+import { resolveSandboxAgentId } from "./shared.js";
+
+export async function markRetainedSharedWorkspaceReplaced(
+  rootDir: string,
+  guard: WorkspaceStateGuard | undefined,
+  assertCurrent: () => void,
+): Promise<void> {
+  const root = resolveSandboxHostPathViaExistingAncestor(rootDir);
+  for (const migration of await readSharedWorkspaceMigrations(undefined, true)) {
+    if (
+      migration.replacementReadyAtMs !== undefined ||
+      !migration.runtime ||
+      resolveSandboxHostPathViaExistingAncestor(migration.rootDir) !== root
+    ) {
+      continue;
+    }
+    assertCurrent();
+    await writeSharedWorkspaceMigration(
+      migration.runtime,
+      {
+        ...migration,
+        replacementReadyAtMs: Date.now(),
+      },
+      guard,
+    );
+  }
+}
+
+export async function runRetainedSharedWorkspacePrune(
+  config: OpenClawConfig,
+  guard: WorkspaceStateGuard,
+  cursor: { afterRetainedWorkspaceRuntime?: string } = {},
+): Promise<void> {
+  const assertCurrent = () => {
+    guard.assertHost?.();
+    guard.beforeLegacyApply?.();
+  };
+  const deadline = AbortSignal.timeout(30_000);
+  const retained = (await readSharedWorkspaceMigrations(undefined, true)).toSorted((a, b) =>
+    a.key.localeCompare(b.key),
+  );
+  const start = cursor.afterRetainedWorkspaceRuntime
+    ? Math.max(
+        0,
+        retained.findIndex((entry) => entry.key > cursor.afterRetainedWorkspaceRuntime!),
+      )
+    : 0;
+  let attempted = 0;
+  for (let offset = 0; offset < retained.length; offset++) {
+    const migration = retained[(start + offset) % retained.length]!;
+    if (attempted >= 8 || deadline.aborted) {
+      return;
+    }
+    const ready = migration.replacementReadyAtMs;
+    const runtime = migration.runtime;
+    if (ready === undefined || !runtime || !migration.engineTarget || !migration.retainedName) {
+      continue;
+    }
+    const prune = resolveSandboxConfigForAgent(
+      config,
+      resolveSandboxAgentId(runtime.entry.sessionKey),
+    ).prune;
+    if (
+      !shouldPruneSandboxRegistryEntry(
+        { createdAtMs: ready, lastUsedAtMs: ready },
+        { ...prune, now: Date.now() },
+      )
+    ) {
+      continue;
+    }
+    attempted++;
+    cursor.afterRetainedWorkspaceRuntime = migration.key;
+    try {
+      await withSandboxContainerLifecycle(migration.retainedName, undefined, async () => {
+        const signal = createSharedWorkspaceProbeSignal(deadline);
+        const target = migration.engineTarget!;
+        const engine =
+          migration.engineId === "docker"
+            ? bindSharedWorkspaceDockerTarget(target)
+            : bindPodmanSandboxEngine(target);
+        assertCurrent();
+        await validateSharedWorkspaceEngineTarget(engine, target, signal);
+        if ((await captureSharedWorkspaceEngineStore(engine, signal)) !== migration.engineStore) {
+          throw new Error("Original retained sandbox container store changed");
+        }
+        await assertRetainedSharedWorkspaceRuntimeStopped({ engine, migration, signal });
+        assertCurrent();
+        const state = await containerState(engine, migration.id, { strict: true, signal });
+        if (state.exists) {
+          await guard.prepareHost?.();
+          assertCurrent();
+          await execContainer(engine, ["rm", migration.id], { assertCurrent, signal });
+        }
+        if ((await containerState(engine, migration.id, { strict: true, signal })).exists) {
+          throw new Error("Retained sandbox removal could not be confirmed");
+        }
+        assertCurrent();
+        await writeSharedWorkspaceMigration(runtime, { ...migration, phase: "completed" }, guard);
+      });
+    } catch (error) {
+      assertCurrent();
+      defaultRuntime.error?.(
+        `Retained sandbox cleanup deferred for ${migration.containerName}: ${formatErrorMessage(error)}`,
+      );
+    }
+  }
+}

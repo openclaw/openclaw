@@ -33,6 +33,14 @@ vi.mock("./shared-workspace-recovery.js", async (importOriginal) => ({
     await remove();
   },
 }));
+vi.mock("./shared-workspace-retained.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./shared-workspace-retained.js")>()),
+  retainSharedWorkspaceRuntime: async (
+    params: Parameters<
+      typeof import("./shared-workspace-recovery.js").preserveSharedWorkspaceRuntime
+    >[0],
+  ) => (await import("./shared-workspace-recovery.js")).preserveSharedWorkspaceRuntime(params),
+}));
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 const commandResult = (stdout = "", stderr = "") => ({

@@ -102,13 +102,23 @@ export async function migrateSharedWorkspaceFiles(params: {
     params.guard?.assertHost?.();
     context.admission.assertCurrent();
   };
-  const source = await root(params.rootDir, { symlinks: "reject" });
+  const source = await root(params.rootDir, {
+    symlinks: "reject",
+    assertBeforeMutation: assertCurrent,
+  });
   const destination = await root(params.workspaceDir, {
     mutationSymlinks: "reject",
     maxBytes: Number.MAX_SAFE_INTEGER,
     assertBeforeMutation: assertCurrent,
     allowDrvfsRenameRecovery: true,
   });
+  if (
+    source.rootReal === destination.rootReal ||
+    !isPathInside(source.rootReal, destination.rootReal)
+  ) {
+    throw new Error("Shared workspace destination must be inside its managed root");
+  }
+  const destinationRelative = path.relative(source.rootReal, destination.rootReal);
   const key = migrationKey(source.rootReal, destination.rootReal);
   if (await sharedWorkspaceFilesMigrated(key)) {
     return;
@@ -211,17 +221,10 @@ export async function migrateSharedWorkspaceFiles(params: {
               }
               await destination.mkdir(relative);
             } else if (entry.kind === "file") {
-              await destination.copyIn(
-                relative,
-                { root: source, relativePath: relative },
-                {
-                  overwrite: false,
-                  sourceHardlinks: "allow",
-                  preserveSourceMode: true,
-                  preserveMetadata: true,
-                  signal: params.signal,
-                },
-              );
+              await source.move(relative, path.join(destinationRelative, relative), {
+                overwrite: false,
+                mutationSymlinks: "reject",
+              });
             } else {
               const target = await fs.readlink(path.join(source.rootReal, relative));
               const relativeTarget = path.normalize(path.join(path.dirname(relative), target));
@@ -248,12 +251,18 @@ export async function migrateSharedWorkspaceFiles(params: {
                   sourceSymlinks: "copy-link",
                   signal: params.signal,
                 });
+                await source.remove(relative, { signal: params.signal });
               } finally {
                 await fs.unlink(link);
               }
             }
           } catch (error) {
-            if (hasErrnoCode(error, "already-exists") || hasErrnoCode(error, "EEXIST")) {
+            if (
+              hasErrnoCode(error, "already-exists") ||
+              hasErrnoCode(error, "EEXIST") ||
+              hasErrnoCode(error, "hardlink") ||
+              hasErrnoCode(error, "EXDEV")
+            ) {
               skipped.push(relative);
               continue;
             }

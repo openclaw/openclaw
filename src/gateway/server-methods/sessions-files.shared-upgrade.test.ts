@@ -52,7 +52,7 @@ function mockSharedUpgradeEngine() {
 }
 
 it.each(["list", "get", "reveal", "app", "upload"] as const)(
-  "copies legacy shared files before the first workspace %s request",
+  "moves legacy shared files before the first workspace %s request",
   async (first) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       using owner = acquireSandboxGatewayOwner(state.stateDir);
@@ -69,6 +69,7 @@ it.each(["list", "get", "reveal", "app", "upload"] as const)(
         });
       await fs.mkdir(workspaceRoot);
       await fs.writeFile(path.join(workspaceRoot, "notes.txt"), "existing shared work");
+      const originalFile = await fs.stat(path.join(workspaceRoot, "notes.txt"));
       const cfg: OpenClawConfig = {
         agents: {
           defaults: {
@@ -142,9 +143,15 @@ it.each(["list", "get", "reveal", "app", "upload"] as const)(
         await fs.readFile(path.join(workspaceRoot, "shared-a4d26868", "notes.txt"), "utf8"),
       ).toBe("existing shared work");
       expect(await request("get")).toMatchObject({ file: { content: "existing shared work" } });
-      expect(await fs.readFile(path.join(workspaceRoot, "notes.txt"), "utf8")).toBe(
-        "existing shared work",
+      expect(await fs.stat(path.join(workspaceRoot, "shared-a4d26868", "notes.txt"))).toMatchObject(
+        {
+          dev: originalFile.dev,
+          ino: originalFile.ino,
+        },
       );
+      await expect(fs.stat(path.join(workspaceRoot, "notes.txt"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
       expect(
         vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "ps"),
       ).toHaveLength(1);
@@ -163,6 +170,7 @@ it("preserves released historical file links without reopening the shared parent
     await fs.mkdir(privateRoot, { recursive: true });
     await fs.mkdir(projectRoot);
     await fs.writeFile(path.join(workspaceRoot, "notes.txt"), "existing shared work");
+    const originalFile = await fs.stat(path.join(workspaceRoot, "notes.txt"));
     await fs.writeFile(path.join(privateRoot, "secret.txt"), "private work");
     await fs.writeFile(path.join(projectRoot, "notes.txt"), "current project work");
     const cfg: OpenClawConfig = {
@@ -255,9 +263,13 @@ it("preserves released historical file links without reopening the shared parent
       undefined,
       { message: "The original file source is no longer admitted by this conversation's policy." },
     ]);
-    expect(await fs.readFile(path.join(workspaceRoot, "notes.txt"), "utf8")).toBe(
-      "existing shared work",
-    );
+    expect(await fs.stat(path.join(workspaceRoot, "shared-a4d26868", "notes.txt"))).toMatchObject({
+      dev: originalFile.dev,
+      ino: originalFile.ino,
+    });
+    await expect(fs.stat(path.join(workspaceRoot, "notes.txt"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
     expect(vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "ps")).toHaveLength(
       1,
     );

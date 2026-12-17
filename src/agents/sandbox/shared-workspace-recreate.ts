@@ -166,6 +166,7 @@ export async function prepareLegacySharedWorkspaceRecreation(params: {
         assertCurrent: params.assertCurrent,
         signal: params.signal,
         pending: migration,
+        archiveRecovery: true,
       });
     },
   };

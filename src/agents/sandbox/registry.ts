@@ -130,11 +130,12 @@ export async function writeSharedWorkspaceMigration(
 
 export async function readSharedWorkspaceMigrations(
   rootDir?: string,
+  retained = false,
 ): Promise<SharedWorkspaceMigration[]> {
   const context = captureOpenClawStateReadWorkerContext();
   const reply = await executeExistingOpenClawStateRead(
     {},
-    { type: "sandboxRegistry.workspaceMigrations", input: { rootDir } },
+    { type: "sandboxRegistry.workspaceMigrations", input: { rootDir, retained } },
     { context },
   );
   return reply?.migrations ?? [];

@@ -1,0 +1,122 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
+import { containerHasTerminated, containerState } from "./container-inspect.js";
+import type { SharedWorkspaceMigration } from "./shared-workspace-migration.types.js";
+import type { preserveSharedWorkspaceRuntime } from "./shared-workspace-recovery.js";
+
+function retainedName(id: string): string {
+  return `openclaw-recovery-${id.slice(0, 40)}`;
+}
+
+async function retentionState(engine: SandboxContainerEngine, id: string, signal?: AbortSignal) {
+  const inspected = await execContainer(
+    engine,
+    [
+      "inspect",
+      "-f",
+      '{"Name":{{json .Name}},"AutoRemove":{{json .HostConfig.AutoRemove}},"RestartPolicy":{{json .HostConfig.RestartPolicy}}}',
+      id,
+    ],
+    { signal },
+  );
+  const value: unknown = JSON.parse(inspected.stdout);
+  if (
+    !isRecord(value) ||
+    typeof value.Name !== "string" ||
+    typeof value.AutoRemove !== "boolean" ||
+    !isRecord(value.RestartPolicy) ||
+    typeof value.RestartPolicy.Name !== "string"
+  ) {
+    throw new Error("Container inspect did not return its retention policy");
+  }
+  return {
+    name: value.Name.replace(/^\//u, ""),
+    autoRemove: value.AutoRemove,
+    restart: value.RestartPolicy.Name || "no",
+  };
+}
+
+export async function assertRetainedSharedWorkspaceRuntimeStopped(params: {
+  engine: SandboxContainerEngine;
+  migration: SharedWorkspaceMigration;
+  signal?: AbortSignal;
+}): Promise<void> {
+  const state = await containerState(params.engine, params.migration.id, {
+    strict: true,
+    includePaused: true,
+    signal: params.signal,
+  });
+  if (!state.exists) {
+    return;
+  }
+  const policy = await retentionState(params.engine, params.migration.id, params.signal);
+  if (
+    state.running ||
+    state.paused ||
+    policy.name !== params.migration.retainedName ||
+    policy.autoRemove ||
+    policy.restart !== "no" ||
+    !(await containerHasTerminated(params.engine, params.migration.id, params.signal))
+  ) {
+    throw new Error(
+      `Retained sandbox ${params.migration.id} is not safely stopped; inspect it on its original engine`,
+    );
+  }
+}
+
+export async function retainSharedWorkspaceRuntime(
+  params: Parameters<typeof preserveSharedWorkspaceRuntime>[0],
+): Promise<void> {
+  const { engine, migration, assertCurrent, signal } = params;
+  if (!/^[a-f0-9]{64}$/u.test(migration.id) || !migration.runtime) {
+    throw new Error("Invalid retained sandbox identity");
+  }
+  assertCurrent();
+  const state = await containerState(engine, migration.id, {
+    strict: true,
+    includePaused: true,
+    signal,
+  });
+  if (!state.exists) {
+    throw new Error("Legacy sandbox disappeared before its writable layer was retained");
+  }
+  const policy = await retentionState(engine, migration.id, signal);
+  const name = retainedName(migration.id);
+  if (policy.name !== migration.containerName && policy.name !== name) {
+    throw new Error("Legacy sandbox name changed before retention");
+  }
+  if (policy.autoRemove) {
+    throw new Error(
+      `Legacy sandbox ${migration.containerName} removes itself when stopped. Select its original engine and run openclaw sandbox recreate --runtime ${migration.containerName}${migration.kind === "browser" ? " --browser" : ""} to preserve its writable data.`,
+    );
+  }
+  if (policy.restart !== "no") {
+    await execContainer(engine, ["update", "--restart=no", migration.id], {
+      assertCurrent,
+      signal,
+    });
+  }
+  if (state.paused) {
+    await execContainer(engine, ["unpause", migration.id], { assertCurrent, signal });
+  }
+  if (state.running || state.paused) {
+    await execContainer(engine, ["stop", "--time", "10", migration.id], { assertCurrent, signal });
+  }
+  assertCurrent();
+  if (!(await containerHasTerminated(engine, migration.id, signal))) {
+    throw new Error("Legacy sandbox did not stop; its workspace remains unavailable");
+  }
+  if (policy.name !== name) {
+    await execContainer(engine, ["rename", migration.id, name], { assertCurrent, signal });
+  }
+  const recovered = {
+    ...migration,
+    phase: "recovered" as const,
+    retainedName: name,
+    retainedAtMs: migration.retainedAtMs ?? Date.now(),
+    pausedByMigration: false,
+  };
+  await assertRetainedSharedWorkspaceRuntimeStopped({ engine, migration: recovered, signal });
+  assertCurrent();
+  await params.recovered(recovered);
+}

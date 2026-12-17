@@ -65,6 +65,11 @@ vi.mock("./shared-workspace-recovery.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./shared-workspace-recovery.js")>()),
   preserveSharedWorkspaceRuntime: vi.fn(),
 }));
+vi.mock("./shared-workspace-retained.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./shared-workspace-retained.js")>()),
+  retainSharedWorkspaceRuntime: (params: Parameters<typeof preserveSharedWorkspaceRuntime>[0]) =>
+    preserveSharedWorkspaceRuntime(params),
+}));
 vi.mock("./docker-mount-source.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./docker-mount-source.js")>()),
   resolveDockerSourceNamespace: vi.fn(async () => undefined),

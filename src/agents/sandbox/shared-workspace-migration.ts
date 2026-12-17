@@ -38,6 +38,7 @@ import type {
   SharedWorkspaceMigration,
   SharedWorkspaceRuntime,
 } from "./shared-workspace-migration.types.js";
+import { assertRetainedSharedWorkspaceRuntimeStopped } from "./shared-workspace-retained.js";
 import {
   createSharedWorkspaceMigration,
   forgetAbsentLegacySharedWorkspaceRuntime,
@@ -76,9 +77,19 @@ export function createSharedWorkspaceMigrationInventory() {
     Promise<Array<{ id: string; name?: string; cutover: boolean }>>
   >();
   const retired = new Set<string>();
+  const retainedRoots = new Set<string>();
   return {
-    retire(engine: SandboxContainerEngine, id: string) {
+    retire(engine: SandboxContainerEngine, id: string, rootDir?: string) {
       retired.add(JSON.stringify([engineKey(engine), id]));
+      if (rootDir) {
+        retainedRoots.add(rootDir);
+      }
+    },
+    retainedRoots: () => [...retainedRoots],
+    takeRetainedRoots() {
+      const roots = [...retainedRoots];
+      retainedRoots.clear();
+      return roots;
     },
     async list(engine: SandboxContainerEngine, signal: AbortSignal) {
       signal.throwIfAborted();
@@ -144,6 +155,7 @@ export async function assertLegacySharedWorkspaceRetired(
       ? undefined
       : resolveSandboxHostPathViaExistingAncestor(ownerWorkspaceDir);
   const pending = await readSharedWorkspaceMigrations();
+  const retained = await readSharedWorkspaceMigrations(undefined, true);
   const [containers, browsers] = await Promise.all([readRegistry(), readBrowserRegistry()]);
   params.assertCurrent();
   const registered = [
@@ -265,6 +277,29 @@ export async function assertLegacySharedWorkspaceRetired(
   }
   params.assertCurrent();
   for (const { engine, target, store, configured, owners } of engines.values()) {
+    for (const migration of retained) {
+      if (
+        migration.engineId !== engine.id ||
+        migration.engineStore !== store ||
+        (engine.id === "docker"
+          ? migration.engineTarget?.key !== target.key
+          : JSON.stringify(migration.engineTarget?.globalArgs ?? []) !==
+            JSON.stringify(target.globalArgs))
+      ) {
+        continue;
+      }
+      await assertRetainedSharedWorkspaceRuntimeStopped({
+        engine,
+        migration,
+        signal: probeSignal(),
+      });
+      params.assertCurrent();
+      inventory.retire(
+        engine,
+        migration.id,
+        migration.replacementReadyAtMs === undefined ? migration.rootDir : undefined,
+      );
+    }
     for (const migration of pending) {
       const runtime = owners.get(migration.containerName);
       if (
@@ -308,7 +343,7 @@ export async function assertLegacySharedWorkspaceRetired(
         signal: params.signal,
         pending: engine.id === "docker" ? { ...migration, engineTarget: target } : migration,
       });
-      inventory.retire(engine, migration.id);
+      inventory.retire(engine, migration.id, migration.rootDir);
     }
     const loadComparison = async () => {
       const namespace = await racePromiseWithAbortSignal(
@@ -622,7 +657,7 @@ export async function assertLegacySharedWorkspaceRetired(
           signal: params.signal,
           pending: selectedMigration,
         });
-        inventory.retire(engine, id);
+        inventory.retire(engine, id, selectedMigration.rootDir);
       } catch (cause) {
         throw new Error(
           `Legacy sandbox ${id} still exposes managed workspace root ${params.rootDir}. Its runtime and recovery work remain owned; retry after the owning operation settles. ${cause instanceof Error ? cause.message : String(cause)}`,

@@ -1,15 +1,19 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { readLegacyMigrationReceiptFromDatabase } from "../../infra/state-migrations.receipts.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { acquireSandboxGatewayOwner, useSandboxRegistryState } from "./registry.test-support.js";
-import { migrateSharedWorkspaceFiles } from "./shared-workspace-files.js";
+import {
+  migrateSharedWorkspaceFiles,
+  sharedWorkspaceFilesReady,
+} from "./shared-workspace-files.js";
 
 const state = useSandboxRegistryState("shared-workspace-files-");
 
-it("carries ordinary shared files once while retaining originals and private workspaces", async () => {
+it("moves ordinary shared files once without copying or exposing private workspaces", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   const rootDir = path.join(state.root, "sandboxes");
   const workspaceDir = path.join(rootDir, "shared-a4d26868");
@@ -37,6 +41,8 @@ it("carries ordinary shared files once while retaining originals and private wor
   await fs.writeFile(path.join(rootDir, "openclaw-workspace-state.json"), "old state");
   await fs.writeFile(path.join(rootDir, "report-deadbeef"), "ordinary file");
   await fs.writeFile(path.join(rootDir, "large.dat"), Buffer.alloc(17 * 1024 * 1024, 42));
+  const originalLarge = await fs.stat(path.join(rootDir, "large.dat"));
+  await fs.link(path.join(privateDir, "secret"), path.join(rootDir, "linked-private"));
   await fs.writeFile(path.join(rootDir, "conflict"), "old");
   await fs.writeFile(path.join(workspaceDir, "conflict"), "new");
   await fs.mkdir(path.join(rootDir, "blocked"));
@@ -67,9 +73,19 @@ it("carries ordinary shared files once while retaining originals and private wor
     "report-deadbeef",
     "shortcut",
   ]);
-  expect((await fs.stat(path.join(workspaceDir, "large.dat"))).size).toBe(17 * 1024 * 1024);
+  expect(await fs.stat(path.join(workspaceDir, "large.dat"))).toMatchObject({
+    dev: originalLarge.dev,
+    ino: originalLarge.ino,
+    size: originalLarge.size,
+  });
   expect(await fs.readdir(path.join(workspaceDir, "nested"))).toEqual([]);
-  expect(await fs.readFile(path.join(rootDir, "notes", "work.txt"), "utf8")).toBe("shared work");
+  await expect(fs.lstat(path.join(rootDir, "notes", "work.txt"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  await expect(fs.lstat(path.join(rootDir, "large.dat"))).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(fs.lstat(path.join(rootDir, "shortcut"))).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await fs.readFile(path.join(rootDir, "conflict"), "utf8")).toBe("old");
+  expect(await fs.readFile(path.join(rootDir, "linked-private"), "utf8")).toBe("private");
   expect(await fs.readFile(path.join(privateDir, "secret"), "utf8")).toBe("private");
   const key =
     "sandbox-shared-files-v1:" +
@@ -78,7 +94,11 @@ it("carries ordinary shared files once while retaining originals and private wor
       .digest("hex");
   const receipt = readLegacyMigrationReceiptFromDatabase(openOpenClawStateDatabase().db, key);
   expect(JSON.parse(receipt!.reportJson)).toMatchObject({
-    skipped: expect.arrayContaining(["reports-20261212", path.basename(historicDir)]),
+    skipped: expect.arrayContaining([
+      "reports-20261212",
+      path.basename(historicDir),
+      "linked-private",
+    ]),
   });
   expect(await fs.readFile(path.join(ambiguousDir, "quarter.txt"), "utf8")).toBe("ordinary report");
   await fs.unlink(path.join(workspaceDir, "notes", "work.txt"));
@@ -86,4 +106,36 @@ it("carries ordinary shared files once while retaining originals and private wor
   await expect(fs.stat(path.join(workspaceDir, "notes", "work.txt"))).rejects.toMatchObject({
     code: "ENOENT",
   });
+});
+
+it("resumes interrupted moves without replaying or replacing published files", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  const rootDir = path.join(state.root, "sandboxes");
+  const workspaceDir = path.join(rootDir, "shared-a4d26868");
+  await fs.mkdir(workspaceDir, { recursive: true });
+  await fs.writeFile(path.join(rootDir, "a.txt"), "first");
+  await fs.writeFile(path.join(rootDir, "b.txt"), "second");
+  const stopped = new Error("Gateway stopped");
+  let interrupt = true;
+  const params = {
+    rootDir,
+    workspaceDir,
+    assertCurrent() {
+      owner.assertCurrent();
+      if (interrupt && existsSync(path.join(workspaceDir, "a.txt"))) {
+        throw stopped;
+      }
+    },
+  };
+  await expect(migrateSharedWorkspaceFiles(params)).rejects.toBe(stopped);
+  expect(await sharedWorkspaceFilesReady(params)).toBe(false);
+  await expect(fs.lstat(path.join(rootDir, "a.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await fs.readFile(path.join(rootDir, "b.txt"), "utf8")).toBe("second");
+  await fs.writeFile(path.join(workspaceDir, "a.txt"), "newer");
+  interrupt = false;
+  await migrateSharedWorkspaceFiles(params);
+  expect(await sharedWorkspaceFilesReady(params)).toBe(true);
+  expect(await fs.readFile(path.join(workspaceDir, "a.txt"), "utf8")).toBe("newer");
+  expect(await fs.readFile(path.join(workspaceDir, "b.txt"), "utf8")).toBe("second");
+  await expect(fs.lstat(path.join(rootDir, "b.txt"))).rejects.toMatchObject({ code: "ENOENT" });
 });

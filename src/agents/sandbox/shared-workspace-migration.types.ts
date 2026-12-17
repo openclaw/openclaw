@@ -7,7 +7,7 @@ export type SharedWorkspaceRuntime =
 export type SharedWorkspaceRecoveryFile = { path: string; bytes: number; sha256: string };
 export type SharedWorkspaceMigration = {
   key: string;
-  phase: "pending" | "recovered" | "completed";
+  phase: "pending" | "recovered" | "retained" | "completed";
   rootDir: string;
   kind: SharedWorkspaceRuntime["kind"];
   containerName: string;
@@ -19,6 +19,10 @@ export type SharedWorkspaceMigration = {
   recoveryDirectory: string;
   files: SharedWorkspaceRecoveryFile[];
   pausedByMigration?: boolean;
+  retainedName?: string;
+  retainedAtMs?: number;
+  replacementReadyAtMs?: number;
+  runtime?: SharedWorkspaceRuntime;
 };
 
 export type SharedWorkspaceFilesMigration = {

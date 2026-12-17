@@ -30,9 +30,14 @@ import type {
   SharedWorkspaceMigration,
   SharedWorkspaceRuntime,
 } from "./shared-workspace-migration.types.js";
-import { preserveSharedWorkspaceRuntime } from "./shared-workspace-recovery.js";
+import { retainSharedWorkspaceRuntime } from "./shared-workspace-retained.js";
 
 const log = createSubsystemLogger("sandbox");
+
+export {
+  markRetainedSharedWorkspaceReplaced,
+  runRetainedSharedWorkspacePrune,
+} from "./shared-workspace-retained-cleanup.js";
 
 export async function forgetAbsentLegacySharedWorkspaceRuntime(params: {
   runtime: SharedWorkspaceRuntime;
@@ -142,6 +147,7 @@ export function createSharedWorkspaceMigration(params: {
       key.replace(":", "-"),
     ),
     files: [],
+    runtime: params.runtime,
   };
 }
 
@@ -153,6 +159,7 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
   guard?: WorkspaceStateGuard;
   assertCurrent: () => void;
   pending?: SharedWorkspaceMigration;
+  archiveRecovery?: boolean;
   signal?: AbortSignal;
 }): Promise<void> {
   const context = captureOpenClawStateWorkerContext();
@@ -302,10 +309,13 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
             assertGenerationCurrent: () =>
               assertSandboxRegistryRetirementCurrent(selected.kind, selected.entry, database),
             retainRegistry: true,
-            preserve: (removePhysicalGeneration) =>
-              preserveSharedWorkspaceRuntime({
+            preserve: async (removePhysicalGeneration) => {
+              const recover = params.archiveRecovery
+                ? (await import("./shared-workspace-recovery.js")).preserveSharedWorkspaceRuntime
+                : retainSharedWorkspaceRuntime;
+              await recover({
                 engine,
-                migration,
+                migration: { ...migration, runtime: migration.runtime ?? selected },
                 assertCurrent,
                 signal: params.signal,
                 resume: async (next) => {
@@ -358,7 +368,8 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
                   assertCurrent();
                   await removePhysicalGeneration(createSharedWorkspaceProbeSignal(params.signal));
                 },
-              }),
+              });
+            },
           });
         };
         const complete = async (selected: SharedWorkspaceRuntime) => {
@@ -367,7 +378,7 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
           }
           migration = await writeSharedWorkspaceMigration(
             selected,
-            { ...migration, phase: "completed" },
+            { ...migration, phase: migration.retainedName ? "retained" : "completed" },
             guard,
           );
         };
@@ -403,7 +414,7 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
   if (!entered) {
     throw new Error("Legacy sandbox still has admitted work; retry after it settles");
   }
-  if (migration.phase !== "completed") {
+  if (migration.phase !== "completed" && migration.phase !== "retained") {
     throw new Error("Legacy sandbox retirement did not settle; retry through its original owner");
   }
   if (progressShown) {

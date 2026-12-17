@@ -1,0 +1,720 @@
+import assert from "node:assert/strict";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createReadStream, existsSync, readFileSync } from "node:fs";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { parseArgs, promisify } from "node:util";
+import { parseJsonOutputValues } from "../e2e/lib/json-output.mjs";
+
+const { values } = parseArgs({
+  options: {
+    before: { type: "string" },
+    after: { type: "string" },
+    "before-sha256": { type: "string" },
+    "after-sha256": { type: "string" },
+    stable: { type: "string", default: "2026.12.14" },
+    pairs: { type: "string", default: "5" },
+    sandboxes: { type: "string", default: "16" },
+    files: { type: "string", default: "2048" },
+    "large-bytes": { type: "string", default: "1073741824" },
+    "sandbox-image": { type: "string" },
+    "skip-interruption": { type: "boolean", default: false },
+    output: { type: "string" },
+  },
+});
+assert(values.before && values.after && values.output, "Required: --before --after --output");
+assert.match(values.stable, /^\d{4}\.\d{1,2}\.\d{1,2}(?:-[a-z0-9.-]+)?$/u);
+const integer = (name, min) => {
+  const value = Number(values[name]);
+  assert(Number.isSafeInteger(value) && value >= min, `Invalid --${name}`);
+  return value;
+};
+const pairs = integer("pairs", 1);
+const sandboxes = integer("sandboxes", 1);
+const files = integer("files", 1);
+const largeBytes = integer("large-bytes", 1024);
+const packages = { before: path.resolve(values.before), after: path.resolve(values.after) };
+const packageDigests = {};
+for (const arm of ["before", "after"]) {
+  assert.match(values[`${arm}-sha256`] ?? "", /^[a-f0-9]{64}$/u, `Required: --${arm}-sha256`);
+  const hash = createHash("sha256");
+  for await (const bytes of createReadStream(packages[arm])) hash.update(bytes);
+  packageDigests[arm] = hash.digest("hex");
+  assert.equal(packageDigests[arm], values[`${arm}-sha256`], `${arm} package digest changed`);
+}
+const output = path.resolve(values.output);
+assert(!existsSync(output), "Output must be a new file");
+const endpoint = process.env.DOCKER_HOST;
+assert(endpoint?.startsWith("unix://"), "Set DOCKER_HOST to the disposable engine's Unix socket");
+const socket = endpoint.slice("unix://".length);
+assert.notEqual(socket, "/opt/mattermost/colima/clawframe/docker.sock");
+const environment = { ...process.env, DOCKER_HOST: endpoint };
+delete environment.DOCKER_CONTEXT;
+const run = (bin, args, options = {}) =>
+  execFileSync(bin, args, { env: environment, encoding: "utf8", timeout: 600_000, ...options });
+const docker = (args, options) => run("docker", args, options);
+const dockerAsync = (args, options = {}) =>
+  promisify(execFile)("docker", args, {
+    env: environment,
+    encoding: "utf8",
+    timeout: 600_000,
+    maxBuffer: 32 * 1024 * 1024,
+    ...options,
+  }).then(({ stdout }) => stdout);
+const json = (text) => {
+  const results = parseJsonOutputValues(text);
+  assert(results.length, "Expected JSON output");
+  return results.at(-1);
+};
+const inspect = (id) => JSON.parse(docker(["inspect", id]))[0];
+const identity = (file) => JSON.parse(run("tar", ["-xOf", file, "package/dist/build-info.json"]));
+const expected = { before: identity(packages.before), after: identity(packages.after) };
+assert.notEqual(
+  expected.before.commit,
+  expected.after.commit,
+  "Select distinct exact package builds",
+);
+const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-sandbox-upgrade-measure-"));
+const id = randomUUID();
+const runtimePrefix = `ocum-${id.slice(0, 8)}-`;
+const stableImage = `openclaw-upgrade-measure-${id}:stable`;
+const sandboxImage = values["sandbox-image"] ?? `openclaw-upgrade-measure-${id}:sandbox`;
+const samples = [];
+const owned = new Set();
+let gateway;
+let gatewayContainer;
+let data;
+let proof;
+let gatewayUrl;
+let token;
+
+const wrapper = `#!/usr/bin/env node
+const fs = require('node:fs');
+const {spawnSync} = require('node:child_process');
+const args = process.argv.slice(2);
+const commands = new Set(['context','info','ps','inspect','create','start','stop','rename','update','rm','exec','export','cp','pause','unpause','container']);
+const operation = args.find(value => commands.has(value)) || 'other';
+const began = Date.now();
+const result = spawnSync('/usr/bin/docker', args, {stdio:'inherit'});
+if (fs.existsSync('/proof/measure')) fs.appendFileSync('/proof/commands.jsonl', JSON.stringify({operation,ms:Date.now()-began,code:result.status})+'\\n');
+let hook;
+try { hook = JSON.parse(fs.readFileSync('/proof/interrupt.json','utf8')); } catch {}
+if (result.status === 0 && hook && operation === hook.operation && args.includes(hook.id)) {
+  fs.writeFileSync('/proof/interrupted', JSON.stringify({operation,id:hook.id}));
+  while (!fs.existsSync('/proof/release')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,50);
+}
+if (result.error) { process.stderr.write(String(result.error)); process.exit(1); }
+process.exit(result.status ?? 1);
+`;
+
+const dexec = (args) => docker(["exec", "--workdir", "/app", gatewayContainer, ...args]);
+const cli = (args) => dexec(["node", "/app/openclaw.mjs", ...args]);
+const rpc = async (method, params = {}) =>
+  json(
+    await dockerAsync([
+      "exec",
+      "--workdir",
+      "/app",
+      gatewayContainer,
+      "node",
+      "/app/openclaw.mjs",
+      "gateway",
+      "call",
+      method,
+      "--timeout",
+      "600000",
+      "--params",
+      JSON.stringify(params),
+      "--port",
+      "18789",
+      "--expect-url",
+      "ws://127.0.0.1:18789",
+      "--json",
+    ]),
+  );
+const list = () => json(cli(["sandbox", "list", "--json"])).containers;
+const sessionKey = (agent) => `agent:${agent}:workspace-upgrade-measure`;
+const pick = (entries, agent) => {
+  const entry = entries.find((value) =>
+    agent === "main"
+      ? value.sessionKey === "shared"
+      : value.sessionKey.startsWith(`agent:${agent}:`),
+  );
+  assert(entry, `Missing ${agent} runtime`);
+  return entry;
+};
+async function admit(agent) {
+  const key = sessionKey(agent);
+  await rpc("sessions.create", { key });
+  assert.equal((await rpc("projects.moveSessionOptions", { sessionKey: key })).available, true);
+  return pick(list(), agent);
+}
+function launchGateway(label) {
+  const began = performance.now();
+  const child = spawn(
+    "docker",
+    [
+      "exec",
+      "--workdir",
+      "/app",
+      gatewayContainer,
+      "sh",
+      "-c",
+      'echo $$ > /data/gateway.pid; exec "$@"',
+      "workspace-upgrade-measure",
+      "node",
+      "/app/openclaw.mjs",
+      "gateway",
+      "run",
+      "--port",
+      "18789",
+      "--bind",
+      "lan",
+      "--token",
+      token,
+      "--allow-unconfigured",
+    ],
+    { env: environment, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  gateway = child;
+  const ready = new Promise((resolve, reject) => {
+    let tail = "";
+    const timer = setTimeout(
+      () => reject(new Error(`${label} readiness deadline: ${tail}`)),
+      180_000,
+    );
+    const capture = (chunk) => {
+      tail = (tail + chunk.toString().replaceAll(token, "[task-token]")).slice(-12_000);
+      if (/\[gateway\] ready(?:\s|$)/u.test(tail)) {
+        clearTimeout(timer);
+        resolve(performance.now() - began);
+      }
+    };
+    child.stdout.on("data", capture);
+    child.stderr.on("data", capture);
+    child.once("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once("exit", (code, signal) => {
+      clearTimeout(timer);
+      reject(new Error(`${label} exited ${code}/${signal}: ${tail}`));
+    });
+  });
+  void ready.catch(() => {});
+  return ready;
+}
+async function stopGateway(signal = "SIGTERM") {
+  const child = gateway;
+  gateway = undefined;
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  const closed = once(child, "exit");
+  dexec([
+    "node",
+    "-e",
+    "process.kill(Number(require('node:fs').readFileSync('/data/gateway.pid','utf8').trim()),process.argv[1])",
+    signal,
+  ]);
+  let timer;
+  try {
+    await Promise.race([
+      closed,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Gateway shutdown deadline")), 45_000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function health() {
+  const began = performance.now();
+  const response = await fetch(`${gatewayUrl}/healthz`, { signal: AbortSignal.timeout(10_000) });
+  assert.equal(response.status, 200, "Unrelated Gateway health request failed");
+  await response.arrayBuffer();
+  return performance.now() - began;
+}
+async function until(predicate, label, timeout = 120_000) {
+  const deadline = performance.now() + timeout;
+  while (!(await predicate())) {
+    assert(performance.now() < deadline, `${label} timed out`);
+    await delay(20);
+  }
+}
+function commandCounts() {
+  const text = existsSync(path.join(proof, "commands.jsonl"))
+    ? readFileSync(path.join(proof, "commands.jsonl"), "utf8")
+    : "";
+  const counts = {};
+  for (const line of text.trim().split("\n").filter(Boolean)) {
+    const { operation } = JSON.parse(line);
+    counts[operation] = (counts[operation] ?? 0) + 1;
+  }
+  return counts;
+}
+async function cleanupSample() {
+  const runtimeIds = new Set(owned);
+  if (proof) await fs.writeFile(path.join(proof, "release"), "release").catch(() => {});
+  await stopGateway();
+  if (gatewayContainer) {
+    removeOwnedContainer(gatewayContainer);
+    gatewayContainer = undefined;
+  }
+  const matches = docker(["ps", "-aq", "--filter", `ancestor=${sandboxImage}`])
+    .trim()
+    .split(/\s+/u)
+    .filter(Boolean);
+  for (const candidate of matches) {
+    const container = inspect(candidate);
+    if (container.Name.startsWith(`/${runtimePrefix}`)) {
+      owned.add(container.Id);
+      removeOwnedContainer(container.Id);
+    }
+  }
+  const helpers = docker(["ps", "-aq", "--filter", "label=openclaw.sandbox.recovery"])
+    .trim()
+    .split(/\s+/u)
+    .filter(Boolean);
+  for (const candidate of helpers) {
+    const container = inspect(candidate);
+    if (runtimeIds.has(container.HostConfig.PidMode?.replace(/^container:/u, ""))) {
+      owned.add(container.Id);
+      removeOwnedContainer(container.Id);
+    }
+  }
+  for (const container of [...owned]) removeOwnedContainer(container);
+  if (data) {
+    const directory = path.dirname(data);
+    assert.equal(path.dirname(directory), root);
+    if (process.getuid?.() === 0) await fs.rm(directory, { recursive: true, force: true });
+    else run("sudo", ["rm", "-rf", "--", directory]);
+    data = undefined;
+    proof = undefined;
+  }
+}
+function removeOwnedContainer(id) {
+  try {
+    docker(["rm", "-f", id]);
+    owned.delete(id);
+  } catch (error) {
+    if (!docker(["ps", "-aq", "--no-trunc", "--filter", `id=${id}`]).trim()) {
+      owned.delete(id);
+      return;
+    }
+    throw error;
+  }
+}
+async function fixture(arm, index) {
+  const sampleRoot = path.join(root, `${arm}-${index}`);
+  data = path.join(sampleRoot, "data");
+  proof = path.join(sampleRoot, "proof");
+  for (const directory of [
+    data,
+    proof,
+    path.join(proof, "bin"),
+    ...["home", "state", "sandboxes", "workspace-main"].map((entry) => path.join(data, entry)),
+  ]) {
+    await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+  }
+  await fs.writeFile(path.join(proof, "bin", "docker"), wrapper, { mode: 0o700 });
+  token = randomUUID();
+  const entries = {
+    main: { default: true, workspace: "/data/workspace-main", sandbox: { scope: "shared" } },
+  };
+  for (let index = 0; index < sandboxes; index++) {
+    entries[`private${index}`] = { workspace: `/data/workspace-private${index}` };
+  }
+  const config = {
+    gateway: { mode: "local", auth: { mode: "token", token } },
+    agents: {
+      ownership: "explicit",
+      entries,
+      defaults: {
+        workspace: "/data/workspace-main",
+        skipBootstrap: true,
+        sandbox: {
+          mode: "all",
+          backend: "docker",
+          scope: "agent",
+          workspaceAccess: "none",
+          workspaceRoot: "/data/sandboxes",
+          prune: { idleHours: 0, maxAgeDays: 0 },
+          browser: { enabled: false },
+          docker: {
+            image: sandboxImage,
+            containerPrefix: runtimePrefix,
+            network: "none",
+            readOnlyRoot: false,
+          },
+        },
+      },
+    },
+  };
+  await fs.writeFile(path.join(data, "state", "openclaw.json"), JSON.stringify(config), {
+    mode: 0o600,
+  });
+  const env = {
+    HOME: "/data/home",
+    OPENCLAW_HOME: "/data/home",
+    OPENCLAW_STATE_DIR: "/data/state",
+    OPENCLAW_CONFIG_PATH: "/data/state/openclaw.json",
+    OPENCLAW_GATEWAY_TOKEN: token,
+    OPENCLAW_SKIP_PROVIDERS: "1",
+    OPENCLAW_SKIP_CHANNELS: "1",
+    OPENCLAW_SKIP_STARTUP_MODEL_PREWARM: "1",
+    OPENCLAW_SKIP_CRON: "1",
+    OPENCLAW_DISABLE_BONJOUR: "1",
+    OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS: "1",
+    DOCKER_HOST: "unix:///var/run/docker.sock",
+    DOCKER_CONTEXT: "",
+    PATH: "/proof/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+  };
+  gatewayContainer = docker([
+    "run",
+    "-d",
+    "--publish",
+    "127.0.0.1::18789",
+    "--mount",
+    `type=bind,src=${data},dst=/data`,
+    "--mount",
+    `type=bind,src=${proof},dst=/proof`,
+    "--mount",
+    `type=bind,src=${packages[arm]},dst=/candidate.tgz,readonly`,
+    "--mount",
+    `type=bind,src=${socket},dst=/var/run/docker.sock`,
+    ...Object.entries(env).flatMap(([key, value]) => ["--env", `${key}=${value}`]),
+    stableImage,
+  ]).trim();
+  owned.add(gatewayContainer);
+  gatewayUrl = `http://127.0.0.1:${inspect(gatewayContainer).NetworkSettings.Ports["18789/tcp"][0].HostPort}`;
+  cli(["config", "validate"]);
+  await launchGateway("published release");
+  const privateIds = [];
+  let privatePath;
+  for (let index = 0; index < sandboxes; index++) {
+    const entry = await admit(`private${index}`);
+    const container = inspect(entry.containerName);
+    privateIds.push(container.Id);
+    owned.add(container.Id);
+    if (index === 0)
+      privatePath = container.Mounts.find((mount) => mount.Destination === "/workspace").Source;
+  }
+  docker(["exec", privateIds[0], "sh", "-c", "printf %s private-data > /workspace/private-marker"]);
+  const old = inspect((await admit("main")).containerName);
+  owned.add(old.Id);
+  assert.equal(
+    old.Mounts.find((mount) => mount.Destination === "/workspace").Source,
+    path.join(data, "sandboxes"),
+  );
+  assert.equal(
+    docker([
+      "exec",
+      old.Id,
+      "cat",
+      `/workspace/${path.basename(privatePath)}/private-marker`,
+    ]).trim(),
+    "private-data",
+  );
+  const source = path.join(data, "sandboxes", "large.dat");
+  const large = await fs.open(source, "wx");
+  try {
+    await large.write(Buffer.from("large-begin"), 0, 11, 0);
+    await large.truncate(largeBytes);
+    await large.write(Buffer.from("large-end"), 0, 9, largeBytes - 9);
+  } finally {
+    await large.close();
+  }
+  await fs.writeFile(path.join(data, "sandboxes", "notes.md"), "shared-notes");
+  const tree = path.join(data, "sandboxes", "project");
+  await fs.mkdir(tree);
+  for (let index = 0; index < files; index++)
+    await fs.writeFile(path.join(tree, `file-${index}`), `value-${index}`);
+  const sourceIdentity = await fs.stat(source, { bigint: true });
+  await stopGateway();
+  const npmMajor = Number(dexec(["npm", "--version"]).split(".")[0]);
+  dexec([
+    "npm",
+    "install",
+    "--global",
+    "--prefix",
+    "/opt/measure",
+    "--no-audit",
+    "--no-fund",
+    ...(npmMajor >= 12 ? ["--allow-scripts=openclaw"] : []),
+    "/candidate.tgz",
+  ]);
+  const actual = JSON.parse(
+    dexec([
+      "node",
+      "-e",
+      "process.stdout.write(require('node:fs').readFileSync('/app/dist/build-info.json','utf8'))",
+    ]),
+  );
+  assert.deepEqual(actual, expected[arm]);
+  return { old, privateIds, privatePath, source, sourceIdentity };
+}
+async function sample(arm, index, interrupt = false) {
+  const beforeLoad = os.loadavg();
+  const fixtureState = await fixture(arm, index);
+  const { old, privateIds, privatePath, source, sourceIdentity } = fixtureState;
+  await fs.writeFile(path.join(proof, "measure"), "measure");
+  if (interrupt) {
+    await fs.writeFile(
+      path.join(proof, "interrupt.json"),
+      JSON.stringify({ operation: "stop", id: old.Id }),
+    );
+    void launchGateway("interrupted candidate");
+    await until(() => existsSync(path.join(proof, "interrupted")), "real old-container stop");
+    assert.equal(inspect(old.Id).State.Running, false);
+    await stopGateway("SIGKILL");
+    await fs.writeFile(path.join(proof, "release"), "release");
+    await fs.rm(path.join(proof, "interrupt.json"));
+  }
+  const readyMs = await launchGateway(`${arm} candidate`);
+  const healthMs = [];
+  let measuring = true;
+  const healthLoop = (async () => {
+    while (measuring) {
+      healthMs.push(await health());
+      await delay(25);
+    }
+  })();
+  void healthLoop.catch(() => {});
+  let firstFilesMs;
+  let fileIdentity;
+  try {
+    const began = performance.now();
+    assert.equal(
+      (await rpc("sessions.files.get", { sessionKey: sessionKey("main"), path: "notes.md" })).file
+        .content,
+      "shared-notes",
+    );
+    firstFilesMs = performance.now() - began;
+    const replacement = inspect((await admit("main")).containerName);
+    owned.add(replacement.Id);
+    assert.notEqual(replacement.Id, old.Id);
+    assert.equal(
+      replacement.Mounts.find((mount) => mount.Destination === "/workspace").Source,
+      path.join(data, "sandboxes", "shared-a4d26868"),
+    );
+    assert.throws(() =>
+      docker([
+        "exec",
+        replacement.Id,
+        "cat",
+        `/workspace/${path.basename(privatePath)}/private-marker`,
+      ]),
+    );
+    assert.equal(
+      await fs.readFile(path.join(privatePath, "private-marker"), "utf8"),
+      "private-data",
+    );
+    assert.equal(
+      (await fs.readdir(path.join(data, "sandboxes", "shared-a4d26868", "project"))).length,
+      files,
+    );
+    for (const privateId of privateIds) assert.equal(inspect(privateId).Id, privateId);
+    const targetPath = path.join(data, "sandboxes", "shared-a4d26868", "large.dat");
+    const target = await fs.stat(targetPath, { bigint: true });
+    assert.equal(target.size, BigInt(largeBytes));
+    const file = await fs.open(targetPath, "r");
+    try {
+      assert.equal((await file.read(Buffer.alloc(11), 0, 11, 0)).buffer.toString(), "large-begin");
+      assert.equal(
+        (await file.read(Buffer.alloc(9), 0, 9, largeBytes - 9)).buffer.toString(),
+        "large-end",
+      );
+    } finally {
+      await file.close();
+    }
+    fileIdentity = {
+      before: {
+        dev: String(sourceIdentity.dev),
+        ino: String(sourceIdentity.ino),
+        blocks: String(sourceIdentity.blocks),
+      },
+      after: { dev: String(target.dev), ino: String(target.ino), blocks: String(target.blocks) },
+      sourceRemains: existsSync(source),
+    };
+    if (arm === "after") {
+      assert.equal(target.dev, sourceIdentity.dev, "Large file crossed filesystems");
+      assert.equal(target.ino, sourceIdentity.ino, "Large file was copied instead of moved");
+      assert.equal(existsSync(source), false, "Ordinary source was duplicated");
+      const retained = inspect(old.Id);
+      assert.equal(retained.State.Running, false, "Old broad-mount runtime restarted");
+      assert(
+        ["", "no"].includes(retained.HostConfig.RestartPolicy.Name),
+        "Old runtime retains automatic restart",
+      );
+      assert.notEqual(retained.Name, old.Name, "Retained runtime blocks the original name");
+    } else {
+      assert(existsSync(source), "Reviewed baseline did not retain the original shared file");
+    }
+  } finally {
+    measuring = false;
+    await healthLoop;
+  }
+  const coldCommands = commandCounts();
+  if (arm === "after")
+    assert.equal(coldCommands.export ?? 0, 0, "Automatic cutover exported a whole container");
+  else
+    assert(
+      (coldCommands.export ?? 0) > 0,
+      "Reviewed baseline did not exercise full-container archival",
+    );
+  const warmHealthMs = [];
+  for (let index = 0; index < 10; index++) warmHealthMs.push(await health());
+  await stopGateway();
+  const restartMs = await launchGateway(`${arm} restart`);
+  assert.equal(
+    (await rpc("sessions.files.get", { sessionKey: sessionKey("main"), path: "notes.md" })).file
+      .content,
+    "shared-notes",
+  );
+  for (const privateId of privateIds) assert.equal(inspect(privateId).Id, privateId);
+  const allCommands = commandCounts();
+  if (arm === "after")
+    assert.equal(allCommands.export ?? 0, 0, "Restart exported a whole container");
+  const row = {
+    arm,
+    index,
+    interrupt,
+    commit: expected[arm].commit,
+    stable: values.stable,
+    sandboxes,
+    files,
+    largeBytes,
+    readyMs,
+    firstFilesMs,
+    restartMs,
+    coldCommands,
+    allCommands,
+    fileIdentity,
+    healthMs,
+    warmHealthMs,
+    hostLoadBefore: beforeLoad,
+    hostLoadAfter: os.loadavg(),
+  };
+  samples.push(row);
+  await fs.appendFile(output, `${JSON.stringify({ type: "sample", ...row })}\n`);
+  await cleanupSample();
+}
+const distribution = (values) => {
+  const sorted = [...values].sort((left, right) => left - right);
+  return {
+    n: sorted.length,
+    min: sorted[0],
+    median: sorted[Math.floor(sorted.length / 2)],
+    p95: sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1)],
+    max: sorted.at(-1),
+  };
+};
+try {
+  docker(["info", "--format", "{{.ID}}"]);
+  await fs.mkdir(path.dirname(output), { recursive: true });
+  await fs.writeFile(
+    output,
+    `${JSON.stringify({
+      type: "workload",
+      expected,
+      packageDigests,
+      stable: values.stable,
+      pairs,
+      sandboxes,
+      files,
+      largeBytes,
+      platform: process.platform,
+      arch: process.arch,
+      cpus: os.availableParallelism(),
+      memoryBytes: os.totalmem(),
+    })}\n`,
+    { flag: "wx" },
+  );
+  if (!values["sandbox-image"]) {
+    const context = path.resolve("scripts/docker/sandbox");
+    docker(["build", "-f", path.join(context, "Dockerfile"), "-t", sandboxImage, context], {
+      stdio: "inherit",
+    });
+  }
+  const context = path.join(root, "image");
+  await fs.mkdir(context);
+  await fs.writeFile(
+    path.join(context, "Dockerfile"),
+    `FROM node:24.22.1-trixie-slim@sha256:43b9ba1142b8dcf33fa8f922ca1be85714adc444e0586c7cf7726daaeabc1bea\nRUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git docker-cli && rm -rf /var/lib/apt/lists/*\nRUN if [ "$(npm --version | cut -d. -f1)" -ge 12 ]; then npm install --global --prefix /opt/measure --no-audit --no-fund --allow-scripts=openclaw openclaw@${values.stable}; else npm install --global --prefix /opt/measure --no-audit --no-fund openclaw@${values.stable}; fi && ln -s /opt/measure/lib/node_modules/openclaw /app\nWORKDIR /app\nCMD ["sleep","infinity"]\n`,
+  );
+  docker(["build", "-t", stableImage, context], { stdio: "inherit" });
+  for (let index = 0; index < pairs; index++) {
+    for (const arm of ["before", "after"]) await sample(arm, index);
+  }
+  if (!values["skip-interruption"]) await sample("after", "interruption", true);
+  const summary = {};
+  for (const arm of ["before", "after"]) {
+    const selected = samples.filter((sample) => sample.arm === arm && !sample.interrupt);
+    summary[arm] = Object.fromEntries(
+      ["readyMs", "firstFilesMs", "restartMs"].map((key) => [
+        key,
+        distribution(selected.map((sample) => sample[key])),
+      ]),
+    );
+    summary[arm].duringUpgradeHealthMs = distribution(
+      selected.flatMap((sample) => sample.healthMs),
+    );
+    summary[arm].warmHealthMs = distribution(selected.flatMap((sample) => sample.warmHealthMs));
+    summary[arm].engineCalls = selected.map((sample) => sample.coldCommands);
+  }
+  const regressions = [];
+  for (const metric of [
+    "readyMs",
+    "firstFilesMs",
+    "restartMs",
+    "duringUpgradeHealthMs",
+    "warmHealthMs",
+  ]) {
+    for (const percentile of ["median", "p95"]) {
+      const before = summary.before[metric][percentile];
+      const after = summary.after[metric][percentile];
+      if (after >= before * 1.2) regressions.push({ metric, percentile, before, after });
+    }
+  }
+  await fs.appendFile(output, `${JSON.stringify({ type: "summary", summary, regressions })}\n`);
+  process.stdout.write(`${JSON.stringify({ output, summary, regressions })}\n`);
+  if (regressions.length) process.exitCode = 1;
+} finally {
+  const failures = [];
+  try {
+    await cleanupSample();
+  } catch (error) {
+    failures.push(error);
+  }
+  for (const container of [...owned]) {
+    try {
+      removeOwnedContainer(container);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (owned.size) {
+    process.stderr.write(`Retained task resources and fixture: ${root}\n`);
+    throw new AggregateError(failures, "Task-owned container cleanup did not settle");
+  }
+  try {
+    docker(["image", "rm", stableImage]);
+  } catch (error) {
+    failures.push(error);
+  }
+  if (!values["sandbox-image"]) {
+    try {
+      docker(["image", "rm", sandboxImage]);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  assert(path.basename(root).startsWith("openclaw-sandbox-upgrade-measure-"));
+  if (process.getuid?.() === 0) await fs.rm(root, { recursive: true, force: true });
+  else run("sudo", ["rm", "-rf", "--", root]);
+  if (failures.length) throw new AggregateError(failures, "Task-owned cleanup had failures");
+}

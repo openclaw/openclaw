@@ -600,7 +600,10 @@ function isSharedWorkspaceMigration(value: unknown): value is SharedWorkspaceMig
   if (
     !isRecord(value) ||
     typeof value.key !== "string" ||
-    (value.phase !== "pending" && value.phase !== "recovered" && value.phase !== "completed") ||
+    (value.phase !== "pending" &&
+      value.phase !== "recovered" &&
+      value.phase !== "retained" &&
+      value.phase !== "completed") ||
     typeof value.rootDir !== "string" ||
     (value.kind !== "container" && value.kind !== "browser") ||
     typeof value.containerName !== "string" ||
@@ -623,7 +626,21 @@ function isSharedWorkspaceMigration(value: unknown): value is SharedWorkspaceMig
         !Array.isArray(value.engineTarget.globalArgs) ||
         !value.engineTarget.globalArgs.every((arg: unknown) => typeof arg === "string"))) ||
     (value.engineStore !== undefined && typeof value.engineStore !== "string") ||
-    (value.pausedByMigration !== undefined && typeof value.pausedByMigration !== "boolean")
+    (value.pausedByMigration !== undefined && typeof value.pausedByMigration !== "boolean") ||
+    (value.retainedName !== undefined && typeof value.retainedName !== "string") ||
+    (value.retainedAtMs !== undefined && typeof value.retainedAtMs !== "number") ||
+    (value.replacementReadyAtMs !== undefined && typeof value.replacementReadyAtMs !== "number") ||
+    (value.phase === "retained" &&
+      (value.retainedName !== `openclaw-recovery-${value.id.slice(0, 40)}` ||
+        typeof value.retainedAtMs !== "number" ||
+        !isRecord(value.runtime) ||
+        value.runtime.kind !== value.kind ||
+        !isRecord(value.runtime.entry) ||
+        typeof value.runtime.entry.sessionKey !== "string" ||
+        typeof value.runtime.entry.lastUsedAtMs !== "number" ||
+        typeof value.runtime.entry.image !== "string" ||
+        value.runtime.entry.containerName !== value.containerName ||
+        value.runtime.entry.createdAtMs !== value.createdAtMs))
   ) {
     return false;
   }
@@ -642,7 +659,11 @@ export function writeSharedWorkspaceMigrationInDatabase(
   db: EngineConnection,
   input: SandboxRegistryOperations["sandboxRegistry.workspaceMigration"]["input"],
 ): SharedWorkspaceMigration {
-  const { runtime, migration } = input;
+  const { runtime } = input;
+  let { migration } = input;
+  if (!isSharedWorkspaceMigration(migration)) {
+    throw new Error("Invalid shared workspace migration receipt; recovery retained");
+  }
   const old = readLegacyMigrationReceiptFromDatabase(db, migration.key);
   const prior = old ? parseSharedWorkspaceMigration(old.reportJson) : undefined;
   if (
@@ -657,10 +678,29 @@ export function writeSharedWorkspaceMigrationInDatabase(
   if (prior?.phase === "completed") {
     return prior;
   }
+  if (
+    prior?.phase === "retained" &&
+    ((migration.phase !== "retained" && migration.phase !== "completed") ||
+      migration.retainedName !== prior.retainedName ||
+      migration.retainedAtMs !== prior.retainedAtMs ||
+      migration.engineId !== prior.engineId ||
+      migration.engineStore !== prior.engineStore ||
+      !isDeepStrictEqual(migration.engineTarget, prior.engineTarget) ||
+      !isDeepStrictEqual(runtime, prior.runtime) ||
+      !isDeepStrictEqual(migration.runtime, prior.runtime))
+  ) {
+    throw new Error("Retained sandbox identity changed");
+  }
+  if (prior?.phase === "retained" && prior.replacementReadyAtMs !== undefined) {
+    migration = { ...migration, replacementReadyAtMs: prior.replacementReadyAtMs };
+  }
   const row = readSandboxRegistryRowInDatabase(db, runtime.kind, runtime.entry.containerName);
   const current =
     row && (runtime.kind === "browser" ? rowToBrowserEntry(row) : rowToContainerEntry(row));
-  if (!current || !sameSandboxRegistryGeneration(current, runtime.entry)) {
+  if (
+    prior?.phase !== "retained" &&
+    (!current || !sameSandboxRegistryGeneration(current, runtime.entry))
+  ) {
     throw new Error("Sandbox runtime generation changed during workspace migration");
   }
   if (input.begin && prior) {
@@ -690,7 +730,10 @@ export function writeSharedWorkspaceMigrationInDatabase(
     reportJson,
     upsert: true,
   });
-  if (migration.phase === "completed") {
+  if (
+    (migration.phase === "completed" || migration.phase === "retained") &&
+    prior?.phase !== "retained"
+  ) {
     removeRegistryRowInDatabase(db, runtime.kind, runtime.entry.containerName);
   }
   return migration;
@@ -699,6 +742,7 @@ export function writeSharedWorkspaceMigrationInDatabase(
 function readSharedWorkspaceMigrationsInDatabase(
   db: EngineConnection,
   rootDir?: string,
+  retained = false,
 ): SharedWorkspaceMigration[] {
   return executeSqliteQuerySync(
     db,
@@ -707,7 +751,8 @@ function readSharedWorkspaceMigrationsInDatabase(
       .select("report_json")
       .where("migration_kind", "=", SHARED_WORKSPACE_MIGRATION_KIND)
       .$if(rootDir !== undefined, (query) => query.where("source_path", "=", rootDir!))
-      .where("status", "!=", "completed"),
+      .$if(retained, (query) => query.where("status", "=", "retained"))
+      .$if(!retained, (query) => query.where("status", "not in", ["completed", "retained"])),
   ).rows.map((row) => parseSharedWorkspaceMigration(row.report_json));
 }
 
@@ -721,11 +766,11 @@ export const sandboxRegistryReadOperations = {
     };
   },
   "sandboxRegistry.workspaceMigrations": (
-    { rootDir }: { rootDir?: string },
+    { rootDir, retained }: { rootDir?: string; retained?: boolean },
     db: EngineConnection,
   ) => ({
     type: "sandboxRegistry.workspaceMigrations" as const,
-    migrations: readSharedWorkspaceMigrationsInDatabase(db, rootDir),
+    migrations: readSharedWorkspaceMigrationsInDatabase(db, rootDir, retained),
   }),
   "sandboxRegistry.list": ({ workspaceDir }: { workspaceDir?: string }, db: EngineConnection) => ({
     type: "sandboxRegistry.list" as const,
