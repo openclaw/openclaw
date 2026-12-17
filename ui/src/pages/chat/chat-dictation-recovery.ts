@@ -20,7 +20,8 @@ export function trackDictationTurn(
   const scope = resolveUiConversationIdentity(host, sessionKey, agentId);
   const sessionId = host.currentSessionId ?? null;
   const isCurrent = captureOutboxPayloadOwner(host, scope);
-  const matches = (key: string, agent?: string) =>
+  const matches = (key: string, agent?: string, id?: string) =>
+    (!sessionId || !id || id === sessionId) &&
     uiConversationMatches(host, scope.sessionKey, key, agent, scope.agentId);
   return registerDictationTurn(host, submittedRunId, {
     text: transcript,
@@ -53,36 +54,32 @@ export function trackDictationTurn(
         host.chatMessage = text;
         host.composerDraftChanged?.();
         setChatError(host, guidance);
-        return (next) => {
-          if (
+        return {
+          current: () =>
             isCurrent() &&
             visibleSessionMatches(host, scope.sessionKey, scope.agentId) &&
             (host.currentSessionId ?? null) === sessionId &&
             host.chatError === guidance &&
-            host.lastError === guidance
-          ) {
-            setChatError(host, next);
-          }
+            host.lastError === guidance,
+          replace: (next) => setChatError(host, next),
         };
       }
       const id = generateUUID();
       const delivery = recoveredDictationDelivery(guidance);
-      chatOutboxOwner(host).keep(
-        host,
-        scope,
-        { id, text, createdAt: Date.now(), ...delivery },
-        true,
-      );
-      return (next) => {
-        if (isCurrent()) {
-          chatOutboxOwner(host).change(host, id, (item) =>
+      const outbox = chatOutboxOwner(host);
+      outbox.keep(host, scope, { id, text, createdAt: Date.now(), ...delivery }, true);
+      return {
+        queueId: id,
+        current: () => isCurrent() && outbox.hasVolatile(host, id),
+        replace(next) {
+          outbox.change(host, id, (item) =>
             item.sendRunId === delivery.sendRunId &&
             item.sendState === "failed" &&
             item.sendError === guidance
               ? { ...item, sendError: next }
               : item,
           );
-        }
+        },
       };
     },
   });

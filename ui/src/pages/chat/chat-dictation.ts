@@ -2,7 +2,11 @@ import {
   GatewayPayloadLimitError,
   createSessionProjection,
   reduceSessionProjectionRunEvent,
+  type SessionProjectionEvent,
+  type SessionProjectionState,
 } from "@openclaw/gateway-client/browser";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { dictationAudioConsent } from "../../app/settings.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
@@ -206,37 +210,48 @@ export class DictationSubmission {
   }
 }
 
+type DictationWarning = {
+  queueId?: string;
+  current: () => boolean;
+  replace: (guidance: string) => void;
+};
+
 type PendingDictation = {
   text: string;
-  matches: (key: string, agent?: string) => boolean;
-  recover: (
-    runId: string,
-    text: string,
-    guidance: string,
-  ) => ((guidance: string) => void) | undefined;
+  matches: (key: string, agent?: string, sessionId?: string) => boolean;
+  recover: (runId: string, text: string, guidance: string) => DictationWarning | undefined;
 };
-const pending = new WeakMap<object, Map<string, PendingDictation>>();
-const warning = new WeakMap<
-  object,
-  {
-    runId: string;
-    matches: PendingDictation["matches"];
-    replace: (guidance: string) => void;
-  }
->();
+type TrackedDictation = PendingDictation | (Pick<PendingDictation, "matches"> & DictationWarning);
+const tracked = new WeakMap<object, Map<string, TrackedDictation>>();
 
-export function hasDictationWarning(host: object, runId: string) {
-  return warning.get(host)?.runId === runId;
+function retireStaleWarnings(turns: Map<string, TrackedDictation>, next?: DictationWarning) {
+  for (const [runId, turn] of turns) {
+    if ("replace" in turn && ((next && turn.queueId === next.queueId) || !turn.current())) {
+      turns.delete(runId);
+    }
+  }
 }
 
 export function hasPendingDictationTurn(host: object, runId?: string): boolean {
-  const turns = pending.get(host);
-  return Boolean(runId ? turns?.has(runId) : turns?.size);
+  const turns = tracked.get(host);
+  if (!turns?.size) {
+    return false;
+  }
+  if (runId) {
+    const turn = turns.get(runId);
+    return Boolean(turn && "text" in turn);
+  }
+  for (const turn of turns.values()) {
+    if ("text" in turn) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function registerDictationTurn(host: object, runId: string, turn: PendingDictation) {
-  const turns = pending.get(host) ?? new Map<string, PendingDictation>();
-  pending.set(host, turns);
+  const turns = tracked.get(host) ?? new Map<string, TrackedDictation>();
+  tracked.set(host, turns);
   turns.set(runId, turn);
   return (acceptedRunId?: string) => {
     if (turns.get(runId) !== turn) {
@@ -249,29 +264,97 @@ export function registerDictationTurn(host: object, runId: string, turn: Pending
   };
 }
 
+export function settleDictationHistory(
+  host: { sessionKey: string },
+  { scope, entries }: SessionProjectionState,
+  event: Extract<SessionProjectionEvent, { type: "snapshotLoaded" | "messagePersisted" }>,
+) {
+  const turns = tracked.get(host);
+  if (!turns?.size) {
+    return;
+  }
+  if (event.type === "messagePersisted") {
+    const message = asOptionalRecord(event.message);
+    if (
+      !message?.openclawRunError &&
+      asOptionalRecord(message?.["__openclaw"])?.dictationAudioSent !== true
+    ) {
+      return;
+    }
+  }
+  retireStaleWarnings(turns);
+  for (const { identity, message, pending } of entries) {
+    if (!turns.size) {
+      break;
+    }
+    if (
+      !identity ||
+      pending ||
+      identity.isImported ||
+      (!identity.id && identity.sequence === null)
+    ) {
+      continue;
+    }
+    const runId = identity.role === "user" ? identity.sendId : identity.runId;
+    if (!runId || !turns.has(runId)) {
+      continue;
+    }
+    const record = asOptionalRecord(message);
+    const receipt =
+      identity.role === "user" &&
+      asOptionalRecord(record?.["__openclaw"])?.dictationAudioSent === true;
+    const failure =
+      identity.role === "custom" && record?.customType === "run-failed-before-reply"
+        ? readRunFailureNotice(message)
+        : undefined;
+    if (!receipt && failure?.runId !== runId) {
+      continue;
+    }
+    settleDictationTurn(
+      host,
+      {
+        runId,
+        sessionKey: scope.sessionKey ?? host.sessionKey,
+        sessionId: scope.sessionId,
+        agentId: scope.agentId,
+        outcome: receipt ? "done" : "interrupted",
+      },
+      dictationSizeGuidance(failure?.cause?.providerRuntimeFailureKind),
+    );
+  }
+}
+
 export function settleDictationTurn(
   owner: object,
   event:
     | (Parameters<typeof reduceSessionProjectionRunEvent>[1] & {
         sessionKey: string;
+        sessionId?: string;
         agentId?: string;
         runId?: string;
       })
-    | { runId: string; sessionKey: string; agentId?: string; outcome: "done" | "interrupted" },
+    | {
+        runId: string;
+        sessionKey: string;
+        sessionId?: string;
+        agentId?: string;
+        outcome: "done" | "interrupted";
+      },
   guidance?: string,
 ) {
   const { runId } = event;
-  const turns = pending.get(owner);
+  const turns = tracked.get(owner);
   const turn = runId && turns?.get(runId);
-  if (!turn) {
-    const previous = guidance && warning.get(owner);
-    if (previous && previous.runId === runId && previous.matches(event.sessionKey, event.agentId)) {
-      warning.delete(owner);
-      previous.replace(guidance);
-    }
+  if (!turns || !turn || !turn.matches(event.sessionKey, event.agentId, event.sessionId)) {
     return;
   }
-  if (!turn.matches(event.sessionKey, event.agentId)) {
+  if ("replace" in turn) {
+    if (guidance) {
+      turns.delete(runId);
+      if (turn.current()) {
+        turn.replace(guidance);
+      }
+    }
     return;
   }
   const status =
@@ -281,12 +364,13 @@ export function settleDictationTurn(
   if (!status || status === "streaming" || status === "yielded") {
     return;
   }
-  turns?.delete(runId);
+  turns.delete(runId);
   if (status === "done" || status === "completed") {
     return;
   }
-  const replace = turn.recover(runId, turn.text, guidance ?? t("chat.sendErrors.dictationResend"));
-  if (!guidance && replace) {
-    warning.set(owner, { runId, matches: turn.matches, replace });
+  const warning = turn.recover(runId, turn.text, guidance ?? t("chat.sendErrors.dictationResend"));
+  if (!guidance && warning) {
+    retireStaleWarnings(turns, warning);
+    turns.set(runId, { matches: turn.matches, ...warning });
   }
 }

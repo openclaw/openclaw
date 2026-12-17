@@ -31,6 +31,7 @@ import {
   resolveUiSelectedSessionAgentId,
   resolveUiConversationIdentity,
 } from "../../lib/sessions/session-key.ts";
+import { settleDictationHistory } from "./chat-dictation.ts";
 import { settleChatFailureEvidence } from "./chat-failure-evidence.ts";
 import type { ChatHistoryCursor } from "./chat-history-pagination.ts";
 import { matchesCompactionOperation } from "./chat-progress.ts";
@@ -1005,6 +1006,7 @@ export function reduceChatSessionProjection(
     projection.messages !== current.messages &&
     (preparedEvent.type === "snapshotLoaded" || preparedEvent.type === "messagePersisted")
   ) {
+    settleDictationHistory(owner, projection, preparedEvent);
     settleChatFailureEvidence(
       owner,
       scope.sessionKey ?? owner.sessionKey,

@@ -288,7 +288,7 @@ const catalog = {
     },
     sendErrors: {
       dictationContextRejected:
-        "The message and chat history are too large even without audio. Your transcript is still available. Shorten the message or start a new chat.",
+        "The message and chat history are too large even without audio. Shorten the message or start a new chat.",
       dictationSizeRejected:
         "The recording didn’t fit in the full request. It wasn’t sent to the model. You can send the transcript again as text.",
       dictationTooLarge: "Recording too large to send",

@@ -144,8 +144,7 @@ export function applyHistoryRun(
         state.chatRunId === terminalRunId ||
         getChatRunOwner(state) === terminalRunId)
     ) {
-      const failure = readChatRunFailure(state, terminalRunId);
-      const { message, cause } = failure;
+      const { message, cause } = readChatRunFailure(state, terminalRunId);
       const failureDetails = asOptionalRecord(asOptionalRecord(message)?.details);
       const failureKind = failureDetails?.errorKind;
       const errorKind = failureKind === "state_contention" ? failureKind : undefined;
@@ -189,7 +188,7 @@ export function applyHistoryRun(
       ) {
         state.chatRunError = null;
       }
-      reconcileChatRunFromSessionRow(state, terminalRow, { publishRunStatus: false, failure });
+      reconcileChatRunFromSessionRow(state, terminalRow, { publishRunStatus: false });
     } else {
       settleDictationFromSessionRow(state, terminalRow);
     }

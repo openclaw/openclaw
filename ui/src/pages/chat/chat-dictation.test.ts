@@ -353,6 +353,181 @@ it.each([null, "newer"] as const)(
   },
 );
 
+function savedFailure(runId: string, kind: string) {
+  return {
+    role: "custom",
+    customType: "run-failed-before-reply",
+    content: "Request failed",
+    __openclaw: { id: `failure-${runId}`, runId },
+    openclawRunError: {
+      runId,
+      summary: "Request failed",
+      cause: { provider: "fixture", providerRuntimeFailureKind: kind },
+    },
+  };
+}
+
+it.each(["later-success", "no-row-id", "newer-active"] as const)(
+  "recovers only an earlier dictation’s own durable failure (%s)",
+  async (scenario) => {
+    const sessionKey = "agent:main:missed";
+    const newer = scenario === "newer-active";
+    const failed = savedFailure("first", "dictation_context_too_large");
+    const imported = savedFailure("imported", "dictation_too_large");
+    const host = makeChatHost({
+      sessionKey,
+      chatMessage: "Unsent words",
+      chatRunId: newer ? "second" : null,
+      chatStream: newer ? "Working" : null,
+      requestHandlers: {
+        "chat.history": {
+          sessionInfo: {
+            key: sessionKey,
+            kind: "direct",
+            updatedAt: 2,
+            hasActiveRun: newer,
+            activeRunIds: newer ? ["second"] : [],
+            lastRunId: scenario === "later-success" ? "second" : undefined,
+            status: newer ? "running" : scenario === "later-success" ? "done" : "failed",
+          },
+          inFlightRun: newer ? { runId: "second", text: "Working" } : undefined,
+          messages: [
+            { ...imported, __openclaw: { ...imported["__openclaw"], importedFrom: "external" } },
+            failed,
+            ...(scenario === "later-success"
+              ? [
+                  {
+                    role: "assistant",
+                    content: "OK",
+                    __openclaw: { id: "done", runId: "second", runTerminal: true },
+                  },
+                ]
+              : []),
+          ],
+        },
+      },
+    });
+    trackDictationTurn(host, "first", sessionKey, undefined, "Earlier words");
+    trackDictationTurn(host, "imported", sessionKey, undefined, "Not this turn");
+    await loadChatHistory(host, { deferBranches: true });
+    await loadChatHistory(host, { deferBranches: true });
+    expect(host.chatQueue).toMatchObject([
+      {
+        text: "Earlier words",
+        sendState: "failed",
+        sendError: expect.stringContaining("too large even without audio"),
+      },
+    ]);
+    expect(host.chatMessage).toBe("Unsent words");
+    expect(host.chatRunId).toBe(newer ? "second" : null);
+  },
+);
+
+it("retires an earlier accepted recording by its own confirmed receipt, not a later run’s status", async () => {
+  const sessionKey = "agent:main:receipt";
+  const host = makeChatHost({
+    sessionKey,
+    chatMessage: "",
+    requestHandlers: {
+      "chat.history": {
+        sessionInfo: {
+          key: sessionKey,
+          kind: "direct",
+          updatedAt: 3,
+          lastRunId: "second",
+          status: "failed",
+          hasActiveRun: false,
+        },
+        messages: [
+          {
+            role: "user",
+            content: "Same words",
+            idempotencyKey: "first:user",
+            __openclaw: { id: "accepted", dictationAudioSent: true },
+          },
+          {
+            role: "user",
+            content: "Same words",
+            idempotencyKey: "other:user",
+            __openclaw: { id: "not-accepted" },
+          },
+        ],
+      },
+    },
+  });
+  trackDictationTurn(host, "first", sessionKey, undefined, "Same words");
+  trackDictationTurn(host, "other", sessionKey, undefined, "Same words");
+  await loadChatHistory(host, { deferBranches: true });
+  handleChatGatewayEvent(host, { sessionKey, runId: "first", state: "error" });
+  expect(host.chatMessage).toBe("");
+  handleChatGatewayEvent(host, { sessionKey, runId: "other", state: "error" });
+  expect(host.chatMessage).toBe("Same words");
+});
+
+it.each(["live", "history", "discarded"])(
+  "corrects two queued failures independently in reverse order via %s",
+  async (source) => {
+    const sessionKey = "agent:main:ordered";
+    const row = {
+      key: sessionKey,
+      kind: "direct",
+      updatedAt: 2,
+      status: "failed",
+      hasActiveRun: false,
+    } as const;
+    const messages: ReturnType<typeof savedFailure>[] = [];
+    const host = makeChatHost({
+      sessionKey,
+      chatMessage: "Working draft",
+      requestHandlers: {
+        "chat.history": () => ({
+          sessionInfo: { ...row, lastRunId: "second" },
+          messages: [...messages],
+        }),
+      },
+    });
+    for (const runId of ["first", "second"]) {
+      trackDictationTurn(host, runId, sessionKey, undefined, `Draft ${runId}`);
+      reconcileChatRunFromSessionRow(host, { ...row, lastRunId: runId });
+    }
+    const ids = host.chatQueue.map((item) => item.id);
+    if (source === "discarded") {
+      chatOutboxOwner(host).remove(host, expectDefined(ids[0], "first failure"), { discard: true });
+    }
+    const notify = async (runId: string, kind: string) => {
+      if (source === "live") {
+        handleChatGatewayEvent(host, {
+          sessionKey,
+          runId,
+          state: "error",
+          errorDetail: { providerRuntimeFailureKind: kind },
+        });
+      } else {
+        messages.unshift(savedFailure(runId, kind));
+        await loadChatHistory(host, { deferBranches: true });
+      }
+    };
+    await notify("second", "dictation_too_large");
+    if (source !== "discarded") {
+      expect(host.chatQueue[0]?.sendError).toContain("wasn’t confirmed");
+    }
+    await notify("first", "dictation_context_too_large");
+    expect(host.chatQueue).toMatchObject([
+      ...(source === "discarded"
+        ? []
+        : [
+            {
+              id: ids[0],
+              text: "Draft first",
+              sendError: expect.stringContaining("too large even without audio"),
+            },
+          ]),
+      { id: ids[1], text: "Draft second", sendError: expect.stringContaining("didn’t fit") },
+    ]);
+    expect(host.chatMessage).toBe("Working draft");
+  },
+);
+
 it.each([
   ["dictation_too_large", "didn’t fit", "live"],
   ["dictation_context_too_large", "too large even without audio", "live"],
@@ -384,19 +559,7 @@ it.each([
         "chat.send": send,
         "chat.history": {
           sessionInfo,
-          messages: [
-            {
-              role: "custom",
-              customType: "run-failed-before-reply",
-              content: "Request failed",
-              __openclaw: { id: "failure", runId },
-              openclawRunError: {
-                runId,
-                summary: "Request failed",
-                cause: { provider: "fixture", providerRuntimeFailureKind: kind },
-              },
-            },
-          ],
+          messages: [savedFailure(runId, kind)],
         },
       },
     });
