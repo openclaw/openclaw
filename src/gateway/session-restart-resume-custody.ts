@@ -291,11 +291,14 @@ async function recoverRequesterCompletionCustody(params: {
       const batch: SubagentRunRecord[] = [];
       for (const id of wake.batchRunIds) {
         const member = runsById.get(id);
+        const receipt =
+          member?.delivery?.requesterDelivery?.runId ??
+          member?.requesterSettleWake?.privateInput?.runId;
         if (
           !member ||
           !isRequesterSettleMemberReady(member) ||
-          (member.delivery?.requesterDelivery?.runId ??
-            member.requesterSettleWake?.privateInput?.runId) !== runId
+          !receipt ||
+          !matchesPersistedClientRunId(receipt, runId)
         ) {
           return false;
         }
