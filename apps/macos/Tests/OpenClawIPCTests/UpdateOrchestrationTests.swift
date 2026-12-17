@@ -632,18 +632,19 @@ struct UpdateOrchestrationTests {
             programArguments: ["/opt/homebrew/bin/openclaw", "gateway", managedEntry]))
     }
 
-    @Test func `operator wrappers stored under the state directory keep the Gateway external`() async {
+    @Test func `external Gateway commands stored under the state directory stay external`() async {
         let managedRoot = CLIInstaller.installPrefix()
         let envWrapper = "\(managedRoot)/service-env/ai.openclaw.gateway-env-wrapper.sh"
         let environment = "\(managedRoot)/service-env/ai.openclaw.gateway.env"
-        // `openclaw gateway install --wrapper <path>` accepts any executable the operator owns.
-        let operatorWrappers = [
+        let residentLauncher = "\(managedRoot)/git-install/openclaw-launcher.mjs"
+        let externalCommands = [
             "\(managedRoot)/service-env/openclaw-nvm-node-wrapper.sh",
             "\(managedRoot)/scripts/openclaw-doppler",
+            residentLauncher,
         ]
-        for operatorWrapper in operatorWrappers {
+        for externalCommand in externalCommands {
             for prefix in [[], [envWrapper, environment], ["/bin/sh", envWrapper, environment]] {
-                let arguments = prefix + [operatorWrapper, "gateway", "--port", "18789"]
+                let arguments = prefix + [externalCommand, "gateway", "--port", "18789"]
                 #expect(!CLIInstallPrompter.launchAgentUsesManagedCLI(programArguments: arguments))
                 #expect(!PostUpdateController.ownsManagedRuntime(
                     connectionMode: .local,
@@ -652,29 +653,27 @@ struct UpdateOrchestrationTests {
                     installPolicy: "exact",
                     launchAgentWriteDisabled: false))
             }
-        }
 
-        // The bundled app no longer stops in managed-runtime recovery for such a service.
-        // A receipt already marked incomplete keeps the existing ownership-check failure.
-        let wrapped = ["/bin/sh", envWrapper, environment, operatorWrappers[0], "gateway", "--port", "18789"]
-        for incomplete in [false, true] {
-            let resolution = await PostUpdateController.resolveGatewayAction(
-                context: PostUpdateRuntimeContext(
-                    bundledApp: true, usesSeededGateway: false, hasService: true, installedCLI: nil,
-                    ownsManagedRuntime: PostUpdateController.ownsManagedRuntime(
-                        connectionMode: .local,
-                        programArguments: wrapped,
-                        gatewayUpdateChannel: nil,
-                        installPolicy: "exact",
-                        launchAgentWriteDisabled: false)),
-                receipt: PostAppUpdateReceipt(
-                    fromVersion: "2026.11.4", toVersion: "2026.11.5", recordedAt: .distantPast,
-                    gatewayUpdateIncomplete: incomplete))
-            {
-                Issue.record("An external service must not probe the managed CLI")
-                return .missing(location: "/fixture/openclaw")
+            let wrapped = ["/bin/sh", envWrapper, environment, externalCommand, "gateway", "--port", "18789"]
+            for incomplete in [false, true] {
+                let resolution = await PostUpdateController.resolveGatewayAction(
+                    context: PostUpdateRuntimeContext(
+                        bundledApp: true, usesSeededGateway: false, hasService: true, installedCLI: nil,
+                        ownsManagedRuntime: PostUpdateController.ownsManagedRuntime(
+                            connectionMode: .local,
+                            programArguments: wrapped,
+                            gatewayUpdateChannel: nil,
+                            installPolicy: "exact",
+                            launchAgentWriteDisabled: false)),
+                    receipt: PostAppUpdateReceipt(
+                        fromVersion: "2026.11.4", toVersion: "2026.11.5", recordedAt: .distantPast,
+                        gatewayUpdateIncomplete: incomplete))
+                {
+                    Issue.record("An external service must not probe the managed CLI")
+                    return .missing(location: "/fixture/openclaw")
+                }
+                #expect(resolution.action == (incomplete ? .ownershipFailure : .none))
             }
-            #expect(resolution.action == (incomplete ? .ownershipFailure : .none))
         }
 
         // Versioned Node installs under tools/ follow the entrypoint, like tools/node.
@@ -693,6 +692,10 @@ struct UpdateOrchestrationTests {
             #expect(CLIInstallPrompter.launchAgentUsesManagedCLI(
                 programArguments: [seededBun, "--no-install", seededEntry, "gateway"]))
         }
+        #expect(CLIInstallPrompter.launchAgentUsesManagedCLI(
+            programArguments: [
+                "\(managedRoot)/runtime/service/bun", "--no-install", residentLauncher, "gateway",
+            ]))
         #expect(CLIInstallPrompter.launchAgentUsesManagedCLI(
             programArguments: [
                 "/bin/sh", envWrapper, environment, CLIInstaller.managedExecutableLocation(), "gateway",
