@@ -328,7 +328,6 @@ async function planWorkflowAdmission(input) {
     createPackageAcceptanceSelection,
     createReleaseCheckSelection,
     createReleaseSourceSelection,
-    RELEASE_PACKAGE_ACCEPTANCE_LANES,
   } = await import("./plan-release-workflow-matrix.mjs");
   const { isUpdateFirstHopCompatLane } = await import("./lib/update-first-hop-lanes.mjs");
   const { createPluginPrereleaseTestPlan } = await import("./lib/plugin-prerelease-test-plan.mts");
@@ -396,7 +395,7 @@ async function planWorkflowAdmission(input) {
           includeLiveSuites: false,
           includeReleasePathSuites: false,
           includeOpenWebUI: false,
-          dockerLanes: RELEASE_PACKAGE_ACCEPTANCE_LANES,
+          dockerLanes: groups.package_acceptance_lanes,
         });
       }
       if (groups.package_required && (options.packageOverride || options.acceptanceOverride)) {

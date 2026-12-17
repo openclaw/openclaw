@@ -43,6 +43,43 @@ const OPENWEBUI_TIMEOUT_MS = 20 * 60 * 1000;
 const RELEASE_OPENWEBUI_COMMAND =
   "OPENCLAW_OPENWEBUI_MODEL=openai/gpt-5.4-mini OPENCLAW_OPENWEBUI_PROVIDER_TIMEOUT_SECONDS=300 OPENCLAW_SKIP_DOCKER_BUILD=1 pnpm test:docker:openwebui";
 export const BUNDLED_PLUGIN_INSTALL_UNINSTALL_SHARDS = 24;
+const packageUpgradeLanes = [
+  "doctor-switch",
+  "update-channel-switch",
+  "skill-install",
+  "update-corrupt-plugin",
+  "upgrade-survivor",
+  "update-first-hop-compat",
+  "published-upgrade-survivor",
+  "root-managed-vps-upgrade",
+  "update-restart-auth",
+];
+export const PACKAGE_ACCEPTANCE_CAMPAIGNS = {
+  release: ["release-typed-onboarding", ...packageUpgradeLanes, "plugins-offline", "plugin-update"],
+  qualified: [
+    "npm-onboard-channel-agent",
+    "published-upgrade-survivor",
+    "plugins-offline",
+    "plugin-update",
+  ],
+  smoke: ["npm-onboard-channel-agent", "gateway-network", "config-reload"],
+  package: [
+    "npm-onboard-channel-agent",
+    ...packageUpgradeLanes,
+    "plugins-offline",
+    "plugin-update",
+  ],
+  product: [
+    "npm-onboard-channel-agent",
+    ...packageUpgradeLanes,
+    "plugins",
+    "plugin-update",
+    "mcp-channels",
+    "cron-mcp-cleanup",
+    "openai-web-search-minimal",
+    "openwebui",
+  ],
+} satisfies Record<string, readonly string[]>;
 const upgradeSurvivorCommand = upgradeSurvivorScriptCommand();
 const publishedUpgradeSurvivorCommand = upgradeSurvivorScriptCommand(
   "OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1 OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT=1500s",

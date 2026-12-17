@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { collectBundledPluginBuildEntries } from "../../scripts/lib/bundled-plugin-build-entries.mjs";
 import { resolveDockerE2ePlan } from "../../scripts/lib/docker-e2e-plan.mts";
 import {
+  PACKAGE_ACCEPTANCE_CAMPAIGNS,
   allReleasePathLanes,
   releasePathChunkLanes,
 } from "../../scripts/lib/docker-e2e-scenarios.mts";
@@ -16,7 +17,6 @@ import {
   createReleaseCheckSelection,
   createReleaseSourceSelection,
   createReleaseWorkflowMatrixPlan,
-  RELEASE_PACKAGE_ACCEPTANCE_LANES,
 } from "../../scripts/plan-release-workflow-matrix.mjs";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { resolveWorkflowBash } from "../helpers/workflow-bash.js";
@@ -485,7 +485,7 @@ describe("scripts/plan-release-workflow-matrix.mjs", () => {
   );
 
   it("keeps package acceptance checks out of release-path chunks except survivor variants", () => {
-    const acceptance = new Set(RELEASE_PACKAGE_ACCEPTANCE_LANES.split(" "));
+    const acceptance = new Set<string>(PACKAGE_ACCEPTANCE_CAMPAIGNS.release);
     expect(
       allReleasePathLanes()
         .filter(({ name }) => acceptance.has(name))

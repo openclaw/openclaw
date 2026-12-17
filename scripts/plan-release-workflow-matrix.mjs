@@ -1,15 +1,14 @@
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { parseLaneSelection } from "./lib/docker-e2e-plan.mts";
-import { allReleasePathLanes, releasePathChunkLanes } from "./lib/docker-e2e-scenarios.mts";
+import {
+  allReleasePathLanes,
+  PACKAGE_ACCEPTANCE_CAMPAIGNS,
+  releasePathChunkLanes,
+} from "./lib/docker-e2e-scenarios.mts";
 import { createPluginPrereleaseTestPlan } from "./lib/plugin-prerelease-test-plan.mts";
 import { parseUpgradeSurvivorBaselineSpecs } from "./lib/upgrade-survivor-policy.mjs";
 import { planTargetedDockerLaneGroups } from "./plan-targeted-docker-lane-groups.mjs";
 import { selectFrozenCodexLiveSuites } from "./resolve-frozen-codex-live-suite.mjs";
-
-export const RELEASE_PACKAGE_ACCEPTANCE_LANES =
-  "release-typed-onboarding doctor-switch update-channel-switch skill-install update-corrupt-plugin upgrade-survivor update-first-hop-compat published-upgrade-survivor root-managed-vps-upgrade update-restart-auth plugins-offline plugin-update";
-const QUALIFIED_PACKAGE_SMOKE_LANES =
-  "npm-onboard-channel-agent published-upgrade-survivor plugins-offline plugin-update";
 
 const DOCKER_E2E_CHUNKS = [
   ["core", "stable full"],
@@ -92,9 +91,10 @@ export function createReleaseCheckSelection(options = {}) {
   };
   return {
     ...result,
-    package_acceptance_lanes: selected("qualified-package")
-      ? QUALIFIED_PACKAGE_SMOKE_LANES
-      : RELEASE_PACKAGE_ACCEPTANCE_LANES,
+    package_acceptance_lanes:
+      PACKAGE_ACCEPTANCE_CAMPAIGNS[selected("qualified-package") ? "qualified" : "release"].join(
+        " ",
+      ),
     package_required:
       result.cross_os_scheduled ||
       result.windows_node_scheduled ||
@@ -112,16 +112,10 @@ export function createPackageAcceptanceSelection(options = {}) {
   const telegramMode = options.telegramMode ?? "none";
   switch (profile) {
     case "smoke":
-      lanes = "npm-onboard-channel-agent gateway-network config-reload";
-      break;
     case "package":
-      lanes =
-        "npm-onboard-channel-agent doctor-switch update-channel-switch skill-install update-corrupt-plugin upgrade-survivor update-first-hop-compat published-upgrade-survivor root-managed-vps-upgrade update-restart-auth plugins-offline plugin-update";
-      break;
     case "product":
-      lanes =
-        "npm-onboard-channel-agent doctor-switch update-channel-switch skill-install update-corrupt-plugin upgrade-survivor update-first-hop-compat published-upgrade-survivor root-managed-vps-upgrade update-restart-auth plugins plugin-update mcp-channels cron-mcp-cleanup openai-web-search-minimal openwebui";
-      openwebui = true;
+      lanes = PACKAGE_ACCEPTANCE_CAMPAIGNS[profile].join(" ");
+      openwebui = profile === "product";
       break;
     case "full":
       releasePath = true;
