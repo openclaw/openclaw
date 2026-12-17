@@ -5,6 +5,7 @@ import {
   resolveAgentEntry,
   resolveNativeModelPrimary,
 } from "../agents/agent-scope-config.js";
+import { resolveSubagentSpawnModelFallbacksOverride } from "../agents/agent-scope.js";
 import { hasConfiguredProviderModelRef } from "../agents/configured-provider-model.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import {
@@ -79,6 +80,18 @@ function modelTargets(cfg: OpenClawConfig, agentId?: string) {
       : agentId
         ? resolveConfiguredSubagentSpawnModelSelection({ cfg, agentId })
         : undefined;
+  const metadata = spawn
+    ? getCurrentPluginMetadataSnapshot({ config: cfg, allowWorkspaceScopedSnapshot: true })
+    : undefined;
+  const spawnTarget = spawn
+    ? resolveModelRefWithConfiguredAliases({
+        cfg,
+        agentId,
+        defaultProvider: primary?.provider ?? DEFAULT_PROVIDER,
+        raw: spawn,
+        manifestPlugins: metadata?.plugins,
+      })?.ref
+    : undefined;
   const utility = readUtilityModelSetting(cfg, agentId);
   const prepared = resolvePreparedModelFallbackInputs(cfg, agentId);
   const utilityRefs = utility.kind === "disabled" ? [] : utility.fallbacks;
@@ -106,14 +119,17 @@ function modelTargets(cfg: OpenClawConfig, agentId?: string) {
         ? resolveConfiguredModelRef(params, "acp")
         : undefined,
     completion: native ? completion(native) : undefined,
-    spawn: spawn
-      ? resolveModelRefWithConfiguredAliases({
-          cfg,
-          agentId,
-          defaultProvider: primary?.provider ?? DEFAULT_PROVIDER,
-          raw: spawn,
-        })?.ref
-      : undefined,
+    spawn:
+      spawnTarget && agentId
+        ? resolveFallbackCandidatesUncached({
+            ...route,
+            provider: spawnTarget.provider,
+            model: spawnTarget.model,
+            allowPluginNormalization: false,
+            manifestPlugins: metadata?.plugins,
+            fallbacksOverride: resolveSubagentSpawnModelFallbacksOverride(cfg, agentId) ?? [],
+          })
+        : undefined,
     utility: utility.kind === "explicit" ? completion(utility.modelRef) : undefined,
     utilityChoices: utilityRefs.length
       ? resolveUtilityRefs({
