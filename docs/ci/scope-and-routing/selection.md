@@ -366,8 +366,8 @@ asserts that the selected `docker_seed_lanes` inventory reaches
 `pnpm test:docker:all` through `OPENCLAW_DOCKER_ALL_LANES`, and its release-child
 guard verifies that `normal_ci` dispatches `ci.yml` against the exact target.
 `test/scripts/ci-workflow-evidence.test.ts` owns QA protocol, evidence-reader,
-and maturity handoff checks. Fast CI-routing and cache warming include these guards and all four planning
-files when their owners select them; YAML action-pinning checks retain their
+and maturity handoff checks. Fast CI-routing and cache warming include these guards and four planning
+files when selected; YAML action-pinning checks retain their
 original guard owner. The Node planner tests separately assert that hourly main
 and Full Release Validation retain moved PR-exempt files, while the existing
 named process-proof exclusions remain outside ordinary PR execution.
