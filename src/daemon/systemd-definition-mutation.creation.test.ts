@@ -12,8 +12,12 @@ import { systemdManagerVersionProbe } from "./systemd-user-bus.test-support.js";
 vi.mock("./exec-file.js", () => ({ execFileUtf8: vi.fn() }));
 vi.mock("./systemd-exec.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./systemd-exec.js")>()),
-  execBusctlUser: async (env: Record<string, string | undefined>) =>
-    nativeExit("", `Call failed: Unit ${env.OPENCLAW_SYSTEMD_UNIT}.service not found.`, 1),
+  execBusctlUser: async (env: Record<string, string | undefined>, args: string[]) =>
+    args.includes("UnitPath")
+      ? nativeExit(
+          JSON.stringify({ type: "as", data: [path.join(env.HOME!, ".config/systemd/user")] }),
+        )
+      : nativeExit("", `Call failed: Unit ${env.OPENCLAW_SYSTEMD_UNIT}.service not found.`, 1),
 }));
 
 describe.skipIf(process.platform === "win32")("systemd publication directory creation", () => {

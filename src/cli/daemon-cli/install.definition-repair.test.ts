@@ -133,6 +133,19 @@ vi.mock("../../daemon/exec-file.js", async (importOriginal) => ({
     ...[command, args, options]: Parameters<typeof import("../../daemon/exec-file.js").execFileUtf8>
   ) => {
     if (
+      command === "busctl" &&
+      args[0] === "--user" &&
+      args.includes("--auto-start=no") &&
+      args.at(-1) === "UnitPath"
+    ) {
+      return nativeResult(
+        JSON.stringify({
+          type: "as",
+          data: [path.dirname(resolveSystemdUnitPath(options?.env ?? {}))],
+        }),
+      );
+    }
+    if (
       command !== "systemctl" ||
       args[0] !== "--user" ||
       !(

@@ -7,6 +7,7 @@ import * as exec from "../process/exec.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { createPathResolutionEnv, withEnvAsync } from "../test-utils/env.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
+import * as nativeExec from "./exec-file.js";
 import { decodeLaunchAgentPlistFixture } from "./launchd-plist.test-support.js";
 import { resolveNodeService } from "./node-service.js";
 import { withDaemonRuntimePinMigration } from "./runtime-pin-state.js";
@@ -56,12 +57,29 @@ afterEach(() => {
 it("preserves a legacy Gateway definition at a profile's node service name", async () => {
   await withNodeHome("linux", async (home) => {
     const unit = path.join(home, ".config/systemd/user/openclaw-node-work.service");
+    vi.spyOn(nativeExec, "execFileUtf8").mockImplementation(async (command, args) => {
+      if (command === "busctl" && args.includes("UnitPath")) {
+        return nativeExit(JSON.stringify({ type: "as", data: [path.dirname(unit)] }));
+      }
+      if (command === "busctl" && args.includes("Version")) {
+        return nativeExit('s "252.39"');
+      }
+      if (command === "busctl" && args.includes("LoadUnit")) {
+        return nativeExit("", "Synthetic manager unavailable", 1);
+      }
+      throw new Error(`Unexpected native command: ${command} ${args.join(" ")}`);
+    });
     await fs.mkdir(path.dirname(unit), { recursive: true });
     const definition =
       '[Service]\nExecStart=/usr/bin/node /opt/openclaw/openclaw.mjs gateway run\nEnvironment="OPENCLAW_PROFILE=node-work" "OPENCLAW_SERVICE_KIND=gateway"\n';
     const service = resolveNodeService();
     const args = {
-      env: { ...process.env, OPENCLAW_PROFILE: "work" },
+      env: {
+        ...process.env,
+        OPENCLAW_PROFILE: "work",
+        XDG_RUNTIME_DIR: home,
+        DBUS_SESSION_BUS_ADDRESS: `unix:path=${home}/bus`,
+      },
       stdout: new PassThrough(),
       programArguments,
     };

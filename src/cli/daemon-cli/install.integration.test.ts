@@ -464,8 +464,11 @@ describe("runDaemonInstall integration", () => {
       }
       return stat;
     });
-    busctl.mockImplementation(async (_env, args) =>
-      nativeResult(
+    busctl.mockImplementation(async (_env, args) => {
+      if (args.includes("UnitPath")) {
+        return nativeResult(JSON.stringify({ type: "as", data: [path.dirname(unit)] }));
+      }
+      return nativeResult(
         args.includes("LoadUnit")
           ? JSON.stringify({ type: "o", data: ["/org/freedesktop/systemd1/unit/owned"] })
           : args.includes("org.freedesktop.systemd1.Unit")
@@ -475,8 +478,8 @@ describe("runDaemonInstall integration", () => {
                 environment: [`OPENCLAW_STATE_DIR=${effectiveState}`],
                 environmentFiles: [[effectiveFile, false]],
               }),
-      ),
-    );
+      );
+    });
     serviceMock.readCommand.mockImplementation(readUserSystemdServiceExecStart);
     serviceMock.readDefinitionMutationCapability.mockImplementation((args) =>
       readSystemdDefinitionMutationCapability(args?.env ?? process.env, {

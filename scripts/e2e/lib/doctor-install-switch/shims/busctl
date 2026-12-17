@@ -128,6 +128,16 @@ if (invocation[0] !== "get-property" || ![manager, owner].includes(invocation[1]
   fail();
 }
 
+if (
+  invocation.length === 5 &&
+  invocation[2] === rootObjectPath &&
+  invocation[3] === `${manager}.Manager` &&
+  invocation[4] === "UnitPath"
+) {
+  writeProperties([{ type: "as", data: [path.dirname(unitPath)] }]);
+  process.exit(0);
+}
+
 if (invocation[2] !== `${rootObjectPath}/unit/${encodeUnitName(unitName)}`) {
   fail();
 }

@@ -189,7 +189,9 @@ function mockSystemdManagerSnapshot(
 ) {
   vi.mocked(execFileUtf8).mockImplementation(async (command, args) => {
     let stdout: string;
-    if (command === "busctl" && (args.includes("LoadUnit") || args.includes("GetUnit"))) {
+    if (command === "busctl" && args.includes("UnitPath")) {
+      stdout = JSON.stringify({ type: "as", data: [path.dirname(snapshot.fragmentPath)] });
+    } else if (command === "busctl" && (args.includes("LoadUnit") || args.includes("GetUnit"))) {
       stdout = JSON.stringify({ type: "o", data: ["/org/freedesktop/systemd1/unit/fixture"] });
     } else if (command === "busctl" && args.includes("org.freedesktop.systemd1.Unit")) {
       stdout = buildSystemdUnitPropertyOutput(snapshot);
@@ -235,13 +237,17 @@ it.skipIf(process.platform === "win32").each(["LoadUnit", "drop-in"])(
     const reads = vi.spyOn(fs, "readFile");
     const queries = vi.mocked(execFileUtf8).mock.calls;
     const checkDeadline = () => {
-      if (stage === "LoadUnit" ? queries.length : reads.mock.calls.some(([p]) => p === dropIn)) {
+      if (
+        stage === "LoadUnit"
+          ? queries.some(([, args]) => args.includes("LoadUnit"))
+          : reads.mock.calls.some(([p]) => p === dropIn)
+      ) {
         throw new Error("expired");
       }
       return 5000;
     };
     await readSystemdServiceExecStart(env, { checkDeadline });
-    expect(queries).toHaveLength(stage === "LoadUnit" ? 1 : 3);
+    expect(queries).toHaveLength(stage === "LoadUnit" ? 2 : 4);
     expect(reads.mock.calls.map(([p]) => p)).toEqual(
       stage === "LoadUnit" ? [unit] : [unit, dropIn],
     );

@@ -37,7 +37,11 @@ describe.skipIf(process.platform === "win32")("systemd scalar paths", () => {
     home = await fs.realpath(tempDirs.make("openclaw-systemd-scalars-"));
     await fs.mkdir(path.dirname(unitPath()), { recursive: true });
     execBusctlUser.mockReset();
-    execBusctlUser.mockResolvedValue(nativeExit("", "Synthetic manager unavailable", 1));
+    execBusctlUser.mockImplementation(async (_env, args) =>
+      args.includes("UnitPath")
+        ? nativeExit(JSON.stringify({ type: "as", data: [path.dirname(unitPath())] }))
+        : nativeExit("", "Synthetic manager unavailable", 1),
+    );
   });
 
   async function writeUnit(content = "[Service]\nExecStart=/usr/bin/openclaw gateway run\n") {
@@ -66,7 +70,9 @@ describe.skipIf(process.platform === "win32")("systemd scalar paths", () => {
     const serviceProperties = buildSystemdManagerPropertyOutput(effective);
     execBusctlUser.mockImplementation(async (_env, args) => {
       let stdout: string;
-      if (args.includes("LoadUnit")) {
+      if (args.includes("UnitPath")) {
+        stdout = JSON.stringify({ type: "as", data: [path.dirname(unitPath())] });
+      } else if (args.includes("LoadUnit")) {
         stdout = JSON.stringify({ type: "o", data: ["/org/freedesktop/systemd1/unit/fixture"] });
       } else if (args.includes("org.freedesktop.systemd1.Unit")) {
         stdout = unitProperties;

@@ -625,6 +625,15 @@ function run() {
     console.log('s "252.39-1~deb12u2"');
     return;
   }
+  if (
+    operation === "busctl" &&
+    args.length === 8 &&
+    args.join(" ") ===
+      `--user --json=short --auto-start=no get-property ${manager} ${root} ${manager}.Manager UnitPath`
+  ) {
+    writeProperties([["as", [path.dirname(unitPath)]]]);
+    return;
+  }
   if (operation === "busctl" && inspectLoadedRuntime(args)) {
     return;
   }

@@ -18,7 +18,8 @@ const partial = vi.hoisted(() => <T>(patch: Partial<T>) => async (load: () => Pr
 vi.mock("./service.js", () => ({ resolveGatewayService: () => ({ readCommand: native.command }) }));
 // mock-isolation: Preserve exports through partial; replace native command inspection.
 vi.mock("./systemd-service-files.js", partial({ readSystemdServiceExecStart: native.command }));
-vi.mock("./systemd-command-query.js", () => ({
+vi.mock("./systemd-command-query.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./systemd-command-query.js")>()),
   createSystemdCommandQuery: async () => ({
     query: async () => [native.paths],
     destination: "org.freedesktop.systemd1",

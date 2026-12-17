@@ -331,6 +331,7 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
         ),
       );
       let stdout: string;
+      let stderr = "";
       let code = 0;
       if (
         binary === "busctl" &&
@@ -348,6 +349,21 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
           baseEnv: { XDG_RUNTIME_DIR: runtimeDir, DBUS_SESSION_BUS_ADDRESS: busAddress },
         });
         stdout = 's "252.39-1~deb12u2"\n';
+      } else if (binary === "busctl" && args.includes("UnitPath")) {
+        stdout = JSON.stringify({
+          type: "as",
+          data: [args.includes("--system") ? systemUnits : path.dirname(unitPath)],
+        });
+      } else if (
+        binary === "busctl" &&
+        args.includes("--system") &&
+        args.includes("GetNameOwner")
+      ) {
+        stdout = JSON.stringify({ type: "s", data: [":1.42"] });
+      } else if (binary === "busctl" && args.includes("--system") && args.includes("GetUnit")) {
+        stdout = "";
+        stderr = `Call failed: Unit ${args.at(-1)} not loaded.`;
+        code = 1;
       } else if (binary === "busctl") {
         const unit = await fs.readFile(unitPath, "utf8");
         const currentArgs = runtimeRepair
@@ -409,7 +425,7 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
         unexpectedProcesses.push(argv.join(" "));
         throw new Error("Unexpected fixture process");
       }
-      return { stdout, stderr: "", code, signal: null, killed: false, termination: "exit" };
+      return { stdout, stderr, code, signal: null, killed: false, termination: "exit" };
     });
     const errors: string[] = [];
     const runtime: RuntimeEnv = {

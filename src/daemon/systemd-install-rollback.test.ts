@@ -42,7 +42,8 @@ vi.mock("./systemd-system.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./systemd-system.js")>()),
   assertNoSystemSystemdOwnership: native.checkSystemUnit,
 }));
-vi.mock("./systemd-command-query.js", () => ({
+vi.mock("./systemd-command-query.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./systemd-command-query.js")>()),
   createSystemdCommandQuery: async () => ({
     query: async () => [native.paths],
     destination: "org.freedesktop.systemd1",

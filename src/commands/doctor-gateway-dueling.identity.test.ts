@@ -209,6 +209,9 @@ async function exerciseDoctor(
       if (commandArgs.at(-1) === "Version") {
         return success('s "257"\n');
       }
+      if (commandArgs.at(-1) === "UnitPath") {
+        return reply("as", [path.dirname(system ? systemPath : userPath)]);
+      }
       if (commandArgs.includes("GetNameOwner")) {
         return reply("s", [system ? ":1.42" : ":1.43"]);
       }

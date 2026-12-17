@@ -283,6 +283,7 @@ const fs = require("node:fs"), path = require("node:path");
 ${record}
 if (${JSON.stringify(command)} === "busctl") {
   if (JSON.stringify(args) === JSON.stringify(["--user", "--auto-start=no", "get-property", "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "Version"])) console.log('s "252.39"');
+  else if (args.includes("UnitPath")) console.log(JSON.stringify({ type: "as", data: [${JSON.stringify(path.dirname(unitPath))}] }));
   else if (args.includes("LoadUnit")) console.log(JSON.stringify({ type: "o", data: ["/org/freedesktop/systemd1/unit/boundary"] }));
   else if (args.includes("org.freedesktop.systemd1.Unit")) console.log(${JSON.stringify(unitProperties)});
   else if (args.includes("org.freedesktop.systemd1.Service")) console.log(${JSON.stringify(serviceProperties)});

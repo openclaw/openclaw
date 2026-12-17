@@ -184,6 +184,11 @@ it.each([
           stderr: "inspection timed out",
         });
       }
+      if (args.includes("UnitPath")) {
+        return createCommandResult({
+          stdout: JSON.stringify({ type: "as", data: [path.dirname(sourcePath)] }),
+        });
+      }
       if (scenario === "absent" || scenario === "unloaded-local") {
         const unit = "openclaw-gateway-caller.service";
         return createCommandResult({
