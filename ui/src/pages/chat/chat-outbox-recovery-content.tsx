@@ -13,7 +13,10 @@ import {
 import { formatDateTimeMs } from "../../lib/format.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
-import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import {
+  resolveStoredUiConversationIdentity,
+  resolveUiConversationIdentity,
+} from "../../lib/sessions/session-key.ts";
 import type {
   RecoveryEntry,
   RecoveryHost,
@@ -81,9 +84,10 @@ function* executeRecoveryMutation(context: RecoveryMutationContext) {
     setError(t("chat.outboxRecoveryConflict"));
     return undefined;
   }
-  const scope = resolveStoredUiConversationIdentity(host, host.sessionKey);
+  const scope = resolveUiConversationIdentity(host, host.sessionKey);
   const destination = captureChatOutboxRecoveryDestination(host, scope);
-  const durableScope = { ...owner, scopeKey: `chat:v3:${storedChatOutboxScopeKey(scope)}` };
+  const storedScope = resolveStoredUiConversationIdentity(host, scope.sessionKey, scope.agentId);
+  const durableScope = { ...owner, scopeKey: `chat:v3:${storedChatOutboxScopeKey(storedScope)}` };
   const store: Awaited<ReturnType<typeof loadDraftStore>> = yield loadDraftStore();
   const before: Awaited<ReturnType<typeof store.readDurableComposerDraft>> =
     yield store.readDurableComposerDraft(durableScope);

@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { Page } from "playwright";
 import { assert, expect, it } from "vitest";
 import type { ChatQueueItem } from "../lib/chat/chat-types.ts";
@@ -10,6 +11,7 @@ import {
   controlUiBundledGatewayUrl,
   navigateToControlUiSession,
 } from "../test-helpers/control-ui-e2e-session-urls.ts";
+import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import {
   createChatFlowE2eSuite,
   controlUiSessionUrl,
@@ -411,4 +413,143 @@ suite.define(() => {
       expect(await composer.inputValue()).toBe("Mock Gateway: newer independent draft");
       await expectRequestCountStable(gateway, "chat.send", 0);
     }));
+
+  it.each([
+    { label: "different bucket", destination: "agent:main:review", same: false },
+    {
+      label: "case-distinct sibling",
+      destination: "agent:main:matrix:direct:@alice:example.org:thread:$ab",
+      same: false,
+    },
+    {
+      label: "same opaque conversation",
+      destination: "agent:main:matrix:direct:@alice:example.org:thread:$Ab",
+      same: true,
+    },
+  ])(
+    "restores a recorded Blob only to its confirmed $label",
+    async ({ label, destination, same }) =>
+      suite.withPage({ ...outboxPageOptions, locale: "en-US" }, async ({ page }) => {
+        const source = "agent:main:matrix:direct:@alice:example.org:thread:$Ab";
+        const sourcePhysical = "recorded-source-physical";
+        const destinationPhysical = same ? sourcePhysical : "recorded-destination-physical";
+        const text = "Recorded Blob for confirmed recovery";
+        const gateway = await installMockGateway(page, {
+          sessionKey: source,
+          sessions: [
+            createControlUiSessionRow(source, "Recorded source", 1, { sessionId: sourcePhysical }),
+            ...(same
+              ? []
+              : [
+                  createControlUiSessionRow(destination, "Chosen destination", 2, {
+                    sessionId: destinationPhysical,
+                  }),
+                ]),
+          ],
+          historyMessages: history,
+          deferredMethods: ["chat.send"],
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, source));
+        await waitForControlUiGatewayReady(page);
+        await paneFor(page)
+          .getByText("Mock Gateway: payload lifecycle proof.", { exact: true })
+          .waitFor();
+        await stage(page, text);
+        await button(paneFor(page), "Send message").click();
+        const first = await gateway.waitForRequest("chat.send");
+        expect(first.params).toMatchObject({
+          sessionKey: source,
+          sessionId: sourcePhysical,
+          message: text,
+          attachments: [outboxAttachment],
+        });
+        await gateway.setOnline(false);
+        await waitForControlUiGatewayReconnecting(page);
+        const original = (await readQueue(page))[0];
+        assert(original?.attachmentPayload && original.storageScope);
+        expect(original.routingSessionKey).toBe(source);
+        await expectOutboxPayload(page, original.attachmentPayload.key);
+        await page.route("**/recorded-recovery-seed", (route) =>
+          route.fulfill({ contentType: "text/html", body: "Synthetic recorded recovery fixture" }),
+        );
+        await page.goto(`${suite.server.baseUrl}recorded-recovery-seed`);
+        await page.evaluate((item) => {
+          const [gatewayOwner, recoveryScope] = JSON.parse(item.storageScope!) as [string, string];
+          const key = `openclaw.control.chatComposer.v4:${encodeURIComponent(gatewayOwner)}:account:${encodeURIComponent(recoveryScope)}`;
+          const store = JSON.parse(sessionStorage.getItem(key) ?? "null") as {
+            sessions: Record<string, { queue?: ChatQueueItem[]; updatedAt: number }>;
+            recovery: Record<string, unknown>;
+          };
+          const scopeKey = `${item.sessionKey}\u0000agent:${item.agentId}`;
+          const current = store.sessions[scopeKey];
+          if (!current?.queue?.some((row) => row.id === item.id)) {
+            throw new Error("Missing recorded source custody");
+          }
+          store.recovery[`confirmed:${item.id}`] = {
+            sourceVersion: 4,
+            sourceScopeKey: scopeKey,
+            session: { ...current, queue: [item] },
+          };
+          delete store.sessions[scopeKey];
+          sessionStorage.setItem(key, JSON.stringify(store));
+        }, original);
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, destination));
+        await gateway.setOnline(true);
+        await waitForControlUiGatewayReady(page);
+        let retryPending = false;
+        try {
+          await restoreInput(
+            page,
+            gateway,
+            text,
+            same
+              ? /Add this saved copy to “Recorded source”/
+              : /Add this saved copy to “Chosen destination”/,
+          );
+          await expect
+            .poll(async () => (await readQueue(page)).some((item) => item.id === original.id))
+            .toBe(true);
+          await page.reload();
+          await waitForControlUiGatewayReady(page);
+          const retry = paneFor(page).getByRole("button", {
+            name: "Retry queued message",
+            exact: true,
+          });
+          await retry.waitFor();
+          await expectRequestCountStable(gateway, "chat.send", 0);
+          await expectOutboxPayload(page, original.attachmentPayload.key);
+          await retry.click();
+          const sent = await gateway.waitForRequest("chat.send");
+          retryPending = true;
+          const params = requireRecord(sent.params);
+          expect(params).toMatchObject({
+            sessionKey: destination,
+            sessionId: destinationPhysical,
+            message: text,
+            attachments: [outboxAttachment],
+          });
+          if (same) {
+            expect(params.idempotencyKey).toBe(original.sendRunId);
+          } else {
+            expect(params.idempotencyKey).not.toBe(original.sendRunId);
+          }
+          await expectOutboxPayload(page, original.attachmentPayload.key);
+          await gateway.resolveDeferred("chat.send");
+          retryPending = false;
+          await expect.poll(async () => (await readQueue(page)).length).toBe(0);
+          await expect.poll(() => payloadCount(page)).toBe(0);
+          await expectRequestCountStable(gateway, "chat.send", 1);
+          await page.screenshot({
+            path: path.join(
+              suite.artifactDir,
+              `recorded-recovery-${label.replaceAll(" ", "-")}.png`,
+            ),
+          });
+        } finally {
+          if (retryPending) {
+            await gateway.resolveDeferred("chat.send");
+          }
+        }
+      }),
+  );
 });

@@ -3,6 +3,8 @@ import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import { getSafeSessionStorage } from "../../local-storage.ts";
 import {
   resolveStoredUiConversationIdentity,
+  resolveUiConversationIdentity,
+  uiConversationMatches,
   hasUiSessionDefaults,
 } from "../sessions/session-key.ts";
 import type {
@@ -207,12 +209,14 @@ export function captureChatOutboxRecoveryDestination(
   const target = storageTargetForComposer(state);
   const store = readStoredOutboxStore(storage, target);
   resolvePendingComposerSessions(store, state);
+  const liveScope = resolveUiConversationIdentity(state, scope.sessionKey, scope.agentId);
   const storeSessionKey = storedChatOutboxScopeKey(
-    resolveStoredUiConversationIdentity(state, scope.sessionKey, scope.agentId),
+    resolveStoredUiConversationIdentity(state, liveScope.sessionKey, liveScope.agentId),
   );
   const session = store.sessions[storeSessionKey] ?? null;
   return {
-    scope,
+    scope: liveScope,
+    storeSessionKey,
     gatewayOwner: target.gatewayOwner,
     recoveryScope,
     session: JSON.stringify(session),
@@ -362,7 +366,7 @@ function consumeChatOutboxRecovery(
       );
       const key = storedChatOutboxScopeKey(scope);
       const session = store.sessions[key];
-      return key !== storedChatOutboxScopeKey(destination.scope) ||
+      return key !== destination.storeSessionKey ||
         session?.draft ||
         session?.goalMode ||
         session?.replyTarget ||
@@ -446,7 +450,7 @@ function consumeChatOutboxRecovery(
       key = resolved.key;
       const session = entry.session;
       const source = parseStoredChatOutboxScope(entry.sourceScopeKey);
-      const changesConversation =
+      const changesStoredConversation =
         source &&
         storedChatOutboxScopeKey(
           resolveStoredUiConversationIdentity(state, source.sessionKey, source.agentId),
@@ -458,8 +462,18 @@ function consumeChatOutboxRecovery(
           Math.max(minimumRevision, destination.revision, session.draftRevision ?? 0),
         ),
         queue: session.queue?.map((item) => {
+          // Stored-scope moves remain fresh admissions; opaque live destinations can
+          // also change while sharing a bucket. Commands and active intents keep identity.
           const freshAdmission =
-            changesConversation &&
+            (changesStoredConversation ||
+              (source &&
+                !uiConversationMatches(
+                  state,
+                  destination.scope.sessionKey,
+                  item.routingSessionKey ?? source.sessionKey,
+                  source.agentId,
+                  destination.scope.agentId,
+                ))) &&
             !item.intent &&
             !item.localCommandName &&
             item.queueMode !== "steer";
@@ -467,6 +481,7 @@ function consumeChatOutboxRecovery(
             storageScope: JSON.stringify([destination.gatewayOwner, destination.recoveryScope]),
             ...(freshAdmission
               ? {
+                  routingSessionKey: destination.scope.sessionKey,
                   sessionId: undefined,
                   sendRunId: undefined,
                   sendAttempts: 0,

@@ -2,13 +2,27 @@
 import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import {
+  captureChatOutboxRecoveryDestination,
+  readChatOutboxRecovery,
+  restoreChatOutboxRecovery,
+} from "../../lib/chat/outbox-recovery.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
+import {
+  captureChatOutboxAdmission,
+  readStoredOutboxStore,
+  storageTargetForComposer,
+  storageTargetForGateway,
+} from "../../lib/chat/outbox-store.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
 import { resumeStoredChatOutboxes, retryQueuedChatMessage } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
+import { persistChatComposerState } from "./composer-draft-storage.ts";
+import { admitStoredChatComposerQueueItemResult } from "./composer-queue-persistence.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
 useChatSendBrowserFixture();
@@ -246,3 +260,274 @@ it("retries a volatile recorded target using its live owner hint", async () => {
   expect(calls).toHaveLength(2);
   expect(calls[1]?.[1]).toMatchObject({ sessionKey: first, sessionId: "first-physical" });
 });
+
+const recoveryFirst = "agent:main:main:thread:$Ab";
+const recoverySecond = "agent:main:main:thread:$ab";
+
+function seedRecordedRecovery(
+  host: ReturnType<typeof makeChatHost>,
+  source: string,
+  routingSessionKey: string | undefined,
+  extra: Partial<ChatQueueItem> = {},
+  version: 3 | 4 = 4,
+) {
+  const target = storageTargetForGateway(host.settings.gatewayUrl);
+  sessionStorage.setItem(
+    version === 3 ? target.blobKey : target.key,
+    JSON.stringify({
+      version,
+      gatewayOwner: target.gatewayOwner,
+      sessions: {
+        [`${source.toLowerCase()}\u0000agent:main`]: {
+          updatedAt: 1,
+          queue: [
+            {
+              id: "confirmed-recovery",
+              text: "Recovered ordinary message",
+              createdAt: 1,
+              sessionKey: source.toLowerCase(),
+              agentId: "main",
+              routingSessionKey,
+              sessionId: "source-physical",
+              sendRunId: "source-run",
+              sendAttempts: 1,
+              sendState: "waiting-reconnect",
+              ...extra,
+            },
+          ],
+        },
+      },
+      recovery: {},
+    }),
+  );
+  const entry = readChatOutboxRecovery(host).entries[0];
+  expect(entry).toBeDefined();
+  return entry!;
+}
+
+it.each([
+  {
+    label: "recorded different bucket",
+    source: recoveryFirst,
+    route: recoveryFirst,
+    destination: "agent:main:review",
+    fresh: true,
+    pendingDefaults: false,
+    sourceVersion: 4 as const,
+  },
+  {
+    label: "recorded case-distinct sibling",
+    source: recoveryFirst,
+    route: recoveryFirst,
+    destination: recoverySecond,
+    fresh: true,
+    pendingDefaults: false,
+    sourceVersion: 4 as const,
+  },
+  {
+    label: "recorded same conversation",
+    source: recoverySecond,
+    route: recoverySecond,
+    destination: recoverySecond,
+    fresh: false,
+    pendingDefaults: false,
+    sourceVersion: 4 as const,
+  },
+  {
+    label: "legacy same conversation",
+    source: recoverySecond,
+    route: undefined,
+    destination: recoverySecond,
+    fresh: false,
+    pendingDefaults: false,
+    sourceVersion: 4 as const,
+  },
+  {
+    label: "legacy different bucket",
+    source: recoverySecond,
+    route: undefined,
+    destination: "agent:main:review",
+    fresh: true,
+    pendingDefaults: false,
+    sourceVersion: 4 as const,
+  },
+  {
+    label: "recorded relocated bucket",
+    source: "global",
+    route: "agent:main:main",
+    destination: "agent:main:main",
+    fresh: true,
+    pendingDefaults: false,
+    sourceVersion: 3 as const,
+  },
+  {
+    label: "recorded pending-defaults conflict",
+    source: "main",
+    route: "main",
+    destination: "agent:main:review",
+    fresh: true,
+    pendingDefaults: true,
+    sourceVersion: 4 as const,
+  },
+])(
+  "retries a confirmed $label recovery only in its chosen destination",
+  async ({ source, route, destination, fresh, pendingDefaults, sourceVersion }) => {
+    const physical = fresh ? "destination-physical" : "source-physical";
+    const makeTarget = () =>
+      makeChatHost({
+        settings: { gatewayUrl: "ws://confirmed-recovery.test" },
+        sessionKey: destination,
+        currentSessionId: physical,
+        agentsList: { defaultId: "main", mainKey: "main", scope: "per-sender", agents: [] },
+        requestHandlers: {
+          "chat.history": () => ({
+            sessionKey: destination,
+            sessionId: physical,
+            messages: [],
+            hasMore: false,
+          }),
+          "chat.send": (params: unknown) => ({
+            status: "ok",
+            runId: requireRecord(params, "confirmed recovery send").idempotencyKey,
+            messageSeq: 1,
+          }),
+        },
+      });
+    const host = makeTarget();
+    let entry: ReturnType<typeof readChatOutboxRecovery>["entries"][number] | undefined;
+    if (pendingDefaults) {
+      const pending = {
+        ...host,
+        sessionKey: "main",
+        chatMessage: "Recovered ordinary message",
+        agentsList: null,
+        hello: null,
+      };
+      expect(persistChatComposerState(pending)).toBe(true);
+      expect(
+        admitStoredChatComposerQueueItemResult(
+          pending,
+          captureChatOutboxAdmission(pending, "main"),
+          {
+            id: "confirmed-recovery",
+            text: "Recovered ordinary message",
+            createdAt: 1,
+            routingSessionKey: "main",
+            sessionId: "source-physical",
+            sendRunId: "source-run",
+            sendAttempts: 1,
+            sendState: "waiting-reconnect",
+          },
+        ),
+      ).toBe("admitted");
+      expect(
+        persistChatComposerState({
+          ...host,
+          sessionKey: "agent:main:main",
+          chatMessage: "Existing destination draft",
+        }),
+      ).toBe(true);
+      listStoredChatOutboxes(host);
+      entry = readChatOutboxRecovery(host).entries.find((candidate) =>
+        candidate.session.queue?.some((item) => item.id === "confirmed-recovery"),
+      );
+      expect(entry).toBeDefined();
+    } else {
+      entry = seedRecordedRecovery(host, source, route, {}, sourceVersion);
+    }
+    const captured = captureChatOutboxRecoveryDestination(host, {
+      sessionKey: destination,
+      agentId: "main",
+    });
+    expect(captured).not.toBeNull();
+    expect(restoreChatOutboxRecovery(host, entry!, captured!)).toBe("restored");
+    const saved = structuredClone(listStoredChatOutboxes(host)[0]?.queue[0]);
+    expect(saved).toBeDefined();
+    await resumeStoredChatOutboxes(host);
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+
+    const persisted = createStorageMock();
+    for (let index = 0; index < sessionStorage.length; index += 1) {
+      const key = sessionStorage.key(index)!;
+      persisted.setItem(key, sessionStorage.getItem(key)!);
+    }
+    vi.stubGlobal("sessionStorage", persisted);
+    const reopened = makeTarget();
+    onTestFinished(chatOutboxOwner(reopened).subscribe(reopened));
+    await resumeStoredChatOutboxes(reopened);
+    expect(requestCalls(reopened.request, "chat.send")).toHaveLength(0);
+    await retryQueuedChatMessage(reopened, saved!.id, { source: "user" });
+    const sends = requestCalls(reopened.request, "chat.send");
+    expect(sends).toHaveLength(1);
+    expect(sends[0]?.[1]).toMatchObject({
+      sessionKey: destination,
+      sessionId: physical,
+      message: "Recovered ordinary message",
+    });
+    expect(listStoredChatOutboxes(reopened)).toEqual([]);
+    if (pendingDefaults) {
+      expect(
+        readStoredOutboxStore(sessionStorage, storageTargetForComposer(reopened)).sessions[
+          "agent:main:main\u0000agent:main"
+        ]?.draft,
+      ).toBe("Existing destination draft");
+    }
+    if (fresh) {
+      expect(saved).toMatchObject({ sendState: "failed", sendAttempts: 0 });
+      expect(saved?.sessionId).toBeUndefined();
+      expect(saved?.sendRunId).toBeUndefined();
+      expect(requireRecord(sends[0]?.[1], "fresh recovery send").idempotencyKey).not.toBe(
+        "source-run",
+      );
+      if (route !== undefined) {
+        expect(saved?.routingSessionKey).toBe(destination);
+      }
+    } else {
+      expect(saved).toMatchObject({
+        sendState: "held",
+        sendAttempts: 1,
+        sessionId: "source-physical",
+        sendRunId: "source-run",
+      });
+      expect(saved?.routingSessionKey).toBe(route);
+      expect(requireRecord(sends[0]?.[1], "same recovery send").idempotencyKey).toBe("source-run");
+    }
+  },
+);
+
+it.each([
+  { label: "intent", extra: { intent: { kind: "session-goal-start", version: 1, issuedAtMs: 1 } } },
+  { label: "command", extra: { localCommandName: "compact", localCommandArgs: "" } },
+  { label: "steer", extra: { queueMode: "steer" } },
+] satisfies Array<{ label: string; extra: Partial<ChatQueueItem> }>)(
+  "does not readdress a confirmed recovery $label",
+  async ({ extra }) => {
+    const host = makeChatHost({
+      settings: { gatewayUrl: "ws://confirmed-recovery.test" },
+      sessionKey: "agent:main:review",
+      currentSessionId: "destination-physical",
+      agentsList: { defaultId: "main", mainKey: "main", scope: "per-sender", agents: [] },
+      requestHandlers: {},
+    });
+    const entry = seedRecordedRecovery(host, recoveryFirst, recoveryFirst, extra);
+    const destination = captureChatOutboxRecoveryDestination(host, {
+      sessionKey: host.sessionKey,
+      agentId: "main",
+    });
+    expect(destination).not.toBeNull();
+    expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("restored");
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    const saved = listStoredChatOutboxes(host)[0]?.queue[0];
+    expect(saved).toMatchObject({
+      routingSessionKey: recoveryFirst,
+      sendState: "held",
+      sessionId: "source-physical",
+      sendRunId: "source-run",
+      sendAttempts: 1,
+    });
+    await resumeStoredChatOutboxes(host);
+    await retryQueuedChatMessage(host, "confirmed-recovery", { source: "user" });
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+    expect(requestCalls(host.request, "sessions.compact")).toHaveLength(0);
+  },
+);
