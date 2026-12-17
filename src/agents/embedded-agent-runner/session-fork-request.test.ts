@@ -68,6 +68,18 @@ it("replays the parent's request when it lacks only optional fork tools", () => 
   expect(fork()).toBe("Rebuilt instructions");
 });
 
+it("preserves raw JSON bytes without sharing the parent's mutable containers", () => {
+  if (!("rawJSON" in JSON) || typeof JSON.rawJSON !== "function") {
+    return;
+  }
+  const raw = JSON.rawJSON("9007199254740993");
+  const parent = { input: [{ role: "user", content: [raw] }], instructions: "stable" };
+  const child = { input: [{ role: "user", content: [raw] }] };
+  applySessionForkRequest(child, { preparedRequest: parent, ownOutputLimit: false }, responses);
+  expect(JSON.stringify(child)).toBe(JSON.stringify(parent));
+  expect(child.input[0]?.content).not.toBe(parent.input[0]?.content);
+});
+
 it("keeps the fork's own transport handles and rebuilt continuation requests", () => {
   const signal = new AbortController().signal;
   const contents = [{ role: "model", parts: [{ functionCall: { args: { value: null } } }] }];
