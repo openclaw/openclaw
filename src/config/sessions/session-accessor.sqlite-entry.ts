@@ -532,7 +532,7 @@ async function patchSqliteSessionEntrySnapshot(
     ) {
       throw new Error("Terminal cancellation changed its admitted target");
     }
-    if (!useWorker) {
+    if (!useWorker || terminal.allowSessionWrite === false) {
       return ordinary();
     }
     const execution = captureOpenClawAgentDatabaseExecution(databaseOptions, {

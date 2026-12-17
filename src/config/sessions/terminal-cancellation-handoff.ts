@@ -15,6 +15,7 @@ export type RpcCancellationOwner = {
 type CapturedTarget = RpcCancellationOwner & {
   source: CapturedSessionEntryReadSource;
   readOriginalActivity: () => Promise<number | undefined>;
+  allowSessionWrite?: false;
 };
 // The Gateway capture is the sole producer; the store consumes the exact
 // operation object once. No RPC/controller implementation is imported here.

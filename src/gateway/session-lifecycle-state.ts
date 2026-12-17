@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeOptionalString as normalizeLifecycleRunId } from "@openclaw/normalization-core/string-coerce";
 import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
@@ -192,8 +191,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     !(params.event.clientRunId && params.event.clientRunId !== params.event.runId)
       ? captureTerminalCancellationTarget(params.event, sessionEntry)
       : undefined;
-  let assertFallbackOwner: (() => void) | undefined;
-  const bindCancellation =
+  const allowSessionWrite =
     candidate && sessionEntry.capturedReadSource
       ? await (async () => {
           const { readSessionMembersInWorker } =
@@ -218,23 +216,15 @@ async function persistPreparedGatewaySessionLifecycleEvent(
             ) {
               throw error;
             }
-            // An unavailable hint cannot grant a keyed write. The ordinary
-            // writer still needs the original publisher's live claim at commit.
-            assertFallbackOwner = AsyncLocalStorage.bind(() => {
-              if (!captureTerminalCancellationTarget(params.event, sessionEntry)) {
-                throw new Error("Terminal cancellation lost its run or session owner");
-              }
-            });
-            assertFallbackOwner();
             return undefined;
           });
-          return membership?.members.length === 0 &&
+          return (
+            membership?.members.length === 0 &&
             membership.entry?.sessionId === previousEntry.sessionId &&
             membership.entry.lifecycleRevision === previousEntry.lifecycleRevision
-            ? candidate
-            : undefined;
+          );
         })()
-      : undefined;
+      : false;
   const readActivity = async () =>
     phase === "start" ||
     params.event.preserveSessionActivity ||
@@ -252,7 +242,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
             }),
           trace,
         );
-  const visibleActivityAt = bindCancellation ? undefined : await readActivity();
+  const visibleActivityAt = candidate ? undefined : await readActivity();
   let effects: SessionLifecyclePatchEffects | undefined;
   const operation: SessionEntryPatchOperation = {
     kind: "lifecycle",
@@ -284,7 +274,9 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         : undefined,
     },
   };
-  bindCancellation?.(operation, readActivity);
+  candidate?.(operation, readActivity, {
+    allowSessionWrite: allowSessionWrite ? undefined : false,
+  });
   const write = () =>
     applySessionEntryTargetOperation(
       {
@@ -305,7 +297,6 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         workerGuard: {
           source: composeSessionSourceAssertion([
             params.assertCommitAllowed,
-            assertFallbackOwner,
             providerReview?.assertCurrent,
           ]),
         },

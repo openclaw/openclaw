@@ -167,6 +167,7 @@ export function captureTerminalCancellationTarget(
   return (
     operation: SessionEntryPatchOperation,
     readOriginalActivity: () => Promise<number | undefined>,
+    options?: { allowSessionWrite?: false },
   ) => {
     if (
       operation.kind !== "lifecycle" ||
@@ -181,6 +182,7 @@ export function captureTerminalCancellationTarget(
       ...owner,
       source: Object.freeze({ ...source }),
       readOriginalActivity,
+      allowSessionWrite: options?.allowSessionWrite,
     });
   };
 }

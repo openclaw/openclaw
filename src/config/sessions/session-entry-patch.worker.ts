@@ -260,8 +260,9 @@ export function commitSessionEntryPatch(
             fresh.length !== 1 ||
             fresh[0]?.sessionKey !== terminal.sessionKey ||
             !existing ||
-            !isUnsharedTerminalTarget(existing) ||
-            listSessionMembersInDatabase(database, terminal.sessionKey).length !== 0 ||
+            (terminal.sessionTransaction &&
+              (!isUnsharedTerminalTarget(existing) ||
+                listSessionMembersInDatabase(database, terminal.sessionKey).length !== 0)) ||
             existing.sessionId !== terminal.sessionId ||
             existing.lifecycleRevision !== terminal.lifecycleRevision ||
             existing.lifecycleRunId !== terminal.runId ||
