@@ -52,6 +52,14 @@ async function planThreadImport(
   // Sessions can carry the thread separately from the parent. Match the channel's
   // resolved address so importing the embedded form preserves the original ref and label.
   const known = new Set<string>();
+  // Configuration, bindings and the channel cache are visible before the
+  // first list. Import must give the same preview before and after that read.
+  for (const candidate of listing.entries) {
+    const entry = listing.resolve({ target: candidate.id.trim() });
+    if (entry && wanted.get(entry.target) === entry.threadId) {
+      known.add(entry.target);
+    }
+  }
   const saved = (await listConversations(scope, { channel })).filter((row) => {
     if (row.channel !== channel || row.accountId !== accountId) {
       return false;

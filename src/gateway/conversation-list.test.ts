@@ -266,10 +266,7 @@ describe("runGatewayConversationList", () => {
         lastSeenAt: 100,
       };
       const other = { ...saved, accountId: "other", threadId: "78", conversationRef: "conv_" + "3".repeat(32) };
-      vi.mocked(listConversations).mockImplementation(async (_, query) => {
-        const rows = withAlias ? [alias, saved, other] : [saved, other];
-        return rows.filter((row) => !query?.conversationRefs || query.conversationRefs.includes(row.conversationRef));
-      });
+      vi.mocked(listConversations).mockResolvedValue(withAlias ? [alias, saved, other] : [saved, other]);
       const threads = { accountId: "default", parent: "chat" };
       const entries = [{ id: "77", name: "Override" }, { id: "78" }];
       for (const apply of [false, true]) {
@@ -284,6 +281,38 @@ describe("runGatewayConversationList", () => {
       ]);
     },
   );
+
+  it("counts prepared topics before ordinary discovery without importing their labels", async () => {
+    const fixture = directoryFixture(
+      "reef",
+      {
+        prepareThreadListing: async ({ parent }) => ({
+          parent,
+          entries: [{ kind: "user", id: "chat/23" }, { kind: "user", id: "chat/24" }],
+          resolveImport: async (entries) =>
+            entries.map(({ id, name }) => ({ kind: "user", id: parent + "/" + id, name })),
+          resolve: ({ target }) =>
+            target.startsWith("chat/") ? { target, threadId: target.slice(5) } : undefined,
+        }),
+      },
+      async ({ target }) => outboundRoute("reef", target),
+      "project",
+    );
+    const threads = { accountId: "default", parent: "chat" };
+    const entries = [{ id: "23", name: "Unverified" }];
+    for (const alreadyListed of [false, true]) {
+      if (alreadyListed) {
+        await fixture.run({ threads });
+      }
+      for (const apply of [false, true]) {
+        expect(await fixture.run({ threads: { ...threads, import: { entries, apply } } })).toMatchObject({
+          threads: { import: { targets: ["chat/23"], alreadyKnown: 1, applied: apply } },
+        });
+      }
+      expect(conversationRegistry.registerConversationAddresses).toHaveBeenCalledTimes(alreadyListed ? 1 : 0);
+      expect(fixture.discovered.some((entry) => entry.label === "Unverified")).toBe(false);
+    }
+  });
 
   it("previews scoped imports without registration and checks every address before applying", async () => {
     const onRegistered = vi.fn(async () => {});
