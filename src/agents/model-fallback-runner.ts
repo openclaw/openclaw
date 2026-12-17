@@ -669,8 +669,13 @@ async function runWithModelFallbackInternal<T>(
           return true;
         });
         await params.prepareCandidateChain?.(remaining);
-        rateLimit = prepareModelFallbackRateLimit(remaining, { ...params, authStore });
-        candidates = [...retained, ...remaining];
+        rateLimit = prepareModelFallbackRateLimit(
+          remaining,
+          { ...params, authStore },
+          { preserveFirstCandidate: liveSwitchTargetIndex !== null },
+        );
+        attempts.push(...rateLimit.attempts);
+        candidates = [...retained, ...rateLimit.candidates];
         if (liveSwitchTargetIndex !== null) {
           liveSwitchTargetIndex = retained.length;
         }

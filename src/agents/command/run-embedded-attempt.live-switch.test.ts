@@ -8,13 +8,19 @@ import {
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import {
+  createProviderRateLimitRequest,
+  getProviderRateLimitState,
+} from "../../llm/provider-rate-limit.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { prepareAgentCommandExecutionIdentity } from "../agent-command-execution-identity.js";
 import { setupRunEntryTestState } from "../embedded-agent-runner/run-entry.test-harness.js";
 import { makeResult } from "../embedded-agent-runner/run-entry.test-support.js";
 import { FailoverError } from "../failover/error.js";
 import { LiveSessionModelSwitchError } from "../live-model-switch-error.js";
+import { MODEL_FALLBACK_SKIPPED_CODE } from "../model-fallback.types.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
+import { buildEmbeddedRunnerAssistant } from "../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import type { AgentAttemptParams } from "./attempt-execution.types.js";
 import { runEmbeddedAgentAttempt } from "./run-embedded-attempt.js";
 import type { RunEmbeddedAgentAttemptParams } from "./run-embedded-attempt.types.js";
@@ -84,14 +90,49 @@ it.each([
     expected: ["a", "d", "x", "e"],
     succeeds: true,
   },
+  {
+    name: "shared token delay",
+    target: "d",
+    switchAt: "a",
+    child: ["d", "c"],
+    backups: ["x", "e"],
+    expected: ["a", "d", "e"],
+    succeeds: true,
+    sharedTokenDelay: true,
+  },
 ])(
   "recomputes command backups for a $name live switch",
-  async ({ target, switchAt, child, backups, expected, succeeds }) => {
+  async ({ target, switchAt, child, backups, expected, succeeds, sharedTokenDelay }) => {
     const root = dirs.make();
-    const provider = "switch-fixture";
+    const provider = sharedTokenDelay ? "switch-rate-limit-fixture" : "switch-fixture";
+    const baseUrl = "https://switch.example.test/v1";
+    const apiKey = "synthetic-switch-account";
     const ref = (model: string) => `${provider}/${model}`;
     const cfg: OpenClawConfig = {
       plugins: { enabled: false },
+      ...(sharedTokenDelay
+        ? {
+            models: {
+              providers: {
+                [provider]: {
+                  api: "openai-responses" as const,
+                  auth: "api-key" as const,
+                  apiKey,
+                  baseUrl,
+                  models: ["a", "c", "d", "e", "x"].map((id) => ({
+                    id,
+                    name: id,
+                    reasoning: false,
+                    input: ["text" as const],
+                    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                    contextWindow: 16000,
+                    maxTokens: 1000,
+                  })),
+                },
+              },
+            },
+          }
+        : {}),
       agents: {
         defaults: {
           model: { primary: ref("d"), fallbacks: backups.map(ref) },
@@ -162,6 +203,9 @@ it.each([
       lifecycleGeneration,
       ingress: { kind: "system", boundary: "live-switch-policy-test", state: "present" },
     });
+    if (sharedTokenDelay) {
+      vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    }
     const visits: string[] = [];
     const observations: AgentAttemptParams[] = [];
     runAgentAttempt.mockImplementation(async (attempt) => {
@@ -169,6 +213,23 @@ it.each([
       observations.push(attempt);
       await attempt.onAgentEvent({ stream: "lifecycle", data: { phase: "start" } });
       if (attempt.modelOverride === switchAt) {
+        if (sharedTokenDelay) {
+          for (const model of [target, "x"]) {
+            const requestModel = { id: model, provider, baseUrl };
+            createProviderRateLimitRequest(requestModel, { apiKey }).observe?.(
+              buildEmbeddedRunnerAssistant({
+                provider,
+                model,
+                stopReason: "error",
+                retryAfterMs: 120_000,
+                errorMessage: `429 Rate limit reached for ${model} in organization org-switch-test on tokens per min (TPM). Please try again in 120s.`,
+              }),
+            );
+            expect(getProviderRateLimitState(requestModel, { apiKey })?.retryAt).toBeGreaterThan(
+              Date.now(),
+            );
+          }
+        }
         throw new LiveSessionModelSwitchError({ provider, model: target });
       }
       if (attempt.modelOverride === "e" || attempt.modelOverride === "c") {
@@ -231,6 +292,26 @@ it.each([
           return value;
         })
         .catch((error: unknown) => error);
+      if (sharedTokenDelay) {
+        expect.soft(result).toMatchObject({
+          result: {
+            meta: {
+              agentMeta: {
+                fallbackAttempts: [
+                  {
+                    provider,
+                    model: "x",
+                    reason: "rate_limit",
+                    code: MODEL_FALLBACK_SKIPPED_CODE,
+                    error: `Shared model token rate limit; trying ${provider}/e first`,
+                  },
+                  { model: "d", reason: "model_not_found" },
+                ],
+              },
+            },
+          },
+        });
+      }
       expect(visits).toEqual(expected);
       expect(state.runWithModelFallback).toHaveBeenCalledOnce();
       expect(observations.every((attempt) => attempt.preparedRunAdmission === admission)).toBe(
@@ -265,6 +346,10 @@ it.each([
       }
     } finally {
       await admission.finish();
+      if (sharedTokenDelay) {
+        await vi.advanceTimersByTimeAsync(180_001);
+        vi.useRealTimers();
+      }
     }
   },
 );

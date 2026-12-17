@@ -79,6 +79,7 @@ function orderFallbackCandidatesByRateLimit(
 export function prepareModelFallbackRateLimit(
   candidates: ModelFallbackCandidate[],
   context: RateLimitContext,
+  options: { preserveFirstCandidate?: boolean } = {},
 ) {
   const generation = getPreparedModelRuntimePluginGeneration();
   const prepared = generation && getPreparedModelRuntimeBorrowedSnapshot(generation);
@@ -92,8 +93,11 @@ export function prepareModelFallbackRateLimit(
         ])
       : [],
   );
+  const fixed = options.preserveFirstCandidate ? candidates.slice(0, 1) : [];
+  const ordered = orderFallbackCandidatesByRateLimit(candidates.slice(fixed.length), snapshot);
   return {
-    ...orderFallbackCandidatesByRateLimit(candidates, snapshot),
+    ...ordered,
+    candidates: [...fixed, ...ordered.candidates],
     cooldownReset: (candidate: ModelFallbackCandidate, authStore: AuthProfileStore) => {
       try {
         const result = prepareFallbackCandidateAuth(
