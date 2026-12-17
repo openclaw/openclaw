@@ -37,6 +37,7 @@ import { validateScheduleTimestamp } from "../../cron/validate-timestamp.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
+import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import {
   getCronManagementAuthority,
   withCronManagementGrant,
@@ -67,6 +68,7 @@ import {
   assertHumanCronExecutionAccess,
   assertHumanCronTargetAccess,
   canHumanManageCronJob,
+  isHumanCronJobOwner,
   cronTransferRecipient,
   prepareCronOwnerChange,
 } from "./cron-human-owner.js";
@@ -504,7 +506,16 @@ export const cronHandlers: GatewayRequestHandlers = {
         sealed?.source.snapshot.participationCeiling ||
         currentJob.streamOperatorSource,
       );
+      const ownerSaving =
+        !sealed &&
+        patch.enabled !== false &&
+        isDirectGatewayUserClient(client) &&
+        !client?.internal?.agentToolCaller &&
+        client?.internal?.authenticatedOperator === true &&
+        isHumanCronJobOwner(client, currentJob) &&
+        operatorScopeSatisfied("operator.write", client.connect.scopes ?? []);
       const captureSource =
+        ownerSaving ||
         ownerDeviceAction === "replace" ||
         requiresStreamExec ||
         takingOwnership ||

@@ -317,7 +317,10 @@ export async function assertValidCronSessionTarget(
 
 export async function captureCronCreatorSession(
   job: CronJobCreate &
-    Pick<CronStoredJob, "operatorSource" | "streamOperatorSource" | "requiresOperatorSource">,
+    Pick<
+      CronStoredJob,
+      "operatorSource" | "streamOperatorSource" | "requiresOperatorSource" | "ownerProfileId"
+    >,
   callerScope: CronCallerScope | undefined,
   caller: Pick<
     GatewayRequestHandlerOptions,
@@ -379,11 +382,15 @@ export async function captureCronCreatorSession(
     readGatewayDeviceSourceAuthority(caller.hasCurrentClientAuthority) !== undefined;
   const directControlUi =
     directGatewayRequester && caller.client?.internal?.authenticatedControlUi === true;
+  const admittedToolCaller = Boolean(
+    !callerScope && inheritedAuthority && caller.client?.internal?.agentToolCaller,
+  );
   const independent =
     !caller.retainExecutionSource &&
     Boolean(
       directGatewayRequester ||
       caller.captureIndependentOperatorSource ||
+      (admittedToolCaller && job.payload.kind === "agentTurn") ||
       inheritedAuthority?.openclawIdPrincipal ||
       caller.client?.internal?.openclawIdPrincipal ||
       job.operatorSource?.source.kind === "gateway" ||
@@ -404,6 +411,16 @@ export async function captureCronCreatorSession(
       });
     }
     const operatorAuthority = captured?.authority ?? inheritedAuthority;
+    if (
+      (directGatewayRequester || admittedToolCaller) &&
+      ((job.payload.kind === "agentTurn" &&
+        !operatorScopeSatisfied("operator.write", operatorAuthority?.scopes ?? [])) ||
+        (job.ownerProfileId && job.ownerProfileId !== operatorAuthority?.profileId))
+    ) {
+      throw new TypeError(
+        "Only the signed-in automation owner with operator.write can authorize its execution source.",
+      );
+    }
     if (scriptCopy && !caller.retainExecutionSource) {
       const profileId = caller.client?.authenticatedUserProfile?.profileId;
       if (
@@ -441,14 +458,13 @@ export async function captureCronCreatorSession(
         { sessionTarget: job.sessionTarget, sourceConversation },
         loaded.canonicalKey,
       );
-    const legacyParent = parentLinked && caller.client?.internal?.agentRuntimeIdentity;
     const operatorSource =
       !caller.retainExecutionSource &&
       operatorAuthority &&
       operatorScopeSatisfied("operator.cron", operatorAuthority.scopes) &&
       (independent ||
         operatorAuthority.participationCeiling ||
-        (legacyParent && job.payload.kind === "agentTurn"))
+        (parentLinked && job.payload.kind === "agentTurn"))
         ? captureScheduledOperatorSource({
             authority: operatorAuthority,
             entry: creatorSession,
