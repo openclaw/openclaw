@@ -492,6 +492,12 @@ One-shot CLI commands outside the Gateway, such as
 
 Lean also lowers memory use while the Gateway starts:
 
+- **Full model inventory waits for demand.** Enabling the Control UI alone does not
+  load the full provider catalog. Model lists initially use prepared rows; opening
+  a model picker or requesting inventory fills in discovered rows in the background.
+  The first use can be slower. Explicit refresh, native model inventory and
+  authentication still use their normal acquisition paths, and acquired catalogs
+  continue to refresh after configuration or credential changes.
 - **Post-ready work waits for a quiet Gateway.** Standard starts post-ready maintenance
   500 ms after startup settles. That covers session reconcile, disk-budget and archive
   sweeps, worktree maintenance, the skills refresh, cron start and the
