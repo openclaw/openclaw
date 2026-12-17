@@ -134,8 +134,12 @@ const getBlockingReplacement = (input?: PreparedModelRuntimeInput) => {
     ? undefined
     : replacement;
 };
-const getAdmissionReplacement = (input?: PreparedModelRuntimeInput) =>
-  modelRuntimeDrain.pending ?? getBlockingReplacement(input);
+const getAdmissionReplacement = (input?: PreparedModelRuntimeInput, waitForPublication = false) => {
+  const drain = modelRuntimeDrain.pending;
+  return drain && (!drain.allowFreshRuns || waitForPublication)
+    ? drain
+    : getBlockingReplacement(input);
+};
 
 const replyDispatchPublication = new PreparedReplyDispatchPublicationOwner({
   retainOwner: retainPublishedModelRuntimeOwner,

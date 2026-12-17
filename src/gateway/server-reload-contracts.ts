@@ -153,6 +153,7 @@ export type GatewayReloadHandlerParams = {
     restartServiceIds?: ReadonlySet<string>;
     pluginLifecycle?: GatewayReloadPlan["pluginLifecycle"];
     prepareConfigEffects: (replacement: {
+      allowFreshRuns?: boolean;
       pluginIds: ReadonlySet<string>;
       channels: ReadonlySet<ChannelKind>;
     }) => { retire: () => void; rollback: () => Promise<void> };

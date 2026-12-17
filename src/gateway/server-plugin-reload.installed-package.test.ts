@@ -551,7 +551,8 @@ async function verifyInstalledPackageRetention(
           return error;
         });
         try {
-          await vi.waitFor(() => expect(retiredInstance.acceptingCalls).toBe(false));
+          await vi.waitFor(() => expect(owner.getReloadStatus()?.deadlineAtMs).toBeDefined());
+          expect(retiredInstance.acceptingCalls).toBe(true);
           await vi.advanceTimersByTimeAsync(5_000);
           expect(failedSettled).toBe(false);
           expect(owner.getReloadStatus()).toMatchObject({

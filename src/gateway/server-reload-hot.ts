@@ -180,7 +180,7 @@ export function createGatewayReloadHandlers(
     let remainingPlan = { ...plan, reloadPlugins: false };
     const prepareConfigEffects: Parameters<
       GatewayReloadHandlerParams["reloadPlugins"]
-    >[0]["prepareConfigEffects"] = ({ pluginIds, channels }) => {
+    >[0]["prepareConfigEffects"] = ({ pluginIds, channels, allowFreshRuns }) => {
       for (const channel of channels) {
         channelsToRestart.delete(channel);
         restartChannelAccounts.delete(channel);
@@ -201,7 +201,7 @@ export function createGatewayReloadHandlers(
       };
       assertIrreversibleReloadPlanHasRecoveryOwner(remainingPlan, restartRecoveryAvailable);
       const previousConfig = getRuntimeConfig();
-      const drain = beginPreparedModelRuntimePluginDrain();
+      const drain = beginPreparedModelRuntimePluginDrain({ allowFreshRuns });
       releasePreparedModelRuntimeDrain = drain.release;
       const retire = () => {
         if (preparedModelRuntimeReplacementGateId) {

@@ -224,6 +224,26 @@ it.each(["model acquisition", "channel reply dispatch"])(
   },
 );
 
+it("admits fresh runs and dispatch while a handover waits for explicit replacement", async () => {
+  const input = await publishConfigured();
+  const drain = beginDrain({ allowFreshRuns: true });
+  let resumed = false;
+  const handover = acquire(input, { waitForReplacementPublication: true }).then(async (lease) => {
+    resumed = true;
+    await lease[Symbol.asyncDispose]();
+  });
+  try {
+    await using fresh = await acquire(input);
+    expect(fresh.snapshot.config).toBe(input.config);
+    expect((await loadDispatch({ agentId: "default" }))?.config).toBe(input.config);
+    expect(resumed).toBe(false);
+  } finally {
+    drain.release();
+    await handover;
+  }
+  expect(resumed).toBe(true);
+});
+
 it("lets admitted plugin work join initial model-owner construction", async () => {
   fixture.mocks.authStorage.getAll.mockReturnValue({});
   const input = fixture.agentInput("default", {});

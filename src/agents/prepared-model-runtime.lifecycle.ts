@@ -134,18 +134,18 @@ export function createPreparedModelRuntimePluginDrain(
   getCancellationSignal: () => AbortSignal,
   hasPendingPublication: () => boolean,
 ) {
-  let pending: PreparedModelRuntimeReplacement | undefined;
+  let pending: (PreparedModelRuntimeReplacement & { allowFreshRuns: boolean }) | undefined;
   return {
     get pending() {
       return pending;
     },
-    begin: () => {
+    begin: ({ allowFreshRuns = false } = {}) => {
       capturePreparedModelRuntimeLifetime();
       getCancellationSignal().throwIfAborted();
       if (pending) {
         throw new Error("Prepared model runtime plugin drain is already pending");
       }
-      const drain = createPreparedModelRuntimeReplacement();
+      const drain = { ...createPreparedModelRuntimeReplacement(), allowFreshRuns };
       pending = drain;
       const unregister = registerPreparedModelRuntimeClose(async (error) => {
         unregister();

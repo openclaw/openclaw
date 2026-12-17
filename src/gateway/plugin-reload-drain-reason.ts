@@ -28,7 +28,7 @@ export function formatPluginReloadDrainReason(params: {
       `Running turns keep ${pinning.map((hold) => hold.pluginId).join(", ")} until they finish.`,
     );
   }
-  parts.push(`New agent runs wait up to the ${drainBudgetSeconds}s drain budget.`);
+  parts.push(`Reload waits up to the ${drainBudgetSeconds}s drain budget.`);
   if (cancellable) {
     parts.push("Press Ctrl+C to cancel the waiting reload.");
   }

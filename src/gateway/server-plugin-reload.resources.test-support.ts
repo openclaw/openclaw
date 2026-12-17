@@ -483,6 +483,55 @@ async function verifyExplicitDrainWait(
 export function registerPluginRetainedWorkReloadTests(
   createRecoveryFixture: RecoveryFixtureFactory,
 ) {
+  it.each([false, true])(
+    "keeps admission open for a call racing the swap without resetting the drain budget (wait: %s)",
+    async (waitForDrain) => {
+      const late = heldWork();
+      const retire = vi.fn();
+      let lateCall: Promise<void> | undefined;
+      const fixture = await createRecoveryFixture({
+        abortOnCandidateStart: false,
+        waitForDrain,
+        prepareConfigEffects: ({ allowFreshRuns }) => {
+          expect(allowFreshRuns).toBe(true);
+          return { retire, rollback: async () => {} };
+        },
+        checkpoint: async () => {
+          if (!lateCall && fixture.owner.getReloadStatus()?.deadlineAtMs) {
+            lateCall = fixture.instance().run(late.run);
+          }
+        },
+      });
+      const instance = fixture.instance();
+      const release = instance.retainWork();
+      const observation = observeRetainedWork(instance);
+      vi.useFakeTimers();
+      const operation = observeSettlement(fixture.reload());
+      try {
+        await Promise.race([observation.entered, operation.result]);
+        const budget = waitForDrain ? 600_000 : 60_000;
+        const deadline = Date.now() + budget;
+        await vi.advanceTimersByTimeAsync(budget - 1_000);
+        release();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(lateCall).toBeDefined();
+        expect(instance.acceptingCalls).toBe(true);
+        expect(fixture.owner.getReloadStatus()?.deadlineAtMs).toBe(deadline);
+        expect(retire).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(operation.state.settled).toBe(true);
+        expect(await operation.result).toMatchObject(reloadFailure("drain"));
+        expectServing(fixture);
+      } finally {
+        release();
+        late.release();
+        await lateCall;
+        await operation.result;
+        observation.restore();
+        vi.useRealTimers();
+      }
+    },
+  );
   it("defers automatic config replacement before fencing ready traffic while plugin work is busy", async () => {
     const prepareConfigEffects = vi.fn(() => ({ retire() {}, rollback: async () => {} }));
     const fixture = await createRecoveryFixture({
