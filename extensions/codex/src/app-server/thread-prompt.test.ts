@@ -174,12 +174,14 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
       });
       expect(native).toContain("functions.exec");
       expect(native).not.toContain("Use exec or SSH");
+      expect(native).toContain("verify the target is not this Gateway");
       const direct = resolveCodexOpenClawBaseInstructions(params, {
         nativeCodeModeEnabled: false,
         dynamicTools: [namespace([tool("exec")])],
       });
       expect(direct).not.toContain("functions.exec");
       expect(direct).toContain("Use exec or SSH");
+      expect(direct.match(/verify the target is not this Gateway/gu)).toHaveLength(1);
     },
   );
 

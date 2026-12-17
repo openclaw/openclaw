@@ -178,6 +178,11 @@ function buildCodexBaseInstructions(
           ...CODEX_RUNTIME_GUIDANCE,
           ...(codeModeEnabled ? [CODEX_CODE_MODE_READ_GUIDANCE] : []),
           ...(nativeToolsEnabled ? CODEX_NATIVE_TOOL_GUIDANCE : []),
+          ...(nativeToolsEnabled && !toolNames.includes("exec")
+            ? [
+                "Before remote work, verify the target is not this Gateway. Follow normal approvals. Local Gateway setup does not block remote work.",
+              ]
+            : []),
         ].join("\n"),
   );
 }
