@@ -19,6 +19,12 @@ import { createQaChannelTransport } from "../../../extensions/qa-lab/src/qa-chan
 import { startOpenAiResponsesModelServer } from "../../../test/helpers/openai-responses-model-fixture.ts";
 import { waitForControlUiGatewayReady } from "../../../ui/src/test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../../../ui/src/test-helpers/control-ui-e2e-session-urls.ts";
+import {
+  rankForward,
+  type DecisionInput,
+  type Support,
+  type TransitionWitness,
+} from "./lineage-planner.js";
 import { sendFields } from "./mounted-chat.ts";
 import { captureMountedInputs } from "./mounted-storage-inputs.ts";
 import { captureOriginalPost, type PostScope } from "./original-post-transport.ts";
@@ -55,59 +61,69 @@ type StorageActor = "store";
 type StorageOperand = Pick<StorageOffer, "op" | "alias">;
 type PriorChoice = { actor: StorageActor; from: string; chosen: StorageOffer };
 
-// Only past choices and currently legal operands affect scheduling.
-export function selectStorageChoice(
+export const storageOperand = (x: StorageOperand) => JSON.stringify([x.op, x.alias]);
+export const storageGroup = (x: StorageOffer) => JSON.stringify([x.op, x.shape]);
+
+// The adapter owns legality; the planner receives no physical IDs, reader results or target path.
+export function storageDecisionInput(
   seed: string,
   step: number,
   from: "tip" | "away",
   offers: readonly StorageOffer[],
   history: readonly PriorChoice[],
+  remaining: number,
+  witnesses: readonly TransitionWitness[],
+  supports: readonly Support[],
+): DecisionInput {
+  return {
+    seed,
+    step,
+    state: from,
+    remaining,
+    menu: offers.map((x) => ({
+      id: storageOperand(x),
+      group: storageGroup(x),
+      safe: true,
+      cost: 1,
+      ...(x.op === "read" ? { observes: x.alias } : {}),
+    })),
+    history: history.map((x) => ({
+      state: x.from,
+      id: storageOperand(x.chosen),
+      group: storageGroup(x.chosen),
+    })),
+    witnesses: [...witnesses],
+    supports: [...supports],
+  };
+}
+
+export function selectStorageChoice(
+  input: DecisionInput,
+  offers: readonly StorageOffer[],
   replay?: StorageOperand,
+  newReceipt?: string,
 ) {
-  const key = (x: StorageOperand) => JSON.stringify([x.op, x.alias]);
-  if (
-    !Number.isSafeInteger(step) ||
-    step < 0 ||
-    step >= 24 ||
-    history.length !== step ||
-    !offers.length ||
-    offers.length > 16 ||
-    new Set(offers.map(key)).size !== offers.length
-  )
-    throw new DriverIssue("Invalid store decision");
-  const ranks = offers
-    .map((offer) => {
-      const previous = history.filter(
-        (x) =>
-          x.actor === "store" &&
-          x.from === from &&
-          x.chosen.op === offer.op &&
-          x.chosen.shape === offer.shape,
-      );
-      return {
-        offer,
-        classTries: previous.length,
-        operandTries: previous.filter((x) => x.chosen.alias === offer.alias).length,
-        tie: hash(JSON.stringify([seed, step, from, key(offer)])),
-      };
-    })
-    .sort(
-      (a, b) =>
-        a.classTries - b.classTries ||
-        a.operandTries - b.operandTries ||
-        (a.tie < b.tie
-          ? -1
-          : a.tie > b.tie
-            ? 1
-            : key(a.offer) < key(b.offer)
-              ? -1
-              : key(a.offer) > key(b.offer)
-                ? 1
-                : 0),
-    );
-  const selected = replay ? ranks.find((x) => key(x.offer) === key(replay)) : ranks[0];
-  if (!selected) throw new DriverIssue("Replay operand is not currently offered");
-  return { actor: "store" as const, step, from, ranks, chosen: selected.offer };
+  const { step, state } = input;
+  const operand = replay && storageOperand(replay);
+  const live = rankForward(input, operand);
+  const minus = !operand && newReceipt ? newReceipt : null;
+  if (minus && input.supports.filter((s) => s.receipt === minus).length !== 1)
+    throw new DriverIssue("Unbound support comparison");
+  const baseline = minus
+    ? rankForward({ ...input, supports: input.supports.filter((s) => s.receipt !== minus) })
+    : null;
+  const chosen = offers.find((o) => storageOperand(o) === live.chosen);
+  if (!chosen) throw new DriverIssue("Selected operand not offered");
+  return {
+    actor: "store" as const,
+    step,
+    from: state,
+    ranks: live.ranks,
+    chosen,
+    live,
+    baseline,
+    minus,
+  };
 }
 
 const turns = ["C", "F", "R"] as const;
