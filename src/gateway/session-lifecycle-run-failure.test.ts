@@ -159,7 +159,7 @@ describe("durable pre-reply run failure", () => {
         const input = makeTerminalInput({
           runParams: { ...target, runId },
           attempt: makeEmbeddedRunnerAttempt({
-            terminal: { kind: "timeout", phase: "post_turn", source: "runtime", aborted: true },
+            terminal: { kind: "timeout", phase: "prompt", source: "runtime", aborted: true },
             promptTimeoutOutcome: { message: notice, replayInvalid: true },
           }),
         });
