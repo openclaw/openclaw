@@ -21,6 +21,7 @@
   ],
   "activation": {
     "onStartup": false,
+    "onCapabilities": ["hook"],
     "onConfigPaths": ["plugins.entries.google.config.research"]
   },
   "enabledByDefault": true,
