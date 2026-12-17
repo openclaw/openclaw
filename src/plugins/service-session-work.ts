@@ -75,6 +75,7 @@ export function createPluginServiceSessionWork(params: {
     toolName: string;
     source: OperatorToolGatewayAuthority;
   }>();
+  params.lease.retain(() => invocation.disable());
   const assertService = () => {
     params.lease.assertActive("session work");
     params.signal.throwIfAborted();
