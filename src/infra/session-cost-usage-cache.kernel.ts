@@ -43,6 +43,7 @@ import type { SessionUsageRows } from "./session-cost-usage-rows.js";
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 import { SQLITE_BYTE_PAGE_ROWS, takeSqliteBytePage } from "./sqlite-byte-page.js";
 import { withSqliteDatabaseWriteScope } from "./sqlite-database-admission.js";
+import { refreshSqliteTableStatistics } from "./sqlite-planner-statistics.js";
 import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 
 const LEGACY_CACHE_SCOPE = "session-cost-usage";
@@ -345,7 +346,7 @@ function refreshUsagePruneEstimates(
     return;
   }
   const kysely = getNodeSqliteKysely<
-    UsageTablesDatabase & { sqlite_stat1: { tbl: string; stat: string } }
+    UsageTablesDatabase & { sqlite_stat1: { tbl: string; stat: string | null } }
   >(db);
   const estimates = executeSqliteQuerySync(
     db,
@@ -369,26 +370,7 @@ function refreshUsagePruneEstimates(
           .offset(sample - 1),
       ).rows.length > 0,
   );
-  if (grown.length === 0) {
-    return;
-  }
-  const limit = Number(db.prepare("PRAGMA analysis_limit").get()?.analysis_limit); // sqlite-allow-raw: connection-local planner budget
-  if (!Number.isSafeInteger(limit) || limit < 0) {
-    return;
-  }
-  const bound = limit === 0 || limit > sample;
-  try {
-    if (bound) {
-      db.exec(`PRAGMA analysis_limit=${sample}`); // sqlite-allow-raw: bound SQLite analysis
-    }
-    for (const table of grown) {
-      db.exec(`ANALYZE main."${table}"`); // sqlite-allow-raw: usage tables selected by the prune owner
-    }
-  } finally {
-    if (bound) {
-      db.exec(`PRAGMA analysis_limit=${limit}`); // sqlite-allow-raw: restore the prior planner budget
-    }
-  }
+  refreshSqliteTableStatistics(db, grown);
 }
 
 export function pruneSessionCostUsageRollupsInDatabase(
