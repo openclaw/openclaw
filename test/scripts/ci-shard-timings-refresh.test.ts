@@ -192,6 +192,8 @@ it.each([
     },
   });
   expect(result.status, result.stderr).toBe(0);
+  expect(result.stderr).toContain("2/14 eligible successful shard jobs");
+  expect(result.stderr).toContain("compact=1, release-packed=1, worker-e2e=1, other-runner=9");
   const written = JSON.parse(bytes);
   if (files?.[0] === "test/fixture.test.ts") {
     expect(Object.entries(written.compactGroupSeconds.github)).toContainEqual([
