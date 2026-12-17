@@ -816,31 +816,38 @@ class OpenShellSandboxBackendImpl {
       throw new Error("OpenShell mirror source has no workspace owner");
     }
     const reader = this.createRemoteMemoryReader();
-    await withAgentWorkspaceMemoryCopy({
-      version: 1,
-      copies: [
-        {
-          sourceWorkspaceDir,
-          sourceRelativePath: path
-            .relative(sourceWorkspaceDir, localPath)
-            .split(path.sep)
-            .join("/"),
-          content: await fs.readFile(localPath),
-          destination,
-          readDestination: async () => {
-            try {
-              return await reader.readFile({ filePath: remotePath });
-            } catch (error) {
-              if (isNotFoundPathError(error)) {
-                return undefined;
-              }
-              throw error;
-            }
-          },
-        },
-      ],
-      publish: () => this.uploadFileToRemote(localPath, remotePath),
-    });
+    await withTempWorkspace(
+      { rootDir: resolveOpenShellTmpRoot(), prefix: "openclaw-openshell-upload-" },
+      async ({ dir }) => {
+        const stagedPath = path.join(dir, path.basename(localPath));
+        await fs.copyFile(localPath, stagedPath);
+        await withAgentWorkspaceMemoryCopy({
+          version: 1,
+          copies: [
+            {
+              sourceWorkspaceDir,
+              sourceRelativePath: path
+                .relative(sourceWorkspaceDir, localPath)
+                .split(path.sep)
+                .join("/"),
+              content: await fs.readFile(stagedPath),
+              destination,
+              readDestination: async () => {
+                try {
+                  return await reader.readFile({ filePath: remotePath });
+                } catch (error) {
+                  if (isNotFoundPathError(error)) {
+                    return undefined;
+                  }
+                  throw error;
+                }
+              },
+            },
+          ],
+          publish: () => this.uploadFileToRemote(stagedPath, remotePath),
+        });
+      },
+    );
   }
 
   private async uploadFileToRemote(localPath: string, remotePath: string): Promise<void> {

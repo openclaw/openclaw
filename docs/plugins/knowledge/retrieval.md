@@ -101,7 +101,11 @@ origin, and the stable ID, path, revision, and SHA-256 of the observed Markdown.
 
 - Snippets are at most 480 UTF-16 characters with zero-based start/end offsets.
   Body snippets also carry one-based Markdown line ranges, counting frontmatter
-  lines.
+  lines. In long bodies, a multi-word search can show a later passage if it
+  contains more distinct query words together. The opening passage gets credit
+  for distinct highlighted spellings, including accents and inflections. Later
+  passages count exact query words after case normalization. Phrase searches
+  keep the first matching phrase.
 - At most three verified evidence locators are included. `evidenceTruncated`
   points to `knowledge_record` for more.
 - For bodies over 64 KiB, the snippet is an opening excerpt, not the match

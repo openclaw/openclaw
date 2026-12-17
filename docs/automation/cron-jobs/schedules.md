@@ -96,6 +96,9 @@ opens. If you edit its active hours, or change `agents.defaults.userTimezone`
 while the job is waiting on a `user` window, the scheduler checks the new window
 without waiting for the old retry time. Recurring `every` and `cron`
 schedules skip an out-of-window occurrence and advance to the next scheduled time.
+Waiting webhooks on recurring `user` windows follow the next eligible scheduled
+turn. Preparation checks the current window and timezone, retaining deadlines for
+already-due batches or manual recovery when no eligible pickup is found.
 If nothing started, the job shows **Skipped** as its last result without adding a
 run to history. An explicit **Run now** attempt still appears in history.
 
@@ -381,14 +384,14 @@ Changing a running watcher's condition or saved state protects that edit from th
 old evaluation's state updates and `once` completion, including after a Gateway
 restart. The completed payload still retains its run history. An unchanged
 watcher keeps its usual `once` behavior; renaming it does not reset its condition.
-Changing only its polling interval while its payload is running does not rearm
-it: the first successful run still disables the watcher, whether you save the
-change in Control UI or use `--every`. You can change its display name in the same edit.
+Changing only when it checks while its payload is running does not rearm it:
+the first successful run still disables the watcher. This includes cron expressions,
+time zones, stagger windows, exact timing, polling intervals and anchors, and pacing
+bounds, including repeated edits or switching between cron and interval schedules.
+The updated settings stay saved, whether you use Control UI or the CLI.
 Changing its name or execution settings likewise does not rearm it. This includes
 model and fallback preferences, thinking and context settings, timeouts and output
 limits, active hours, idle gating, wake mode, retention, and failure notifications.
-A single pacing-bounds edit follows the same completion rule as a polling-interval
-edit. The updated settings stay saved.
 Changing the task or its permissions protects that replacement from the old
 completion. When timing and successful delivery requirements both change, the
 replacement stays protected regardless of the order of those edits.

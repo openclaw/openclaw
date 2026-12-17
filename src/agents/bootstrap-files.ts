@@ -261,7 +261,14 @@ export async function resolveBootstrapFilesForRun(
         path.resolve(file.path) === executionAgentsPath
       ) {
         file.origin = { kind: "execution-project", rootPath: executionWorkspaceDir };
-        bootstrapFiles.push(file);
+        // A bootstrap hook can already have loaded this project's instructions.
+        // Keep its budget position but use the execution workspace's copy and origin.
+        const existing = bootstrapFiles.findIndex((entry) => entry.path === executionAgentsPath);
+        if (existing === -1) {
+          bootstrapFiles.push(file);
+        } else {
+          bootstrapFiles[existing] = file;
+        }
       }
     }
   }
