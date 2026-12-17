@@ -179,8 +179,7 @@ export async function runOpenAiCompatibleAgentCommand(params: {
         extraSystemPrompt: params.extraSystemPrompt || undefined,
         model: params.modelOverride,
         streamParams: params.streamParams,
-        // A caller-supplied key can be unscoped. Keep the agent selected for
-        // this request so command preparation resolves that agent's session.
+        // Global keys still need the selected agent when several agents exist.
         agentId: params.agentId,
         sessionKey: params.sessionKey,
         runId: params.runId,

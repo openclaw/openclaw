@@ -192,7 +192,7 @@ describe("OpenAI-compatible operator run authority", () => {
               requestAuth: authenticated.requestAuth,
               senderIsOwner: false,
             }),
-          ).resolves.toEqual({ allowed: true });
+          ).resolves.toEqual({ allowed: true, sessionKey: fixture.params.sessionKey });
           expect(sharingProfiles.mock.calls[0]?.[0]?.internal?.openclawIdPrincipal).toBe(principal);
           fixture.params.requestAuth = authenticated.requestAuth;
           fixture.params.operatorScopes = authenticated.operatorScopes;

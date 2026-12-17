@@ -472,13 +472,24 @@ describe("OpenResponses HTTP API (e2e)", () => {
       expect(initial.status).toBe(200);
       const first = (await initial.json()) as { id: string };
       expect(first.id).toMatch(/^resp_/);
-      const expected = { agentId: "beta", sessionKey: "conversation-42" };
+      const expected = { agentId: "beta", sessionKey: "agent:beta:conversation-42" };
       expect(firstAgentOpts()).toMatchObject(expected);
       await accept(
         { model: "openclaw/beta", input: "second", previous_response_id: first.id },
         expected,
         headers,
       );
+      testState.agentsConfig = { entries: { beta: {} } };
+      resetConfigRuntimeState();
+      const alias = { "x-openclaw-session-key": "agent:main:main" };
+      const canonical = { agentId: "beta", sessionKey: "agent:beta:main" };
+      await accept({}, canonical, alias);
+      const previous = firstAgentOpts().runId;
+      expect(previous).toMatch(/^resp_/);
+      await accept({ previous_response_id: previous }, canonical, alias);
+      await reject({ ...request, previous_response_id: previous }, /previous_response_id/, {
+        "x-openclaw-session-key": canonical.sessionKey,
+      });
       testState.agentsConfig = { entries: { main: {} } };
       resetConfigRuntimeState();
       await accept(

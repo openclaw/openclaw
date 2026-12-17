@@ -365,7 +365,11 @@ export async function handleOpenResponsesHttpRequest(
       usage,
     });
   const rememberSession = () =>
-    rememberResponseSession({ ...responseSessionScope, responseId, sessionKey });
+    rememberResponseSession({
+      ...responseSessionScope,
+      responseId,
+      sessionKey: sessionAuth.sessionKey,
+    });
   const rememberSessionAfterFailure = async () => {
     try {
       await rememberSession();
@@ -391,7 +395,7 @@ export async function handleOpenResponsesHttpRequest(
         modelOverride,
         streamParams,
         agentId: resolved.agentId,
-        sessionKey,
+        sessionKey: sessionAuth.sessionKey,
         runId: responseId,
         messageChannel,
         requestAuth: handled.requestAuth,

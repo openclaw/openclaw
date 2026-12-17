@@ -262,3 +262,29 @@ describe.each(endpointCases)("$name session sandbox boundary", (endpoint) => {
     );
   });
 });
+
+it("keeps a retired main conversation distinct from the active agent's alias", async () => {
+  const cfg = getRuntimeConfig();
+  const sessionKey = "agent:main:main";
+  await upsertSessionEntryCore(
+    { agentId: "main", sessionKey },
+    { sessionId: "retired-main", updatedAt: Date.now() },
+  );
+  const betaOnly: OpenClawConfig = {
+    ...cfg,
+    agents: {
+      entries: { beta: { workspace: state.statePath("beta-workspace") } },
+      defaults: { ...cfg.agents?.defaults, systemAgent: { agentId: "beta" } },
+    },
+  };
+  setRuntimeConfigSnapshot(betaOnly, betaOnly);
+  try {
+    for (const endpoint of endpointCases) {
+      const denied = await post({ endpoint, sessionKey, agentId: "beta", owner: true });
+      expect(denied.status, denied.body).toBe(403);
+    }
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
+  } finally {
+    setRuntimeConfigSnapshot(cfg, cfg);
+  }
+});

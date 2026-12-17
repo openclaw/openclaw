@@ -533,7 +533,7 @@ export async function handleOpenAiHttpRequest(
       clientTools: toolChoice.tools,
       modelOverride,
       agentId,
-      sessionKey,
+      sessionKey: sessionAuth.sessionKey,
       runId,
       messageChannel,
       requestAuth: handled.requestAuth,
