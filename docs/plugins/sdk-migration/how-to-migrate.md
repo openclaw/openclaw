@@ -846,27 +846,29 @@ rendered lines at a time and never hold the complete export.
 
 ## Prepare session entry changes
 
-Use `prepareSessionEntryPatch` or `applySessionEntryPatch` from
-`openclaw/plugin-sdk/session-store-runtime`. The agent runtime exposes
-`api.runtime.agent.session.prepareSessionEntryPatch` with the calling plugin's
-lifetime and session ownership checks bound by the host.
+Writes drop the type-only `SessionEntry.pendingDeliveryNotice`.
+`pendingFinalDelivery` tracks pending replies.
+
+Import `prepareSessionEntryPatch` or `applySessionEntryPatch` from
+`openclaw/plugin-sdk/session-store-runtime`. The host binds plugin lifetime
+and session ownership checks to `api.runtime.agent.session.prepareSessionEntryPatch`.
 
 ```ts
-// Legacy callback adapter: retained with its original transaction guard.
+// Legacy callbacks keep their original transaction guard.
 await patchSessionEntry({
   ...target,
   update: async (entry) => ({ displayName: await chooseTitle(entry) }),
   assertCommitAllowed: assertLegacyOwner,
 });
 
-// Prepare outside SQLite; commit only if the captured entry is unchanged.
+// Prepare outside SQLite. Commit only if the entry is unchanged.
 await prepareSessionEntryPatch({
   ...target,
   prepare: async (entry) => ({ displayName: await chooseTitle(entry) }),
   authority: { kind: "host", assertCurrent: assertLiveOwner },
 });
 
-// Already prepared data needs only one worker mutation command.
+// Apply prepared data in one worker command.
 await applySessionEntryPatch({
   ...target,
   expected: { sessionId, lifecycleRevision },

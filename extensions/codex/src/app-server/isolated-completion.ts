@@ -116,6 +116,15 @@ export async function runCodexIsolatedCompletion(
       authorization.owner === "harness" ? authorization.authProfileStore : undefined,
     options,
     taskLabel: "isolated completion",
+    launchReason: params.purpose,
+    privateClientScope: params.allowProcessReuse
+      ? [
+          params.agentId,
+          authorization.owner,
+          authorization.owner === "host" ? authorization.auth.profileId : undefined,
+          baseUrl,
+        ]
+      : undefined,
     developerInstructions: params.systemPrompt,
     input: [{ type: "text", text: params.prompt, text_elements: [] }],
     ...(outputSchema ? { outputSchema } : {}),

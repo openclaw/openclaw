@@ -16,9 +16,16 @@ const CONTROL_UI_LOCALE_ASSET_PATTERNS = CONTROL_UI_LOCALE_ENTRIES.flatMap(({ lo
   },
 ]);
 
+// The setting keys every locale's config-hint chunk imports.
+export const CONTROL_UI_LOCALE_SHARED = "shared";
+const localeConfigHintKeysAsset = /^assets\/locale-config-hints-keys-[^/]+\.js$/u;
+
 export function controlUiLocaleAssetIdentity(
   file: string,
 ): { locale: string; kind: "base" | "configHints" } | null {
+  if (localeConfigHintKeysAsset.test(file)) {
+    return { locale: CONTROL_UI_LOCALE_SHARED, kind: "configHints" };
+  }
   const match = CONTROL_UI_LOCALE_ASSET_PATTERNS.find(({ pattern }) => pattern.test(file));
   return match ? { locale: match.locale, kind: match.kind } : null;
 }

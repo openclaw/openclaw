@@ -60,6 +60,7 @@ import {
 } from "./src/discovery-shared.js";
 import { ollamaMediaUnderstandingProvider } from "./src/media-understanding-provider.js";
 import { formatOllamaModelPullHint } from "./src/model-errors.js";
+import { normalizeOllamaWireModelId } from "./src/model-id.js";
 import {
   createLazyOllamaNodeHostCommands,
   createLazyOllamaNodeInferenceTool,
@@ -74,7 +75,7 @@ import {
   capLocalOllamaProviderContext,
   fetchOllamaModels,
   fetchLoadedOllamaModelNames,
-  hasOllamaModelShowInfo,
+  hasOllamaChatModelShowInfo,
   isOllamaCloudModel,
   queryOllamaModelShowInfo,
   resolveOllamaApiBase,
@@ -83,6 +84,7 @@ import {
 import { registerOllamaPullGatewayMethods } from "./src/pull-gateway.js";
 import {
   buildAppGuidedOllamaModel,
+  createOllamaSetupModelLookup,
   findAvailableOllamaModelName,
   orderPreferredOllamaModelIds,
 } from "./src/setup-model-selection.js";
@@ -112,6 +114,7 @@ const lazyOllamaMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapter =
   defaultModel: DEFAULT_OLLAMA_EMBEDDING_MODEL,
   transport: "remote",
   authProviderId: OLLAMA_PROVIDER_ID,
+  resolveIndexModel: normalizeOllamaWireModelId,
   create: async (options) =>
     await (await loadOllamaMemoryEmbeddingProviderAdapter()).create(options),
 };
@@ -197,11 +200,8 @@ async function discoverAppGuidedOllamaModel(
     return null;
   }
   const configuredModels = connection.existing?.models ?? [];
-  const requestedConfiguredModel = requestedModelId
-    ? configuredModels.find(
-        (candidate) => findAvailableOllamaModelName(candidate.id, [requestedModelId]) !== undefined,
-      )
-    : undefined;
+  const configuredModel = createOllamaSetupModelLookup(configuredModels, connection.baseUrl);
+  const requestedConfiguredModel = requestedModelId ? configuredModel(requestedModelId) : undefined;
   const requestOptions = {
     ...connection.discoveryAccess,
     ...(ctx.signal ? { signal: ctx.signal } : {}),
@@ -250,7 +250,8 @@ async function discoverAppGuidedOllamaModel(
       },
       showInfo,
       configuredCloudModel,
-      configuredMaxTokens: requestedConfiguredModel?.maxTokens,
+      configuredMaxTokens: configuredModel(candidateId)?.maxTokens,
+      providerMaxTokens: connection.existing?.maxTokens,
     });
     if (model) {
       break;
@@ -378,7 +379,7 @@ async function buildOllamaCloudProvider(apiKey?: string): Promise<ModelProviderC
     OLLAMA_GLM52_CLOUD_MODEL_ID,
     { apiKey },
   );
-  if (!hasOllamaModelShowInfo(showInfo)) {
+  if (!hasOllamaChatModelShowInfo(showInfo)) {
     return discovered;
   }
   const defaultModel = OLLAMA_CLOUD_DEFAULT_MODELS.find(
@@ -420,7 +421,7 @@ async function resolveRequestedDynamicOllamaModel(params: {
         }
       : {}),
   });
-  if (!hasOllamaModelShowInfo(showInfo)) {
+  if (!hasOllamaChatModelShowInfo(showInfo)) {
     return undefined;
   }
   const definition = buildOllamaModelDefinition(
