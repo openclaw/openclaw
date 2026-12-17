@@ -6471,7 +6471,7 @@ gh() {
     cp "$RUNNER_TEMP/preflight-manifest.json" "$destination/"
     cp -R "$RUNNER_TEMP/dependency-evidence" "$destination/"
   elif [[ "$1 $2" == "release view" ]]; then
-    printf '%s\\n' 'Initial release notes'
+    printf '%s\\n' '{"isDraft":true,"body":"Initial release notes"}'
   elif [[ "$1 $2" == "release edit" ]]; then
     record notes
   else return 99; fi
@@ -6488,6 +6488,7 @@ node() {
 }
 zip() { cat > "$3"; }
 attach_or_verify_release_asset() { record "asset:$(cat "$1")"; }
+canonical_release_body_matches() { grep -qx "Initial release notes" "$1"; }
 render_github_release_notes() { cp "$2" "$1"; printf '%s\\n' '{"verificationIncluded":true}' > "$3"; }
 `,
       },
