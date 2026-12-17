@@ -17,7 +17,7 @@ import {
   withoutSqliteDatabaseWriteScope,
   withSqliteDatabaseWriteScope,
 } from "../../infra/sqlite-database-admission.js";
-import { readSessionTranscriptTerminalModel } from "../../sessions/transcript-terminal-model.js";
+import { readSessionTranscriptTerminalModelFromTail } from "../../sessions/transcript-terminal-model.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { readSessionTranscriptBoundedMessageTailPageFromProjection } from "./session-accessor.sqlite-active-events-read.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
@@ -137,13 +137,13 @@ export function appendTranscriptEventInTransaction(
       if (isNotice && !markerFacts && !cursor.initialized) {
         const prior = readCurrentProjectionSnapshot(database, scope, (projection) => {
           const tail = readSessionTranscriptBoundedMessageTailPageFromProjection(projection, {
-            maxMessages: 1,
+            maxMessages: 8,
             maxBytes: SESSION_ROW_TRANSCRIPT_TERMINAL_MAX_BYTES,
             offset: 0,
           });
           return {
             hasMessages: tail.totalMessages > 0,
-            terminalModel: readSessionTranscriptTerminalModel(tail.events[0]?.event),
+            terminalModel: readSessionTranscriptTerminalModelFromTail(tail.events),
           };
         });
         if (prior.kind === "value") {
