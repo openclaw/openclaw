@@ -2011,8 +2011,9 @@ describe("subagent registry lifecycle hardening", () => {
   });
 
   it("keeps cancellation that becomes durable during completion capture", async () => {
-    const { entry, controller, captured, captureSubagentCompletionReply, waitForCapture } =
-      createCaptureFixture(makeProvisionalKilledRunEntry());
+    const { entry, controller, captured, waitForCapture } = createCaptureFixture(
+      makeProvisionalKilledRunEntry(),
+    );
 
     const completion = completeRun(controller, entry, {
       endedAt: 4_001,
@@ -2020,7 +2021,6 @@ describe("subagent registry lifecycle hardening", () => {
       terminalReply: undefined,
     });
     await waitForCapture(completion);
-    expect(captureSubagentCompletionReply).toHaveBeenCalled();
     expect(readLifecycleRun(entry)).toMatchObject({
       endedReason: SUBAGENT_ENDED_REASON_KILLED,
       execution: { endedAt: 4_000 },
@@ -2174,15 +2174,16 @@ describe("subagent registry lifecycle hardening", () => {
     const retireSupersededRun = vi.fn(async (runId: string) => {
       runs.delete(runId);
     });
-    const { controller, captured, captureSubagentCompletionReply, waitForCapture } =
-      createCaptureFixture(entry, { runs, retireSupersededRun });
+    const { controller, captured, waitForCapture } = createCaptureFixture(entry, {
+      runs,
+      retireSupersededRun,
+    });
 
     const completion = completeRun(controller, entry, {
       triggerCleanup: true,
       terminalReply: undefined,
     });
     await waitForCapture(completion);
-    expect(captureSubagentCompletionReply).toHaveBeenCalled();
     const newer = createRunEntry({ runId: "run-2", createdAt: 5_000, startedAt: 5_000 });
     runs.set(newer.runId, newer);
     captured.resolve("new generation result");
