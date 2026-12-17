@@ -8,12 +8,12 @@ import {
   resolveTelegramGroupThreadKind,
 } from "./directory-config.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
-import { parseTelegramTarget, telegramThreadParent } from "./targets.js";
+import { telegramThreadParent } from "./targets.js";
 import {
   configuredBindingPeersForAccount,
   listBindingsForAccount,
 } from "./thread-bindings-state.js";
-import { buildTelegramConversationId } from "./topic-conversation.js";
+import { buildTelegramConversationId, resolveTelegramConversationRef } from "./topic-conversation.js";
 import { openTelegramTopicProgress } from "./topic-discovery-state.js";
 import {
   readTelegramTopicSnapshot,
@@ -65,14 +65,14 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   const address = (id: number) =>
     buildTelegramConversationId({ chatId, thread: { id, scope: kind } });
   function match(target: string, threadId?: string) {
-    const parsed = parseTelegramTarget(target);
+    const parsed = resolveTelegramConversationRef({conversationId:target});
     if (
-      parsed.chatId !== chatId ||
-      (inbox ? parsed.messageThreadId : parsed.directMessagesTopicId) !== undefined
+      parsed?.chatId !== chatId ||
+      (parsed.thread.scope !== "none" && parsed.thread.scope !== kind)
     ) {
       return undefined;
     }
-    const embedded = inbox ? parsed.directMessagesTopicId : parsed.messageThreadId;
+    const embedded = parsed.thread.id;
     const separate = threadId ? parseStrictPositiveInteger(threadId) : undefined;
     if (threadId && (!separate || (embedded != null && embedded !== separate))) {
       return undefined;
