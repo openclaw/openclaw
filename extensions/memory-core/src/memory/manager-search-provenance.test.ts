@@ -59,7 +59,9 @@ describe("memory search provenance enrichment", () => {
       await manager.close();
       manager = await fixture.getFreshManager(cfg, purpose, purpose === "cli");
       if (purpose === "cli") {
-        expect(manager.status().dirty).toBe(false);
+        expect((await manager.statusAsync()).sourceCounts).toContainEqual(
+          expect.objectContaining({ source: "memory", dirty: false }),
+        );
       }
       await manager.sync({ reason: purpose === "cli" ? "cli" : "test" });
       expect(archive).toHaveBeenCalledWith(
