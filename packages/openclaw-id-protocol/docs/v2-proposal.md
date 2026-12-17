@@ -21,7 +21,7 @@ Choose the action that matches the problem:
 
 - **Approve another device** when a trusted approver is available. Confirm the new device
   against the request on both ends. Grant only the approved scope; keep existing access.
-- **Recover client access** with a trusted kit when an approver is unavailable. Enroll a
+- **Use your recovery kit** when an approver is unavailable. Enroll a
   client for the same owner or member at the active Gateway. Use only the recovery key.
   A member kit cannot exceed current membership. Recovery does not invalidate a copied kit.
 - **Reset all remote access** when trust is lost. Initiate at the Gateway and independently
@@ -255,7 +255,7 @@ in both directions. Include these cases, not just successful signature checks:
 ## External ownership and signing upgrades (local proposal)
 
 Call `issueOwnerKit({accountId, clawId, generation}, initialGatewayKeyId, provider)` on
-an independent owner client. Verify the initial Gateway key through local setup. Save one
+the owner’s client. Use the Gateway key ID from the account’s setup or reset request. Save one
 kit and register its two distinct public keys through confirmed setup. The owner secret
 controls both purposes; copying the kit compromises both. Never place it or either private
 key on the Gateway. Member kits have only a recovery registration. An account, Gateway,
@@ -270,9 +270,8 @@ Derive the initial ownership key **before** encoding the kit. Use HKDF-SHA-256 o
 commits to `{accountId, clawId, generation, ownerKeyId, gatewayKeyId}` at setup. These
 commitments are SHA-256 of UTF-8 `openclaw/key-id/v2` or `openclaw/initial-trust/v2`,
 respectively, one zero byte and UTF-8 JCS of the indicated fields. Binary values use
-unpadded base64url. Supply the independently verified 32-byte Gateway key ID from its
-profile. Pin this initial `rootPin` independently, never compute it from keys supplied by
-a new proof. It stays unchanged through upgrades. Recovery includes this immutable pin,
+unpadded base64url. The initial `rootPin` stays unchanged through upgrades. Clients can
+get it from the signed-in account’s current binding. Recovery includes this immutable pin,
 not a rolling key ID. `ownerPublicKey(kit, context, keyRevision, provider)` derives the
 public key for a trusted revision; a revision number never authorizes a change.
 
@@ -321,10 +320,10 @@ Use the existing `OwnershipChallenge`, not a new statement or v1 signer. Before 
 proof, Discovery independently authenticates the owning account, checks the selected claw
 and hostname against its current verified binding, and requires explicit confirmation of
 permanent retirement. Issue a fresh single-use challenge for that account, exact binding,
-verifier audience and action. The owner client checks the target against the signed-in account’s claw and shows the claw and hostname before signing. Do not trust a replacement key or
-pin supplied alongside the proof.
+verifier audience and action. The owner client shows the claw and hostname from the
+signed-in account before signing. Discovery verifies against its stored binding.
 
-For an independently verified `binding` and its matching `bindingDigest`, construct the
+For that `binding` and its matching `bindingDigest`, construct the
 expected fields locally. The digest commits to the hostname, binding revision, both keys
 and the rest of the exact binding. The immutable `rootPin` alone is not enough.
 
@@ -345,7 +344,7 @@ const expected: OwnershipChallenge = {
 };
 // Owner client only:
 const signature = await proveOwnership(kit, expected, provider);
-// Discovery or pinned client, using its own expected fields:
+// Discovery, using its stored binding:
 const validIntent = await verifyOwnership(expected, ownerKey, signature, verifier);
 ```
 
@@ -368,14 +367,13 @@ fixtures are synthetic public test inputs, not live authorizations.
 
 ## Joint binding evidence (local proposal)
 
-Owner, Gateway and Discovery each call `prepareClawBinding(request)` with independently
-checked inputs. This is one pure ML-DSA-87 test profile, not a production provider choice
+Owner, Gateway and Discovery each call `prepareClawBinding(request)` for the same plan. This is one pure ML-DSA-87 test profile, not a production provider choice
 or an algorithm negotiation mechanism. Use `gatewayKeyId(publicKey)` for the initial
 Gateway ID (the key commitment above with purpose `gateway`). Use different owner and
 Gateway keys. Keep the owner kit on the client. Never send a private key between parties.
 
 - **Setup:** require no existing authority for this enrollment. Supply `kind: "setup"`
-  and `initial` (the independently pinned owner context and canonical lowercase ASCII
+  and `initial` (the account’s owner context and canonical lowercase ASCII
   `hostname`). Recompute the initial pin from both public keys. Start binding `revision`
   and owner `keyRevision` at zero with a null `predecessorDigest`.
 - **Upgrade:** supply `kind: "upgrade"`, the verified `current` binding and separately
@@ -624,7 +622,7 @@ predecessor under the Gateway writer. Discovery independently enforces owning-ac
 reauthentication and explicit approval of this exact operation and reset digest, not
 possession of the CLI code. Recheck and consume the approval with conditional publication.
 Serialize against unlink and reconcile retries as described above. No proof grants a
-session, replaces active registration or lets a pinned client silently follow a reset.
+session, replaces active registration or transfers a device grant across a reset.
 Endpoint rotation policy is unchanged.
 
 ## Client recovery kit codec (local proposal)
@@ -662,7 +660,7 @@ check the live grant. Create a short-lived pending request for the new browser p
 - `requestDigest`: SHA-256 of the exact approved enrollment request. Its canonical bytes
   must commit to the current verified Gateway binding, operation ID, predecessor revision and
   digest, subject and grant incarnation, scope, new device pair, relay endpoint, method, challenge and expiry.
-  Both sides must independently check those inputs before signing or accepting.
+  The Gateway supplies the live grant. The client checks its own identity and endpoint.
 
 `clientRecoveryEnrollmentForRequest(request)` computes the eight fields above. Hash UTF-8
 `openclaw/client-recovery/request/v2`, one zero byte and UTF-8 JCS of the flat request
@@ -741,7 +739,7 @@ accountId, rootPin, recoveryKey, challenge, requestDigest}`. The kit signs UTF-8
 signatures. Reject duplicate JSON fields at decode. Verification is stateless: at commit,
 atomically recheck the unexpired request, account, active Gateway registration, exact
 binding, generation, recovery key registration and current membership and scope. Consume
-the challenge once and enroll only that pair. Invalidate registrations on removal even
+the challenge once and enroll only that pair and peer. Invalidate registrations on removal even
 after rejoin. Notify owners on use.
 Require normal channel admission separately. Client recovery cannot claim an active registration.
 
@@ -825,11 +823,12 @@ the binding and checkpoints. Use this for both reset and enrollment.
 1. Client: `POST /v2/claws/:clawId/enroll-requests` (fresh) `{keys, peerKey, method}`
    → `201 {requestId}`. The holder lists requests at the same path with `GET`.
 2. Gateway: `POST .../:requestId/challenge` (holder) `{request, gatewaySignature}`.
-   Sign UTF-8 `openclaw/enrollment-challenge/v2`, a zero byte and JCS of the request
+   Sign UTF-8 `openclaw/enrollment-challenge/v2`, a zero byte and UTF-8 JCS of the request
    with the bound Gateway key. The client reads both fields with `GET .../:requestId`
    (session), verifies the challenge and signs its digest with both device keys.
 3. **Approve another device:** compare the first eight case-sensitive characters of the
-   base64url request digest on both devices. Confirm on the new device to submit `{device}`
+   base64url request digest on both devices. Both can display it before either confirms.
+   Confirm on the new device first to submit `{device}`
    as `proof` to `POST .../:requestId/proof` (session). Approve the matching request and
    scope in the local Control UI or over an enrolled owner’s tunnel. The code identifies
    the request; it grants nothing. **Use your recovery kit** instead to submit a device
