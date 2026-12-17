@@ -68,6 +68,29 @@ it("replays the parent's request when it lacks only optional fork tools", () => 
   expect(fork()).toBe("Rebuilt instructions");
 });
 
+it("matches large prefix strings by value and preserves the fork's own suffix", () => {
+  const large = "Fixture result with punctuation: []{} and whitespace. ".repeat(1_024);
+  const nulPrefixed = "\x000";
+  const inputs = [user(nulPrefixed), { ...output("call_parent"), output: large }];
+  const parent = { input: inputs };
+  const suffix = user("Review only");
+  const makeFork = (result: string) => ({
+    input: [user(nulPrefixed), { ...output("call_fork"), output: result }, suffix],
+  });
+  const equivalent = makeFork(Buffer.from(large).toString());
+  applySessionForkRequest(
+    equivalent,
+    { preparedRequest: parent, ownOutputLimit: false },
+    responses,
+  );
+  expect(JSON.stringify(equivalent)).toBe(JSON.stringify({ input: [...inputs, suffix] }));
+
+  const changed = makeFork(`${large}.`);
+  const expected = JSON.stringify(changed);
+  applySessionForkRequest(changed, { preparedRequest: parent, ownOutputLimit: false }, responses);
+  expect(JSON.stringify(changed)).toBe(expected);
+});
+
 it("keeps the fork's own transport handles and rebuilt continuation requests", () => {
   const signal = new AbortController().signal;
   const contents = [{ role: "model", parts: [{ functionCall: { args: { value: null } } }] }];

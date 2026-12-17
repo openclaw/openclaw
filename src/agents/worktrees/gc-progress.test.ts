@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { WorktreeGcProgress } from "./gc-progress.js";
-import { formatWorktreeGcResult } from "./gc-result.js";
+import { createWorktreeGcStallMonitor, formatWorktreeGcResult } from "./gc-result.js";
 import { WorktreeRemovalLockError } from "./removal-errors.js";
 
 it("reports all deferred and failed outcomes after issue details fill up", () => {
@@ -41,4 +41,91 @@ it("keeps the first failures when failures alone fill the report", () => {
   expect(progress.result.issues.map((issue) => issue.id)).toEqual(
     Array.from({ length: 64 }, (_, index) => `candidate-${index}`),
   );
+});
+
+it("warns once when reclamation stops making progress and again after it recovers", () => {
+  const stalled = () => {
+    const progress = new WorktreeGcProgress();
+    for (const id of ["/w/live-1", "/w/live-2", "/w/live-3"]) {
+      progress.protect("idle", id, "owner is active");
+    }
+    progress.protect("limits", "/w/live-4", "live-refused", "owner has an active run lease");
+    progress.error("idle", new Error("cleanup-failed: git for-each-ref failed"), "/w/a");
+    progress.error("idle", new Error("cleanup-failed: git for-each-ref failed"), "/w/b");
+    progress.error("idle", new Error("snapshot failed"), "/w/c");
+    return progress.result;
+  };
+  const live = new WorktreeGcProgress();
+  live.protect("idle", "busy", "owner is active");
+  live.record("git-maintenance", "deferred", "sandbox-writable source", "/repo");
+  const monitor = createWorktreeGcStallMonitor();
+
+  expect(monitor(live.result, 0)).toBeUndefined();
+  expect(monitor(live.result, 1)).toBeUndefined();
+  expect(monitor(stalled(), 2)).toBeUndefined();
+  const warning = monitor(stalled(), 3);
+  expect(warning).toContain("stalled for 2 passes");
+  expect(warning).toContain(
+    "top reason (2): cleanup-failed: cleanup-failed: git for-each-ref failed",
+  );
+  expect(warning).toContain("sample: /w/a");
+  expect(monitor(stalled(), 4)).toBeUndefined();
+  const recovered = new WorktreeGcProgress();
+  recovered.result.removed.push("drained");
+  expect(monitor(recovered.result, 5)).toBeUndefined();
+  monitor(stalled(), 6);
+  expect(monitor(stalled(), 7)).toContain("stalled for 2 passes");
+});
+
+it("warns when the retired backlog keeps growing for an hour", () => {
+  const monitor = createWorktreeGcStallMonitor();
+  const pass = (directories: number, at: number) => {
+    const progress = new WorktreeGcProgress();
+    progress.result.removed.push("progress");
+    progress.result.retiredCheckoutBacklog = {
+      directories,
+      directoriesComplete: true,
+      bytes: 0,
+      bytesComplete: true,
+    };
+    return monitor(progress.result, at);
+  };
+  expect(pass(10, 0)).toBeUndefined();
+  expect(pass(20, 30 * 60_000)).toBeUndefined();
+  expect(pass(30, 90 * 60_000)).toContain("retired backlog grew for 90 min to 30 directories");
+  expect(pass(25, 120 * 60_000)).toBeUndefined();
+  expect(pass(26, 150 * 60_000)).toBeUndefined();
+});
+
+it("detects an actionable deferral hidden behind 64 live protections", () => {
+  const monitor = createWorktreeGcStallMonitor();
+  const pass = () => {
+    const progress = new WorktreeGcProgress();
+    for (let index = 0; index < 64; index++) {
+      progress.protect("idle", `/w/live-${index}`, "owner is active");
+    }
+    progress.protect("idle", "/w/preserved", "nested-repository");
+    return progress.result;
+  };
+  expect(monitor(pass(), 0)).toBeUndefined();
+  expect(monitor(pass(), 1)).toContain("stalled for 2 passes");
+});
+
+it("ignores incomplete backlog counts when tracking growth", () => {
+  const monitor = createWorktreeGcStallMonitor();
+  const pass = (directories: number, directoriesComplete: boolean, at: number) => {
+    const progress = new WorktreeGcProgress();
+    progress.result.removed.push("progress");
+    progress.result.retiredCheckoutBacklog = {
+      directories,
+      directoriesComplete,
+      bytes: 0,
+      bytesComplete: true,
+    };
+    return monitor(progress.result, at);
+  };
+  expect(pass(10, false, 0)).toBeUndefined();
+  expect(pass(20, true, 30 * 60_000)).toBeUndefined();
+  expect(pass(40, false, 60 * 60_000)).toBeUndefined();
+  expect(pass(30, true, 120 * 60_000)).toBeUndefined();
 });

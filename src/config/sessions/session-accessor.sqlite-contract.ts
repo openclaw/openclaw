@@ -45,10 +45,10 @@ export type TranscriptEventReadOptions = {
   maxEventBytes?: number;
 };
 
-export type CacheTtlProjectionPrefix = {
-  anchorIds: string[];
-  entries: Record<string, unknown>[];
-};
+export type CacheTtlProjectionPrefix = Readonly<{
+  anchorIds: readonly string[];
+  entries: readonly Readonly<Record<string, unknown>>[];
+}>;
 
 export type SessionTranscriptBoundedActiveContext = {
   activeLeafEntryId: string | null;
@@ -59,7 +59,7 @@ export type SessionTranscriptBoundedActiveContext = {
   persistedSuffixStartSeq: number;
   boundaryCount: number;
   events: TranscriptEvent[];
-  cacheTtlProjectionPrefixes?: CacheTtlProjectionPrefix[];
+  cacheTtlProjectionPrefixes?: readonly CacheTtlProjectionPrefix[];
   serializedBytes: number;
   totalEvents: number;
   transcriptMutationAt: number | null;

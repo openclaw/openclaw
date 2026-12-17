@@ -323,19 +323,6 @@ export function createWorktreeGcRemoval(context: {
 }) {
   const { env, now, progress, policy, assertCurrent, signal } = context;
   const registryContext = captureWorktreeRunEndContext(env);
-  const repositoryFailures = new Map<string, string>();
-  for (const record of context.records) {
-    if (
-      record.removedAt === undefined &&
-      record.gcRetry?.stage === "repository-corrupt" &&
-      record.gcRetry.retryAt !== null
-    ) {
-      const reason = worktreeCleanupProtection(record, now, policy.retryDeferred);
-      if (reason) {
-        repositoryFailures.set(record.repoRoot, reason);
-      }
-    }
-  }
   const withOwnerCleanup = <T>(
     record: ManagedWorktreeRecord,
     run: (withOwnerMutation: WorktreeCleanupMutation) => Promise<T>,
@@ -462,7 +449,6 @@ export function createWorktreeGcRemoval(context: {
         }),
       );
       if (retry) {
-        repositoryFailures.set(record.repoRoot, reason);
         log.warn(
           `${reason}; ${retry.retryAt === null ? "automatic retries stopped" : `next automatic retry at ${new Date(retry.retryAt).toISOString()}`}: ${formatErrorMessage(initialError)}`,
         );
@@ -610,11 +596,6 @@ export function createWorktreeGcRemoval(context: {
           const idle = lastActiveAt + idleJitterMs < context.expiresBefore;
           if (retiredOwner || idle) {
             if (!progress.start(record.id)) {
-              continue;
-            }
-            const repositoryReason = repositoryFailures.get(record.repoRoot);
-            if (repositoryReason) {
-              progress.protect("idle", record.id, repositoryReason);
               continue;
             }
             const protection = await protect(record);

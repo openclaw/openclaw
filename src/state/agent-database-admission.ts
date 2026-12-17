@@ -423,6 +423,25 @@ export function readAgentDatabaseReadAdmissionRefusal(
   );
 }
 
+export function prepareAgentDatabaseReadAdmissions(options: AdmissionOptions = {}) {
+  let key: string | undefined;
+  const refusals = new Map<string, AgentDatabaseAdmissionRefusal | undefined>();
+  return (agentId: string) => {
+    const normalized = normalizeAgentId(agentId);
+    if (!refusals.has(normalized)) {
+      refusals.set(
+        normalized,
+        readSelectedAgentDatabaseReadAdmissionRefusal(
+          (key ??= stateKey(options)),
+          normalized,
+          agentId,
+        ),
+      );
+    }
+    return refusals.get(normalized);
+  };
+}
+
 function readSelectedAgentDatabaseReadAdmissionRefusal(
   key: string,
   normalizedAgentId: string,
