@@ -158,7 +158,9 @@ export function createUsageCostCollectionAccess(params: {
   target: (agentId: string, storePath: string) => UsageCostWorkerDatabase;
   readStore: <T>(agentId: string, storePath: string, read: () => T) => Promise<T>;
   yieldRead: (bytes: number, startedAt: number, kind: "stats") => Promise<void>;
-  readCheckpoint?: (marker: SqliteSessionFileMarker) => Promise<StatsCheckpoint | undefined>;
+  readCheckpoints?: (
+    markers: readonly SqliteSessionFileMarker[],
+  ) => Promise<Array<StatsCheckpoint | undefined>>;
 }) {
   const { input, target, readStore } = params;
   const { location, operation } = input;
@@ -238,9 +240,9 @@ export function createUsageCostCollectionAccess(params: {
     readSqliteStats: async (markers) => {
       const result: Array<TranscriptStats | undefined> = Array(markers.length);
       const checkpoints: Array<StatsCheckpoint | undefined> = [];
-      if (params.readCheckpoint) {
-        for (const marker of markers) {
-          checkpoints.push(await params.readCheckpoint(marker));
+      if (params.readCheckpoints) {
+        for (const batch of chunkItems(markers, 200)) {
+          checkpoints.push(...(await params.readCheckpoints(batch)));
         }
       }
       const mutations = checkpoints.some(Boolean) ? await readFreshness(markers) : [];
