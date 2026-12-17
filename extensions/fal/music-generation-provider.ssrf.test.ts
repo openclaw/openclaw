@@ -16,7 +16,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function serveAudio(url = audioUrl, response = new Response("mp3-bytes")) {
+function serveAudio(
+  url = audioUrl,
+  response = new Response("mp3-bytes", { headers: { "Content-Type": "audio/mpeg" } }),
+) {
   vi.spyOn(providerAuth, "resolveApiKeyForProvider").mockResolvedValue({
     apiKey: "synthetic-fal-key",
     source: "env",
@@ -85,7 +88,9 @@ it("retries a transient asset error without submitting another generation", asyn
   fetchMock
     .mockResolvedValueOnce(Response.json({ audio_file: { url: audioUrl } }))
     .mockResolvedValueOnce(new Response("temporarily unavailable", { status: 503 }))
-    .mockResolvedValueOnce(new Response("mp3-bytes"));
+    .mockResolvedValueOnce(
+      new Response("mp3-bytes", { headers: { "Content-Type": "audio/mpeg" } }),
+    );
 
   const result = expect(generateMusic()).resolves.toMatchObject({
     tracks: [{ buffer: Buffer.from("mp3-bytes") }],
