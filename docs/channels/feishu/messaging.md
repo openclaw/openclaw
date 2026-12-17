@@ -83,6 +83,9 @@ Message creation and replies retry transient network and server failures up to t
 reusing the same UUID to prevent duplicate messages. Uploads and streaming-card
 entity creation do not retry ambiguous failures.
 
+A new send gets a new UUID. If an automation sends the same report to a
+direct message and a group, [check each destination before retrying](/automation/cron-jobs/troubleshooting#a-report-runs-again-after-midnight).
+
 Native Feishu/Lark audio bubbles use the Feishu `audio` message type and require
 Ogg/Opus upload media (`file_type: "opus"`). Only media identified as Ogg Opus
 from its bytes is sent directly as native audio. Ogg Vorbis, MP3/WAV/M4A, and
