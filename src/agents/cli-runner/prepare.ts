@@ -87,6 +87,7 @@ import {
   applyEmbeddedAttemptToolsAllow,
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { applyEmbeddedToolGrant } from "../embedded-agent-runner/run/attempt-tool-grant.js";
 import { AgentHarnessToolPolicyError } from "../harness/errors.js";
 import { assertAgentHarnessExecutionEnvironment } from "../harness/execution-environment.js";
 import {
@@ -370,10 +371,9 @@ async function prepareCliRunContextWithinReadFence(
       cliToolAvailability: {
         native: params.cliToolAvailability.native,
         openClaw: runtimeToolsAllowPolicy
-          ? applyEmbeddedAttemptToolsAllow(
-              [{ name: "skill_library" }],
-              runtimeToolsAllowPolicy,
-            ).map(({ name }) => name)
+          ? applyEmbeddedToolGrant([{ name: "skill_library" }], runtimeToolsAllowPolicy).map(
+              ({ name }) => name,
+            )
           : params.cliToolAvailability.openClaw.filter((name) => name === "skill_library"),
       },
     };
