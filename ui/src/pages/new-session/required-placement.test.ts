@@ -28,7 +28,7 @@ const model = (agentRuntime = runtime): ModelCatalogEntry => ({
   runtimeChoices: [
     hostedRuntime,
     { ...runtime, id: "external-runtime", cloudPlacementExecutionMode: "remote-exec" as const },
-  ].map((agentRuntime) => ({ agentRuntime, available: true })),
+  ].map((harness) => ({ agentRuntime: harness, available: true })),
 });
 function fixture(
   request: (method: string) => Promise<unknown> = async () => catalog,

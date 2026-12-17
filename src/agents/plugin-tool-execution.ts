@@ -267,9 +267,9 @@ export function preparePluginToolExecutionCapabilities(params: {
                   if (!stdin) {
                     throw new Error("This sandbox backend does not support piped command input.");
                   }
-                  await new Promise<void>((resolve, reject) =>
-                    stdin.write(input, (error) => (error ? reject(error) : resolve())),
-                  );
+                  await new Promise<void>((resolve, reject) => {
+                    stdin.write(input, (error) => (error ? reject(error) : resolve()));
+                  });
                 }
                 stdin?.end();
                 const exit = await remote.wait();

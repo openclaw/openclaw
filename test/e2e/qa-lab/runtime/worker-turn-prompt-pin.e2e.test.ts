@@ -103,6 +103,13 @@ it.skipIf(process.platform === "win32")(
           owner: gatewayOwner,
           providerBaseUrl: "http://127.0.0.1:1",
           nativeWorkerDeviceId: identity.deviceId,
+          mutateConfig: (config) => ({
+            ...config,
+            models: {
+              ...config.models,
+              providers: { ...config.models?.providers, ...config.models?.providers },
+            },
+          }),
           command: {
             executablePath: process.execPath,
             argsPrefix: [path.resolve("dist/index.js")],
