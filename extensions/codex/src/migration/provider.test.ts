@@ -800,7 +800,6 @@ describe("buildCodexMigrationProvider", () => {
 
     const manualItem = findItemByReason(plan.items, "app_inaccessible");
     expectRecordFields(manualItem, {
-      reason: "app_inaccessible",
       status: "skipped",
     });
     const details = expectRecordFields(manualItem.details, {
@@ -913,11 +912,9 @@ describe("buildCodexMigrationProvider", () => {
     const plan = await planMigration(fixture, { verifyPluginApps: true });
 
     expectRecordFields(findItemByReason(plan.items, "plugin_disabled"), {
-      reason: "plugin_disabled",
       status: "skipped",
     });
     expectRecordFields(findItemByReason(plan.items, "plugin_read_unavailable"), {
-      reason: "plugin_read_unavailable",
       status: "skipped",
     });
     expect(plan.items.some((item) => item.id === "config:codex-plugins")).toBe(false);
@@ -935,7 +932,6 @@ describe("buildCodexMigrationProvider", () => {
     const plan = await planMigration(fixture, { verifyPluginApps: true });
 
     expectRecordFields(findItemByReason(plan.items, "app_inventory_unavailable"), {
-      reason: "app_inventory_unavailable",
       status: "skipped",
     });
     expect(plan.items.some((item) => item.id === "plugin:readwise")).toBe(false);
