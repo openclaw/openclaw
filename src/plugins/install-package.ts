@@ -158,6 +158,7 @@ async function installBundleFromSourceDir(
   const installed = await installPluginDirectoryIntoExtensions(
     copyPluginInstallTransactionRequest(params, {
       sourceDir: params.sourceDir,
+      sourceArchivePath: params.sourceArchivePath,
       pluginId,
       manifestName: manifestRes.manifest.name,
       version: manifestRes.manifest.version,
@@ -277,6 +278,7 @@ async function installPluginFromPackageDir(
   return await installPluginDirectoryIntoExtensions(
     copyPluginInstallTransactionRequest(params, {
       sourceDir: params.packageDir,
+      sourceArchivePath: params.sourceArchivePath,
       pluginId: plugin.pluginId,
       manifestName: plugin.manifestName,
       version: plugin.version,
@@ -373,6 +375,7 @@ async function processPluginArchive<
       await installPluginFromSourceDir(
         copyPluginInstallTransactionRequest(params, {
           sourceDir,
+          sourceArchivePath: archivePath,
           onInstallPolicyWarning: params.onInstallPolicyWarning,
           extensionsDir: params.extensionsDir,
           timeoutMs,
