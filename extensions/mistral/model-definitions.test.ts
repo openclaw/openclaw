@@ -18,6 +18,16 @@ describe("mistral model definitions", () => {
     });
   });
 
+  it.each(["mistral-5-flash", "mistral-5-0-flash", "mistral-5-nano", "mistral-5-0-nano"])(
+    "keeps the manifest thinking default for %s",
+    (id) => {
+      expect(
+        buildMistralProvider().models.find((model) => model.id === id)?.compat
+          ?.defaultThinkingLevel,
+      ).toBe("high");
+    },
+  );
+
   it.each([
     ["zai-glm-5-4", ["text", "image"], 1.4, 4.4, 0.14],
     ["zai-glm-5-3", ["text"], 1.4, 4.4, 0.14],
