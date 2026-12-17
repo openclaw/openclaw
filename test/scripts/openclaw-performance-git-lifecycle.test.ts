@@ -58,6 +58,18 @@ posixIt.for(Object.keys(steps) as PerformanceFixtureOptions["mode"][])(
     expect(report.readyAttempts.length).toBeGreaterThan(0);
     if (mode === "prepare") {
       expect(report.githubOutput).toContain("ready=true\n");
+      expect(report.performance?.sourceFiles.toSorted()).toEqual(
+        [
+          "qa-performance.json",
+          "qa-performance.md",
+          "gateway-cpu/gateway-startup-bench.json",
+          "cli-startup.json",
+          "extension-memory.json",
+          "sqlite-perf-smoke.json",
+          "mock-hello/run-001/qa-suite-summary.json",
+          "mock-hello/run-002/qa-suite-summary.json",
+        ].toSorted(),
+      );
     }
   },
 );

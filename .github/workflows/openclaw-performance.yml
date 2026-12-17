@@ -874,11 +874,23 @@ jobs:
           install -m 0644 "$summary" "$dest/index.md"
           if [[ -n "$source_dir" ]]; then
             mkdir -p "$dest/source"
-            for filename in qa-performance.json qa-performance.md; do
-              source_file="$source_dir/$filename"
+            source_files=(
+              "$source_dir/qa-performance.json"
+              "$source_dir/qa-performance.md"
+              "$source_dir/gateway-cpu/gateway-startup-bench.json"
+              "$source_dir/cli-startup.json"
+              "$source_dir/extension-memory.json"
+              "$source_dir"/mock-hello/*/qa-suite-summary.json
+            )
+            if [[ -f "$source_dir/sqlite-perf-smoke.json" ]]; then
+              source_files+=("$source_dir/sqlite-perf-smoke.json")
+            fi
+            for source_file in "${source_files[@]}"; do
               [[ -f "$source_file" && ! -L "$source_file" ]] || exit 1
               size="$(stat -c %s "$source_file" 2>/dev/null || stat -f %z "$source_file")"
               ((size > 0 && size <= PUBLISHED_REPORT_MAX_FILE_BYTES)) || exit 1
+              filename="${source_file#"$source_dir/"}"
+              mkdir -p "$(dirname "$dest/source/$filename")"
               install -m 0644 "$source_file" "$dest/source/$filename"
             done
             if [[ -f "$source_dir/qa-performance.md" ]]; then

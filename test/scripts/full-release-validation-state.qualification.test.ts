@@ -286,7 +286,11 @@ console.log(response);
     performance!.requiredJobs = performance!.requiredJobs.map((name) =>
       name.startsWith("QA Lab ") ? name.replace("QA Lab ", "Previous engine ") : name,
     );
-    reused.evidenceReuse.sourceManifest.qualificationCoverage = historicalCoverage;
+    reused.evidenceReuse.sourceManifest = {
+      workflowSha: root.q,
+      workflowRef: root.branch,
+      qualificationCoverage: historicalCoverage,
+    };
     reused.sha256 = releaseExecutionPlanSha256(reused);
     expect(() =>
       validateReleaseExecutionPlanArtifact(reused, { qualificationCoverage: coverage }),

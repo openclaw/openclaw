@@ -104,6 +104,14 @@ export function preparePerformanceFixture(root: string, options: PerformanceFixt
   const dest = "openclaw-performance/main/123-1/mock-provider";
   const previous = "openclaw-performance/main/100-1/mock-provider";
   const pointer = "openclaw-performance/main/latest-mock-provider.json";
+  const sourceBaselineFiles = [
+    "gateway-cpu/gateway-startup-bench.json",
+    "cli-startup.json",
+    "extension-memory.json",
+    "sqlite-perf-smoke.json",
+    "mock-hello/run-001/qa-suite-summary.json",
+    "mock-hello/run-002/qa-suite-summary.json",
+  ];
   const commitReport = (cwd: string, report: string) => {
     write(join(cwd, report, "qa-performance.json"), JSON.stringify({ path: report }));
     write(join(cwd, report, "source/qa-performance.md"), "source fixture\n");
@@ -149,6 +157,12 @@ export function preparePerformanceFixture(root: string, options: PerformanceFixt
     "qa-performance/mock-provider/qa-performance.md": "summary\n",
     "openclaw-performance-source-123-1/mock-provider/qa-performance.json": "{}\n",
     "openclaw-performance-source-123-1/mock-provider/qa-performance.md": "source fixture\n",
+    ...Object.fromEntries(
+      sourceBaselineFiles.map((relative) => [
+        `openclaw-performance-source-123-1/mock-provider/${relative}`,
+        "{}\n",
+      ]),
+    ),
   })) {
     write(join(input, file), value);
   }
@@ -190,6 +204,9 @@ export function preparePerformanceFixture(root: string, options: PerformanceFixt
     inspect() {
       return {
         remoteFiles: remoteGit("ls-tree", "-r", "--name-only", "main").split("\n"),
+        sourceFiles: ["qa-performance.json", "qa-performance.md", ...sourceBaselineFiles].filter(
+          (relative) => existsSync(join(reports, dest, "source", relative)),
+        ),
         pointer: options.baseline === "absent" ? "" : remoteGit("show", `main:${pointer}`),
         config: existsSync(configPath) ? readFileSync(configPath, "utf8") : "",
       };
