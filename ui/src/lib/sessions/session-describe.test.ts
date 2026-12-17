@@ -53,6 +53,31 @@ describe("session descriptor reads", () => {
   });
   afterEach(() => vi.useRealTimers());
 
+  it("skips snapshot reads when there are no descriptors to invalidate", async () => {
+    const next = { ...initial, updatedAt: 2, label: "Updated" };
+    let reads = 0;
+    const payload = {
+      reason: "activity-summary",
+      get session() {
+        reads += 1;
+        return next;
+      },
+      ancestorSessions: [],
+    };
+    h.event("sessions.changed", payload);
+    expect(reads).toBe(0);
+
+    await h.sessions.describe({ key });
+    h.event("sessions.changed", payload);
+    expect(await h.sessions.describe({ key })).toEqual({ session: next });
+    expect(h.read).toHaveBeenCalledOnce();
+
+    h.event("chat.metadata.changed", {});
+    reads = 0;
+    h.event("sessions.changed", payload);
+    expect(reads).toBe(0);
+  });
+
   it("keeps descriptors and roster reads warm across browser profile create and removal", async () => {
     await h.sessions.refresh({ agentId: "main" });
     const first = await h.sessions.describe({ key });
