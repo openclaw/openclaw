@@ -35,6 +35,8 @@ import {
   outputLimitScenarios,
   handleAssistantFailureAfterRecovery,
   recoverAfterTransportDrop,
+  settledEffectsCoveringReply,
+  settledEffectsOwingReply,
   type TransportDropScenario,
 } from "./attempt-recovery.test-support.js";
 import { createEmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
@@ -287,6 +289,24 @@ describe("recoverEmbeddedRunAttempt", () => {
       );
     },
   );
+  it.each(settledEffectsOwingReply)(
+    "continues an empty length stop that follows %s",
+    async (_name, priorEffects) => {
+      const fixture = await recoverAfterTransportDrop({ ...emptyLengthScenario, priorEffects });
+      expect(fixture.recovery.action).toBe("retry");
+      expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(settledEffectsCoveringReply)(
+    "does not continue an empty length stop with %s",
+    async (_name, scenario) => {
+      expectNoContinuation(
+        await recoverAfterTransportDrop({ ...emptyLengthScenario, ...scenario }),
+      );
+    },
+  );
+
   it.each([outputLimitScenario, emptyLengthScenario])(
     "does not bypass the output-limit budget through empty-error retries",
     async (scenario) => {

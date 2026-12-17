@@ -32,6 +32,7 @@ import {
 import { createAdmittedHostCapabilityTestFixture } from "./host-capability.test-support.js";
 import * as nativeHookRelayBridge from "./native-hook-relay-bridge.js";
 import { invokeNativeHookRelayBridge } from "./native-hook-relay-client.js";
+import type { NativeHookRelayOwnerOptions } from "./native-hook-relay-contexts.js";
 import { nativeHookRelayState } from "./native-hook-relay-state.js";
 import * as nativeHookRelayStore from "./native-hook-relay-store.js";
 import type { NativeHookRelayBridgeRecord } from "./native-hook-relay-store.js";
@@ -118,6 +119,26 @@ function readTestNativeAgentId(rawPayload: unknown): string | undefined {
     return undefined;
   }
   return rawPayload.agent_id.trim() || undefined;
+}
+
+function childRetention(
+  overrides: Partial<NonNullable<NativeHookRelayOwnerOptions["retention"]>> = {},
+) {
+  return {
+    readClaim: readTestNativeAgentId,
+    shouldRetainAfterForegroundClose: () => true,
+    allowPreToolUse: (claim: string) => claim === "child-thread",
+    onDispose: () => {},
+    ...overrides,
+  };
+}
+
+function invokeChild(relayId: string) {
+  return invokeRelay(relayId, "pre_tool_use", {
+    agent_id: "child-thread",
+    tool_name: "Bash",
+    tool_input: {},
+  });
 }
 
 afterEach(async () => {
@@ -407,12 +428,7 @@ describe("native hook relay registry", () => {
       allowedEvents: ["pre_tool_use"],
       runBeforeToolCall: hostCapabilities.runBeforeToolCall,
       assertActive: hostCapabilities.assertActive,
-      retention: {
-        readClaim: readTestNativeAgentId,
-        shouldRetainAfterForegroundClose: () => true,
-        allowPreToolUse: () => false,
-        onDispose: () => {},
-      },
+      retention: childRetention({ allowPreToolUse: () => false }),
     });
     const invocation = invokeRelay(relay.relayId, "pre_tool_use", {
       hook_event_name: "PreToolUse",
@@ -456,12 +472,7 @@ describe("native hook relay registry", () => {
       runBeforeToolCall: hostCapabilities.runBeforeToolCall,
       assertActive: hostCapabilities.assertActive,
       executionAdmission: { toolNames: ["exec"], admit: admitExecution },
-      retention: {
-        readClaim: readTestNativeAgentId,
-        shouldRetainAfterForegroundClose: () => retainChild,
-        allowPreToolUse: (claim) => claim === "child-thread",
-        onDispose: () => {},
-      },
+      retention: childRetention({ shouldRetainAfterForegroundClose: () => retainChild }),
     });
     const invoke = (
       event: Parameters<typeof invokeNativeHookRelay>[0]["event"],
@@ -585,12 +596,7 @@ describe("native hook relay registry", () => {
         allowedEvents: ["pre_tool_use"],
         runBeforeToolCall: hostCapabilities.runBeforeToolCall,
         assertActive: hostCapabilities.assertActive,
-        retention: {
-          readClaim: readTestNativeAgentId,
-          shouldRetainAfterForegroundClose: () => true,
-          allowPreToolUse: (claim) => claim === "child-thread",
-          onDispose: () => {},
-        },
+        retention: childRetention(),
         ...(cause === "abort" ? { signal: controller.signal } : { ttlMs: 5 }),
       });
       await relay.ready;
@@ -598,13 +604,7 @@ describe("native hook relay registry", () => {
       closeAdmittedRunDelegatedAuthority(admittedRunContext);
       expect(validateAgentRunDelegatedAuthority(delegatedAuthority)).toBe(false);
       relay.unregister();
-      await expect(
-        invokeRelay(relay.relayId, "pre_tool_use", {
-          agent_id: "child-thread",
-          tool_name: "Bash",
-          tool_input: {},
-        }),
-      ).resolves.toMatchObject({ exitCode: 0 });
+      await expect(invokeChild(relay.relayId)).resolves.toMatchObject({ exitCode: 0 });
 
       if (cause === "abort") {
         controller.abort();
@@ -614,13 +614,7 @@ describe("native hook relay registry", () => {
       expect(testing.getNativeHookRelayRegistrationForTests(relay.relayId)).toBeUndefined();
       await relay.drain();
       expect(await testing.getNativeHookRelayBridgeRecordForTests(relay.relayId)).toBeUndefined();
-      await expect(
-        invokeRelay(relay.relayId, "pre_tool_use", {
-          agent_id: "child-thread",
-          tool_name: "Bash",
-          tool_input: {},
-        }),
-      ).rejects.toThrow("native hook relay not found");
+      await expect(invokeChild(relay.relayId)).rejects.toThrow("native hook relay not found");
     },
   );
 
@@ -658,24 +652,13 @@ describe("native hook relay registry", () => {
       allowedEvents: ["pre_tool_use"],
       runBeforeToolCall: hostCapabilities.runBeforeToolCall,
       assertActive: hostCapabilities.assertActive,
-      retention: {
-        readClaim: readTestNativeAgentId,
-        shouldRetainAfterForegroundClose: () => true,
-        allowPreToolUse: (claim) => claim === "child-thread",
-        onDispose: () => {},
-      },
+      retention: childRetention(),
     });
 
     closeAdmittedRunDelegatedAuthority(admittedRunContext);
     ordinary.unregister();
     retaining.unregister();
-    await expect(
-      invokeRelay(retaining.relayId, "pre_tool_use", {
-        agent_id: "child-thread",
-        tool_name: "Bash",
-        tool_input: {},
-      }),
-    ).resolves.toMatchObject({ exitCode: 0 });
+    await expect(invokeChild(retaining.relayId)).resolves.toMatchObject({ exitCode: 0 });
     retaining.unregister();
   });
 
@@ -705,13 +688,7 @@ describe("native hook relay registry", () => {
 
     expect(testing.getNativeHookRelayRegistrationForTests(relay.relayId)).toBeUndefined();
     expect(onDispose).not.toHaveBeenCalled();
-    await expect(
-      invokeRelay(relay.relayId, "pre_tool_use", {
-        agent_id: "child-thread",
-        tool_name: "Bash",
-        tool_input: {},
-      }),
-    ).rejects.toThrow("native hook relay not found");
+    await expect(invokeChild(relay.relayId)).rejects.toThrow("native hook relay not found");
   });
 
   it("fails closed when a retained relay predicate throws", async () => {
@@ -728,24 +705,16 @@ describe("native hook relay registry", () => {
         allowedEvents: ["pre_tool_use"],
         runBeforeToolCall: host.hostCapabilities.runBeforeToolCall,
         assertActive: host.hostCapabilities.assertActive,
-        retention: {
-          readClaim: readTestNativeAgentId,
+        retention: childRetention({
           allowPreToolUse: () => true,
-          onDispose: () => {},
           shouldRetainAfterForegroundClose,
-        },
+        }),
       });
 
       expect(() => relay.unregister()).not.toThrow();
       expect(shouldRetainAfterForegroundClose).toHaveBeenCalledOnce();
       expect(testing.getNativeHookRelayRegistrationForTests(relay.relayId)).toBeUndefined();
-      await expect(
-        invokeRelay(relay.relayId, "pre_tool_use", {
-          agent_id: "child-thread",
-          tool_name: "Bash",
-          tool_input: {},
-        }),
-      ).rejects.toThrow("native hook relay not found");
+      await expect(invokeChild(relay.relayId)).rejects.toThrow("native hook relay not found");
     } finally {
       host.closeHost();
       host.closeAdmission();
@@ -760,12 +729,11 @@ describe("native hook relay registry", () => {
     registerOwnedRelay({
       runId: "run-first",
       relayId,
-      retention: {
-        readClaim: readTestNativeAgentId,
+      retention: childRetention({
         shouldRetainAfterForegroundClose: () => false,
         allowPreToolUse: () => false,
         onDispose,
-      },
+      }),
     });
     const successor = registerRelay({ relayId, runId: "run-successor" });
     expect(onDispose).toHaveBeenCalledOnce();
@@ -778,12 +746,11 @@ describe("native hook relay registry", () => {
     registerOwnedRelay({
       relayId,
       runId: "run-old",
-      retention: {
-        readClaim: readTestNativeAgentId,
+      retention: childRetention({
         shouldRetainAfterForegroundClose: () => false,
         allowPreToolUse: () => false,
         onDispose: oldUnregistered,
-      },
+      }),
     });
     const controller = new AbortController();
     controller.abort();
@@ -814,12 +781,7 @@ describe("native hook relay registry", () => {
         runId: "run-bridge-setup-throws",
         runBeforeToolCall: hostCapabilities.runBeforeToolCall,
         assertActive: hostCapabilities.assertActive,
-        retention: {
-          readClaim: readTestNativeAgentId,
-          shouldRetainAfterForegroundClose: () => true,
-          allowPreToolUse: () => false,
-          onDispose: () => {},
-        },
+        retention: childRetention({ allowPreToolUse: () => false }),
       }),
     ).toThrow("bridge setup failed");
     expect(testing.getNativeHookRelayRegistrationForTests(relayId)).toBeUndefined();
@@ -848,25 +810,13 @@ describe("native hook relay registry", () => {
     registration.expiresAtMs = 8_640_000_000_000_000;
 
     await expect(
-      invokeRelay(relay.relayId, "permission_request", {
-        hook_event_name: "PermissionRequest",
-        cwd: "/repo",
-        tool_name: "Bash",
-        tool_use_id: "native-call-1",
-        tool_input: { command: "git status" },
-      }),
+      invokeNativeHookRelay(createPermissionRequestFixture(relay.relayId, "native-call-1")),
     ).resolves.toMatchObject({ exitCode: 0 });
 
     expect(state.permissionAllowAlwaysApprovals.size).toBe(0);
 
     await expect(
-      invokeRelay(relay.relayId, "permission_request", {
-        hook_event_name: "PermissionRequest",
-        cwd: "/repo",
-        tool_name: "Bash",
-        tool_use_id: "native-call-2",
-        tool_input: { command: "git status" },
-      }),
+      invokeNativeHookRelay(createPermissionRequestFixture(relay.relayId, "native-call-2")),
     ).resolves.toMatchObject({ exitCode: 0 });
     expect(approvalRequester).toHaveBeenCalledTimes(2);
   });
@@ -2455,24 +2405,16 @@ describe("native hook relay registry", () => {
     const approvalRequester = vi.fn(async () => "allow-always" as const);
     testing.setNativeHookRelayPermissionApprovalRequesterForTests(approvalRequester);
 
-    await invokeRelay(relay.relayId, "permission_request", {
-      hook_event_name: "PermissionRequest",
-      cwd: "/repo-a",
-      tool_name: "Bash",
-      tool_input: { command: "npm test" },
-    });
-    await invokeRelay(relay.relayId, "permission_request", {
-      hook_event_name: "PermissionRequest",
-      cwd: "/repo-b",
-      tool_name: "Bash",
-      tool_input: { command: "npm test" },
-    });
-    await invokeRelay(relay.relayId, "permission_request", {
-      hook_event_name: "PermissionRequest",
-      cwd: "/repo-a",
-      tool_name: "Bash",
-      tool_input: { command: "npm test -- --changed" },
-    });
+    const invoke = (cwd: string, command: string) =>
+      invokeRelay(relay.relayId, "permission_request", {
+        hook_event_name: "PermissionRequest",
+        cwd,
+        tool_name: "Bash",
+        tool_input: { command },
+      });
+    await invoke("/repo-a", "npm test");
+    await invoke("/repo-b", "npm test");
+    await invoke("/repo-a", "npm test -- --changed");
 
     expect(approvalRequester).toHaveBeenCalledTimes(3);
   });

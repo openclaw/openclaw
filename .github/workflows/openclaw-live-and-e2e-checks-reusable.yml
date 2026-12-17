@@ -232,6 +232,10 @@ on:
         required: false
         default: false
         type: boolean
+      package_only:
+        description: Bind only the prepared npm package for build-only release evidence
+        type: boolean
+        default: false
       emit_candidate_evidence:
         description: Emit content-addressed full release candidate producer evidence
         required: false
@@ -2803,6 +2807,8 @@ jobs:
         shell: bash
         env:
           LANES: ${{ inputs.docker_lanes }}
+          PACKAGE_ONLY: ${{ inputs.package_only || false }}
+          BIND_PREPARED_PACKAGE: ${{ inputs.prepare_only && inputs.emit_candidate_evidence && inputs.prepared_npm_bundle_json != '' && inputs.shared_image_policy == 'no-push-artifact' }}
           PREPARE_ONLY: ${{ inputs.prepare_only }}
           INCLUDE_RELEASE_PATH_SUITES: ${{ inputs.include_release_path_suites }}
           INCLUDE_OPENWEBUI: ${{ inputs.include_openwebui }}
@@ -2814,6 +2820,13 @@ jobs:
           set -euo pipefail
           mkdir -p .artifacts/docker-tests
 
+          if [[ "${PACKAGE_ONLY:-false}" == "true" ]]; then
+            [[ "$BIND_PREPARED_PACKAGE" == "true" ]] || exit 1
+            printf '%s\n' '{"needs":{"package":true}}' > .artifacts/docker-tests/plan.json
+            node .release-harness/scripts/docker-e2e.mjs github-outputs .artifacts/docker-tests/plan.json >> "$GITHUB_OUTPUT"
+            printf 'plan_sha256=%s\n' "$(sha256sum .artifacts/docker-tests/plan.json | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [[ "$PREPARE_ONLY" == "true" ]]; then
             # Shared artifacts serve both release-path and plugin prerelease consumers.
             # Plan their union here without expanding either child's execution scope.
@@ -2878,6 +2891,7 @@ jobs:
         env:
           ALLOW_FROZEN_TARGET_SCENARIO_OMISSIONS: ${{ inputs.allow_frozen_target_scenario_omissions }}
           ALLOW_UNRELEASED_CHANGELOG: ${{ inputs.allow_unreleased_changelog }}
+          PACKAGE_ONLY: ${{ inputs.package_only || false }}
           PACKAGE_PUBLISHED: ${{ inputs.package_published }}
           RELEASE_PROFILE: ${{ inputs.release_test_profile }}
           RELEASE_SOAK: ${{ inputs.release_soak }}
@@ -2899,6 +2913,7 @@ jobs:
             --arg toolingSha "$TOOLING_SHA" \
             --arg releaseProfile "$RELEASE_PROFILE" \
             --argjson releaseSoak "$RELEASE_SOAK" \
+            --argjson packageOnly "$PACKAGE_ONLY" \
             --argjson packagePublished "$PACKAGE_PUBLISHED" \
             --arg upgradeSurvivorBaseline "$UPGRADE_SURVIVOR_BASELINE" \
             --arg upgradeSurvivorBaselines "$UPGRADE_SURVIVOR_BASELINES" \
@@ -3221,7 +3236,7 @@ jobs:
       - name: Pack prerelease plugin registry artifact
         id: create_prepublish_plugin_registry
         # Prepared root packages retain their core dependencies instead of bundling them.
-        if: steps.plan.outputs.needs_package == '1' && (inputs.prepared_npm_bundle_json != '' || (inputs.enable_prepublish_plugin_registry && steps.plan.outputs.needs_prepublish_plugin_registry == '1')) && inputs.prepublish_plugin_registry_artifact_id == ''
+        if: (!inputs.package_only) && steps.plan.outputs.needs_package == '1' && (inputs.prepared_npm_bundle_json != '' || (inputs.enable_prepublish_plugin_registry && steps.plan.outputs.needs_prepublish_plugin_registry == '1')) && inputs.prepublish_plugin_registry_artifact_id == ''
         env:
           CANDIDATE_VERSION: ${{ steps.package.outputs.version }}
           REQUIRED_PACKAGES_JSON: ${{ steps.plan.outputs.required_prepublish_plugin_packages }}
@@ -3279,6 +3294,7 @@ jobs:
           if-no-files-found: error
 
       - name: Resolve shared Docker E2E image tags
+        if: (!inputs.package_only)
         id: image
         shell: bash
         env:
@@ -3493,8 +3509,9 @@ jobs:
 
       - name: Emit immutable release candidate tuple
         id: candidate_manifest
-        if: steps.plan.outputs.needs_e2e_image == '1'
+        if: inputs.package_only || steps.plan.outputs.needs_e2e_image == '1'
         env:
+          PACKAGE_ONLY: ${{ inputs.package_only || false }}
           IMAGE_ARCHIVE_SHA256: ${{ steps.image_artifact.outputs.archive_sha256 || inputs.shared_image_archive_sha256 }}
           IMAGE_ARTIFACT_DIGEST: ${{ steps.upload_image_artifact.outputs.artifact-digest || inputs.shared_image_artifact_digest }}
           IMAGE_ARTIFACT_ID: ${{ steps.upload_image_artifact.outputs.artifact-id || inputs.shared_image_artifact_id }}
@@ -3536,7 +3553,7 @@ jobs:
             --arg imageArtifactRunId "$IMAGE_ARTIFACT_RUN_ID" \
             --arg imageArtifactRunAttempt "$IMAGE_ARTIFACT_RUN_ATTEMPT" \
             --arg imageArchiveSha256 "$IMAGE_ARCHIVE_SHA256" \
-            '$ARGS.named')"
+            '$ARGS.named | if env.PACKAGE_ONLY == "true" then with_entries(select(.key | startswith("package"))) else . end')"
           jq -e 'all(.[]; type == "string" and length > 0)' <<< "$json" >/dev/null
           if [[ "$NEEDS_PREPUBLISH_PLUGIN_REGISTRY" == "1" ]]; then
             registry_json="$(jq -cn \
@@ -3737,7 +3754,8 @@ jobs:
           set -euo pipefail
           evidence_dir="${RUNNER_TEMP}/full-release-candidate"
           mkdir -p "$evidence_dir"
-          jq -e 'type == "array" and length > 0' <<< "$REQUIRED_PACKAGES_JSON" >/dev/null
+          package_only="$(jq -r '.packageOnly == true' <<< "$CANDIDATE_REQUEST_JSON")"
+          jq -e --argjson packageOnly "$package_only" 'type == "array" and ((length == 0) == $packageOnly)' <<< "$REQUIRED_PACKAGES_JSON" >/dev/null
           [[ "$PRODUCER_RUN_ID" == "$GITHUB_RUN_ID" &&
             "$PRODUCER_RUN_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]] || {
               echo "Candidate evidence must be bound in the producer run attempt." >&2
@@ -3776,33 +3794,22 @@ jobs:
             )" || return
             jq -er '.expires_at' <<< "$artifact_json"
           }
-          package_expiry="$(
-            artifact_expiry \
-              "OpenClaw package" \
-              "$(jq -er '.packageArtifactId' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-              "$(jq -er '.packageArtifactName' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-              "$(jq -er '.packageArtifactDigest' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-              "$(jq -er '.packageArtifactRunId' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-              "$(jq -er '.packageArtifactRunAttempt' <<< "$CANDIDATE_ARTIFACT_JSON")"
-          )"
-          registry_expiry="$(
-            artifact_expiry \
-              "Prerelease plugin registry" \
-              "$(jq -er '.prepublishPluginRegistryArtifactId' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-              "$(jq -er '.prepublishPluginRegistryArtifactName' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-              "$(jq -er '.prepublishPluginRegistryArtifactDigest' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-              "$(jq -er '.prepublishPluginRegistryArtifactRunId' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-              "$(jq -er '.prepublishPluginRegistryArtifactRunAttempt' <<< "$CANDIDATE_ARTIFACT_JSON")"
-          )"
-          image_expiry="$(
-            artifact_expiry \
-              "Shared Docker image" \
-              "$(jq -er '.imageArtifactId' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-              "$(jq -er '.imageArtifactName' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-              "$(jq -er '.imageArtifactDigest' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-              "$(jq -er '.imageArtifactRunId' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-              "$(jq -er '.imageArtifactRunAttempt' <<< "$CANDIDATE_ARTIFACT_JSON")"
-          )"
+          candidate_expiry() {
+            local label="$1" prefix="$2"
+            artifact_expiry "$label" \
+              "$(jq -er ".${prefix}ArtifactId" <<< "$CANDIDATE_ARTIFACT_JSON")" \
+              "$(jq -er ".${prefix}ArtifactName" <<< "$CANDIDATE_ARTIFACT_JSON")" \
+              "$(jq -er ".${prefix}ArtifactDigest" <<< "$CANDIDATE_ARTIFACT_JSON")" \
+              "$(jq -er ".${prefix}ArtifactRunId" <<< "$CANDIDATE_ARTIFACT_JSON")" \
+              "$(jq -er ".${prefix}ArtifactRunAttempt" <<< "$CANDIDATE_ARTIFACT_JSON")"
+          }
+          package_expiry="$(candidate_expiry "OpenClaw package" package)"
+          registry_expiry=""
+          image_expiry=""
+          if [[ "$package_only" != "true" ]]; then
+            registry_expiry="$(candidate_expiry "Prerelease plugin registry" prepublishPluginRegistry)"
+            image_expiry="$(candidate_expiry "Shared Docker image" image)"
+          fi
           jq -cn \
             --argjson request "$CANDIDATE_REQUEST_JSON" \
             --arg requestSha256 "$CANDIDATE_REQUEST_SHA256" \
@@ -3890,7 +3897,7 @@ jobs:
                 archiveSha256: $candidate.imageArchiveSha256,
                 packageSha256: $candidate.packageSha256
               }
-            }' > "$evidence_dir/manifest-input.json"
+            } | if $request.packageOnly then .prepublishPluginRegistry = null | .sharedImage = null else . end' > "$evidence_dir/manifest-input.json"
           result="$(
             node .release-harness/scripts/full-release-candidate-contract.mjs manifest \
               --input "$evidence_dir/manifest-input.json" \

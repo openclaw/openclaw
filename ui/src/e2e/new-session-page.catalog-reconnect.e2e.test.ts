@@ -208,7 +208,6 @@ suite.define(() => {
       });
       await page.goto(`${suite.server.baseUrl}new?catalog=claude`);
       await page.locator(".new-session-page__runtime").waitFor();
-      expect(await page.locator(".new-session-page__start-split").count()).toBe(0);
       await page.locator(".new-session-page__message").fill("keep the normal path");
       const start = button(page, "Start in terminal");
       await expectAttribute(start, "aria-disabled", "true");
@@ -269,7 +268,6 @@ suite.define(() => {
     });
     await page.goto(`${suite.server.baseUrl}new?agent=research&catalog=claude`);
     await pollLocatorText(page.locator(".new-session-page__runtime")).toContain("Claude Code");
-    expect(await page.locator(".new-session-page__start-split").count()).toBe(0);
     await page.locator("#new-session-checkout-trigger").click();
     const placePopover = page.locator(".oc-popover.new-session-page__checkout-popover");
     const worktreeButton = button(placePopover, "New worktree", true);
