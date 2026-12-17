@@ -1,4 +1,4 @@
-import { resolveOpenAIRequestReasoning } from "openclaw/plugin-sdk/llm";
+import { clampThinkingLevel, resolveOpenAIRequestReasoning } from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import { readConfiguredProviderCatalogEntries } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
@@ -101,10 +101,12 @@ function wrapKilocodeStream(
           // Keep the transport's mapped value or its deliberate omission. Only
           // a level inherited from the wrapper still needs model resolution.
           if (direct || (level && hasEffortPolicy)) {
-            const effort =
-              direct || options?.reasoning !== undefined
-                ? scalar
-                : resolveOpenAIRequestReasoning(model, level).effort;
+            let effort = scalar;
+            if (!direct && level && options?.reasoning === undefined) {
+              // Adaptive uses the compatible payload's medium baseline before model exclusions.
+              const inherited = clampThinkingLevel(model, level === "adaptive" ? "medium" : level);
+              effort = resolveOpenAIRequestReasoning(model, inherited).effort;
+            }
             if (typeof effort === "string") {
               body.reasoning = { ...nested, effort };
             }

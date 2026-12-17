@@ -106,7 +106,7 @@ describe("kilocode provider plugin", () => {
     title: string;
     model?: Partial<Model<"openai-completions">>;
     reasoning?: "high" | "off";
-    thinkingLevel?: "low";
+    thinkingLevel?: "low" | "high" | "adaptive";
     effort?: string;
     asynchronous?: boolean;
     direct?: boolean;
@@ -148,6 +148,18 @@ describe("kilocode provider plugin", () => {
       reasoning: "off",
       model: { thinkingLevelMap: { off: "none" } },
       effort: "none",
+    },
+    {
+      title: "excluded wrapper level",
+      thinkingLevel: "high",
+      model: { thinkingLevelMap: { high: null } },
+      effort: "medium",
+    },
+    {
+      title: "adaptive wrapper level",
+      thinkingLevel: "adaptive",
+      model: { thinkingLevelMap: { medium: "low" } },
+      effort: "low",
     },
     {
       title: "wrapper default",
