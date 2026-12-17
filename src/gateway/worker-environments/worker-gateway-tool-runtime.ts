@@ -13,6 +13,7 @@ import {
 import { WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS } from "../../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import { formatToolArgumentErrors } from "../../../packages/llm-core/src/validation.js";
 import {
+  copyAgentToolAvailability,
   gateAgentToolExecution,
   isAgentToolExecutionAvailable,
   markAgentToolExecutionUnavailable,
@@ -23,6 +24,7 @@ import {
   getAgentToolExecutionLocation,
 } from "../../agents/agent-tool-metadata.js";
 import { recordGenericToolActionDecision } from "../../agents/agent-tools.before-tool-call.decision.js";
+import { hasCallableCodeModeShell } from "../../agents/code-mode.js";
 import {
   applyEmbeddedAttemptToolsAllow,
   applyEmbeddedToolEntryCap,
@@ -264,11 +266,14 @@ export function createWorkerGatewayToolRuntime(params: {
             .compactTools(tools, { prepared: { preserveToolNames: [] } })
             .promptToolPolicy.apply();
           modelTools = {
-            tools: projected.tools.map(({ name, description, parameters }) => ({
-              name,
-              description,
-              parameters,
-            })),
+            // Read the live catalog before cleanup leaves only projected JS controls.
+            codeModeShellAvailable:
+              surface.presentation.codeMode.enabled &&
+              hasCallableCodeModeShell(runtime.toolSearchCatalogRef?.current?.entries),
+            tools: projected.tools.map((tool) => {
+              const { name, description, parameters } = tool;
+              return copyAgentToolAvailability(tool, { name, description, parameters });
+            }),
             toolSchemaDirectoryPrompt: projected.toolSchemaDirectoryPrompt,
             runGrantedToolDirectory: projected.toolSchemaDirectoryPrompt
               ? buildRunGrantedToolDirectory(runtime.toolSearchCatalogRef)

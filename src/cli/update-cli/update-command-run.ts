@@ -167,7 +167,7 @@ export async function resolveUpdateCommandAdmissionEnv(params: {
         invocationCwd: params.invocationCwd,
       });
       if (resolveGatewayNativeServiceIdentityConflict(env)) {
-        assertGatewayServiceManagementAllowedForUpdate(env);
+        assertGatewayServiceManagementAllowedForUpdate(env, inspected);
       }
     }
   }

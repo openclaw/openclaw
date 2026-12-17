@@ -57,7 +57,7 @@ import {
   sshTransportOwnerEnv,
   startSshTransportOwner,
 } from "./crabbox-staging-writer.mts";
-import { createStaging, type StagingHandle } from "./crabbox-staging.mts";
+import { createStaging, trimMirrorStaging, type StagingHandle } from "./crabbox-staging.mts";
 import {
   canonicalProviderName,
   isProviderAdvertised,
@@ -91,7 +91,7 @@ type ProviderReadiness = ReturnType<typeof crabboxProviderReadiness>;
 type ProviderSelection = ReturnType<typeof selectedProvider>;
 type RunFacts = ReturnType<typeof analyzeRemoteCommand>;
 type AwsMacosScriptRequirements = ReturnType<typeof awsMacosScriptBootstrapRequirements>;
-type FullCheckout = ReturnType<typeof prepareFullCheckoutForSync>;
+type FullCheckout = Awaited<ReturnType<typeof prepareFullCheckoutForSync>>;
 type KeepaliveOptions = { intervalMs?: number; onMissing?: () => void };
 type DoctorCheck = {
   status: string;
@@ -3601,12 +3601,17 @@ function formatByteCount(bytes: number) {
   return `${value.toFixed(value >= 10 ? 1 : 2)} ${units[unitIndex]}`;
 }
 
-function assertFullCheckoutSyncDisk(root: string) {
+async function assertFullCheckoutSyncDisk(root: string, reserveMirror = false) {
   const requiredBytes = parseNonNegativeIntegerEnv(
     "OPENCLAW_CRABBOX_SYNC_MIN_FREE_BYTES",
     1024 * 1024 * 1024,
     "byte count",
   );
+  await trimMirrorStaging(root, repoRoot, {
+    minimumFreeBytes: requiredBytes === 0 ? 0 : Math.max(requiredBytes, 2 * 1024 ** 3),
+    signal: preparationAbort.signal,
+    reserveSlot: reserveMirror,
+  });
   if (requiredBytes === 0) {
     return;
   }
@@ -3626,9 +3631,9 @@ function assertFullCheckoutSyncDisk(root: string) {
   );
 }
 
-function prepareFullCheckoutForSync() {
+async function prepareFullCheckoutForSync() {
   const syncRoot = fullCheckoutSyncRoot();
-  assertFullCheckoutSyncDisk(syncRoot);
+  await assertFullCheckoutSyncDisk(syncRoot);
   const staging = createStaging(syncRoot, repoRoot, "worktree");
   const dir = resolve(staging.payload, "source");
   let active = false;
@@ -4199,11 +4204,12 @@ try {
     const needsCapsule = needsSourceCapsule(normalizedArgs, provider);
     if (needsCapsule) {
       const syncRoot = fullCheckoutSyncRoot();
-      assertFullCheckoutSyncDisk(syncRoot);
+      const reuseMirror = canonicalProvider === "blacksmith-testbox" || canonicalProvider === "aws";
+      await assertFullCheckoutSyncDisk(syncRoot, reuseMirror);
       sourceCapsule = prepareCrabboxSourceCapsule({
         repoRoot,
         syncRoot,
-        reuseMirror: canonicalProvider === "blacksmith-testbox" || canonicalProvider === "aws",
+        reuseMirror,
         seedFromBase: canonicalProvider === "ascii-box" || canonicalProvider === "aws",
         syncMainFromSource:
           canonicalProvider === "blacksmith-testbox" &&
@@ -4234,7 +4240,7 @@ try {
             return false;
           },
         }
-      : prepareFullCheckoutForSync();
+      : await prepareFullCheckoutForSync();
     fullCheckout = checkout;
     sourceStaging = checkout.staging;
     cleanupChildCwd = () => checkout.cleanup();

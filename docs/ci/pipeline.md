@@ -926,11 +926,17 @@ edit qualifies:
   `devDependencies`, `optionalDependencies`, or `peerDependencies` in existing
   manifests. Updated values must remain npm semver versions or ranges; npm aliases
   must retain their target package.
+- Version-only updates to existing `overrides` in `pnpm-workspace.yaml`. Selectors
+  must remain unchanged, values must remain npm semver versions or ranges, and npm
+  aliases must retain their target package. Override additions/removals and package
+  source changes still require approval.
 - Removing `patchedDependencies` registrations from `pnpm-workspace.yaml`, with
-  retained registrations and all other settings unchanged. Corresponding patch
+  retained registrations unchanged. Other workspace settings may change only through
+  qualifying override version updates. Corresponding patch
   files may be deleted only when no retained registration references them.
   The informational notice lists removed patches; maintainers judge their necessity.
-- Companion lockfile changes with declaration updates/removals or patch removals.
+- Companion lockfile changes with declaration updates/removals, override version
+  updates, or patch removals.
   New transitive packages are permitted; individual lockfile edits are not verified
   against a regenerated graph.
 - Top-level release `version` changes in existing `package.json`,
@@ -1289,8 +1295,11 @@ Both the absolute check and `ui:check-performance:base` normalize generated
 asset hashes before measuring gzip and Brotli budgets. Asset stems, extensions,
 and code stay intact, so a rename alone cannot consume the budget. The report's
 compressed budget numbers are normalized; its separate **served** gzip, Brotli,
-and raw sizes describe the bytes on the wire, including identity fallback when
-a compression sidecar is absent. JSON metrics use `gzipBytes`/`brotliBytes` for
+and raw sizes describe the bytes on the wire. npm installations omit gzip
+sidecars. For assets listed in `assets/gzip.list`, the Gateway file worker and
+the budget check use the same level-12 libdeflate encoder as the build. Other
+assets fall back to identity when the requested encoding is unavailable.
+JSON metrics use `gzipBytes`/`brotliBytes` for
 budgets and `servedGzipBytes`/`servedBrotliBytes` for transfer sizes (schema 2).
 
 Source installation and production builds prepare protocol validators before
