@@ -94,6 +94,7 @@ type QaDockerScenario = QaSeedScenarioWithSource & {
 type QaDockerBatchResult = {
   durationMs: number;
   failureMessage?: string;
+  laneLogPaths: string[];
   logPath: string;
   scenario: QaDockerScenario;
   status: "fail" | "pass" | "skipped";
@@ -424,6 +425,9 @@ export async function runDockerE2eBatch(params: {
       durationMs: Math.max(
         1,
         ...matchingLanes.map((entry) => Math.max(0, entry.elapsedSeconds ?? 0) * 1000),
+      ),
+      laneLogPaths: matchingLanes.flatMap(({ name }) =>
+        name ? [path.join(dockerOutputDir, `${name}.log`)] : [],
       ),
       logPath,
       scenario,

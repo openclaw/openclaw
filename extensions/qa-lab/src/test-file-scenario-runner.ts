@@ -81,6 +81,7 @@ type QaTestFileScenarioResult = {
   durationMs: number;
   failureMessage?: string;
   includeFallbackEvidence?: boolean;
+  laneLogPaths?: string[];
   logPath: string;
   producerEvidence?: QaEvidenceSummaryJson;
   producerArtifact?: QaEvidenceOccurrence["receipts"][number]["artifact"];
@@ -369,7 +370,13 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
     }
     const commandRows = () =>
       testFileEvidenceBuilders[kind]({
-        artifactPaths: [{ kind: "log", path: artifact.path }],
+        artifactPaths: [
+          { kind: "log", path: artifact.path },
+          ...(result.laneLogPaths ?? []).map((logPath) => ({
+            kind: "log",
+            path: toRepoArtifactPath(params.repoRoot, logPath),
+          })),
+        ],
         generatedAt: new Date().toISOString(),
         primaryModel: params.primaryModel,
         providerMode: params.providerMode,

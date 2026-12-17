@@ -411,6 +411,15 @@ it("runs exactly the lane variants a supplied candidate selects", async () => {
     ["fail", "Docker E2E scheduler returned no result for update-first-hop-compat-b"],
     ["pass", undefined],
   ]);
+  expect(
+    result.evidence.entries.map(({ test, execution }) => [
+      test.id,
+      execution?.artifacts.slice(1).map((artifact) => path.basename(artifact.path)),
+    ]),
+  ).toEqual([
+    ["hops", ["update-first-hop-compat-a.log"]],
+    ["plugins", ["plugins-offline.log"]],
+  ]);
 });
 
 it("refuses a supplied manifest without a package instead of packing the checkout", async () => {
