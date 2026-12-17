@@ -43,6 +43,15 @@ export function formatExternalSupervisorUpdateRequired(): string {
   ].join(" ");
 }
 
+export class SystemdProfileConflictError extends Error {
+  constructor(
+    readonly problem: string,
+    readonly nextAction: string,
+  ) {
+    super(`${problem} ${nextAction}`);
+  }
+}
+
 export type SystemdUserUnitIdentity = {
   unitName: string;
   savedUnit: string | undefined;
@@ -92,8 +101,9 @@ export function assertGatewayServiceMutationAllowed(
       );
     }
     if (selected && selected !== name && selected !== unitName) {
-      throw new Error(
-        "The service name in your shell doesn't match the installed service. Unset OPENCLAW_SYSTEMD_UNIT in your shell and try again.",
+      throw new SystemdProfileConflictError(
+        "The service name in your shell doesn't match the installed service.",
+        "Unset OPENCLAW_SYSTEMD_UNIT in your shell and try again.",
       );
     }
     const kind = env.OPENCLAW_SERVICE_KIND?.trim();

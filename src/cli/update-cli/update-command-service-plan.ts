@@ -6,6 +6,7 @@ import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { createConfigIO } from "../../config/io.js";
 import { resolveGatewayPort } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveLegacyGatewayProfileUnit } from "../../daemon/constants.js";
 import { isBunRuntime } from "../../daemon/runtime-binary.js";
 import { resolvePinnedDaemonRuntimePath } from "../../daemon/runtime-paths.js";
 import {
@@ -35,6 +36,7 @@ import {
   resolveGatewayService,
   type GatewayService,
 } from "../../daemon/service.js";
+import { assertLegacySystemdLauncher } from "../../daemon/systemd-scope.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
 import {
@@ -506,7 +508,20 @@ export async function resolveManagedServicePackageUpdatePlan(params: {
   if (!isGatewayServiceManagementAllowedForUpdate(process.env)) {
     return plan;
   }
-  const inspected = await readManagedGatewayServiceForUpdate(process.env);
+  const identity = resolveGatewayServiceInspectionIdentity(process.env);
+  const inspected = await readManagedGatewayServiceForUpdate(identity);
+  if (inspected?.systemdInstallation?.kind === "user") {
+    if (identity !== process.env) {
+      assertGatewayServiceManagementAllowedForUpdate(process.env, inspected);
+    }
+    if (
+      inspected.verdict.refreshDefinition &&
+      inspected.systemdInstallation.user.unitName ===
+        resolveLegacyGatewayProfileUnit(identity.OPENCLAW_PROFILE)
+    ) {
+      assertLegacySystemdLauncher(inspected.command);
+    }
+  }
   const command = inspected?.command ?? null;
   const layout = await summarizeGatewayServiceLayout(command);
   plan.serviceUnitTarget = layout?.entrypoint ?? "no service entrypoint found";

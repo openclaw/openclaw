@@ -390,9 +390,10 @@ it("admits a saved legacy unit only on the matching profile's discovered user se
   const legacy = "openclaw-caller.service";
   const current = "openclaw-gateway-caller.service";
   const environment = { ...callerOverrides, OPENCLAW_SYSTEMD_UNIT: legacy };
+  const command: gatewayService.GatewayServiceCommandConfig = { programArguments, environment };
   vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(
     createMockGatewayService({
-      readCommand: async () => ({ programArguments, environment }),
+      readCommand: async () => command,
       isLoaded: async () => true,
       readRuntime: async () => ({ status: "running", systemd: { managerUid: 2001 } }),
     }),
@@ -438,11 +439,24 @@ it("admits a saved legacy unit only on the matching profile's discovered user se
     serviceMutationAllowed: true,
     gatewayServiceEnv: { OPENCLAW_SYSTEMD_UNIT: legacy },
   });
+  const output = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+  vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(root);
+  command.managedOverrides = { launcher: "command" };
+  await expect(updateCommand({ dryRun: true })).rejects.toMatchObject({ code: 1 });
+  expect(output).toHaveBeenCalledExactlyOnceWith(
+    "A systemd drop-in replaces this profile’s startup command. The service was left unchanged.\nNext: Check the ExecStart override before updating.",
+  );
+  delete command.managedOverrides;
   await expect(admit(current)).rejects.toThrow("OPENCLAW_SYSTEMD_UNIT");
   await expect(admit(current, current)).rejects.toThrow("OPENCLAW_SYSTEMD_UNIT");
   environment.OPENCLAW_SYSTEMD_UNIT = current;
   await expect(admit(legacy, legacy)).rejects.toThrow("OPENCLAW_SYSTEMD_UNIT in the service file");
   await expect(admit(current, legacy)).rejects.toThrow("Unset OPENCLAW_SYSTEMD_UNIT in your shell");
+  output.mockClear();
+  await expect(updateCommand({ dryRun: true })).rejects.toMatchObject({ code: 1 });
+  expect(output).toHaveBeenCalledExactlyOnceWith(
+    "The service name in your shell doesn't match the installed service.\nNext: Unset OPENCLAW_SYSTEMD_UNIT in your shell and try again.",
+  );
   environment.OPENCLAW_SYSTEMD_UNIT = "openclaw-other.service";
   await expect(admit(environment.OPENCLAW_SYSTEMD_UNIT)).rejects.toThrow("OPENCLAW_SYSTEMD_UNIT");
 });

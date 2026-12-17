@@ -27,6 +27,7 @@ import { readDotEnvFileAsync } from "../infra/dotenv-global.js";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
+import { SystemdProfileConflictError } from "../infra/gateway-supervision.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { readDatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
@@ -818,6 +819,15 @@ export async function resolveLegacySystemdInstallUnit(
   return target?.unitName === legacy ? target : undefined;
 }
 
+export function assertLegacySystemdLauncher(command: GatewayServiceCommandConfig) {
+  if (hasGatewayServiceLauncherOverride(command, { includeWorkingDirectory: false })) {
+    throw new SystemdProfileConflictError(
+      "A systemd drop-in replaces this profile’s startup command. The service was left unchanged.",
+      "Check the ExecStart override before updating.",
+    );
+  }
+}
+
 export async function resolveLegacySystemdInstallEnvironment(
   target: SystemdServiceReadTarget,
   env: GatewayServiceEnv,
@@ -838,13 +848,8 @@ export async function resolveLegacySystemdInstallEnvironment(
       `A different service file is in use. OpenClaw left this file unchanged. Run ${status} to see the active file.`,
     );
   }
-  if (
-    stagedUnit &&
-    hasGatewayServiceLauncherOverride(command, { includeWorkingDirectory: false })
-  ) {
-    throw new Error(
-      "A systemd drop-in replaces this profile’s startup command. Check the ExecStart override before updating. The service was left unchanged.",
-    );
+  if (stagedUnit) {
+    assertLegacySystemdLauncher(command);
   }
   if (!isForegroundGatewayRunArgv(["node", ...command.programArguments.slice(entry)])) {
     throw new Error("The service was left unchanged because its command doesn’t start a Gateway.");
