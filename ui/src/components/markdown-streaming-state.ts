@@ -1,10 +1,11 @@
 import { pruneMapToMaxSize } from "../../../src/infra/map-size.ts";
 
-export type FenceMarker = { length: number; marker: "`" | "~"; container: boolean };
+export type FenceMarker = { length: number; marker: "`" | "~"; container: boolean; root?: boolean };
 const STREAMING_CACHE_LIMIT = 8;
 
 export type StreamingMarkdownSplit = {
   boundary: number;
+  hasUnsafePrefixLine: boolean;
   tailRepairStart: number | null;
 };
 
@@ -13,6 +14,7 @@ export type StreamingMarkdownCursor = {
   containerOffset: number | null;
   hasLinkReferenceDefinition: boolean;
   index: number;
+  unsafePrefixLineOffset: number | null;
   lastLiteralOffset: number;
   lineMode: "fence" | "plain" | null;
   openFence: FenceMarker | null;

@@ -67,11 +67,11 @@ export function toStreamingMarkdownDomParts(
   const truncated = truncateText(rawInput, MARKDOWN_CHAR_LIMIT);
   const input = appendMarkdownTruncationNotice(truncated);
 
-  const { boundary: candidateBoundary, tailRepairStart } = splitStableStreamingMarkdown(
-    input,
-    streamKey,
-    truncated.text.length,
-  );
+  const {
+    boundary: candidateBoundary,
+    hasUnsafePrefixLine,
+    tailRepairStart,
+  } = splitStableStreamingMarkdown(input, streamKey, truncated.text.length);
   let boundary = candidateBoundary;
   const stableMarkdown = input.slice(0, boundary);
   let streamingTail = input.slice(boundary);
@@ -87,8 +87,7 @@ export function toStreamingMarkdownDomParts(
     append &&
     (previous.markdown === stableMarkdown ||
       (previous.markdown.endsWith("\n") &&
-        !/^(?: {4}| {0,3}[\t>])/mu.test(stableMarkdown) &&
-        !/^ {0,3}(?:[-+*]|\d{1,9}[.)])$/mu.test(stableMarkdown) &&
+        !hasUnsafePrefixLine &&
         !hasHtml &&
         !isMarkdownBlockArtText(stableMarkdown) &&
         !previous.html.includes('class="markdown-block-art"') &&

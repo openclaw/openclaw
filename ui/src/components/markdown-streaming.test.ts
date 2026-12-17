@@ -95,6 +95,94 @@ describe("toStreamingMarkdownParts", () => {
     });
   });
 
+  it("keeps the prefix cache after completed root-level fences with 4-space indentation", () => {
+    const run = (fenceBlock: string, key: string) => {
+      let source = fenceBlock;
+      for (let index = 0; index < 30; index += 1) {
+        source += `Paragraph ${index} with **formatted** prose.\n\n`;
+      }
+      streamHtml(source, {}, key);
+      const append = "Final **appended** paragraph after completed fence.\n\n";
+      source += append;
+      let deltaChars = 0;
+      let rendered = "";
+      withSanitizerBudget(() => {
+        rendered = streamHtml(source, {}, key);
+        deltaChars = sanitizedChars();
+      });
+      expect(rendered).toBe(toSanitizedMarkdownHtml(source));
+      return { deltaChars, appendLen: append.length };
+    };
+    const fence = (indent: string, lead = "", marker = "```") =>
+      `${lead}${marker}js\nfunction compute(x) {\n${indent}const doubled = x * 2;\n${indent}return doubled;\n}\n${lead}${marker}\n\n`;
+    const twoSpace = run(fence("  "), "fence-indent-2");
+    const fourSpace = run(fence("    "), "fence-indent-4");
+    const tabIndent = run(fence("\t"), "fence-indent-tab");
+    const quoteLine = run(fence("> "), "fence-quote");
+    const spaceIndentedRoot = run(fence("    ", "  ", "~~~"), "fence-space-indented-root");
+    const afterListIndented = run(
+      `- before\n\nNext\n\n${fence("    ", "  ", "~~~")}`,
+      "fence-after-list-indented-root",
+    );
+    const fencedDiff = run("```diff\n-\n+\n-old\n+new\n```\n\n", "fence-diff-empty-markers");
+    expect(twoSpace.deltaChars).toBeLessThan(twoSpace.appendLen * 3);
+    expect(fourSpace.deltaChars).toBe(twoSpace.deltaChars);
+    expect(tabIndent.deltaChars).toBe(twoSpace.deltaChars);
+    expect(quoteLine.deltaChars).toBe(twoSpace.deltaChars);
+    expect(spaceIndentedRoot.deltaChars).toBe(twoSpace.deltaChars);
+    expect(afterListIndented.deltaChars).toBe(twoSpace.deltaChars);
+    expect(fencedDiff.deltaChars).toBe(twoSpace.deltaChars);
+
+    const listDiffKey = "list-diff-partial-marker";
+    let listDiff = "1. Apply:\n\n   ```diff\n   -";
+    streamHtml(listDiff, {}, listDiffKey);
+    listDiff += "old\n   +new\n   ```\n\nDone.\n\n";
+    for (let index = 0; index < 30; index += 1) {
+      listDiff += `Paragraph ${index} with **formatted** prose.\n\n`;
+    }
+    streamHtml(listDiff, {}, listDiffKey);
+    listDiff += "Final **appended** paragraph after completed fence.\n\n";
+    let listDiffDelta = 0;
+    let listDiffRendered = "";
+    withSanitizerBudget(() => {
+      listDiffRendered = streamHtml(listDiff, {}, listDiffKey);
+      listDiffDelta = sanitizedChars();
+    });
+    expect(listDiffRendered).toBe(toSanitizedMarkdownHtml(listDiff));
+    expect(listDiffDelta).toBe(twoSpace.deltaChars);
+  });
+
+  it("keeps full-prefix reparsing for indented code, blockquotes, and container or tab fences", () => {
+    const padding = Array.from({ length: 12 }, (_, index) => `Filler ${index} **bold**.\n\n`).join(
+      "",
+    );
+    const append = "Trailing paragraph.\n\n";
+    for (const [name, prefix] of [
+      ["indented-code", `Intro\n\n    const a = 1;\n\n${padding}`],
+      [
+        "indented-after-fence",
+        `\`\`\`js\n    const a = 1;\n\`\`\`\n\n    const b = 2;\n\n${padding}`,
+      ],
+      ["blockquote", `> quoted line\n\n${padding}`],
+      ["empty-list-marker", `-\n\n${padding}`],
+      ["list-fence", `- item\n\n  \`\`\`js\n      const a = 1;\n  \`\`\`\n\n${padding}`],
+      ["tab-opener", `\t\`\`\`js\n    const a = 1;\n\t\`\`\`\n\n${padding}`],
+      ["four-space-pseudo-fence", `    \`\`\`js\n    const a = 1;\n    \`\`\`\n\n${padding}`],
+    ] as const) {
+      const key = `conservative-${name}`;
+      const fullSource = `${prefix}${append}`;
+      streamHtml(prefix, {}, key);
+      let deltaChars = 0;
+      let rendered = "";
+      withSanitizerBudget(() => {
+        rendered = streamHtml(fullSource, {}, key);
+        deltaChars = sanitizedChars();
+      });
+      expect(rendered).toBe(toSanitizedMarkdownHtml(fullSource));
+      expect(deltaChars).toBeGreaterThan(padding.length);
+    }
+  });
+
   it("retires rendered prefixes when display options, locale, or source change", async () => {
     const key = "rendered-prefix-ownership";
     const source = "![Diagram](https://example.com/image.png)\n\n";
@@ -203,6 +291,12 @@ describe("toStreamingMarkdownParts", () => {
       "- first\n\n  continuation\n\n# Done\n\n- next\n\n+ changed marker\n\nAfter\n\n",
       "1. one\n\n    - nested\n\n        code\n\n# Done\n\nAfter\n\n",
       "- before\n\n~~~\n- ~~~\n*literal\n~~~\n\nAfter\n\n",
+      "- before\n\nNext\n\n```js\n    const indented = 1;\n```\n\nAfter\n\n",
+      "- before\n\nNext\n\n  ~~~js\n    const indented = 1;\n  ~~~\n\nAfter\n\n",
+      "1. Apply:\n\n   ```diff\n   -old\n   +new\n   ```\n\nDone.\n\n",
+      "Intro\n\n  ~~~js\n    const indented = 1;\n  ~~~\n\nAfter\n\n",
+      "- item\n\n  ```js\n    const indented = 1;\n  ```\n\nAfter\n\n",
+      "```js\n    const a = 1;\n```\n\n    const b = 2;\n\nAfter\n\n",
       "- [x] Safe\n\nDone\n\n- [evil](javascript:alert(1))\n\n<script>alert(1)</script>\n\nAfter\n\n",
       "- one\n\n  - nested\n\n[Docs][ref\\]]\n\n[ref\\]]: /docs",
       "`` multiline\n<details> remains code\n``\n\n<details>\n<summary>Real</summary>",
